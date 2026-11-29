@@ -181,14 +181,17 @@ def test_windows_updater_waits_for_running_executable_unlock_and_relaunches(tmp_
     import shutil
     import time
 
+    base_exe = Path(getattr(sys, "_base_executable", sys.executable))
+    if not base_exe.is_file():
+        base_exe = Path(sys.executable)
     app_dir = tmp_path / "desktop space"
     app_dir.mkdir()
     original = app_dir / "IMAGEX.exe"
-    shutil.copyfile(sys.executable, original)
+    shutil.copyfile(base_exe, original)
     old = original.read_bytes()
     # Appending padding after the last PE section preserves valid headers/section offsets for validation.
     payload = old + b"\x00" * 64
-    monkeypatch.setenv("PATH", str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setenv("PATH", str(base_exe.parent) + os.pathsep + os.environ.get("PATH", ""))
 
     with patch.object(updater.sys, "executable", str(original)), \
          patch.object(updater.urllib.request, "urlopen", return_value=Response(payload, len(payload))), \
