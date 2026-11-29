@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from selectolax.lexbor import LexborHTMLParser
 
 from .connector_registry import VideoPortalDescriptor, find_connector_for_url
+from .content_safety_service import SafeModeBlockedError, get_content_safety_service
 from .original_image_resolver import is_forum_host
 
 from .profile_directory_transport import solve_js_challenge
@@ -312,6 +313,17 @@ async def get_metadata(request: MetadataRequest):
     """Small background batches; catalog responses never wait for watch pages."""
     if len(request.items) > 8:
         raise HTTPException(status_code=400, detail="At most 8 metadata items per batch")
+    safety = get_content_safety_service()
+    if safety.is_enabled():
+        if len(request.items) == 1:
+            safety.assert_url_allowed(request.items[0].url, allow_safe_asset_rescue=True)
+        allowed_items = [
+            it for it in request.items
+            if not safety.classify_url(it.url, allow_safe_asset_rescue=True).is_nsfw
+        ]
+        results = await asyncio.gather(*(lookup_metadata(item.url, item.kind, DEFAULT_HEADERS) for item in allowed_items))
+        by_url = {it.url: res for it, res in zip(allowed_items, results)}
+        return {"items": [by_url.get(it.url, {"url": it.url, "kind": it.kind, "metadataStatus": "blocked"}) for it in request.items]}
     return {"items": await asyncio.gather(*(lookup_metadata(item.url, item.kind, DEFAULT_HEADERS) for item in request.items))}
 
 
@@ -319,9 +331,18 @@ async def get_metadata(request: MetadataRequest):
 async def stream_metadata(request: MetadataRequest):
     if len(request.items) > 8:
         raise HTTPException(status_code=400, detail="At most 8 metadata items per batch")
+    safety = get_content_safety_service()
+    allowed_items = request.items
+    if safety.is_enabled():
+        if len(request.items) == 1:
+            safety.assert_url_allowed(request.items[0].url, allow_safe_asset_rescue=True)
+        allowed_items = [
+            it for it in request.items
+            if not safety.classify_url(it.url, allow_safe_asset_rescue=True).is_nsfw
+        ]
 
     async def events():
-        tasks = [asyncio.create_task(lookup_metadata(item.url, item.kind, DEFAULT_HEADERS)) for item in request.items]
+        tasks = [asyncio.create_task(lookup_metadata(item.url, item.kind, DEFAULT_HEADERS)) for item in allowed_items]
         try:
             for completed in asyncio.as_completed(tasks):
                 yield json.dumps(await completed) + "\n"
@@ -375,6 +396,7 @@ async def enrich_video_metadata(client, videos):
 async def _scan_profile(request: ProfileScanRequest, on_profile=None):
     """Deep multi-page crawl of performer profile: overlapped network and multiprocess Lexbor extraction."""
     source_url = request.url.strip()
+    get_content_safety_service().assert_url_allowed(source_url, allow_safe_asset_rescue=True)
     vp_early_conn = find_connector_for_url(source_url)
     if isinstance(vp_early_conn, VideoPortalDescriptor):
         source_url = normalize_portal_entity_base_url(source_url, vp_early_conn) or source_url
@@ -1391,6 +1413,7 @@ async def scan_profile(request: ProfileScanRequest):
 @router.post("/scan-stream")
 async def stream_profile(request: ProfileScanRequest):
     """Deliver the first useful profile before deep catalog discovery finishes."""
+    get_content_safety_service().assert_url_allowed(request.url.strip(), allow_safe_asset_rescue=True)
     parsed = urlsplit(request.url.strip())
     if parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.username or parsed.password:
         raise HTTPException(status_code=400, detail="A valid HTTP or HTTPS profile URL is required")
@@ -1432,6 +1455,7 @@ async def stream_profile(request: ProfileScanRequest):
 async def get_album_photos(request: AlbumPhotosRequest):
     """Scrapes all high-resolution photos for a specific album/gallery URL."""
     gallery_url = request.url.strip()
+    get_content_safety_service().assert_url_allowed(gallery_url, allow_safe_asset_rescue=True)
     parsed = urlsplit(gallery_url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise HTTPException(status_code=400, detail="A valid HTTP or HTTPS gallery URL is required")
@@ -1688,6 +1712,7 @@ async def resolve_album_photo(request: PhotoResolveRequest):
 async def get_playlist_videos(request: PlaylistVideosRequest):
     """Scrapes all real videos from a specific playlist URL."""
     playlist_url = request.url.strip()
+    get_content_safety_service().assert_url_allowed(playlist_url, allow_safe_asset_rescue=True)
     parsed = urlsplit(playlist_url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise HTTPException(status_code=400, detail="A valid HTTP or HTTPS playlist URL is required")
@@ -1737,6 +1762,12 @@ async def profile_hub_batch_save(request: ProfileBatchSaveRequest):
     """Saves selected albums and videos from the Profile Hub directly into the designated library folder."""
     if request.albums:
         raise HTTPException(status_code=409, detail="profile_hub_confirmed_execution_required")
+    safety = get_content_safety_service()
+    if safety.is_enabled():
+        for v in request.videos:
+            v_url = str(v.get("originalUrl") or v.get("url") or "").strip()
+            if v_url:
+                safety.assert_url_allowed(v_url, title=str(v.get("title") or ""), allow_safe_asset_rescue=True)
     from .video_service import sanitize_folder_name, video_service
 
     folder = sanitize_folder_name(request.folder or "Arquivo Geral")

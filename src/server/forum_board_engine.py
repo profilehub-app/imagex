@@ -24,6 +24,7 @@ from selectolax.lexbor import LexborHTMLParser
 
 from ..core.network_profiles import resolve_anti_hotlink_headers
 from .connector_registry import ForumDescriptor, list_image_host_rules
+from .content_safety_service import SafeModeBlockedError, get_content_safety_service
 from .original_image_resolver import is_image_viewer_url, is_placeholder_media_url
 
 _RELEASE_SPEC_RE = re.compile(
@@ -212,6 +213,7 @@ async def fetch_board_hierarchy(
     client: httpx.AsyncClient,
     descriptor: ForumDescriptor,
 ) -> list[dict[str, Any]]:
+    get_content_safety_service().assert_source_allowed(descriptor.id, domains=tuple(descriptor.domains))
     base_url = descriptor.effective_base_url()
     idx_path = str(descriptor.forum.get("indexPath") or "/forum.php")
     headers = resolve_anti_hotlink_headers(base_url, referer=base_url)
@@ -652,6 +654,7 @@ async def browse_forum_board(
     from .timeline_browse_providers import BrowsePageResult
     from .timeline_search_providers import decode_search_cursor, encode_search_cursor
 
+    get_content_safety_service().assert_source_allowed(descriptor.id, domains=tuple(descriptor.domains))
     base_url = descriptor.effective_base_url()
     cur = decode_search_cursor(cursor)
     cat = (category or descriptor.default_category).strip().lower()
@@ -788,6 +791,8 @@ async def browse_forum_board(
             has_more=bool(next_cursor),
             resolved_origin=base_url,
         )
+    except SafeModeBlockedError:
+        raise
     except Exception as exc:
         return BrowsePageResult(
             source_id=descriptor.id,
@@ -952,6 +957,7 @@ async def search_forum_board(
 ):
     from .timeline_search_providers import SearchPageResult, decode_search_cursor, encode_search_cursor, make_profile_entry
 
+    get_content_safety_service().assert_source_allowed(descriptor.id, domains=tuple(descriptor.domains))
     q = (query or "").strip()
     if not q:
         return SearchPageResult(descriptor.id, category)
@@ -1050,5 +1056,7 @@ async def search_forum_board(
             return SearchPageResult(descriptor.id, "profiles", profiles=profiles, next_cursor=next_cur, has_more=bool(next_cur))
 
         return SearchPageResult(descriptor.id, category, items=items, next_cursor=next_cur if items else None, has_more=bool(items and next_cur))
+    except SafeModeBlockedError:
+        raise
     except Exception as exc:
         return SearchPageResult(descriptor.id, category, error=str(exc))

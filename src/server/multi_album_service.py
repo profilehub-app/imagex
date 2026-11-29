@@ -18,8 +18,10 @@ from fastapi.responses import StreamingResponse
 
 try:
     from ..core.network_profiles import get_canonical_performer_routes, is_fast_track_supported, get_fast_track_endpoint
+    from .content_safety_service import get_content_safety_service
 except (ImportError, ValueError):
     from src.core.network_profiles import get_canonical_performer_routes, is_fast_track_supported, get_fast_track_endpoint
+    from src.server.content_safety_service import get_content_safety_service
 
 router = APIRouter(prefix="/api/multi-album", tags=["Multi-Album Discovery"])
 
@@ -320,6 +322,7 @@ class MultiAlbumService:
 
     @staticmethod
     async def stream_discover_albums(req: DiscoveryRequest) -> AsyncGenerator[str, None]:
+        get_content_safety_service().assert_url_allowed(req.url, allow_safe_asset_rescue=True)
         results: List[DiscoveredAlbumItem] = []
         clean_base_url = urllib.parse.urldefrag(req.url)[0].rstrip("/")
         seen_urls = {
@@ -806,6 +809,7 @@ class MultiAlbumService:
 
     @staticmethod
     async def discover_albums(req: DiscoveryRequest) -> DiscoveryResponse:
+        get_content_safety_service().assert_url_allowed(req.url, allow_safe_asset_rescue=True)
         results: List[DiscoveredAlbumItem] = []
         pages_scanned = 1
         async for chunk in MultiAlbumService.stream_discover_albums(req):
@@ -833,6 +837,7 @@ async def discover_albums_stream_endpoint(req: DiscoveryRequest):
     """Transmite álbuns encontrados em tempo real via Server-Sent Events (SSE)."""
     if not req.url or not req.url.startswith("http"):
         raise HTTPException(status_code=400, detail="URL inválida fornecida.")
+    get_content_safety_service().assert_url_allowed(req.url, allow_safe_asset_rescue=True)
     return StreamingResponse(multi_album_service.stream_discover_albums(req), media_type="text/event-stream")
 
 @router.post("/discover", response_model=DiscoveryResponse)
@@ -840,5 +845,6 @@ async def discover_albums_endpoint(req: DiscoveryRequest):
     """Rota isolada para descobrir álbuns secundários e de modelos sem travar a navegação principal."""
     if not req.url or not req.url.startswith("http"):
         raise HTTPException(status_code=400, detail="URL inválida fornecida.")
+    get_content_safety_service().assert_url_allowed(req.url, allow_safe_asset_rescue=True)
     return await multi_album_service.discover_albums(req)
 

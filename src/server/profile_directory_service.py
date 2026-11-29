@@ -16,10 +16,15 @@ from .profile_directory_transport import (
     DirectoryFetchError, fetch_directory_html, fetch_profile_metadata_html,
 )
 from .profile_site_icon_service import router as profile_site_icon_router
+from .content_safety_service import get_content_safety_service
 
 router = APIRouter(prefix="/api/profile-directory", tags=["Profile Hub directories"])
 _discovery_slots = asyncio.Semaphore(2)
 _META_CACHE: dict[str, dict] = {}
+
+
+def clear_directory_meta_cache() -> None:
+    _META_CACHE.clear()
 _META_SEMAPHORE = asyncio.Semaphore(15)
 # Preserve the enrichment's short upstream deadline after adopting the shared
 # listing transport (whose own deadline also covers longer directory discovery).
@@ -113,6 +118,7 @@ def _extract_meta_from_html(html: str, source_url: str = "") -> dict:
 
 async def _fetch_meta_url(url: str) -> tuple[str, dict]:
     try:
+        get_content_safety_service().assert_url_allowed(url, allow_safe_asset_rescue=True)
         # Validate before cache access as well as before network creation. The
         # metadata API enriches installed directory profiles, not arbitrary URLs.
         adapter, kind = recognize_profile_input(url)
@@ -161,6 +167,7 @@ async def resolve_profile_hub_input(request: DirectoryDiscoveryRequest):
     existing_profile_scan does not claim that an unknown site is supported. It
     delegates validation/discovery to the existing Hub, without fetching here.
     """
+    get_content_safety_service().assert_url_allowed(request.url, allow_safe_asset_rescue=True)
     try:
         adapter, kind = recognize_profile_input(request.url)
         return ProfileHubInputResolution(kind=kind, url=adapter.normalize_url(request.url, kind=kind), adapter_id=adapter.adapter_id)
@@ -179,6 +186,10 @@ async def resolve_profile_hub_input(request: DirectoryDiscoveryRequest):
 
 @router.post("/discover", response_model=DirectoryPage)
 async def discover_directory(request: DirectoryDiscoveryRequest):
+    safety = get_content_safety_service()
+    safety.assert_url_allowed(request.url, allow_safe_asset_rescue=True)
+    if request.page_url:
+        safety.assert_url_allowed(request.page_url, allow_safe_asset_rescue=True)
     try:
         adapter, kind = recognize_profile_input(request.url)
         if kind != "directory":
@@ -208,12 +219,19 @@ async def discover_directory(request: DirectoryDiscoveryRequest):
 
 @router.post("/batch-meta")
 async def batch_meta(request: BatchMetaRequest):
-    results = await asyncio.gather(*[_fetch_meta_url(u) for u in request.urls])
+    safety = get_content_safety_service()
+    urls = (
+        [u for u in request.urls if not safety.classify_url(u, allow_safe_asset_rescue=True).is_nsfw]
+        if safety.is_enabled()
+        else request.urls
+    )
+    results = await asyncio.gather(*[_fetch_meta_url(u) for u in urls])
     return {"profiles": dict(results)}
 
 
 @router.get("/avatar")
 async def get_avatar(url: str):
+    get_content_safety_service().assert_url_allowed(url, allow_safe_asset_rescue=True)
     _, meta = await _fetch_meta_url(url)
     return {"image_url": meta.get("image_url")}
 

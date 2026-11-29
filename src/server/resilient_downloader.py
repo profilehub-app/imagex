@@ -22,6 +22,7 @@ from src.core.network_profiles import (
     load_cookie_string_into_cookiejar,
     normalize_ytdlp_video_info,
 )
+from .content_safety_service import SafeModeBlockedError, get_content_safety_service
 
 logger = logging.getLogger("resilient_downloader")
 
@@ -85,6 +86,9 @@ async def download_video_resilient(
     from yt_dlp.networking.impersonate import ImpersonateTarget
 
     canonical_url = get_canonical_video_url(url, referer)
+    safety = get_content_safety_service()
+    safety.assert_url_allowed(url, title=clean_title, allow_safe_asset_rescue=True)
+    safety.assert_url_allowed(canonical_url, title=clean_title, allow_safe_asset_rescue=True)
     ffmpeg_path = get_ffmpeg_path()
     start_time = time.time()
 
@@ -217,9 +221,14 @@ async def download_video_resilient(
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             if cookie_str:
                 load_cookie_string_into_cookiejar(ydl.cookiejar, cookie_str, canonical_url)
+            if safety.is_enabled():
+                pre_info = ydl.extract_info(canonical_url, download=False)
+                safety.assert_ytdlp_info_allowed(pre_info or {}, url=canonical_url)
             try:
                 info = ydl.extract_info(canonical_url, download=True)
                 info = normalize_ytdlp_video_info(info, canonical_url)
+                if safety.is_enabled() and isinstance(info, dict):
+                    safety.assert_ytdlp_info_allowed(info, url=canonical_url)
                 if info and isinstance(info, dict):
                     info_dict_holder["heatmap"] = info.get("heatmap")
                     info_dict_holder["title"] = info.get("title")
@@ -227,6 +236,8 @@ async def download_video_resilient(
                     info_dict_holder["width"] = info.get("width")
                     info_dict_holder["height"] = info.get("height")
                     info_dict_holder["thumbnail"] = info.get("thumbnail")
+            except SafeModeBlockedError:
+                raise
             except Exception as e_extract:
                 logger.debug(f"[ResilientDownloader] extract_info fallback to download: {e_extract}")
                 ydl.download([canonical_url])

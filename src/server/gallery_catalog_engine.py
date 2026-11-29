@@ -23,6 +23,7 @@ from selectolax.lexbor import LexborHTMLParser
 
 from ..core.network_profiles import resolve_anti_hotlink_headers
 from .connector_registry import CatalogDescriptor, find_connector_for_url
+from .content_safety_service import SafeModeBlockedError, get_content_safety_service
 from .original_image_resolver import is_placeholder_media_url
 from .timeline_directory import directory_next_url, directory_path, directory_thumbnail, search_directory_profiles, valid_directory_url
 
@@ -582,18 +583,25 @@ async def enrich_catalog_items(client: httpx.AsyncClient, items: list[dict[str, 
     now = time.monotonic()
     out: dict[str, dict[str, Any]] = {}
     pending: list[tuple[str, CatalogDescriptor]] = []
+    safety = get_content_safety_service()
+    safe_locked = safety.is_enabled()
 
     for raw in items[:8]:
         url = str(raw.get("url") or "").strip()
         if not url:
             continue
-        cached = _ENRICH_CACHE.get(url)
+        if safe_locked and safety.classify_url(url, source_id=str(raw.get("source") or ""), allow_safe_asset_rescue=True).is_nsfw:
+            continue
+        cache_key = f"{int(safe_locked)}:{safety.get_revision()}::{url}"
+        cached = _ENRICH_CACHE.get(cache_key)
         if cached and cached[0] > now:
-            _ENRICH_CACHE.move_to_end(url)
+            _ENRICH_CACHE.move_to_end(cache_key)
             out[url] = cached[1]
             continue
         conn = find_connector_for_url(url)
         if isinstance(conn, CatalogDescriptor):
+            if safe_locked and safety.classify_source(conn.id, domains=tuple(conn.domains)).is_nsfw:
+                continue
             pending.append((url, conn))
 
     if not pending:
@@ -616,8 +624,9 @@ async def enrich_catalog_items(client: httpx.AsyncClient, items: list[dict[str, 
     for target_url, meta in results:
         if meta is None:
             continue
-        _ENRICH_CACHE[target_url] = (now + _ENRICH_CACHE_TTL_S, meta)
-        _ENRICH_CACHE.move_to_end(target_url)
+        c_key = f"{int(safe_locked)}:{safety.get_revision()}::{target_url}"
+        _ENRICH_CACHE[c_key] = (now + _ENRICH_CACHE_TTL_S, meta)
+        _ENRICH_CACHE.move_to_end(c_key)
         while len(_ENRICH_CACHE) > _ENRICH_CACHE_MAX:
             _ENRICH_CACHE.popitem(last=False)
         out[target_url] = meta
@@ -633,6 +642,7 @@ async def list_catalog_directory(
     page_url: str = "",
     query: str = "",
 ) -> dict[str, Any]:
+    get_content_safety_service().assert_source_allowed(descriptor.id, domains=tuple(descriptor.domains))
     base_url = descriptor.effective_base_url()
     dirs = descriptor.browse.get("directories") or {}
     config = dirs.get(kind)
@@ -676,6 +686,7 @@ async def browse_catalog(
     from .timeline_browse_providers import BrowsePageResult
     from .timeline_search_providers import decode_search_cursor, encode_search_cursor
 
+    get_content_safety_service().assert_source_allowed(descriptor.id, domains=tuple(descriptor.domains))
     base_url = descriptor.effective_base_url()
     cur = decode_search_cursor(cursor)
     offset = int(cur.get("offset") or 0)
@@ -790,6 +801,8 @@ async def browse_catalog(
             has_more=has_more,
             resolved_origin=base_url,
         )
+    except SafeModeBlockedError:
+        raise
     except Exception as exc:
         return BrowsePageResult(
             source_id=descriptor.id,
@@ -811,6 +824,7 @@ async def search_catalog(
 ):
     from .timeline_search_providers import SearchPageResult, decode_search_cursor, encode_search_cursor
 
+    get_content_safety_service().assert_source_allowed(descriptor.id, domains=tuple(descriptor.domains))
     q = (query or "").strip()
     if not q:
         return SearchPageResult(descriptor.id, category)
@@ -857,6 +871,8 @@ async def search_catalog(
         items, has_next = parse_catalog_html_items(resp.text or "", descriptor, current_page=page)
         next_cur = encode_search_cursor({"page": page + 1}) if (has_next and items) else None
         return SearchPageResult(descriptor.id, category, items=items, next_cursor=next_cur, has_more=bool(next_cur))
+    except SafeModeBlockedError:
+        raise
     except Exception as exc:
         return SearchPageResult(descriptor.id, category, error=str(exc))
 
@@ -869,6 +885,9 @@ async def read_catalog_entity_profile(
     page: int = 1,
     name_hint: str = "",
 ) -> dict[str, Any]:
+    safety = get_content_safety_service()
+    safety.assert_source_allowed(descriptor.id, domains=tuple(descriptor.domains))
+    safety.assert_url_allowed(url, source_id=descriptor.id, allow_safe_asset_rescue=True)
     parsed_in = urlsplit(url.strip())
     clean_path = parsed_in.path.rstrip("/") + "/"
     if page > 1 and not re.search(rf"/{page}/?$", clean_path):
@@ -989,10 +1008,14 @@ async def read_catalog_gallery_detail(
     from .profile_hub_workers import parse_album_page_lexbor
 
     target = (gallery_url or "").strip()
+    safety = get_content_safety_service()
+    safety.assert_source_allowed(descriptor.id, domains=tuple(descriptor.domains))
+    safety.assert_url_allowed(target, source_id=descriptor.id, allow_safe_asset_rescue=True)
     now = time.monotonic()
-    cached = _GALLERY_DETAIL_CACHE.get(target)
+    cache_key = f"{int(safety.is_enabled())}:{safety.get_revision()}::{target}"
+    cached = _GALLERY_DETAIL_CACHE.get(cache_key)
     if cached and cached[0] > now:
-        _GALLERY_DETAIL_CACHE.move_to_end(target)
+        _GALLERY_DETAIL_CACHE.move_to_end(cache_key)
         return cached[1]
 
     base_url = descriptor.effective_base_url()

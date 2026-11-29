@@ -49,7 +49,7 @@ if sys.platform == "win32":
 import httpcore
 import httpx
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Query, Request, Response, UploadFile, File, Form
-from fastapi.responses import StreamingResponse, FileResponse, RedirectResponse
+from fastapi.responses import JSONResponse, StreamingResponse, FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -119,6 +119,18 @@ from ..core.network_profiles import (
 )
 from ..core.stream_identity import redirected_progressive_video
 from .profile_hub_resolution import PhotoResolveRequest, PhotoResolveResult, resolve_photo_original
+from .content_safety_router import (
+    raise_safe_mode_blocked,
+    raise_safe_mode_locked,
+    router as content_safety_router,
+)
+from .content_safety_service import (
+    SafeModeBlockedError,
+    SafeModeLockedError,
+    get_content_safety_service,
+    register_global_state_change_hook,
+)
+from .os_file_hider import clear_os_hidden_before_write, reconcile_os_hidden_files
 
 logger = logging.getLogger("agent_server")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -130,6 +142,24 @@ def is_auto_cloud_sync_enabled() -> bool:
     return _check()
 
 app = FastAPI(title="AI Album Intelligence Agent API")
+
+
+@app.exception_handler(SafeModeBlockedError)
+async def safe_mode_blocked_exception_handler(request: Request, exc: SafeModeBlockedError):
+    return JSONResponse(
+        status_code=403,
+        content={"detail": {"code": exc.code, "message": exc.message, "reason": exc.reason}},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.exception_handler(SafeModeLockedError)
+async def safe_mode_locked_exception_handler(request: Request, exc: SafeModeLockedError):
+    return JSONResponse(
+        status_code=403,
+        content={"detail": {"code": exc.code, "message": exc.message, "reason": exc.reason}},
+        headers={"Cache-Control": "no-store"},
+    )
 
 @app.get("/api/browser-runtime")
 async def browser_runtime_status():
@@ -1320,6 +1350,8 @@ async def trigger_restart(delay: float = 2.0, port: int = 8100):
 async def debug_probe(url: str = Query(...)):
     """Diagnostic probe to test HTTP headers and bypasses against cloud host gating."""
     import requests
+    safety = get_content_safety_service()
+    safety.assert_url_allowed(url)
     results = {}
     test_cases = [
         ("vanilla", {}),
@@ -1336,8 +1368,9 @@ async def debug_probe(url: str = Query(...)):
             s = requests.Session()
             hdrs = {
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-                "Cookie": "ageverif_accepted=T; age_verified=1; has_visited=1; disclaimer_accepted=1; over18=1"
             }
+            if not safety.is_enabled():
+                hdrs["Cookie"] = "ageverif_accepted=T; age_verified=1; has_visited=1; disclaimer_accepted=1; over18=1"
             hdrs.update(extra_headers)
             s.headers.update(hdrs)
             r = s.get(url, timeout=8)
@@ -2824,6 +2857,8 @@ async def _re_resolve_video_stream(target_page: str, target_height: Optional[int
     Re-extracts fresh stream URLs via yt-dlp for target_page, updates domain cookies,
     and returns (fresh_stream_url, all_formats_info).
     """
+    safety = get_content_safety_service()
+    safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
     try:
         import yt_dlp
     except ImportError:
@@ -2857,6 +2892,9 @@ async def _re_resolve_video_stream(target_page: str, target_height: Optional[int
 
     try:
         info = normalize_ytdlp_video_info(await asyncio.to_thread(_extract), target_page)
+        safety.assert_ytdlp_info_allowed(info or {}, url=target_page)
+    except SafeModeBlockedError:
+        raise
     except Exception as exc:
         exc_str = str(exc)
         if "Unable to extract hash" in exc_str or "deleted" in exc_str.lower():
@@ -3480,6 +3518,11 @@ async def get_video_stream_qualities(
         if "referer" in qp and not referer:
             referer = qp["referer"][0]
 
+    safety = get_content_safety_service()
+    safety.assert_url_allowed(clean_url, allow_safe_asset_rescue=True)
+    if referer:
+        safety.assert_url_allowed(referer, allow_safe_asset_rescue=True)
+
     # If stream is already HLS, Hls.js in the browser inspects the master playlist levels directly
     is_hls = ".m3u8" in clean_url.lower() or "/hls/" in clean_url.lower() or (referer and (".m3u8" in referer.lower() or "/hls/" in referer.lower()))
     if is_hls:
@@ -3504,7 +3547,8 @@ async def get_video_stream_qualities(
             headers=cors_headers,
         )
 
-    cache_key = f"{target_page}"
+    safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
+    cache_key = f"{int(safety.is_enabled())}:{safety.get_revision()}::{target_page}"
     now = time.time()
     # The player sends _t on explicit renewal; returning the same cached signed
     # URL makes retry loop on an expired stream for the entire cache lifetime.
@@ -3550,6 +3594,7 @@ async def get_video_stream_qualities(
                 return ydl.extract_info(target_page, download=False)
 
         info = normalize_ytdlp_video_info(await asyncio.to_thread(_extract), target_page)
+        safety.assert_ytdlp_info_allowed(info or {}, url=target_page)
         formats = [f for f in info.get("formats", []) if f.get("url") or f.get("manifest_url")]
 
         f_master = next((f for f in formats if f.get("format_id") in ("234", "233") and f.get("manifest_url")), None)
@@ -4472,6 +4517,7 @@ async def scan_candidates(req: ScanRequest):
     """Mode 2 Step 1: Navigates and returns all candidate images on the page."""
     if not req.url or not (req.url.startswith("http://") or req.url.startswith("https://")):
         raise HTTPException(status_code=400, detail="Valid http/https URL is required")
+    get_content_safety_service().assert_url_allowed(req.url, allow_safe_asset_rescue=True)
 
     engine = BrowserEngine(headless=req.headless, max_concurrent_tabs=3)
     try:
@@ -4495,6 +4541,7 @@ async def start_demonstration(req: DemonstrateRequest, background_tasks: Backgro
     """Mode 2 Step 2: Learns from positive & negative examples and Qwen ground-truth URLs."""
     if not req.url:
         raise HTTPException(status_code=400, detail="Valid URL required")
+    get_content_safety_service().assert_url_allowed(req.url, allow_safe_asset_rescue=True)
 
     session_id = f"demo_{abs(hash(req.url)) % 1000000}"
     _active_event_queues[session_id] = asyncio.Queue()
@@ -4832,6 +4879,7 @@ async def start_analysis(req: AnalyzeRequest):
     """
     if not req.url or not (req.url.startswith("http://") or req.url.startswith("https://")):
         raise HTTPException(status_code=400, detail="Valid http/https URL is required")
+    get_content_safety_service().assert_url_allowed(req.url, allow_safe_asset_rescue=True)
 
     session_id = f"sess_{int(time.time() * 1000) % 10000000}_{abs(hash(req.url)) % 10000}"
     _active_event_queues[session_id] = asyncio.Queue()
@@ -4905,6 +4953,7 @@ async def run_direct_scrape(req: DirectScrapeRequest):
     Direct scraper endpoint matching image_scout_agent/backend/server.py.
     Runs fast parallel surgical scout and returns all records directly.
     """
+    get_content_safety_service().assert_url_allowed(req.url, allow_safe_asset_rescue=True)
     scout = GeminiSurgicalScout()
     album = await scout.extract_album(
         url=req.url,
@@ -4943,6 +4992,10 @@ async def start_batch_analysis(req: BatchAnalyzeRequest):
     valid_urls = [u.strip() for u in req.urls if u.strip() and (u.strip().startswith("http://") or u.strip().startswith("https://"))]
     if not valid_urls:
         raise HTTPException(status_code=400, detail="At least one valid URL is required")
+    safety = get_content_safety_service()
+    if safety.is_enabled():
+        for u in valid_urls:
+            safety.assert_url_allowed(u, allow_safe_asset_rescue=True)
 
     spawned = []
     for u in valid_urls:
@@ -5461,6 +5514,8 @@ async def extract_yandex_preview_video(url: str) -> dict:
             logger.info(f"[YandexVideo] Resolving via yt-dlp target: {target_for_ytdlp}")
             try:
                 import yt_dlp
+                safety_yt = get_content_safety_service()
+                safety_yt.assert_url_allowed(target_for_ytdlp, allow_safe_asset_rescue=True)
                 raw_hdrs = _get_video_download_headers(target_for_ytdlp, target_for_ytdlp)
                 existing_cookie = raw_hdrs.get("Cookie") or raw_hdrs.get("cookie")
                 ydl_opts = {
@@ -5483,6 +5538,8 @@ async def extract_yandex_preview_video(url: str) -> dict:
                         return inf
 
                 info = await asyncio.to_thread(_ytdl_resolve)
+                if isinstance(info, dict):
+                    safety_yt.assert_ytdlp_info_allowed(info, url=target_for_ytdlp)
                 if captured_cookies:
                     cookie_str = "; ".join(f"{k}={v}" for k, v in captured_cookies.items())
                     for c_dom in get_cookie_domains_for_url(target_for_ytdlp):
@@ -6058,6 +6115,7 @@ async def _run_agent_task(session_id: str, req: AnalyzeRequest, semaphore: Optio
                         return inf
 
                 info = normalize_ytdlp_video_info(await asyncio.to_thread(_extract_ph), target_extract_url)
+                get_content_safety_service().assert_ytdlp_info_allowed(info or {}, url=target_extract_url)
                 if ph_cookies:
                     c_str = "; ".join(f"{k}={v}" for k, v in ph_cookies.items())
                     for c_dom in (cookie_domains or get_cookie_domains_for_url(req.url)):
@@ -7387,6 +7445,11 @@ async def sync_album_metadata_endpoint(session_id: str):
                 _completed_albums[session_id] = album
     if not album:
         raise HTTPException(status_code=404, detail="Album not found")
+    safety = get_content_safety_service()
+    if safety.is_enabled():
+        alb_dict = album.model_dump() if hasattr(album, "model_dump") else dict(album)
+        if safety.classify_album(alb_dict).is_nsfw:
+            raise_safe_mode_blocked("album_nsfw")
 
     album = sanitize_album_images(album)
     has_videos = any(getattr(img, "media_type", None) == "video" for img in album.images)
@@ -7731,6 +7794,11 @@ async def prewarm_album_thumbnails(session_id: str, background_tasks: Background
                 _completed_albums[session_id] = album
     if not album:
         raise HTTPException(status_code=404, detail="Album not found")
+    safety = get_content_safety_service()
+    if safety.is_enabled():
+        alb_dict = album.model_dump() if hasattr(album, "model_dump") else dict(album)
+        if safety.classify_album(alb_dict).is_nsfw:
+            raise_safe_mode_blocked("album_nsfw")
 
     async def _prewarm_worker(images_list: list):
         client = get_image_proxy_client()
@@ -8575,6 +8643,9 @@ async def save_extracted_video_to_gallery(req: SaveExtractedVideoRequest):
 
     m_vid = re.search(r"(?:viewkey=|video-|[?&]v=|youtu\.be/|/video/|/videos/|/(?:reel|reels|p|tv|shorts|embed|live)/)([a-zA-Z0-9_-]+)", vurl) or re.search(r"(?:viewkey=|video-|[?&]v=|youtu\.be/|/video/|/videos/|/(?:reel|reels|p|tv|shorts|embed|live)/)([a-zA-Z0-9_-]+)", source_page_url)
     vid_id = m_vid.group(1) if m_vid else (req.candidate_id or "")
+    safety = get_content_safety_service()
+    safety.assert_url_allowed(source_page_url, title=clean_title, allow_safe_asset_rescue=True)
+    safety.assert_url_allowed(vurl, title=clean_title, allow_safe_asset_rescue=True)
 
     target_folder_name = sanitize_folder_name(req.folder, default="Extraídos")
     target_folder = os.path.join(video_service.base_dir, target_folder_name)
@@ -8826,6 +8897,9 @@ async def _resolve_best_video_stream_with_meta(vid_id: str, page_url: str) -> Di
     """
     clean_id = (vid_id or "").replace("ep_", "").replace("vid_", "").replace("ph_", "")
     target_page = (page_url or "").strip()
+    safety = get_content_safety_service()
+    if target_page:
+        safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
 
     # If target_page is already a direct video file URL, return it directly
     if any(target_page.lower().split("?")[0].endswith(ext) for ext in (".mp4", ".webm", ".mov", ".m4v")):
@@ -8871,6 +8945,7 @@ async def _resolve_best_video_stream_with_meta(vid_id: str, page_url: str) -> Di
                         load_cookie_string_into_cookiejar(ydl.cookiejar, cookie_str, target_page)
                     return ydl.extract_info(target_page, download=False)
             info = normalize_ytdlp_video_info(await asyncio.to_thread(_ytdl_ph), target_page)
+            safety.assert_ytdlp_info_allowed(info or {}, url=target_page)
             formats = [f for f in info.get("formats", []) if f.get("ext") == "mp4" and f.get("url")]
             av_formats = [
                 f for f in formats
@@ -9039,6 +9114,7 @@ async def _resolve_best_video_stream_with_meta(vid_id: str, page_url: str) -> Di
                         load_cookie_string_into_cookiejar(ydl.cookiejar, cookie_str, target_page)
                     return ydl.extract_info(target_page, download=False)
             info = normalize_ytdlp_video_info(await asyncio.to_thread(_ytdl_generic), target_page)
+            safety.assert_ytdlp_info_allowed(info or {}, url=target_page)
             formats = [
                 f for f in info.get("formats", [])
                 if f.get("ext") == "mp4"
@@ -9528,6 +9604,8 @@ async def scan_page_for_videos_endpoint(req: ScanPageVideosRequest):
     target_url = normalize_incoming_scraper_url(req.url.strip())
     if not target_url or not (target_url.startswith("http://") or target_url.startswith("https://")):
         raise HTTPException(status_code=400, detail="Invalid URL.")
+    safety = get_content_safety_service()
+    safety.assert_url_allowed(target_url, allow_safe_asset_rescue=True)
 
     # Determine pagination limits
     # If max_items is None, 0, or negative, default to 5000 for complete playlist/category crawling
@@ -9562,6 +9640,7 @@ async def scan_page_for_videos_endpoint(req: ScanPageVideosRequest):
             page_count = 0
 
             while current_url and page_count < max_pages and len(scanned_items) < limit:
+                safety.assert_url_allowed(current_url, allow_safe_asset_rescue=True)
                 page_count += 1
                 visited_urls.add(current_url)
                 logger.info(f"[VideoScraper] Scanning page {page_count}/{max_pages}: {current_url}")
@@ -9569,6 +9648,9 @@ async def scan_page_for_videos_endpoint(req: ScanPageVideosRequest):
                 timeout_ms = 40000 if page_count == 1 else 25000
                 try:
                     await page.goto(current_url, wait_until="domcontentloaded", timeout=timeout_ms)
+                    safety.assert_html_allowed(current_url, await page.content())
+                except SafeModeBlockedError:
+                    raise
                 except Exception as nav_err:
                     logger.warning(f"Navigation to {current_url} encountered: {nav_err}. Continuing with current DOM state if available.")
 
@@ -9746,6 +9828,8 @@ async def scan_page_for_videos_endpoint(req: ScanPageVideosRequest):
                 "videos": final_videos
             }
 
+        except SafeModeBlockedError:
+            raise
         except Exception as exc:
             logger.error(f"Failed to scan page for videos at {target_url}: {exc}", exc_info=True)
             raise HTTPException(status_code=500, detail=f"Error scanning page videos: {str(exc)}")
@@ -9763,6 +9847,8 @@ async def scan_page_for_videos_stream_endpoint(req: ScanPageVideosRequest):
     target_url = normalize_incoming_scraper_url(req.url.strip())
     if not target_url or not (target_url.startswith("http://") or target_url.startswith("https://")):
         raise HTTPException(status_code=400, detail="Invalid URL.")
+    safety = get_content_safety_service()
+    safety.assert_url_allowed(target_url, allow_safe_asset_rescue=True)
 
     limit = req.max_items if (req.max_items is not None and req.max_items > 0) else 5000
     max_pages = req.max_pages if (req.max_pages is not None and req.max_pages > 0) else 50
@@ -9801,6 +9887,7 @@ async def scan_page_for_videos_stream_endpoint(req: ScanPageVideosRequest):
                     all_existing = []
 
                 while current_url and page_count < max_pages and len(scanned_items) < limit:
+                    safety.assert_url_allowed(current_url, allow_safe_asset_rescue=True)
                     page_count += 1
                     visited_urls.add(current_url)
                     logger.info(f"[VideoScraperStream] Crawling page {page_count}/{max_pages}: {current_url}")
@@ -9808,6 +9895,10 @@ async def scan_page_for_videos_stream_endpoint(req: ScanPageVideosRequest):
                     timeout_ms = 40000 if page_count == 1 else 25000
                     try:
                         await page.goto(current_url, wait_until="domcontentloaded", timeout=timeout_ms)
+                        safety.assert_html_allowed(current_url, await page.content())
+                    except SafeModeBlockedError as block_err:
+                        yield f"data: {json.dumps({'type': 'error', 'code': block_err.code, 'message': block_err.message})}\n\n"
+                        return
                     except Exception as nav_err:
                         logger.warning(f"Navigation to {current_url} encountered: {nav_err}. Continuing with current DOM state if available.")
 
@@ -10014,6 +10105,15 @@ async def batch_save_videos_endpoint(req: BatchSaveVideosRequest):
     """
     if not req.videos:
         raise HTTPException(status_code=400, detail="No videos selected for saving.")
+    safety = get_content_safety_service()
+    if safety.is_enabled():
+        for v_item in req.videos:
+            u_item = _unwrap_proxy_video_url(v_item.url)
+            u_stream = _unwrap_proxy_video_url(v_item.stream_url)
+            if u_item:
+                safety.assert_url_allowed(u_item, title=v_item.title or "", allow_safe_asset_rescue=True)
+            if u_stream:
+                safety.assert_url_allowed(u_stream, title=v_item.title or "", allow_safe_asset_rescue=True)
 
     target_folder_name = sanitize_folder_name(req.folder, default="Extraídos")
     target_folder = os.path.join(video_service.base_dir, target_folder_name)
@@ -10308,6 +10408,7 @@ async def open_videos_folder(req: Optional[OpenFolderRequest] = None):
 async def add_video_by_url(req: AddVideoUrlRequest):
     """Downloads a video from a direct URL or registers it as pure remote stream (no local disk)."""
     clean_title = req.title or "video_download"
+    get_content_safety_service().assert_url_allowed(req.url, title=clean_title, allow_safe_asset_rescue=True)
 
     # Se o usuário escolheu APENAS STREAM REMOTO (sem download local nem nuvem)
     if req.stream_only:
@@ -11530,6 +11631,9 @@ async def get_video_smart_highlight(video_id: str, force: bool = False, desired_
     """
     video = await asyncio.to_thread(video_service.get_video_by_id, video_id)
     if video:
+        safety = get_content_safety_service()
+        if safety.is_enabled() and safety.classify_video(video).is_nsfw:
+            raise_safe_mode_blocked("video_nsfw")
         highlight_data = await asyncio.to_thread(
             video_service.get_or_detect_smart_highlight, video_id, None, force, desired_window
         )
@@ -11549,6 +11653,9 @@ async def recompute_video_smart_highlight(video_id: str, desired_window: float =
     """
     video = await asyncio.to_thread(video_service.get_video_by_id, video_id)
     if video:
+        safety = get_content_safety_service()
+        if safety.is_enabled() and safety.classify_video(video).is_nsfw:
+            raise_safe_mode_blocked("video_nsfw")
         highlight_data = await asyncio.to_thread(
             video_service.get_or_detect_smart_highlight, video_id, None, True, desired_window
         )
@@ -12098,6 +12205,7 @@ async def multi_album_preview_album(req: MultiAlbumItemInput):
     u = (req.url or "").strip()
     if not u or not u.startswith("http"):
         raise HTTPException(status_code=400, detail="Invalid album URL.")
+    get_content_safety_service().assert_url_allowed(u, title=req.title or "", allow_safe_asset_rescue=True)
 
     preview_req = MultiAlbumItemInput(
         title=req.title or "Álbum",
@@ -12261,6 +12369,11 @@ async def multi_album_batch_save_to_library(req: MultiAlbumBatchSaveRequest):
     """Enfileira múltiplos álbuns selecionados para extração e salvamento direto na biblioteca com pasta designada (respeitando seleção individual de imagens)."""
     if not req.albums:
         raise HTTPException(status_code=400, detail="No albums selected.")
+    safety = get_content_safety_service()
+    if safety.is_enabled():
+        for alb in req.albums:
+            if alb.url:
+                safety.assert_url_allowed(alb.url.strip(), title=alb.title or "", allow_safe_asset_rescue=True)
 
     if req.strict_profile_selection:
         for alb in req.albums:
@@ -12334,6 +12447,11 @@ async def multi_album_batch_download_zip(
     """Extrai e compacta múltiplos álbuns em um ZIP unificado ou individual (respeitando seleção individual de imagens)."""
     if not req.albums:
         raise HTTPException(status_code=400, detail="No albums provided.")
+    safety = get_content_safety_service()
+    if safety.is_enabled():
+        for alb in req.albums:
+            if getattr(alb, "url", None):
+                safety.assert_url_allowed(alb.url.strip(), title=getattr(alb, "title", "") or "", allow_safe_asset_rescue=True)
 
     from .safe_downloader import safe_downloader, _sanitize_filename
 
@@ -12376,6 +12494,7 @@ async def multi_album_download_single_zip(
     """Extrai e baixa um único álbum em arquivo ZIP direto (suporta filtro de imagens selecionadas)."""
     if not url or not url.startswith("http"):
         raise HTTPException(status_code=400, detail="Invalid URL.")
+    get_content_safety_service().assert_url_allowed(url, title=title or "", allow_safe_asset_rescue=True)
 
     from .safe_downloader import safe_downloader, _sanitize_filename
 
@@ -12448,6 +12567,8 @@ async def _refresh_single_image_stream(img, default_page: Optional[str] = None) 
 
     if not target_url:
         return False, "No valid video URL or ID found in image"
+    safety = get_content_safety_service()
+    safety.assert_url_allowed(target_url, allow_safe_asset_rescue=True)
 
     raw_hdrs = _get_video_download_headers(target_url, target_url)
     cookie_str = raw_hdrs.get("Cookie") or raw_hdrs.get("cookie")
@@ -12477,6 +12598,9 @@ async def _refresh_single_image_stream(img, default_page: Optional[str] = None) 
 
     try:
         info = normalize_ytdlp_video_info(await asyncio.to_thread(_extract), target_url)
+        safety.assert_ytdlp_info_allowed(info or {}, url=target_url)
+    except SafeModeBlockedError:
+        raise
     except Exception as exc:
         return False, f"yt-dlp extraction error: {exc}"
 
@@ -12644,6 +12768,11 @@ async def _refresh_album_video_streams(album: Album) -> tuple[list, list]:
             for img in imgs:
                 failed.append({"id": str(img.id), "error": "No target URL could be identified"})
             continue
+        safety = get_content_safety_service()
+        if safety.is_enabled() and safety.classify_url(target_url, allow_safe_asset_rescue=True).is_nsfw:
+            for img in imgs:
+                failed.append({"id": str(img.id), "error": "Blocked while Safe Mode is active"})
+            continue
 
         raw_hdrs = _get_video_download_headers(target_url, target_url)
         cookie_str = raw_hdrs.get("Cookie") or raw_hdrs.get("cookie")
@@ -12672,6 +12801,7 @@ async def _refresh_album_video_streams(album: Album) -> tuple[list, list]:
 
         try:
             info = normalize_ytdlp_video_info(await asyncio.to_thread(_extract), target_url)
+            safety.assert_ytdlp_info_allowed(info or {}, url=target_url)
         except Exception as exc:
             for img in imgs:
                 failed.append({"id": str(img.id), "error": f"yt-dlp error: {exc}"})
@@ -12810,6 +12940,11 @@ async def refresh_album_streams_endpoint(session_id: str):
 
     if not album:
         raise HTTPException(status_code=404, detail="Album not found")
+    safety = get_content_safety_service()
+    if safety.is_enabled():
+        alb_dict = album.model_dump() if hasattr(album, "model_dump") else dict(album)
+        if safety.classify_album(alb_dict).is_nsfw:
+            raise_safe_mode_blocked("album_nsfw")
 
     async with _stream_refresh_semaphore:
         refreshed, failed = await _refresh_album_video_streams(album)
@@ -12903,6 +13038,11 @@ async def refresh_single_stream_endpoint(session_id: str, candidate_id: str):
 
     if not album:
         raise HTTPException(status_code=404, detail="Album not found")
+    safety = get_content_safety_service()
+    if safety.is_enabled():
+        alb_dict = album.model_dump() if hasattr(album, "model_dump") else dict(album)
+        if safety.classify_album(alb_dict).is_nsfw:
+            raise_safe_mode_blocked("album_nsfw")
 
     img = next((i for i in album.images if str(getattr(i, "candidate_id", "")) == candidate_id or str(getattr(i, "id", "")) == candidate_id), None)
     if not img and candidate_id.startswith("real-img-"):
@@ -12976,6 +13116,16 @@ async def renew_video_streams_endpoint(req: Optional[VideoRenewStreamsRequest] =
 
     if not target_ids:
         return {"success": True, "refreshed": 0, "failed": 0, "deleted_on_source": 0, "details": {"refreshed": [], "failed": []}}
+
+    safety = get_content_safety_service()
+    if safety.is_enabled():
+        cmap = _load_creator_folder_map()
+        target_ids = [
+            vid for vid in target_ids
+            if not safety.classify_video(v_meta[vid], creator_folder_map=cmap).is_nsfw
+        ]
+        if not target_ids:
+            return {"success": True, "refreshed": 0, "failed": 0, "deleted_on_source": 0, "details": {"refreshed": [], "failed": []}}
 
     original_entries = {vid: dict(v_meta[vid]) for vid in target_ids}
     refreshed = []

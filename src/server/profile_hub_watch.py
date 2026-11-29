@@ -8,6 +8,7 @@ from fastapi import APIRouter,HTTPException,Query
 from .profile_hub_execution import https_url,ExecutionError
 from .profile_hub_comment_sources import html_comment_source
 from .profile_hub_watch_sources import html_watch_data,youtube_watch_data
+from .content_safety_service import SafeModeBlockedError, get_content_safety_service
 
 
 def _watch_source(url):
@@ -104,6 +105,8 @@ async def _read_watch_data(url):
             data=await asyncio.to_thread(youtube_watch_data,video_id,html)
             await _enrich_watch_audience(None,data.get('details'))
             return data
+    except SafeModeBlockedError:
+        raise
     except (TimeoutError,httpx.TimeoutException) as exc:raise HTTPException(504,detail={'code':'watch_timeout'}) from exc
     except Exception as exc:
         if getattr(exc,'status',None)==504:
@@ -112,6 +115,8 @@ async def _read_watch_data(url):
 
 
 async def read_watch_data(url):
+    safety=get_content_safety_service()
+    safety.assert_url_allowed(url,allow_safe_asset_rescue=True)
     try:safe=https_url(url)
     except (ValueError,ExecutionError) as exc:raise HTTPException(422,detail={'code':'invalid_watch_source'}) from exc
     entry=_pending.get(safe)
@@ -136,13 +141,25 @@ async def get_related_videos(url:str=Query(min_length=1,max_length=4096)):
     if data is not None and data.get('related_supported') is False:
         return {'status':'unsupported','source_url':https_url(url),'videos':[],'complete':False}
     if data is not None and not data['related_present']:raise HTTPException(502,detail={'code':'related_not_confirmed'})
+    safety=get_content_safety_service()
+    videos=data['videos'] if data is not None else []
+    if safety.is_enabled():
+        videos=[v for v in videos if not safety.classify_library_item(v).is_nsfw]
     return {'status':'unsupported' if data is None else 'ready','source_url':https_url(url),
-        'videos':data['videos'] if data is not None else [],'complete':False}
+        'videos':videos,'complete':False}
 
 
 @router.get('/video-details')
 async def get_video_details(url:str=Query(min_length=1,max_length=4096)):
     data=await read_watch_data(url)
+    if data is not None and get_content_safety_service().is_enabled():
+        details=data.get('details') or {}
+        get_content_safety_service().assert_url_allowed(
+            url,
+            title=str(details.get('title') or ''),
+            tags=[str(t) for t in (details.get('tags') or []) if t],
+            allow_safe_asset_rescue=True,
+        )
     fields={key:None for key in ('title','description','author_name','author_url','author_avatar_url','audience_count_text','audience_kind','reaction_kind','like_count','dislike_count','comment_count','upload_date','view_count_text')}
     fields['artists']=[]
     fields['tags']=[]

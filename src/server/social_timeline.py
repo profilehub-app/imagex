@@ -16,6 +16,9 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from playwright.async_api import Error, Page, TimeoutError, async_playwright
 from pydantic import BaseModel, Field
 
+from .content_safety_service import SafeModeBlockedError, get_content_safety_service
+from .content_safety_signals import score_metadata_heuristics
+
 
 X_HOME = "https://x.com/home"
 X_EXPLORE = "https://x.com/explore"
@@ -158,6 +161,7 @@ READ_TIMELINE = r"""() => {
       ...author(node, source.handle),
       text: textWithEmoji(owned('[data-testid="tweetText"]')[0]),
       date: stamp?.dateTime || '',
+      isSensitive: Boolean(sensitive),
       photos: unique(media),
       video: cdn(video?.currentSrc || video?.src || video?.getAttribute('src'), ['video.twimg.com'])
         || cdn(video?.querySelector('source')?.src || video?.querySelector('source')?.getAttribute('src'), ['video.twimg.com']),
@@ -235,6 +239,10 @@ READ_TIMELINE = r"""() => {
     const headerBlock = main.querySelector('h2[role="heading"]')?.parentElement?.innerText || '';
     const postsMatch = headerBlock.match(/(\d+(?:[.,]\d+)?\s*(?:[KMB]|mil|mi|bi)?)\s*(?:posts?|tweets?|publica)/i);
     const isFollowing = Boolean(main.querySelector('[data-testid$="-unfollow"]'));
+    const profileSensitive = Boolean(
+      main.querySelector('[data-testid="empty_state_button_text"], [data-testid="caution_sensitive_profile"]')
+      || /caution:\s*this\s+account\s+is\s+temporarily\s+restricted|media\s+that\s+may\s+be\s+sensitive/i.test(main.innerText || '')
+    );
     profile = {
       handle: handlePart,
       name: displayName,
@@ -242,6 +250,7 @@ READ_TIMELINE = r"""() => {
       banner: bannerUrl,
       verified,
       isFollowing,
+      isSensitive: profileSensitive,
       bio: value(main, '[data-testid="UserDescription"]'),
       location: value(main, '[data-testid="UserLocation"]'),
       website: value(main, '[data-testid="UserUrl"]'),
@@ -277,6 +286,9 @@ class Feed:
     background_only: bool = False
     ready: bool = False
     seen: set[str] = field(default_factory=set)
+    sensitive_ids: set[str] = field(default_factory=set)
+    profile_sensitive: bool = False
+    listener_attached: bool = False
     # Keep the last batch for idempotent retries of a request that reached the browser.
     offset: int = 0
     batch: dict | None = None
@@ -336,7 +348,55 @@ class SocialTimeline:
         self.context = None
         self.feeds.clear()
 
+    def _attach_safety_response_listener(self, feed: Feed) -> None:
+        if feed.listener_attached:
+            return
+        feed.listener_attached = True
+
+        def _walk_gql(node):
+            if isinstance(node, list):
+                for item in node:
+                    _walk_gql(item)
+                return
+            if not isinstance(node, dict):
+                return
+            legacy = node.get("legacy") if isinstance(node.get("legacy"), dict) else None
+            if legacy:
+                if legacy.get("possibly_sensitive") is True:
+                    tid = str(node.get("rest_id") or legacy.get("id_str") or "").strip()
+                    if tid:
+                        feed.sensitive_ids.add(tid)
+                interstitial = str(legacy.get("profile_interstitial_type") or "").strip().lower()
+                if interstitial in ("sensitive_media", "offensive_profile_content"):
+                    feed.profile_sensitive = True
+            for v in node.values():
+                if isinstance(v, (dict, list)):
+                    _walk_gql(v)
+
+        async def _on_response(resp):
+            try:
+                if "/i/api/graphql/" not in (resp.url or ""):
+                    return
+                ctype = (resp.headers.get("content-type") or "").lower()
+                if "json" not in ctype:
+                    return
+                data = await resp.json()
+                _walk_gql(data)
+            except Exception:
+                pass
+
+        feed.page.on("response", lambda resp: asyncio.create_task(_on_response(resp)))
+
     async def open_feed(self, feed: Feed):
+        safety = get_content_safety_service()
+        if safety.is_enabled():
+            safety.assert_source_allowed("x")
+            if feed.scope == "profile" and feed.handle:
+                if safety.classify_creator({"handle": feed.handle, "source": "x", "url": f"https://x.com/{feed.handle}"}).is_nsfw:
+                    raise SafeModeBlockedError("creator_override")
+            elif feed.scope == "post" and feed.handle and feed.post_id:
+                safety.assert_url_allowed(f"https://x.com/{feed.handle}/status/{feed.post_id}", source_id="x")
+        self._attach_safety_response_listener(feed)
         page = feed.page
         if feed.scope == "post":
             await page.goto(
@@ -412,6 +472,8 @@ class SocialTimeline:
             if source.path.startswith(("/i/flow/login", "/login")):
                 feed.ready = False
                 return "login_required", 0
+            safety = get_content_safety_service()
+            safe_locked = safety.is_enabled()
             snapshot = await page.evaluate(READ_TIMELINE)
             if snapshot.get("profile"):
                 prof = snapshot["profile"]
@@ -422,21 +484,42 @@ class SocialTimeline:
                     }
                 else:
                     last_profile = prof
+            if safe_locked and (feed.profile_sensitive or (last_profile and last_profile.get("isSensitive"))):
+                last_profile = None
+                return "ok", 0
             for tr in snapshot.get("trends") or []:
                 topic = (tr or {}).get("topic")
+                if safe_locked and topic and score_metadata_heuristics(title=str(topic))[0]:
+                    continue
                 if topic and topic.lower() not in trend_map:
                     trend_map[topic.lower()] = tr
             for rp in snapshot.get("relevantPeople") or []:
+                if safe_locked and safety.classify_creator({**(rp or {}), "source": "x"}).is_nsfw:
+                    continue
                 h = ((rp or {}).get("handle") or "").lower()
                 if h and h not in relevant_map:
                     relevant_map[h] = rp
             if feed.scope == "search" and feed.search_tab == "top":
                 for rp in snapshot.get("accounts") or []:
+                    if safe_locked and safety.classify_creator({**(rp or {}), "source": "x"}).is_nsfw:
+                        continue
                     h = ((rp or {}).get("handle") or "").lower()
                     if h and h not in relevant_map:
                         relevant_map[h] = rp
             added = 0
             for raw_item in snapshot[items_key]:
+                if safe_locked:
+                    if items_key == "accounts":
+                        if safety.classify_creator({**raw_item, "source": "x"}).is_nsfw:
+                            continue
+                    else:
+                        tid_str = str(raw_item.get("id") or "")
+                        if (
+                            raw_item.get("isSensitive")
+                            or tid_str in feed.sensitive_ids
+                            or safety.classify_library_item({**raw_item, "platform": "x"}).is_nsfw
+                        ):
+                            continue
                 item = (
                     {**raw_item, "isFollowing": raw_item.get("isFollowing", True)}
                     if feed.scope in ("following", "accounts")
@@ -603,6 +686,14 @@ def social_timeline_router(service: SocialTimeline) -> APIRouter:
             query.searchQuery = query.searchQuery.strip()
             if not query.searchQuery:
                 raise HTTPException(422, "invalid_search")
+        safety = get_content_safety_service()
+        if safety.is_enabled():
+            safety.assert_source_allowed("x")
+            if query.scope == "profile" and query.handle:
+                if safety.classify_creator({"handle": query.handle, "source": "x", "url": f"https://x.com/{query.handle}"}).is_nsfw:
+                    raise SafeModeBlockedError("creator_override")
+            elif query.scope == "post" and query.handle and query.postId:
+                safety.assert_url_allowed(f"https://x.com/{query.handle}/status/{query.postId}", source_id="x")
         response.headers["Cache-Control"] = "no-store"
         try:
             return await service.batch(query, offset)

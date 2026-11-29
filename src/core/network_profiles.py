@@ -123,8 +123,18 @@ def get_canonical_performer_routes() -> List[str]:
     return [_b64d(r) for r in _CANONICAL_ROUTES_B64]
 
 
+def _is_safe_mode_enabled() -> bool:
+    try:
+        from ..server.content_safety_service import get_content_safety_service
+        return get_content_safety_service().is_enabled()
+    except Exception:
+        return False
+
+
 def get_preseeded_domain_cookies() -> List[Dict[str, str]]:
     """Returns pre-registered cookie list for Playwright context."""
+    if _is_safe_mode_enabled():
+        return []
     result: List[Dict[str, str]] = []
     for host_b64, ck_list in _PRESEEDED_COOKIE_ENTRIES_B64:
         dom = f".{_b64d(host_b64)}"
@@ -135,6 +145,8 @@ def get_preseeded_domain_cookies() -> List[Dict[str, str]]:
 
 def get_preseeded_session_cookies() -> Dict[str, str]:
     """Returns cookie dictionary for requests.Session in background threads."""
+    if _is_safe_mode_enabled():
+        return {}
     cookies = {
         "ageverif_accepted": "T",
         "age_verified": "1",
@@ -151,6 +163,8 @@ def get_preseeded_session_cookies() -> Dict[str, str]:
 
 def get_domain_specific_cookies(netloc: str) -> List[Dict[str, str]]:
     """Generates specific cookies if host belongs to a registered provider."""
+    if _is_safe_mode_enabled():
+        return []
     res = []
     for host_b64, ck_list in _PRESEEDED_COOKIE_ENTRIES_B64:
         h = _b64d(host_b64)
@@ -162,6 +176,8 @@ def get_domain_specific_cookies(netloc: str) -> List[Dict[str, str]]:
 
 def get_domain_specific_headers(url: str, netloc: str) -> Dict[str, str]:
     """Returns additional HTTP headers for specific hosts requiring fixed cookies."""
+    if _is_safe_mode_enabled():
+        return {}
     hdrs = {}
     h_b = _b64d(_DEDICATED_PROVIDER_B["host_match"])
     if h_b in netloc:

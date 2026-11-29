@@ -25,6 +25,7 @@ from .profile_hub_avatar_extractors import (
 )
 from .profile_hub_execution_runtime import PublicHTTPSHttpxTransport
 from .profile_hub_providers import canonicalize_profile_url, resolve_provider
+from .content_safety_service import get_content_safety_service
 
 MAX_AVATAR_BATCH_SIZE = 24
 MAX_AVATAR_HTML_BYTES = 2 * 1024 * 1024
@@ -278,6 +279,18 @@ async def _resolve_single_canonical(canonical_url: str, *, force: bool = False) 
 
 async def resolve_single_avatar(raw_url: str, *, force: bool = False) -> dict:
     """Resolve one profile URL safely and preserve caller-supplied `url`."""
+    safety = get_content_safety_service()
+    if safety.is_enabled() and safety.classify_url(raw_url, allow_safe_asset_rescue=True).is_nsfw:
+        return {
+            "url": raw_url,
+            "canonical_url": None,
+            "provider": "blocked",
+            "status": "blocked",
+            "avatar_url": None,
+            "confirmed_empty": False,
+            "cached": False,
+            "error_code": "safe_mode_blocked",
+        }
     canonical = canonicalize_profile_url(raw_url)
     if not canonical:
         return {
@@ -327,4 +340,5 @@ async def get_resolve_single_avatar(
     url: str = Query(min_length=1, max_length=4096),
     force: bool = False,
 ):
+    get_content_safety_service().assert_url_allowed(url, allow_safe_asset_rescue=True)
     return await resolve_single_avatar(url, force=force)

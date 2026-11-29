@@ -18,8 +18,13 @@ from PIL import Image, UnidentifiedImageError
 
 from .profile_directory_transport import DEFAULT_TRANSPORT_HEADERS, DirectoryFetchError, directory_pool
 from .profile_hub_execution import https_url
+from .content_safety_service import get_content_safety_service
 
 router = APIRouter()
+
+
+def clear_site_icon_cache() -> None:
+    _cache.clear()
 
 # These limits bound untrusted remote HTML/images, redirects, memory and work;
 # they are transport safeguards, not source-specific or product limits.
@@ -261,6 +266,7 @@ async def site_icon(request: Request, origin: str = Query(..., max_length=4096))
         normalized = _checked_origin(origin)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="invalid_origin") from exc
+    get_content_safety_service().assert_url_allowed(normalized, allow_safe_asset_rescue=True)
     lookup = asyncio.create_task(_icon_for(normalized))
     disconnected = asyncio.create_task(_watch_disconnect(request))
     try:

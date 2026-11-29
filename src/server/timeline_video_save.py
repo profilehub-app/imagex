@@ -17,6 +17,7 @@ from .profile_hub_execution import ExecutionError, https_url
 from .profile_directory_manifest import recognize_profile_input
 from .profile_hub_providers import resolve_provider
 from .profile_directory_transport import directory_pool
+from .content_safety_service import get_content_safety_service
 from src.core.network_profiles import codec_compatibility_rank
 
 
@@ -72,6 +73,8 @@ def select_playable_format(info):
 async def resolve_progressive_video(video_id, page_url, get_headers, load_cookies):
     """Resolve with existing source headers/cookies, never download media."""
     import yt_dlp
+    safety = get_content_safety_service()
+    safety.assert_url_allowed(page_url, allow_safe_asset_rescue=True)
     headers = get_headers(page_url, page_url)
     cookies = headers.get('Cookie') or headers.get('cookie')
     headers = {key: value for key, value in headers.items()
@@ -85,6 +88,7 @@ async def resolve_progressive_video(video_id, page_url, get_headers, load_cookie
                 load_cookies(ydl.cookiejar, cookies, page_url)
             return ydl.extract_info(page_url, download=False)
     info = await asyncio.to_thread(extract)
+    safety.assert_ytdlp_info_allowed(info or {}, url=page_url)
     try:
         return select_playable_format(info)
     except ExecutionError:
@@ -332,6 +336,9 @@ class TimelineVideoSaver:
 
     async def save(self, item):
         self.validate(item)
+        safety = get_content_safety_service()
+        safety.assert_url_allowed(item.video_url, title=getattr(item, "title", "") or "", allow_safe_asset_rescue=True)
+        safety.assert_url_allowed(item.profile_url, title=getattr(item, "profile_name", "") or "", allow_safe_asset_rescue=True)
         source_key, profile_key = video_identity(item.video_url), identity_url(item.profile_url)
         if not source_key:
             raise ExecutionError('unsupported_media_route')

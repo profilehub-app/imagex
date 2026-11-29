@@ -22,6 +22,8 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .content_safety_service import get_content_safety_service
+
 
 class ExecutionError(ValueError):
     def __init__(self, code: str, *, details: dict | None = None):
@@ -290,6 +292,14 @@ class ExecutionCoordinator:
         self.resolution_semaphore = asyncio.Semaphore(2)
 
     async def confirm(self, request: ConfirmExecution):
+        safety = get_content_safety_service()
+        if safety.is_enabled():
+            for prof in request.profiles:
+                safety.assert_url_allowed(prof.profile_url, allow_safe_asset_rescue=True)
+                for item in prof.items:
+                    safety.assert_url_allowed(item.url, title=getattr(item, "title", "") or "", allow_safe_asset_rescue=True)
+                    if getattr(item, "collection_url", None):
+                        safety.assert_url_allowed(item.collection_url, allow_safe_asset_rescue=True)
         self.port.validate(request)  # Pure validation, before committing ANY work.
         key = str(request.request_id)
         data = request.model_dump(mode='json')

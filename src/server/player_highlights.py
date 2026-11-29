@@ -19,6 +19,8 @@ from typing import Callable
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from .content_safety_service import SafeModeBlockedError, get_content_safety_service
+
 ANALYZED_METHODS = frozenset({"yt_dlp_heatmap", "fast_resampled_audio_crescendo"})
 RETRY_SECONDS = 5 * 60  # Avoid repeated analysis of silent/unavailable media.
 
@@ -159,14 +161,21 @@ def player_highlight_router(service: PlayerHighlightService):
 
     @router.post("/api/player-highlights/resolve")
     async def resolve_highlights(body: HighlightRequest):
+        safety = get_content_safety_service()
+        if safety.is_enabled():
+            vid = service.load_video(body.video_id)
+            if isinstance(vid, dict) and safety.classify_video(vid).is_nsfw:
+                raise SafeModeBlockedError("video_nsfw")
         return await service.resolve(body.video_id)
 
     @router.post('/api/player-highlights/resolve-source')
     async def resolve_source_highlights(body: SourceHighlightRequest):
+        get_content_safety_service().assert_url_allowed(body.source_url, allow_safe_asset_rescue=True)
         try:
             canonical = analysis_source_url(body.source_url)
         except ValueError as error:
             raise HTTPException(422, detail={'code':'invalid_analysis_source'}) from error
+        get_content_safety_service().assert_url_allowed(canonical, allow_safe_asset_rescue=True)
         identity = 'source:' + hashlib.sha256(canonical.encode()).hexdigest()
         return await service.resolve(identity, source_record={'source_url':canonical})
 

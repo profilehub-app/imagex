@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 from ..core import runtime_paths
 from . import connector_registry
 from . import profile_favorites_service
+from .content_safety_service import get_content_safety_service
 
 _DEFAULT_INTEGRATED_SOURCES_PATH = runtime_paths.get_app_base_dir() / "data" / "integrated_sources.json"
 _STORAGE_LOCK = threading.Lock()
@@ -278,7 +279,26 @@ def _read_locked(path: Path) -> list[dict[str, Any]]:
 def load_integrated_sources() -> list[dict[str, Any]]:
     path = get_integrated_sources_path()
     with _STORAGE_LOCK:
-        return _read_locked(path)
+        rows = _read_locked(path)
+    safety = get_content_safety_service()
+    safe_locked = safety.is_enabled()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        verdict = safety.classify_source(row["id"], domains=tuple(row.get("domains") or ()))
+        if safe_locked and verdict.is_nsfw:
+            continue
+        out.append(
+            {
+                **row,
+                "contentSafety": {
+                    "isNsfw": verdict.is_nsfw,
+                    "source": verdict.source,
+                    "reason": verdict.reason,
+                    "override": verdict.explicit_state,
+                },
+            }
+        )
+    return out
 
 
 def get_integrated_source_ids() -> set[str]:
@@ -286,18 +306,31 @@ def get_integrated_source_ids() -> set[str]:
 
 
 def list_supported_integration_catalog() -> list[dict[str, Any]]:
+    safety = get_content_safety_service()
+    safe_locked = safety.is_enabled()
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for item in _builtin_lookup().values():
         seen.add(item["id"])
+        domains = list(item["domains"])
+        verdict = safety.classify_source(item["id"], domains=tuple(domains))
+        if safe_locked and verdict.is_nsfw:
+            continue
         out.append(
             {
                 "id": item["id"],
                 "displayName": item["displayName"],
                 "originUrl": item["originUrl"],
-                "domains": list(item["domains"]),
+                "domains": domains,
                 "kind": item["kind"],
                 "iconKind": item["iconKind"],
+                "contentRating": connector_registry.get_content_rating_for_source(item["id"]),
+                "contentSafety": {
+                    "isNsfw": verdict.is_nsfw,
+                    "source": verdict.source,
+                    "reason": verdict.reason,
+                    "override": verdict.explicit_state,
+                },
             }
         )
     for conn in (
@@ -308,6 +341,9 @@ def list_supported_integration_catalog() -> list[dict[str, Any]]:
         if conn.id in seen:
             continue
         seen.add(conn.id)
+        verdict = safety.classify_source(conn.id, domains=tuple(conn.domains))
+        if safe_locked and verdict.is_nsfw:
+            continue
         out.append(
             {
                 "id": conn.id,
@@ -316,6 +352,13 @@ def list_supported_integration_catalog() -> list[dict[str, Any]]:
                 "domains": list(conn.domains),
                 "kind": "connector",
                 "iconKind": getattr(conn, "icon_kind", "connector"),
+                "contentRating": getattr(conn, "content_rating", "auto"),
+                "contentSafety": {
+                    "isNsfw": verdict.is_nsfw,
+                    "source": verdict.source,
+                    "reason": verdict.reason,
+                    "override": verdict.explicit_state,
+                },
             }
         )
     return out
@@ -408,11 +451,15 @@ def resolve_integration_url(raw_url: str) -> dict[str, Any]:
             "reason": "invalid_url",
         }
 
+    safety = get_content_safety_service()
+    safety.assert_url_allowed(normalized)
+
     parsed = urlparse(normalized)
     host = _clean_host(parsed.netloc)
 
     adapter = connector_registry.native_adapter_for_url(normalized)
     if adapter is not None:
+        safety.assert_source_allowed(adapter.id, domains=tuple(adapter.domains))
         level, handle = _extract_profile_hint(adapter.id, normalized)
         if level == "network" and any(pattern.fullmatch(parsed.path) for pattern in adapter.profile_paths):
             segments = [part for part in parsed.path.split("/") if part]
@@ -424,6 +471,7 @@ def resolve_integration_url(raw_url: str) -> dict[str, Any]:
         }
     connector = connector_registry.find_connector_for_url(normalized)
     if connector is not None:
+        safety.assert_source_allowed(connector.id, domains=tuple(connector.domains))
         level, handle = _extract_profile_hint(connector.id, normalized, connector=connector)
         return {
             "ok": True,
@@ -442,6 +490,7 @@ def resolve_integration_url(raw_url: str) -> dict[str, Any]:
 
     for entry in _BUILTIN_PLATFORMS:
         if any(_host_matches_domain(host, domain) for domain in entry["domains"]):
+            safety.assert_source_allowed(entry["id"], domains=tuple(entry["domains"]))
             level, handle = _extract_profile_hint(entry["id"], normalized)
             return {
                 "ok": True,

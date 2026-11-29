@@ -22,6 +22,8 @@ import httpx
 from selectolax.lexbor import LexborHTMLParser
 
 from . import connector_registry
+from .content_safety_service import SafeModeBlockedError, get_content_safety_service
+from .content_safety_signals import inspect_html_safety, score_metadata_heuristics
 
 _CONNECTOR_WRITE_LOCK = threading.Lock()
 _MAX_FETCH_BYTES = 2 * 1024 * 1024
@@ -378,6 +380,9 @@ def synthesize_descriptor_from_html(
     card_selector, image_anchors, duration_cards = _infer_card_selector(root_tree)
 
     combined_html = f"{root_html}\n{target_html or ''}"
+    html_sig = inspect_html_safety(combined_html, url=normalized_url)
+    heur_hit, _ = score_metadata_heuristics(url=normalized_url, title=display_name)
+    inferred_rating = "nsfw" if (html_sig.is_nsfw or heur_hit) else "auto"
     has_video_tag = bool(
         root_tree.css_first("video, video source") is not None
         or target_tree.css_first("video, video source") is not None
@@ -418,6 +423,7 @@ def synthesize_descriptor_from_html(
             "accentColor": accent_color,
             "enabled": True,
             "autoDiscovered": True,
+            "contentRating": inferred_rating,
             "iconKind": "video_portal",
             "catalogModes": ["videos", "popular", "recent"],
             "defaultCategory": "recent",
@@ -483,6 +489,7 @@ def synthesize_descriptor_from_html(
             "baseUrl": origin,
             "domains": [clean_domain],
             "autoDiscovered": True,
+            "contentRating": inferred_rating,
             "iconKind": "forum_board",
             "catalogModes": ["albums", "videos", "posts", "recent"],
             "defaultCategory": "albums",
@@ -513,6 +520,7 @@ def synthesize_descriptor_from_html(
         "baseUrl": origin,
         "domains": [clean_domain],
         "autoDiscovered": True,
+        "contentRating": inferred_rating,
         "iconKind": "gallery_catalog",
         "rootMode": "category_first",
         "catalogModes": ["popular", "recent", "albums"],
@@ -588,6 +596,8 @@ def upsert_local_connector(bundle_key: str, descriptor: dict[str, Any]) -> dict[
 def list_local_connectors_summary() -> list[dict[str, Any]]:
     path = connector_registry.get_writable_connectors_path()
     data = _read_raw_connectors_file(path)
+    safety = get_content_safety_service()
+    safe_locked = safety.is_enabled()
     out: list[dict[str, Any]] = []
     kind_map = {
         "catalogs": "gallery_catalog",
@@ -600,15 +610,26 @@ def list_local_connectors_summary() -> list[dict[str, Any]]:
             sid = str(row.get("id") or "").strip().lower()
             if not sid:
                 continue
+            domains = list(row.get("domains") or [])
+            verdict = safety.classify_source(sid, domains=tuple(domains))
+            if safe_locked and verdict.is_nsfw:
+                continue
             out.append(
                 {
                     "id": sid,
                     "displayName": str(row.get("displayName") or sid),
                     "archetype": kind_map[key],
                     "bundleKey": key,
-                    "domains": list(row.get("domains") or []),
+                    "domains": domains,
                     "origin": str(row.get("canonicalOrigin") or row.get("baseUrl") or ""),
                     "autoDiscovered": bool(row.get("autoDiscovered", False)),
+                    "contentRating": str(row.get("contentRating") or "auto"),
+                    "contentSafety": {
+                        "isNsfw": verdict.is_nsfw,
+                        "source": verdict.source,
+                        "reason": verdict.reason,
+                        "override": verdict.explicit_state,
+                    },
                 }
             )
     return out
@@ -741,6 +762,9 @@ async def autodiscover_connector_for_url(
     if err or not normalized:
         return {"ok": False, "reason": err or "invalid_url"}
 
+    safety = get_content_safety_service()
+    safety.assert_url_allowed(normalized)
+
     parsed = urlsplit(normalized)
     origin_url = f"{parsed.scheme}://{parsed.netloc}/"
     need_target = parsed.path not in ("", "/") or bool(parsed.query)
@@ -778,11 +802,16 @@ async def autodiscover_connector_for_url(
                         raise
             if not root_html and target_html:
                 root_html = target_html
+    except SafeModeBlockedError:
+        raise
     except Exception:
         return {"ok": False, "reason": "unreachable_origin", "targetUrl": normalized}
 
     if not root_html.strip() and not (target_html or "").strip():
         return {"ok": False, "reason": "unsupported_domain", "targetUrl": normalized}
+    sig = safety.inspect_and_record_html(normalized, f"{root_html}\n{target_html or ''}")
+    if safety.is_enabled() and sig.is_nsfw:
+        raise SafeModeBlockedError(sig.reason)
     ytdlp_ok = check_ytdlp_runtime_support(normalized)
     synthesized = synthesize_descriptor_from_html(
         normalized_url=normalized,
@@ -791,9 +820,17 @@ async def autodiscover_connector_for_url(
         ytdlp_supported=ytdlp_ok,
     )
     if synthesized is None:
+        if safety.is_enabled() and safety.get_policies().strict_unrated_connectors:
+            raise SafeModeBlockedError("strict_unrated_connector")
         return {"ok": False, "reason": "unsupported_domain", "targetUrl": normalized}
 
     bundle_key, descriptor, level, suggested_handle = synthesized
+    rating = str(descriptor.get("contentRating") or "auto")
+    if safety.is_enabled():
+        if rating == "nsfw":
+            raise SafeModeBlockedError("connector_nsfw")
+        if rating == "auto" and safety.get_policies().strict_unrated_connectors:
+            raise SafeModeBlockedError("strict_unrated_connector")
     upsert_local_connector(bundle_key, descriptor)
     return {
         "ok": True,

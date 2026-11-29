@@ -13,6 +13,7 @@ from selectolax.lexbor import LexborHTMLParser
 from .profile_hub_execution import https_url
 from .profile_hub_execution_runtime import PublicHTTPSHttpxTransport
 from .profile_directory_transport import DEFAULT_TRANSPORT_HEADERS, REQUEST_TIMEOUT, DirectoryFetchError
+from .content_safety_service import SafeModeBlockedError, get_content_safety_service
 
 router = APIRouter()
 # Source-page lookups share two slots; media bytes still use the existing proxy.
@@ -46,6 +47,7 @@ def gif_video_from_page(html, page_url):
 
 
 async def read_gif_video(url):
+    get_content_safety_service().assert_url_allowed(url, allow_safe_asset_rescue=True)
     _, safe = gif_source_identity(url)
     # Import the bounded reader only when invoked, keeping router imports acyclic.
     from .profile_hub_recent import fetch_recent_html
@@ -59,12 +61,15 @@ async def read_gif_video(url):
 
 @router.get('/gif-stream')
 async def gif_stream(url: str):
+    get_content_safety_service().assert_url_allowed(url, allow_safe_asset_rescue=True)
     try:
         _, safe = gif_source_identity(url)
     except ValueError as error:
         raise HTTPException(422,detail={'code':'invalid_gif_source'}) from error
     try:
         media = await read_gif_video(safe)
+    except SafeModeBlockedError:
+        raise
     except (ValueError, httpx.HTTPError, httpcore.NetworkError, httpcore.ProtocolError,
             httpcore.TimeoutException, DirectoryFetchError, OSError, TimeoutError) as error:
         raise HTTPException(502,detail={'code':'gif_source_unavailable'}) from error

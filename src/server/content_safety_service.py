@@ -1265,6 +1265,103 @@ class ContentSafetyService:
             return SafetyVerdict(True, "heuristic", h_reason, "auto")
         return SafetyVerdict(False, "safe", "safe", "auto")
 
+    def _emit_blocked_event(self, reason: str, entity_kind: str = "request") -> None:
+        evt = {
+            "type": "blocked",
+            "enabled": True,
+            "revision": self.get_revision(),
+            "reason": str(reason or "safe_mode"),
+            "entityKind": entity_kind,
+        }
+        with self._lock:
+            subs = list(self._event_subscribers)
+        for loop, queue in subs:
+            try:
+                if not loop.is_closed():
+                    loop.call_soon_threadsafe(queue.put_nowait, dict(evt))
+            except Exception:
+                pass
+
+    def assert_url_allowed(
+        self,
+        url: str,
+        *,
+        source_id: str = "",
+        title: str = "",
+        tags: list[str] | None = None,
+        allow_safe_asset_rescue: bool = False,
+    ) -> None:
+        if not self.is_enabled():
+            return
+        verdict = self.classify_url(
+            url,
+            source_id=source_id,
+            title=title,
+            tags=tags,
+            allow_safe_asset_rescue=allow_safe_asset_rescue,
+        )
+        if verdict.is_nsfw:
+            self._emit_blocked_event(verdict.reason, "url")
+            raise SafeModeBlockedError(verdict.reason)
+
+    def assert_source_allowed(
+        self,
+        source_id: str,
+        *,
+        domains: tuple[str, ...] = (),
+    ) -> None:
+        if not self.is_enabled():
+            return
+        verdict = self.classify_source(source_id, domains=domains)
+        if verdict.is_nsfw:
+            self._emit_blocked_event(verdict.reason, "source")
+            raise SafeModeBlockedError(verdict.reason)
+
+    def assert_html_allowed(
+        self,
+        url: str,
+        html: str,
+        *,
+        headers: dict[str, str] | None = None,
+        source_id: str = "",
+    ) -> HtmlSafetySignal:
+        sig = self.inspect_and_record_html(url, html, headers=headers, source_id=source_id)
+        if not self.is_enabled():
+            return sig
+        if self.is_url_rescued_by_safe_override(url):
+            return sig
+        tier = self._check_domain_and_source_tiers(url=url, source_id=source_id)
+        if tier is not None and not tier.is_nsfw and tier.explicit_state == "sfw":
+            return sig
+        if sig.is_nsfw:
+            self._emit_blocked_event(sig.reason, "html")
+            raise SafeModeBlockedError(sig.reason)
+        return sig
+
+    def assert_ytdlp_info_allowed(self, info: dict[str, Any], *, url: str = "") -> None:
+        if not self.is_enabled() or not isinstance(info, dict):
+            return
+        target_url = str(url or info.get("webpage_url") or info.get("original_url") or "").strip()
+        if target_url and self.is_url_rescued_by_safe_override(target_url):
+            return
+        tier = self._check_domain_and_source_tiers(url=target_url) if target_url else None
+        if tier is not None and not tier.is_nsfw and tier.explicit_state == "sfw":
+            return
+        if tier is not None and tier.is_nsfw:
+            self._emit_blocked_event(tier.reason, "video_metadata")
+            raise SafeModeBlockedError(tier.reason)
+        flagged, flag_reason = inspect_platform_item_flags(info)
+        if flagged:
+            self._emit_blocked_event(flag_reason, "video_metadata")
+            raise SafeModeBlockedError(flag_reason)
+        raw_tags = info.get("tags") or info.get("categories") or []
+        tags = [str(t) for t in raw_tags if isinstance(t, (str, int, float))] if isinstance(raw_tags, list) else None
+        title = str(info.get("title") or info.get("fulltitle") or "")
+        hit, h_reason = score_metadata_heuristics(url=target_url, title=title, tags=tags)
+        if hit:
+            self._emit_blocked_event(h_reason, "video_metadata")
+            raise SafeModeBlockedError(h_reason)
+
 
 _SINGLETON_LOCK = threading.Lock()
 _SINGLETON: ContentSafetyService | None = None

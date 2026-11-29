@@ -17,6 +17,7 @@ import httpcore
 import httpx
 
 from src.core.models import Album, AlbumImage
+from .content_safety_service import get_content_safety_service
 from .profile_directory_transport import directory_pool
 from .profile_hub_export import _media_extension
 from .profile_hub_execution import ExecutionError, folder_name, https_url, stable_id
@@ -30,7 +31,9 @@ class PublicHTTPSHttpxTransport(httpx.AsyncBaseTransport):
         self.pool = directory_pool()
 
     async def handle_async_request(self, request):
-        https_url(str(request.url))
+        target_url = str(request.url)
+        get_content_safety_service().assert_url_allowed(target_url, allow_safe_asset_rescue=True)
+        https_url(target_url)
         response = await self.pool.handle_async_request(httpcore.Request(
             method=request.method, url=httpcore.URL(scheme=request.url.raw_scheme, host=request.url.raw_host,
                 port=request.url.port, target=request.url.raw_path), headers=request.headers.raw,
@@ -88,10 +91,13 @@ async def asset_lock(directory: Path, key: str):
 
 async def verify_selected_original(url: str, kind: str):
     """Bounded original-media probe, pinned public DNS on every redirect."""
+    svc = get_content_safety_service()
+    svc.assert_url_allowed(url, allow_safe_asset_rescue=True)
     current = https_url(url)
     async with asyncio.timeout(25):
         async with directory_pool() as pool:
             for _ in range(4):
+                svc.assert_url_allowed(current, allow_safe_asset_rescue=True)
                 async with pool.stream('GET', current, headers={'Range': 'bytes=0-65535', 'Accept-Encoding': 'identity', 'User-Agent': 'Mozilla/5.0'},
                     extensions={'timeout': {'connect': 10, 'read': 10, 'write': 10, 'pool': 5}}) as response:
                     headers = {key.decode('ascii').lower(): value.decode('latin-1') for key, value in response.headers}
