@@ -87,7 +87,7 @@ const rawTranslations: Record<Language, any> = {
       openWebsite: "Página do Projeto",
       viewReleases: "Releases no GitHub",
       unconfiguredNotice: "Os links externos de comunidade e doação aparecerão aqui assim que forem configurados na compilação desta versão.",
-      privacyNote: "O IMAGEX nunca bloqueia recursos atrás de assinatura e não coleta telemetria pessoal.",
+      privacyNote: "O ImageX não exige assinatura. Você pode gerenciar os relatórios automáticos de erro nas Configurações.",
       close: "Fechar"
     },
 
@@ -1841,7 +1841,7 @@ const rawTranslations: Record<Language, any> = {
       openWebsite: "Project Website",
       viewReleases: "GitHub Releases",
       unconfiguredNotice: "External community and donation links will appear here once configured in this release build.",
-      privacyNote: "IMAGEX never locks features behind paywalls and collects no personal telemetry.",
+      privacyNote: "ImageX does not require a subscription. You can manage automatic error reports in Settings.",
       close: "Close"
     },
 

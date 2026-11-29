@@ -462,6 +462,19 @@ export const SettingsView: React.FC = () => {
                 ? 'Send limited error details to Sentry: type, position and app version. Error messages, links and library content are not included.'
                 : 'Envia ao Sentry dados limitados do erro: tipo, posição e versão do app. Mensagens de erro, links e conteúdo da biblioteca não são incluídos.'}
             </p>
+            <p className="text-xs text-[var(--text-secondary)] mt-2">
+              {isEn
+                ? 'This choice applies to the current browser or desktop app.'
+                : 'Esta escolha vale para o navegador ou app de computador em uso.'}
+            </p>
+            <a
+              href={isEn ? 'https://profilehub-app.github.io/imagex/privacy.html#en' : 'https://profilehub-app.github.io/imagex/privacy.html#pt'}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-block mt-2 text-xs text-[var(--text-primary)] underline underline-offset-2"
+            >
+              {isEn ? 'ImageX data and privacy' : 'Dados e privacidade no ImageX'}
+            </a>
             {!feedbackConfigured() && <p className="text-xs text-[var(--text-secondary)] mt-2">
               {isEn ? 'The service is not configured; no reports are sent.' : 'O serviço ainda não está configurado; nenhum relatório é enviado.'}
             </p>}
