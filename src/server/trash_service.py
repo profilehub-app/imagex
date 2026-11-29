@@ -78,6 +78,11 @@ class TrashService:
         tmp_path = f"{self.trash_meta_file}.{os.getpid()}.{threading.get_ident()}.tmp"
         try:
             os.makedirs(os.path.dirname(self.trash_meta_file), exist_ok=True)
+            try:
+                from .os_file_hider import clear_os_hidden_before_write
+                clear_os_hidden_before_write(self.trash_meta_file)
+            except Exception:
+                pass
             with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
             os.replace(tmp_path, self.trash_meta_file)
@@ -154,6 +159,8 @@ class TrashService:
             if os.path.exists(dst_path):
                 return None
             try:
+                from .os_file_hider import clear_os_hidden_before_write
+                clear_os_hidden_before_write(src_path)
                 shutil.move(src_path, dst_path)
             except Exception as e:
                 print(f"Error moving video file to trash: {e}")
@@ -286,6 +293,8 @@ class TrashService:
         meta = self._load_meta()
         meta[trash_id] = item
         try:
+            from .os_file_hider import clear_os_hidden_before_write
+            clear_os_hidden_before_write(src_path)
             shutil.move(src_path, dst_path)
         except Exception as e:
             print(f"Error moving album to trash: {e}")
@@ -371,6 +380,8 @@ class TrashService:
 
             if src_path and os.path.exists(src_path) and dst_path:
                 try:
+                    from .os_file_hider import clear_os_hidden_before_write
+                    clear_os_hidden_before_write(src_path)
                     shutil.move(src_path, dst_path)
                 except Exception as e:
                     print(f"Error restoring video file: {e}")
@@ -424,6 +435,8 @@ class TrashService:
             if not os.path.isfile(src_path) or os.path.exists(dst_path):
                 return None
             try:
+                from .os_file_hider import clear_os_hidden_before_write
+                clear_os_hidden_before_write(src_path)
                 shutil.move(src_path, dst_path)
                 restored_album_paths = (src_path, dst_path)
             except Exception as e:
@@ -470,6 +483,8 @@ class TrashService:
                                 alb["metadata"]["updated_at"] = now_ts
                             tmp_path = f"{album_path}.{os.getpid()}.{threading.get_ident()}.tmp"
                             try:
+                                from .os_file_hider import clear_os_hidden_before_write
+                                clear_os_hidden_before_write(album_path)
                                 with open(tmp_path, "w", encoding="utf-8") as f:
                                     json.dump(alb, f, indent=2, ensure_ascii=False)
                                 os.replace(tmp_path, album_path)
@@ -524,6 +539,8 @@ class TrashService:
                 vpath = os.path.join(self.trash_videos_dir, trash_filename)
                 if os.path.exists(vpath):
                     try:
+                        from .os_file_hider import clear_os_hidden_before_write
+                        clear_os_hidden_before_write(vpath)
                         os.remove(vpath)
                     except Exception as e:
                         print(f"Error permanently deleting local video file: {e}")
@@ -559,6 +576,8 @@ class TrashService:
                 apath = os.path.join(self.trash_albums_dir, f"{session_id}.json")
                 if os.path.exists(apath):
                     try:
+                        from .os_file_hider import clear_os_hidden_before_write
+                        clear_os_hidden_before_write(apath)
                         os.remove(apath)
                     except Exception as e:
                         print(f"Error permanently deleting album file: {e}")

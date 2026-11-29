@@ -558,6 +558,11 @@ def _read_raw_connectors_file(path: Path) -> dict[str, list[dict[str, Any]]]:
 
 def _write_raw_connectors_file(path: Path, payload: dict[str, list[dict[str, Any]]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        from .os_file_hider import clear_os_hidden_before_write
+        clear_os_hidden_before_write(path)
+    except Exception:
+        pass
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(path)

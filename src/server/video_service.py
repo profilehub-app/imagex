@@ -215,6 +215,8 @@ def generate_thumbnail_ffmpeg(video_path: str, thumb_path: str, timestamp_sec: O
         if best_temp_path and os.path.exists(best_temp_path):
             if os.path.exists(thumb_path):
                 try:
+                    from .os_file_hider import clear_os_hidden_before_write
+                    clear_os_hidden_before_write(thumb_path)
                     os.remove(thumb_path)
                 except Exception:
                     pass
@@ -311,6 +313,8 @@ def generate_thumbnail_remote_ffmpeg(
         if best_temp_path and os.path.exists(best_temp_path):
             if os.path.exists(thumb_path):
                 try:
+                    from .os_file_hider import clear_os_hidden_before_write
+                    clear_os_hidden_before_write(thumb_path)
                     os.remove(thumb_path)
                 except Exception:
                     pass
@@ -1096,6 +1100,11 @@ class VideoService:
                 with open(tmp_path, "w", encoding="utf-8") as fp:
                     json.dump(data, fp, indent=2, ensure_ascii=False)
                 try:
+                    from .os_file_hider import clear_os_hidden_before_write
+                    clear_os_hidden_before_write(self.metadata_file)
+                except Exception:
+                    pass
+                try:
                     os.replace(tmp_path, self.metadata_file)
                 except PermissionError:
                     with open(self.metadata_file, "w", encoding="utf-8") as fp:
@@ -1685,6 +1694,8 @@ class VideoService:
         # Se a pasta antiga existir fisicamente, renomeia; se não, cria a nova
         if os.path.exists(old_path):
             try:
+                from .os_file_hider import clear_os_hidden_before_write
+                clear_os_hidden_before_write(old_path)
                 os.rename(old_path, new_path)
             except Exception as e:
                 print(f"Error renaming physical folder: {e}")
@@ -1743,6 +1754,11 @@ class VideoService:
                     return False
                 for src_file in files:
                     dst_file = available_destination(os.path.basename(src_file))
+                    try:
+                        from .os_file_hider import clear_os_hidden_before_write
+                        clear_os_hidden_before_write(src_file)
+                    except Exception:
+                        pass
                     shutil.move(src_file, dst_file)
                     moved_files.append((src_file, dst_file))
                     old_rel = os.path.relpath(src_file, self.base_dir).replace("\\", "/")
@@ -1811,6 +1827,8 @@ class VideoService:
                 base, ext = os.path.splitext(filename)
                 dst_path = os.path.join(dst_folder_path, f"{base}_{int(time.time())}{ext}")
             try:
+                from .os_file_hider import clear_os_hidden_before_write
+                clear_os_hidden_before_write(src_path)
                 shutil.move(src_path, dst_path)
                 new_rel = os.path.relpath(dst_path, self.base_dir).replace("\\", "/")
             except Exception as e:
@@ -1881,6 +1899,11 @@ class VideoService:
         file_path = video.get("full_path")
         try:
             if file_path and os.path.exists(file_path):
+                try:
+                    from .os_file_hider import clear_os_hidden_before_write
+                    clear_os_hidden_before_write(file_path)
+                except Exception:
+                    pass
                 deleted = False
                 for _ in range(3):
                     try:
@@ -1918,6 +1941,8 @@ class VideoService:
             thumb_path = os.path.join(self.thumbnails_dir, f"{video_id}.jpg")
             if os.path.exists(thumb_path):
                 try:
+                    from .os_file_hider import clear_os_hidden_before_write
+                    clear_os_hidden_before_write(thumb_path)
                     os.remove(thumb_path)
                 except Exception:
                     pass
