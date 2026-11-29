@@ -7,6 +7,7 @@
       "domains": [
         "catalog.example"
       ],
+      "contentRating": "sfw",
       "iconKind": "gallery_catalog",
       "rootMode": "api_list",
       "catalogModes": [
@@ -67,6 +68,7 @@
       "domains": [
         "board.example"
       ],
+      "contentRating": "sfw",
       "iconKind": "forum_board",
       "catalogModes": [
         "albums",
@@ -137,6 +139,7 @@
         "m.portal.example"
       ],
       "canonicalOrigin": "https://portal.example",
+      "contentRating": "sfw",
       "accentColor": "#e11d48",
       "enabled": true,
       "iconKind": "video_portal",

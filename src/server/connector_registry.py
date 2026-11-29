@@ -27,6 +27,20 @@ def get_default_local_connectors_path() -> Path:
 DEFAULT_LOCAL_CONNECTORS_PATH = get_default_local_connectors_path()
 
 
+VALID_CONTENT_RATINGS = ("sfw", "mixed", "nsfw", "auto")
+
+
+def normalize_content_rating(value: Any) -> str:
+    raw = str(value or "").strip().lower()
+    if raw in ("sfw", "safe", "clean"):
+        return "sfw"
+    if raw in ("mixed", "partial"):
+        return "mixed"
+    if raw in ("nsfw", "adult", "explicit", "mature", "18+"):
+        return "nsfw"
+    return "auto"
+
+
 @dataclass(frozen=True)
 class SourceCapabilitiesSpec:
     archetype: str = "gallery_catalog"
@@ -93,6 +107,7 @@ class CatalogDescriptor:
     capabilities: SourceCapabilitiesSpec = field(default_factory=SourceCapabilitiesSpec)
     browse: dict[str, Any] = field(default_factory=dict)
     selectors: dict[str, Any] = field(default_factory=dict)
+    content_rating: str = "auto"
 
     def effective_base_url(self) -> str:
         if self.base_url_env:
@@ -133,6 +148,7 @@ class ForumDescriptor:
         )
     )
     forum: dict[str, Any] = field(default_factory=dict)
+    content_rating: str = "auto"
 
     def effective_base_url(self) -> str:
         if self.base_url_env:
@@ -190,6 +206,7 @@ class VideoPortalDescriptor:
     search: dict[str, Any] = field(default_factory=dict)
     stream_fallback: dict[str, Any] = field(default_factory=dict)
     scraper: dict[str, Any] = field(default_factory=dict)
+    content_rating: str = "auto"
 
     @property
     def base_url(self) -> str:
@@ -246,6 +263,7 @@ class VideoPortalDescriptor:
             "subfilters": [dict(sf) for sf in self.subfilters],
             "capabilities": self.capabilities.to_frontend_dict(self.search_categories),
             "origins": self.origins_list(),
+            "contentRating": self.content_rating,
         }
 
 
@@ -260,6 +278,7 @@ class ImageHostRule:
     direct_path_markers: tuple[str, ...] = ()
     thumb_to_full_replace: tuple[str, str] | None = None
     gateway_submit_names: tuple[str, ...] = ("imgContinue", "continue")
+    content_rating: str = "auto"
 
     def matches_host(self, host: str) -> bool:
         h = _clean_host(host)
@@ -289,6 +308,7 @@ class NativeAdapter:
     aliases: tuple[str, ...]
     profile_paths: tuple[re.Pattern[str], ...]
     extractor: str
+    content_rating: str = "auto"
 
     def matches_url(self, url: str, *, include_media: bool = False) -> bool:
         try:
@@ -510,6 +530,7 @@ def _read_native_adapters(rows: list[Any]) -> tuple[NativeAdapter, ...]:
             canonical_host=canonical, domains=hostnames, media_domains=domains(row.get("mediaDomains")),
             aliases=tuple(value.lower() for value in strings(row.get("aliases"))),
             profile_paths=patterns, extractor=str(row.get("extractor") or ""),
+            content_rating=normalize_content_rating(row.get("contentRating")),
         ))
     return tuple(adapters)
 
@@ -615,6 +636,7 @@ def load_connector_bundle(force_reload: bool = False) -> ConnectorBundle:
                 ),
                 browse=dict(raw.get("browse") or {}),
                 selectors=dict(raw.get("selectors") or {}),
+                content_rating=normalize_content_rating(raw.get("contentRating")),
             )
         )
 
@@ -643,6 +665,7 @@ def load_connector_bundle(force_reload: bool = False) -> ConnectorBundle:
                     default_layout_mode="forum_index",
                 ),
                 forum=dict(raw.get("forum") or {}),
+                content_rating=normalize_content_rating(raw.get("contentRating")),
             )
         )
 
@@ -665,6 +688,7 @@ def load_connector_bundle(force_reload: bool = False) -> ConnectorBundle:
                 direct_path_markers=tuple(str(p) for p in (raw.get("directPathMarkers") or [])),
                 thumb_to_full_replace=rep_tuple,
                 gateway_submit_names=tuple(str(n) for n in (raw.get("gatewaySubmitNames") or ("imgContinue", "continue"))),
+                content_rating=normalize_content_rating(raw.get("contentRating")),
             )
         )
 
@@ -714,6 +738,7 @@ def load_connector_bundle(force_reload: bool = False) -> ConnectorBundle:
                 search=dict(raw.get("search") or {}),
                 stream_fallback=dict(raw.get("streamFallback") or {}),
                 scraper=dict(raw["scraper"]) if isinstance(raw.get("scraper"), dict) else {},
+                content_rating=normalize_content_rating(raw.get("contentRating")),
             )
         )
 
@@ -785,3 +810,35 @@ def find_connector_for_url(url: str) -> CatalogDescriptor | ForumDescriptor | Vi
         if vp.matches_pattern(host):
             return vp
     return None
+
+
+def get_content_rating_for_host(host_or_url: str) -> str:
+    """Resolve contentRating ('sfw'|'mixed'|'nsfw'|'auto') for a host across all connector types."""
+    host = _clean_host(host_or_url)
+    if not host:
+        return "auto"
+    bundle = load_connector_bundle()
+    conn = find_connector_for_url(f"https://{host}/")
+    if conn is not None:
+        return getattr(conn, "content_rating", "auto") or "auto"
+    for rule in bundle.image_hosts:
+        if rule.matches_host(host):
+            return rule.content_rating or "auto"
+    for nat in bundle.native_adapters:
+        if nat.matches_url(f"https://{host}/", include_media=True):
+            return nat.content_rating or "auto"
+    return "auto"
+
+
+def get_content_rating_for_source(source_id: str) -> str:
+    """Resolve contentRating ('sfw'|'mixed'|'nsfw'|'auto') by source/connector ID."""
+    sid = str(source_id or "").strip().lower()
+    if not sid:
+        return "auto"
+    conn = get_connector_descriptor(sid)
+    if conn is not None:
+        return getattr(conn, "content_rating", "auto") or "auto"
+    nat = get_native_adapter(sid)
+    if nat is not None:
+        return nat.content_rating or "auto"
+    return "auto"
