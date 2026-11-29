@@ -136,8 +136,9 @@ export const COPY = {
     step2Title: '2. Run IMAGEX.exe',
     step2Desc: 'Open IMAGEX.exe. Windows SmartScreen may show a warning for an unsigned executable. You can check the release checksum and public build logs before deciding whether to run it.',
     step2BuildLogs: 'View GitHub Actions Build Logs ->',
-    step3Title: '3. First launch',
-    step3Desc: 'The standard package downloads the browser component in the background. If that download is unavailable, the offline ZIP already includes the component.',
+    step3Title: '3. Add your first source',
+    step3Desc: 'The Timeline starts empty. Open Timeline, then Integrated Networks, and paste a YouTube channel link to see its videos and thumbnails.',
+    step3BrowserNote: 'The standard package downloads the browser component in the background. If that download is unavailable, the offline ZIP already includes the component.',
     communityHeading: 'Free forever. Sustained by the community.',
     communityDesc:
       'IMAGEX never locks features behind paywalls or ads. Join our English-first Discord (with a dedicated #pt-br-chat channel) to request features, share setup tips, or donate voluntarily to keep development moving.',
@@ -203,8 +204,9 @@ export const COPY = {
     step2Title: '2. Execute o IMAGEX.exe',
     step2Desc: 'Abra o IMAGEX.exe. O SmartScreen do Windows pode alertar sobre um executável sem assinatura. Confira a soma de verificação na release e os registros da compilação antes de decidir se quer executá-lo.',
     step2BuildLogs: 'Ver logs de compilação no GitHub Actions ->',
-    step3Title: '3. Primeira abertura',
-    step3Desc: 'O pacote padrão baixa o componente do navegador em segundo plano. Se não der para baixar, o ZIP offline já inclui esse componente.',
+    step3Title: '3. Adicione sua primeira fonte',
+    step3Desc: 'A Timeline começa vazia. Abra a Timeline, vá até Redes Integradas e cole o link de um canal do YouTube para ver os vídeos com miniaturas.',
+    step3BrowserNote: 'O pacote padrão baixa o componente do navegador em segundo plano. Se não der para baixar, o ZIP offline já inclui esse componente.',
     communityHeading: 'Gratuito para sempre. Mantido pela comunidade.',
     communityDesc:
       'O IMAGEX nunca trava funções atrás de assinatura ou anúncios. Entre no nosso Discord principal em inglês (com canal dedicado #pt-br-chat) para sugerir recursos, tirar dúvidas ou doar voluntariamente para manter o projeto ativo.',
