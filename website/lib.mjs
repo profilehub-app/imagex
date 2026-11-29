@@ -146,6 +146,7 @@ export const COPY = {
     communityPendingNotice:
       'Community and donation links are being finalized — check GitHub Releases for updates or add your URLs in website/config.js.',
     donateSecondaryLabel: 'Alternative Support',
+    footerPrivacy: 'Data and privacy',
     footerLicense: 'IMAGEX • Proprietary Source-Available Desktop & Local Web Suite.',
   },
   'pt-BR': {
@@ -215,6 +216,7 @@ export const COPY = {
     communityPendingNotice:
       'Os links da comunidade e de doação estão sendo finalizados — acompanhe as Releases do GitHub ou preencha website/config.js.',
     donateSecondaryLabel: 'Outra Forma de Apoio',
+    footerPrivacy: 'Dados e privacidade',
     footerLicense: 'IMAGEX • Suíte Desktop e Web Local Source-Available.',
   },
 };

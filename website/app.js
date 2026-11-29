@@ -50,6 +50,8 @@ function applyTranslations(lang) {
   const dict = COPY[currentLang];
   document.documentElement.lang = currentLang === 'pt-BR' ? 'pt-BR' : 'en';
   document.title = dict.pageTitle;
+  const privacy = document.getElementById('footer-privacy-link');
+  if (privacy) privacy.href = currentLang === 'pt-BR' ? './privacy.html#pt' : './privacy.html#en';
 
   for (const node of document.querySelectorAll('[data-i18n]')) {
     const key = node.getAttribute('data-i18n');
