@@ -150,6 +150,9 @@ async def on_app_startup():
     # Load existing albums, jobs and start thumbnail healing at server startup
     _load_albums_from_disk()
     _load_jobs_from_disk(clear_zombies=True)
+    _ensure_content_safety_hooks_registered()
+    _rebuild_safe_asset_allowlist()
+    _reconcile_safety_os_files()
     from src.core.startup_policy import startup_maintenance_enabled
     if not startup_maintenance_enabled():
         return
@@ -11723,6 +11726,186 @@ from .social_timeline import SocialTimeline, social_timeline_router
 app.include_router(social_timeline_router(SocialTimeline()))
 from .timeline_omni_service import router as timeline_omni_router
 app.include_router(timeline_omni_router)
+from .content_safety_router import (
+    router as content_safety_router,
+    raise_safe_mode_blocked,
+    raise_safe_mode_locked,
+)
+from .content_safety_service import (
+    SafeModeBlockedError,
+    SafeModeLockedError,
+    get_content_safety_service,
+    register_global_state_change_hook,
+)
+from .os_file_hider import clear_os_hidden_before_write, reconcile_os_hidden_files
+
+app.include_router(content_safety_router)
+
+
+def _load_creator_folder_map() -> dict[str, str]:
+    import sqlite3
+    db_path = os.path.join(DATA_DIR, "profile-hub-execution", "timeline-folders.sqlite3")
+    if not os.path.exists(db_path):
+        return {}
+    mapping: dict[str, str] = {}
+    try:
+        with sqlite3.connect(db_path) as con:
+            for folder_name, profile_url in con.execute("SELECT folder, profile FROM folders"):
+                if folder_name and profile_url:
+                    mapping[str(folder_name).strip().casefold()] = str(profile_url).strip()
+    except Exception:
+        pass
+    return mapping
+
+
+def _flush_all_safety_caches() -> None:
+    global _summaries_dirty, _cached_album_summaries
+    with _album_response_lock:
+        _cached_album_summaries = []
+        _summaries_dirty = True
+        with _album_response_cache._lock:
+            _album_response_cache._source = None
+            _album_response_cache._entries.clear()
+            _album_response_cache._size = 0
+    _qualities_cache.clear()
+    _multi_album_preview_cache.clear()
+    _local_cache_stats.update({"bytes": 0, "files": 0, "timestamp": 0.0})
+
+    for mod_name, attr_names in (
+        ("timeline_omni_service", ("_OMNI_SEARCH_CACHE", "_BROWSE_CACHE", "_DIRECTORY_COVER_CACHE", "_YT_RECO_CACHE", "_X_THREAD_CACHE")),
+        ("timeline_search_providers", ("_PORTAL_STATE_VIDEO_META_CACHE", "_X_SEARCH_PROFILE_CACHE", "_X_SEARCH_TWEET_CACHE")),
+        ("forum_board_engine", ("_FORUM_SEARCH_CACHE",)),
+        ("gallery_catalog_engine", ("_ENRICH_CACHE", "_GALLERY_DETAIL_CACHE")),
+        ("profile_directory_service", ("_META_CACHE",)),
+        ("profile_hub_avatar_service", ("_AVATAR_CACHE",)),
+        ("profile_hub_lookup", ("_cache",)),
+        ("profile_site_icon_service", ("_cache",)),
+    ):
+        try:
+            mod = __import__(f"src.server.{mod_name}", fromlist=list(attr_names))
+            for attr in attr_names:
+                obj = getattr(mod, attr, None)
+                if hasattr(obj, "clear"):
+                    obj.clear()
+        except Exception:
+            pass
+    try:
+        from . import connector_registry
+        connector_registry.clear_connector_cache()
+    except Exception:
+        pass
+
+
+def _raw_albums_dicts() -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for sid, alb in tuple(_completed_albums.items()):
+        try:
+            d = alb.model_dump() if hasattr(alb, "model_dump") else dict(alb)
+            d.setdefault("session_id", sid)
+            out.append(d)
+        except Exception:
+            pass
+    return out
+
+
+def _rebuild_safe_asset_allowlist() -> None:
+    try:
+        svc = get_content_safety_service()
+        from . import profile_hub_library, profile_favorites_service
+        albums = _raw_albums_dicts()
+        videos = video_service.list_all_videos() if not os.environ.get("IMAGEX_TEST_MODE") else list(video_service._load_metadata().values())
+        state = profile_hub_library.get_library_state() if not os.environ.get("IMAGEX_TEST_MODE") else {"playlists": []}
+        favs = profile_favorites_service.load_favorite_profiles() if not os.environ.get("IMAGEX_TEST_MODE") else []
+        svc.rebuild_safe_asset_allowlist(albums, videos, state.get("playlists") or [], favs)
+    except Exception:
+        pass
+
+
+def _reconcile_safety_os_files() -> None:
+    if os.environ.get("IMAGEX_TEST_MODE") and os.environ.get("IMAGEX_TEST_OS_RECONCILE") != "1":
+        return
+    try:
+        svc = get_content_safety_service()
+        from pathlib import Path as _P
+        from . import profile_favorites_service
+        from ..core import runtime_paths
+        albums = _raw_albums_dicts()
+        videos = video_service.list_all_videos()
+        trash_items = trash_service.list_all_items()
+        favs = profile_favorites_service.load_favorite_profiles()
+        creator_map = _load_creator_folder_map()
+        reconcile_os_hidden_files(
+            svc,
+            data_dir=_P(DATA_DIR),
+            config_dir=runtime_paths.get_app_base_dir() / "config",
+            albums=albums,
+            videos=videos,
+            trash_items=trash_items,
+            favorite_profiles=favs,
+            creator_folder_map=creator_map,
+        )
+    except Exception:
+        pass
+
+
+def _pause_active_nsfw_jobs_and_scans() -> None:
+    svc = get_content_safety_service()
+    if not svc.is_enabled():
+        return
+    changed_jobs = False
+    for jid, job in list(_active_jobs.items()):
+        if not isinstance(job, dict):
+            continue
+        status = str(job.get("status") or "").lower()
+        if status not in ("running", "active", "queued", "paused"):
+            continue
+        if svc.classify_job(job).is_nsfw:
+            ctrl = _job_controllers.get(jid)
+            if ctrl is not None:
+                if hasattr(ctrl, "pause"):
+                    ctrl.pause()
+                elif hasattr(ctrl, "cancel"):
+                    ctrl.cancel()
+            if status in ("running", "active", "queued"):
+                job["status"] = "paused"
+                if isinstance(job.get("progress"), dict):
+                    job["progress"]["status"] = "Paused by Safe Mode"
+                changed_jobs = True
+    if changed_jobs and not os.environ.get("IMAGEX_TEST_MODE"):
+        try:
+            _save_jobs_to_disk()
+        except Exception:
+            pass
+
+    for scanner in (_duplicate_album_scanner, _duplicate_video_scanner):
+        try:
+            with scanner.lock:
+                for scan_job in scanner.jobs.values():
+                    if isinstance(scan_job, dict) and "cancel" in scan_job:
+                        scan_job["cancel"].set()
+        except Exception:
+            pass
+
+
+def _on_content_safety_change(event: dict[str, Any]) -> None:
+    _flush_all_safety_caches()
+    if event.get("enabled"):
+        _pause_active_nsfw_jobs_and_scans()
+    _rebuild_safe_asset_allowlist()
+    _reconcile_safety_os_files()
+
+
+_CONTENT_SAFETY_HOOK_REGISTERED = False
+
+
+def _ensure_content_safety_hooks_registered() -> None:
+    global _CONTENT_SAFETY_HOOK_REGISTERED
+    if not _CONTENT_SAFETY_HOOK_REGISTERED:
+        register_global_state_change_hook(_on_content_safety_change)
+        _CONTENT_SAFETY_HOOK_REGISTERED = True
+
+
+_ensure_content_safety_hooks_registered()
 
 
 # ---------------------------------------------------------------------------

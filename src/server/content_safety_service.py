@@ -226,6 +226,16 @@ def _default_state() -> dict[str, Any]:
     }
 
 
+_GLOBAL_HOOKS_LOCK = threading.RLock()
+_GLOBAL_CHANGE_HOOKS: list[Callable[[dict[str, Any]], None]] = []
+
+
+def register_global_state_change_hook(cb: Callable[[dict[str, Any]], None]) -> None:
+    with _GLOBAL_HOOKS_LOCK:
+        if cb not in _GLOBAL_CHANGE_HOOKS:
+            _GLOBAL_CHANGE_HOOKS.append(cb)
+
+
 def _hash_pin(pin: str, salt_hex: str) -> str:
     digest = hashlib.scrypt(
         pin.encode("utf-8"),
@@ -338,7 +348,10 @@ class ContentSafetyService:
         return evt
 
     def _emit_change(self, evt: dict[str, Any]) -> None:
-        for hook in list(self._change_hooks):
+        with _GLOBAL_HOOKS_LOCK:
+            global_hooks = list(_GLOBAL_CHANGE_HOOKS)
+        hooks = [*global_hooks, *list(self._change_hooks)]
+        for hook in hooks:
             try:
                 hook(dict(evt))
             except Exception:
