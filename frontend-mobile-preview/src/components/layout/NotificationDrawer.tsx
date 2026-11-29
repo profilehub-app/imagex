@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
-import { X, CheckCheck, Bell, Sparkles, AlertTriangle, Info, CheckCircle2 } from 'lucide-react';
+import { X, CheckCheck, Bell, AlertTriangle, Info, CheckCircle2, AlertCircle, FolderOpen } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { backendApi } from '../../services/realApi';
 import { translations } from '../../i18n/translations';
 import {
   getDrawerAnimationClass,
@@ -88,6 +89,7 @@ export const NotificationDrawer: React.FC = () => {
                   <div className="mt-0.5">
                     {notif.type === 'success' && <CheckCircle2 size={16} className="text-emerald-400" />}
                     {notif.type === 'warning' && <AlertTriangle size={16} className="text-amber-400" />}
+                    {notif.type === 'error' && <AlertCircle size={16} className="text-rose-400" />}
                     {notif.type === 'info' && <Info size={16} className="text-brand-400" />}
                   </div>
                   <div className="flex-1 min-w-0">
@@ -96,6 +98,29 @@ export const NotificationDrawer: React.FC = () => {
                       <span className="text-[10px] font-mono text-slate-500">{notif.timestamp}</span>
                     </div>
                     <p className="text-[11px] text-slate-300 mt-1 leading-relaxed">{notif.message}</p>
+                    {notif.filePath && (
+                      <div className="mt-2 space-y-1.5">
+                        <div
+                          className="px-2 py-1 rounded-lg bg-black/25 border border-white/10 font-mono text-[10px] text-slate-300 truncate"
+                          title={notif.filePath}
+                        >
+                          {notif.filePath}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void backendApi.revealInFolder(notif.filePath!);
+                          }}
+                          className="cute-press cute-icon-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-[10.5px] font-semibold cursor-pointer"
+                        >
+                          <span className="cute-tilt-hop inline-flex">
+                            <FolderOpen size={11} />
+                          </span>
+                          <span>{settings.language === 'en-US' ? 'Open folder' : 'Abrir pasta'}</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

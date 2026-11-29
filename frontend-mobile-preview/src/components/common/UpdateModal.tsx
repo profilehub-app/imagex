@@ -112,9 +112,25 @@ export const UpdateModal: React.FC = () => {
     : '';
 
   const progress = updateStatus?.progress || 0;
-  const statusMsg = updateStatus?.message || t.updatingSubtitle;
+  const isFrozenExe = Boolean(updateInfo?.is_frozen);
+  const defaultUpdatingMsg = isFrozenExe
+    ? (isEn ? 'Downloading executable and preparing automatic restart.' : 'Baixando executável e preparando reinício automático.')
+    : t.updatingSubtitle;
+  const statusMsg = updateStatus?.message || defaultUpdatingMsg;
   const isCompleted = updateStatus?.status === 'completed';
   const isError = updateStatus?.status === 'error';
+  const checklistSteps = isFrozenExe
+    ? [
+        { threshold: 15, label: isEn ? 'Download new executable' : 'Download do novo executável' },
+        { threshold: 90, label: isEn ? 'Executable integrity check' : 'Validação de integridade do arquivo' },
+        { threshold: 92, label: isEn ? 'In-place update & automatic restart' : 'Atualização no arquivo atual e reinício automático' },
+      ]
+    : [
+        { threshold: 25, label: isEn ? 'GitHub Source Synchronization' : 'Sincronização com repositório GitHub' },
+        { threshold: 65, label: isEn ? 'Environment & Dependencies Validation' : 'Validação de Dependências' },
+        { threshold: 90, label: isEn ? 'Frontend Production Build (Vite)' : 'Compilação de Produção (Vite)' },
+        { threshold: 100, label: isEn ? 'Ready & Safe Reload' : 'Finalização & Reinicialização' },
+      ];
 
   // Format simple markdown into styled elements
   const renderFormattedNotes = (raw: string) => {
@@ -284,30 +300,17 @@ export const UpdateModal: React.FC = () => {
 
               {/* Step Checklist */}
               <div className="space-y-2 rounded-2xl bg-surface/40 border border-border/60 p-3.5 text-xs text-slate-300">
-                <div className="flex items-center gap-2">
-                  <span className={`w-2 h-2 rounded-full ${progress >= 25 ? 'bg-emerald-400' : 'bg-slate-600'}`} />
-                  <span className={progress >= 25 ? 'text-slate-200' : 'text-slate-500'}>
-                    {isEn ? 'GitHub Source Synchronization' : 'Sincronização com repositório GitHub'}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className={`w-2 h-2 rounded-full ${progress >= 65 ? 'bg-emerald-400' : 'bg-slate-600'}`} />
-                  <span className={progress >= 65 ? 'text-slate-200' : 'text-slate-500'}>
-                    {isEn ? 'Environment & Dependencies Validation' : 'Validação de Dependências'}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className={`w-2 h-2 rounded-full ${progress >= 90 ? 'bg-emerald-400' : 'bg-slate-600'}`} />
-                  <span className={progress >= 90 ? 'text-slate-200' : 'text-slate-500'}>
-                    {isEn ? 'Frontend Production Build (Vite)' : 'Compilação de Produção (Vite)'}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className={`w-2 h-2 rounded-full ${progress >= 100 ? 'bg-emerald-400' : 'bg-slate-600'}`} />
-                  <span className={progress >= 100 ? 'text-slate-200' : 'text-slate-500'}>
-                    {isEn ? 'Ready & Safe Reload' : 'Finalização & Reinicialização'}
-                  </span>
-                </div>
+                {checklistSteps.map((step) => {
+                  const active = progress >= step.threshold;
+                  return (
+                    <div key={step.label} className="flex items-center gap-2">
+                      <span className={`w-2 h-2 rounded-full ${active ? 'bg-emerald-400' : 'bg-slate-600'}`} />
+                      <span className={active ? 'text-slate-200' : 'text-slate-500'}>
+                        {step.label}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
 
               {/* Live Terminal Log Toggle */}

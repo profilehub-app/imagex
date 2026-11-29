@@ -22,6 +22,7 @@ def test_install_only_the_matching_shell_and_keep_private_cache(tmp_path, monkey
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "user"))
     monkeypatch.setenv("PLAYWRIGHT_DOWNLOAD_HOST", "https://unrelated.example")
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "some-other-browser-directory")
+    monkeypatch.setenv("PLAYWRIGHT_NODEJS_PATH", "some-other-driver-path")
     provisioning.configure()
     assert Path(provisioning.os.environ["PLAYWRIGHT_BROWSERS_PATH"]) == tmp_path / "user" / "IMAGEX" / "pw"
     registry = provisioning._driver_dir() / "package" / "browsers.json"

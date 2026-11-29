@@ -123,7 +123,8 @@ export const MiniTaskDock: React.FC = () => {
     dockJobs[0] ||
     null;
 
-  const isDockVisible = dockJobs.length > 0 && focusedJob !== null;
+  const isDockEnabled = settings.showMiniTaskDock !== false;
+  const isDockVisible = isDockEnabled && dockJobs.length > 0 && focusedJob !== null;
   const mobilePillRef = useRef<HTMLDivElement | null>(null);
   const desktopPillRef = useRef<HTMLDivElement | null>(null);
   const expandedDockRef = useRef<HTMLDivElement | null>(null);
@@ -213,12 +214,10 @@ export const MiniTaskDock: React.FC = () => {
     };
   }, [isDockVisible, isDockMinimized]);
 
-  // If there are no tasks in dock, do not render dock
-  if (dockJobs.length === 0) {
+  // If dock is disabled in settings or there are no tasks in dock, do not render dock
+  if (!isDockVisible || !focusedJob) {
     return null;
   }
-
-  if (!focusedJob) return null;
 
   const isCompleted = focusedJob.status === 'completed';
   const isFailed = focusedJob.status === 'failed';

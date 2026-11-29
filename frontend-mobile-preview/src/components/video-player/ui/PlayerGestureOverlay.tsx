@@ -21,6 +21,7 @@ export interface PlayerGestureOverlayProps {
   isBuffering?: boolean;
   isVideoReady?: boolean;
   showCenterMobileHud?: boolean;
+  hudFitMode?: 'full' | 'play-only' | 'none';
   isPlaying?: boolean;
   language?: Language;
   onTogglePlay?: () => void;
@@ -35,6 +36,7 @@ export const PlayerGestureOverlay: React.FC<PlayerGestureOverlayProps> = ({
   isBuffering = false,
   isVideoReady = true,
   showCenterMobileHud = false,
+  hudFitMode = 'full',
   isPlaying = false,
   language = 'pt-BR',
   onTogglePlay,
@@ -103,7 +105,12 @@ export const PlayerGestureOverlay: React.FC<PlayerGestureOverlayProps> = ({
 
       {/* 4. Buffering Spinner (Wrapper Rotation for Rule 6.1) */}
       {showSpinner && (
-        <div role="status" aria-label={t.buffering} className={showCenterMobileHud ? 'absolute top-3 right-3' : ''}>
+        <div
+          role="status"
+          aria-label={t.buffering}
+          className={showCenterMobileHud && hudFitMode !== 'none' ? 'absolute right-2.5' : ''}
+          style={showCenterMobileHud && hudFitMode !== 'none' ? { top: 'calc(var(--uvp-top-h, 4px) + 6px)' } : undefined}
+        >
           <div aria-hidden="true" className="uvp-spinner-wrapper h-7 w-7 text-white drop-shadow-md">
             <svg
               className="h-full w-full"
@@ -128,10 +135,14 @@ export const PlayerGestureOverlay: React.FC<PlayerGestureOverlayProps> = ({
       )}
 
       {/* 5. Center Mobile Touch HUD (↺ 10s | ▶/⏸ 56px | 10s ↻) */}
-      {showCenterMobileHud && (
-        <div className="uvp-center-hud pointer-events-auto items-center gap-6" data-playing={isPlaying ? 'true' : 'false'}>
+      {showCenterMobileHud && hudFitMode !== 'none' && (
+        <div
+          className="uvp-center-hud pointer-events-auto items-center"
+          data-playing={isPlaying ? 'true' : 'false'}
+          data-hud-fit={hudFitMode}
+        >
           {/* Rewind 10s */}
-          {onSeekBack10 && (
+          {onSeekBack10 && hudFitMode === 'full' && (
             <button
               type="button"
               className="uvp-btn uvp-center-action uvp-center-action--skip text-white"
@@ -163,7 +174,7 @@ export const PlayerGestureOverlay: React.FC<PlayerGestureOverlayProps> = ({
           )}
 
           {/* Forward 10s */}
-          {onSeekForward10 && (
+          {onSeekForward10 && hudFitMode === 'full' && (
             <button
               type="button"
               className="uvp-btn uvp-center-action uvp-center-action--skip text-white"

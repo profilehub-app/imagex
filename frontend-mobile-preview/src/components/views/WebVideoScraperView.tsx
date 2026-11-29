@@ -30,6 +30,7 @@ import {
   X
 } from 'lucide-react';
 import { useAppStore, triggerJobsPollingLoop, getCanonicalMediaFingerprint } from '../../store/useAppStore';
+import { cleanMediaTitle, isSpecificMediaTitle, normalizeMediaUrlForMatch } from '../../services/savedMediaLookup';
 import { backendApi } from '../../services/realApi';
 import { soundEffects } from '../../services/soundEffects';
 import { ScannedVideoItem, VideoScraperAlbum } from '../../types';
@@ -137,11 +138,15 @@ export const WebVideoScraperView: React.FC = () => {
 
     for (const v of videos) {
       if (v.id) idSet.add(v.id);
+      if (v.sourceId) idSet.add(v.sourceId);
       if ((v as any).source_id) idSet.add((v as any).source_id);
       if (v.filename) idSet.add(v.filename);
-      if ((v as any).source_url) urlSet.add((v as any).source_url.toLowerCase().trim());
-      if ((v as any).url) urlSet.add((v as any).url.toLowerCase().trim());
-      if (v.title) titleSet.add(v.title.toLowerCase().trim());
+      for (const rawUrl of [v.sourceUrl, (v as any).source_url, v.url, v.streamUrl]) {
+        const norm = normalizeMediaUrlForMatch(rawUrl);
+        if (norm) urlSet.add(norm);
+      }
+      const cleaned = cleanMediaTitle(v.title);
+      if (isSpecificMediaTitle(cleaned)) titleSet.add(cleaned);
     }
     return { idSet, urlSet, titleSet };
   }, [videos]);
@@ -149,11 +154,14 @@ export const WebVideoScraperView: React.FC = () => {
   const isVideoSavedInGallery = useCallback((item: ScannedVideoItem) => {
     if (item.already_saved) return true;
     if (item.id && existingGalleryLookup.idSet.has(item.id)) return true;
-    if (item.url && existingGalleryLookup.urlSet.has(item.url.toLowerCase().trim())) return true;
-    if (item.title && existingGalleryLookup.titleSet.has(item.title.toLowerCase().trim())) return true;
+    const itemNormUrl = normalizeMediaUrlForMatch(item.url || item.stream_url);
+    if (itemNormUrl && existingGalleryLookup.urlSet.has(itemNormUrl)) return true;
+    const itemCleanedTitle = cleanMediaTitle(item.title);
+    if (isSpecificMediaTitle(itemCleanedTitle) && existingGalleryLookup.titleSet.has(itemCleanedTitle)) return true;
     const status = checkItemSavedStatus({
       url: item.url || item.stream_url,
       title: item.title,
+      height: item.height || (item.resolution && parseInt(item.resolution, 10)) || undefined,
       mediaType: 'video'
     });
     return Boolean(status && status.isSaved);

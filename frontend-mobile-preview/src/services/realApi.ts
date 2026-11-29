@@ -10,6 +10,8 @@ export interface UpdateCheckResponse {
   published_at: string;
   html_url: string;
   is_git_repo: boolean;
+  is_frozen?: boolean;
+  has_exe_asset?: boolean;
   repository: string;
   checked_at: number;
   error?: string | null;
@@ -22,6 +24,7 @@ export interface UpdateStatusResponse {
   message: string;
   error?: string | null;
   logs: string[];
+  networkError?: boolean;
 }
 import { Album, AlbumFolder, ExtractionJob, ImageItem, DomainPattern, VideoItem, VideoFolder, TrashItem, TrashStats, ScanPageVideosResponse, OllamaHealthStatus, OllamaModelInfo, MultiAlbumPreviewImage } from '../types';
 import { colorPaletteCache } from './colorExtractor';
@@ -2131,6 +2134,26 @@ export class BackendApiClient {
       return { success: false, error: err.message || 'Connection failure to local backend.' };
     }
   }
+
+  /**
+   * Abre o gerenciador de arquivos do sistema destacando o arquivo salvo.
+   */
+  async revealInFolder(filePath: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      const res = await fetch('/api/system/reveal-file', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ file_path: filePath })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        return { success: false, error: err.detail || 'Could not open folder.' };
+      }
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err.message || 'Connection failure to local backend.' };
+    }
+  }
   /**
    * Verifica no GitHub se existe uma versão mais recente disponível.
    */
@@ -2181,7 +2204,7 @@ export class BackendApiClient {
       }
       return await res.json();
     } catch (err: any) {
-      return { status: 'error', progress: 0, step: '', message: err.message || String(err), logs: [] };
+      return { status: 'error', progress: 0, step: '', message: err.message || String(err), logs: [], networkError: true };
     }
   }
 

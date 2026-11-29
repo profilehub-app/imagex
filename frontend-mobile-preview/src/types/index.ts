@@ -320,6 +320,8 @@ export interface NotificationItem {
   isRead: boolean;
   linkViewId?: ViewId;
   linkAlbumId?: string;
+  filePath?: string;
+  actionLabel?: string;
 }
 
 export interface KeybindingMap {
@@ -383,6 +385,7 @@ export interface AppSettings {
   viewTransitionAnimation?: ViewTransitionAnimation;
   modalAnimation?: ModalAnimation;
   drawerAnimation?: DrawerAnimation;
+  showMiniTaskDock?: boolean;
   taskDockAnimation?: TaskDockAnimation;
   videoPlayerAnimation?: VideoPlayerAnimation;
   customAnimationDurationMs?: number;

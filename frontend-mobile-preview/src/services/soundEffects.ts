@@ -1,5 +1,6 @@
 // Synthetic Web Audio API Sound Effects Engine (No external MP3 files required)
 let audioCtx: AudioContext | null = null;
+let lastNotifySoundAt = 0;
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -13,6 +14,34 @@ function getAudioContext(): AudioContext | null {
     audioCtx.resume().catch(() => {});
   }
   return audioCtx;
+}
+
+function scheduleTone(
+  ctx: AudioContext,
+  opts: {
+    type?: OscillatorType;
+    startFreq: number;
+    endFreq?: number;
+    delay?: number;
+    duration: number;
+    volume: number;
+  }
+) {
+  const startAt = ctx.currentTime + (opts.delay || 0);
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = opts.type || 'sine';
+  osc.frequency.setValueAtTime(opts.startFreq, startAt);
+  if (opts.endFreq && opts.endFreq !== opts.startFreq) {
+    osc.frequency.exponentialRampToValueAtTime(opts.endFreq, startAt + opts.duration);
+  }
+  gain.gain.setValueAtTime(0.0001, startAt);
+  gain.gain.linearRampToValueAtTime(opts.volume, startAt + 0.012);
+  gain.gain.exponentialRampToValueAtTime(0.0001, startAt + opts.duration);
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(startAt);
+  osc.stop(startAt + opts.duration + 0.015);
 }
 
 export const soundEffects = {
@@ -151,5 +180,67 @@ export const soundEffects = {
       osc.start();
       osc.stop(ctx.currentTime + 0.08);
     } catch (_) {}
+  },
+
+  // Crisp ascending chime for success notifications (downloads, saves, completions)
+  notifySuccess(enabled = true) {
+    if (!enabled) return;
+    try {
+      const ctx = getAudioContext();
+      if (!ctx) return;
+      scheduleTone(ctx, { type: 'sine', startFreq: 587.33, duration: 0.16, volume: 0.12, delay: 0 });      // D5
+      scheduleTone(ctx, { type: 'sine', startFreq: 880.0, duration: 0.24, volume: 0.13, delay: 0.075 });   // A5
+      scheduleTone(ctx, { type: 'triangle', startFreq: 1174.66, duration: 0.26, volume: 0.06, delay: 0.13 }); // D6 shimmer
+    } catch (_) {}
+  },
+
+  // Soft modern pop for informational notifications
+  notifyInfo(enabled = true) {
+    if (!enabled) return;
+    try {
+      const ctx = getAudioContext();
+      if (!ctx) return;
+      scheduleTone(ctx, { type: 'sine', startFreq: 523.25, endFreq: 659.25, duration: 0.11, volume: 0.09, delay: 0 });
+      scheduleTone(ctx, { type: 'sine', startFreq: 783.99, duration: 0.14, volume: 0.07, delay: 0.06 });
+    } catch (_) {}
+  },
+
+  // Gentle double-tone alert for warnings
+  notifyWarning(enabled = true) {
+    if (!enabled) return;
+    try {
+      const ctx = getAudioContext();
+      if (!ctx) return;
+      scheduleTone(ctx, { type: 'triangle', startFreq: 520, duration: 0.11, volume: 0.1, delay: 0 });
+      scheduleTone(ctx, { type: 'triangle', startFreq: 440, duration: 0.16, volume: 0.1, delay: 0.12 });
+    } catch (_) {}
+  },
+
+  // Distinct muted low double-thud for errors
+  notifyError(enabled = true) {
+    if (!enabled) return;
+    try {
+      const ctx = getAudioContext();
+      if (!ctx) return;
+      scheduleTone(ctx, { type: 'triangle', startFreq: 260, endFreq: 190, duration: 0.13, volume: 0.12, delay: 0 });
+      scheduleTone(ctx, { type: 'triangle', startFreq: 200, endFreq: 140, duration: 0.18, volume: 0.12, delay: 0.13 });
+    } catch (_) {}
+  },
+
+  // Unified notification sound dispatcher with burst throttling
+  notify(type: 'success' | 'warning' | 'info' | 'error', enabled = true) {
+    if (!enabled) return;
+    const now = Date.now();
+    if (now - lastNotifySoundAt < 120) return;
+    lastNotifySoundAt = now;
+    if (type === 'success') {
+      this.notifySuccess(true);
+    } else if (type === 'error') {
+      this.notifyError(true);
+    } else if (type === 'warning') {
+      this.notifyWarning(true);
+    } else {
+      this.notifyInfo(true);
+    }
   }
 };

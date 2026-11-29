@@ -579,7 +579,8 @@ export const LightboxModal: React.FC = () => {
         addNotification({
           type: 'success',
           title: isEn ? 'Download Finished' : 'Download Concluído',
-          message: isEn ? `File saved to Downloads: "${res.filename || fname}".` : `Arquivo salvo em Downloads: "${res.filename || fname}".`
+          message: isEn ? `File saved to Downloads: "${res.filename || fname}".` : `Arquivo salvo em Downloads: "${res.filename || fname}".`,
+          filePath: res.filePath
         });
         downloadTimerRef.current = setTimeout(() => {
           setDownloadState('idle');

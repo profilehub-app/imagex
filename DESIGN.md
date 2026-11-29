@@ -136,6 +136,15 @@ cards and the existing motion presets. Keep that density and hierarchy.
 English and Brazilian Portuguese are supported by `src/i18n/translations.ts`.
 Locale is not evidence of a market-specific legal or product requirement.
 
+## Global Motion Identity — Lively & Cute (`docs/motion-system.md`)
+
+Every interactive surface across the app should feel **alive, tactile, and playfully cute** (springy and fun to click without ever feeling sluggish). The canonical specification lives in `docs/motion-system.md`, backed by `frontend-mobile-preview/src/index.css`, `src/services/motionConfig.ts`, and `src/services/soundEffects.ts`:
+
+- **Reusable micro-interactions:** Prefer the existing spring classes (`.cute-press`, `.cute-icon-btn`, `.cute-card-lift`, `.cute-tilt-hop`, `.cute-nudge-ne`, `.heart-pop`, `.bookmark-boing`, `.follow-spring`, `.cute-badge-pop`, `.cute-halo-pulse`, `.animate-toast-in`, `.cute-toast-wiggle`) rather than flat transitions.
+- **Physics & GPU discipline:** Animate only `transform` (`translate`/`scale`/`rotate`) and `opacity`; apply spring `linear(...)` overshoot curves (with `cubic-bezier(0.34, 1.56, 0.64, 1)` fallback) exclusively to transforms, never to `opacity`.
+- **Feedback pairing:** Meaningful user actions pair lively control feedback, floating `NotificationToastStack` feedback (with saved path / quick action when applicable), and `soundEffects.ts` cues.
+- **Accessibility & user settings:** Every animation must respect `settings.disableAllAnimations`, `settings.animationSpeed` (`motionConfig.ts`), and `@media (prefers-reduced-motion: reduce)`.
+
 ## Runtime ownership
 
 ### Hub Violet and Hub home alignment

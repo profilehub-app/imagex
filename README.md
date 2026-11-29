@@ -1,4 +1,4 @@
-# ⚡ IMAGEX v5.8.3
+# ⚡ IMAGEX v5.9.0
 
 Autonomous platform for intelligent extraction, organization, and inspection of web albums and videos in their original maximum resolution. 🚀🔍
 
@@ -6,14 +6,19 @@ Autonomous platform for intelligent extraction, organization, and inspection of 
 
 ---
 
-## What's new in v5.8.3
+## What's new in v5.9.0
 
-- The standard Windows executable is smaller and installs Chromium Headless Shell in the background on first launch. The local library remains available while it downloads.
-- Choose the offline Windows ZIP if the computer cannot download Chromium, or use the documented dependency installer when running from source.
+- **Autonomous Windows Updater Fix:** Standalone `.exe` updates now stage cleanly in the OS temp folder, wait for the running binary to unlock, replace the existing executable in place without leaving extra files on the Desktop, and restart the app automatically.
+- **Floating Toast Notifications & Folder Reveal:** New animated toast stack (`NotificationToastStack`) paired with synthesized sound feedback and one-click **"Open folder"** actions powered by `/api/system/reveal-file`.
+- **Lively & Cute Motion System + Dock Control:** Standardized spring micro-interactions across buttons, cards, and feedback icons (`docs/motion-system.md`), plus a new Settings toggle for the floating bottom task dock.
+- **Responsive Video Player & Inline Quality Handoff:** Compact-stage HUD sizing (`full` / `play-only` / `none`) and smoother inline quality switching inside album detail views with playback continuity.
+- **Accurate Saved-Media & Video Matching:** Unwraps proxy stream URLs, strips ephemeral CDN parameters, and filters generic IDs/titles to eliminate false-positive duplicate or folder matches.
 
-[Read the v5.8.3 release notes](docs/release-notes-v5.8.3.md).
+[Read the v5.9.0 release notes](docs/release-notes-v5.9.0.md).
 
-### Previous release: v5.8.2
+### Previous releases
+
+- **v5.8.3:** Smaller standard Windows build with background Chromium Headless Shell setup, plus optional offline Windows ZIP. [Read v5.8.3 notes](docs/release-notes-v5.8.3.md).
 
 - Catalog galleries open directly into the dedicated gallery view from cards and titles, with background hydration for full-resolution photos, counts, creator attribution, and structured tags across entity and timeline views.
 - Configurable native adapter descriptors are supported in local and bundled connector files while keeping workstation configuration separate.

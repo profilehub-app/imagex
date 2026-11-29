@@ -1716,6 +1716,7 @@ export const VideosView: React.FC = () => {
                                   type: 'success',
                                   title: isEn ? 'Download Completed' : 'Download Concluído',
                                   message: isEn ? `File saved to Downloads: "${res.filename || video.filename}".` : `Arquivo salvo em Downloads: "${res.filename || video.filename}".`,
+                                  filePath: res.filePath,
                                 });
                               }
                             } catch (e) {

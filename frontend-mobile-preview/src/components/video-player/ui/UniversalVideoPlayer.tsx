@@ -162,11 +162,14 @@ export const UniversalVideoPlayer = forwardRef<
   } = props;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const topBarWrapRef = useRef<HTMLDivElement | null>(null);
   const bottomBarWrapRef = useRef<HTMLDivElement | null>(null);
   const settingsBtnRef = useRef<HTMLButtonElement | null>(null);
   const settingsCloseRef = useRef<(() => void) | null>(null);
 
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [isCompactStage, setIsCompactStage] = useState<boolean>(false);
+  const [hudFitMode, setHudFitMode] = useState<'full' | 'play-only' | 'none'>('full');
   const [internalTheater, setInternalTheater] = useState<boolean>(Boolean(controlledTheater));
   const isTheater = controlledTheater !== undefined ? controlledTheater : internalTheater;
   const handleToggleTheater = useCallback(() => {
@@ -360,21 +363,51 @@ export const UniversalVideoPlayer = forwardRef<
   }, [suspended, engine.videoRef, density, source?.id]);
   const toggleFullscreen = useCallback(() => fullscreenRef.current?.toggle(), []);
 
-  // Measure real bottom bar height so center HUD and settings popover adapt dynamically to any container size
+  const hasTopActions = Boolean(renderTopActionsSlot);
+
+  // Measure real top/bottom bar heights and stage dimensions so center HUD and settings adapt cleanly
   useEffect(() => {
     const stage = containerRef.current;
     const barWrap = bottomBarWrapRef.current;
+    const topWrap = topBarWrapRef.current;
     if (!stage || !barWrap) return;
-    const syncBarHeight = () => {
-      const h = autoHide.controlsVisible ? Math.ceil(barWrap.getBoundingClientRect().height) : 0;
-      stage.style.setProperty('--uvp-bar-h', `${h}px`);
+
+    const syncStageMetrics = () => {
+      const stageRect = stage.getBoundingClientRect();
+      const barH = autoHide.controlsVisible ? Math.ceil(barWrap.getBoundingClientRect().height) : 0;
+      const topH = topWrap ? Math.ceil(topWrap.getBoundingClientRect().height) : 0;
+      stage.style.setProperty('--uvp-bar-h', `${barH}px`);
+      stage.style.setProperty('--uvp-top-h', `${topH}px`);
+
+      const w = stageRect.width;
+      const h = stageRect.height;
+      if (w > 0 && h > 0) {
+        const compact = w < 420 || h < 260;
+        setIsCompactStage((prev) => (prev === compact ? prev : compact));
+
+        const middleSpace = h - topH - barH;
+        let nextHudFit: 'full' | 'play-only' | 'none' = 'full';
+        if (density === 'compact' || density === 'card') {
+          if (middleSpace < 34) {
+            nextHudFit = 'none';
+          } else if (w < 270 || middleSpace < 44) {
+            nextHudFit = 'play-only';
+          }
+        } else if (density === 'cinema' && w <= 264) {
+          nextHudFit = 'none';
+        }
+        setHudFitMode((prev) => (prev === nextHudFit ? prev : nextHudFit));
+      }
     };
-    syncBarHeight();
+
+    syncStageMetrics();
     if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(syncBarHeight);
+    const ro = new ResizeObserver(syncStageMetrics);
+    ro.observe(stage);
     ro.observe(barWrap);
+    if (topWrap) ro.observe(topWrap);
     return () => ro.disconnect();
-  }, [autoHide.controlsVisible, density]);
+  }, [autoHide.controlsVisible, density, hasTopActions]);
 
   // 3. Gestures Hook
   const gestures = usePlayerGestures({
@@ -608,6 +641,7 @@ export const UniversalVideoPlayer = forwardRef<
         isBuffering={engine.isBuffering}
         isVideoReady={engine.isVideoReady}
         showCenterMobileHud={density !== 'mini' && (!engine.isPlaying || autoHide.controlsVisible)}
+        hudFitMode={hudFitMode}
         isPlaying={engine.isPlaying}
         language={resolvedLanguage}
         onTogglePlay={engine.togglePlay}
@@ -664,7 +698,7 @@ export const UniversalVideoPlayer = forwardRef<
 
       {/* Top Actions Slot */}
       {renderTopActionsSlot && (
-        <div className="uvp-top-bar absolute top-0 left-0 right-0 z-25 pointer-events-auto">
+        <div ref={topBarWrapRef} className="uvp-top-bar">
           {renderTopActionsSlot}
         </div>
       )}
@@ -727,6 +761,7 @@ export const UniversalVideoPlayer = forwardRef<
         selectedQuality={engine.selectedQuality}
         playbackRate={engine.playbackRate}
         ambientGlowEnabled={ambientGlowState}
+        isBottomSheet={isCompactStage ? true : undefined}
         disableAnimations={resolvedMotionSettings?.disableAllAnimations}
         closeRequestRef={settingsCloseRef}
         language={resolvedLanguage}

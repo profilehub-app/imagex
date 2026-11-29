@@ -1182,7 +1182,7 @@ export const SettingsView: React.FC = () => {
               onClick={() => {
                 const next = !settings.soundEnabled;
                 updateSettings({ soundEnabled: next });
-                soundEffects.click(next);
+                soundEffects.notifySuccess(next);
               }}
               className={`p-2.5 rounded-xl border transition-all ${
                 settings.soundEnabled
@@ -1275,6 +1275,37 @@ export const SettingsView: React.FC = () => {
                 {t.english}
               </button>
             </div>
+          </div>
+
+          {/* Floating Task Dock Toggle */}
+          <div className="p-4 rounded-2xl bg-surface-elevated/60 border border-border flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="font-bold text-slate-100 mb-0.5 flex items-center gap-1.5">
+                <Layers size={14} className="text-emerald-400 shrink-0" />
+                <span>{t.showMiniTaskDockLabel || (isEn ? 'Floating Task Dock (Footer)' : 'Barra Flutuante de Tarefas (Rodapé)')}</span>
+              </div>
+              <div className="text-[11px] text-slate-400 leading-relaxed">
+                {t.showMiniTaskDockDesc || (isEn ? 'Displays the floating bottom dock with ongoing session extractions and task progress.' : 'Exibe o dock inferior flutuante com o progresso das extrações e tarefas da sessão em andamento.')}
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.showMiniTaskDock !== false}
+              aria-label={t.showMiniTaskDockLabel || (isEn ? 'Floating Task Dock (Footer)' : 'Barra Flutuante de Tarefas (Rodapé)')}
+              onClick={() => {
+                const next = settings.showMiniTaskDock === false;
+                updateSettings({ showMiniTaskDock: next });
+                soundEffects.click(settings.soundEnabled);
+              }}
+              className={`shrink-0 px-3 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                settings.showMiniTaskDock !== false
+                  ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300 shadow-glow-emerald'
+                  : 'bg-surface-elevated border-border text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {settings.showMiniTaskDock !== false ? (isEn ? 'On' : 'Ativado') : (isEn ? 'Off' : 'Desativado')}
+            </button>
           </div>
         </div>
 

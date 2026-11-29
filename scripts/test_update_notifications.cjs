@@ -15,23 +15,29 @@ function loadTs(file) {
   return module.exports;
 }
 
-function action(state, backendApi, alerts, sounds, translations) {
+function actionNamed(name, state, backendApi, alerts, sounds, translations) {
   const file = path.join(root, 'store/useAppStore.ts');
   const source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
   let fn;
   const visit = node => {
-    if (ts.isPropertyAssignment(node) && node.name.getText(source) === 'checkForUpdates') fn = node.initializer;
+    if (ts.isPropertyAssignment(node) && node.name.getText(source) === name) fn = node.initializer;
     ts.forEachChild(node, visit);
   };
   visit(source);
-  assert.ok(fn);
-  const js = ts.transpileModule(`module.exports = (${fn.getText(source)});`, {}).outputText;
+  assert.ok(fn, `Action ${name} not found`);
+  const js = ts.transpileModule(`module.exports = (${fn.getText(source)});`, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
   const module = { exports: {} };
   new Function('module', 'backendApi', 'get', 'set', 'claimUpdateNotification', 'vibrateForUpdate', 'soundEffects', 'translations', js)(
     module, backendApi, () => state, patch => Object.assign(state, patch),
     alerts.claimUpdateNotification, alerts.vibrateForUpdate, sounds, translations,
   );
   return module.exports;
+}
+
+function action(state, backendApi, alerts, sounds, translations) {
+  return actionNamed('checkForUpdates', state, backendApi, alerts, sounds, translations);
 }
 
 test('new versions notify once, link settings and respect sound and ignored versions', async () => {
@@ -85,4 +91,53 @@ test('notification survives reload and remains usable without storage', () => {
   assert.equal(alerts.claimUpdateNotification('v12.1.0', null), true);
   assert.equal(alerts.claimUpdateNotification('v12.1.0', null), false);
   delete global.localStorage;
+});
+
+test('frozen exe swap disconnect does not show fake error and reloads when backend returns', async () => {
+  const alerts = loadTs(path.join(root, 'services/updateAlerts.ts'));
+  const { translations } = loadTs(path.join(root, 'i18n/translations.ts'));
+  let reloaded = false;
+  let healthCalls = 0;
+  const origWindow = global.window;
+  const origFetch = global.fetch;
+  global.window = { location: { reload: () => { reloaded = true; } } };
+  global.fetch = async (url) => {
+    if (url === '/api/health') {
+      healthCalls += 1;
+      if (healthCalls >= 2) return { ok: true };
+    }
+    throw new Error('offline');
+  };
+
+  let pollStep = 0;
+  const statusSequence = [
+    { status: 'in_progress', progress: 92, step: 'exe_swap', message: 'Swapping...', logs: [] },
+    { status: 'error', progress: 0, step: '', message: 'Failed to fetch', logs: [], networkError: true },
+    { status: 'error', progress: 0, step: '', message: 'Failed to fetch', logs: [], networkError: true },
+  ];
+  const state = {
+    settings: { language: 'pt-BR', soundEnabled: false },
+    updateInfo: { is_frozen: true },
+    updateStatus: null,
+    isApplyingUpdate: false,
+    addNotification: () => {},
+  };
+  const mockApi = {
+    applyUpdate: async () => ({ status: 'started', message: 'ok' }),
+    getUpdateStatus: async () => statusSequence[Math.min(pollStep++, statusSequence.length - 1)],
+  };
+  const runApply = actionNamed('applyAppUpdate', state, mockApi, alerts, { success: () => {} }, translations);
+  try {
+    await runApply();
+    const deadline = Date.now() + 5000;
+    while (!reloaded && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 50));
+    }
+    assert.equal(state.updateStatus.status, 'in_progress');
+    assert.equal(state.isApplyingUpdate, true);
+    assert.equal(reloaded, true);
+  } finally {
+    if (origWindow === undefined) delete global.window; else global.window = origWindow;
+    if (origFetch === undefined) delete global.fetch; else global.fetch = origFetch;
+  }
 });

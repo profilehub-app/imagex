@@ -291,17 +291,75 @@ def _validate_downloaded_executable(path: str, downloaded: int, expected_size: i
                 raise ValueError("update_invalid_download")
 
 
+_SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9.\-:]+$")
+
+
+def _clean_relaunch_env(extra_env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Build a process environment free of PyInstaller onefile bootstrap variables."""
+    env = os.environ.copy()
+    for key in list(env.keys()):
+        if key.startswith("_PYI_") or key.startswith("_MEIPASS"):
+            env.pop(key, None)
+
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        norm_meipass = os.path.normcase(os.path.abspath(meipass))
+        for pw_env in ("PLAYWRIGHT_NODEJS_PATH", "PLAYWRIGHT_BROWSERS_PATH"):
+            pw_val = env.get(pw_env)
+            if pw_val and os.path.normcase(os.path.abspath(pw_val)).startswith(norm_meipass):
+                env.pop(pw_env, None)
+        path_val = env.get("PATH")
+        if path_val:
+            cleaned_parts = [
+                part for part in path_val.split(os.pathsep)
+                if part and not os.path.normcase(os.path.abspath(part)).startswith(norm_meipass)
+            ]
+            env["PATH"] = os.pathsep.join(cleaned_parts)
+
+    if extra_env:
+        env.update(extra_env)
+    return env
+
+
+def _collect_safe_relaunch_args(argv: list[str]) -> str:
+    """Return validated CLI flags (such as --server/--port) to preserve on frozen restart."""
+    if not is_frozen() or not argv:
+        return ""
+    tokens: list[str] = []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("--server", "--no-window", "--headed"):
+            tokens.append(arg)
+        elif arg == "--port" and i + 1 < len(argv):
+            try:
+                port = int(argv[i + 1])
+                if 1 <= port <= 65535:
+                    tokens.extend(["--port", str(port)])
+            except ValueError:
+                pass
+            i += 1
+        elif arg == "--host" and i + 1 < len(argv):
+            host = argv[i + 1]
+            if _SAFE_HOST_RE.match(host):
+                tokens.extend(["--host", host])
+            i += 1
+        i += 1
+    return " ".join(tokens)
+
+
 def _execute_frozen_exe_update(exe_url: str, expected_size: int = 0):
     """
-    Download and validate an asset before handing off replacement to Windows.
-    A separate backup is retained; the copy itself is not atomic.
+    Download and validate a new executable into an isolated system temp folder,
+    wait for the running executable to unlock after exit, replace it in place,
+    clean up all staging files, and automatically relaunch the updated app.
     """
     current_exe = os.path.abspath(sys.executable)
     exe_dir = os.path.dirname(current_exe)
-    fd, new_exe = tempfile.mkstemp(prefix="imagex-update-", suffix=".exe", dir=exe_dir)
-    os.close(fd)
-    backup_exe = new_exe + ".previous.exe"
-    bat_file = new_exe + ".bat"
+    staging_dir = tempfile.mkdtemp(prefix="imagex-update-")
+    new_exe = os.path.join(staging_dir, "update.exe")
+    backup_exe = os.path.join(staging_dir, "previous.exe")
+    bat_file = os.path.join(staging_dir, "apply_update.bat")
 
     _log_state("exe_download", "Iniciando download do novo executável...", 15, f"Baixando de: {exe_url}")
 
@@ -329,47 +387,71 @@ def _execute_frozen_exe_update(exe_url: str, expected_size: int = 0):
             raise ValueError("update_invalid_download")
         _validate_downloaded_executable(new_exe, downloaded, expected_size)
     except Exception:
-        try:
-            os.unlink(new_exe)
-        except OSError:
-            pass
+        shutil.rmtree(staging_dir, ignore_errors=True)
         raise
 
-    _log_state("exe_swap", "Preparando atualização...", 92)
+    _log_state("exe_swap", "Substituindo executável e reiniciando automaticamente...", 92, "Substituindo aplicativo existente e preparando reinício automático...")
 
-    # Windows batch script to swap the executable after current process exits
+    # Windows batch script: wait until the exiting process (and PyInstaller bootloader) releases
+    # the target .exe lock, swap atomically with rollback protection, relaunch, and remove staging.
     bat_content = """@echo off
 setlocal DisableDelayedExpansion
 chcp 65001 > nul
-timeout /t 2 /nobreak > nul
-copy /b /y "%IMAGEX_UPDATE_CURRENT%" "%IMAGEX_UPDATE_BACKUP%" > nul
+if not defined IMAGEX_UPDATE_LOCK_RETRIES set "IMAGEX_UPDATE_LOCK_RETRIES=45"
+ping -n 2 127.0.0.1 > nul
+set /a _tries=0
+:wait_unlock
+if not exist "%IMAGEX_UPDATE_CURRENT%" goto unlocked
+2>nul (type nul >> "%IMAGEX_UPDATE_CURRENT%") && goto unlocked
+set /a _tries+=1
+if %_tries% geq %IMAGEX_UPDATE_LOCK_RETRIES% goto lock_timeout
+ping -n 2 127.0.0.1 > nul
+goto wait_unlock
+:unlocked
+copy /b /y "%IMAGEX_UPDATE_CURRENT%" "%IMAGEX_UPDATE_BACKUP%" > nul 2>&1
 if errorlevel 1 goto backup_failed
-copy /b /y "%IMAGEX_UPDATE_NEW%" "%IMAGEX_UPDATE_CURRENT%" > nul
+if not exist "%IMAGEX_UPDATE_NEW%" goto restore
+copy /b /y "%IMAGEX_UPDATE_NEW%" "%IMAGEX_UPDATE_CURRENT%" > nul 2>&1
 if errorlevel 1 goto restore
-fc /b "%IMAGEX_UPDATE_NEW%" "%IMAGEX_UPDATE_CURRENT%" > nul
+fc /b "%IMAGEX_UPDATE_NEW%" "%IMAGEX_UPDATE_CURRENT%" > nul 2>&1
 if errorlevel 1 goto restore
-del "%IMAGEX_UPDATE_NEW%" > nul 2>&1
-start "" "%IMAGEX_UPDATE_CURRENT%"
-goto cleanup
+goto relaunch
 :restore
-copy /b /y "%IMAGEX_UPDATE_BACKUP%" "%IMAGEX_UPDATE_CURRENT%" > nul
-if errorlevel 1 exit /b 1
-fc /b "%IMAGEX_UPDATE_BACKUP%" "%IMAGEX_UPDATE_CURRENT%" > nul
+set /a _rtries=0
+:restore_retry
+if not exist "%IMAGEX_UPDATE_BACKUP%" goto relaunch
+copy /b /y "%IMAGEX_UPDATE_BACKUP%" "%IMAGEX_UPDATE_CURRENT%" > nul 2>&1
+if not errorlevel 1 goto restore_verify
+set /a _rtries+=1
+if %_rtries% geq 5 exit /b 1
+ping -n 2 127.0.0.1 > nul
+goto restore_retry
+:restore_verify
+fc /b "%IMAGEX_UPDATE_BACKUP%" "%IMAGEX_UPDATE_CURRENT%" > nul 2>&1
 if errorlevel 1 exit /b 1
 :backup_failed
-start "" "%IMAGEX_UPDATE_CURRENT%"
-:cleanup
-exit /b 0
+:lock_timeout
+:relaunch
+start "" /D "%IMAGEX_UPDATE_DIR%" "%IMAGEX_UPDATE_CURRENT%" %IMAGEX_UPDATE_ARGS%
+(goto) 2>nul & endlocal & rmdir /s /q "%IMAGEX_UPDATE_STAGING%" > nul 2>&1 & exit /b 0
 """
     with open(bat_file, "w", encoding="utf-8") as f:
         f.write(bat_content)
 
-    # Launch batch script in detached process and exit
-    env = os.environ.copy()
-    env.update(IMAGEX_UPDATE_CURRENT=current_exe, IMAGEX_UPDATE_NEW=new_exe,
-               IMAGEX_UPDATE_BACKUP=backup_exe)
+    # Launch batch script in detached process with a clean environment and exit
+    extra_env = {
+        "IMAGEX_UPDATE_CURRENT": current_exe,
+        "IMAGEX_UPDATE_NEW": new_exe,
+        "IMAGEX_UPDATE_BACKUP": backup_exe,
+        "IMAGEX_UPDATE_STAGING": staging_dir,
+        "IMAGEX_UPDATE_DIR": exe_dir,
+    }
+    relaunch_args = _collect_safe_relaunch_args(sys.argv[1:])
+    if relaunch_args:
+        extra_env["IMAGEX_UPDATE_ARGS"] = relaunch_args
+    env = _clean_relaunch_env(extra_env)
     subprocess.Popen(
-        ["cmd.exe", "/c", bat_file],
+        ["cmd.exe", "/d", "/c", bat_file],
         cwd=exe_dir,
         env=env,
         creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
@@ -492,6 +574,7 @@ def restart_server(delay_seconds: float = 2.0, port: int = 8100):
                 subprocess.Popen(
                     cmd,
                     cwd=ROOT_DIR if not is_frozen() else os.path.dirname(sys.executable),
+                    env=_clean_relaunch_env() if is_frozen() else None,
                     creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
                 )
             else:

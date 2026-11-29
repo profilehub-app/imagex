@@ -12,6 +12,7 @@ import { BrowserSetupNotice } from './components/layout/BrowserSetupNotice';
 import { TopTabBar } from './components/layout/TopTabBar';
 import { MiniTaskDock } from './components/layout/MiniTaskDock';
 import { NotificationDrawer } from './components/layout/NotificationDrawer';
+import { NotificationToastStack } from './components/layout/NotificationToastStack';
 import { AiChatDrawer } from './components/layout/AiChatDrawer';
 
 import { CommandPalette } from './components/common/CommandPalette';
@@ -352,6 +353,7 @@ export const App: React.FC = () => {
       </div>
 
       {/* Global Modals & Drawers */}
+      <NotificationToastStack />
       <NotificationDrawer />
       <CommandPalette />
       <LightboxModal />

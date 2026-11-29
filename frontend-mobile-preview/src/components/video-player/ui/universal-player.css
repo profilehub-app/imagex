@@ -144,12 +144,27 @@
 
 /* Top Actions Bar */
 .uvp-top-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 32;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 16px;
-  gap: 12px;
+  padding: 10px 14px;
+  gap: 10px;
+  pointer-events: none;
   background: linear-gradient(to bottom, rgba(15, 23, 42, 0.72) 0%, transparent 100%);
+}
+
+.uvp-top-bar > * {
+  pointer-events: auto;
+}
+
+:is(.uvp-density-compact, .uvp-density-card) .uvp-top-bar {
+  padding: 6px 8px;
+  gap: 6px;
 }
 
 /* Bottom Controls Bar */
@@ -232,6 +247,8 @@
   justify-content: space-between;
   gap: 8px;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .uvp-controls-left,
@@ -239,6 +256,15 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+}
+
+.uvp-controls-left {
+  flex: 1 1 auto;
+}
+
+.uvp-controls-right {
+  flex: 0 0 auto;
 }
 
 /* 5. Buttons & Touch Targets */
@@ -734,6 +760,14 @@
   overflow-y: auto;
 }
 
+@media (min-width: 540px) {
+  .uvp-bottom-sheet {
+    max-width: 440px;
+    margin: 0 auto 12px auto;
+    border-radius: 16px;
+  }
+}
+
 .uvp-sheet-handle {
   width: 36px;
   height: 4px;
@@ -829,12 +863,6 @@
 }
 
 @container player-stage (max-width: 479px) {
-  .uvp-btn {
-    min-width: 44px;
-    min-height: 44px;
-    padding: 8px;
-  }
-
   .uvp-desktop-only {
     display: none !important;
   }
@@ -855,76 +883,261 @@
   }
 }
 
-/* Strictly scoped to Video Gallery minicards (.uvp-density-card) without touching cinema/mini */
-.uvp-density-card .uvp-bottom-bar {
-  padding: 0 8px 4px;
-  gap: 0;
-}
-
-.uvp-density-card .uvp-bottom-bar .uvp-scrubber-hit {
-  min-height: 16px;
-  height: 16px;
-}
-
-.uvp-density-card .uvp-bottom-bar .uvp-btn > svg {
-  width: 16px;
-  height: 16px;
-}
-
-.uvp-density-card .uvp-bottom-bar .uvp-clock {
-  font-size: 11px;
-}
-
-@media (pointer: fine) {
-  .uvp-density-card .uvp-bottom-bar .uvp-btn {
-    min-width: 28px;
-    min-height: 28px;
-    padding: 4px;
+@media (pointer: coarse) {
+  @container player-stage (max-width: 479px) {
+    .uvp-btn {
+      min-width: 44px;
+      min-height: 44px;
+      padding: 8px;
+    }
   }
 }
 
-.uvp-density-card .uvp-center-hud {
+/* Unified adaptive rules for album/gallery compact cards (.uvp-density-compact) and feed cards (.uvp-density-card) */
+:is(.uvp-density-compact, .uvp-density-card) .uvp-center-hud {
   position: absolute !important;
-  top: 0 !important;
+  top: var(--uvp-top-h, 0px) !important;
   left: 0 !important;
   right: 0 !important;
   bottom: var(--uvp-bar-h, 0px) !important;
   margin: 0 !important;
   transform: none !important;
-  gap: clamp(0.4rem, 3cqi, 0.85rem);
   pointer-events: none;
 }
 
-.uvp-density-card .uvp-center-hud .uvp-center-action {
-  pointer-events: auto;
-  width: clamp(30px, 11cqh, 40px);
-  height: clamp(30px, 11cqh, 40px);
-  min-width: clamp(30px, 11cqh, 40px);
-  min-height: clamp(30px, 11cqh, 40px);
-}
+@container player-stage (max-width: 479px) {
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-bottom-bar {
+    padding: 0 8px 4px;
+    gap: 2px;
+  }
 
-.uvp-density-card .uvp-center-hud .uvp-center-action::before {
-  width: clamp(26px, 10cqh, 34px);
-  height: clamp(26px, 10cqh, 34px);
-}
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-bottom-bar .uvp-scrubber-hit {
+    min-height: 16px;
+    height: 16px;
+  }
 
-.uvp-density-card .uvp-center-hud .uvp-center-action--play {
-  width: clamp(36px, 14cqh, 46px);
-  height: clamp(36px, 14cqh, 46px);
-  min-width: clamp(36px, 14cqh, 46px);
-  min-height: clamp(36px, 14cqh, 46px);
-}
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-controls-row {
+    gap: 4px;
+  }
 
-.uvp-density-card .uvp-center-hud .uvp-center-action--play::before {
-  width: clamp(32px, 12.5cqh, 42px);
-  height: clamp(32px, 12.5cqh, 42px);
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-controls-left,
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-controls-right {
+    gap: 2px;
+  }
+
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-bottom-bar .uvp-btn {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 4px;
+    border-radius: 7px;
+  }
+
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-bottom-bar .uvp-btn > svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-bottom-bar .uvp-clock {
+    font-size: 11px;
+    gap: 3px;
+  }
+
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-center-hud {
+    gap: clamp(0.4rem, 3.5cqi, 1rem);
+  }
+
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-center-hud .uvp-center-action {
+    pointer-events: auto;
+    width: clamp(28px, 11cqi, 38px);
+    height: clamp(28px, 11cqi, 38px);
+    min-width: clamp(28px, 11cqi, 38px);
+    min-height: clamp(28px, 11cqi, 38px);
+  }
+
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-center-hud .uvp-center-action::before {
+    width: clamp(24px, 9.5cqi, 34px);
+    height: clamp(24px, 9.5cqi, 34px);
+  }
+
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-center-hud .uvp-center-action--play {
+    width: clamp(32px, 13.5cqi, 44px);
+    height: clamp(32px, 13.5cqi, 44px);
+    min-width: clamp(32px, 13.5cqi, 44px);
+    min-height: clamp(32px, 13.5cqi, 44px);
+  }
+
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-center-hud .uvp-center-action--play::before {
+    width: clamp(30px, 12.5cqi, 40px);
+    height: clamp(30px, 12.5cqi, 40px);
+  }
+
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-center-hud .uvp-center-action svg {
+    width: 54%;
+    height: 54%;
+  }
 }
 
 @media (pointer: coarse) {
-  .uvp-density-card .uvp-center-hud .uvp-center-action,
-  .uvp-density-card .uvp-center-hud .uvp-center-action--play {
-    min-width: 44px;
-    min-height: 44px;
+  @container player-stage (max-width: 479px) {
+    :is(.uvp-density-compact, .uvp-density-card) .uvp-bottom-bar .uvp-scrubber-hit {
+      min-height: 22px;
+      height: 22px;
+    }
+
+    :is(.uvp-density-compact, .uvp-density-card) .uvp-controls-left,
+    :is(.uvp-density-compact, .uvp-density-card) .uvp-controls-right {
+      gap: 4px;
+    }
+
+    :is(.uvp-density-compact, .uvp-density-card) .uvp-bottom-bar .uvp-btn {
+      min-width: 44px;
+      min-height: 44px;
+      padding: 8px;
+    }
+
+    :is(.uvp-density-compact, .uvp-density-card) .uvp-center-hud .uvp-center-action {
+      position: relative;
+    }
+
+    :is(.uvp-density-compact, .uvp-density-card) .uvp-center-hud .uvp-center-action::after {
+      content: '';
+      position: absolute;
+      inset: -6px;
+    }
+  }
+
+  @container player-stage (max-width: 319px) {
+    :is(.uvp-density-compact, .uvp-density-card) .uvp-btn--pip {
+      display: none;
+    }
+
+    :is(.uvp-density-compact, .uvp-density-card) .uvp-bottom-bar .uvp-btn {
+      position: relative;
+      min-width: 32px;
+      min-height: 32px;
+      padding: 5px;
+    }
+
+    :is(.uvp-density-compact, .uvp-density-card) .uvp-bottom-bar .uvp-btn::after {
+      content: '';
+      position: absolute;
+      inset: -4px;
+    }
+  }
+
+  @container player-stage (max-width: 185px) {
+    :is(.uvp-density-compact, .uvp-density-card) .uvp-bottom-bar .uvp-btn {
+      min-width: 28px;
+      min-height: 28px;
+      padding: 4px;
+    }
+
+    :is(.uvp-density-compact, .uvp-density-card) .uvp-bottom-bar .uvp-btn::after {
+      inset: -3px;
+    }
+  }
+}
+
+@container player-stage (max-width: 235px) {
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-btn--pip {
+    display: none;
+  }
+
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-bottom-bar {
+    padding: 0 6px 4px;
+  }
+
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-quality-auto-prefix {
+    display: none;
+  }
+}
+
+@container player-stage (max-width: 199px) {
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-clock-sep,
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-clock-duration {
+    display: none;
+  }
+
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-bottom-bar .uvp-clock {
+    font-size: 10.5px;
+  }
+}
+
+@container player-stage (max-width: 168px) {
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-top-bar {
+    padding: 4px 6px;
+    gap: 4px;
+  }
+
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-album-top-actions {
+    gap: 4px;
+  }
+
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-album-top-actions > div:last-child {
+    gap: 2px;
+  }
+
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-album-top-btn {
+    width: 24px;
+    height: 24px;
+  }
+
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-album-top-btn svg {
+    width: 12px;
+    height: 12px;
+  }
+
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-album-quality-btn {
+    height: 24px;
+    padding-inline: 6px;
+    font-size: 9.5px;
+  }
+
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-bottom-bar {
+    padding: 0 6px 2px;
+    gap: 0;
+  }
+
+  :is(.uvp-density-compact, .uvp-density-card) .uvp-bottom-bar .uvp-scrubber-hit {
+    min-height: 14px;
+    height: 14px;
+  }
+}
+
+@media (pointer: coarse) {
+  @container player-stage (max-width: 168px) {
+    :is(.uvp-density-compact, .uvp-density-card) .uvp-bottom-bar .uvp-scrubber-hit {
+      min-height: 14px;
+      height: 14px;
+    }
+  }
+}
+
+@media (pointer: fine) {
+  @container player-stage (max-width: 235px) {
+    :is(.uvp-density-compact, .uvp-density-card) .uvp-bottom-bar .uvp-btn {
+      min-width: 26px;
+      min-height: 26px;
+      padding: 3px;
+    }
+
+    :is(.uvp-density-compact, .uvp-density-card) .uvp-bottom-bar .uvp-btn > svg {
+      width: 15px;
+      height: 15px;
+    }
+  }
+
+  @container player-stage (max-width: 199px) {
+    :is(.uvp-density-compact, .uvp-density-card) .uvp-bottom-bar .uvp-btn {
+      min-width: 24px;
+      min-height: 24px;
+      padding: 3px;
+    }
+
+    :is(.uvp-density-compact, .uvp-density-card) .uvp-bottom-bar .uvp-btn > svg {
+      width: 14px;
+      height: 14px;
+    }
   }
 }
 

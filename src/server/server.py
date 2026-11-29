@@ -1276,7 +1276,7 @@ def _infer_extension_from_magic_or_mime(raw_bytes: bytes = b"", content_type: st
     return ".jpg" 
 
 
-APP_VERSION = "5.8.3"
+APP_VERSION = "5.9.0"
 
 
 @app.get("/api/health")
@@ -1847,6 +1847,45 @@ def _reveal_in_explorer(file_path: str):
             subprocess.Popen(["xdg-open", parent])
     except Exception:
         pass
+
+
+class RevealFileRequest(BaseModel):
+    file_path: str
+
+
+@app.post("/api/system/reveal-file")
+async def reveal_file_endpoint(req: RevealFileRequest):
+    """Reveals a previously downloaded or locally saved file in the OS file explorer."""
+    raw_path = (req.file_path or "").strip()
+    if not raw_path:
+        raise HTTPException(status_code=400, detail="file_path is required.")
+
+    abs_target = os.path.abspath(os.path.normpath(raw_path))
+    allowed_roots = [
+        os.path.abspath(_get_downloads_dir()),
+        os.path.abspath(DATA_DIR),
+    ]
+    is_allowed = False
+    for root in allowed_roots:
+        try:
+            if os.path.commonpath([root, abs_target]) == root:
+                is_allowed = True
+                break
+        except ValueError:
+            continue
+    if not is_allowed:
+        raise HTTPException(status_code=403, detail="Path is outside allowed local directories.")
+
+    if os.path.exists(abs_target):
+        _reveal_in_explorer(abs_target)
+        return {"success": True, "file_path": abs_target}
+
+    parent_dir = os.path.dirname(abs_target)
+    if parent_dir and os.path.isdir(parent_dir):
+        _reveal_in_explorer(parent_dir)
+        return {"success": True, "file_path": parent_dir}
+
+    raise HTTPException(status_code=404, detail="File or folder not found.")
 
 
 @app.post("/api/system/download-to-disk")
@@ -8524,14 +8563,9 @@ async def save_extracted_video_to_gallery(req: SaveExtractedVideoRequest):
     if not any(filename.lower().endswith(ext) for ext in (".mp4", ".webm", ".mov", ".mkv")):
         filename += ".mp4"
 
-    vurl = req.video_url
-    if "/api/proxy-video-stream" in vurl and "url=" in vurl:
-        parsed = urllib.parse.urlparse(vurl)
-        params = urllib.parse.parse_qs(parsed.query)
-        if "url" in params:
-            vurl = params["url"][0]
+    vurl = _unwrap_proxy_video_url(req.video_url)
 
-    source_page_url = req.source_url or req.page_url or req.video_url
+    source_page_url = _unwrap_proxy_video_url(req.source_url or req.page_url or vurl) or vurl
     canon_src = extract_canonical_target_page(vurl) or extract_canonical_target_page(source_page_url)
     if canon_src:
         source_page_url = canon_src
@@ -8647,6 +8681,33 @@ async def save_extracted_video_to_gallery(req: SaveExtractedVideoRequest):
 # ---------------------------------------------------------------------------
 # Web Video Page Scraper: Extract & Batch-Download All Videos from Page
 # ---------------------------------------------------------------------------
+_GENERIC_VIDEO_ID_TOKENS = frozenset({
+    "stream", "videos", "remote", "master", "playlist", "video1", "untitled", "index", "player",
+})
+_GENERIC_NORMALIZED_VIDEO_TITLES = frozenset({
+    "video", "videos", "videoextraido", "videoremoto", "videosalvo",
+    "untitled", "semtitulo", "media", "midia", "clip", "movie",
+    "download", "downloaded", "extracted", "extraido", "extraidos", "stream",
+})
+
+
+def _unwrap_proxy_video_url(url: Optional[str]) -> str:
+    current = (url or "").strip()
+    for _ in range(5):
+        if "/api/proxy-video-stream" not in current or "url=" not in current:
+            break
+        try:
+            parsed = urllib.parse.urlparse(current)
+            params = urllib.parse.parse_qs(parsed.query)
+            inner = params.get("url", [None])[0]
+            if not inner or inner == current:
+                break
+            current = inner.strip()
+        except Exception:
+            break
+    return current
+
+
 def _normalize_title_for_comparison(t: str) -> str:
     """Removes tube tags, quality suffixes, and punctuation for fuzzy matching."""
     if not t:
@@ -8660,13 +8721,14 @@ def _find_matching_existing_video(item_id: str, item_url: str, item_title: str, 
     """
     Checks if a scanned video item is already saved in the gallery.
     Matches by:
-    1. Exact source_id or tube ID in filename.
-    2. Exact source_url.
-    3. Normalized title match.
+    1. Exact source_id or non-generic ID in filename.
+    2. Exact unwrapped source_url.
+    3. Specific normalized title match.
     """
     clean_item_id = (item_id or "").strip().lower()
-    clean_item_url = (item_url or "").strip().lower()
+    clean_item_url = _unwrap_proxy_video_url(item_url).lower()
     norm_item_title = _normalize_title_for_comparison(item_title)
+    is_specific_title = len(norm_item_title) >= 8 and norm_item_title not in _GENERIC_NORMALIZED_VIDEO_TITLES
 
     for v in all_vids:
         # 1. Match by source_id
@@ -8674,28 +8736,29 @@ def _find_matching_existing_video(item_id: str, item_url: str, item_title: str, 
         if clean_item_id and v_sid and clean_item_id == v_sid:
             return v
 
-        # 2. Match by tube ID in filename or rel_path
+        # 2. Match by non-generic ID in filename or rel_path
         fn_low = (v.get("filename") or "").lower()
         rel_low = (v.get("rel_path") or "").lower()
-        if clean_item_id and len(clean_item_id) >= 6:
+        if clean_item_id and len(clean_item_id) >= 6 and clean_item_id not in _GENERIC_VIDEO_ID_TOKENS:
             if clean_item_id in fn_low or clean_item_id in rel_low:
                 return v
 
-        # 3. Match by source_url
-        v_surl = (v.get("source_url") or "").strip().lower()
+        # 3. Match by unwrapped source_url
+        v_surl = _unwrap_proxy_video_url(v.get("source_url")).lower()
         if clean_item_url and v_surl and clean_item_url == v_surl:
             return v
 
-        # 4. Match by normalized title
-        v_title = v.get("title") or ""
-        norm_v_title = _normalize_title_for_comparison(v_title)
-        if norm_item_title and norm_v_title:
-            if norm_item_title == norm_v_title:
-                return v
-            # If long titles (>20 chars), check if one contains the other
-            if len(norm_item_title) >= 20 and len(norm_v_title) >= 20:
-                if norm_item_title in norm_v_title or norm_v_title in norm_item_title:
+        # 4. Match by specific normalized title
+        if is_specific_title:
+            v_title = v.get("title") or ""
+            norm_v_title = _normalize_title_for_comparison(v_title)
+            if norm_v_title and len(norm_v_title) >= 8 and norm_v_title not in _GENERIC_NORMALIZED_VIDEO_TITLES:
+                if norm_item_title == norm_v_title:
                     return v
+                # If long titles (>=20 chars), check if one contains the other
+                if len(norm_item_title) >= 20 and len(norm_v_title) >= 20:
+                    if norm_item_title in norm_v_title or norm_v_title in norm_item_title:
+                        return v
 
     return None
 
@@ -9960,14 +10023,16 @@ async def batch_save_videos_endpoint(req: BatchSaveVideosRequest):
     queued_jobs = []
 
     async def _worker_for_video(v_item: BatchSaveVideoItemInput, jid: str, t_path: Optional[str]):
+        unwrapped_item_url = _unwrap_proxy_video_url(v_item.url)
+        unwrapped_stream_url = _unwrap_proxy_video_url(v_item.stream_url)
         async with semaphore:
             if is_stream_only:
                 await _run_video_stream_register_task(
                     job_id=jid,
-                    vurl=v_item.stream_url or v_item.url,
+                    vurl=unwrapped_stream_url or unwrapped_item_url,
                     clean_title=v_item.title,
                     folder_name=target_folder_name,
-                    source_url=v_item.url,
+                    source_url=unwrapped_item_url,
                     source_id=v_item.id,
                     thumbnail_url=v_item.thumbnail_url,
                     duration_hint=v_item.duration,
@@ -9981,9 +10046,9 @@ async def batch_save_videos_endpoint(req: BatchSaveVideosRequest):
                 _save_jobs_to_disk()
 
             # 1. Resolve stream URL if needed
-            stream_url = v_item.stream_url
+            stream_url = unwrapped_stream_url
             if not stream_url or "http" not in stream_url:
-                stream_url = await _resolve_best_video_stream(v_item.id, v_item.url)
+                stream_url = await _resolve_best_video_stream(v_item.id, unwrapped_item_url)
 
             if not stream_url:
                 logger.error(f"Could not resolve stream URL for video {v_item.id}")
@@ -9995,7 +10060,7 @@ async def batch_save_videos_endpoint(req: BatchSaveVideosRequest):
                 return
 
             # 2. Execute physical download task with live progress reporting
-            headers = _get_video_download_headers(stream_url, v_item.url)
+            headers = _get_video_download_headers(stream_url, unwrapped_item_url)
             await _run_video_download_task(
                 job_id=jid,
                 vurl=stream_url,
@@ -10003,7 +10068,7 @@ async def batch_save_videos_endpoint(req: BatchSaveVideosRequest):
                 folder_name=target_folder_name,
                 target_path=t_path,
                 headers=headers,
-                source_url=v_item.url,
+                source_url=unwrapped_item_url,
                 source_id=v_item.id,
                 thumbnail_url=v_item.thumbnail_url
             )

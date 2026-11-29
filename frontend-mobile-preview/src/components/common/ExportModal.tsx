@@ -62,7 +62,8 @@ export const ExportModal: React.FC = () => {
           addNotification({
             type: 'success',
             title: isEn ? 'ZIP Saved Successfully' : 'ZIP Salvo com Sucesso',
-            message: isEn ? `Package saved to Downloads folder: "${res.filename || zipName}".` : `Pacote salvo na pasta Downloads: "${res.filename || zipName}".`
+            message: isEn ? `Package saved to Downloads folder: "${res.filename || zipName}".` : `Pacote salvo na pasta Downloads: "${res.filename || zipName}".`,
+            filePath: res.filePath
           });
         } else {
           window.location.href = zipUrl;

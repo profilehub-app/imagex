@@ -250,6 +250,7 @@ export const VideoPlayerModal: React.FC = () => {
           message: isEn
             ? `Video saved to Downloads: "${res.filename || cleanFname}".`
             : `Vídeo salvo na pasta Downloads: "${res.filename || cleanFname}".`,
+          filePath: res.filePath,
         });
         downloadTimerRef.current = setTimeout(() => {
           setDownloadState('idle');

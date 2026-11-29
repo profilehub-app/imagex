@@ -1,7 +1,6 @@
 import { normalizePlayerHighlights, type PlayerHighlight } from '../video-player/engine/playerHighlights';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import Hls from 'hls.js';
 import {
   Download,
   Sparkles,
@@ -44,7 +43,8 @@ import { SavedRedirectBadge } from '../common/SavedRedirectBadge';
 import { CHROMATIC_PALETTE_COLORS, matchesPaletteFuzzy, colorPaletteCache } from '../../services/colorExtractor';
 import { ColorFilterPopover } from '../common/ColorFilterPopover';
 import { ImageItem, Album, ExtractionJob } from '../../types';
-import { UniversalVideoPlayer } from '../video-player/ui/UniversalVideoPlayer';
+import { UniversalVideoPlayer, type UniversalVideoPlayerHandle } from '../video-player/ui/UniversalVideoPlayer';
+import type { PlaybackHandoffSnapshot } from '../video-player/engine/videoPlayerCore';
 import { preloadSingleImage } from '../../hooks/useImagePreloader';
 import { ModalPortal } from '../common/ModalPortal';
 
@@ -90,18 +90,41 @@ const InlineStreamPlayer: React.FC<{
   highlights?: PlayerHighlight[];
   poster?: string;
   referer?: string;
+  aspectRatio?: string | number;
   onRefresh?: () => void;
   isRefreshing?: boolean;
+  canRefresh?: boolean;
+  onExpand?: () => void;
+  onClose?: () => void;
+  expandTitle?: string;
+  refreshTitle?: string;
+  closeTitle?: string;
   onDownloadQuality?: (streamUrl: string, label: string) => void;
-}> = ({ url, highlights, poster, referer, onRefresh, isRefreshing, onDownloadQuality }) => {
+}> = ({
+  url,
+  highlights,
+  poster,
+  referer,
+  aspectRatio = '16/9',
+  onRefresh,
+  isRefreshing,
+  canRefresh = true,
+  onExpand,
+  onClose,
+  expandTitle,
+  refreshTitle,
+  closeTitle,
+  onDownloadQuality,
+}) => {
   const isEn = useAppStore((state) => state.settings.language === 'en-US');
   const { settings } = useAppStore();
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const uvpRef = useRef<UniversalVideoPlayerHandle | null>(null);
   const [hasError, setHasError] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [qualities, setQualities] = useState<Array<{ height: number; label: string; streamUrl: string; bitrate?: number }>>([]);
   const [selectedQuality, setSelectedQuality] = useState<number | 'auto'>('auto');
   const [activeStreamOverride, setActiveStreamOverride] = useState<string | null>(null);
+  const [qualityHandoff, setQualityHandoff] = useState<PlaybackHandoffSnapshot | null>(null);
   const [showQualityMenu, setShowQualityMenu] = useState(false);
   const qualityBtnRef = useRef<HTMLButtonElement>(null);
   const qualityPopoverRef = useRef<HTMLDivElement>(null);
@@ -189,39 +212,202 @@ const InlineStreamPlayer: React.FC<{
   useEffect(() => {
     setHasError(false);
     setErrorMessage(null);
-    const video = videoRef.current;
-    if (!video || !effectiveUrl) return;
+  }, [effectiveUrl]);
 
-    const isHls = effectiveUrl.includes('.m3u8') || effectiveUrl.includes('/hls/');
-    let hlsInstance: Hls | null = null;
-
-    if (isHls && Hls.isSupported()) {
-      hlsInstance = new Hls({ enableWorker: true, lowLatencyMode: true });
-      hlsInstance.loadSource(effectiveUrl);
-      hlsInstance.attachMedia(video);
-      hlsInstance.on(Hls.Events.ERROR, (_evt, data) => {
-        if (data.fatal) {
-          setHasError(true);
-          setErrorMessage(isEn ? 'Error loading HLS stream.' : 'Erro ao carregar fluxo HLS.');
-        }
+  const switchInlineQuality = (nextQuality: number | 'auto', nextStreamUrl: string | null) => {
+    const snap = uvpRef.current?.capturePlaybackSnapshot();
+    if (snap) {
+      setQualityHandoff({
+        ...snap,
+        isPlaying: true,
+        selectedQuality: nextQuality,
       });
-    } else {
-      video.src = effectiveUrl;
-      video.load();
     }
+    setSelectedQuality(nextQuality);
+    setActiveStreamOverride(nextStreamUrl);
+    setShowQualityMenu(false);
+  };
 
-    return () => {
-      if (hlsInstance) {
-        hlsInstance.destroy();
-      }
-    };
-  }, [effectiveUrl, isEn]);
+  const resolvedExpandTitle =
+    expandTitle ||
+    translations[settings.language]?.albumDetail?.expandCinema ||
+    (isEn ? 'Expand Video (Cinema Mode)' : 'Expandir Vídeo (Modo Cinema)');
+  const resolvedRefreshTitle =
+    refreshTitle ||
+    translations[settings.language]?.albumDetail?.renewStreamTitle ||
+    (isEn ? 'Refresh video link (if expired)' : 'Renovar link do vídeo (se expirado)');
+  const resolvedCloseTitle =
+    closeTitle ||
+    translations[settings.language]?.albumDetail?.closePlayer ||
+    (isEn ? 'Close Player' : 'Fechar Reprodutor');
+
+  const topActionButtons = (
+    <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+      {onExpand && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (typeof document !== 'undefined' && document.fullscreenElement) {
+              document.exitFullscreen().catch(() => {});
+            }
+            onExpand();
+          }}
+          className="uvp-album-top-btn w-7 h-7 flex items-center justify-center rounded-full bg-black/80 text-white hover:bg-violet-600 border border-white/30 transition-all shadow-lg cursor-pointer"
+          title={resolvedExpandTitle}
+          aria-label={resolvedExpandTitle}
+        >
+          <Maximize2 size={13} />
+        </button>
+      )}
+      {canRefresh && onRefresh && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRefresh();
+          }}
+          disabled={isRefreshing}
+          className="uvp-album-top-btn w-7 h-7 flex items-center justify-center rounded-full bg-violet-600/90 text-white hover:bg-violet-500 border border-violet-400/40 transition-all shadow-lg disabled:opacity-50 cursor-pointer"
+          title={resolvedRefreshTitle}
+          aria-label={resolvedRefreshTitle}
+        >
+          <RefreshCw size={13} className={isRefreshing ? 'animate-spin' : ''} />
+        </button>
+      )}
+      {onClose && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (typeof document !== 'undefined' && document.fullscreenElement) {
+              document.exitFullscreen().catch(() => {});
+            }
+            onClose();
+          }}
+          className="uvp-album-top-btn w-7 h-7 flex items-center justify-center rounded-full bg-black/80 text-white hover:bg-white hover:text-black border border-white/30 transition-all shadow-lg cursor-pointer"
+          title={resolvedCloseTitle}
+          aria-label={resolvedCloseTitle}
+        >
+          <X size={13} />
+        </button>
+      )}
+    </div>
+  );
+
+  const topBarContent = (
+    <div className="uvp-album-top-actions flex items-center justify-between gap-1.5 w-full min-w-0">
+      <div className="min-w-0 flex items-center" onClick={(e) => e.stopPropagation()}>
+        {qualities.length > 0 && !hasError && (
+          <>
+            <button
+              ref={qualityBtnRef}
+              type="button"
+              aria-expanded={showQualityMenu}
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowQualityMenu((prev) => !prev);
+              }}
+              className="uvp-album-quality-btn h-7 max-w-full px-2.5 rounded-full bg-black/85 hover:bg-violet-600/95 text-white border border-white/25 text-[10px] font-mono font-bold flex items-center gap-1 shadow-lg transition-all cursor-pointer truncate"
+              title={isEn ? 'Stream & Download Quality' : 'Qualidade de Streaming e Download'}
+            >
+              <span className="truncate">
+                {selectedQuality === 'auto' ? (
+                  <>
+                    <span className="uvp-quality-auto-prefix">Auto (</span>
+                    <span>{qualities[0]?.height || 1080}p</span>
+                    <span className="uvp-quality-auto-prefix">)</span>
+                  </>
+                ) : (
+                  `${selectedQuality}p`
+                )}
+              </span>
+            </button>
+            {showQualityMenu && typeof document !== 'undefined' && createPortal(
+              <div
+                ref={qualityPopoverRef}
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  position: 'fixed',
+                  top: `${qualityCoords.top}px`,
+                  left: `${qualityCoords.left}px`,
+                  width: `${qualityCoords.width}px`,
+                  maxWidth: 'calc(100dvw - 24px)',
+                  maxHeight: 'min(320px, calc(100dvh - 24px))',
+                }}
+                className="rounded-xl bg-slate-950/95 backdrop-blur-xl border border-white/15 shadow-2xl p-1.5 z-[9999] flex flex-col animate-scale-up"
+              >
+                <div className="flex items-center justify-between px-2 py-1 border-b border-white/10 mb-1 shrink-0">
+                  <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                    {isEn ? 'Video Quality' : 'Qualidade de Vídeo'}
+                  </span>
+                  <span className="text-[9px] font-mono text-slate-500">
+                    {qualities.length} {isEn ? 'options' : 'opções'}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-0.5 overflow-y-auto custom-scrollbar">
+                  <button
+                    type="button"
+                    onClick={() => switchInlineQuality('auto', qualities[0]?.streamUrl || null)}
+                    className={`w-full min-h-[30px] flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left text-[11px] font-semibold transition-colors cursor-pointer ${
+                      selectedQuality === 'auto'
+                        ? 'bg-brand-600 text-white'
+                        : 'text-slate-200 hover:bg-white/10'
+                    }`}
+                  >
+                    <span>Auto ({qualities[0]?.label || 'Max'})</span>
+                    {selectedQuality === 'auto' && <Check size={12} />}
+                  </button>
+                  {qualities.map((q) => (
+                    <div
+                      key={q.height}
+                      className={`w-full min-h-[30px] flex items-center justify-between px-2 py-1 rounded-lg text-[11px] font-medium transition-colors ${
+                        selectedQuality === q.height
+                          ? 'bg-brand-600/90 text-white'
+                          : 'text-slate-200 hover:bg-white/10'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => switchInlineQuality(q.height, q.streamUrl)}
+                        className="flex-1 flex items-center gap-1.5 text-left py-0.5 cursor-pointer"
+                      >
+                        <span>{q.label}</span>
+                        {selectedQuality === q.height && <Check size={12} />}
+                      </button>
+                      {onDownloadQuality && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setShowQualityMenu(false);
+                            onDownloadQuality(q.streamUrl, q.label);
+                          }}
+                          className="min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md hover:bg-black/40 text-cyan-300 hover:text-white transition-colors cursor-pointer"
+                          title={isEn ? `Download ${q.label} (with audio)` : `Baixar ${q.label} (com som)`}
+                        >
+                          <Download size={12} />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>,
+              document.body
+            )}
+          </>
+        )}
+      </div>
+      {topActionButtons}
+    </div>
+  );
 
   return (
     <div className="w-full h-full relative bg-black flex items-center justify-center">
       {hasError ? (
-        <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center bg-slate-950/95 z-20">
-          <AlertTriangle size={32} className="text-amber-400 mb-2" />
+        <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center bg-slate-950/95 z-20 relative">
+          <div className="absolute top-1.5 right-2">{topActionButtons}</div>
+          <AlertTriangle size={28} className="text-amber-400 mb-2" />
           <p className="text-xs text-white font-semibold mb-1">
             {errorMessage || (translations[settings.language]?.albumDetail?.streamPlaybackFailed || (isEn ? 'Video playback failed' : 'Falha na reprodução do vídeo'))}
           </p>
@@ -245,9 +431,12 @@ const InlineStreamPlayer: React.FC<{
         </div>
       ) : (
         <UniversalVideoPlayer
+          ref={uvpRef}
           density="compact"
+          aspectRatio={aspectRatio}
           posterUrl={poster}
           autoPlayOnActive
+          initialHandoff={qualityHandoff}
           source={{
             id: effectiveUrl || url,
             highlights,
@@ -260,6 +449,7 @@ const InlineStreamPlayer: React.FC<{
               streamUrl: q.streamUrl || '',
             })),
           }}
+          renderTopActionsSlot={topBarContent}
           onErrorFallback={() => {
             setHasError(true);
             setErrorMessage(
@@ -271,121 +461,6 @@ const InlineStreamPlayer: React.FC<{
           }}
           className="w-full h-full object-contain rounded-none border-0"
         />
-      )}
-      {qualities.length > 0 && !hasError && (
-        <div className="absolute top-2 left-2 z-30" onClick={(e) => e.stopPropagation()}>
-          <button
-            ref={qualityBtnRef}
-            type="button"
-            aria-expanded={showQualityMenu}
-            onClick={(e) => {
-              e.stopPropagation();
-              setShowQualityMenu((prev) => !prev);
-            }}
-            className="min-h-[26px] px-2.5 py-1 rounded-full bg-black/85 hover:bg-violet-600/95 text-white border border-white/25 text-[10px] font-mono font-bold flex items-center gap-1 shadow-lg transition-all cursor-pointer"
-            title={isEn ? 'Stream & Download Quality' : 'Qualidade de Streaming e Download'}
-          >
-            <span>
-              {selectedQuality === 'auto'
-                ? `Auto (${qualities[0]?.height || 1080}p)`
-                : `${selectedQuality}p`}
-            </span>
-          </button>
-          {showQualityMenu && typeof document !== 'undefined' && createPortal(
-            <div
-              ref={qualityPopoverRef}
-              onClick={(e) => e.stopPropagation()}
-              style={{
-                position: 'fixed',
-                top: `${qualityCoords.top}px`,
-                left: `${qualityCoords.left}px`,
-                width: `${qualityCoords.width}px`,
-                maxWidth: 'calc(100dvw - 24px)',
-                maxHeight: 'min(320px, calc(100dvh - 24px))',
-              }}
-              className="rounded-xl bg-slate-950/95 backdrop-blur-xl border border-white/15 shadow-2xl p-1.5 z-[9999] flex flex-col animate-scale-up"
-            >
-              <div className="flex items-center justify-between px-2 py-1 border-b border-white/10 mb-1 shrink-0">
-                <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400">
-                  {isEn ? 'Video Quality' : 'Qualidade de Vídeo'}
-                </span>
-                <span className="text-[9px] font-mono text-slate-500">
-                  {qualities.length} {isEn ? 'options' : 'opções'}
-                </span>
-              </div>
-              <div className="flex flex-col gap-0.5 overflow-y-auto custom-scrollbar">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const curTime = videoRef.current?.currentTime || 0;
-                    setSelectedQuality('auto');
-                    setActiveStreamOverride(qualities[0]?.streamUrl || null);
-                    setShowQualityMenu(false);
-                    setTimeout(() => {
-                      if (videoRef.current && curTime > 0) {
-                        videoRef.current.currentTime = curTime;
-                        videoRef.current.play().catch(() => {});
-                      }
-                    }, 120);
-                  }}
-                  className={`w-full min-h-[30px] flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left text-[11px] font-semibold transition-colors cursor-pointer ${
-                    selectedQuality === 'auto'
-                      ? 'bg-brand-600 text-white'
-                      : 'text-slate-200 hover:bg-white/10'
-                  }`}
-                >
-                  <span>Auto ({qualities[0]?.label || 'Max'})</span>
-                  {selectedQuality === 'auto' && <Check size={12} />}
-                </button>
-                {qualities.map((q) => (
-                  <div
-                    key={q.height}
-                    className={`w-full min-h-[30px] flex items-center justify-between px-2 py-1 rounded-lg text-[11px] font-medium transition-colors ${
-                      selectedQuality === q.height
-                        ? 'bg-brand-600/90 text-white'
-                        : 'text-slate-200 hover:bg-white/10'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const curTime = videoRef.current?.currentTime || 0;
-                        setSelectedQuality(q.height);
-                        setActiveStreamOverride(q.streamUrl);
-                        setShowQualityMenu(false);
-                        setTimeout(() => {
-                          if (videoRef.current && curTime > 0) {
-                            videoRef.current.currentTime = curTime;
-                            videoRef.current.play().catch(() => {});
-                          }
-                        }, 120);
-                      }}
-                      className="flex-1 flex items-center gap-1.5 text-left py-0.5 cursor-pointer"
-                    >
-                      <span>{q.label}</span>
-                      {selectedQuality === q.height && <Check size={12} />}
-                    </button>
-                    {onDownloadQuality && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setShowQualityMenu(false);
-                          onDownloadQuality(q.streamUrl, q.label);
-                        }}
-                        className="min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md hover:bg-black/40 text-cyan-300 hover:text-white transition-colors cursor-pointer"
-                        title={isEn ? `Download ${q.label} (with audio)` : `Baixar ${q.label} (com som)`}
-                      >
-                        <Download size={12} />
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>,
-            document.body
-          )}
-        </div>
       )}
     </div>
   );
@@ -412,6 +487,22 @@ const getGridColsClass = (cols: number): string => {
     default: return 'grid-cols-2 sm:grid-cols-4 lg:grid-cols-6';
   }
 };
+
+const getAlbumVideoPageSource = (img: ImageItem, album: Album): string | undefined => {
+  const itemSource = (img as any).sourcePage as string | undefined;
+  if (itemSource && itemSource !== album.sourceUrl) return itemSource;
+  const videoCount = (album.images || []).filter(item => isVideoMedia(item)).length;
+  return videoCount === 1 ? album.sourceUrl : undefined;
+};
+
+const buildAlbumVideoSavedQuery = (img: ImageItem, album: Album) => ({
+  url: img.rawOriginalUrl || img.videoUrl || img.originalUrl,
+  pageUrl: getAlbumVideoPageSource(img, album),
+  title: img.title,
+  height: img.height || undefined,
+  mediaType: 'video' as const,
+  includeAlbums: false,
+});
 
 const AlbumMediaCard: React.FC<{
   img: ImageItem;
@@ -467,11 +558,21 @@ const AlbumMediaCard: React.FC<{
   getVideoResolutionInfo,
 }) => {
   const isEn = useAppStore((state) => state.settings.language === 'en-US');
+  useAppStore((state) => state.videos);
+  useAppStore((state) => state.optimisticSavedItems);
   const [localDims, setLocalDims] = useState<{ w: number; h: number } | null>(null);
   const [showDownloadQualityMenu, setShowDownloadQualityMenu] = useState(false);
   const [downloadQualities, setDownloadQualities] = useState<Array<{ height: number; label: string; streamUrl: string; bitrate?: number }>>([]);
   const [loadingDownloadQualities, setLoadingDownloadQualities] = useState(false);
+  const [downloadStatus, setDownloadStatus] = useState<'idle' | 'downloading' | 'completed'>('idle');
+  const downloadResetRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const downloadBtnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    return () => {
+      if (downloadResetRef.current) clearTimeout(downloadResetRef.current);
+    };
+  }, []);
   const downloadMenuRef = useRef<HTMLDivElement>(null);
   const [downloadMenuCoords, setDownloadMenuCoords] = useState<{ top: number; left: number; width: number }>({
     top: 0,
@@ -535,11 +636,15 @@ const AlbumMediaCard: React.FC<{
   }, [showDownloadQualityMenu, downloadQualities.length]);
 
   const isVideo = isVideoMedia(img);
+  const savedVideoStatus = isVideo ? checkItemSavedStatus(buildAlbumVideoSavedQuery(img, album)) : null;
   const rawVideoLink = img.videoUrl || (img as any).videoStreamUrl || (isVideo ? img.originalUrl : undefined);
   const videoLink = getProxiedStreamUrl(rawVideoLink, (img as any).sourcePage || album.sourceUrl);
   const isGif = getMediaCategory(img) === 'gif';
 
   const triggerMediaDownload = async (customStreamUrl?: string, qualityTag?: string) => {
+    if (downloadStatus === 'downloading') return;
+    if (downloadResetRef.current) clearTimeout(downloadResetRef.current);
+    setDownloadStatus('downloading');
     const ext = getMediaExtension(img);
     let rawTitle = (img.title || (isVideo ? 'video' : isGif ? 'animacao' : 'foto')).trim();
     if (rawTitle.toLowerCase().endsWith(`.${ext.toLowerCase()}`)) {
@@ -560,8 +665,8 @@ const AlbumMediaCard: React.FC<{
       type: 'info',
       title: isEn ? 'Downloading File' : 'Baixando Arquivo',
       message: isEn
-        ? `Saving "${fname}" directly to Downloads folder...`
-        : `Salvando "${fname}" diretamente na pasta Downloads...`
+        ? `Saving "${fname}" to your Downloads folder...`
+        : `Salvando "${fname}" na pasta Downloads...`
     });
 
     // 1. Immediately trigger native browser file download
@@ -600,14 +705,18 @@ const AlbumMediaCard: React.FC<{
     try {
       const res = await backendApi.downloadToDisk(targetUrl || '', fname, true);
       if (res.success) {
+        setDownloadStatus('completed');
         addNotification({
           type: 'success',
           title: isEn ? 'Download Complete' : 'Download Concluído',
           message: isEn
-            ? `Saved successfully: "${res.filename || fname}".`
-            : `Salvo com sucesso: "${res.filename || fname}".`
+            ? `Saved "${res.filename || fname}" to your Downloads folder.`
+            : `Salvo "${res.filename || fname}" na pasta Downloads.`,
+          filePath: res.filePath
         });
+        downloadResetRef.current = setTimeout(() => setDownloadStatus('idle'), 2800);
       } else {
+        setDownloadStatus('idle');
         addNotification({
           type: 'error',
           title: isEn ? 'Download Failed' : 'Falha no Download',
@@ -615,6 +724,7 @@ const AlbumMediaCard: React.FC<{
         });
       }
     } catch (errDisk) {
+      setDownloadStatus('idle');
       console.warn('Disk mirror download error:', errDisk);
     }
   };
@@ -720,7 +830,18 @@ const AlbumMediaCard: React.FC<{
           : 'border-border hover:border-brand-500/40'
       }`}
     >
-      <div className={`relative ${containerAspectClass} overflow-hidden bg-slate-950 flex items-center justify-center`}>
+      <div
+        className={`relative ${
+          cardViewMode === 'masonry' && isInlinePlaying && !(w > 0 && h > 0)
+            ? 'aspect-video'
+            : containerAspectClass
+        } overflow-hidden bg-slate-950 flex items-center justify-center`}
+        style={
+          cardViewMode === 'masonry' && isInlinePlaying && w > 0 && h > 0
+            ? { aspectRatio: `${w} / ${h}` }
+            : undefined
+        }
+      >
         {isVideo && videoLink ? (
           isInlinePlaying ? (
             <div
@@ -733,26 +854,11 @@ const AlbumMediaCard: React.FC<{
                 highlights={normalizePlayerHighlights(img)}
                 poster={img.posterUrl || img.thumbnailUrl}
                 referer={(img as any).sourcePage || album.sourceUrl}
+                aspectRatio={cardViewMode === 'standard' || cardViewMode === 'masonry' ? 'auto' : '16/9'}
                 onRefresh={() => handleRefreshSingleVideo(img)}
                 isRefreshing={refreshingStreamId === img.id}
-                onDownloadQuality={(streamUrl, label) => triggerMediaDownload(streamUrl, label)}
-              />
-
-              {(img.candidateId || img.id) && (
-                <button
-                  type="button"
-                  onClick={() => handleRefreshSingleVideo(img)}
-                  disabled={refreshingStreamId === img.id}
-                  className="absolute top-2 right-11 z-30 p-1.5 rounded-full bg-violet-600/90 text-white hover:bg-violet-500 border border-violet-400/40 transition-all shadow-lg disabled:opacity-50"
-                  title="Refresh video link (if expired)"
-                >
-                  <RefreshCw size={14} className={refreshingStreamId === img.id ? 'animate-spin' : ''} />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
+                canRefresh={Boolean(img.candidateId || img.id)}
+                onExpand={() => {
                   closeInlinePlay(img.id);
                   let rawVidSrc = img.rawOriginalUrl || img.originalUrl || videoLink || '';
                   let unwrapCount = 0;
@@ -788,19 +894,9 @@ const AlbumMediaCard: React.FC<{
                     durationSeconds: img.durationSeconds || (img as any).duration_seconds
                   });
                 }}
-                className="absolute top-2 right-20 z-30 p-1.5 rounded-full bg-black/80 text-white hover:bg-violet-600 border border-white/30 transition-all shadow-lg"
-                title="Expand Video (Cinema Mode)"
-              >
-                <Maximize2 size={14} />
-              </button>
-              <button
-                type="button"
-                onClick={() => closeInlinePlay(img.id)}
-                className="absolute top-2 right-2 z-30 p-1.5 rounded-full bg-black/80 text-white hover:bg-white hover:text-black border border-white/30 transition-all shadow-lg"
-                title="Close Player"
-              >
-                <X size={14} />
-              </button>
+                onClose={() => closeInlinePlay(img.id)}
+                onDownloadQuality={(streamUrl, label) => triggerMediaDownload(streamUrl, label)}
+              />
             </div>
           ) : (
             <div className="w-full h-full relative">
@@ -861,7 +957,7 @@ const AlbumMediaCard: React.FC<{
           <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/40 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none"></div>
         )}
 
-        {(img as any).isFavorite && (
+        {!isInlinePlaying && (img as any).isFavorite && (
           <div
             onClick={(e) => {
               e.stopPropagation();
@@ -874,34 +970,28 @@ const AlbumMediaCard: React.FC<{
           </div>
         )}
 
-        <div
-          onClick={(e) => {
-            e.stopPropagation();
-            toggleSelectImage(img.id);
-          }}
-          className="absolute top-2.5 left-2.5 z-10"
-        >
-          <input
-            type="checkbox"
-            checked={isSelected}
-            onChange={() => {}}
-            className="w-4 h-4 rounded text-brand-500 cursor-pointer"
-          />
-        </div>
+        {!isInlinePlaying && (
+          <div
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleSelectImage(img.id);
+            }}
+            className="absolute top-2.5 left-2.5 z-10"
+          >
+            <input
+              type="checkbox"
+              checked={isSelected}
+              onChange={() => {}}
+              className="w-4 h-4 rounded text-brand-500 cursor-pointer"
+            />
+          </div>
+        )}
 
-        {isVideo && !isInlinePlaying && (() => {
-          const sInfo = checkItemSavedStatus({
-            url: img.rawOriginalUrl || img.videoUrl || img.originalUrl,
-            title: img.title,
-            mediaType: 'video'
-          });
-          if (!sInfo.isSaved) return null;
-          return (
-            <div className={`absolute top-2.5 left-9 z-10 transition-opacity ${showDownloadQualityMenu ? 'opacity-0 pointer-events-none' : 'hidden sm:block sm:group-hover:opacity-0 sm:group-hover:pointer-events-none'}`}>
-              <SavedRedirectBadge savedInfo={sInfo} />
-            </div>
-          );
-        })()}
+        {isVideo && !isInlinePlaying && savedVideoStatus?.isSaved && (
+          <div className={`absolute top-2.5 left-9 z-10 transition-opacity ${showDownloadQualityMenu ? 'opacity-0 pointer-events-none' : 'hidden sm:block sm:group-hover:opacity-0 sm:group-hover:pointer-events-none'}`}>
+            <SavedRedirectBadge savedInfo={savedVideoStatus} />
+          </div>
+        )}
 
         {!isInlinePlaying && (
           isVideo && !isGif ? (() => {
@@ -944,13 +1034,9 @@ const AlbumMediaCard: React.FC<{
               const isSavingThisVideo = savingVideoId === img.id || jobs.some(j =>
                 j.status === 'active' &&
                 (j.mode === 'video_save' || (j.mode as string) === 'video_downloader') &&
-                (j.url === (img.rawOriginalUrl || img.videoUrl) || (img.title && j.title.toLowerCase().includes(img.title.toLowerCase())))
+                (j.url === (img.rawOriginalUrl || img.videoUrl) || (img.title && img.title.trim().length >= 8 && j.title.toLowerCase().includes(img.title.toLowerCase())))
               );
-              const savedStatus = checkItemSavedStatus({
-                url: img.rawOriginalUrl || img.videoUrl || img.originalUrl,
-                title: img.title,
-                mediaType: 'video'
-              });
+              const savedStatus = savedVideoStatus || { isSaved: false, folder: '' };
 
               return (
                 <button
@@ -960,7 +1046,7 @@ const AlbumMediaCard: React.FC<{
                     handleInitiateSaveSingleVideo(img);
                   }}
                   disabled={isSavingThisVideo}
-                  className={`p-1.5 rounded-lg border transition-colors shadow-sm disabled:opacity-80 ${
+                  className={`cute-icon-btn p-1.5 rounded-lg border shadow-sm disabled:opacity-80 ${
                     isSavingThisVideo
                       ? 'bg-violet-900/90 text-violet-200 border-violet-500/60'
                       : savedStatus.isSaved
@@ -978,7 +1064,9 @@ const AlbumMediaCard: React.FC<{
                   {isSavingThisVideo ? (
                     <Loader2 size={13} className="animate-spin text-violet-300" />
                   ) : savedStatus.isSaved ? (
-                    <Check size={13} className="text-emerald-400" />
+                    <span className="inline-flex bookmark-boing">
+                      <Check size={13} className="text-emerald-400" />
+                    </span>
                   ) : (
                     <Save size={13} />
                   )}
@@ -1098,15 +1186,37 @@ const AlbumMediaCard: React.FC<{
                     setLoadingDownloadQualities(false);
                   }
                 }}
-                className={`p-1.5 rounded-lg border transition-colors shadow-sm cursor-pointer ${
-                  showDownloadQualityMenu
+                className={`cute-icon-btn relative p-1.5 rounded-lg border shadow-sm cursor-pointer ${
+                  downloadStatus === 'completed'
+                    ? 'bg-emerald-600 text-white border-emerald-400 shadow-glow-brand'
+                    : showDownloadQualityMenu || downloadStatus === 'downloading'
                     ? 'bg-brand-600 text-white border-brand-400 shadow-glow-brand'
                     : 'bg-black/80 hover:bg-black text-slate-200 hover:text-white border-white/20'
                 }`}
-                title={isVideo ? (isEn ? "Choose Quality & Download Video" : "Escolher Qualidade e Baixar Vídeo") : isGif ? (isEn ? "Download Original Animation" : "Baixar Animação Original") : (isEn ? "Download Original Photo" : "Baixar Foto Original")}
+                title={
+                  downloadStatus === 'downloading'
+                    ? (isEn ? 'Downloading...' : 'Baixando...')
+                    : downloadStatus === 'completed'
+                    ? (isEn ? 'Saved to Downloads!' : 'Salvo em Downloads!')
+                    : isVideo
+                    ? (isEn ? "Choose Quality & Download Video" : "Escolher Qualidade e Baixar Vídeo")
+                    : isGif
+                    ? (isEn ? "Download Original Animation" : "Baixar Animação Original")
+                    : (isEn ? "Download Original Photo" : "Baixar Foto Original")
+                }
               >
-                {loadingDownloadQualities ? (
+                {downloadStatus === 'completed' && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 rounded-lg border border-emerald-300/70 bg-emerald-400/25 cute-halo-pulse"
+                  />
+                )}
+                {loadingDownloadQualities || downloadStatus === 'downloading' ? (
                   <Loader2 size={13} className="animate-spin text-white" />
+                ) : downloadStatus === 'completed' ? (
+                  <span className="inline-flex bookmark-boing">
+                    <Check size={13} className="text-white" />
+                  </span>
                 ) : (
                   <Download size={13} />
                 )}
@@ -1249,19 +1359,19 @@ const AlbumMediaCard: React.FC<{
             <Edit2 size={11} />
           </button>
         </div>
-        <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono mt-1.5 pt-1.5 border-t border-white/5">
+        <div className="flex items-center justify-between gap-1.5 text-[10px] text-slate-400 font-mono mt-1.5 pt-1.5 border-t border-white/5 min-w-0">
           {img.fileSizeBytes > 0 ? (
-            <span className="px-2 py-0.5 rounded-md bg-cyan-950/70 border border-cyan-500/30 text-cyan-300 font-mono text-[9px] font-bold flex items-center gap-1 shadow-sm">
+            <span className="px-1.5 sm:px-2 py-0.5 rounded-md bg-cyan-950/70 border border-cyan-500/30 text-cyan-300 font-mono text-[9px] font-bold flex items-center gap-1 shadow-sm whitespace-nowrap shrink-0">
               <HardDrive size={10} className="text-cyan-400 shrink-0" />
               {formatFileSize(img.fileSizeBytes)}
             </span>
           ) : (
-            <span className="px-2 py-0.5 rounded-md bg-slate-800/80 border border-slate-700/50 text-slate-400 font-mono text-[9px] font-medium flex items-center gap-1 shadow-sm" title="File size pending sync">
+            <span className="px-1.5 sm:px-2 py-0.5 rounded-md bg-slate-800/80 border border-slate-700/50 text-slate-400 font-mono text-[9px] font-medium flex items-center gap-1 shadow-sm whitespace-nowrap shrink-0" title="File size pending sync">
               <Clock size={10} className="text-slate-500 shrink-0" />
               Pending
             </span>
           )}
-          <span className="px-1.5 py-0.5 rounded-md bg-surface-elevated/90 border border-border text-slate-300 font-mono text-[9px] flex items-center gap-1">
+          <span className="px-1.5 py-0.5 rounded-md bg-surface-elevated/90 border border-border text-slate-300 font-mono text-[9px] flex items-center gap-1 whitespace-nowrap truncate min-w-0">
             {isVideo
               ? getVideoResolutionInfo(img).dimensions
               : (w > 0 && h > 0 ? `${w}×${h}` : '-- × --')
@@ -1575,6 +1685,7 @@ export const AlbumDetailView: React.FC = () => {
     });
 
     let successCount = 0;
+    let lastSavedFilePath: string | undefined;
     for (let idx = 0; idx < selectedImages.length; idx++) {
       const img = selectedImages[idx];
       const isVid = isVideoMedia(img);
@@ -1616,14 +1727,20 @@ export const AlbumDetailView: React.FC = () => {
       }
 
       const res = await backendApi.downloadToDisk(targetUrl || '', fname, idx === selectedImages.length - 1);
-      if (res.success) successCount++;
+      if (res.success) {
+        successCount++;
+        if (res.filePath) lastSavedFilePath = res.filePath;
+      }
     }
 
     if (successCount > 0) {
       addNotification({
         type: 'success',
         title: isEn ? 'Downloads Completed' : 'Downloads Concluídos',
-        message: `${successCount} arquivo(s) salvos com sucesso na pasta Downloads!`
+        message: isEn
+          ? `${successCount} file(s) saved successfully to your Downloads folder.`
+          : `${successCount} arquivo(s) salvos com sucesso na pasta Downloads!`,
+        filePath: lastSavedFilePath
       });
     }
   };
@@ -1649,7 +1766,9 @@ export const AlbumDetailView: React.FC = () => {
         message: (t.saveVideosStreamStartedMsg || t.saveVideosStartedMsg || '')
           .replace('{count}', String(itemsToSave.length))
           .replace('{folder}', targetFolder),
-        type: 'info'
+        type: 'info',
+        linkViewId: 'videos',
+        actionLabel: isEn ? 'Open Videos' : 'Ver em Vídeos'
       });
       triggerJobsPollingLoop();
       setTimeout(() => useAppStore.getState().syncVideos(), 2000);
@@ -1679,18 +1798,14 @@ export const AlbumDetailView: React.FC = () => {
       img.rawOriginalUrl || img.videoUrl!,
       img.title,
       targetFolder,
-      album.sourceUrl,
+      getAlbumVideoPageSource(img, album),
       img.rawThumbnailUrl || img.thumbnailUrl || img.posterUrl
     );
     setTimeout(() => setSavingVideoId(null), 1500);
   };
 
   const handleInitiateSaveSingleVideo = (img: any) => {
-    const savedStatus = checkItemSavedStatus({
-      url: img.rawOriginalUrl || img.videoUrl || img.originalUrl,
-      title: img.title,
-      mediaType: 'video'
-    });
+    const savedStatus = checkItemSavedStatus(buildAlbumVideoSavedQuery(img, album));
 
     if (savedStatus.isSaved && !savedStatus.hasAlternativeResolution) {
       const proceed = window.confirm(

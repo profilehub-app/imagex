@@ -193,8 +193,8 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
           {/* Non-Wrapping Tabular-Nums Clock */}
           <div className="uvp-clock whitespace-nowrap tabular-nums">
             <span>{formatPlayerClock(currentTime)}</span>
-            <span className="opacity-60">/</span>
-            <span>{formatPlayerClock(duration)}</span>
+            <span className="uvp-clock-sep opacity-60">/</span>
+            <span className="uvp-clock-duration">{formatPlayerClock(duration)}</span>
           </div>
         </div>
 

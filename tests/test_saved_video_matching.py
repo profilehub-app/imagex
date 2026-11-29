@@ -1,0 +1,112 @@
+"""Tests for saved media lookup (frontend TypeScript) and backend video matching."""
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+import re
+import subprocess
+from typing import Optional
+import urllib.parse
+
+import pytest
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+FRONTEND_DIR = REPO_ROOT / "frontend-mobile-preview"
+
+
+def _load_server_video_matchers():
+    source_path = REPO_ROOT / "src" / "server" / "server.py"
+    source_text = source_path.read_text(encoding="utf-8")
+    tree = ast.parse(source_text)
+
+    wanted_assigns = {"_GENERIC_VIDEO_ID_TOKENS", "_GENERIC_NORMALIZED_VIDEO_TITLES"}
+    wanted_funcs = {
+        "_unwrap_proxy_video_url",
+        "_normalize_title_for_comparison",
+        "_find_matching_existing_video",
+    }
+
+    selected = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id in wanted_assigns for t in node.targets
+        ):
+            selected.append(node)
+        elif isinstance(node, ast.FunctionDef) and node.name in wanted_funcs:
+            selected.append(node)
+
+    ns = {"Optional": Optional, "re": re, "urllib": urllib}
+    exec(compile(ast.Module(body=selected, type_ignores=[]), str(source_path), "exec"), ns)
+    return ns
+
+
+def test_frontend_saved_media_lookup_fixture(tmp_path: Path):
+    fixture = FRONTEND_DIR / "test-fixtures" / "saved-media-lookup.test.ts"
+    bundle = tmp_path / "saved-media-lookup.test.mjs"
+
+    esbuild_bin = FRONTEND_DIR / "node_modules" / "esbuild" / "bin" / "esbuild"
+    if not esbuild_bin.exists():
+        esbuild_bin = FRONTEND_DIR / "node_modules" / ".bin" / "esbuild.cmd"
+
+    if (FRONTEND_DIR / "node_modules" / "esbuild" / "lib" / "main.js").exists():
+        build_cmd = [
+            "node",
+            "-e",
+            (
+                "import('esbuild').then(async ({ build }) => {"
+                f"await build({{ entryPoints: [{str(fixture)!r}], bundle: true, platform: 'node', format: 'esm', outfile: {str(bundle)!r} }});"
+                "})"
+            ),
+        ]
+        subprocess.run(build_cmd, cwd=FRONTEND_DIR, check=True)
+        run_target = bundle
+    else:
+        pytest.skip("esbuild is not installed in frontend-mobile-preview/node_modules")
+
+    res = subprocess.run(["node", str(run_target)], cwd=FRONTEND_DIR, check=True, capture_output=True, text=True)
+    assert "all precedence, sanitization, proxy, and isolation assertions passed" in res.stdout
+
+
+def test_backend_find_matching_existing_video_rejects_generic_collisions():
+    ns = _load_server_video_matchers()
+    unwrap = ns["_unwrap_proxy_video_url"]
+    find_match = ns["_find_matching_existing_video"]
+
+    assert (
+        unwrap("/api/proxy-video-stream?url=https%3A%2F%2Fcdn.example%2Fclip.mp4&referer=https%3A%2F%2Fportal.example%2F")
+        == "https://cdn.example/clip.mp4"
+    )
+
+    existing = [
+        {
+            "id": "v_alpha",
+            "title": "Video",
+            "filename": "remote_stream.mp4",
+            "rel_path": "Folder Alpha/remote_stream.mp4",
+            "folder": "Folder Alpha",
+            "source_url": "https://portal.example/post/alpha-1",
+        },
+        {
+            "id": "v_geral",
+            "title": "Video by creator01",
+            "filename": "Video_by_creator01.mp4",
+            "rel_path": "Geral/Video_by_creator01.mp4",
+            "folder": "Geral",
+            "source_url": "/api/proxy-video-stream?url=https%3A%2F%2Fportal.example%2Freel%2Fcreator01",
+            "source_id": "creator01_reel",
+        },
+    ]
+
+    # Generic ID token ("stream") and generic title ("Video") must never collide with Folder Alpha.
+    assert find_match("stream", "https://cdn.example/new_clip.mp4", "Video", existing) is None
+
+    # Proxy-wrapped source URL unwraps and matches the real Geral entry.
+    matched = find_match(
+        "",
+        "/api/proxy-video-stream?url=https%3A%2F%2Fportal.example%2Freel%2Fcreator01",
+        "Video by creator01 (1080p FHD)",
+        existing,
+    )
+    assert matched is not None
+    assert matched["folder"] == "Geral"

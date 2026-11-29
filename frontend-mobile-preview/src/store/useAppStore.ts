@@ -12,7 +12,15 @@ import { translations } from "../i18n/translations";
 import { getAlbumMediaSummary, normalizeAlbumMediaTags } from '../utils/mediaClassification';
 import { exitAllFullscreen } from "../services/desktopService";
 import { create } from 'zustand';
-import { createSavedMediaLookup } from '../services/savedMediaLookup';
+import {
+  createSavedMediaLookup,
+  getCanonicalMediaFingerprint,
+  cleanMediaTitle,
+  isSpecificMediaTitle,
+  normalizeMediaUrlForMatch,
+  type SavedMediaQuery,
+} from '../services/savedMediaLookup';
+export { getCanonicalMediaFingerprint };
 import { deferStorageWrite, cancelStorageWrite } from '../services/deferredStorage';
 import {
   Album,
@@ -88,6 +96,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   viewTransitionAnimation: 'fade',
   modalAnimation: 'scale',
   drawerAnimation: 'slide',
+  showMiniTaskDock: true,
   taskDockAnimation: 'slide-up',
   videoPlayerAnimation: 'zoom',
 };
@@ -107,6 +116,7 @@ interface AppState {
   setOfMarks: SetOfMarkCandidate[];
   inspectingMarkId: number | null;
   notifications: NotificationItem[];
+  activeToasts: NotificationItem[];
   settings: AppSettings;
   activeAiEngine: AiEngineType;
 
@@ -278,7 +288,8 @@ interface AppState {
   addLog: (log: Omit<LogEntry, 'id' | 'timestamp'>) => void;
   clearLogs: () => void;
 
-  addNotification: (notif: Omit<NotificationItem, 'id' | 'timestamp' | 'isRead'>) => void;
+  addNotification: (notif: Omit<NotificationItem, 'id' | 'timestamp' | 'isRead'> & { silent?: boolean }) => void;
+  dismissToast: (id: string) => void;
   markNotificationsAsRead: () => void;
 
   updateSettings: (updates: Partial<AppSettings>) => void;
@@ -377,14 +388,7 @@ interface AppState {
   highlightedItemId: string | null;
   setHighlightedItemId: (id: string | null) => void;
   navigateToSavedItem: (targetView: 'videos' | 'gallery', folder: string, itemId: string) => void;
-  checkItemSavedStatus: (params: {
-    url?: string;
-    title?: string;
-    height?: number;
-    width?: number;
-    candidateId?: string;
-    mediaType?: 'photo' | 'video' | 'album' | string;
-  }) => {
+  checkItemSavedStatus: (params: SavedMediaQuery) => {
     isSaved: boolean;
     isExactDuplicate: boolean;
     hasAlternativeResolution: boolean;
@@ -506,58 +510,37 @@ export const triggerJobsPollingLoop = () => {
   setTimeout(tick, 1000);
 };
 
-export const getCanonicalMediaFingerprint = (title?: string, url?: string, height?: number): string => {
-  // 1. Limpeza de Título (remove extensões, timestamps, resoluções e sufixos de sites)
-  let cleanTitle = (title || '').trim().toLowerCase();
-  cleanTitle = cleanTitle.replace(/\.(mp4|m4v|mkv|webm|avi|mov)$/i, '');
-  // Remove sufixos de timestamp (ex: _1790476557, 1790476557 ou 1790494749)
-  cleanTitle = cleanTitle.replace(/[_\s-]\d{9,12}(\s|$)/g, '$1');
-  cleanTitle = cleanTitle.replace(/\d{9,12}$/g, '');
-  // Remove marcas de resolução anexadas no título
-  cleanTitle = cleanTitle.replace(/[_\s-](4k|2160p|1440p|1080p(\s*fhd|\s*hd)?|720p(\s*hd)?|480p|360p|240p)(\s|$)/gi, '$3');
-  // Remove sufixos de sites e buscadores
-  cleanTitle = cleanTitle.replace(/\s*[-–|•]\s*(?:watch online.*|[a-z0-9_-]+\s+video\s+search|[a-z0-9_-]+\.[a-z]{2,}).*$/i, '');
-  // Remove pontuações e compacta espaços
-  cleanTitle = cleanTitle.replace(/[_\-\.\,\:\;\|\(\)\[\]\/\\]+/g, ' ').replace(/\s+/g, ' ').trim();
-
-  // 2. Chave Canônica de Origem / URL
-  let canonicalKey = '';
-  if (url && !url.includes('/api/videos/')) {
-    const mPh = url.match(/viewkey=([a-zA-Z0-9]+)/i);
-    const mEp = url.match(/video-([a-zA-Z0-9]{6,})/i);
-    const mPvv = url.match(/\/videos\/(-?\d+\/\d+\/[a-zA-Z0-9_]+)/i);
-    if (mPh) {
-      canonicalKey = `ph:${mPh[1]}`;
-    } else if (mEp) {
-      canonicalKey = `ep:${mEp[1]}`;
-    } else if (mPvv) {
-      canonicalKey = `pvv:${mPvv[1]}`;
-    } else {
-      try {
-        const parsed = new URL(url.startsWith('http') ? url : `https://${url}`);
-        canonicalKey = parsed.pathname.toLowerCase().replace(/\/$/, '');
-      } catch {
-        canonicalKey = url.split('?')[0].toLowerCase();
-      }
-    }
-  }
-
-  // 3. Faixa de Resolução (balde de 100px para separar 720p de 1080p)
-  const resBucket = height ? Math.round(height / 100) * 100 : 'any';
-
-  if (canonicalKey && !canonicalKey.endsWith('/stream')) {
-    return `${canonicalKey}::${resBucket}`;
-  }
-
-  return `${cleanTitle}::${resBucket}`;
-};
-
 export const useAppStore = create<AppState>((set, get) => {
   let savedLookup: ReturnType<typeof createSavedMediaLookup> | undefined;
   let indexedVideos: VideoItem[] | undefined;
   let indexedAlbums: Album[] | undefined;
   let albumSync: Promise<void> | undefined;
   let albumRefreshRequested = false;
+  const pruneOptimisticForVideos = (
+    items: Record<string, { folder: string; targetId: string; targetView: 'videos' | 'gallery'; timestamp: number }>,
+    removedVideos: VideoItem[]
+  ) => {
+    const removedIds = new Set(removedVideos.map(v => v.id));
+    const removedKeys = new Set<string>();
+    for (const v of removedVideos) {
+      for (const addr of [v.sourceUrl, v.url, v.streamUrl, v.cloudUrl]) {
+        const norm = normalizeMediaUrlForMatch(addr);
+        if (norm) removedKeys.add(norm);
+        const fp = getCanonicalMediaFingerprint(v.title, addr, v.height);
+        if (fp) removedKeys.add(fp);
+        const fpAny = getCanonicalMediaFingerprint(v.title, addr);
+        if (fpAny) removedKeys.add(fpAny);
+      }
+      const cleanTitle = cleanMediaTitle(v.title);
+      if (isSpecificMediaTitle(cleanTitle)) removedKeys.add(`title:${cleanTitle}`);
+    }
+    const next: typeof items = {};
+    for (const [k, v] of Object.entries(items)) {
+      if (removedIds.has(v.targetId) || removedKeys.has(k)) continue;
+      next[k] = v;
+    }
+    return next;
+  };
   // Load initial settings, tabs, filters, and history from localStorage if available
   let savedSettings = DEFAULT_SETTINGS;
   let savedTabs: SessionTab[] = [
@@ -750,6 +733,7 @@ export const useAppStore = create<AppState>((set, get) => {
     setOfMarks: [],
     inspectingMarkId: null,
     notifications: savedNotifications,
+    activeToasts: [],
     settings: savedSettings,
     activeAiEngine: (savedSettings.defaultAiEngine === 'ai_react' ? 'ai_react' : 'gemini_surgical_scout') as AiEngineType,
 
@@ -2800,23 +2784,34 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     addNotification: (notif) => {
+      const { silent, ...rest } = notif;
       const now = new Date();
       const timestamp = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`;
       const item: NotificationItem = {
-        ...notif,
-        id: `notif-${Date.now()}`,
+        ...rest,
+        id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         timestamp,
         isRead: false
       };
+      if (!silent) {
+        soundEffects.notify(item.type, get().settings?.soundEnabled !== false);
+      }
       set(state => {
         const updated = [item, ...state.notifications].slice(0, 50);
+        const nextToasts = [item, ...state.activeToasts].slice(0, 4);
         if (typeof window !== 'undefined') {
           try {
             localStorage.setItem('imagex_notifications', JSON.stringify(updated));
           } catch (_) {}
         }
-        return { notifications: updated };
+        return { notifications: updated, activeToasts: nextToasts };
       });
+    },
+
+    dismissToast: (id) => {
+      set(state => ({
+        activeToasts: state.activeToasts.filter(t => t.id !== id)
+      }));
     },
 
     markNotificationsAsRead: () => {
@@ -3402,11 +3397,15 @@ export const useAppStore = create<AppState>((set, get) => {
       soundEffects.trash(settings.soundEnabled);
       const ok = await backendApi.deleteVideo(videoId);
       if (ok) {
-        set(state => ({
-          videos: state.videos.filter(v => v.id !== videoId),
-          selectedVideoIds: state.selectedVideoIds.filter(id => id !== videoId),
-          activePlayingVideo: state.activePlayingVideo?.id === videoId ? null : state.activePlayingVideo
-        }));
+        set(state => {
+          const removed = state.videos.filter(v => v.id === videoId);
+          return {
+            videos: state.videos.filter(v => v.id !== videoId),
+            selectedVideoIds: state.selectedVideoIds.filter(id => id !== videoId),
+            activePlayingVideo: state.activePlayingVideo?.id === videoId ? null : state.activePlayingVideo,
+            optimisticSavedItems: pruneOptimisticForVideos(state.optimisticSavedItems, removed),
+          };
+        });
         await get().syncVideos();
         await get().fetchTrash();
         get().addNotification({
@@ -3439,11 +3438,15 @@ export const useAppStore = create<AppState>((set, get) => {
       soundEffects.trash(settings.soundEnabled);
       const deleted = await backendApi.batchDeleteVideos(videoIds);
       if (deleted.length > 0) {
-        set(state => ({
-          videos: state.videos.filter(v => !deleted.includes(v.id)),
-          selectedVideoIds: state.selectedVideoIds.filter(id => !deleted.includes(id)),
-          activePlayingVideo: state.activePlayingVideo && deleted.includes(state.activePlayingVideo.id) ? null : state.activePlayingVideo
-        }));
+        set(state => {
+          const removed = state.videos.filter(v => deleted.includes(v.id));
+          return {
+            videos: state.videos.filter(v => !deleted.includes(v.id)),
+            selectedVideoIds: state.selectedVideoIds.filter(id => !deleted.includes(id)),
+            activePlayingVideo: state.activePlayingVideo && deleted.includes(state.activePlayingVideo.id) ? null : state.activePlayingVideo,
+            optimisticSavedItems: pruneOptimisticForVideos(state.optimisticSavedItems, removed),
+          };
+        });
         await get().syncVideos();
         await get().fetchTrash();
         get().addNotification({
@@ -3647,11 +3650,15 @@ export const useAppStore = create<AppState>((set, get) => {
             dismissedDockJobIds: state.dismissedDockJobIds.filter(id => id !== result.job_id!)
           }));
           get().addNotification({
-            title: streamOnly ? (tStore.videoStreamSavedTitle || '') : (tStore.videoLocalDownloadTitle || ''),
-            message: (tStore.videoSavingProgressMsg || '"{title}" ({folder})')
+            title: streamOnly
+              ? (tStore.videoStreamSavedTitle || (curLang === 'en-US' ? 'Video Saved to Gallery' : 'Vídeo Salvo na Galeria'))
+              : (tStore.videoLocalDownloadTitle || (curLang === 'en-US' ? 'Saving Video to Gallery' : 'Salvando Vídeo na Galeria')),
+            message: (tStore.videoSavingProgressMsg || (curLang === 'en-US' ? '"{title}" saved to Video Gallery → Folder "{folder}".' : '"{title}" salvo na Galeria de Vídeos → Pasta "{folder}".'))
               .replace('{title}', effTitle)
               .replace('{folder}', effFolder),
-            type: 'info'
+            type: streamOnly ? 'success' : 'info',
+            linkViewId: 'videos',
+            actionLabel: curLang === 'en-US' ? 'Open Videos' : 'Ver em Vídeos'
           });
           triggerJobsPollingLoop();
           if (streamOnly) {
@@ -3666,14 +3673,15 @@ export const useAppStore = create<AppState>((set, get) => {
             targetId: result.video?.id,
             targetView: 'videos'
           });
-          soundEffects.success(settings.soundEnabled);
           await get().syncVideos();
           get().addNotification({
-            title: tStore.videoSavedTitle || '',
-            message: (tStore.videoSavedMsg || '"{title}" -> "{folder}"')
+            title: tStore.videoSavedTitle || (curLang === 'en-US' ? 'Video Saved to Gallery' : 'Vídeo Salvo na Galeria'),
+            message: (tStore.videoSavedMsg || (curLang === 'en-US' ? '"{title}" saved in Video Gallery → Folder "{folder}".' : '"{title}" salvo em Galeria de Vídeos → Pasta "{folder}".'))
               .replace('{title}', effTitle)
               .replace('{folder}', effFolder),
-            type: 'success'
+            type: 'success',
+            linkViewId: 'videos',
+            actionLabel: curLang === 'en-US' ? 'Open Videos' : 'Ver em Vídeos'
           });
           return true;
         } else {
@@ -3698,22 +3706,33 @@ export const useAppStore = create<AppState>((set, get) => {
       const newEntries: Record<string, { folder: string; targetId: string; targetView: 'videos' | 'gallery'; timestamp: number }> = {};
       const entry = { folder: targetFolder, targetId: targetId || '', targetView, timestamp: now };
 
-      if (url) {
-        newEntries[url] = entry;
-        newEntries[url.split('?')[0].toLowerCase()] = entry;
+      const normalizedUrl = normalizeMediaUrlForMatch(url);
+      if (normalizedUrl) {
+        newEntries[normalizedUrl] = entry;
       }
-      if (title) {
-        const fp = getCanonicalMediaFingerprint(title, url);
+      const cleanTitle = cleanMediaTitle(title);
+      const fp = getCanonicalMediaFingerprint(title, url);
+      if (fp) {
         newEntries[fp] = entry;
-        newEntries[title.toLowerCase().trim()] = entry;
+      }
+      if (isSpecificMediaTitle(cleanTitle)) {
+        newEntries[`title:${cleanTitle}`] = entry;
       }
 
-      set(state => ({
-        optimisticSavedItems: {
-          ...state.optimisticSavedItems,
-          ...newEntries
+      if (Object.keys(newEntries).length === 0) return;
+
+      set(state => {
+        const pruned: typeof state.optimisticSavedItems = {};
+        for (const [k, v] of Object.entries(state.optimisticSavedItems)) {
+          if (now - v.timestamp < 120_000) pruned[k] = v;
         }
-      }));
+        return {
+          optimisticSavedItems: {
+            ...pruned,
+            ...newEntries
+          }
+        };
+      });
     },
 
     setHighlightedItemId: (id: string | null) => set({ highlightedItemId: id }),
@@ -3741,62 +3760,61 @@ export const useAppStore = create<AppState>((set, get) => {
       }, 5000);
     },
 
-    checkItemSavedStatus: (params: {
-      url?: string;
-      title?: string;
-      height?: number;
-      width?: number;
-      candidateId?: string;
-      mediaType?: 'photo' | 'video' | 'album' | string;
-    }) => {
-      const { videos, albums, optimisticSavedItems } = get();
-      const { url, title, height } = params;
-
-      // 0. Verificação Otimista Imediata (exibe a tag "Salvo em [Pasta]" sem esperar o download)
-      if (url && optimisticSavedItems[url]) {
-        const opt = optimisticSavedItems[url];
-        return {
-          isSaved: true,
-          isExactDuplicate: true,
-          hasAlternativeResolution: false,
-          savedFolder: opt.folder,
-          folder: opt.folder,
-          targetId: opt.targetId,
-          targetView: opt.targetView
-        };
-      }
-      if (url && optimisticSavedItems[url.split('?')[0].toLowerCase()]) {
-        const opt = optimisticSavedItems[url.split('?')[0].toLowerCase()];
-        return {
-          isSaved: true,
-          isExactDuplicate: true,
-          hasAlternativeResolution: false,
-          savedFolder: opt.folder,
-          folder: opt.folder,
-          targetId: opt.targetId,
-          targetView: opt.targetView
-        };
-      }
-      const targetFingerprint = getCanonicalMediaFingerprint(title, url, height);
-      if (optimisticSavedItems[targetFingerprint]) {
-        const opt = optimisticSavedItems[targetFingerprint];
-        return {
-          isSaved: true,
-          isExactDuplicate: true,
-          hasAlternativeResolution: false,
-          savedFolder: opt.folder,
-          folder: opt.folder,
-          targetId: opt.targetId,
-          targetView: opt.targetView
-        };
-      }
-
+    checkItemSavedStatus: (params: SavedMediaQuery) => {
+      const { videos, albums, optimisticSavedItems, jobs } = get();
       if (!savedLookup || indexedVideos !== videos || indexedAlbums !== albums) {
         indexedVideos = videos;
         indexedAlbums = albums;
         savedLookup = createSavedMediaLookup(videos, albums, getCanonicalMediaFingerprint);
       }
-      return savedLookup(params);
+
+      // 1. Authoritative saved library always takes precedence over optimistic state
+      const libraryResult = savedLookup(params);
+      if (libraryResult.isSaved) {
+        return libraryResult;
+      }
+
+      // 2. Pending optimistic saves (only while fresh or backed by an active job)
+      const now = Date.now();
+      const allowVideos = params.mediaType !== 'album';
+      const allowAlbums = params.includeAlbums !== false;
+      const candidateKeys: string[] = [];
+
+      for (const rawUrl of [params.url, params.pageUrl]) {
+        const normalizedUrl = normalizeMediaUrlForMatch(rawUrl);
+        if (normalizedUrl) candidateKeys.push(normalizedUrl);
+        const fp = getCanonicalMediaFingerprint(params.title, rawUrl, params.height);
+        if (fp) candidateKeys.push(fp);
+        const fpAny = getCanonicalMediaFingerprint(params.title, rawUrl);
+        if (fpAny && fpAny !== fp) candidateKeys.push(fpAny);
+      }
+      const cleanTitle = cleanMediaTitle(params.title);
+      if (isSpecificMediaTitle(cleanTitle)) {
+        candidateKeys.push(`title:${cleanTitle}`);
+      }
+
+      for (const key of candidateKeys) {
+        const opt = optimisticSavedItems[key];
+        if (!opt) continue;
+        if (opt.targetView === 'videos' && !allowVideos) continue;
+        if (opt.targetView === 'gallery' && !allowAlbums) continue;
+        const isFresh = now - opt.timestamp < 120_000;
+        const hasActiveJob = opt.targetId
+          ? jobs.some(j => j.id === opt.targetId && (j.status === 'active' || j.status === 'queued'))
+          : false;
+        if (!isFresh && !hasActiveJob) continue;
+        return {
+          isSaved: true,
+          isExactDuplicate: true,
+          hasAlternativeResolution: false,
+          savedFolder: opt.folder,
+          folder: opt.folder,
+          targetId: opt.targetId,
+          targetView: opt.targetView
+        };
+      }
+
+      return libraryResult;
     },
 
     checkForUpdates: async (silent = false, force = false) => {
@@ -3879,9 +3897,44 @@ export const useAppStore = create<AppState>((set, get) => {
           return;
         }
 
+        let sawExeSwap = false;
+        let sawRestartDisconnect = false;
         const pollInterval = setInterval(async () => {
           try {
+            if (sawRestartDisconnect) {
+              try {
+                const health = await fetch('/api/health');
+                if (health.ok) {
+                  clearInterval(pollInterval);
+                  if (typeof window !== 'undefined') {
+                    window.location.reload();
+                  }
+                }
+              } catch (_) {}
+              return;
+            }
+
             const status = await backendApi.getUpdateStatus();
+            if (status.step === 'exe_swap') {
+              sawExeSwap = true;
+            }
+            if (status.networkError && (sawExeSwap || get().updateInfo?.is_frozen)) {
+              sawRestartDisconnect = true;
+              const prev = get().updateStatus;
+              set({
+                updateStatus: {
+                  status: 'in_progress',
+                  progress: Math.max(prev?.progress || 0, 95),
+                  step: 'exe_relaunch',
+                  message: isEn
+                    ? 'Replacing executable and restarting IMAGEX...'
+                    : 'Substituindo executável e reiniciando o IMAGEX...',
+                  logs: prev?.logs || [],
+                },
+              });
+              return;
+            }
+
             set({ updateStatus: status });
 
             if (status.status === 'completed') {
