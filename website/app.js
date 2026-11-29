@@ -111,62 +111,6 @@ function wireExternalLinks() {
   }
 }
 
-function wireTabs() {
-  const tablist = document.querySelector('[role="tablist"]');
-  if (!tablist) return;
-  const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
-  const panels = Array.from(document.querySelectorAll('[role="tabpanel"]'));
-
-  const selectTab = (targetTab, moveFocus = false) => {
-    for (const tab of tabs) {
-      const selected = tab === targetTab;
-      tab.setAttribute('aria-selected', String(selected));
-      tab.tabIndex = selected ? 0 : -1;
-      tab.toggleAttribute('focusgroupstart', selected);
-    }
-    for (const panel of panels) {
-      const owns = panel.getAttribute('aria-labelledby') === targetTab.id;
-      if (owns) {
-        panel.removeAttribute('hidden');
-      } else {
-        panel.setAttribute('hidden', 'until-found');
-      }
-    }
-    targetTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    if (moveFocus) targetTab.focus();
-  };
-
-  for (const tab of tabs) {
-    tab.addEventListener('click', () => selectTab(tab));
-  }
-
-  tablist.addEventListener('keydown', (event) => {
-    const idx = tabs.indexOf(document.activeElement);
-    if (idx === -1) return;
-    if (event.key === 'ArrowRight') {
-      event.preventDefault();
-      selectTab(tabs[(idx + 1) % tabs.length], true);
-    } else if (event.key === 'ArrowLeft') {
-      event.preventDefault();
-      selectTab(tabs[(idx - 1 + tabs.length) % tabs.length], true);
-    } else if (event.key === 'Home') {
-      event.preventDefault();
-      selectTab(tabs[0], true);
-    } else if (event.key === 'End') {
-      event.preventDefault();
-      selectTab(tabs[tabs.length - 1], true);
-    }
-  });
-
-  for (const panel of panels) {
-    panel.addEventListener('beforematch', () => {
-      const tabId = panel.getAttribute('aria-labelledby');
-      const ownerTab = tabs.find((t) => t.id === tabId);
-      if (ownerTab) selectTab(ownerTab);
-    });
-  }
-}
-
 async function fetchLatestRelease() {
   try {
     const res = await fetch(`https://api.github.com/repos/${githubRepo}/releases/latest`, {
@@ -183,7 +127,6 @@ async function fetchLatestRelease() {
 
 function init() {
   wireExternalLinks();
-  wireTabs();
 
   for (const btn of document.querySelectorAll('[data-lang-btn]')) {
     btn.addEventListener('click', () => {
