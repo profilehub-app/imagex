@@ -67,28 +67,47 @@ test('validatePublicHttpsUrl accepts only valid https URLs and rejects unsafe/em
   );
 });
 
-test('getCommunityConfig returns safe defaults when unconfigured and detects configured URLs', () => {
-  const { getCommunityConfig } = compileBundle();
-  const emptyCfg = getCommunityConfig({});
-  assert.equal(emptyCfg.githubRepo, 'profilehub-app/imagex');
-  assert.equal(emptyCfg.releasesUrl, 'https://github.com/profilehub-app/imagex/releases');
-  assert.equal(emptyCfg.promoSiteUrl, '');
-  assert.equal(emptyCfg.communityUrl, '');
-  assert.equal(emptyCfg.donateUrl, '');
-  assert.equal(emptyCfg.donateSecondaryUrl, '');
-  assert.equal(emptyCfg.hasConfiguredChannels, false);
+test('getCommunityConfig returns official defaults when unset and respects valid overrides', () => {
+  const {
+    DEFAULT_COMMUNITY_URL,
+    DEFAULT_DONATE_URL,
+    DEFAULT_PROMO_SITE_URL,
+    getCommunityConfig,
+  } = compileBundle();
+  const defaultCfg = getCommunityConfig({});
+  assert.equal(defaultCfg.githubRepo, 'profilehub-app/imagex');
+  assert.equal(defaultCfg.releasesUrl, 'https://github.com/profilehub-app/imagex/releases');
+  assert.equal(defaultCfg.promoSiteUrl, 'https://profilehub-app.github.io/imagex/');
+  assert.equal(defaultCfg.communityUrl, 'https://discord.gg/mJdcBcpsd2');
+  assert.equal(defaultCfg.donateUrl, 'https://ko-fi.com/imagexapp');
+  assert.equal(defaultCfg.promoSiteUrl, DEFAULT_PROMO_SITE_URL);
+  assert.equal(defaultCfg.communityUrl, DEFAULT_COMMUNITY_URL);
+  assert.equal(defaultCfg.donateUrl, DEFAULT_DONATE_URL);
+  assert.equal(defaultCfg.donateSecondaryUrl, '');
+  assert.equal(defaultCfg.hasConfiguredChannels, true);
+
+  const fallbackOnEmptyAndUnsafe = getCommunityConfig({
+    VITE_PROMO_SITE_URL: '',
+    VITE_COMMUNITY_URL: 'http://insecure.example/ignore',
+    VITE_DONATE_URL: 'javascript:alert(1)',
+    VITE_DONATE_SECONDARY_URL: 'http://insecure.example/ignore',
+  });
+  assert.equal(fallbackOnEmptyAndUnsafe.promoSiteUrl, DEFAULT_PROMO_SITE_URL);
+  assert.equal(fallbackOnEmptyAndUnsafe.communityUrl, DEFAULT_COMMUNITY_URL);
+  assert.equal(fallbackOnEmptyAndUnsafe.donateUrl, DEFAULT_DONATE_URL);
+  assert.equal(fallbackOnEmptyAndUnsafe.donateSecondaryUrl, '');
 
   const liveCfg = getCommunityConfig({
     VITE_GITHUB_REPO: 'profilehub-app/imagex',
-    VITE_PROMO_SITE_URL: 'https://profilehub-app.github.io/imagex/',
-    VITE_COMMUNITY_URL: 'https://discord.gg/imagex',
-    VITE_DONATE_URL: 'https://ko-fi.com/imagex',
-    VITE_DONATE_SECONDARY_URL: 'http://insecure.example/ignore',
+    VITE_PROMO_SITE_URL: 'https://example.org/imagex/',
+    VITE_COMMUNITY_URL: 'https://discord.gg/customInvite',
+    VITE_DONATE_URL: 'https://ko-fi.com/custom',
+    VITE_DONATE_SECONDARY_URL: 'https://github.com/sponsors/profilehub',
   });
-  assert.equal(liveCfg.promoSiteUrl, 'https://profilehub-app.github.io/imagex/');
-  assert.equal(liveCfg.communityUrl, 'https://discord.gg/imagex');
-  assert.equal(liveCfg.donateUrl, 'https://ko-fi.com/imagex');
-  assert.equal(liveCfg.donateSecondaryUrl, '');
+  assert.equal(liveCfg.promoSiteUrl, 'https://example.org/imagex/');
+  assert.equal(liveCfg.communityUrl, 'https://discord.gg/customInvite');
+  assert.equal(liveCfg.donateUrl, 'https://ko-fi.com/custom');
+  assert.equal(liveCfg.donateSecondaryUrl, 'https://github.com/sponsors/profilehub');
   assert.equal(liveCfg.hasConfiguredChannels, true);
 });
 
@@ -107,11 +126,19 @@ test('SupportTriggerButton renders bilingual labels in full and compact modes', 
 });
 
 test('SupportDialogContent handles unconfigured links gracefully without dead hrefs', () => {
-  const { React, renderToStaticMarkup, SupportDialogContent, getCommunityConfig } = compileBundle();
+  const { React, renderToStaticMarkup, SupportDialogContent } = compileBundle();
   const html = renderToStaticMarkup(
     React.createElement(SupportDialogContent, {
       lang: 'en-US',
-      config: getCommunityConfig({}),
+      config: {
+        githubRepo: 'profilehub-app/imagex',
+        releasesUrl: 'https://github.com/profilehub-app/imagex/releases',
+        promoSiteUrl: '',
+        communityUrl: '',
+        donateUrl: '',
+        donateSecondaryUrl: '',
+        hasConfiguredChannels: false,
+      },
       onClose: () => {},
     })
   );
@@ -123,21 +150,17 @@ test('SupportDialogContent handles unconfigured links gracefully without dead hr
   assert.doesNotMatch(html, /Support \/ Donate/);
 });
 
-test('SupportDialogContent renders configured https links safely in both languages', () => {
+test('SupportDialogContent renders default community and donation links safely in both languages', () => {
   const { React, renderToStaticMarkup, SupportDialogContent, getCommunityConfig } = compileBundle();
-  const cfg = getCommunityConfig({
-    VITE_PROMO_SITE_URL: 'https://profilehub-app.github.io/imagex/',
-    VITE_COMMUNITY_URL: 'https://discord.gg/imagex',
-    VITE_DONATE_URL: 'https://ko-fi.com/imagex',
-    VITE_DONATE_SECONDARY_URL: 'https://github.com/sponsors/profilehub',
-  });
+  const cfg = getCommunityConfig({});
   const htmlEn = renderToStaticMarkup(
     React.createElement(SupportDialogContent, { lang: 'en-US', config: cfg, onClose: () => {} })
   );
-  assert.match(htmlEn, /href="https:\/\/discord\.gg\/imagex"/);
-  assert.match(htmlEn, /href="https:\/\/ko-fi\.com\/imagex"/);
-  assert.match(htmlEn, /href="https:\/\/github\.com\/sponsors\/profilehub"/);
+  assert.match(htmlEn, /href="https:\/\/discord\.gg\/mJdcBcpsd2"/);
+  assert.match(htmlEn, /href="https:\/\/ko-fi\.com\/imagexapp"/);
   assert.match(htmlEn, /href="https:\/\/profilehub-app\.github\.io\/imagex\/"/);
+  assert.match(htmlEn, /href="https:\/\/github\.com\/profilehub-app\/imagex\/releases"/);
+  assert.doesNotMatch(htmlEn, /appear here once configured/);
   assert.match(htmlEn, /rel="noopener noreferrer"/);
 
   const htmlPt = renderToStaticMarkup(
@@ -146,4 +169,12 @@ test('SupportDialogContent renders configured https links safely in both languag
   assert.match(htmlPt, /Entrar na Comunidade/);
   assert.match(htmlPt, /Apoiar com Doação/);
   assert.match(htmlPt, /Página do Projeto/);
+
+  const customCfg = getCommunityConfig({
+    VITE_DONATE_SECONDARY_URL: 'https://github.com/sponsors/profilehub',
+  });
+  const htmlWithSecondary = renderToStaticMarkup(
+    React.createElement(SupportDialogContent, { lang: 'en-US', config: customCfg, onClose: () => {} })
+  );
+  assert.match(htmlWithSecondary, /href="https:\/\/github\.com\/sponsors\/profilehub"/);
 });

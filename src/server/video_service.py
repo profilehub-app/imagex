@@ -1299,6 +1299,15 @@ class VideoService:
                     entry["source_origin"] = "web"
                 else:
                     entry["source_origin"] = "pc"
+            try:
+                eff_url_hint = str(source_url or entry.get("source_url") or "").strip()
+                eff_sid_hint = str(source_id or entry.get("source_id") or "").strip()
+                if eff_url_hint or eff_sid_hint:
+                    from src.server.content_safety_service import get_content_safety_service
+                    if get_content_safety_service().classify_url(eff_url_hint, source_id=eff_sid_hint).is_nsfw:
+                        entry["safety_origin_hint"] = "nsfw"
+            except Exception:
+                pass
 
             # Auto-probe if missing dimensions and local file exists
             if file_path and os.path.exists(file_path) and (not entry.get("width") or not entry.get("height")):
@@ -1364,6 +1373,7 @@ class VideoService:
         safety = get_content_safety_service()
         safe_locked = safety.is_enabled() and not include_hidden
         creator_map, fav_profiles = self._load_safety_helpers()
+        nsfw_creators = safety.build_nsfw_creator_folder_set(fav_profiles)
 
         default_geral = os.path.join(self.base_dir, "Geral")
         os.makedirs(default_geral, exist_ok=True)
@@ -1439,6 +1449,7 @@ class VideoService:
                 raw_videos_by_key.get(key, []),
                 creator_folder_map=creator_map,
                 favorite_profiles=fav_profiles,
+                nsfw_creator_folders=nsfw_creators,
             )
             if safe_locked and str(canonical_name).casefold() != "geral" and f_verdict.is_nsfw:
                 continue
@@ -1651,19 +1662,38 @@ class VideoService:
 
         # Sort newest first
         videos.sort(key=lambda v: v.get("created_at", ""), reverse=True)
+        from src.server.connector_registry import connector_config_paths_for_scan
         from src.server.content_safety_service import get_content_safety_service
         safety = get_content_safety_service()
-        creator_map, _ = self._load_safety_helpers()
-        if safety.is_enabled() and not include_hidden:
-            return [
-                v for v in videos
-                if not safety.classify_video(v, creator_folder_map=creator_map).is_nsfw
-            ]
-        if not safety.is_enabled():
-            for v in videos:
-                v["contentSafety"] = self._verdict_payload(
-                    safety.classify_video(v, creator_folder_map=creator_map)
-                )
+        creator_map, fav_profiles = self._load_safety_helpers()
+        with connector_config_paths_for_scan():
+            nsfw_creators = safety.build_nsfw_creator_folder_set(fav_profiles)
+            nsfw_folders = safety.find_nsfw_dedicated_folders(
+                videos,
+                kind="video",
+                creator_folder_map=creator_map,
+                nsfw_creator_folders=nsfw_creators,
+            )
+            if safety.is_enabled() and not include_hidden:
+                return [
+                    v for v in videos
+                    if not safety.classify_video(
+                        v,
+                        creator_folder_map=creator_map,
+                        nsfw_creator_folders=nsfw_creators,
+                        nsfw_dedicated_folders=nsfw_folders,
+                    ).is_nsfw
+                ]
+            if not safety.is_enabled():
+                for v in videos:
+                    v["contentSafety"] = self._verdict_payload(
+                        safety.classify_video(
+                            v,
+                            creator_folder_map=creator_map,
+                            nsfw_creator_folders=nsfw_creators,
+                            nsfw_dedicated_folders=nsfw_folders,
+                        )
+                    )
         return videos
 
     def get_video_by_id(self, video_id: str) -> Optional[Dict[str, Any]]:
@@ -1731,9 +1761,14 @@ class VideoService:
             from src.server.content_safety_service import get_content_safety_service
             safety = get_content_safety_service()
             if not safety.is_enabled():
-                creator_map, _ = self._load_safety_helpers()
+                creator_map, fav_profiles = self._load_safety_helpers()
+                nsfw_creators = safety.build_nsfw_creator_folder_set(fav_profiles)
                 payload["contentSafety"] = self._verdict_payload(
-                    safety.classify_video(payload, creator_folder_map=creator_map)
+                    safety.classify_video(
+                        payload,
+                        creator_folder_map=creator_map,
+                        nsfw_creator_folders=nsfw_creators,
+                    )
                 )
             return payload
 
@@ -2602,6 +2637,7 @@ class VideoService:
 
         self._is_healing = True
         try:
+            from src.server.connector_registry import connector_config_paths_for_scan
             from src.server.content_safety_service import get_content_safety_service
             safety = get_content_safety_service()
             safe_locked = safety.is_enabled()
@@ -2612,30 +2648,31 @@ class VideoService:
                 except Exception:
                     creator_map = {}
 
-            all_vids = self.list_all_videos()
-            missing = []
-            for v in all_vids:
-                if safe_locked and safety.classify_video(v, creator_folder_map=creator_map).is_nsfw:
-                    continue
-                vid_id = v.get("id")
-                if not vid_id:
-                    continue
-                thumb_path = os.path.join(self.thumbnails_dir, f"{vid_id}.jpg")
-                needs_healing = False
-                if not os.path.exists(thumb_path) or os.path.getsize(thumb_path) < 500:
-                    needs_healing = True
-                else:
-                    q = _evaluate_frame_quality(thumb_path)
-                    if q <= 38.0:
+            with connector_config_paths_for_scan():
+                all_vids = self.list_all_videos()
+                missing = []
+                for v in all_vids:
+                    if safe_locked and safety.classify_video(v, creator_folder_map=creator_map).is_nsfw:
+                        continue
+                    vid_id = v.get("id")
+                    if not vid_id:
+                        continue
+                    thumb_path = os.path.join(self.thumbnails_dir, f"{vid_id}.jpg")
+                    needs_healing = False
+                    if not os.path.exists(thumb_path) or os.path.getsize(thumb_path) < 500:
                         needs_healing = True
+                    else:
+                        q = _evaluate_frame_quality(thumb_path)
+                        if q <= 38.0:
+                            needs_healing = True
 
-                if needs_healing:
-                    if os.path.exists(thumb_path):
-                        try:
-                            os.remove(thumb_path)
-                        except Exception:
-                            pass
-                    missing.append(vid_id)
+                    if needs_healing:
+                        if os.path.exists(thumb_path):
+                            try:
+                                os.remove(thumb_path)
+                            except Exception:
+                                pass
+                        missing.append(vid_id)
 
             if not missing:
                 logger.info("Auto-heal: All videos have verified quality thumbnails.")

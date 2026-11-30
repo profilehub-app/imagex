@@ -1,16 +1,21 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Download,
+  Eye,
   FolderLock,
   Globe,
   KeyRound,
+  Loader2,
   Lock,
+  RefreshCw,
   Shield,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { IconBadge } from '../common/IconBadge';
@@ -19,13 +24,16 @@ import { useAppStore } from '../../store/useAppStore';
 import { PinModalPurpose, useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { translations } from '../../i18n/translations';
 import { getSpeedClass, getViewTransitionClass } from '../../services/motionConfig';
+import { backendApi } from '../../services/realApi';
 import { soundEffects } from '../../services/soundEffects';
 import type {
   AnimationSpeed,
+  ContentSafetyAuditVisiblePayload,
   ContentSafetyEntityType,
   ContentSafetyLearnedDomainEntry,
   ContentSafetyOverrideValue,
   ContentSafetyPolicies,
+  ContentSafetyVisualStatus,
   Language,
   ViewTransitionAnimation,
 } from '../../types';
@@ -76,6 +84,15 @@ export interface SafeModeSettingsPanelProps {
     state: ContentSafetyOverrideValue
   ) => void;
   onDeleteLearnedDomain: (domain: string) => void;
+  visualStatus?: ContentSafetyVisualStatus | null;
+  visualBusy?: boolean;
+  auditData?: ContentSafetyAuditVisiblePayload | null;
+  auditBusy?: boolean;
+  onDownloadVisualModel?: () => void;
+  onScanVisual?: () => void;
+  onDeleteVisualModel?: () => void;
+  onRefreshAudit?: () => void;
+  onScanLibraryDomains?: () => void;
 }
 
 interface PolicySwitchRowProps {
@@ -178,6 +195,15 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
   onSelectTab,
   onSetOverride,
   onDeleteLearnedDomain,
+  visualStatus = null,
+  visualBusy = false,
+  auditData = null,
+  auditBusy = false,
+  onDownloadVisualModel,
+  onScanVisual,
+  onDeleteVisualModel,
+  onRefreshAudit,
+  onScanLibraryDomains,
 }) => {
   const t = translations[lang]?.safeMode || translations['pt-BR'].safeMode;
   const noAnim = Boolean(disableAllAnimations);
@@ -498,6 +524,171 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
                 </p>
               )}
             </div>
+
+            <PolicySwitchRow
+              label={t.policyHideUnattributedLocalLabel}
+              description={t.policyHideUnattributedLocalDesc}
+              checked={Boolean(policies.hideUnattributedLocalMedia)}
+              disabled={busy}
+              noAnim={noAnim}
+              speedClass={speedClass}
+              onToggle={(next) => onUpdatePolicy('hideUnattributedLocalMedia', next)}
+            />
+
+            {/* Optional On-Demand Local Visual Classifier */}
+            <div className="rounded-2xl safe-surface-card border border-border p-3.5 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="flex items-start gap-2 min-w-0">
+                  <Sparkles size={14} className="text-brand-500 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-bold text-[var(--text-primary)]">
+                        {t.visualClassifierTitle}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full bg-brand-500/15 border border-brand-500/30 text-[10px] font-bold text-brand-400 ${badgePopCls}`.trim()}
+                      >
+                        {t.visualClassifierBadge}
+                      </span>
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                      {t.visualClassifierDesc}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {visualStatus && !visualStatus.runtimeAvailable && (
+                <p className="text-[11px] font-semibold text-amber-500">
+                  {t.visualRuntimeMissingNotice}
+                </p>
+              )}
+
+              {!visualStatus?.modelInstalled ? (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy || visualBusy || enabled || Boolean(visualStatus?.downloading)}
+                      onClick={() => onDownloadVisualModel?.()}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-brand-500/15 border border-brand-500/40 text-xs font-bold text-brand-400 hover:bg-brand-500/20 disabled:opacity-50 cursor-pointer ${pressCls}`.trim()}
+                    >
+                      {visualStatus?.downloading ? (
+                        <Loader2 size={13} className={noAnim ? '' : 'animate-spin'} aria-hidden="true" />
+                      ) : (
+                        <Download size={13} aria-hidden="true" />
+                      )}
+                      <span>
+                        {visualStatus?.downloading
+                          ? `${t.visualDownloadingLabel} ${Math.round((visualStatus.downloadProgress ?? 0) * 100)}%`
+                          : t.visualDownloadBtn}
+                      </span>
+                    </button>
+                    {enabled && (
+                      <span className="text-[11px] text-[var(--text-secondary)]">
+                        {t.overrideManagerLockedHint}
+                      </span>
+                    )}
+                  </div>
+                  {visualStatus?.downloadError && (
+                    <p className="text-[11px] font-semibold text-rose-500">
+                      {visualStatus.downloadError}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <PolicySwitchRow
+                    label={t.visualEnableLabel}
+                    description={t.visualEnableDesc}
+                    checked={Boolean(policies.visualClassifierEnabled)}
+                    disabled={busy}
+                    noAnim={noAnim}
+                    speedClass={speedClass}
+                    onToggle={(next) => onUpdatePolicy('visualClassifierEnabled', next)}
+                  />
+
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-bold text-[var(--text-primary)]">
+                      {t.visualThresholdLabel}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {(
+                        [
+                          { value: 0.7, label: t.visualThresholdStrict },
+                          { value: 0.8, label: t.visualThresholdBalanced },
+                          { value: 0.9, label: t.visualThresholdConservative },
+                        ] as const
+                      ).map((opt) => {
+                        const selected = Math.abs((policies.visualClassifierThreshold ?? 0.8) - opt.value) < 0.02;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            disabled={busy}
+                            aria-pressed={selected}
+                            onClick={() => onUpdatePolicy('visualClassifierThreshold', opt.value)}
+                            className={`px-3 py-1.5 rounded-xl border text-center text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                              selected
+                                ? 'bg-brand-500/15 border-brand-500 text-[var(--text-primary)]'
+                                : 'bg-surface border-border text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                            } ${rowBtnCls}`.trim()}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      {t.visualStatsLabel
+                        .replace('{cached}', String(visualStatus.cachedCount))
+                        .replace('{flagged}', String(visualStatus.flaggedCount))}
+                      {visualStatus.scanning && visualStatus.scanTotal > 0
+                        ? ` (${visualStatus.scanProcessed}/${visualStatus.scanTotal})`
+                        : ''}
+                      {visualStatus.modelSizeBytes > 0
+                        ? ` · ${(visualStatus.modelSizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                        : ''}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={
+                          busy ||
+                          visualBusy ||
+                          enabled ||
+                          !visualStatus.runtimeAvailable ||
+                          Boolean(visualStatus.scanning)
+                        }
+                        onClick={() => onScanVisual?.()}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-brand-500/15 border border-brand-500/40 text-xs font-bold text-brand-400 hover:bg-brand-500/20 disabled:opacity-50 cursor-pointer ${pressCls}`.trim()}
+                      >
+                        {visualStatus.scanning ? (
+                          <Loader2 size={12} className={noAnim ? '' : 'animate-spin'} aria-hidden="true" />
+                        ) : (
+                          <Eye size={12} aria-hidden="true" />
+                        )}
+                        <span>
+                          {visualStatus.scanning ? t.visualScanningLabel : t.visualScanBtn}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || visualBusy || enabled || Boolean(visualStatus.scanning)}
+                        onClick={() => onDeleteVisualModel?.()}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-500/10 border border-rose-500/35 text-xs font-bold text-rose-500 hover:bg-rose-500/15 disabled:opacity-50 cursor-pointer ${pressCls}`.trim()}
+                      >
+                        <Trash2 size={12} aria-hidden="true" />
+                        <span>{t.visualRemoveBtn}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -640,6 +831,171 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
           </div>
         )}
       </div>
+
+      {/* Safe Mode Audit Panel (visible only while unlocked) */}
+      {!enabled && (
+        <div className="rounded-2xl safe-surface-subtle border border-border p-4 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="flex items-start gap-2 min-w-0">
+              <Eye size={15} className="text-brand-500 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="space-y-0.5 min-w-0">
+                <h4 className="text-xs font-extrabold text-[var(--text-primary)]">
+                  {t.auditTitle}
+                </h4>
+                <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                  {t.auditDesc}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={busy || auditBusy}
+                onClick={() => onScanLibraryDomains?.()}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface border border-border text-xs font-bold text-[var(--text-primary)] hover:border-brand-500/40 disabled:opacity-50 cursor-pointer ${pressCls}`.trim()}
+              >
+                <Globe size={12} aria-hidden="true" />
+                <span>{t.auditScanDomainsBtn}</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy || auditBusy}
+                onClick={() => onRefreshAudit?.()}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-brand-500/15 border border-brand-500/40 text-xs font-bold text-brand-400 hover:bg-brand-500/20 disabled:opacity-50 cursor-pointer ${pressCls}`.trim()}
+              >
+                {auditBusy ? (
+                  <Loader2 size={12} className={noAnim ? '' : 'animate-spin'} aria-hidden="true" />
+                ) : (
+                  <RefreshCw size={12} aria-hidden="true" />
+                )}
+                <span>{t.auditRunBtn}</span>
+              </button>
+            </div>
+          </div>
+
+          {!auditData ? (
+            <p className="text-xs text-[var(--text-secondary)]">{t.auditEmptyLabel}</p>
+          ) : (
+            <div className="space-y-3">
+              {!auditData.connectorsLoaded && (
+                <p className="text-[11px] font-semibold text-amber-500">
+                  {t.auditConnectorsMissingNotice}
+                </p>
+              )}
+
+              <div className="rounded-xl bg-surface border border-border px-3 py-2 text-xs font-semibold text-[var(--text-primary)]">
+                {t.auditSummaryLabel
+                  .replace('{videos}', String(auditData.totalVisibleVideos))
+                  .replace('{albums}', String(auditData.totalVisibleAlbums))}
+              </div>
+
+              {auditData.videoFolders.length > 0 && (
+                <div className="space-y-1.5 max-h-56 overflow-y-auto custom-scrollbar pr-1">
+                  {auditData.videoFolders.map((folder) => (
+                    <div
+                      key={`audit-vf:${folder.name}`}
+                      className={`rounded-xl bg-surface border border-border px-3 py-2 flex flex-wrap items-center justify-between gap-2 ${cardLiftCls}`.trim()}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                          {folder.name}
+                        </span>
+                        <span className="text-[11px] text-[var(--text-secondary)]">
+                          ({folder.visibleCount} · {folder.unattributedCount}{' '}
+                          {lang === 'pt-BR' ? 'sem origem' : 'unattributed'})
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => onSetOverride('videoFolders', folder.name, 'nsfw')}
+                        className={`px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/40 text-[11px] font-bold text-rose-500 cursor-pointer ${pressCls}`.trim()}
+                      >
+                        {t.overrideMarkNsfw}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {auditData.albumFolders.length > 0 && (
+                <div className="space-y-1.5 max-h-48 overflow-y-auto custom-scrollbar pr-1">
+                  {auditData.albumFolders.map((folder) => (
+                    <div
+                      key={`audit-af:${folder.name}`}
+                      className={`rounded-xl bg-surface border border-border px-3 py-2 flex flex-wrap items-center justify-between gap-2 ${cardLiftCls}`.trim()}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                          {folder.name}
+                        </span>
+                        <span className="text-[11px] text-[var(--text-secondary)]">
+                          ({folder.visibleCount})
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => onSetOverride('albumFolders', folder.name, 'nsfw')}
+                        className={`px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/40 text-[11px] font-bold text-rose-500 cursor-pointer ${pressCls}`.trim()}
+                      >
+                        {t.overrideMarkNsfw}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-bold text-[var(--text-primary)]">
+                  {t.auditUnratedHostsLabel}
+                </div>
+                {auditData.unratedHosts.length === 0 ? (
+                  <p className="text-xs text-[var(--text-secondary)]">{t.auditNoUnratedHosts}</p>
+                ) : (
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto custom-scrollbar pr-1">
+                    {auditData.unratedHosts.map((item) => (
+                      <div
+                        key={`audit-host:${item.host}`}
+                        className={`rounded-xl bg-surface border border-border px-3 py-2 flex flex-wrap items-center justify-between gap-2 ${cardLiftCls}`.trim()}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Globe size={13} className="text-brand-400 shrink-0" aria-hidden="true" />
+                          <span className="text-xs font-mono text-[var(--text-primary)] truncate">
+                            {item.host}
+                          </span>
+                          <span className="text-[11px] text-[var(--text-secondary)]">
+                            ({item.itemCount})
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => onSetOverride('domains', item.host, 'nsfw')}
+                            className={`px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/40 text-[11px] font-bold text-rose-500 cursor-pointer ${pressCls}`.trim()}
+                          >
+                            {t.overrideMarkNsfw}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => onSetOverride('domains', item.host, 'sfw')}
+                            className={`px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-[11px] font-bold text-emerald-500 cursor-pointer ${pressCls}`.trim()}
+                          >
+                            {t.overrideMarkSafe}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </section>
   );
 };
@@ -666,6 +1022,10 @@ export const SafeModeSettingsSection: React.FC = () => {
   const [activeTab, setActiveTab] = useState<OverrideManagerTab>('folders');
   const [busy, setBusy] = useState(false);
   const [savedPulse, setSavedPulse] = useState(false);
+  const [visualStatus, setVisualStatus] = useState<ContentSafetyVisualStatus | null>(null);
+  const [visualBusy, setVisualBusy] = useState(false);
+  const [auditData, setAuditData] = useState<ContentSafetyAuditVisiblePayload | null>(null);
+  const [auditBusy, setAuditBusy] = useState(false);
   const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const lang: Language = settings?.language || 'pt-BR';
@@ -673,11 +1033,36 @@ export const SafeModeSettingsSection: React.FC = () => {
   const noAnim = Boolean(settings?.disableAllAnimations);
   const soundEnabled = settings?.soundEnabled !== false;
 
+  const loadVisualStatus = useCallback(async () => {
+    try {
+      const status = await backendApi.fetchContentSafetyVisualStatus();
+      setVisualStatus(status);
+    } catch {
+      // Visual classifier status endpoint may be unavailable in static/preview builds.
+    }
+  }, []);
+
   useEffect(() => {
     if (!enabled) {
       void loadOverrides();
+    } else {
+      setAuditData(null);
     }
   }, [enabled, loadOverrides]);
+
+  useEffect(() => {
+    if (policiesOpen) {
+      void loadVisualStatus();
+    }
+  }, [policiesOpen, loadVisualStatus]);
+
+  useEffect(() => {
+    if (!visualStatus?.downloading && !visualStatus?.scanning) return;
+    const id = setInterval(() => {
+      void loadVisualStatus();
+    }, 1500);
+    return () => clearInterval(id);
+  }, [visualStatus?.downloading, visualStatus?.scanning, loadVisualStatus]);
 
   useEffect(() => {
     return () => {
@@ -764,6 +1149,112 @@ export const SafeModeSettingsSection: React.FC = () => {
     }
   };
 
+  const handleRefreshAudit = async () => {
+    if (busy || auditBusy || enabled) return;
+    soundEffects.click(soundEnabled);
+    setAuditBusy(true);
+    try {
+      const payload = await backendApi.fetchContentSafetyAuditVisible();
+      setAuditData(payload);
+    } catch (err) {
+      soundEffects.notifyError(soundEnabled);
+      addNotification({
+        type: 'warning',
+        title: t.auditTitle,
+        message: err instanceof Error ? err.message : t.overrideLockedActionError,
+      });
+    } finally {
+      setAuditBusy(false);
+    }
+  };
+
+  const handleScanLibraryDomains = async () => {
+    if (busy || auditBusy || enabled) return;
+    soundEffects.click(soundEnabled);
+    setAuditBusy(true);
+    try {
+      const res = await backendApi.scanContentSafetyLibraryDomains();
+      await loadOverrides();
+      const payload = await backendApi.fetchContentSafetyAuditVisible();
+      setAuditData(payload);
+      triggerSavedFeedback(
+        t.auditTitle,
+        `${res.newlyFlagged.length} (${res.scanned})`
+      );
+    } catch (err) {
+      soundEffects.notifyError(soundEnabled);
+      addNotification({
+        type: 'warning',
+        title: t.auditTitle,
+        message: err instanceof Error ? err.message : t.overrideLockedActionError,
+      });
+    } finally {
+      setAuditBusy(false);
+    }
+  };
+
+  const handleDownloadVisualModel = async () => {
+    if (busy || visualBusy || enabled) return;
+    soundEffects.click(soundEnabled);
+    setVisualBusy(true);
+    try {
+      const status = await backendApi.downloadContentSafetyVisualModel();
+      setVisualStatus(status);
+      triggerSavedFeedback(t.visualClassifierTitle, t.policiesSavedToast);
+    } catch (err) {
+      soundEffects.notifyError(soundEnabled);
+      addNotification({
+        type: 'warning',
+        title: t.visualClassifierTitle,
+        message: err instanceof Error ? err.message : t.overrideLockedActionError,
+      });
+      await loadVisualStatus();
+    } finally {
+      setVisualBusy(false);
+    }
+  };
+
+  const handleScanVisual = async () => {
+    if (busy || visualBusy || enabled) return;
+    soundEffects.click(soundEnabled);
+    setVisualBusy(true);
+    try {
+      const status = await backendApi.scanContentSafetyVisual();
+      setVisualStatus(status);
+      triggerSavedFeedback(t.visualClassifierTitle, t.visualScanningLabel);
+    } catch (err) {
+      soundEffects.notifyError(soundEnabled);
+      addNotification({
+        type: 'warning',
+        title: t.visualClassifierTitle,
+        message: err instanceof Error ? err.message : t.overrideLockedActionError,
+      });
+    } finally {
+      setVisualBusy(false);
+    }
+  };
+
+  const handleDeleteVisualModel = async () => {
+    if (busy || visualBusy || enabled) return;
+    soundEffects.click(soundEnabled);
+    setVisualBusy(true);
+    try {
+      const status = await backendApi.deleteContentSafetyVisualModel();
+      setVisualStatus(status);
+      await updateConfig({ policies: { visualClassifierEnabled: false } });
+      triggerSavedFeedback(t.visualClassifierTitle, t.policiesSavedToast);
+    } catch (err) {
+      soundEffects.notifyError(soundEnabled);
+      addNotification({
+        type: 'warning',
+        title: t.visualClassifierTitle,
+        message: err instanceof Error ? err.message : t.overrideLockedActionError,
+      });
+    } finally {
+      setVisualBusy(false);
+    }
+  };
+
   const handleSetOverride = async (
     entityType: ContentSafetyEntityType,
     entityId: string,
@@ -776,6 +1267,14 @@ export const SafeModeSettingsSection: React.FC = () => {
       const res = await setEntityOverride(entityType, entityId, state);
       if (res.ok) {
         triggerSavedFeedback(t.overrideManagerTitle, t.overrideSavedToast);
+        if (auditData && !enabled) {
+          try {
+            const refreshed = await backendApi.fetchContentSafetyAuditVisible();
+            setAuditData(refreshed);
+          } catch {
+            // Best-effort refresh of visible audit list.
+          }
+        }
       } else {
         soundEffects.notifyError(soundEnabled);
         addNotification({
@@ -822,6 +1321,10 @@ export const SafeModeSettingsSection: React.FC = () => {
       savedPulse={savedPulse}
       policiesOpen={policiesOpen}
       activeTab={activeTab}
+      visualStatus={visualStatus}
+      visualBusy={visualBusy}
+      auditData={auditData}
+      auditBusy={auditBusy}
       onToggleSafeMode={handleToggleSafeMode}
       onToggleStartLocked={handleToggleStartLocked}
       onOpenPinAction={(purpose) => {
@@ -839,6 +1342,11 @@ export const SafeModeSettingsSection: React.FC = () => {
       }}
       onSetOverride={handleSetOverride}
       onDeleteLearnedDomain={handleDeleteLearnedDomain}
+      onDownloadVisualModel={handleDownloadVisualModel}
+      onScanVisual={handleScanVisual}
+      onDeleteVisualModel={handleDeleteVisualModel}
+      onRefreshAudit={handleRefreshAudit}
+      onScanLibraryDomains={handleScanLibraryDomains}
     />
   );
 };

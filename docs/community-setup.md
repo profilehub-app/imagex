@@ -11,9 +11,9 @@ branco, `http://` ou inválidos são ignorados automaticamente na interface.
 
 - `VITE_GITHUB_REPO`: slug `dono/repositorio` usado nos fallbacks de atualização e
   botão de releases (padrão: `profilehub-app/imagex`).
-- `VITE_PROMO_SITE_URL`: URL pública da landing page (ex.: `https://profilehub-app.github.io/imagex/`).
-- `VITE_COMMUNITY_URL`: convite público da comunidade (ex.: Discord).
-- `VITE_DONATE_URL`: link principal de apoio voluntário (ex.: Ko-fi em USD).
+- `VITE_PROMO_SITE_URL`: sobrescrita opcional da URL pública da landing page (padrão: `https://profilehub-app.github.io/imagex/`).
+- `VITE_COMMUNITY_URL`: sobrescrita opcional do convite público da comunidade (padrão: `https://discord.gg/mJdcBcpsd2`).
+- `VITE_DONATE_URL`: sobrescrita opcional do link principal de apoio voluntário (padrão: `https://ko-fi.com/imagexapp`).
 - `VITE_DONATE_SECONDARY_URL`: link secundário opcional `https://` (ex.: Buy Me a Coffee, GitHub Sponsors ou página hospedada em reais).
 
 ### Desenvolvimento local

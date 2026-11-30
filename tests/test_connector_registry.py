@@ -1,7 +1,40 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
+
+
+def test_connector_scan_reuses_paths_but_detects_config_changes(tmp_path, monkeypatch):
+    from src.server import connector_registry as registry
+
+    path = tmp_path / "catalog.json"
+    catalog = {"id": "demo", "baseUrl": "https://catalog.example", "contentRating": "sfw"}
+    path.write_text(json.dumps({"catalogs": [catalog]}), encoding="utf-8")
+    monkeypatch.setenv("IMAGEX_CONNECTORS_FILE", str(path))
+    monkeypatch.setenv("IMAGEX_BUNDLED_CONNECTORS_FILE", str(tmp_path / "unavailable.json"))
+
+    resolve_paths = registry._resolve_config_paths
+    resolve_calls = 0
+
+    def count_resolutions():
+        nonlocal resolve_calls
+        resolve_calls += 1
+        return resolve_paths()
+
+    monkeypatch.setattr(registry, "_resolve_config_paths", count_resolutions)
+
+    with registry.connector_config_paths_for_scan():
+        assert registry.get_content_rating_for_source("demo") == "sfw"
+        stamp = path.stat()
+        catalog["contentRating"] = "nsfw"
+        path.write_text(json.dumps({"catalogs": [catalog]}), encoding="utf-8")
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 1_000_000_000))
+        assert registry.get_content_rating_for_source("demo") == "nsfw"
+        assert resolve_calls == 1
+
+    assert registry.get_content_rating_for_source("demo") == "nsfw"
+    assert resolve_calls == 2
 
 
 def test_connector_registry_loads_catalog_forum_and_image_hosts_from_custom_file(tmp_path: Path, monkeypatch):

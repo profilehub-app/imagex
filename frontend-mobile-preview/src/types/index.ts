@@ -75,6 +75,32 @@ export interface ContentSafetyPolicies {
   strictUnratedConnectors: boolean;
   quickLockShortcutEnabled: boolean;
   osFileHidingMode: 'hidden_and_system' | 'hidden_only' | 'off';
+  hideUnattributedLocalMedia?: boolean;
+  visualClassifierEnabled?: boolean;
+  visualClassifierThreshold?: number;
+}
+
+export interface ContentSafetyVisualStatus {
+  runtimeAvailable: boolean;
+  modelInstalled: boolean;
+  modelSizeBytes: number;
+  downloading: boolean;
+  downloadProgress: number;
+  downloadError: string | null;
+  scanning: boolean;
+  scanProcessed: number;
+  scanTotal: number;
+  cachedCount: number;
+  flaggedCount: number;
+}
+
+export interface ContentSafetyAuditVisiblePayload {
+  connectorsLoaded: boolean;
+  videoFolders: Array<{ name: string; visibleCount: number; unattributedCount: number }>;
+  albumFolders: Array<{ name: string; visibleCount: number; unattributedCount: number }>;
+  unratedHosts: Array<{ host: string; itemCount: number }>;
+  totalVisibleVideos: number;
+  totalVisibleAlbums: number;
 }
 
 export interface ContentSafetyMeta {

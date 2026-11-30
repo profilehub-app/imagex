@@ -37,22 +37,24 @@ class DuplicateVideoScanner:
         safety = get_content_safety_service()
         if not safety.is_enabled():
             return groups
+        from src.server.connector_registry import connector_config_paths_for_scan
         creator_map = {}
         try:
             creator_map, _ = self.video_service._load_safety_helpers()
         except Exception:
             pass
         filtered = []
-        for g in groups:
-            if isinstance(g, dict) and isinstance(g.get("videoIds"), list):
-                kept = []
-                for vid_id in g["videoIds"]:
-                    vid = self.video_service.get_video_by_id(vid_id)
-                    if vid and safety.classify_video(vid, creator_folder_map=creator_map).is_nsfw:
-                        continue
-                    kept.append(vid_id)
-                if len(kept) >= 2:
-                    filtered.append({**g, "videoIds": kept})
+        with connector_config_paths_for_scan():
+            for g in groups:
+                if isinstance(g, dict) and isinstance(g.get("videoIds"), list):
+                    kept = []
+                    for vid_id in g["videoIds"]:
+                        vid = self.video_service.get_video_by_id(vid_id)
+                        if vid and safety.classify_video(vid, creator_folder_map=creator_map).is_nsfw:
+                            continue
+                        kept.append(vid_id)
+                    if len(kept) >= 2:
+                        filtered.append({**g, "videoIds": kept})
         return filtered
 
     def snapshot(self, scan_id):

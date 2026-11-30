@@ -1474,6 +1474,15 @@ def _safety_verdict_dict(verdict) -> Dict[str, Any]:
     }
 
 
+def _load_nsfw_creator_folder_set(safety) -> frozenset[str]:
+    try:
+        from . import profile_favorites_service
+        favs = profile_favorites_service.load_favorite_profiles(include_hidden=True)
+        return safety.build_nsfw_creator_folder_set(favs)
+    except Exception:
+        return frozenset()
+
+
 def _resolve_album_obj_or_404(session_id: str) -> Album:
     if session_id not in _completed_albums:
         _load_albums_from_disk()
@@ -1483,21 +1492,52 @@ def _resolve_album_obj_or_404(session_id: str) -> Album:
 
 
 def _assert_album_safe_or_block(session_id: str, reason: str = "album_nsfw") -> Album:
+    from .content_safety_service import is_generic_folder
     album = _resolve_album_obj_or_404(session_id)
     safety = get_content_safety_service()
-    if safety.is_enabled() and safety.classify_album(_album_to_safety_dict(album, session_id)).is_nsfw:
-        raise_safe_mode_blocked(reason)
+    if safety.is_enabled():
+        alb_dict = _album_to_safety_dict(album, session_id)
+        nsfw_creators = _load_nsfw_creator_folder_set(safety)
+        if safety.classify_album(alb_dict, nsfw_creator_folders=nsfw_creators).is_nsfw:
+            raise_safe_mode_blocked(reason)
+        folder = str(alb_dict.get("folder") or "").strip()
+        if folder and not is_generic_folder(folder):
+            same_folder = [
+                _album_to_safety_dict(a, k)
+                for k, a in _completed_albums.items()
+                if str(getattr(a, "folder", None) or (a.metadata.get("folder") if isinstance(a.metadata, dict) else None) or "Geral").strip().casefold() == folder.casefold()
+            ]
+            if safety.classify_album_folder(folder, same_folder, nsfw_creator_folders=nsfw_creators).is_nsfw:
+                raise_safe_mode_blocked(reason)
     return album
 
 
 def _assert_video_safe_or_block(video_id: str, *, check_trash: bool = False) -> Optional[Dict[str, Any]]:
+    from .content_safety_service import is_generic_folder
     safety = get_content_safety_service()
     video = video_service.get_video_by_id(video_id)
     if video is not None:
         if safety.is_enabled():
             creator_map = _load_creator_folder_map()
-            if safety.classify_video(video, creator_folder_map=creator_map).is_nsfw:
+            nsfw_creators = _load_nsfw_creator_folder_set(safety)
+            if safety.classify_video(video, creator_folder_map=creator_map, nsfw_creator_folders=nsfw_creators).is_nsfw:
                 raise_safe_mode_blocked("video_nsfw")
+            folder = str(video.get("folder") or "").strip()
+            if folder and not is_generic_folder(folder):
+                norm_f = folder.casefold()
+                meta = video_service._load_metadata()
+                same_folder = [
+                    {**row, "id": k}
+                    for k, row in meta.items()
+                    if isinstance(row, dict) and str(row.get("folder") or "Extraídos").strip().casefold() == norm_f
+                ]
+                if safety.classify_video_folder(
+                    folder,
+                    same_folder,
+                    creator_folder_map=creator_map,
+                    nsfw_creator_folders=nsfw_creators,
+                ).is_nsfw:
+                    raise_safe_mode_blocked("video_nsfw")
         return video
     if check_trash and safety.is_enabled():
         trash_entry = trash_service._load_meta().get(f"trash_vid_{video_id}")
@@ -3844,7 +3884,17 @@ async def get_video_stream_qualities(
         safety.assert_ytdlp_info_allowed(info or {}, url=target_page)
         formats = [f for f in info.get("formats", []) if f.get("url") or f.get("manifest_url")]
 
-        f_master = next((f for f in formats if f.get("format_id") in ("234", "233") and f.get("manifest_url")), None)
+        f_master = next(
+            (
+                f for f in formats
+                if f.get("manifest_url")
+                and (
+                    str(f.get("format_id") or "") in ("234", "233")
+                    or str(f.get("format_id") or "").startswith(("234-", "233-"))
+                )
+            ),
+            None,
+        ) or next((f for f in formats if f.get("manifest_url") and "hls_variant" in str(f.get("manifest_url"))), None)
         master_hls_url = f_master.get("manifest_url") if f_master else info.get("manifest_url")
 
         valid_video_formats = [
@@ -4322,6 +4372,7 @@ def _get_all_album_folders_with_counts() -> tuple[List[Dict[str, Any]], int]:
     custom_folders = _load_custom_album_folders()
     safety = get_content_safety_service()
     safe_locked = safety.is_enabled()
+    nsfw_creators = _load_nsfw_creator_folder_set(safety)
 
     folder_set = {"Geral"}
     for f in custom_folders:
@@ -4329,17 +4380,29 @@ def _get_all_album_folders_with_counts() -> tuple[List[Dict[str, Any]], int]:
             folder_set.add(f)
 
     raw_by_folder: Dict[str, List[Dict[str, Any]]] = {}
-    counts: Dict[str, int] = {name: 0 for name in folder_set}
-    total_albums = 0
-
+    all_album_dicts: List[Dict[str, Any]] = []
     for aid, alb in _completed_albums.items():
         alb_dict = _album_to_safety_dict(alb, aid)
         alb_folder = str(alb_dict.get("folder") or "Geral").strip() or "Geral"
         raw_by_folder.setdefault(alb_folder, []).append(alb_dict)
-        if alb_folder not in counts:
-            counts[alb_folder] = 0
+        all_album_dicts.append(alb_dict)
+        if alb_folder not in folder_set:
             folder_set.add(alb_folder)
-        if safe_locked and safety.classify_album(alb_dict).is_nsfw:
+
+    nsfw_album_folders = safety.find_nsfw_dedicated_folders(
+        all_album_dicts,
+        kind="album",
+        nsfw_creator_folders=nsfw_creators,
+    )
+    counts: Dict[str, int] = {name: 0 for name in folder_set}
+    total_albums = 0
+    for alb_dict in all_album_dicts:
+        alb_folder = str(alb_dict.get("folder") or "Geral").strip() or "Geral"
+        if safe_locked and safety.classify_album(
+            alb_dict,
+            nsfw_creator_folders=nsfw_creators,
+            nsfw_dedicated_folders=nsfw_album_folders,
+        ).is_nsfw:
             continue
         total_albums += 1
         counts[alb_folder] += 1
@@ -4347,7 +4410,11 @@ def _get_all_album_folders_with_counts() -> tuple[List[Dict[str, Any]], int]:
     sorted_names = ["Geral"] + sorted([f for f in folder_set if f != "Geral"], key=lambda s: s.lower())
     result = []
     for name in sorted_names:
-        f_verdict = safety.classify_album_folder(name, raw_by_folder.get(name, []))
+        f_verdict = safety.classify_album_folder(
+            name,
+            raw_by_folder.get(name, []),
+            nsfw_creator_folders=nsfw_creators,
+        )
         if safe_locked and name.lower() != "geral":
             if f_verdict.is_nsfw or (counts.get(name, 0) == 0 and bool(raw_by_folder.get(name))):
                 continue
@@ -6998,19 +7065,23 @@ async def get_all_jobs(request: Request):
     Returns full persistent ledger of jobs from data/jobs.json
     sorted newest first.
     """
+    from src.server.connector_registry import connector_config_paths_for_scan
     from src.server.content_safety_service import get_content_safety_service
-    _load_jobs_from_disk()
-    safety = get_content_safety_service()
-    safe_locked = safety.is_enabled()
-    jobs = [
-        j for j in _active_jobs.values()
-        if not (safe_locked and safety.classify_job(j).is_nsfw)
-    ]
-    jobs.sort(key=lambda j: j.get("started_at", ""), reverse=True)
-    def encode_jobs():
+
+    def build_jobs_payload():
+        _load_jobs_from_disk()
+        safety = get_content_safety_service()
+        safe_locked = safety.is_enabled()
+        with connector_config_paths_for_scan():
+            jobs = [
+                j for j in list(_active_jobs.values())
+                if not (safe_locked and safety.classify_job(j).is_nsfw)
+            ]
+        jobs.sort(key=lambda j: j.get("started_at", ""), reverse=True)
         body = json.dumps(jobs, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
         return body, '"' + hashlib.sha256(body).hexdigest() + '"'
-    body, etag = await asyncio.to_thread(encode_jobs)
+
+    body, etag = await asyncio.to_thread(build_jobs_payload)
     headers = {"ETag": etag, "Cache-Control": "private, no-cache", "Vary": "Accept-Encoding"}
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers=headers)
@@ -7028,14 +7099,20 @@ async def get_active_jobs():
     Returns list of all currently running, paused, and queued background extraction tasks
     to enable live reconnection across page reloads, mobile devices, and desktop.
     """
-    _load_jobs_from_disk()
-    safety = get_content_safety_service()
-    safe_locked = safety.is_enabled()
-    return [
-        j for j in _active_jobs.values()
-        if j.get("status") in ("active", "running", "paused", "queued")
-        and not (safe_locked and safety.classify_job(j).is_nsfw)
-    ]
+    from src.server.connector_registry import connector_config_paths_for_scan
+
+    def build_active_jobs():
+        _load_jobs_from_disk()
+        safety = get_content_safety_service()
+        safe_locked = safety.is_enabled()
+        with connector_config_paths_for_scan():
+            return [
+                j for j in list(_active_jobs.values())
+                if j.get("status") in ("active", "running", "paused", "queued")
+                and not (safe_locked and safety.classify_job(j).is_nsfw)
+            ]
+
+    return await asyncio.to_thread(build_active_jobs)
 
 
 def _assert_job_safe_or_block(session_id: str) -> None:
@@ -7621,29 +7698,45 @@ def list_albums(
             _cached_album_summaries = deduped_summaries
             _summaries_dirty = revision != _album_summary_revision
 
+        from src.server.connector_registry import connector_config_paths_for_scan
         from src.server.content_safety_service import get_content_safety_service
         safety = get_content_safety_service()
         safe_locked = safety.is_enabled()
         safety_rev = safety.get_revision()
 
-        if safe_locked:
-            result = [
-                s for s in _cached_album_summaries
-                if not safety.classify_album(s).is_nsfw
-            ]
-        else:
-            result = [
-                {
-                    **s,
-                    "contentSafety": (lambda v: {
-                        "isNsfw": bool(v.is_nsfw),
-                        "override": v.explicit_state,
-                        "reason": v.reason,
-                        "source": v.source,
-                    })(safety.classify_album(s)),
-                }
-                for s in _cached_album_summaries
-            ]
+        with connector_config_paths_for_scan():
+            nsfw_creators = _load_nsfw_creator_folder_set(safety)
+            nsfw_album_folders = safety.find_nsfw_dedicated_folders(
+                _cached_album_summaries,
+                kind="album",
+                nsfw_creator_folders=nsfw_creators,
+            )
+            if safe_locked:
+                result = [
+                    s for s in _cached_album_summaries
+                    if not safety.classify_album(
+                        s,
+                        nsfw_creator_folders=nsfw_creators,
+                        nsfw_dedicated_folders=nsfw_album_folders,
+                    ).is_nsfw
+                ]
+            else:
+                result = [
+                    {
+                        **s,
+                        "contentSafety": (lambda v: {
+                            "isNsfw": bool(v.is_nsfw),
+                            "override": v.explicit_state,
+                            "reason": v.reason,
+                            "source": v.source,
+                        })(safety.classify_album(
+                            s,
+                            nsfw_creator_folders=nsfw_creators,
+                            nsfw_dedicated_folders=nsfw_album_folders,
+                        )),
+                    }
+                    for s in _cached_album_summaries
+                ]
 
         if filter == "gifs" or media_type == "gif":
             result = [
@@ -12419,11 +12512,13 @@ def _rebuild_safe_asset_allowlist() -> None:
     try:
         svc = get_content_safety_service()
         from . import profile_hub_library, profile_favorites_service
+        from .connector_registry import connector_config_paths_for_scan
         albums = _raw_albums_dicts()
         videos = video_service.list_all_videos(include_hidden=True) if not os.environ.get("IMAGEX_TEST_MODE") else list(video_service._load_metadata().values())
         state = profile_hub_library.get_library_state(include_hidden=True) if not os.environ.get("IMAGEX_TEST_MODE") else {"playlists": []}
         favs = profile_favorites_service.load_favorite_profiles(include_hidden=True) if not os.environ.get("IMAGEX_TEST_MODE") else []
-        svc.rebuild_safe_asset_allowlist(albums, videos, state.get("playlists") or [], favs)
+        with connector_config_paths_for_scan():
+            svc.rebuild_safe_asset_allowlist(albums, videos, state.get("playlists") or [], favs)
     except Exception:
         pass
 
@@ -12455,28 +12550,30 @@ def _reconcile_safety_os_files() -> None:
 
 
 def _pause_active_nsfw_jobs_and_scans() -> None:
+    from .connector_registry import connector_config_paths_for_scan
     svc = get_content_safety_service()
     if not svc.is_enabled():
         return
     changed_jobs = False
-    for jid, job in list(_active_jobs.items()):
-        if not isinstance(job, dict):
-            continue
-        status = str(job.get("status") or "").lower()
-        if status not in ("running", "active", "queued", "paused"):
-            continue
-        if svc.classify_job(job).is_nsfw:
-            ctrl = _job_controllers.get(jid)
-            if ctrl is not None:
-                if hasattr(ctrl, "pause"):
-                    ctrl.pause()
-                elif hasattr(ctrl, "cancel"):
-                    ctrl.cancel()
-            if status in ("running", "active", "queued"):
-                job["status"] = "paused"
-                if isinstance(job.get("progress"), dict):
-                    job["progress"]["status"] = "Paused by Safe Mode"
-                changed_jobs = True
+    with connector_config_paths_for_scan():
+        for jid, job in list(_active_jobs.items()):
+            if not isinstance(job, dict):
+                continue
+            status = str(job.get("status") or "").lower()
+            if status not in ("running", "active", "queued", "paused"):
+                continue
+            if svc.classify_job(job).is_nsfw:
+                ctrl = _job_controllers.get(jid)
+                if ctrl is not None:
+                    if hasattr(ctrl, "pause"):
+                        ctrl.pause()
+                    elif hasattr(ctrl, "cancel"):
+                        ctrl.cancel()
+                if status in ("running", "active", "queued"):
+                    job["status"] = "paused"
+                    if isinstance(job.get("progress"), dict):
+                        job["progress"]["status"] = "Paused by Safe Mode"
+                    changed_jobs = True
     if changed_jobs and not os.environ.get("IMAGEX_TEST_MODE"):
         try:
             _save_jobs_to_disk()
@@ -12825,7 +12922,8 @@ async def get_profile_hub_favorites():
     """Retrieve saved favorite profiles / creators."""
     from .profile_favorites_service import load_favorite_profiles
     from .profile_local_service import favorite_examples
-    return {"favorites": [*load_favorite_profiles(strict=True), *favorite_examples()]}
+    favorites = await asyncio.to_thread(load_favorite_profiles, strict=True)
+    return {"favorites": [*favorites, *favorite_examples()]}
 
 @app.post("/api/profile-hub/favorites")
 async def toggle_profile_hub_favorite(req: ProfileFavoriteRequest):

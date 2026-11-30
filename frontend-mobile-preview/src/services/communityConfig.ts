@@ -1,4 +1,7 @@
 export const DEFAULT_GITHUB_REPO = 'profilehub-app/imagex';
+export const DEFAULT_PROMO_SITE_URL = 'https://profilehub-app.github.io/imagex/';
+export const DEFAULT_COMMUNITY_URL = 'https://discord.gg/mJdcBcpsd2';
+export const DEFAULT_DONATE_URL = 'https://ko-fi.com/imagexapp';
 
 const GITHUB_REPO_RE =
   /^[a-zA-Z0-9](?:[a-zA-Z0-9._-]*[a-zA-Z0-9])?\/[a-zA-Z0-9](?:[a-zA-Z0-9._-]*[a-zA-Z0-9])?$/;
@@ -42,7 +45,12 @@ export function validatePublicHttpsUrl(raw?: string | null): string {
   }
 }
 
-/** Build validated community and support configuration from Vite build-time env variables. */
+/** Resolve a public https:// URL from env, falling back to a default URL when unset or invalid. */
+function resolvePublicHttpsUrl(raw?: string | null, fallback = ''): string {
+  return validatePublicHttpsUrl(raw) || validatePublicHttpsUrl(fallback);
+}
+
+/** Build validated community and support configuration with public defaults and optional env overrides. */
 export function getCommunityConfig(
   env?: Record<string, string | undefined>
 ): CommunityConfig {
@@ -53,9 +61,9 @@ export function getCommunityConfig(
       {});
 
   const githubRepo = normalizeGithubRepo(source.VITE_GITHUB_REPO);
-  const promoSiteUrl = validatePublicHttpsUrl(source.VITE_PROMO_SITE_URL);
-  const communityUrl = validatePublicHttpsUrl(source.VITE_COMMUNITY_URL);
-  const donateUrl = validatePublicHttpsUrl(source.VITE_DONATE_URL);
+  const promoSiteUrl = resolvePublicHttpsUrl(source.VITE_PROMO_SITE_URL, DEFAULT_PROMO_SITE_URL);
+  const communityUrl = resolvePublicHttpsUrl(source.VITE_COMMUNITY_URL, DEFAULT_COMMUNITY_URL);
+  const donateUrl = resolvePublicHttpsUrl(source.VITE_DONATE_URL, DEFAULT_DONATE_URL);
   const donateSecondaryUrl = validatePublicHttpsUrl(source.VITE_DONATE_SECONDARY_URL);
 
   return {

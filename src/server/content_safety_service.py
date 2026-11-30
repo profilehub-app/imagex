@@ -19,6 +19,7 @@ import secrets
 import threading
 import time
 from typing import Any, Callable
+import unicodedata
 from urllib.parse import urlsplit, urlunsplit
 
 from ..core import runtime_paths
@@ -113,6 +114,9 @@ class SafetyPolicies:
     strict_unrated_connectors: bool = False
     quick_lock_shortcut_enabled: bool = True
     os_file_hiding_mode: str = "hidden_and_system"
+    hide_unattributed_local_media: bool = False
+    visual_classifier_enabled: bool = False
+    visual_classifier_threshold: float = 0.80
 
     def to_camel_dict(self) -> dict[str, Any]:
         return {
@@ -121,6 +125,9 @@ class SafetyPolicies:
             "strictUnratedConnectors": self.strict_unrated_connectors,
             "quickLockShortcutEnabled": self.quick_lock_shortcut_enabled,
             "osFileHidingMode": self.os_file_hiding_mode,
+            "hideUnattributedLocalMedia": self.hide_unattributed_local_media,
+            "visualClassifierEnabled": self.visual_classifier_enabled,
+            "visualClassifierThreshold": self.visual_classifier_threshold,
         }
 
 
@@ -167,6 +174,42 @@ def _normalize_url(raw: str) -> str:
 
 def _normalize_folder_key(folder: str) -> str:
     return str(folder or "").strip().casefold()
+
+
+_GENERIC_CATCHALL_FOLDERS = frozenset(
+    {
+        "geral",
+        "general",
+        "extraidos",
+        "extracted",
+        "random",
+        "downloads",
+        "download",
+        "misc",
+        "outros",
+        "other",
+        "default",
+        "videos",
+        "albums",
+        "instagram",
+        "youtube",
+        "shorts",
+        "unsorted",
+        "inbox",
+        "temp",
+        "tmp",
+    }
+)
+
+
+def is_generic_folder(folder_name: str) -> bool:
+    """Return True when folder_name is a general catch-all bucket rather than a dedicated collection/creator folder."""
+    raw = str(folder_name or "").strip()
+    if not raw:
+        return True
+    nfkd = unicodedata.normalize("NFKD", raw)
+    stripped = "".join(ch for ch in nfkd if not unicodedata.combining(ch)).strip().casefold()
+    return not stripped or stripped in _GENERIC_CATCHALL_FOLDERS
 
 
 def _normalize_creator_key(value: str) -> str:
@@ -291,6 +334,15 @@ class ContentSafetyService:
                                 p["quickLockShortcutEnabled"] = bool(rp["quickLockShortcutEnabled"])
                             if rp.get("osFileHidingMode") in VALID_OS_HIDING_MODES:
                                 p["osFileHidingMode"] = rp["osFileHidingMode"]
+                            if "hideUnattributedLocalMedia" in rp:
+                                p["hideUnattributedLocalMedia"] = bool(rp["hideUnattributedLocalMedia"])
+                            if "visualClassifierEnabled" in rp:
+                                p["visualClassifierEnabled"] = bool(rp["visualClassifierEnabled"])
+                            if "visualClassifierThreshold" in rp:
+                                try:
+                                    p["visualClassifierThreshold"] = max(0.50, min(0.99, float(rp["visualClassifierThreshold"])))
+                                except (TypeError, ValueError):
+                                    pass
                         if isinstance(raw.get("pin"), dict):
                             rpin = raw["pin"]
                             base["pin"] = {
@@ -393,12 +445,19 @@ class ContentSafetyService:
     def get_policies(self) -> SafetyPolicies:
         with self._lock:
             p = self._state.get("policies") or {}
+            try:
+                threshold = max(0.50, min(0.99, float(p.get("visualClassifierThreshold", 0.80))))
+            except (TypeError, ValueError):
+                threshold = 0.80
             return SafetyPolicies(
                 allow_remote_assets_for_safe_overrides=bool(p.get("allowRemoteAssetsForSafeOverrides", True)),
                 mixed_container_delete_policy=str(p.get("mixedContainerDeletePolicy") or "preserve_hidden"),
                 strict_unrated_connectors=bool(p.get("strictUnratedConnectors", False)),
                 quick_lock_shortcut_enabled=bool(p.get("quickLockShortcutEnabled", True)),
                 os_file_hiding_mode=str(p.get("osFileHidingMode") or "hidden_and_system"),
+                hide_unattributed_local_media=bool(p.get("hideUnattributedLocalMedia", False)),
+                visual_classifier_enabled=bool(p.get("visualClassifierEnabled", False)),
+                visual_classifier_threshold=threshold,
             )
 
     def _is_pin_enabled(self) -> bool:
@@ -519,6 +578,24 @@ class ContentSafetyService:
                     if cur.get("osFileHidingMode") != v:
                         cur["osFileHidingMode"] = v
                         changed = True
+                if "hideUnattributedLocalMedia" in policies:
+                    v = bool(policies["hideUnattributedLocalMedia"])
+                    if cur.get("hideUnattributedLocalMedia") != v:
+                        cur["hideUnattributedLocalMedia"] = v
+                        changed = True
+                if "visualClassifierEnabled" in policies:
+                    v = bool(policies["visualClassifierEnabled"])
+                    if cur.get("visualClassifierEnabled") != v:
+                        cur["visualClassifierEnabled"] = v
+                        changed = True
+                if "visualClassifierThreshold" in policies:
+                    try:
+                        v = round(max(0.50, min(0.99, float(policies["visualClassifierThreshold"]))), 2)
+                        if cur.get("visualClassifierThreshold") != v:
+                            cur["visualClassifierThreshold"] = v
+                            changed = True
+                    except (TypeError, ValueError):
+                        raise ValueError("Invalid visualClassifierThreshold.")
 
             if remove_pin:
                 self._state["pin"] = {"enabled": False, "salt": "", "hash": "", "algorithm": "scrypt"}
@@ -692,6 +769,23 @@ class ContentSafetyService:
         source_id: str = "",
         domains: tuple[str, ...] = (),
         creator_id_or_url: str = "",
+        _bundle: connector_registry.ConnectorBundle | None = None,
+    ) -> SafetyVerdict | None:
+        with connector_registry.use_connector_bundle(_bundle):
+            return self._check_domain_and_source_tiers_inner(
+                url=url,
+                source_id=source_id,
+                domains=domains,
+                creator_id_or_url=creator_id_or_url,
+            )
+
+    def _check_domain_and_source_tiers_inner(
+        self,
+        *,
+        url: str = "",
+        source_id: str = "",
+        domains: tuple[str, ...] = (),
+        creator_id_or_url: str = "",
     ) -> SafetyVerdict | None:
         host = _clean_host(url)
         sid = (source_id or "").strip().lower()
@@ -791,63 +885,64 @@ class ContentSafetyService:
                 if norm:
                     urls.add(norm)
 
-        for alb in albums or []:
-            if not isinstance(alb, dict):
-                continue
-            verdict = self.classify_album(alb)
-            if not verdict.is_nsfw and verdict.source in ("user_override", "parent_override"):
-                _add(alb.get("cover_image_url") or alb.get("coverImageUrl"))
-                _add(alb.get("source_page") or alb.get("sourcePage"))
-                for img in alb.get("images") or []:
-                    if isinstance(img, dict):
-                        _add(img.get("url"))
-                        _add(img.get("thumbnail_url") or img.get("thumbnailUrl"))
-                        _add(img.get("original_url") or img.get("originalUrl"))
-                    elif isinstance(img, str):
-                        _add(img)
-
-        for vid in videos or []:
-            if not isinstance(vid, dict):
-                continue
-            verdict = self.classify_video(vid)
-            if not verdict.is_nsfw and verdict.source in ("user_override", "parent_override"):
-                _add(vid.get("source_url"))
-                _add(vid.get("custom_stream_url"))
-                _add(vid.get("source_thumbnail_url"))
-                _add(vid.get("thumbnailUrl"))
-
-        for pl in playlists or []:
-            if not isinstance(pl, dict):
-                continue
-            pid = str(pl.get("id") or "")
-            pl_ov = self._get_override("playlists", pid)
-            if pl_ov == "sfw":
-                _add(pl.get("coverUrl"))
-            for item in pl.get("items") or []:
-                if not isinstance(item, dict):
+        with connector_registry.use_connector_bundle():
+            for alb in albums or []:
+                if not isinstance(alb, dict):
                     continue
-                if pl_ov == "sfw" or self.classify_library_item(item).source in ("user_override", "parent_override"):
-                    if not self.classify_library_item(item).is_nsfw:
-                        _add(item.get("sourceUrl"))
-                        _add(item.get("thumbnailUrl"))
-                        _add(item.get("videoUrl"))
-                        _add(item.get("masterHlsUrl"))
-                        _add(item.get("creatorAvatar"))
-                        for ph in item.get("photos") or []:
-                            if isinstance(ph, dict):
-                                _add(ph.get("url") or ph.get("thumbnailUrl"))
-                            elif isinstance(ph, str):
-                                _add(ph)
+                verdict = self.classify_album(alb)
+                if not verdict.is_nsfw and verdict.source in ("user_override", "parent_override"):
+                    _add(alb.get("cover_image_url") or alb.get("coverImageUrl"))
+                    _add(alb.get("source_page") or alb.get("sourcePage"))
+                    for img in alb.get("images") or []:
+                        if isinstance(img, dict):
+                            _add(img.get("url"))
+                            _add(img.get("thumbnail_url") or img.get("thumbnailUrl"))
+                            _add(img.get("original_url") or img.get("originalUrl"))
+                        elif isinstance(img, str):
+                            _add(img)
 
-        for prof in favorites or []:
-            if not isinstance(prof, dict):
-                continue
-            verdict = self.classify_creator(prof)
-            if not verdict.is_nsfw and verdict.source == "user_override":
-                _add(prof.get("url"))
-                _add(prof.get("avatar_url") or prof.get("avatarUrl"))
-                _add(prof.get("cover_url") or prof.get("coverUrl"))
-                _add(prof.get("banner_url") or prof.get("bannerUrl"))
+            for vid in videos or []:
+                if not isinstance(vid, dict):
+                    continue
+                verdict = self.classify_video(vid)
+                if not verdict.is_nsfw and verdict.source in ("user_override", "parent_override"):
+                    _add(vid.get("source_url"))
+                    _add(vid.get("custom_stream_url"))
+                    _add(vid.get("source_thumbnail_url"))
+                    _add(vid.get("thumbnailUrl"))
+
+            for pl in playlists or []:
+                if not isinstance(pl, dict):
+                    continue
+                pid = str(pl.get("id") or "")
+                pl_ov = self._get_override("playlists", pid)
+                if pl_ov == "sfw":
+                    _add(pl.get("coverUrl"))
+                for item in pl.get("items") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    if pl_ov == "sfw" or self.classify_library_item(item).source in ("user_override", "parent_override"):
+                        if not self.classify_library_item(item).is_nsfw:
+                            _add(item.get("sourceUrl"))
+                            _add(item.get("thumbnailUrl"))
+                            _add(item.get("videoUrl"))
+                            _add(item.get("masterHlsUrl"))
+                            _add(item.get("creatorAvatar"))
+                            for ph in item.get("photos") or []:
+                                if isinstance(ph, dict):
+                                    _add(ph.get("url") or ph.get("thumbnailUrl"))
+                                elif isinstance(ph, str):
+                                    _add(ph)
+
+            for prof in favorites or []:
+                if not isinstance(prof, dict):
+                    continue
+                verdict = self.classify_creator(prof)
+                if not verdict.is_nsfw and verdict.source == "user_override":
+                    _add(prof.get("url"))
+                    _add(prof.get("avatar_url") or prof.get("avatarUrl"))
+                    _add(prof.get("cover_url") or prof.get("coverUrl"))
+                    _add(prof.get("banner_url") or prof.get("bannerUrl"))
 
         with self._lock:
             self._safe_asset_urls = urls
@@ -944,7 +1039,114 @@ class ContentSafetyService:
             return SafetyVerdict(True, "heuristic", h_reason, "auto")
         return SafetyVerdict(False, "safe", "safe", "auto")
 
-    def classify_album(self, album: dict[str, Any]) -> SafetyVerdict:
+    def build_nsfw_creator_folder_set(
+        self,
+        favorite_profiles: list[dict[str, Any]] | None,
+    ) -> frozenset[str]:
+        """Return normalized folder keys corresponding to saved creators classified as NSFW."""
+        keys: set[str] = set()
+        if not favorite_profiles:
+            return frozenset()
+        with connector_registry.connector_config_paths_for_scan():
+            for prof in favorite_profiles:
+                if not isinstance(prof, dict):
+                    continue
+                if not self.classify_creator(prof).is_nsfw:
+                    continue
+                for field in ("name", "handle"):
+                    raw_val = str(prof.get(field) or "").strip()
+                    if not raw_val:
+                        continue
+                    keys.add(_normalize_folder_key(raw_val))
+                    stripped = raw_val.lstrip("@").strip()
+                    if stripped:
+                        keys.add(_normalize_folder_key(stripped))
+        return frozenset(keys)
+
+    def _check_dedicated_folder_inheritance(
+        self,
+        folder: str,
+        *,
+        has_external_url: bool = False,
+        nsfw_creator_folders: frozenset[str] | None = None,
+        nsfw_dedicated_folders: frozenset[str] | None = None,
+    ) -> SafetyVerdict | None:
+        if not folder or is_generic_folder(folder):
+            return None
+        norm_folder = _normalize_folder_key(folder)
+        if nsfw_creator_folders and norm_folder in nsfw_creator_folders:
+            return SafetyVerdict(True, "parent_override", "folder_matches_nsfw_creator", "auto")
+        if not has_external_url and nsfw_dedicated_folders and norm_folder in nsfw_dedicated_folders:
+            return SafetyVerdict(True, "parent_override", "folder_contains_nsfw", "auto")
+        return None
+
+    def _check_tier6_unattributed_or_visual(
+        self,
+        *,
+        has_external_url: bool,
+        thumb_candidates: tuple[Path, ...] = (),
+    ) -> SafetyVerdict | None:
+        policies = self.get_policies()
+        if policies.visual_classifier_enabled and thumb_candidates:
+            try:
+                from .content_safety_visual import get_visual_classifier
+
+                visual = get_visual_classifier(self.state_path.parent)
+                for tp in thumb_candidates:
+                    hit = visual.get_cached_verdict(tp, threshold=policies.visual_classifier_threshold)
+                    if hit is True:
+                        return SafetyVerdict(True, "visual_classifier", "visual_thumbnail_nsfw", "auto")
+            except Exception:
+                pass
+        if policies.hide_unattributed_local_media and not has_external_url:
+            return SafetyVerdict(True, "policy", "unattributed_local_media", "auto")
+        return None
+
+    def find_nsfw_dedicated_folders(
+        self,
+        items: list[dict[str, Any]],
+        *,
+        kind: str,
+        creator_folder_map: dict[str, str] | None = None,
+        nsfw_creator_folders: frozenset[str] | None = None,
+    ) -> frozenset[str]:
+        """Return normalized keys of dedicated folders containing >= 1 NSFW item (excluding explicit 'sfw' overrides)."""
+        folder_override_type = "videoFolders" if kind == "video" else "albumFolders"
+        flagged: set[str] = set()
+        with connector_registry.connector_config_paths_for_scan():
+            for item in items or []:
+                if not isinstance(item, dict):
+                    continue
+                folder = str(item.get("folder") or "").strip()
+                if not folder or is_generic_folder(folder):
+                    continue
+                norm_folder = _normalize_folder_key(folder)
+                if norm_folder in flagged:
+                    continue
+                if self._get_override(folder_override_type, folder) == "sfw":
+                    continue
+                if kind == "video":
+                    v = self.classify_video(
+                        item,
+                        creator_folder_map=creator_folder_map,
+                        nsfw_creator_folders=nsfw_creator_folders,
+                    )
+                else:
+                    v = self.classify_album(
+                        item,
+                        nsfw_creator_folders=nsfw_creator_folders,
+                    )
+                if v.is_nsfw:
+                    flagged.add(norm_folder)
+        return frozenset(flagged)
+
+    def classify_album(
+        self,
+        album: dict[str, Any],
+        *,
+        nsfw_creator_folders: frozenset[str] | None = None,
+        nsfw_dedicated_folders: frozenset[str] | None = None,
+    ) -> SafetyVerdict:
         if not isinstance(album, dict):
             return SafetyVerdict(False, "safe", "safe", "auto")
         aid = str(album.get("session_id") or album.get("album_id") or album.get("id") or "").strip()
@@ -965,6 +1167,17 @@ class ContentSafetyService:
             or album.get("sourceUrl")
             or ""
         ).strip()
+        has_external_url = bool(src_url and not src_url.startswith(("local://", "/api/")))
+        inherited = self._check_dedicated_folder_inheritance(
+            folder,
+            has_external_url=has_external_url,
+            nsfw_creator_folders=nsfw_creator_folders,
+            nsfw_dedicated_folders=nsfw_dedicated_folders,
+        )
+        if inherited is not None:
+            return inherited
+        if str(album.get("safety_origin_hint") or "").strip().lower() == "nsfw":
+            return SafetyVerdict(True, "parent_override", "preserved_nsfw_provenance", "auto")
         cover_url = str(album.get("cover_image_url") or album.get("coverImageUrl") or "").strip()
         meta = album.get("metadata") if isinstance(album.get("metadata"), dict) else {}
         source_id = str(
@@ -1007,7 +1220,9 @@ class ContentSafetyService:
             if flagged:
                 return SafetyVerdict(True, "platform_flag", flag_reason, "auto")
 
-        title = str(album.get("title") or album.get("original_title") or "")
+        raw_title = str(album.get("title") or "").strip()
+        orig_title = str(album.get("original_title") or "").strip()
+        title = f"{raw_title} {orig_title}".strip() if orig_title and orig_title != raw_title else (raw_title or orig_title)
         tags = album.get("tags") if isinstance(album.get("tags"), list) else []
         hit, h_reason = score_metadata_heuristics(
             url=src_url,
@@ -1017,6 +1232,16 @@ class ContentSafetyService:
         )
         if hit:
             return SafetyVerdict(True, "heuristic", h_reason, "auto")
+        album_thumbs: tuple[Path, ...] = ()
+        if cover_url.startswith("local://albums/"):
+            rel_cov = cover_url[len("local://albums/"):].lstrip("/")
+            album_thumbs = (self.state_path.parent / "albums" / rel_cov,)
+        tier6 = self._check_tier6_unattributed_or_visual(
+            has_external_url=has_external_url,
+            thumb_candidates=album_thumbs,
+        )
+        if tier6 is not None:
+            return tier6
         return SafetyVerdict(False, "safe", "safe", "auto")
 
     def classify_video(
@@ -1024,6 +1249,8 @@ class ContentSafetyService:
         video: dict[str, Any],
         *,
         creator_folder_map: dict[str, str] | None = None,
+        nsfw_creator_folders: frozenset[str] | None = None,
+        nsfw_dedicated_folders: frozenset[str] | None = None,
     ) -> SafetyVerdict:
         if not isinstance(video, dict):
             return SafetyVerdict(False, "safe", "safe", "auto")
@@ -1041,6 +1268,17 @@ class ContentSafetyService:
         src_url = str(video.get("source_url") or video.get("originalUrl") or "").strip()
         stream_url = str(video.get("custom_stream_url") or video.get("streamUrl") or "").strip()
         thumb_url = str(video.get("source_thumbnail_url") or video.get("thumbnailUrl") or "").strip()
+        has_external_url = any(u and not u.startswith(("local://", "/api/")) for u in (src_url, stream_url))
+        inherited = self._check_dedicated_folder_inheritance(
+            folder,
+            has_external_url=has_external_url,
+            nsfw_creator_folders=nsfw_creator_folders,
+            nsfw_dedicated_folders=nsfw_dedicated_folders,
+        )
+        if inherited is not None:
+            return inherited
+        if str(video.get("safety_origin_hint") or "").strip().lower() == "nsfw":
+            return SafetyVerdict(True, "parent_override", "preserved_nsfw_provenance", "auto")
         creator_ident = str(
             video.get("timeline_profile_identity")
             or video.get("artistSlug")
@@ -1056,6 +1294,7 @@ class ContentSafetyService:
             return SafetyVerdict(True, "platform_flag", flag_reason, "auto")
 
         checked_source_tier = False
+        bundle = connector_registry.load_connector_bundle()
         for u in (src_url, stream_url, thumb_url):
             if u and not u.startswith(("local://", "/api/")):
                 checked_source_tier = True
@@ -1063,6 +1302,7 @@ class ContentSafetyService:
                     url=u,
                     source_id=source_id,
                     creator_id_or_url=creator_ident,
+                    _bundle=bundle,
                 )
                 if tier is not None:
                     return tier
@@ -1072,6 +1312,7 @@ class ContentSafetyService:
                 url="",
                 source_id=source_id,
                 creator_id_or_url=creator_ident,
+                _bundle=bundle,
             )
             if tier is not None:
                 return tier
@@ -1081,14 +1322,36 @@ class ContentSafetyService:
             if cov is not None:
                 return SafetyVerdict(cov == "nsfw", "parent_override", "creator_override", cov)
             if "://" in creator_ident:
-                tier = self._check_domain_and_source_tiers(url=creator_ident)
+                tier = self._check_domain_and_source_tiers(url=creator_ident, _bundle=bundle)
                 if tier is not None:
                     return tier
 
-        title = str(video.get("title") or video.get("subtitle") or "")
-        hit, h_reason = score_metadata_heuristics(url=src_url or stream_url, title=title, folder=folder)
+        raw_title = str(video.get("title") or "").strip()
+        orig_title = str(video.get("original_title") or video.get("subtitle") or "").strip()
+        title = f"{raw_title} {orig_title}".strip() if orig_title and orig_title != raw_title else (raw_title or orig_title)
+        filename = str(video.get("filename") or "").strip()
+        rel_path = str(video.get("rel_path") or "").strip()
+        tags = video.get("tags") if isinstance(video.get("tags"), list) else []
+        hit, h_reason = score_metadata_heuristics(
+            url=src_url or stream_url,
+            title=title,
+            folder=folder,
+            filename=filename,
+            rel_path=rel_path,
+            tags=[str(t) for t in tags],
+        )
         if hit:
             return SafetyVerdict(True, "heuristic", h_reason, "auto")
+        video_thumbs: tuple[Path, ...] = ()
+        if vid:
+            t_dir = self.state_path.parent / "videos" / ".thumbnails"
+            video_thumbs = tuple(t_dir / f"{vid}{ext}" for ext in (".jpg", ".jpeg", ".png", ".webp"))
+        tier6 = self._check_tier6_unattributed_or_visual(
+            has_external_url=has_external_url,
+            thumb_candidates=video_thumbs,
+        )
+        if tier6 is not None:
+            return tier6
         return SafetyVerdict(False, "safe", "safe", "auto")
 
     def classify_library_item(self, item: dict[str, Any]) -> SafetyVerdict:
@@ -1151,7 +1414,14 @@ class ContentSafetyService:
             return SafetyVerdict(True, "heuristic", h_reason, "auto")
         return SafetyVerdict(False, "safe", "safe", "auto")
 
-    def classify_album_folder(self, folder_name: str, albums: list[dict[str, Any]]) -> SafetyVerdict:
+    def classify_album_folder(
+        self,
+        folder_name: str,
+        albums: list[dict[str, Any]],
+        *,
+        favorite_profiles: list[dict[str, Any]] | None = None,
+        nsfw_creator_folders: frozenset[str] | None = None,
+    ) -> SafetyVerdict:
         clean_name = str(folder_name or "").strip()
         if not clean_name:
             return SafetyVerdict(False, "safe", "safe", "auto")
@@ -1160,11 +1430,29 @@ class ContentSafetyService:
             return SafetyVerdict(ov == "nsfw", "user_override", "album_folder_override", ov)
 
         norm_target = _normalize_folder_key(clean_name)
+        if nsfw_creator_folders is None and favorite_profiles:
+            nsfw_creator_folders = self.build_nsfw_creator_folder_set(favorite_profiles)
+        if not is_generic_folder(clean_name) and nsfw_creator_folders and norm_target in nsfw_creator_folders:
+            return SafetyVerdict(True, "parent_override", "folder_matches_nsfw_creator", "auto")
+
         matching = [a for a in (albums or []) if _normalize_folder_key(str(a.get("folder") or "Geral")) == norm_target]
         if matching:
-            verdicts = [self.classify_album(a) for a in matching]
-            if all(v.is_nsfw for v in verdicts):
-                return SafetyVerdict(True, "parent_override", "folder_all_nsfw", "auto")
+            with connector_registry.connector_config_paths_for_scan():
+                verdicts = [self.classify_album(a, nsfw_creator_folders=nsfw_creator_folders) for a in matching]
+                if not is_generic_folder(clean_name) and any(v.is_nsfw for v in verdicts):
+                    dedicated = frozenset({norm_target})
+                    verdicts = [
+                        self.classify_album(
+                            a,
+                            nsfw_creator_folders=nsfw_creator_folders,
+                            nsfw_dedicated_folders=dedicated,
+                        )
+                        for a in matching
+                    ]
+                    if all(v.is_nsfw for v in verdicts):
+                        return SafetyVerdict(True, "parent_override", "folder_contains_nsfw", "auto")
+                elif all(v.is_nsfw for v in verdicts):
+                    return SafetyVerdict(True, "parent_override", "folder_all_nsfw", "auto")
             return SafetyVerdict(False, "safe", "folder_has_safe_items", "auto")
 
         hit, h_reason = score_metadata_heuristics(folder=clean_name)
@@ -1179,6 +1467,7 @@ class ContentSafetyService:
         *,
         creator_folder_map: dict[str, str] | None = None,
         favorite_profiles: list[dict[str, Any]] | None = None,
+        nsfw_creator_folders: frozenset[str] | None = None,
     ) -> SafetyVerdict:
         clean_name = str(folder_name or "").strip()
         if not clean_name:
@@ -1188,11 +1477,37 @@ class ContentSafetyService:
             return SafetyVerdict(ov == "nsfw", "user_override", "video_folder_override", ov)
 
         norm_target = _normalize_folder_key(clean_name)
+        if nsfw_creator_folders is None and favorite_profiles:
+            nsfw_creator_folders = self.build_nsfw_creator_folder_set(favorite_profiles)
+        if not is_generic_folder(clean_name) and nsfw_creator_folders and norm_target in nsfw_creator_folders:
+            return SafetyVerdict(True, "parent_override", "folder_matches_nsfw_creator", "auto")
+
         matching = [v for v in (videos or []) if _normalize_folder_key(str(v.get("folder") or "Extraídos")) == norm_target]
         if matching:
-            verdicts = [self.classify_video(v, creator_folder_map=creator_folder_map) for v in matching]
-            if all(v.is_nsfw for v in verdicts):
-                return SafetyVerdict(True, "parent_override", "folder_all_nsfw", "auto")
+            with connector_registry.connector_config_paths_for_scan():
+                verdicts = [
+                    self.classify_video(
+                        v,
+                        creator_folder_map=creator_folder_map,
+                        nsfw_creator_folders=nsfw_creator_folders,
+                    )
+                    for v in matching
+                ]
+                if not is_generic_folder(clean_name) and any(v.is_nsfw for v in verdicts):
+                    dedicated = frozenset({norm_target})
+                    verdicts = [
+                        self.classify_video(
+                            v,
+                            creator_folder_map=creator_folder_map,
+                            nsfw_creator_folders=nsfw_creator_folders,
+                            nsfw_dedicated_folders=dedicated,
+                        )
+                        for v in matching
+                    ]
+                    if all(v.is_nsfw for v in verdicts):
+                        return SafetyVerdict(True, "parent_override", "folder_contains_nsfw", "auto")
+                elif all(v.is_nsfw for v in verdicts):
+                    return SafetyVerdict(True, "parent_override", "folder_all_nsfw", "auto")
             return SafetyVerdict(False, "safe", "folder_has_safe_items", "auto")
 
         # Empty/unindexed folder check against timeline-folders mapping & saved NSFW creators
@@ -1202,16 +1517,6 @@ class ContentSafetyService:
                 v = self.classify_url(mapped_profile)
                 if v.is_nsfw:
                     return SafetyVerdict(True, "parent_override", "folder_mapped_creator_nsfw", "auto")
-
-        if favorite_profiles:
-            for prof in favorite_profiles:
-                if not isinstance(prof, dict):
-                    continue
-                pname = _normalize_folder_key(str(prof.get("name") or ""))
-                phandle = _normalize_folder_key(str(prof.get("handle") or ""))
-                if norm_target and norm_target in (pname, phandle):
-                    if self.classify_creator(prof).is_nsfw:
-                        return SafetyVerdict(True, "parent_override", "folder_matches_nsfw_creator", "auto")
 
         hit, h_reason = score_metadata_heuristics(folder=clean_name)
         if hit:
@@ -1422,9 +1727,18 @@ class ContentSafetyService:
         return sig
 
     def assert_ytdlp_info_allowed(self, info: dict[str, Any], *, url: str = "") -> None:
-        if not self.is_enabled() or not isinstance(info, dict):
+        if not isinstance(info, dict):
             return
         target_url = str(url or info.get("webpage_url") or info.get("original_url") or "").strip()
+        flagged, flag_reason = inspect_platform_item_flags(info)
+        if flagged and target_url:
+            host = _clean_host(target_url)
+            if flag_reason == "platform_flag_age_limit" and host and not self._is_mixed_host_or_source(host):
+                self.record_learned_domain(host, verdict="nsfw", reason="ytdlp_age_limit")
+            else:
+                self.record_learned_url(target_url, verdict="nsfw", reason=flag_reason)
+        if not self.is_enabled():
+            return
         if target_url and self.is_url_rescued_by_safe_override(target_url):
             return
         tier = self._check_domain_and_source_tiers(url=target_url) if target_url else None
@@ -1433,7 +1747,6 @@ class ContentSafetyService:
         if tier is not None and tier.is_nsfw:
             self._emit_blocked_event(tier.reason, "video_metadata")
             raise SafeModeBlockedError(tier.reason)
-        flagged, flag_reason = inspect_platform_item_flags(info)
         if flagged:
             self._emit_blocked_event(flag_reason, "video_metadata")
             raise SafeModeBlockedError(flag_reason)

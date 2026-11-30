@@ -100,25 +100,27 @@ def load_favorite_profiles(strict=False, *, include_hidden: bool = False) -> Lis
         return []
     if include_hidden:
         return items
+    from .connector_registry import connector_config_paths_for_scan
     from .content_safety_service import get_content_safety_service
     safety = get_content_safety_service()
-    if safety.is_enabled():
-        return [p for p in items if isinstance(p, dict) and not safety.classify_creator(p).is_nsfw]
-    out: List[Dict[str, Any]] = []
-    for p in items:
-        if not isinstance(p, dict):
-            continue
-        v = safety.classify_creator(p)
-        out.append({
-            **p,
-            "contentSafety": {
-                "isNsfw": bool(v.is_nsfw),
-                "override": v.explicit_state,
-                "reason": v.reason,
-                "source": v.source,
-            },
-        })
-    return out
+    with connector_config_paths_for_scan():
+        if safety.is_enabled():
+            return [p for p in items if isinstance(p, dict) and not safety.classify_creator(p).is_nsfw]
+        out: List[Dict[str, Any]] = []
+        for p in items:
+            if not isinstance(p, dict):
+                continue
+            v = safety.classify_creator(p)
+            out.append({
+                **p,
+                "contentSafety": {
+                    "isNsfw": bool(v.is_nsfw),
+                    "override": v.explicit_state,
+                    "reason": v.reason,
+                    "source": v.source,
+                },
+            })
+        return out
 
 
 def save_favorite_profiles(profiles: List[Dict[str, Any]]) -> None:
