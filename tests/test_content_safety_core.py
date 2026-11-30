@@ -45,13 +45,13 @@ def test_html_rta_headers_jsonld_and_age_gate_signals():
 
 
 def test_platform_flags_and_heuristics_false_positive_discipline():
-    assert inspect_platform_item_flags({"possibly_sensitive": True}, platform="x")[0] is True
-    assert inspect_platform_item_flags({"isSensitive": True}, platform="x")[0] is True
-    assert inspect_platform_item_flags({"sensitive_media_warning": ["adult_content"]}, platform="x")[0] is True
-    assert inspect_platform_item_flags({"nsfw": True}, platform="imgur")[0] is True
-    assert inspect_platform_item_flags({"is_mature": True}, platform="imgur")[0] is True
-    assert inspect_platform_item_flags({"age_limit": 18}, platform="youtube")[0] is True
-    assert inspect_platform_item_flags({"age_limit": 0}, platform="youtube")[0] is False
+    assert inspect_platform_item_flags({"possibly_sensitive": True})[0] is True
+    assert inspect_platform_item_flags({"isSensitive": True})[0] is True
+    assert inspect_platform_item_flags({"sensitive_media_warning": ["adult_content"]})[0] is True
+    assert inspect_platform_item_flags({"nsfw": True})[0] is True
+    assert inspect_platform_item_flags({"is_mature": True})[0] is True
+    assert inspect_platform_item_flags({"age_limit": 18})[0] is True
+    assert inspect_platform_item_flags({"age_limit": 0})[0] is False
 
     # Substring false-positive protection
     assert score_metadata_heuristics(title="Classic cocktail photography showcase")[0] is False
@@ -59,15 +59,15 @@ def test_platform_flags_and_heuristics_false_positive_discipline():
     assert score_metadata_heuristics(title="Explicit NSFW 18+ gallery")[0] is True
 
 
-def test_precedence_and_remote_asset_rescue_and_mixed_non_escalation(tmp_path):
+def test_precedence_and_remote_asset_rescue_and_mixed_non_escalation(tmp_path, monkeypatch):
     svc = ContentSafetyService(tmp_path / "content_safety.json")
     svc.record_learned_domain("portal.example", verdict="nsfw", reason="html_rta_meta")
 
-    # Mixed platforms never escalate to whole-domain learned block
-    svc.record_learned_domain("x.com", verdict="nsfw", reason="platform_flag")
-    svc.record_learned_domain("imgur.com", verdict="nsfw", reason="platform_flag")
-    assert svc.classify_url("https://x.com/user/status/1").is_nsfw is False
-    assert svc.classify_url("https://imgur.com/gallery/abc").is_nsfw is False
+    # Mixed connectors never escalate to a learned domain block.
+    monkeypatch.setattr(connector_registry, "get_content_rating_for_host",
+                        lambda host: "mixed" if host == "catalog.example" else "auto")
+    svc.record_learned_domain("catalog.example", verdict="nsfw", reason="platform_flag")
+    assert svc.classify_url("https://catalog.example/gallery/1").is_nsfw is False
 
     # Explicit sfw override rescues album AND populates safe asset allowlist
     album = {

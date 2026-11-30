@@ -1,14 +1,14 @@
 import { useProfileHubPresentation } from '../../services/profileHubPresentation';
 import React, { useState } from 'react';
-import { 
-  ArrowLeft, 
-  MoreHorizontal, 
-  Search, 
-  SlidersHorizontal, 
-  ChevronDown, 
-  Check, 
-  Download, 
-  FolderPlus, 
+import {
+  ArrowLeft,
+  MoreHorizontal,
+  Search,
+  SlidersHorizontal,
+  ChevronDown,
+  Check,
+  Download,
+  FolderPlus,
   Trash2,
   Images
 } from 'lucide-react';
@@ -41,11 +41,11 @@ export const AllAlbumsPanel: React.FC<AllAlbumsPanelProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const sortOrder = copy.sourceOrder;
 
-  const filteredAlbums = albums.filter(alb => 
+  const filteredAlbums = albums.filter(alb =>
     alb.title.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
-  const allSelected = filteredAlbums.length > 0 && 
+  const allSelected = filteredAlbums.length > 0 &&
     filteredAlbums.every(alb => selectedAlbumIds.has(alb.id));
 
   const selectedCount = selectedAlbumIds.size;

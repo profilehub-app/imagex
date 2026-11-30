@@ -1,4 +1,4 @@
-# ⚡ IMAGEX v5.10.1
+# ⚡ IMAGEX v5.10.2
 
 Autonomous platform for intelligent extraction, organization, and inspection of web albums and videos in their original maximum resolution. 🚀🔍
 
@@ -11,6 +11,13 @@ Autonomous platform for intelligent extraction, organization, and inspection of 
 The desktop Timeline in v5.9.0 with a sample video, saved creators, and integrated sources.
 
 ---
+
+## What's new in v5.10.2
+
+- **Windows Background & System Tray Mode:** Keep IMAGEX running quietly in the Windows tray when closing the window, wake an already running instance cleanly, enable optional silent Windows startup, and receive native Windows desktop notifications.
+- **Packaged Visual Scanner Runtime & CI Checks:** Bundled `numpy`, `onnxruntime`, and `PIL.Image` into the Windows executable and added automated CI checks for packaged visual scanner availability.
+- **Safe Mode & Source-Agnostic Reconciliation:** Restored generic, source-agnostic Safe Mode signal inspection, URL-level safety gating, and extension session cache isolation across all timeline and search flows.
+- **Mobile Tunnel & Community Defaults:** Added the cross-launcher Python Cloudflare Tunnel helper (`scripts/start_mobile_tunnel.py`) and built-in community/support defaults. [Read the v5.10.2 release notes in English and Portuguese](docs/release-notes-v5.10.2.md).
 
 ## What's new in v5.10.1
 

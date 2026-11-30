@@ -749,7 +749,7 @@ export const GalleryView: React.FC = () => {
                 <option key={d} value={d}>{d}</option>
               ))}
             </select>
-            
+
             <select
               value={galleryTagFilter || ''}
               onChange={e => setGalleryTagFilter(e.target.value || null)}

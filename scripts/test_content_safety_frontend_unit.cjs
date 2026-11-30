@@ -708,18 +708,20 @@ test('Task 9: ContentSafetyMenuItem & ContentSafetyBadge follow lock-gating, mot
     assert.match(src, /useContentSafetyStore/, `Expected ${rel} to observe useContentSafetyStore for Safe Mode hardening`);
   }
 
-  // Chrome X Connector bridge checks
+  // Connector session cache & extension bridge checks
   const rootDir = path.resolve(front, '..');
   const readXSrc = fs.readFileSync(path.join(rootDir, 'chrome-x-connector/read-x.js'), 'utf8');
   const workerSrc = fs.readFileSync(path.join(rootDir, 'chrome-x-connector/worker.js'), 'utf8');
+  const bridgeSrc = fs.readFileSync(path.join(front, 'src/services/connectorSessionCache.ts'), 'utf8');
   const liveXSrc = fs.readFileSync(path.join(front, 'src/services/liveXConnector.ts'), 'utf8');
   const teardownSrc = fs.readFileSync(path.join(front, 'src/services/safeModeTeardown.ts'), 'utf8');
 
   assert.match(readXSrc, /isSensitive:\s*Boolean\(sensitive\)/);
   assert.match(readXSrc, /isSensitive:\s*profileSensitive/);
   assert.match(workerSrc, /CLEAR_SAFE_MODE_CACHE/);
-  assert.match(liveXSrc, /CLEAR_SAFE_MODE_CACHE/);
-  assert.match(teardownSrc, /clearXConnectorSessionCache/);
+  assert.match(bridgeSrc, /CLEAR_SAFE_MODE_CACHE/);
+  assert.match(liveXSrc, /configureConnectorSessionCache/);
+  assert.match(teardownSrc, /clearConnectorSessionCache/);
 });
 
 test('Task 9: ContentSafetyMenuView and ContentSafetyBadge enforce lock-only Mark NSFW vs unlocked Safe/Auto actions', () => {

@@ -2,7 +2,12 @@
 from PyInstaller.utils.hooks import collect_all, get_package_paths
 
 import os
+import importlib
 from pathlib import Path
+
+# Fail the build rather than ship an executable missing the optional scanner runtime.
+for _module in ('numpy', 'onnxruntime', 'PIL.Image'):
+    importlib.import_module(_module)
 
 datas = [
     ('frontend-mobile-preview/dist', 'frontend-mobile-preview/dist'),

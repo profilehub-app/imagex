@@ -129,6 +129,18 @@ def _host_matches_domain(host: str, domain: str) -> bool:
     return host == clean_d or host.endswith(f".{clean_d}")
 
 
+def get_builtin_source_for_url(url: str) -> dict[str, Any] | None:
+    host = _clean_host(urlparse(url).hostname or "")
+    return next(
+        (entry for entry in _BUILTIN_PLATFORMS if any(_host_matches_domain(host, domain) for domain in entry["domains"])),
+        None,
+    )
+
+
+def get_builtin_source(source_id: str) -> dict[str, Any] | None:
+    return next((entry for entry in _BUILTIN_PLATFORMS if entry["id"] == source_id), None)
+
+
 def _normalize_source_record(raw: dict[str, Any]) -> dict[str, Any] | None:
     sid = str(raw.get("id") or raw.get("sourceId") or "").strip().lower()
     if not sid:

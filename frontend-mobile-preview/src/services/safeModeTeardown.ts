@@ -1,6 +1,6 @@
 import { clearAllMediaSessions } from '../components/video-player/engine/useMediaSession';
 import { clearTimelineCatalog, setSafeModeCatalogLocked } from './timelineCatalogCache';
-import { clearXConnectorSessionCache } from './liveXConnector';
+import { clearConnectorSessionCache } from './connectorSessionCache';
 import { useAppStore } from '../store/useAppStore';
 import { useMiniPlayerStore } from '../store/useMiniPlayerStore';
 import { usePersistentPlayerStore } from '../store/usePersistentPlayerStore';
@@ -178,7 +178,7 @@ export async function runSafeModeTeardown(options?: TeardownOptions): Promise<vo
 
     // 6. Wipe browser-side transient caches, IndexedDB catalog snapshot, & Chrome extension cache
     clearTransientLocalStorage();
-    await Promise.allSettled([clearTimelineCatalog(), clearXConnectorSessionCache()]);
+    await Promise.allSettled([clearTimelineCatalog(), clearConnectorSessionCache()]);
 
     // 7. Re-sync ONLY filtered SFW state from backend if online
     if (!options?.skipBackendResync) {

@@ -1,14 +1,14 @@
 import { useProfileHubPresentation } from '../../services/profileHubPresentation';
 import { useAppStore } from '../../store/useAppStore';
 import React, { useState } from 'react';
-import { 
-  ArrowLeft, 
-  MoreHorizontal, 
-  Play, 
-  Check, 
-  Download, 
-  FolderPlus, 
-  ChevronDown, 
+import {
+  ArrowLeft,
+  MoreHorizontal,
+  Play,
+  Check,
+  Download,
+  FolderPlus,
+  ChevronDown,
   SlidersHorizontal,
   Info,
   ExternalLink,
@@ -86,8 +86,8 @@ export const CollectionDetailPanel: React.FC<CollectionDetailPanelProps> = ({
     return () => observer.disconnect();
   }, [hasMore, isLoadingMore, error, onLoadMore]);
 
-  const totalCount = isPlaylist 
-    ? (collection as PlaylistItem).videoCount 
+  const totalCount = isPlaylist
+    ? (collection as PlaylistItem).videoCount
     : (collection as AlbumItem).photoCount;
 
   const loadedCount = items.length;
@@ -298,8 +298,8 @@ export const CollectionDetailPanel: React.FC<CollectionDetailPanelProps> = ({
         {subTab === 'items' && !isLoading && !error && items.length === 0 && <p role="status" className="py-8 text-center text-sm text-slate-400">{copy.emptyCollection}</p>}
         {subTab === 'items' && !isLoading && (
           <div className={`grid gap-3 sm:gap-3.5 ${
-            isPlaylist 
-              ? 'grid-cols-2 lg:grid-cols-3' 
+            isPlaylist
+              ? 'grid-cols-2 lg:grid-cols-3'
               : 'grid-cols-2 sm:grid-cols-3 xl:grid-cols-4'
           }`}>
             {visibleItems.map(item => {

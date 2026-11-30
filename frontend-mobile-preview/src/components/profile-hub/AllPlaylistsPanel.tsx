@@ -1,15 +1,15 @@
 import { useProfileHubPresentation } from '../../services/profileHubPresentation';
 import React, { useState } from 'react';
-import { 
-  ArrowLeft, 
-  MoreHorizontal, 
-  Search, 
-  SlidersHorizontal, 
-  ChevronDown, 
-  Check, 
-  Play, 
-  Download, 
-  FolderPlus, 
+import {
+  ArrowLeft,
+  MoreHorizontal,
+  Search,
+  SlidersHorizontal,
+  ChevronDown,
+  Check,
+  Play,
+  Download,
+  FolderPlus,
   Trash2,
   Layers
 } from 'lucide-react';
@@ -42,11 +42,11 @@ export const AllPlaylistsPanel: React.FC<AllPlaylistsPanelProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const sortOrder = copy.sourceOrder;
 
-  const filteredPlaylists = playlists.filter(pl => 
+  const filteredPlaylists = playlists.filter(pl =>
     pl.title.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
-  const allSelected = filteredPlaylists.length > 0 && 
+  const allSelected = filteredPlaylists.length > 0 &&
     filteredPlaylists.every(pl => selectedPlaylistIds.has(pl.id));
 
   const selectedCount = selectedPlaylistIds.size;

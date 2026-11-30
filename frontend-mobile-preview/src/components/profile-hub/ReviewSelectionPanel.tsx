@@ -1,13 +1,13 @@
 import { useProfileHubPresentation } from '../../services/profileHubPresentation';
 import React, { useState, useRef, useEffect } from 'react';
-import { 
-  ArrowLeft, 
-  MoreHorizontal, 
-  Check, 
-  Folder, 
-  ChevronDown, 
-  Download, 
-  Bookmark, 
+import {
+  ArrowLeft,
+  MoreHorizontal,
+  Check,
+  Folder,
+  ChevronDown,
+  Download,
+  Bookmark,
   Trash2,
   Film,
   Images
@@ -323,7 +323,7 @@ export const ReviewSelectionPanel: React.FC<ReviewSelectionPanelProps> = ({
             </button>
 
             {folderDropdownOpen && (
-              <div 
+              <div
                 ref={folderDropdownRef}
                 role="listbox"
                 className="absolute left-0 bottom-full mb-1.5 w-full max-h-64 overflow-y-auto no-scrollbar rounded-xl bg-surface-elevated border border-white/15 p-1.5 shadow-2xl z-30 animate-in fade-in zoom-in-95 duration-150"

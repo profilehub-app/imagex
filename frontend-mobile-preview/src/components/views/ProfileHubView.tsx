@@ -3,12 +3,12 @@ import { SavedDirectories } from '../profile-hub/SavedDirectories';
 import { useProfileHubPresentation } from '../../services/profileHubPresentation';
 import React, { useState, useRef, useEffect } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { 
+import {
   Search,
-  Star, Link as LinkIcon, ChevronDown, ArrowLeft, 
-  Loader2, 
-  Globe, 
-  Sparkles, 
+  Star, Link as LinkIcon, ChevronDown, ArrowLeft,
+  Loader2,
+  Globe,
+  Sparkles,
   X,
   AlertCircle,
   Play,
@@ -22,14 +22,14 @@ import {
   Home, Compass
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { 
-  ProfileCategoryTab, 
-  ActiveSidePanel, 
-  MediaItemCard, 
-  PlaylistItem, 
-  AlbumItem, 
+import {
+  ProfileCategoryTab,
+  ActiveSidePanel,
+  MediaItemCard,
+  PlaylistItem,
+  AlbumItem,
   HighlightItem,
-  ProfileHeroData 
+  ProfileHeroData
 } from '../profile-hub/profileHubTypes';
 import { ProfileHeader } from '../profile-hub/ProfileHeader';
 import { ProfileTabBar } from '../profile-hub/ProfileTabBar';
@@ -46,7 +46,7 @@ import { ProfileHubSelectionBar } from '../profile-hub/ProfileHubSelectionBar';
 import { ProfileTabsBar } from '../profile-hub/ProfileTabsBar';
 import { ProfileSourceLabel } from '../profile-hub/ProfileSourceLabel';
 import { FolderSelectModal } from '../common/FolderSelectModal';
-import { 
+import {
   discoverProfileRoot,
   loadProfileMetadata,
   MetadataTarget,
@@ -75,15 +75,15 @@ const COLLECTION_CACHE_TTL_MS = 5 * 60 * 1000;
 
 export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ active = true }: { active?: boolean }) => {
   useEffect(() => active ? useProfileHubExecutionStore.getState().monitor() : undefined, [active]);
-  const { 
-    setActivePlayingVideo, 
-    openLightbox, 
+  const {
+    setActivePlayingVideo,
+    openLightbox,
     setSlideshowOpen,
-    syncJobs, 
+    syncJobs,
     syncVideos,
-    albumFolders, 
-    videoFolders, 
-    settings 
+    albumFolders,
+    videoFolders,
+    settings
   } = useAppStore(useShallow(state => ({
     setActivePlayingVideo: state.setActivePlayingVideo, openLightbox: state.openLightbox,
     setSlideshowOpen: state.setSlideshowOpen, syncJobs: state.syncJobs, syncVideos: state.syncVideos,
@@ -360,7 +360,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
   const selectedVideoList = Object.values(selectedVideos);
   const selectedAlbumList = Object.values(selectedAlbums);
   const selectedPhotoList = Object.values(selectedAlbumPhotos);
-  
+
   const totalSelectedCount = selectedVideoList.length + selectedAlbumList.length + selectedPhotoList.length;
   const canExecuteActiveSelection = globalSelection.groups.length === 1 && globalSelection.groups[0].profileKey === profileKey
     && globalSelection.groups[0].playlists.length === 0 && globalSelection.groups[0].photos.length === 0;
@@ -691,14 +691,14 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
       const result = await fetchAlbumPhotos(album.url, controller.signal, 1);
       if (controller.signal.aborted || generation !== profileGeneration.current) return;
       const newPhotos = result.photos.map(photo => ({ ...photo, collectionId: album.id, collectionTitle: album.title }));
-      
+
       const latestSession = useProfileHubStore.getState().profiles[targetProfileKey];
       const existing = latestSession.albumPhotosMap[album.id] || [];
       const existingIds = new Set(existing.map(p => p.id));
       const existingUrls = new Set(existing.map(p => p.originalUrl || (p as any).url));
       const uniqueNew = newPhotos.filter(p => !existingIds.has(p.id) && !existingUrls.has(p.originalUrl || (p as any).url));
       const mergedPhotos = existing.length > 0 ? [...existing, ...uniqueNew] : newPhotos;
-      
+
       setAlbumPhotosMap(prev => ({ ...prev, [album.id]: mergedPhotos }));
       profileHubFieldSetter(targetProfileKey, 'collectionLoadedAt')(prev => ({ ...prev,
         [`album:${album.id}`]: result.metadata.paginationComplete === true ? Date.now() : 0 }));
@@ -753,14 +753,14 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
         if (url) existingUrls.add(url);
         return true;
       });
-      
+
       const mergedPhotos = [...currentPhotos, ...uniqueNew];
       if (uniqueNew.length === 0 && result.metadata.paginationComplete !== true) {
         setCollectionError(copy.photoLoadError);
         return;
       }
       setAlbumPhotosMap(prev => ({ ...prev, [album.id]: mergedPhotos }));
-      
+
       const enriched: AlbumItem = {
         ...(latestSession.albums.find(item => item.id === album.id) ?? album),
         ...result.metadata,
@@ -1256,7 +1256,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
               <Smartphone size={14} />
               <span>{directoryCopy.timeline}</span>
             </button>
-            
+
           </div>
         </header>
       )}
@@ -1464,7 +1464,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                           />
                           <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
-                          
+
                           <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/80 backdrop-blur-sm text-[11px] font-bold text-white flex items-center gap-1">
                             <Film size={12} className="text-purple-400" />
                             {formatCount(pl.videoCount, copy.videos)}
@@ -1531,7 +1531,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                           />
                           <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
-                          
+
                           <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/80 backdrop-blur-sm text-[11px] font-bold text-white flex items-center gap-1">
                             <Images size={12} className="text-purple-400" />
                             {formatCount(alb.photoCount, copy.photos)}
@@ -1645,7 +1645,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                         />
                         <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
-                        
+
                         {/* Play button hover overlay */}
                         <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity bg-black/30">
                           <div className="w-10 h-10 rounded-full bg-purple-600 flex items-center justify-center text-white shadow-xl">

@@ -92,7 +92,7 @@ function loadReviewFrontendBundle() {
         export { useAppStore } from './src/store/useAppStore';
         export { runSafeModeTeardown, runSafeModeRehydrate } from './src/services/safeModeTeardown';
         export { setSafeModeLockedRuntime, getSafeModeEpoch } from './src/services/safeModeRuntime';
-        export { clearXConnectorSessionCache } from './src/services/liveXConnector';
+        export { clearConnectorSessionCache, configureConnectorSessionCache } from './src/services/connectorSessionCache';
         export { resolveSafeDefaultFolder } from './src/utils/safeDefaultFolder';
       `,
     },
@@ -304,7 +304,7 @@ test('Finding 15: navigateToView prevents album-detail flash on SAFE_MODE_BLOCKE
   );
 });
 
-test('Finding 16: liveXConnector clears cache on non-8100 port and worker.js closes feed tabs', async () => {
+test('Finding 16: connector cache bridge accepts a local development port and worker.js closes feed tabs', async () => {
   const { fx } = loadReviewFrontendBundle();
   const sent = [];
   global.window.chrome = {
@@ -315,10 +315,11 @@ test('Finding 16: liveXConnector clears cache on non-8100 port and worker.js clo
       },
     },
   };
-  await fx.clearXConnectorSessionCache();
+  fx.configureConnectorSessionCache('test-extension');
+  await fx.clearConnectorSessionCache();
   assert.ok(
     sent.some(p => p.payload && p.payload.type === 'CLEAR_SAFE_MODE_CACHE'),
-    'clearXConnectorSessionCache must send CLEAR_SAFE_MODE_CACHE on any localhost port (e.g. 5173)',
+    'clearConnectorSessionCache must send CLEAR_SAFE_MODE_CACHE on any localhost port (e.g. 5173)',
   );
 
   const workerSrc = fs.readFileSync(path.join(root, 'chrome-x-connector', 'worker.js'), 'utf-8');

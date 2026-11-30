@@ -80,25 +80,6 @@ OVERRIDE_ENTITY_TYPES = (
 VALID_OVERRIDE_STATES = ("nsfw", "sfw", "auto")
 VALID_DELETE_POLICIES = ("preserve_hidden", "block_while_locked")
 VALID_OS_HIDING_MODES = ("hidden_and_system", "hidden_only", "off")
-_MIXED_BUILTIN_HOSTS = frozenset(
-    {
-        "youtube.com",
-        "youtu.be",
-        "x.com",
-        "twitter.com",
-        "imgur.com",
-        "pinterest.com",
-        "pin.it",
-    }
-)
-_BUILTIN_PLATFORM_RATINGS = {
-    "youtube": "mixed",
-    "x": "mixed",
-    "imgur": "mixed",
-    "pinterest": "sfw",
-}
-
-
 @dataclass(frozen=True)
 class SafetyVerdict:
     is_nsfw: bool
@@ -689,12 +670,12 @@ class ContentSafetyService:
 
     def _is_mixed_host_or_source(self, host: str, source_id: str = "") -> bool:
         h = _clean_host(host)
-        for cand in _domain_candidates(h):
-            if cand in _MIXED_BUILTIN_HOSTS:
-                return True
-        if source_id and _BUILTIN_PLATFORM_RATINGS.get(source_id.strip().lower()) in ("mixed", "sfw"):
-            return True
         if h:
+            # Built-in integrations may carry different classifications per item.
+            from .integrated_sources_service import get_builtin_source_for_url
+
+            if get_builtin_source_for_url(f"https://{h}/") is not None:
+                return True
             rating = connector_registry.get_content_rating_for_host(h)
             if rating in ("mixed", "sfw"):
                 return True
@@ -821,12 +802,9 @@ class ContentSafetyService:
             if ov is not None:
                 return SafetyVerdict(ov == "nsfw", "parent_override", "domain_override", ov)
 
-        # Tier 3: connector contentRating & built-in platform rating
+        # Tier 3: connector content rating
         if sid:
-            if sid in _BUILTIN_PLATFORM_RATINGS:
-                rating = _BUILTIN_PLATFORM_RATINGS[sid]
-            else:
-                rating = connector_registry.get_content_rating_for_source(sid)
+            rating = connector_registry.get_content_rating_for_source(sid)
             if rating == "nsfw":
                 return SafetyVerdict(True, "connector_rating", "connector_nsfw", "auto")
             if rating == "sfw":
@@ -1009,7 +987,7 @@ class ContentSafetyService:
                 ov = self._get_override("creators", cand_id)
                 if ov is not None:
                     return SafetyVerdict(ov == "nsfw", "user_override", "creator_override", ov)
-        flagged, flag_reason = inspect_platform_item_flags(profile, platform=source_id)
+        flagged, flag_reason = inspect_platform_item_flags(profile)
         if flagged:
             return SafetyVerdict(True, "platform_flag", flag_reason, "auto")
         tier = self._check_domain_and_source_tiers(url=url, source_id=source_id)
@@ -1216,7 +1194,7 @@ class ContentSafetyService:
                 return SafetyVerdict(cov == "nsfw", "parent_override", "creator_override", cov)
 
         if meta:
-            flagged, flag_reason = inspect_platform_item_flags(meta, platform=source_id)
+            flagged, flag_reason = inspect_platform_item_flags(meta)
             if flagged:
                 return SafetyVerdict(True, "platform_flag", flag_reason, "auto")
 
@@ -1289,7 +1267,7 @@ class ContentSafetyService:
             creator_ident = str(creator_folder_map.get(_normalize_folder_key(folder)) or "")
 
         source_id = str(video.get("source_id") or video.get("source_origin") or "").strip().lower()
-        flagged, flag_reason = inspect_platform_item_flags(video, platform=source_id)
+        flagged, flag_reason = inspect_platform_item_flags(video)
         if flagged:
             return SafetyVerdict(True, "platform_flag", flag_reason, "auto")
 
@@ -1372,7 +1350,7 @@ class ContentSafetyService:
                     return SafetyVerdict(ov == "nsfw", "user_override", f"{ent_type}_override", ov)
 
         platform = str(item.get("platform") or item.get("source") or "").strip().lower()
-        flagged, flag_reason = inspect_platform_item_flags(item, platform=platform)
+        flagged, flag_reason = inspect_platform_item_flags(item)
         if flagged:
             return SafetyVerdict(True, "platform_flag", flag_reason, "auto")
 

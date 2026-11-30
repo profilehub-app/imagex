@@ -54,8 +54,8 @@ from .timeline_search_providers import (
     SearchCategory,
     SearchPageResult,
     _FXTWITTER_HEADERS,
-    _X_SEARCH_PROFILE_CACHE as _X_PROFILE_CACHE,
-    _X_SEARCH_TWEET_CACHE as _X_TWEET_CACHE,
+    _PROFILE_HYDRATION_CACHE as _X_PROFILE_CACHE,
+    _POST_HYDRATION_CACHE as _POST_CACHE,
     _clean_x_handle,
     _fetch_x_tweet_info,
     _fetch_x_user_info,
@@ -87,7 +87,7 @@ router = APIRouter(prefix="/api/profile-hub/timeline", tags=["timeline-omni"])
 # In-memory bounded TTL caches so repeated timeline renders and profile opens are instantaneous.
 _OMNI_SEARCH_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
 _DIRECTORY_COVER_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
-_YT_RECO_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+_RECOMMENDATION_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
 
 _CACHE_TTL_SECONDS = 600.0  # 10 minutes
 _MAX_CACHE_ENTRIES = 128
@@ -138,12 +138,24 @@ class XBatchEnrichRequest(BaseModel):
     handles: list[str] = Field(default_factory=list)
 
 
+def _live_source() -> tuple[str, str]:
+    from .integrated_sources_service import get_builtin_source
+
+    for provider in list_search_providers():
+        if provider.capabilities.supports_live_connector:
+            source_id = provider.capabilities.source_id
+            source = get_builtin_source(source_id)
+            if source:
+                return source_id, str(source["originUrl"]).rstrip("/")
+    return "", ""
+
+
 def clear_timeline_omni_caches() -> None:
     _OMNI_SEARCH_CACHE.clear()
     _BROWSE_CACHE.clear()
     _DIRECTORY_COVER_CACHE.clear()
-    _YT_RECO_CACHE.clear()
-    _X_THREAD_CACHE.clear()
+    _RECOMMENDATION_CACHE.clear()
+    _POST_THREAD_CACHE.clear()
     clear_search_caches()
 
 
@@ -153,9 +165,10 @@ async def get_x_profile_info(handle: str = Query(..., min_length=1)):
     if not clean:
         return {"ok": False, "profile": None}
     safety = get_content_safety_service()
+    source_id, origin = _live_source()
     if safety.is_enabled():
-        safety.assert_source_allowed("x")
-        verdict = safety.classify_creator({"handle": clean, "source": "x", "url": f"https://x.com/{clean}"})
+        safety.assert_source_allowed(source_id)
+        verdict = safety.classify_creator({"handle": clean, "source": source_id, "url": f"{origin}/{clean}"})
         if verdict.is_nsfw:
             raise_safe_mode_blocked(verdict.reason)
     headers = {
@@ -165,7 +178,7 @@ async def get_x_profile_info(handle: str = Query(..., min_length=1)):
     async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=headers) as client:
         profile = await _fetch_x_user_info(client, clean)
     if safety.is_enabled() and isinstance(profile, dict):
-        verdict = safety.classify_creator({**profile, "source": "x", "url": f"https://x.com/{clean}"})
+        verdict = safety.classify_creator({**profile, "source": source_id, "url": f"{origin}/{clean}"})
         if verdict.is_nsfw:
             raise_safe_mode_blocked(verdict.reason)
     return {"ok": bool(profile), "profile": profile}
@@ -174,8 +187,9 @@ async def get_x_profile_info(handle: str = Query(..., min_length=1)):
 @router.post("/x-batch-enrich")
 async def batch_enrich_x_items(req: XBatchEnrichRequest):
     safety = get_content_safety_service()
+    source_id, origin = _live_source()
     if safety.is_enabled():
-        safety.assert_source_allowed("x")
+        safety.assert_source_allowed(source_id)
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         "Accept": "application/json",
@@ -188,28 +202,28 @@ async def batch_enrich_x_items(req: XBatchEnrichRequest):
         async def _enrich_tweet(item: XBatchEnrichItem):
             if safety.is_enabled() and item.handle:
                 ch = _clean_x_handle(item.handle)
-                if ch and safety.classify_creator({"handle": ch, "source": "x", "url": f"https://x.com/{ch}"}).is_nsfw:
+                if ch and safety.classify_creator({"handle": ch, "source": source_id, "url": f"{origin}/{ch}"}).is_nsfw:
                     return
             async with sem:
                 info = await _fetch_x_tweet_info(client, item.handle, item.id)
                 if info and info.get("id"):
-                    if safety.is_enabled() and safety.classify_library_item({**info, "platform": "x"}).is_nsfw:
+                    if safety.is_enabled() and safety.classify_library_item({**info, "platform": source_id}).is_nsfw:
                         return
                     tweets_out[info["id"]] = info
                     prof = info.get("profile")
                     if isinstance(prof, dict) and prof.get("handle"):
-                        if not safety.is_enabled() or not safety.classify_creator({**prof, "source": "x"}).is_nsfw:
+                        if not safety.is_enabled() or not safety.classify_creator({**prof, "source": source_id}).is_nsfw:
                             profiles_out[prof["handle"].lstrip("@").lower()] = prof
 
         async def _enrich_handle(h: str):
             clean = _clean_x_handle(h)
             if not clean:
                 return
-            if safety.is_enabled() and safety.classify_creator({"handle": clean, "source": "x", "url": f"https://x.com/{clean}"}).is_nsfw:
+            if safety.is_enabled() and safety.classify_creator({"handle": clean, "source": source_id, "url": f"{origin}/{clean}"}).is_nsfw:
                 return
             async with sem:
                 prof = await _fetch_x_user_info(client, clean)
-                if prof and (not safety.is_enabled() or not safety.classify_creator({**prof, "source": "x", "url": f"https://x.com/{clean}"}).is_nsfw):
+                if prof and (not safety.is_enabled() or not safety.classify_creator({**prof, "source": source_id, "url": f"{origin}/{clean}"}).is_nsfw):
                     profiles_out[clean.lower()] = prof
 
         tweet_items = [it for it in req.items[:24] if it.id]
@@ -803,13 +817,13 @@ async def omni_search_timeline(req: OmniSearchRequest):
 @router.get("/youtube-recommendations")
 async def youtube_recommendations(seed: str = Query("")):
     safety = get_content_safety_service()
-    if safety.is_enabled():
-        safety.assert_source_allowed("youtube")
+    from .integrated_sources_service import get_builtin_source_for_url
+
     clean_seed = (seed or "").strip()
     if not clean_seed:
         return {"ok": True, "posts": [], "creators": []}
     cache_key = f"{int(safety.is_enabled())}:{safety.get_revision()}::{clean_seed.lower()}"
-    cached = _cache_get(_YT_RECO_CACHE, cache_key, _CACHE_TTL_SECONDS)
+    cached = _cache_get(_RECOMMENDATION_CACHE, cache_key, _CACHE_TTL_SECONDS)
     if cached is not None:
         return cached
 
@@ -829,6 +843,9 @@ async def youtube_recommendations(seed: str = Query("")):
         async def _run_q(q_str: str):
             try:
                 url = f"https://www.youtube.com/results?search_query={quote_plus(q_str)}"
+                source = get_builtin_source_for_url(url)
+                safety.assert_source_allowed(str(source["id"]) if source else "")
+                safety.assert_url_allowed(url)
                 resp = await client.get(url)
                 if resp.status_code == 200:
                     p_list, c_list = _extract_youtube_search_results(resp.text, q_str)
@@ -844,14 +861,16 @@ async def youtube_recommendations(seed: str = Query("")):
                         if c["profileUrl"] not in seen_ids:
                             seen_ids.add(c["profileUrl"])
                             creators.append(c)
+            except SafeModeBlockedError:
+                raise
             except Exception:
                 pass
 
-        await asyncio.gather(*(_run_q(q_str) for q_str in queries[:2]), return_exceptions=True)
+        await asyncio.gather(*(_run_q(q_str) for q_str in queries[:2]))
 
     payload = {"ok": True, "posts": posts[:30], "creators": creators[:10]}
     if posts:
-        _cache_put(_YT_RECO_CACHE, cache_key, payload, _CACHE_TTL_SECONDS)
+        _cache_put(_RECOMMENDATION_CACHE, cache_key, payload, _CACHE_TTL_SECONDS)
     return payload
 
 
@@ -866,9 +885,10 @@ async def stream_x_video(request: Request, url: str = Query(..., min_length=10))
     if parsed.scheme != "https" or host not in _ALLOWED_X_VIDEO_HOSTS or parsed.username or parsed.password:
         raise HTTPException(status_code=400, detail="Unsupported X video host")
     safety = get_content_safety_service()
+    source_id, _origin = _live_source()
     if safety.is_enabled():
-        safety.assert_source_allowed("x")
-        safety.assert_url_allowed(url.strip(), source_id="x", allow_safe_asset_rescue=True)
+        safety.assert_source_allowed(source_id)
+        safety.assert_url_allowed(url.strip(), source_id=source_id, allow_safe_asset_rescue=True)
 
     upstream_headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -919,7 +939,7 @@ async def stream_x_video(request: Request, url: str = Query(..., min_length=10))
     )
 
 
-_X_THREAD_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+_POST_THREAD_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
 
 
 @router.get("/x-post-thread")
@@ -933,15 +953,16 @@ async def get_x_post_thread(
         return {"ok": False, "post": None, "authorProfile": None, "parent": None, "replies": []}
 
     safety = get_content_safety_service()
+    source_id, origin = _live_source()
     if safety.is_enabled():
-        safety.assert_source_allowed("x")
-        post_url = f"https://x.com/{clean_handle or 'i'}/status/{clean_id}"
-        safety.assert_url_allowed(post_url, source_id="x", allow_safe_asset_rescue=True)
-        if clean_handle and safety.classify_creator({"handle": clean_handle, "source": "x", "url": f"https://x.com/{clean_handle}"}).is_nsfw:
+        safety.assert_source_allowed(source_id)
+        post_url = f"{origin}/{clean_handle or 'i'}/status/{clean_id}"
+        safety.assert_url_allowed(post_url, source_id=source_id, allow_safe_asset_rescue=True)
+        if clean_handle and safety.classify_creator({"handle": clean_handle, "source": source_id, "url": f"{origin}/{clean_handle}"}).is_nsfw:
             raise_safe_mode_blocked("creator_override")
 
     cache_key = f"{int(safety.is_enabled())}:{safety.get_revision()}::{clean_handle.lower()}::{clean_id}"
-    cached = _cache_get(_X_THREAD_CACHE, cache_key, 180.0)
+    cached = _cache_get(_POST_THREAD_CACHE, cache_key, 180.0)
     if cached is not None:
         return cached
 
@@ -988,11 +1009,11 @@ async def get_x_post_thread(
                 }
 
     if safety.is_enabled():
-        if isinstance(focal_post, dict) and safety.classify_library_item({**focal_post, "platform": "x"}).is_nsfw:
+        if isinstance(focal_post, dict) and safety.classify_library_item({**focal_post, "platform": source_id}).is_nsfw:
             raise_safe_mode_blocked("platform_flag_sensitive")
-        if isinstance(author_profile, dict) and safety.classify_creator({**author_profile, "source": "x"}).is_nsfw:
+        if isinstance(author_profile, dict) and safety.classify_creator({**author_profile, "source": source_id}).is_nsfw:
             raise_safe_mode_blocked("creator_nsfw")
-        if isinstance(parent_post, dict) and safety.classify_library_item({**parent_post, "platform": "x"}).is_nsfw:
+        if isinstance(parent_post, dict) and safety.classify_library_item({**parent_post, "platform": source_id}).is_nsfw:
             parent_post = None
 
     payload = {
@@ -1003,7 +1024,7 @@ async def get_x_post_thread(
         "replies": [],
     }
     if payload["ok"]:
-        _cache_put(_X_THREAD_CACHE, cache_key, payload, 180.0)
+        _cache_put(_POST_THREAD_CACHE, cache_key, payload, 180.0)
     return payload
 
 

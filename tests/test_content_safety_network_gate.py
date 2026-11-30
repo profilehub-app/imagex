@@ -7,7 +7,6 @@ from fastapi.testclient import TestClient
 from src.core import network_profiles
 from src.server import connector_registry, server
 from src.server.content_safety_service import SafeModeBlockedError, reset_content_safety_service_for_tests
-from src.server.timeline_search_providers import ImgurSearchProvider, _parse_vxtwitter_tweet
 
 
 @pytest.fixture
@@ -149,18 +148,11 @@ def test_mixed_platform_flags_and_rta_unknown_site_auto_learned(safety_gate_env)
     _client, svc, _ = safety_gate_env
     svc.toggle(True)
 
-    # Mixed X / Imgur / yt-dlp flag extraction
-    vx_sensitive = _parse_vxtwitter_tweet(
-        {
-            "tweetID": "111",
-            "user_screen_name": "creator",
-            "user_name": "Creator",
-            "text": "Photo",
-            "possibly_sensitive": True,
-            "media_extended": [{"type": "image", "url": "https://pbs.twimg.com/media/1.jpg"}],
-        }
-    )
-    assert vx_sensitive is None or vx_sensitive.get("isSensitive") is True
+    assert svc.classify_library_item({
+        "url": "https://catalog.example/gallery/1",
+        "title": "Photo",
+        "isSensitive": True,
+    }).is_nsfw is True
 
     # Inspect unknown host HTML with RTA meta -> raises SafeModeBlockedError & learns domain
     sig = svc.inspect_and_record_html(

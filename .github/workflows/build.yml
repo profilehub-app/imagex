@@ -122,6 +122,10 @@ jobs:
           }
           Write-Host "Chromium started successfully: $($result.version)"
 
+      - name: Verificar runtime visual no executável leve
+        shell: pwsh
+        run: ./scripts/check_packaged_visual_runtime.ps1 -Executable dist/IMAGEX.exe
+
       - name: Montar pacote offline opcional
         env:
           IMAGEX_OFFLINE_BUILD: "1"
@@ -144,6 +148,7 @@ jobs:
           if ($proc.ExitCode -ne 0 -or $result.ok -ne $true -or (Test-Path (Join-Path $env:LOCALAPPDATA "IMAGEX/pw"))) {
             throw "Offline Chromium check failed: $($result.error)"
           }
+          ./scripts/check_packaged_visual_runtime.ps1 -Executable dist-offline/IMAGEX.exe
           Compress-Archive -Path "dist-offline/IMAGEX.exe" -DestinationPath IMAGEX-Windows-Offline.zip
 
       - name: Compactar para ZIP

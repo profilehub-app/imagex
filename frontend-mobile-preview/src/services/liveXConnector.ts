@@ -1,4 +1,8 @@
+import { configureConnectorSessionCache } from './connectorSessionCache';
+
 const EXTENSION_ID = 'kioakhgfaddkgkogalnnbppmnkdgjdlj';
+configureConnectorSessionCache(EXTENSION_ID);
+
 type ConnectorResponse = {
   ok?: boolean;
   version?: string;
@@ -50,32 +54,6 @@ export async function pingXExtension(signal?: AbortSignal): Promise<{
     return { installed: true, version: result.version, scopes: result.scopes };
   }
   return { installed: false };
-}
-
-export async function clearXConnectorSessionCache(): Promise<void> {
-  if (typeof window === 'undefined') return;
-  const runtime = (window as Window & { chrome?: { runtime?: ExternalRuntime } }).chrome?.runtime;
-  if (
-    !runtime?.sendMessage ||
-    !['127.0.0.1', 'localhost'].includes(window.location.hostname)
-  ) {
-    return;
-  }
-  await new Promise<void>((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
-      resolve();
-    };
-    const timer = window.setTimeout(finish, 800);
-    try {
-      runtime.sendMessage(EXTENSION_ID, { type: 'CLEAR_SAFE_MODE_CACHE' }, () => finish());
-    } catch {
-      finish();
-    }
-  });
 }
 
 export function proxyXVideoUrl(url?: string): string | undefined {

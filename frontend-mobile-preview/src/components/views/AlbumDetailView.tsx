@@ -2144,7 +2144,7 @@ export const AlbumDetailView: React.FC = () => {
               </button>
             )}
           </div>
-        
+
         {/* Dedicated Sync Feedback Banner HUD */}
         {syncBanner && (
           <div className={`mt-3 p-3.5 sm:p-4 rounded-2xl border transition-all flex items-start justify-between gap-3 shadow-lg ${

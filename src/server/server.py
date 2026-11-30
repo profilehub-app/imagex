@@ -1337,7 +1337,7 @@ def _infer_extension_from_magic_or_mime(raw_bytes: bytes = b"", content_type: st
     return ".jpg" 
 
 
-APP_VERSION = "5.9.0"
+APP_VERSION = "5.10.2"
 
 
 @app.get("/api/health")
@@ -12472,8 +12472,8 @@ def _flush_all_safety_caches() -> None:
             pass
 
     for mod_name, attr_names in (
-        ("timeline_omni_service", ("_OMNI_SEARCH_CACHE", "_BROWSE_CACHE", "_DIRECTORY_COVER_CACHE", "_YT_RECO_CACHE", "_X_THREAD_CACHE")),
-        ("timeline_search_providers", ("_PORTAL_STATE_VIDEO_META_CACHE", "_X_SEARCH_PROFILE_CACHE", "_X_SEARCH_TWEET_CACHE")),
+        ("timeline_omni_service", ("_OMNI_SEARCH_CACHE", "_BROWSE_CACHE", "_DIRECTORY_COVER_CACHE", "_RECOMMENDATION_CACHE", "_POST_THREAD_CACHE")),
+        ("timeline_search_providers", ("_PORTAL_STATE_VIDEO_META_CACHE", "_PROFILE_HYDRATION_CACHE", "_POST_HYDRATION_CACHE")),
         ("forum_board_engine", ("_FORUM_SEARCH_CACHE",)),
         ("gallery_catalog_engine", ("_ENRICH_CACHE", "_GALLERY_DETAIL_CACHE")),
         ("profile_directory_service", ("_META_CACHE",)),

@@ -50,7 +50,7 @@ class TestNotificationRequest(BaseModel):
 
 def create_notifications_router(
     service: NotificationsService | None = None,
-    current_version: str = "5.9.0",
+    current_version: str = "5.10.2",
 ) -> APIRouter:
     """Create the /api/notifications router bound to the provided or singleton service."""
     router = APIRouter(prefix="/api/notifications", tags=["notifications"])

@@ -210,12 +210,10 @@ def inspect_html_safety(
     return HtmlSafetySignal(is_nsfw=False, site_wide=False, reason="safe")
 
 
-def inspect_platform_item_flags(item: dict[str, Any], *, platform: str = "") -> tuple[bool, str]:
+def inspect_platform_item_flags(item: dict[str, Any]) -> tuple[bool, str]:
     """Detect native NSFW/sensitive/age-restricted flags on mixed-platform item payloads."""
     if not isinstance(item, dict):
         return False, "safe"
-
-    plat = (platform or str(item.get("platform") or item.get("source") or "")).strip().lower()
 
     for key in (
         "isSensitive",
@@ -257,7 +255,7 @@ def inspect_platform_item_flags(item: dict[str, Any], *, platform: str = "") -> 
 
     cr = item.get("contentRating") or item.get("content_rating") or item.get("rating")
     if isinstance(cr, str) and _RATING_VALUE_RE.search(cr):
-        return True, f"platform_flag_{plat or 'item'}_rating"
+        return True, "platform_flag_item_rating"
 
     return False, "safe"
 
