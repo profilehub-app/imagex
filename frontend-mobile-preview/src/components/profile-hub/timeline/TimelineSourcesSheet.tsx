@@ -351,7 +351,7 @@ export const TimelineSourcesSheetBody: React.FC<TimelineSourcesSheetBodyProps> =
                       </small>
                     </span>
                   </button>
-                  <ContentSafetyMenuItem entityType="sources" entityId={sid} variant="icon" />
+                  <ContentSafetyMenuItem entityType="sources" entityId={sid} safetyMeta={(src as any).contentSafety} variant="icon" />
                   <button
                     type="button"
                     data-remove-integrated={sid}
@@ -428,6 +428,7 @@ export const TimelineSourcesSheetBody: React.FC<TimelineSourcesSheetBodyProps> =
                 <ContentSafetyMenuItem
                   entityType="creators"
                   entityId={c.profileUrl || c.id}
+                  safetyMeta={(c as any).contentSafety}
                   variant="icon"
                 />
               </div>

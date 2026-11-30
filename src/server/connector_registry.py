@@ -812,6 +812,20 @@ def find_connector_for_url(url: str) -> CatalogDescriptor | ForumDescriptor | Vi
     return None
 
 
+def has_connector_for_host(host_or_url: str) -> bool:
+    """Return True if any configured catalog, forum, video portal, image host, or native adapter matches host."""
+    host = _clean_host(host_or_url)
+    if not host:
+        return False
+    url = f"https://{host}/"
+    if find_connector_for_url(url) is not None:
+        return True
+    bundle = load_connector_bundle()
+    if any(rule.matches_host(host) for rule in bundle.image_hosts):
+        return True
+    return any(nat.matches_url(url, include_media=True) for nat in bundle.native_adapters)
+
+
 def get_content_rating_for_host(host_or_url: str) -> str:
     """Resolve contentRating ('sfw'|'mixed'|'nsfw'|'auto') for a host across all connector types."""
     host = _clean_host(host_or_url)

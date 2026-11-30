@@ -45,10 +45,67 @@ class DuplicateAlbumScanner:
         threading.Thread(target=self._scan, args=(job,), daemon=True).start()
         return scan_id
 
+    def _filter_groups_for_safe_mode(self, groups):
+        try:
+            from .content_safety_service import get_content_safety_service
+            from .os_file_hider import resolve_existing_os_path
+        except ImportError:
+            from src.server.content_safety_service import get_content_safety_service
+            from src.server.os_file_hider import resolve_existing_os_path
+        safety = get_content_safety_service()
+        if not safety.is_enabled():
+            return groups
+        filtered = []
+        for g in groups:
+            if isinstance(g, dict) and isinstance(g.get('albumIds'), list):
+                kept = []
+                for aid in g['albumIds']:
+                    fpath = resolve_existing_os_path(self.base / f"{aid}.json")
+                    is_bad = False
+                    if fpath.exists():
+                        try:
+                            with open(fpath, 'r', encoding='utf-8') as f:
+                                alb = json.load(f)
+                            if isinstance(alb, dict) and safety.classify_album(alb).is_nsfw:
+                                is_bad = True
+                        except Exception:
+                            pass
+                    if not is_bad:
+                        kept.append(aid)
+                if len(kept) >= 2:
+                    filtered.append({**g, 'albumIds': kept})
+            elif isinstance(g, dict) and isinstance(g.get('items'), list):
+                kept_items = []
+                for it in g['items']:
+                    aid = it.get('albumId') or it.get('id') if isinstance(it, dict) else None
+                    is_bad = False
+                    if aid:
+                        fpath = resolve_existing_os_path(self.base / f"{aid}.json")
+                        if fpath.exists():
+                            try:
+                                with open(fpath, 'r', encoding='utf-8') as f:
+                                    alb = json.load(f)
+                                if isinstance(alb, dict) and safety.classify_album(alb).is_nsfw:
+                                    is_bad = True
+                            except Exception:
+                                pass
+                    if not is_bad:
+                        kept_items.append(it)
+                if len(kept_items) >= 2:
+                    filtered.append({**g, 'items': kept_items})
+        return filtered
+
     def snapshot(self, scan_id):
         with self.lock:
             job = self.jobs.get(scan_id)
-            return {key: job[key] for key in ('status','loaded','total','skipped','groups')} if job else None
+            if not job:
+                return None
+            out = {
+                key: job.get(key, [] if key == 'groups' else (None if key == 'status' else 0))
+                for key in ('status', 'loaded', 'total', 'skipped', 'groups')
+            }
+            out['groups'] = self._filter_groups_for_safe_mode(out.get('groups') or [])
+            return out
 
     def cancel(self, scan_id):
         with self.lock:

@@ -207,6 +207,9 @@ export async function runSafeModeRehydrate(): Promise<void> {
   (globalThis as any).__imagexSafeModeLocked = false;
   setSafeModeCatalogLocked(false);
   try {
+    useAppStore.getState().restoreSafeAiChatMedia?.();
+  } catch {}
+  try {
     await Promise.allSettled([
       useAppStore.getState().syncBackendData?.(),
       useProfileHubLibraryStore.getState().hydrateLibrary?.(true),

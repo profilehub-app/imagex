@@ -112,11 +112,14 @@ chrome.runtime.onMessageExternal.addListener((query, sender, respond) => {
   }
   if (query?.type === 'CLEAR_SAFE_MODE_CACHE') {
     chrome.storage.session.get(null).then(async (all) => {
-      const feedKeys = Object.keys(all || {}).filter((k) => k.startsWith('feed:'));
+      const feedEntries = Object.entries(all || {}).filter(([k]) => k.startsWith('feed:'));
+      const feedKeys = feedEntries.map(([k]) => k);
+      const tabIds = [...new Set(feedEntries.map(([, feed]) => feed?.tab).filter(id => Number.isInteger(id)))];
+      await Promise.all(tabIds.map(id => chrome.tabs.remove(id).catch(() => {})));
       if (feedKeys.length) {
         await chrome.storage.session.remove(feedKeys);
       }
-      respond({ ok: true, cleared: feedKeys.length });
+      respond({ ok: true, cleared: feedKeys.length, closedTabs: tabIds.length });
     }).catch(() => respond({ ok: false, cleared: 0 }));
     return true;
   }

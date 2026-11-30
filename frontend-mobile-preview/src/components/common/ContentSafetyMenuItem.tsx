@@ -1,7 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, RotateCcw, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { useContentSafetyStore } from '../../store/useContentSafetyStore';
+import {
+  normalizeSafetyOverrideKey,
+  useContentSafetyStore,
+} from '../../store/useContentSafetyStore';
 import { translations } from '../../i18n/translations';
 import { getSpeedClass } from '../../services/motionConfig';
 import { soundEffects } from '../../services/soundEffects';
@@ -64,9 +67,11 @@ export const ContentSafetyBadge: React.FC<{
 }> = ({ entityType, entityId, safetyMeta, className }) => {
   const settings = useAppStore((s) => s.settings);
   const enabled = useContentSafetyStore((s) => s.enabled);
-  const storeOverride = useContentSafetyStore((s) =>
-    entityType && entityId ? s.overrides[entityType]?.[entityId] : undefined
-  );
+  const storeOverride = useContentSafetyStore((s) => {
+    if (!entityType || !entityId) return undefined;
+    const normKey = normalizeSafetyOverrideKey(entityType, entityId);
+    return s.overrides[entityType]?.[normKey] ?? s.overrides[entityType]?.[entityId];
+  });
 
   return (
     <ContentSafetyBadgeView
@@ -324,7 +329,10 @@ export const ContentSafetyMenuItem: React.FC<ContentSafetyMenuItemProps> = ({
   const addNotification = useAppStore((s) => s.addNotification);
 
   const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
-  const storeOverride = useContentSafetyStore((s) => s.overrides[entityType]?.[entityId]);
+  const storeOverride = useContentSafetyStore((s) => {
+    const normKey = normalizeSafetyOverrideKey(entityType, entityId);
+    return s.overrides[entityType]?.[normKey] ?? s.overrides[entityType]?.[entityId];
+  });
   const setEntityOverride = useContentSafetyStore((s) => s.setEntityOverride);
 
   const [busy, setBusy] = useState(false);

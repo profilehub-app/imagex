@@ -286,6 +286,6 @@ async def site_icon(request: Request, origin: str = Query(..., max_length=4096))
         return Response(status_code=404, headers={"Cache-Control": f"private, max-age={CACHE_FAILURE_SECONDS}"})
     body, media_type = icon
     return Response(body, media_type=media_type, headers={
-        "Cache-Control": f"private, max-age={CACHE_SUCCESS_SECONDS}",
+        "Cache-Control": "private, no-cache",
         "X-Content-Type-Options": "nosniff",
     })

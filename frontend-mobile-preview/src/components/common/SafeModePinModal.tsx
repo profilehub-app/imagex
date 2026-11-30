@@ -52,7 +52,8 @@ export const SafeModePinDialogContent: React.FC<SafeModePinDialogContentProps> =
   const modalAnimClass = getModalAnimationClass(modalAnimation, noAnim);
   const speedClass = noAnim ? '' : getSpeedClass(animationSpeed);
 
-  const needsCurrentPin = purpose === 'unlock' || purpose === 'change' || purpose === 'remove';
+  const needsCurrentPin =
+    purpose === 'unlock' || purpose === 'change' || purpose === 'remove' || purpose === 'confirm_config';
   const needsNewPin = purpose === 'setup' || purpose === 'change';
 
   const modalTitle =
@@ -62,7 +63,9 @@ export const SafeModePinDialogContent: React.FC<SafeModePinDialogContentProps> =
         ? t.pinModalTitleSetup
         : purpose === 'change'
           ? t.pinModalTitleChange
-          : t.pinModalTitleRemove;
+          : purpose === 'confirm_config'
+            ? t.pinModalTitleConfirmConfig
+            : t.pinModalTitleRemove;
 
   const modalDesc =
     purpose === 'unlock'
@@ -71,7 +74,9 @@ export const SafeModePinDialogContent: React.FC<SafeModePinDialogContentProps> =
         ? t.pinModalDescSetup
         : purpose === 'change'
           ? t.pinModalDescChange
-          : t.pinModalDescRemove;
+          : purpose === 'confirm_config'
+            ? t.pinModalDescConfirmConfig
+            : t.pinModalDescRemove;
 
   const submitLabel =
     purpose === 'unlock'
@@ -230,6 +235,7 @@ export const SafeModePinModal: React.FC = () => {
 
   const open = useContentSafetyStore((state) => state.pinModalOpen);
   const purpose = useContentSafetyStore((state) => state.pinModalPurpose);
+  const pendingConfigPatch = useContentSafetyStore((state) => state.pendingConfigPatch);
   const pinCooldownUntil = useContentSafetyStore((state) => state.pinCooldownUntil);
   const closePinModal = useContentSafetyStore((state) => state.closePinModal);
   const toggleSafeMode = useContentSafetyStore((state) => state.toggleSafeMode);
@@ -287,7 +293,8 @@ export const SafeModePinModal: React.FC = () => {
 
   if (!open || !purpose) return null;
 
-  const needsCurrentPin = purpose === 'unlock' || purpose === 'change' || purpose === 'remove';
+  const needsCurrentPin =
+    purpose === 'unlock' || purpose === 'change' || purpose === 'remove' || purpose === 'confirm_config';
   const needsNewPin = purpose === 'setup' || purpose === 'change';
 
   const showError = (msg: string) => {
@@ -329,8 +336,12 @@ export const SafeModePinModal: React.FC = () => {
         res = await updateConfig({ newPin });
       } else if (purpose === 'change') {
         res = await updateConfig({ pin: currentPin, newPin });
-      } else {
+      } else if (purpose === 'remove') {
         res = await updateConfig({ pin: currentPin, removePin: true });
+      } else if (purpose === 'confirm_config') {
+        res = await updateConfig({ ...(pendingConfigPatch || {}), pin: currentPin });
+      } else {
+        return;
       }
 
       if (res.ok) {

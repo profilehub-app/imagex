@@ -87,7 +87,7 @@ export async function parseSafeModeErrorResponse(res: Response): Promise<Content
     return null;
   }
   try {
-    const body = await res.clone().json();
+    const body = typeof res.clone === 'function' ? await res.clone().json() : await res.json();
     const detail = body?.detail && typeof body.detail === 'object' ? body.detail : body;
     const code = String(detail?.code || '');
     if (

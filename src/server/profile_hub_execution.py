@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .content_safety_service import get_content_safety_service
+from .content_safety_service import SafeModeBlockedError, SafeModeLockedError, get_content_safety_service
 
 
 class ExecutionError(ValueError):
@@ -464,10 +464,63 @@ class ExecutionCoordinator:
             refresh_operations(batch)
         return self.repository.mutate(key, expire)
 
+    @staticmethod
+    def _is_operation_nsfw(safety, operation: dict[str, Any]) -> bool:
+        if safety.classify_url(operation.get('profile_url') or '', title=operation.get('profile_name') or '', allow_safe_asset_rescue=True).is_nsfw:
+            return True
+        if operation.get('destination') and safety.classify_album_folder(operation['destination'], []).is_nsfw:
+            return True
+        for item in operation.get('items') or []:
+            if safety.classify_url(item.get('url') or '', title=item.get('title') or '', allow_safe_asset_rescue=True).is_nsfw:
+                return True
+            if item.get('collection_url') and safety.classify_url(item['collection_url'], allow_safe_asset_rescue=True).is_nsfw:
+                return True
+        return False
+
+    @staticmethod
+    def _is_unit_nsfw(safety, unit: dict[str, Any]) -> bool:
+        if safety.classify_url(unit.get('profile_url') or '', allow_safe_asset_rescue=True).is_nsfw:
+            return True
+        if unit.get('url') and safety.classify_url(unit['url'], title=unit.get('title') or '', allow_safe_asset_rescue=True).is_nsfw:
+            return True
+        if unit.get('collection_url') and safety.classify_url(unit['collection_url'], allow_safe_asset_rescue=True).is_nsfw:
+            return True
+        return False
+
+    def abort_nsfw_tasks(self) -> int:
+        safety = get_content_safety_service()
+        if not safety.is_enabled():
+            return 0
+        aborted = 0
+        for key, task in list(self.tasks.items()):
+            if task.done():
+                continue
+            batch = self.repository.get(key)
+            if not batch:
+                continue
+            if any(self._is_operation_nsfw(safety, op) for op in (batch.get('operations') or {}).values()):
+                task.cancel()
+                aborted += 1
+        return aborted
+
     async def retry(self, key: str, request: RetryExecution):
         self._expire(key)
-        retry_key = str(request.retry_id)
+        safety = get_content_safety_service()
         requested = sorted(set(request.operation_ids or []))
+        if safety.is_enabled():
+            batch_ro = self.repository.get(key)
+            if batch_ro:
+                failed = {op['id'] for op in batch_ro['operations'].values() if not op['resolved'] and op['status'] in ('failed', 'interrupted')}
+                failed.update(unit['id'] for unit in batch_ro['units'].values() if unit['status'] in ('failed', 'interrupted'))
+                target_ids = set(requested) if requested else failed
+                for op_id in target_ids:
+                    if op_id in batch_ro['units'] and self._is_unit_nsfw(safety, batch_ro['units'][op_id]):
+                        safety._emit_blocked_event('profile_hub_retry_nsfw', 'profile_hub')
+                        raise SafeModeBlockedError('profile_hub_retry_nsfw')
+                    if op_id in batch_ro['operations'] and self._is_operation_nsfw(safety, batch_ro['operations'][op_id]):
+                        safety._emit_blocked_event('profile_hub_retry_nsfw', 'profile_hub')
+                        raise SafeModeBlockedError('profile_hub_retry_nsfw')
+        retry_key = str(request.retry_id)
         def reset(batch):
             prior = batch['retry_requests'].get(retry_key)
             if prior is not None:
@@ -497,8 +550,26 @@ class ExecutionCoordinator:
 
     def snapshot(self, key):
         batch = self._expire(key)
-        operations = [{k: v for k, v in operation.items() if k != 'items'} | {'items': operation['items']} for operation in batch['operations'].values()]
-        units = [{k: v for k, v in unit.items() if k != 'payload'} for unit in batch['units'].values()]
+        safety = get_content_safety_service()
+        safe_locked = safety.is_enabled()
+        raw_ops = list(batch['operations'].values())
+        if safe_locked:
+            operations = [
+                {k: v for k, v in operation.items() if k != 'items'} | {'items': operation['items']}
+                for operation in raw_ops
+                if not self._is_operation_nsfw(safety, operation)
+            ]
+            units = [
+                {k: v for k, v in unit.items() if k != 'payload'}
+                for unit in batch['units'].values()
+                if not self._is_unit_nsfw(safety, unit)
+            ]
+            if raw_ops and not operations:
+                safety._emit_blocked_event('profile_hub_execution_nsfw', 'profile_hub')
+                raise SafeModeBlockedError('profile_hub_execution_nsfw')
+        else:
+            operations = [{k: v for k, v in operation.items() if k != 'items'} | {'items': operation['items']} for operation in raw_ops]
+            units = [{k: v for k, v in unit.items() if k != 'payload'} for unit in batch['units'].values()]
         return {'id': batch['id'], 'created_at': batch['created_at'], 'operations': operations, 'units': units,
             'retry_ids': list(batch['retry_requests'])[-64:],
             'active': any(op['status'] in ('queued', 'resolving', 'running') for op in operations)}
@@ -509,26 +580,28 @@ def execution_router(coordinator: ExecutionCoordinator):
     def failure(exc):
         if isinstance(exc, KeyError):
             return HTTPException(404, detail='execution_not_found')
+        if isinstance(exc, (SafeModeBlockedError, SafeModeLockedError)):
+            return HTTPException(403, detail={'code': exc.code, 'reason': exc.reason, 'message': str(exc)})
         return HTTPException(409 if 'conflict' in str(exc) or 'retry' in str(exc) or 'worker' in str(exc) else 400, detail=str(exc))
 
     @router.post('')
     async def confirm(request: ConfirmExecution):
         try:
             return await coordinator.confirm(request)
-        except ExecutionError as exc:
+        except (ExecutionError, SafeModeBlockedError, SafeModeLockedError) as exc:
             raise failure(exc) from exc
 
     @router.get('/{request_id}')
     async def status(request_id: uuid.UUID):
         try:
             return coordinator.snapshot(str(request_id))
-        except KeyError as exc:
+        except (KeyError, SafeModeBlockedError, SafeModeLockedError) as exc:
             raise failure(exc) from exc
 
     @router.post('/{request_id}/retry')
     async def retry(request_id: uuid.UUID, request: RetryExecution):
         try:
             return await coordinator.retry(str(request_id), request)
-        except (KeyError, ExecutionError) as exc:
+        except (KeyError, ExecutionError, SafeModeBlockedError, SafeModeLockedError) as exc:
             raise failure(exc) from exc
     return router

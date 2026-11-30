@@ -131,7 +131,7 @@ from .content_safety_service import (
     get_content_safety_service,
     register_global_state_change_hook,
 )
-from .os_file_hider import clear_os_hidden_before_write, reconcile_os_hidden_files
+from .os_file_hider import clear_os_hidden_before_write, reconcile_os_hidden_files, resolve_existing_os_path
 
 logger = logging.getLogger("agent_server")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -952,9 +952,17 @@ async def auto_migrate_palettes_in_background():
             return
 
         enable_remote_fetch = os.getenv("AUTO_MIGRATE_PALETTES", "false").lower() in ("true", "1", "yes")
+        safety = get_content_safety_service()
 
         async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as client:
             for session_id, album in list(_completed_albums.items()):
+                if safety.is_enabled():
+                    try:
+                        alb_dict = album.model_dump() if hasattr(album, "model_dump") else album.dict()
+                    except Exception:
+                        alb_dict = {"album_id": session_id, "url": getattr(album, "source_page", "")}
+                    if safety.classify_album(alb_dict).is_nsfw:
+                        continue
                 meta = album.metadata if isinstance(album.metadata, dict) else {}
                 current_ver = meta.get("palette_version")
                 needs_migration = (current_ver != PALETTE_ENGINE_VERSION)
@@ -1080,8 +1088,10 @@ def _load_albums_from_disk():
                             pass
                     continue
 
+                canon_name = entry.name[1:] if entry.name.startswith(".") else entry.name
                 current_files.add(entry.name)
-                album_id = entry.name[:-5]
+                current_files.add(canon_name)
+                album_id = canon_name[:-5]
                 try:
                     mtime = entry.stat().st_mtime
                 except OSError:
@@ -1659,8 +1669,9 @@ async def proxy_image(
         _assert_local_album_url_safe(url)
         rel_fpath = url.replace("local://albums/", "").replace("\\", "/")
         local_full = os.path.join(ALBUMS_DIR, rel_fpath.replace("/", os.sep))
+        local_full = str(resolve_existing_os_path(local_full))
         if not os.path.exists(local_full):
-            local_full = os.path.join(DATA_DIR, "albums", rel_fpath.replace("/", os.sep))
+            local_full = str(resolve_existing_os_path(os.path.join(DATA_DIR, "albums", rel_fpath.replace("/", os.sep))))
         if os.path.exists(local_full):
             import mimetypes
             mt, _ = mimetypes.guess_type(local_full)
@@ -1679,7 +1690,13 @@ async def proxy_image(
     if not url or not (url.startswith("http://") or url.startswith("https://")):
         raise HTTPException(status_code=400, detail="Invalid URL")
 
-    get_content_safety_service().assert_url_allowed(url, allow_safe_asset_rescue=True)
+    safety = get_content_safety_service()
+    safety.assert_url_allowed(url, allow_safe_asset_rescue=True)
+    if referer and (referer.startswith("http://") or referer.startswith("https://")):
+        safety.assert_url_allowed(
+            referer,
+            allow_safe_asset_rescue=safety.is_url_rescued_by_safe_override(url),
+        )
 
     # Qualquer requisição interativa que chega sinaliza preempção ao background worker
     signal_user_interaction(1.5)
@@ -1912,8 +1929,9 @@ async def download_single_image(
         _assert_local_album_url_safe(url)
         rel_fpath = url.replace("local://albums/", "").replace("\\", "/")
         local_full = os.path.join(ALBUMS_DIR, rel_fpath.replace("/", os.sep))
+        local_full = str(resolve_existing_os_path(local_full))
         if not os.path.exists(local_full):
-            local_full = os.path.join(DATA_DIR, "albums", rel_fpath.replace("/", os.sep))
+            local_full = str(resolve_existing_os_path(os.path.join(DATA_DIR, "albums", rel_fpath.replace("/", os.sep))))
         if os.path.exists(local_full):
             import mimetypes
             mt, _ = mimetypes.guess_type(local_full)
@@ -1927,7 +1945,13 @@ async def download_single_image(
     if not url or not (url.startswith("http://") or url.startswith("https://")):
         raise HTTPException(status_code=400, detail="Invalid URL")
 
-    get_content_safety_service().assert_url_allowed(url, allow_safe_asset_rescue=True)
+    safety = get_content_safety_service()
+    safety.assert_url_allowed(url, allow_safe_asset_rescue=True)
+    if referer and (referer.startswith("http://") or referer.startswith("https://")):
+        safety.assert_url_allowed(
+            referer,
+            allow_safe_asset_rescue=safety.is_url_rescued_by_safe_override(url),
+        )
 
     url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
     cache_bin = os.path.join(_IMAGE_CACHE_DIR, f"{url_hash}.bin")
@@ -3212,11 +3236,18 @@ async def proxy_video_stream(
         raise HTTPException(status_code=400, detail="Invalid video stream URL", headers=cors_headers)
 
     clean_stream_u, _ = split_mux_audio_url(url)
-    get_content_safety_service().assert_url_allowed(clean_stream_u or url, allow_safe_asset_rescue=True)
+    target_media_url = clean_stream_u or url
+    safety = get_content_safety_service()
+    safety.assert_url_allowed(target_media_url, allow_safe_asset_rescue=True)
+    stream_rescued = safety.is_url_rescued_by_safe_override(target_media_url)
+    if referer and (referer.startswith("http://") or referer.startswith("https://")):
+        safety.assert_url_allowed(referer, allow_safe_asset_rescue=stream_rescued)
 
     if not referer:
         found_target_page, _, _, _ = _extract_video_info_from_url_or_albums(url, None)
         if found_target_page:
+            if found_target_page.startswith("http://") or found_target_page.startswith("https://"):
+                safety.assert_url_allowed(found_target_page, allow_safe_asset_rescue=stream_rescued)
             referer = found_target_page
 
     # Caso 0: Stream DASH de alta resolução (2K/1080p) que requer muxagem automática com áudio via FFmpeg
@@ -6990,14 +7021,22 @@ async def get_active_jobs():
     ]
 
 
+def _assert_job_safe_or_block(session_id: str) -> None:
+    safety = get_content_safety_service()
+    if not safety.is_enabled():
+        return
+    job = _active_jobs.get(session_id)
+    if job and safety.classify_job(job).is_nsfw:
+        safety._emit_blocked_event("job_nsfw", "job")
+        raise_safe_mode_blocked("job_nsfw")
+
+
 @app.post("/api/jobs/{session_id}/cancel")
 async def cancel_job(session_id: str):
     """
     Cancels an active background extraction job cleanly.
     """
-    safety = get_content_safety_service()
-    if safety.is_enabled() and session_id in _active_jobs and safety.classify_job(_active_jobs[session_id]).is_nsfw:
-        raise_safe_mode_blocked("job_nsfw")
+    _assert_job_safe_or_block(session_id)
     if session_id in _job_controllers:
         _job_controllers[session_id].cancel()
         _job_controllers.pop(session_id, None)
@@ -7019,6 +7058,7 @@ async def pause_job(session_id: str):
     """
     Pauses an active background job.
     """
+    _assert_job_safe_or_block(session_id)
     if session_id in _job_controllers:
         ctrl = _job_controllers[session_id]
         if hasattr(ctrl, "pause"):
@@ -7045,6 +7085,9 @@ async def _relaunch_job_in_place(session_id: str, priority: bool = False) -> boo
     """
     job = _active_jobs.get(session_id)
     if not job:
+        return False
+    safety = get_content_safety_service()
+    if safety.is_enabled() and safety.classify_job(job).is_nsfw:
         return False
 
     if job.get("profile_hub_batch_id"):
@@ -7311,6 +7354,7 @@ async def resume_job(session_id: str):
     job = _active_jobs.get(session_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    _assert_job_safe_or_block(session_id)
 
     ok = await _relaunch_job_in_place(session_id, priority=True)
     if not ok:
@@ -7325,6 +7369,7 @@ async def delete_job(session_id: str):
     """
     Deletes a job record from the persistent ledger.
     """
+    _assert_job_safe_or_block(session_id)
     if session_id in _active_jobs:
         del _active_jobs[session_id]
         _save_jobs_to_disk()
@@ -7374,8 +7419,12 @@ async def clear_finished_jobs():
 async def pause_all_jobs():
     """Pauses all active/running/queued jobs."""
     _load_jobs_from_disk()
+    safety = get_content_safety_service()
+    safe_locked = safety.is_enabled()
     paused = 0
     for jid, ctrl in list(_job_controllers.items()):
+        if safe_locked and jid in _active_jobs and safety.classify_job(_active_jobs[jid]).is_nsfw:
+            continue
         if hasattr(ctrl, "pause"):
             ctrl.pause()
             if jid in _active_jobs:
@@ -7385,6 +7434,8 @@ async def pause_all_jobs():
             paused += 1
 
     for jid, j in list(_active_jobs.items()):
+        if safe_locked and safety.classify_job(j).is_nsfw:
+            continue
         if j.get("status") in ("running", "active", "queued"):
             j["status"] = "paused"
             if isinstance(j.get("progress"), dict):
@@ -7399,10 +7450,12 @@ async def pause_all_jobs():
 async def resume_all_jobs():
     """Resumes all paused jobs (both in-memory controllers and persisted paused jobs from disk)."""
     _load_jobs_from_disk()
+    safety = get_content_safety_service()
+    safe_locked = safety.is_enabled()
     resumed = 0
     paused_jids = [
         jid for jid, j in sorted(_active_jobs.items(), key=lambda kv: kv[1].get("started_at", ""))
-        if j.get("status") == "paused"
+        if j.get("status") == "paused" and not (safe_locked and safety.classify_job(j).is_nsfw)
     ]
     for jid in paused_jids:
         if await _relaunch_job_in_place(jid):
@@ -7415,10 +7468,12 @@ async def resume_all_jobs():
 async def retry_all_failed_jobs():
     """Retries all failed, error, or cancelled jobs in-place using the download queue."""
     _load_jobs_from_disk()
+    safety = get_content_safety_service()
+    safe_locked = safety.is_enabled()
     retried = 0
     failed_jids = [
         jid for jid, j in sorted(_active_jobs.items(), key=lambda kv: kv[1].get("started_at", ""))
-        if j.get("status") in ("error", "failed", "cancelled")
+        if j.get("status") in ("error", "failed", "cancelled") and not (safe_locked and safety.classify_job(j).is_nsfw)
     ]
     for jid in failed_jids:
         if await _relaunch_job_in_place(jid):
@@ -7430,6 +7485,30 @@ async def retry_all_failed_jobs():
 @app.get("/api/events/{session_id}")
 async def stream_events(session_id: str):
     """Streams live real-time SSE updates for approved images, telemetry, and status."""
+    safety = get_content_safety_service()
+
+    def _session_is_nsfw() -> bool:
+        if not safety.is_enabled():
+            return False
+        job = _active_jobs.get(session_id)
+        if job and safety.classify_job(job).is_nsfw:
+            return True
+        if session_id not in _completed_albums:
+            _load_albums_from_disk()
+        alb = _completed_albums.get(session_id)
+        if alb is not None:
+            alb_dict = alb.model_dump() if hasattr(alb, "model_dump") else (
+                dict(alb) if isinstance(alb, dict) else {"session_id": session_id}
+            )
+            alb_dict.setdefault("session_id", session_id)
+            if safety.classify_album(alb_dict).is_nsfw:
+                return True
+        return False
+
+    if _session_is_nsfw():
+        safety._emit_blocked_event("events_nsfw", "job")
+        raise_safe_mode_blocked("events_nsfw")
+
     queue = _active_event_queues.get(session_id)
     history = list(_session_events_history.get(session_id, []))
 
@@ -7438,6 +7517,8 @@ async def stream_events(session_id: str):
         album = _completed_albums.get(session_id)
         if album or history:
             async def single_batch_gen():
+                if _session_is_nsfw():
+                    return
                 for past_event in history:
                     yield f"data: {json.dumps(past_event)}\n\n"
                 if album:
@@ -7453,11 +7534,17 @@ async def stream_events(session_id: str):
     async def event_generator():
         # Replay all buffered past events for this session so reconnecting clients recover the entire timeline
         for past_event in history:
+            if _session_is_nsfw():
+                return
             yield f"data: {json.dumps(past_event)}\n\n"
 
         while True:
+            if _session_is_nsfw():
+                break
             try:
                 event = await asyncio.wait_for(queue.get(), timeout=45.0)
+                if _session_is_nsfw():
+                    break
                 yield f"data: {json.dumps(event)}\n\n"
                 if event.get("type") in ("completed", "error"):
                     break
@@ -7709,6 +7796,9 @@ async def get_album(session_id: str):
         raise HTTPException(status_code=404, detail="Album not found")
     album = _completed_albums[session_id]
 
+    safety = get_content_safety_service()
+    if safety.is_enabled():
+        _assert_album_safe_or_block(session_id)
     summary = AgentDebugger.get_ui_summary(album)
     summary["session_id"] = session_id
     summary["original_title"] = album.original_title
@@ -8043,6 +8133,9 @@ async def sync_album_metadata_endpoint(session_id: str):
     _completed_albums[session_id] = album
     _save_album_to_disk(session_id, album)
 
+    safety = get_content_safety_service()
+    if safety.is_enabled():
+        _assert_album_safe_or_block(session_id)
     summary = AgentDebugger.get_ui_summary(album)
     summary["session_id"] = session_id
     summary["total_size_bytes"] = tot_bytes
@@ -8273,6 +8366,9 @@ async def delete_album_images(session_id: str, req: DeleteImagesRequest):
         raise HTTPException(status_code=500, detail="Could not save album changes")
     _completed_albums[session_id] = album
 
+    safety = get_content_safety_service()
+    if safety.is_enabled():
+        _assert_album_safe_or_block(session_id)
     summary = AgentDebugger.get_ui_summary(album)
     summary["session_id"] = session_id
     deleted_count = original_count - len(retained_images)
@@ -10602,7 +10698,7 @@ def get_videos_and_folders(request: Request, heal: bool = False):
         video_service.auto_heal_all_thumbnails(background=True)
     videos = video_service.list_all_videos()
     body = json.dumps({"videos": videos, "folders": video_service.list_folders(videos)}, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
-    headers = {"Vary": "Accept-Encoding"}
+    headers = {"Vary": "Accept-Encoding", "Cache-Control": "private, no-cache"}
     if accepts_gzip(request.headers.get("accept-encoding", "")):
         import gzip
         body = gzip.compress(body, compresslevel=1, mtime=0)
@@ -11147,12 +11243,18 @@ async def repair_all_palettes(
 
         return None
 
+    safety = get_content_safety_service()
+    safe_locked = safety.is_enabled()
+
     async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as client:
         for fname in files:
             fpath = os.path.join(target_albums_dir, fname)
             try:
                 with open(fpath, "r", encoding="utf-8") as f:
                     data = json.load(f)
+
+                if safe_locked and isinstance(data, dict) and safety.classify_album(data).is_nsfw:
+                    continue
 
                 images = data.get("images", [])
                 if not images and not data.get("cover_image_url"):
@@ -11197,6 +11299,7 @@ async def repair_all_palettes(
                 if modified:
                     repaired_albums_count += 1
                     data["images"] = images
+                    clear_os_hidden_before_write(fpath)
                     with open(fpath, "w", encoding="utf-8") as f:
                         json.dump(data, f, indent=2, ensure_ascii=False)
 
@@ -11379,6 +11482,9 @@ async def sync_huggingface_data():
         "errors": []
     }
 
+    safety = get_content_safety_service()
+    safe_locked = safety.is_enabled()
+
     # 1. Sincronizar albuns da pasta 'albums/'
     try:
         cloud_paths = _cs.list_files_in_folder("albums")
@@ -11390,9 +11496,12 @@ async def sync_huggingface_data():
             if not os.path.exists(local_fpath):
                 album_data = _cs.download_json(hf_path)
                 if album_data and isinstance(album_data, dict):
+                    if safe_locked and safety.classify_album(album_data).is_nsfw:
+                        continue
                     if "metadata" not in album_data or not isinstance(album_data["metadata"], dict):
                         album_data["metadata"] = {}
                     album_data["source_origin"] = "remote"
+                    clear_os_hidden_before_write(local_fpath)
                     with open(local_fpath, "w", encoding="utf-8") as f:
                         json.dump(album_data, f, indent=2, ensure_ascii=False)
                     results["restored_albums"] += 1
@@ -11410,10 +11519,13 @@ async def sync_huggingface_data():
             if not os.path.exists(local_fpath):
                 album_data = _cs.download_json(hf_path)
                 if album_data and isinstance(album_data, dict):
+                    if safe_locked and safety.classify_album(album_data).is_nsfw:
+                        continue
                     if "metadata" not in album_data or not isinstance(album_data["metadata"], dict):
                         album_data["metadata"] = {}
                     album_data["source_origin"] = "local"
                     album_data["metadata"]["source_origin"] = "local"
+                    clear_os_hidden_before_write(local_fpath)
                     with open(local_fpath, "w", encoding="utf-8") as f:
                         json.dump(album_data, f, indent=2, ensure_ascii=False)
                     results["restored_pc_albums"] += 1
@@ -11433,10 +11545,13 @@ async def sync_huggingface_data():
                     local_jobs = {}
             added_jobs = 0
             for j_id, j_data in remote_jobs.items():
+                if safe_locked and isinstance(j_data, dict) and safety.classify_job(j_data).is_nsfw:
+                    continue
                 if j_id not in local_jobs:
                     local_jobs[j_id] = j_data
                     added_jobs += 1
             if added_jobs > 0:
+                clear_os_hidden_before_write(JOBS_FILE)
                 with open(JOBS_FILE, "w", encoding="utf-8") as f:
                     json.dump(local_jobs, f, indent=2, ensure_ascii=False)
                 _load_jobs_from_disk()
@@ -12174,7 +12289,8 @@ app.include_router(profile_directory_router)
 from .profile_hub_library import router as profile_hub_library_router
 app.include_router(profile_hub_library_router)
 from .social_timeline import SocialTimeline, social_timeline_router
-app.include_router(social_timeline_router(SocialTimeline()))
+_social_timeline = SocialTimeline()
+app.include_router(social_timeline_router(_social_timeline))
 from .timeline_omni_service import router as timeline_omni_router
 app.include_router(timeline_omni_router)
 from .content_safety_router import (
@@ -12188,7 +12304,7 @@ from .content_safety_service import (
     get_content_safety_service,
     register_global_state_change_hook,
 )
-from .os_file_hider import clear_os_hidden_before_write, reconcile_os_hidden_files
+from .os_file_hider import clear_os_hidden_before_write, reconcile_os_hidden_files, resolve_existing_os_path
 
 app.include_router(content_safety_router)
 
@@ -12221,6 +12337,22 @@ def _flush_all_safety_caches() -> None:
     _qualities_cache.clear()
     _multi_album_preview_cache.clear()
     _local_cache_stats.update({"bytes": 0, "files": 0, "timestamp": 0.0})
+    try:
+        if hasattr(_social_timeline, "feeds") and hasattr(_social_timeline.feeds, "clear"):
+            _social_timeline.feeds.clear()
+    except Exception:
+        pass
+    for scanner in (_duplicate_album_scanner, _duplicate_video_scanner):
+        try:
+            with scanner.lock:
+                for scan_job in scanner.jobs.values():
+                    if isinstance(scan_job, dict):
+                        if "cancel" in scan_job:
+                            scan_job["cancel"].set()
+                        if hasattr(scanner, "_filter_groups_for_safe_mode") and "groups" in scan_job:
+                            scan_job["groups"] = scanner._filter_groups_for_safe_mode(scan_job.get("groups") or [])
+        except Exception:
+            pass
 
     for mod_name, attr_names in (
         ("timeline_omni_service", ("_OMNI_SEARCH_CACHE", "_BROWSE_CACHE", "_DIRECTORY_COVER_CACHE", "_YT_RECO_CACHE", "_X_THREAD_CACHE")),
@@ -12327,22 +12459,32 @@ def _pause_active_nsfw_jobs_and_scans() -> None:
         except Exception:
             pass
 
+    try:
+        _profile_hub_execution.abort_nsfw_tasks()
+    except Exception:
+        pass
+
     for scanner in (_duplicate_album_scanner, _duplicate_video_scanner):
         try:
             with scanner.lock:
                 for scan_job in scanner.jobs.values():
-                    if isinstance(scan_job, dict) and "cancel" in scan_job:
-                        scan_job["cancel"].set()
+                    if isinstance(scan_job, dict):
+                        if "cancel" in scan_job:
+                            scan_job["cancel"].set()
+                        if hasattr(scanner, "_filter_groups_for_safe_mode") and "groups" in scan_job:
+                            scan_job["groups"] = scanner._filter_groups_for_safe_mode(scan_job.get("groups") or [])
         except Exception:
             pass
 
 
 def _on_content_safety_change(event: dict[str, Any]) -> None:
+    global _last_albums_dir_mtime
     _flush_all_safety_caches()
     if event.get("enabled"):
         _pause_active_nsfw_jobs_and_scans()
     _rebuild_safe_asset_allowlist()
     _reconcile_safety_os_files()
+    _last_albums_dir_mtime = 0.0
 
 
 _CONTENT_SAFETY_HOOK_REGISTERED = False
@@ -12595,11 +12737,40 @@ async def profile_hub_export_zip(req: ProfileHubZipRequest, background_tasks: Ba
     from .profile_hub_selection import filter_profile_album_subset
     if not req.albums and not req.videos:
         raise HTTPException(status_code=400, detail="No media selected")
+    safety = get_content_safety_service()
+    safe_locked = safety.is_enabled()
+    if safe_locked:
+        for item in req.albums or []:
+            u = getattr(item, "url", None) or getattr(item, "source_url", None) or ""
+            if u:
+                safety.assert_url_allowed(u, title=getattr(item, "title", "") or "", allow_safe_asset_rescue=True)
+            if safety.classify_album({
+                "album_id": getattr(item, "album_id", None) or getattr(item, "id", None) or "",
+                "url": u,
+                "title": getattr(item, "title", "") or "",
+                "folder": getattr(item, "folder", "") or "",
+            }).is_nsfw:
+                safety._emit_blocked_event("export_zip_nsfw", "export")
+                raise_safe_mode_blocked("export_zip_nsfw")
+        for video in req.videos or []:
+            vu = getattr(video, "url", None) or ""
+            vsu = getattr(video, "stream_url", None) or ""
+            if vu:
+                safety.assert_url_allowed(vu, title=getattr(video, "title", "") or "", allow_safe_asset_rescue=True)
+            if vsu and (vsu.startswith("http://") or vsu.startswith("https://")):
+                safety.assert_url_allowed(vsu, title=getattr(video, "title", "") or "", allow_safe_asset_rescue=True)
+            if getattr(video, "id", None):
+                _assert_video_safe_or_block(video.id)
     selected_albums = []
     try:
         for item in req.albums or []:
             unfiltered = item.model_copy(update={"selected_image_urls": None})
             album = await _resolve_or_extract_album_for_multi(unfiltered, persist_to_library=False, require_full_album=True)
+            if safe_locked and album is not None:
+                alb_dict = album.model_dump() if hasattr(album, "model_dump") else (dict(album) if isinstance(album, dict) else {})
+                if safety.classify_album(alb_dict).is_nsfw:
+                    safety._emit_blocked_event("export_zip_nsfw", "export")
+                    raise_safe_mode_blocked("export_zip_nsfw")
             if item.selected_image_urls:
                 selected_albums.append(filter_profile_album_subset(album, item.selected_image_urls))
             else:
@@ -12614,6 +12785,8 @@ async def profile_hub_export_zip(req: ProfileHubZipRequest, background_tasks: Ba
                 stream_url = raw_stream
             if not stream_url:
                 raise ValueError("A selected video stream could not be resolved")
+            if safe_locked:
+                safety.assert_url_allowed(stream_url, title=video.title or "", allow_safe_asset_rescue=True)
             selected_videos.append({"stream_url": stream_url, "source_url": video.url, "title": video.title, "collections": video.collections or []})
         zip_path = await create_profile_zip(selected_albums, selected_videos)
     except ValueError as exc:

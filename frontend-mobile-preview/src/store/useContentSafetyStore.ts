@@ -14,7 +14,58 @@ import type {
 
 const BROADCAST_CHANNEL_NAME = 'imagex_content_safety';
 
-export type PinModalPurpose = 'unlock' | 'setup' | 'change' | 'remove';
+export type PinModalPurpose = 'unlock' | 'setup' | 'change' | 'remove' | 'confirm_config';
+
+export function normalizeSafetyOverrideKey(
+  entityType: ContentSafetyEntityType,
+  entityId: string,
+): string {
+  const raw = String(entityId || '').trim();
+  if (!raw) return '';
+  if (entityType === 'sources') return raw.toLowerCase();
+  if (entityType === 'domains') {
+    let host = raw.toLowerCase();
+    try {
+      if (host.includes('://')) host = new URL(host).hostname.toLowerCase();
+    } catch {
+      host = host.replace(/^https?:\/\//, '').split('/')[0] || '';
+    }
+    if (host.startsWith('www.')) host = host.slice(4);
+    return host.replace(/^\.+|\.+$/g, '');
+  }
+  if (entityType === 'albumFolders' || entityType === 'videoFolders') {
+    return raw.toLowerCase();
+  }
+  if (entityType === 'creators') {
+    if (raw.includes('://')) {
+      try {
+        const u = new URL(raw);
+        let h = u.hostname.toLowerCase();
+        if (h.startsWith('www.')) h = h.slice(4);
+        const p = u.pathname === '/' ? '' : u.pathname.replace(/\/+$/, '');
+        return `${u.protocol}//${h}${p}${u.search}`;
+      } catch {
+        return raw.split('#')[0].replace(/\/+$/, '');
+      }
+    }
+    return raw.toLowerCase();
+  }
+  if (entityType === 'directories') {
+    if (raw.includes('://')) {
+      try {
+        const u = new URL(raw);
+        let h = u.hostname.toLowerCase();
+        if (h.startsWith('www.')) h = h.slice(4);
+        const p = u.pathname === '/' ? '' : u.pathname.replace(/\/+$/, '');
+        return `${u.protocol}//${h}${p}${u.search}`;
+      } catch {
+        return raw.split('#')[0].replace(/\/+$/, '');
+      }
+    }
+    return raw.toLowerCase();
+  }
+  return raw;
+}
 
 const EMPTY_POLICIES: ContentSafetyPolicies = {
   allowRemoteAssetsForSafeOverrides: true,
@@ -100,7 +151,21 @@ export interface ContentSafetyStoreState {
     state: ContentSafetyOverrideValue
   ) => Promise<{ ok: boolean; errorCode?: string; message?: string }>;
   deleteLearnedDomain: (domain: string) => Promise<boolean>;
-  openPinModal: (purpose: PinModalPurpose, onUnlock?: () => void) => void;
+  pendingConfigPatch: {
+    startLockedOnBoot?: boolean;
+    policies?: Partial<ContentSafetyPolicies>;
+    pin?: string;
+    newPin?: string;
+    removePin?: boolean;
+  } | null;
+  openPinModal: (
+    purpose: PinModalPurpose,
+    onUnlock?: () => void,
+    configPatch?: {
+      startLockedOnBoot?: boolean;
+      policies?: Partial<ContentSafetyPolicies>;
+    },
+  ) => void;
   closePinModal: () => void;
 }
 
@@ -140,6 +205,7 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
     pinModalPurpose: null,
     pinCooldownUntil: null,
     pendingActionAfterUnlock: null,
+    pendingConfigPatch: null,
 
     hydrate: async (force = false) => {
       if (get().hydrated && !force) return;
@@ -147,25 +213,40 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
       const run = (async () => {
         set({ loading: true });
         try {
-          const status = await backendApi.fetchContentSafetyStatus();
+          const prevHydrated = get().hydrated;
           const prevEnabled = get().enabled;
+          const status = await backendApi.fetchContentSafetyStatus();
           applyStatusPayload(status);
           if (status.enabled) {
-            await runSafeModeTeardown({ skipBackendResync: !get().hydrated && !prevEnabled });
+            await runSafeModeTeardown({ skipBackendResync: !prevHydrated && !prevEnabled });
           } else {
             await get().loadOverrides();
           }
         } catch {
-          // If backend status is unreachable during early startup, keep fail-safe hydrated flag false or retry cleanly
-          set({ hydrated: true });
+          // Fail closed when status endpoint is unreachable at startup or on refresh
+          (globalThis as any).__imagexSafeModeLocked = true;
+          setSafeModeCatalogLocked(true);
+          set({
+            enabled: true,
+            hydrated: false,
+            overrides: createEmptyOverrides(),
+            learnedDomains: {},
+          });
+          if (typeof window !== 'undefined' && typeof EventSource !== 'undefined') {
+            const retryTimer = window.setTimeout(() => {
+              void get().hydrate(true);
+            }, 1500);
+            (retryTimer as any)?.unref?.();
+          }
         } finally {
           set({ loading: false });
         }
       })();
-      inFlightHydration = run.finally(() => {
-        if (inFlightHydration === run) inFlightHydration = null;
+      const wrapped = run.finally(() => {
+        if (inFlightHydration === wrapped) inFlightHydration = null;
       });
-      return inFlightHydration;
+      inFlightHydration = wrapped;
+      return wrapped;
     },
 
     connectRealtimeSync: () => {
@@ -396,11 +477,12 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
       }
     },
 
-    openPinModal: (purpose, onUnlock) =>
+    openPinModal: (purpose, onUnlock, configPatch) =>
       set({
         pinModalOpen: true,
         pinModalPurpose: purpose,
         pendingActionAfterUnlock: onUnlock || null,
+        pendingConfigPatch: configPatch || null,
       }),
 
     closePinModal: () =>
@@ -408,6 +490,7 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
         pinModalOpen: false,
         pinModalPurpose: null,
         pendingActionAfterUnlock: null,
+        pendingConfigPatch: null,
       }),
   };
 });

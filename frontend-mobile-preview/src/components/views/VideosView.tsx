@@ -202,6 +202,8 @@ export const VideosView: React.FC = () => {
   const [activeMenuVideoId, setActiveMenuVideoId] = useState<string | null>(null);
   const [activeFolderMenuName, setActiveFolderMenuName] = useState<string | null>(null);
   const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+  const setEntityOverride = useContentSafetyStore((s) => s.setEntityOverride);
+  const tSafe = translations[settings.language]?.safeMode || translations['pt-BR'].safeMode;
   const [isUrlModalOpen, setIsUrlModalOpen] = useState<boolean>(false);
   const [urlInput, setUrlInput] = useState<string>('');
   const [urlTitleInput, setUrlTitleInput] = useState<string>('');
@@ -803,6 +805,40 @@ export const VideosView: React.FC = () => {
             </button>
 
             <button
+              type="button"
+              onClick={async () => {
+                const ids = [...selectedVideoIds];
+                for (const vid of ids) {
+                  await setEntityOverride('videos', vid, 'nsfw');
+                }
+                clearSelectedVideos();
+                setIsSelectionMode(false);
+                addNotification({ type: 'success', title: tSafe.overrideMarkNsfw, message: `${tSafe.overrideSavedToast} (${ids.length})` });
+              }}
+              className="px-3 py-1.5 rounded-xl bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 text-xs font-bold border border-amber-500/40 transition-colors flex items-center gap-1.5"
+            >
+              <span>{tSafe.overrideMarkNsfw} ({selectedVideoIds.length})</span>
+            </button>
+
+            {!safeModeEnabled && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const ids = [...selectedVideoIds];
+                  for (const vid of ids) {
+                    await setEntityOverride('videos', vid, 'sfw');
+                  }
+                  clearSelectedVideos();
+                  setIsSelectionMode(false);
+                  addNotification({ type: 'success', title: tSafe.overrideMarkSafe, message: `${tSafe.overrideSavedToast} (${ids.length})` });
+                }}
+                className="px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 text-xs font-bold border border-emerald-500/40 transition-colors flex items-center gap-1.5"
+              >
+                <span>{tSafe.overrideMarkSafe} ({selectedVideoIds.length})</span>
+              </button>
+            )}
+
+            <button
               onClick={() => {
                 clearSelectedVideos();
                 setIsSelectionMode(false);
@@ -940,6 +976,7 @@ export const VideosView: React.FC = () => {
               >
                 <Folder size={14} className={isActive ? 'text-white' : 'text-accent-purple'} />
                 <span>{folder.name}</span>
+                <ContentSafetyBadge entityType="videoFolders" entityId={folder.name} />
                 <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-black/30">
                   {folder.videoCount}
                 </span>
@@ -1528,6 +1565,11 @@ export const VideosView: React.FC = () => {
                   </div>
 
                   <div className="flex items-center gap-1 shrink-0">
+                    <ContentSafetyBadge
+                      entityType="videos"
+                      entityId={video.id}
+                      safetyMeta={(video as any).contentSafety}
+                    />
                     {/* Expand / Maximize Modal Button */}
                     <button
                       type="button"

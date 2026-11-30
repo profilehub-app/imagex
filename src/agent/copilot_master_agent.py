@@ -709,6 +709,25 @@ class CopilotMasterAgent:
         if not safety.is_enabled():
             return
 
+        if name in (
+            "create_album",
+            "create_folder",
+            "move_album_to_folder",
+            "move_video_to_folder",
+            "batch_move_videos",
+            "download_video_from_url",
+            "import_local_video",
+            "batch_save_web_videos",
+        ):
+            for dest_field in ("target_folder", "folder", "name"):
+                dest_val = str(args.get(dest_field) or "").strip()
+                if dest_val and (
+                    safety.classify_album_folder(dest_val, []).is_nsfw
+                    or safety.classify_video_folder(dest_val, []).is_nsfw
+                ):
+                    safety._emit_blocked_event("folder_nsfw", "copilot")
+                    raise SafeModeLockedError("folder_locked")
+
         if name == "create_album":
             safety.assert_url_allowed("local://create", title=str(args.get("title") or ""))
 
@@ -756,6 +775,30 @@ class CopilotMasterAgent:
         if name in ("rename_folder", "delete_folder"):
             ftype = (args.get("type") or "all").lower()
             target_folder = str(args.get("old_name") or args.get("name") or "").strip()
+            if target_folder and ftype in ("videos", "all") and vs:
+                creator_map, _ = vs._load_safety_helpers() if hasattr(vs, "_load_safety_helpers") else ({}, [])
+                meta = vs._load_metadata()
+                _, f_verdict, sfw_ids, nsfw_ids, sfw_files, nsfw_files = (
+                    vs._partition_folder_safety(target_folder, meta)
+                    if hasattr(vs, "_partition_folder_safety")
+                    else (target_folder, safety.classify_video_folder(target_folder, vs.list_all_videos(), creator_folder_map=creator_map), set(), set(), [], [])
+                )
+                if f_verdict.is_nsfw:
+                    safety._emit_blocked_event("video_folder_nsfw", "copilot")
+                    raise SafeModeLockedError("video_folder_locked")
+                has_nsfw = bool(nsfw_ids or nsfw_files)
+                has_sfw = bool(sfw_ids or sfw_files)
+                if has_nsfw and (not has_sfw or safety.get_policies().mixed_container_delete_policy == "block_while_locked"):
+                    safety._emit_blocked_event("mixed_container_locked", "copilot")
+                    raise SafeModeLockedError("mixed_container_locked")
+            for dest_field in ("target_folder", "folder", "new_name"):
+                dest_val = str(args.get(dest_field) or "").strip()
+                if dest_val and (
+                    safety.classify_album_folder(dest_val, []).is_nsfw
+                    or safety.classify_video_folder(dest_val, []).is_nsfw
+                ):
+                    safety._emit_blocked_event("folder_nsfw", "copilot")
+                    raise SafeModeLockedError("folder_locked")
             if target_folder and ftype in ("albums", "all"):
                 albums_map = self._get_completed_albums()
                 alb_dicts = [self._album_to_safety_dict(aid, alb) for aid, alb in albums_map.items()]
@@ -1022,15 +1065,20 @@ class CopilotMasterAgent:
                     "album_id": session_id,
                     "title": title,
                     "original_title": title,
+                    "source_page": "local://",
+                    "source_origin": "local",
                     "folder": folder,
                     "tags": tags,
                     "images": [],
                     "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
-                    "metadata": {"folder": folder, "tags": tags}
+                    "metadata": {"folder": folder, "tags": tags, "source_origin": "local"}
                 }
                 fpath = os.path.join(ALBUMS_DIR, f"{session_id}.json")
+                from ..server.os_file_hider import clear_os_hidden_before_write
+                clear_os_hidden_before_write(fpath)
                 with open(fpath, "w", encoding="utf-8") as f:
                     json.dump(new_album_data, f, indent=2, ensure_ascii=False)
+                safety.notify_library_changed("copilot_create_album")
 
                 ctx = get_runtime_context()
                 if "load_albums_from_disk" in ctx:
@@ -1092,6 +1140,8 @@ class CopilotMasterAgent:
 
                 fpath = os.path.join(ALBUMS_DIR, f"{album_id}.json")
                 if os.path.exists(fpath):
+                    from ..server.os_file_hider import clear_os_hidden_before_write
+                    clear_os_hidden_before_write(fpath)
                     with open(fpath, "r+", encoding="utf-8") as f:
                         data = json.load(f)
                         data["title"] = new_title
@@ -1123,6 +1173,8 @@ class CopilotMasterAgent:
 
                 fpath = os.path.join(ALBUMS_DIR, f"{album_id}.json")
                 if os.path.exists(fpath):
+                    from ..server.os_file_hider import clear_os_hidden_before_write
+                    clear_os_hidden_before_write(fpath)
                     with open(fpath, "r+", encoding="utf-8") as f:
                         data = json.load(f)
                         data["cover_image_url"] = image_url
@@ -1153,6 +1205,8 @@ class CopilotMasterAgent:
 
                 fpath = os.path.join(ALBUMS_DIR, f"{album_id}.json")
                 if os.path.exists(fpath):
+                    from ..server.os_file_hider import clear_os_hidden_before_write
+                    clear_os_hidden_before_write(fpath)
                     with open(fpath, "r+", encoding="utf-8") as f:
                         data = json.load(f)
                         cur = data.get("is_favorite", False)
@@ -1178,6 +1232,8 @@ class CopilotMasterAgent:
                 removed = 0
                 fpath = os.path.join(ALBUMS_DIR, f"{album_id}.json")
                 if os.path.exists(fpath):
+                    from ..server.os_file_hider import clear_os_hidden_before_write
+                    clear_os_hidden_before_write(fpath)
                     with open(fpath, "r+", encoding="utf-8") as f:
                         data = json.load(f)
                         orig_images = data.get("images", [])
@@ -1245,6 +1301,8 @@ class CopilotMasterAgent:
 
                 fpath = os.path.join(ALBUMS_DIR, f"{album_id}.json")
                 if os.path.exists(fpath):
+                    from ..server.os_file_hider import clear_os_hidden_before_write
+                    clear_os_hidden_before_write(fpath)
                     with open(fpath, "r+", encoding="utf-8") as f:
                         data = json.load(f)
                         data["folder"] = target_folder
@@ -1386,8 +1444,13 @@ class CopilotMasterAgent:
                     if not clean_filename.endswith(".mp4"):
                         clean_filename += ".mp4"
 
+                    if safety.is_enabled():
+                        safety.assert_url_allowed(target_stream_url, title=title, allow_safe_asset_rescue=True)
+
                     async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as client:
                         resp = await client.get(target_stream_url)
+                        if safety.is_enabled() and "html" in str(resp.headers.get("content-type") or "").lower():
+                            safety.assert_html_allowed(target_stream_url, resp.text, headers=resp.headers)
                         if resp.status_code == 200 and len(resp.content) > 1000:
                             saved_vid = vs.save_uploaded_file(clean_filename, resp.content, folder=folder, source_origin="web", source_url=url)
                             result = {"success": True, "video": saved_vid}
@@ -1621,6 +1684,7 @@ class CopilotMasterAgent:
                 client_action = {"type": "navigate", "view": "tasks"}
 
             elif name == "scan_web_page_videos":
+                from ..server.content_safety_service import SafeModeBlockedError
                 url = args.get("url", "").strip()
                 # Fast regex / head scan
                 found_videos = []
@@ -1629,8 +1693,12 @@ class CopilotMasterAgent:
                         resp = await client.get(url)
                         if resp.status_code == 200:
                             content = resp.text
+                            if safety.is_enabled():
+                                safety.assert_html_allowed(url, content, headers=resp.headers)
                             mp4_matches = re.findall(r'https?://[^\s"\'<>]+\.mp4(?:\?[^\s"\'<>]*)?', content)
                             for idx, murl in enumerate(list(set(mp4_matches))[:10]):
+                                if safety.is_enabled() and safety.classify_url(murl).is_nsfw:
+                                    continue
                                 vid_id = f"scanned_{idx}_{abs(hash(murl)) % 10000}"
                                 found_videos.append({
                                     "id": vid_id,
@@ -1639,6 +1707,8 @@ class CopilotMasterAgent:
                                     "stream_url": murl,
                                     "thumbnail_url": ""
                                 })
+                except SafeModeBlockedError:
+                    raise
                 except Exception as e:
                     logger.warning(f"Error scanning web videos: {e}")
 

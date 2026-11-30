@@ -59,8 +59,8 @@ export function QuickProfileFavorites({ favorites, currentUrl, language, active,
                   : <span className="pd-quick-favorite-avatar">{(favorite.name || favorite.url).charAt(0).toUpperCase()}</span>}
                 <ProfileSourceLabel name={favorite.name || favorite.url} sourceUrl={favorite.url} active={active} nameClassName="font-medium truncate max-w-[160px]" />
               </button>
-              <ContentSafetyBadge entityType="creators" entityId={favorite.url} />
-              <ContentSafetyMenuItem entityType="creators" entityId={favorite.url} variant="icon" />
+              <ContentSafetyBadge entityType="creators" entityId={favorite.url} safetyMeta={(favorite as any).contentSafety} />
+              <ContentSafetyMenuItem entityType="creators" entityId={favorite.url} safetyMeta={(favorite as any).contentSafety} variant="icon" />
               <button type="button" className="pd-quick-favorite-remove" onClick={() => useProfileDirectoryLibraryStore.getState().toggleFavorite(favorite)}
                 title={copy.unfavorite} aria-label={`${copy.unfavorite} ${favorite.name || favorite.url}`}><X size={13} /></button>
             </div>

@@ -252,7 +252,7 @@ export const AdaptiveProfileHeader: React.FC<AdaptiveProfileHeaderProps> = ({
                 <h3 data-profile-creator-name={creator.name} className="text-base font-black text-[var(--tl-text-primary)] truncate">
                   {creatorName}
                 </h3>
-                <ContentSafetyBadge entityType="creators" entityId={creator.profileUrl || creator.id} />
+                <ContentSafetyBadge entityType="creators" entityId={creator.profileUrl || creator.id} safetyMeta={(creator as any).contentSafety} />
               </div>
               {cleanHandle && (
                 <p className="text-[11px] font-semibold text-[var(--tl-accent-text)] font-mono truncate">
@@ -323,6 +323,7 @@ export const AdaptiveProfileHeader: React.FC<AdaptiveProfileHeaderProps> = ({
             <ContentSafetyMenuItem
               entityType="creators"
               entityId={creator.profileUrl || creator.id}
+              safetyMeta={(creator as any).contentSafety}
               variant="pill"
             />
             <button

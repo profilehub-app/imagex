@@ -28,12 +28,11 @@ export function resolveSafeDefaultFolder(options: {
   if (!isLocked) return configured;
 
   const lower = configured.toLowerCase();
-  if (ALWAYS_VISIBLE_DEFAULT_NAMES.has(lower)) return configured;
-
   const visible = (options.visibleFolders || []).map((entry) =>
     (typeof entry === 'string' ? entry : entry?.name || '').trim().toLowerCase()
   );
   if (visible.includes(lower)) return configured;
+  if (visible.length === 0 && ALWAYS_VISIBLE_DEFAULT_NAMES.has(lower)) return configured;
 
   return fallback;
 }

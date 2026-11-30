@@ -714,6 +714,10 @@ export const SafeModeSettingsSection: React.FC = () => {
   const handleToggleStartLocked = async (next: boolean) => {
     if (busy) return;
     soundEffects.click(soundEnabled);
+    if (pinEnabled) {
+      openPinModal('confirm_config', undefined, { startLockedOnBoot: next });
+      return;
+    }
     setBusy(true);
     try {
       const res = await updateConfig({ startLockedOnBoot: next });
@@ -733,9 +737,14 @@ export const SafeModeSettingsSection: React.FC = () => {
   ) => {
     if (busy) return;
     soundEffects.click(soundEnabled);
+    const patch = { policies: { [key]: value } };
+    if (pinEnabled) {
+      openPinModal('confirm_config', undefined, patch);
+      return;
+    }
     setBusy(true);
     try {
-      const res = await updateConfig({ policies: { [key]: value } });
+      const res = await updateConfig(patch);
       if (res.ok) {
         triggerSavedFeedback(t.advancedPoliciesTitle, t.policiesSavedToast);
       } else {

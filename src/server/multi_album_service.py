@@ -18,10 +18,10 @@ from fastapi.responses import StreamingResponse
 
 try:
     from ..core.network_profiles import get_canonical_performer_routes, is_fast_track_supported, get_fast_track_endpoint
-    from .content_safety_service import get_content_safety_service
+    from .content_safety_service import SafeModeBlockedError, get_content_safety_service
 except (ImportError, ValueError):
     from src.core.network_profiles import get_canonical_performer_routes, is_fast_track_supported, get_fast_track_endpoint
-    from src.server.content_safety_service import get_content_safety_service
+    from src.server.content_safety_service import SafeModeBlockedError, get_content_safety_service
 
 router = APIRouter(prefix="/api/multi-album", tags=["Multi-Album Discovery"])
 
@@ -322,7 +322,9 @@ class MultiAlbumService:
 
     @staticmethod
     async def stream_discover_albums(req: DiscoveryRequest) -> AsyncGenerator[str, None]:
-        get_content_safety_service().assert_url_allowed(req.url, allow_safe_asset_rescue=True)
+        safety = get_content_safety_service()
+        if safety.is_enabled():
+            safety.assert_url_allowed(req.url, allow_safe_asset_rescue=True)
         results: List[DiscoveredAlbumItem] = []
         clean_base_url = urllib.parse.urldefrag(req.url)[0].rstrip("/")
         seen_urls = {
@@ -363,7 +365,12 @@ class MultiAlbumService:
                 async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=headers) as mclient:
                     m_resp = await mclient.get(req.url)
                     if m_resp.status_code == 200:
+                        if safety.is_enabled():
+                            safety.assert_html_allowed(req.url, m_resp.text, headers=m_resp.headers)
                         main_album = MultiAlbumService.extract_main_gallery(m_resp.text, req.url)
+            except SafeModeBlockedError as blocked_exc:
+                yield f"data: {json.dumps({'type': 'error', 'code': blocked_exc.code, 'error': str(blocked_exc)})}\n\n"
+                return
             except Exception:
                 pass
 
@@ -378,6 +385,17 @@ class MultiAlbumService:
                     thumbnail_url=None,
                     source_type="primary"
                 )
+
+            if safety.is_enabled():
+                try:
+                    safety.assert_url_allowed(
+                        main_album.url,
+                        title=main_album.title or "",
+                        allow_safe_asset_rescue=True,
+                    )
+                except SafeModeBlockedError as blocked_exc:
+                    yield f"data: {json.dumps({'type': 'error', 'code': blocked_exc.code, 'error': str(blocked_exc)})}\n\n"
+                    return
 
             results.append(main_album)
             seen_urls.add(main_album.url.rstrip("/"))
@@ -416,6 +434,8 @@ class MultiAlbumService:
 
                         if l_resp.status_code != 200:
                             break
+                        if safety.is_enabled():
+                            safety.assert_html_allowed(current_page_url, l_resp.text, headers=l_resp.headers)
 
                         soup_list = BeautifulSoup(l_resp.text, "html.parser")
                         new_albums_this_page = 0
@@ -522,6 +542,9 @@ class MultiAlbumService:
                             break
 
                         current_page_url = next_page_url
+            except SafeModeBlockedError as blocked_exc:
+                yield f"data: {json.dumps({'type': 'error', 'code': blocked_exc.code, 'error': str(blocked_exc)})}\n\n"
+                return
             except Exception:
                 pass
 
@@ -578,6 +601,8 @@ class MultiAlbumService:
                     try:
                         resp_m = await client.get(test_url)
                         if resp_m.status_code == 200 and slug in resp_m.url.lower():
+                            if safety.is_enabled():
+                                safety.assert_html_allowed(test_url, resp_m.text, headers=resp_m.headers)
                             soup_m = BeautifulSoup(resp_m.text, "html.parser")
                             performer_found_count = 0
                             for tag_a in soup_m.find_all("a", href=True):
@@ -608,6 +633,9 @@ class MultiAlbumService:
                             
                             if any(r.source_type == "performer_page" for r in results):
                                 break
+                    except SafeModeBlockedError as blocked_exc:
+                        yield f"data: {json.dumps({'type': 'error', 'code': blocked_exc.code, 'error': str(blocked_exc)})}\n\n"
+                        return
                     except Exception:
                         continue
 
@@ -680,10 +708,12 @@ class MultiAlbumService:
                     yield f"data: {json.dumps({'type': 'status', 'message': 'Abrindo página no navegador...', 'count': len(results)})}\n\n"
                     await browser.navigate(req.url)
                     await browser.dismiss_age_gates_and_popups(page)
+                    rendered_initial = await page.content()
+                    if safety.is_enabled():
+                        safety.assert_html_allowed(getattr(page, "url", None) or req.url, rendered_initial)
 
                     # Se for galeria individual e ainda não capturamos o álbum principal
                     if is_single_gallery and not any(r.source_type == "primary" for r in results):
-                        rendered_initial = await page.content()
                         main_album = MultiAlbumService.extract_main_gallery(rendered_initial, req.url)
                         if main_album:
                             results.insert(0, main_album)
@@ -802,6 +832,9 @@ class MultiAlbumService:
 
                 finally:
                     await browser.close()
+            except SafeModeBlockedError as blocked_exc:
+                yield f"data: {json.dumps({'type': 'error', 'code': blocked_exc.code, 'error': str(blocked_exc)})}\n\n"
+                return
             except Exception:
                 pass
 
@@ -809,19 +842,25 @@ class MultiAlbumService:
 
     @staticmethod
     async def discover_albums(req: DiscoveryRequest) -> DiscoveryResponse:
-        get_content_safety_service().assert_url_allowed(req.url, allow_safe_asset_rescue=True)
+        safety = get_content_safety_service()
+        if safety.is_enabled():
+            safety.assert_url_allowed(req.url, allow_safe_asset_rescue=True)
         results: List[DiscoveredAlbumItem] = []
         pages_scanned = 1
         async for chunk in MultiAlbumService.stream_discover_albums(req):
             if chunk.startswith("data: "):
                 try:
                     payload = json.loads(chunk[6:].strip())
-                    if payload.get("type") == "album":
-                        results.append(DiscoveredAlbumItem(**payload["album"]))
-                    elif payload.get("type") == "done" and payload.get("pages_scanned"):
-                        pages_scanned = payload.get("pages_scanned", 1)
                 except Exception:
-                    pass
+                    payload = None
+                if not isinstance(payload, dict):
+                    continue
+                if payload.get("type") == "error" and payload.get("code") == "SAFE_MODE_BLOCKED":
+                    raise SafeModeBlockedError(str(payload.get("error") or "safe_mode"))
+                if payload.get("type") == "album":
+                    results.append(DiscoveredAlbumItem(**payload["album"]))
+                elif payload.get("type") == "done" and payload.get("pages_scanned"):
+                    pages_scanned = payload.get("pages_scanned", 1)
         return DiscoveryResponse(
             source_url=req.url,
             target_performer=req.performer_name,

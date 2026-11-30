@@ -25,8 +25,7 @@ export async function pingXExtension(signal?: AbortSignal): Promise<{
   const runtime = (window as Window & { chrome?: { runtime?: ExternalRuntime } }).chrome?.runtime;
   if (
     !runtime?.sendMessage ||
-    !['127.0.0.1', 'localhost'].includes(window.location.hostname) ||
-    window.location.port !== '8100'
+    !['127.0.0.1', 'localhost'].includes(window.location.hostname)
   ) {
     return { installed: false };
   }
@@ -58,8 +57,7 @@ export async function clearXConnectorSessionCache(): Promise<void> {
   const runtime = (window as Window & { chrome?: { runtime?: ExternalRuntime } }).chrome?.runtime;
   if (
     !runtime?.sendMessage ||
-    !['127.0.0.1', 'localhost'].includes(window.location.hostname) ||
-    window.location.port !== '8100'
+    !['127.0.0.1', 'localhost'].includes(window.location.hostname)
   ) {
     return;
   }

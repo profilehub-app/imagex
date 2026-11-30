@@ -170,6 +170,8 @@ interface AppState {
   colorHarmonyOpen: boolean;
   aiChatOpen: boolean;
   aiChatMessages: ChatMessage[];
+  _stashedSafeAiMedia?: Record<string, any[]>;
+  restoreSafeAiChatMedia?: () => void;
   ollamaStatus: OllamaHealthStatus | null;
   ollamaModels: OllamaModelInfo[];
   isCheckingOllama: boolean;
@@ -1865,13 +1867,30 @@ export const useAppStore = create<AppState>((set, get) => {
         const metaText = l.metadata ? JSON.stringify(l.metadata) : '';
         return !hasHiddenIdRef(undefined, `${l.message || ''} ${metaText}`);
       });
+      const nextStash: Record<string, any[]> = { ...(state._stashedSafeAiMedia || {}) };
       const nextAiMessages = state.aiChatMessages.map(m => {
         if (!m.mediaItems || m.mediaItems.length === 0) return m;
+        const removedItems: any[] = [];
         const safeItems = m.mediaItems.filter(mi => {
-          if (mi.album_id && hiddenAlbumIds.has(mi.album_id)) return false;
-          if (mi.id && (hiddenAlbumIds.has(mi.id) || hiddenVideoIds.has(mi.id))) return false;
-          return preserveSafeView ? true : false;
+          const isHiddenAlb = Boolean(mi.album_id && hiddenAlbumIds.has(mi.album_id));
+          const isHiddenDirect = Boolean(mi.id && (hiddenAlbumIds.has(mi.id) || hiddenVideoIds.has(mi.id)));
+          const keep = !isHiddenAlb && !isHiddenDirect && Boolean(preserveSafeView);
+          if (!keep) removedItems.push(mi);
+          return keep;
         });
+        if (removedItems.length > 0) {
+          const existing = nextStash[m.id] || [];
+          const seen = new Set(existing.map(x => `${x.id || ''}::${x.thumbnail_url || x.stream_url || ''}`));
+          const merged = [...existing];
+          for (const item of removedItems) {
+            const key = `${item.id || ''}::${item.thumbnail_url || item.stream_url || ''}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              merged.push(item);
+            }
+          }
+          nextStash[m.id] = merged;
+        }
         return { ...m, mediaItems: safeItems };
       });
 
@@ -1924,17 +1943,41 @@ export const useAppStore = create<AppState>((set, get) => {
         activeToasts: [],
         logs: nextLogs,
         aiChatMessages: nextAiMessages,
+        _stashedSafeAiMedia: nextStash,
       });
 
       get().clearMultiAlbumState();
       get().clearWebScraperState();
     },
 
+    restoreSafeAiChatMedia: () => {
+      set(state => {
+        const stash = state._stashedSafeAiMedia || {};
+        if (Object.keys(stash).length === 0) return {};
+        const nextAiMessages = state.aiChatMessages.map(m => {
+          const stashed = stash[m.id];
+          if (!stashed || stashed.length === 0) return m;
+          const cur = m.mediaItems || [];
+          const seen = new Set(cur.map(x => `${x.id || ''}::${x.thumbnail_url || x.stream_url || ''}`));
+          const restored = [...cur];
+          for (const item of stashed) {
+            const key = `${item.id || ''}::${item.thumbnail_url || item.stream_url || ''}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              restored.push(item);
+            }
+          }
+          return { ...m, mediaItems: restored };
+        });
+        return { aiChatMessages: nextAiMessages, _stashedSafeAiMedia: {} };
+      });
+    },
+
     navigateToView: (viewId: ViewId, albumId?: string) => {
       // Snapshot scroll position of outgoing tab/view before navigating
       scrollRestorationManager.snapshotCurrentPosition(get().activeTabId, get().currentView, get().activeAlbumId);
 
-      const { settings, openTabs } = get();
+      const { settings } = get();
       soundEffects.click(settings.soundEnabled);
 
       let tabTitle = viewId.replace('-', ' ').toUpperCase();
@@ -1961,77 +2004,86 @@ export const useAppStore = create<AppState>((set, get) => {
         tabTitle = album
           ? (album.title.length > 24 ? album.title.slice(0, 24) + '...' : album.title)
           : (isPt ? 'Studio do Álbum' : 'Album Studio');
+      }
 
-        backendApi.fetchAlbumDetails(albumId).then(fresh => {
+      const commitNavigation = (overrideTitle?: string) => {
+        const resolvedTitle = overrideTitle || tabTitle;
+        const latestTabs = get().openTabs;
+        const currentActiveTab = latestTabs.find(t => t.id === get().activeTabId);
+        const existingTab = latestTabs.find(t => t.viewId === viewId && (!albumId || t.albumId === albumId));
+
+        if (currentActiveTab && currentActiveTab.viewId === 'home' && viewId !== 'home') {
+          if (existingTab) {
+            let updatedTabs = latestTabs;
+            if (currentActiveTab.isClosable && latestTabs.length > 1) {
+              updatedTabs = latestTabs.filter(t => t.id !== currentActiveTab.id);
+            }
+            persistNav(updatedTabs, existingTab.id, viewId, albumId || null);
+            set({
+              currentView: viewId,
+              activeAlbumId: albumId || null,
+              openTabs: updatedTabs,
+              activeTabId: existingTab.id
+            });
+            return;
+          }
+
+          const updatedTabs = latestTabs.map(t =>
+            t.id === currentActiveTab.id
+              ? { ...t, viewId, title: resolvedTitle, albumId, isClosable: true }
+              : t
+          );
+          persistNav(updatedTabs, currentActiveTab.id, viewId, albumId || null);
+          set({
+            currentView: viewId,
+            activeAlbumId: albumId || null,
+            openTabs: updatedTabs,
+            activeTabId: currentActiveTab.id
+          });
+          return;
+        }
+
+        const randSuffix = Math.random().toString(36).slice(2, 6);
+        const activeTabId = existingTab ? existingTab.id : `tab-${viewId}-${Date.now()}-${randSuffix}`;
+
+        let updatedTabs = latestTabs;
+        if (!existingTab) {
+          updatedTabs = [
+            ...latestTabs,
+            { id: activeTabId, title: resolvedTitle, viewId, albumId, isClosable: true }
+          ];
+        }
+
+        persistNav(updatedTabs, activeTabId, viewId, albumId || null);
+        set({
+          currentView: viewId,
+          activeAlbumId: albumId || null,
+          openTabs: updatedTabs,
+          activeTabId
+        });
+      };
+
+      if (viewId === 'album-detail' && albumId) {
+        return backendApi.fetchAlbumDetails(albumId).then(fresh => {
           if (fresh && fresh.images && fresh.images.length > 0) {
             set(state => ({
               albums: state.albums.map(a => a.id === albumId ? fresh : a)
             }));
           }
+          const resolvedTitle = fresh?.title
+            ? (fresh.title.length > 24 ? fresh.title.slice(0, 24) + '...' : fresh.title)
+            : tabTitle;
+          commitNavigation(resolvedTitle);
         }).catch((err: any) => {
-          if (err && err.code === 'SAFE_MODE_BLOCKED') {
-            const st = get();
-            st.applySafeModePrivacyFilter({ blockedAlbumIds: [albumId] });
-            st.navigateToView('gallery');
+          if (err && (err.code === 'SAFE_MODE_BLOCKED' || err.status === 403)) {
+            get().applySafeModePrivacyFilter({ blockedAlbumIds: [albumId], preserveSafeView: true });
+            return;
           }
+          commitNavigation();
         });
       }
 
-      const currentActiveTab = openTabs.find(t => t.id === get().activeTabId);
-      const existingTab = openTabs.find(t => t.viewId === viewId && (!albumId || t.albumId === albumId));
-
-      // Contextual transition: If user is on a home tab and choosing a module/view
-      if (currentActiveTab && currentActiveTab.viewId === 'home' && viewId !== 'home') {
-        if (existingTab) {
-          // If the target view already exists in an open tab, switch to it without creating duplicate
-          let updatedTabs = openTabs;
-          if (currentActiveTab.isClosable && openTabs.length > 1) {
-            updatedTabs = openTabs.filter(t => t.id !== currentActiveTab.id);
-          }
-          persistNav(updatedTabs, existingTab.id, viewId, albumId || null);
-          set({
-            currentView: viewId,
-            activeAlbumId: albumId || null,
-            openTabs: updatedTabs,
-            activeTabId: existingTab.id
-          });
-          return;
-        }
-
-        // If target view doesn't exist, transform current home tab into the target view
-        const updatedTabs = openTabs.map(t =>
-          t.id === currentActiveTab.id
-            ? { ...t, viewId, title: tabTitle, albumId, isClosable: true }
-            : t
-        );
-        persistNav(updatedTabs, currentActiveTab.id, viewId, albumId || null);
-        set({
-          currentView: viewId,
-          activeAlbumId: albumId || null,
-          openTabs: updatedTabs,
-          activeTabId: currentActiveTab.id
-        });
-        return;
-      }
-
-      const randSuffix = Math.random().toString(36).slice(2, 6);
-      let activeTabId = existingTab ? existingTab.id : `tab-${viewId}-${Date.now()}-${randSuffix}`;
-
-      let updatedTabs = openTabs;
-      if (!existingTab) {
-        updatedTabs = [
-          ...openTabs,
-          { id: activeTabId, title: tabTitle, viewId, albumId, isClosable: true }
-        ];
-      }
-
-      persistNav(updatedTabs, activeTabId, viewId, albumId || null);
-      set({
-        currentView: viewId,
-        activeAlbumId: albumId || null,
-        openTabs: updatedTabs,
-        activeTabId
-      });
+      commitNavigation();
     },
 
     openTab: (tab) => {

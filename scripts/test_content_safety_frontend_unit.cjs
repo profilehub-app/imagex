@@ -593,7 +593,7 @@ test('Task 8: SafeModeSettingsPanel hides Override Manager while locked, respect
   assert.match(htmlLocked, /Unlock Safe Mode to inspect and manage manual overrides/);
   assert.doesNotMatch(htmlLocked, /alb_secret_99/);
   assert.doesNotMatch(htmlLocked, /secret\.example/);
-  assert.match(htmlLocked, /only applies on Windows hosts/);
+  assert.match(htmlLocked, /only supported on Windows, Linux, and Android/);
 
   // While Safe Mode is unlocked on Windows: Override Manager & Detected Sites visible with row actions
   const htmlUnlocked = fx.renderToStaticMarkup(fx.React.createElement(fx.SafeModeSettingsPanel, {

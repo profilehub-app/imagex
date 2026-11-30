@@ -41,6 +41,7 @@ import {
 } from 'lucide-react';
 import { useAppStore, getCanonicalMediaFingerprint } from '../../store/useAppStore';
 import { ContentSafetyBadge, ContentSafetyMenuItem } from '../common/ContentSafetyMenuItem';
+import { useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { GalleryViewMode, Album } from '../../types';
 import { translations } from '../../i18n/translations';
 import { matchesPaletteFuzzy, CHROMATIC_PALETTE_COLORS, colorPaletteCache } from '../../services/colorExtractor';
@@ -140,6 +141,11 @@ export const GalleryView: React.FC = () => {
   const isEn = settings?.language === 'en-US';
 
   const t: any = translations[settings.language].gallery || {};
+  const tSafe = translations[settings.language]?.safeMode || translations['pt-BR'].safeMode;
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+  const setEntityOverride = useContentSafetyStore((s) => s.setEntityOverride);
+  const addNotification = useAppStore(state => state.addNotification);
+  const soundEffectsEnabled = Boolean(settings?.soundEnabled);
   const tGlobalSlider: any = translations[settings.language].globalSlider || {};
   const uploadPhotoAlbum = useAppStore(state => state.uploadPhotoAlbum);
 
@@ -487,6 +493,38 @@ export const GalleryView: React.FC = () => {
                 <Trash2 size={13} />
                 <span>{t.batchDelete} ({selectedAlbumIds.length})</span>
               </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const ids = [...selectedAlbumIds];
+                  for (const aid of ids) {
+                    await setEntityOverride('albums', aid, 'nsfw');
+                  }
+                  clearSelectedAlbums();
+                  addNotification({ type: 'success', title: tSafe.overrideMarkNsfw, message: `${tSafe.overrideSavedToast} (${ids.length})` });
+                }}
+                className="px-3 py-2 rounded-xl bg-amber-600/20 border border-amber-500/40 hover:bg-amber-600/30 text-amber-300 text-xs font-bold flex items-center gap-1.5 transition-all"
+                title={tSafe.overrideMarkNsfw}
+              >
+                <span>{tSafe.overrideMarkNsfw} ({selectedAlbumIds.length})</span>
+              </button>
+              {!safeModeEnabled && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ids = [...selectedAlbumIds];
+                    for (const aid of ids) {
+                      await setEntityOverride('albums', aid, 'sfw');
+                    }
+                    clearSelectedAlbums();
+                    addNotification({ type: 'success', title: tSafe.overrideMarkSafe, message: `${tSafe.overrideSavedToast} (${ids.length})` });
+                  }}
+                  className="px-3 py-2 rounded-xl bg-emerald-600/20 border border-emerald-500/40 hover:bg-emerald-600/30 text-emerald-300 text-xs font-bold flex items-center gap-1.5 transition-all"
+                  title={tSafe.overrideMarkSafe}
+                >
+                  <span>{tSafe.overrideMarkSafe} ({selectedAlbumIds.length})</span>
+                </button>
+              )}
             </div>
           )}
 

@@ -557,6 +557,12 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
                     <Pencil className="w-3.5 h-3.5" />
                     <span>{t.renamePlaylist}</span>
                   </button>
+                  <ContentSafetyMenuItem
+                    entityType="playlists"
+                    entityId={selectedPlaylist.id}
+                    safetyMeta={(selectedPlaylist as any).contentSafety}
+                    variant="pill"
+                  />
                 </>
               )}
 
@@ -917,8 +923,8 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
                               </>
                             ) : (
                               <>
-                                <ContentSafetyBadge entityType="playlists" entityId={playlist.id} />
-                                <ContentSafetyMenuItem entityType="playlists" entityId={playlist.id} variant="icon" />
+                                <ContentSafetyBadge entityType="playlists" entityId={playlist.id} safetyMeta={(playlist as any).contentSafety} />
+                                <ContentSafetyMenuItem entityType="playlists" entityId={playlist.id} safetyMeta={(playlist as any).contentSafety} variant="icon" />
                                 <button
                                   type="button"
                                   onClick={() => {

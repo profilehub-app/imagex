@@ -937,11 +937,30 @@ class VideoService:
         except Exception as e:
             logger.warning(f"[VideoService] Error migrating origins: {e}")
 
+    def _notify_safety_os_reconcile(self) -> None:
+        try:
+            from src.server.content_safety_service import get_content_safety_service
+            safety = get_content_safety_service()
+            if safety.is_enabled():
+                safety.notify_library_changed("videos_mutated")
+        except Exception:
+            pass
+
     def restore_metadata_from_hf(self) -> int:
         """Downloads remote videos_metadata.json from Hugging Face and merges into local metadata."""
         if not cloud_storage.is_connected():
             return 0
         try:
+            from src.server.content_safety_service import get_content_safety_service
+            safety = get_content_safety_service()
+            safe_locked = safety.is_enabled()
+            creator_map = {}
+            if safe_locked:
+                try:
+                    creator_map, _ = self._load_safety_helpers()
+                except Exception:
+                    creator_map = {}
+
             remote_meta = cloud_storage.download_json("metadata/videos_metadata.json")
             if not remote_meta or not isinstance(remote_meta, dict):
                 return 0
@@ -953,6 +972,9 @@ class VideoService:
                 modified = False
                 added = 0
                 for v_id, v_data in remote_meta.items():
+                    if safe_locked and isinstance(v_data, dict):
+                        if safety.classify_video({**v_data, "id": v_id}, creator_folder_map=creator_map).is_nsfw:
+                            continue
                     if v_id not in local_meta:
                         local_meta[v_id] = v_data
                         modified = True
@@ -975,37 +997,53 @@ class VideoService:
             logger.warning(f"[VideoService] Erro ao sincronizar metadados do HF: {e}")
             return 0
 
+    def _sync_pending_local_videos_step(self, *, sleep_between: bool = True):
+        if not cloud_storage.is_connected() or time.time() < cloud_storage._rate_limited_until:
+            return
+        from src.server.content_safety_service import get_content_safety_service
+        safety = get_content_safety_service()
+        safe_locked = safety.is_enabled()
+        creator_map = {}
+        if safe_locked:
+            try:
+                creator_map, _ = self._load_safety_helpers()
+            except Exception:
+                creator_map = {}
+        meta = self._load_metadata()
+        for vid_id, data in list(meta.items()):
+            if time.time() < cloud_storage._rate_limited_until:
+                break
+            if safe_locked and isinstance(data, dict):
+                if safety.classify_video({**data, "id": vid_id}, creator_folder_map=creator_map).is_nsfw:
+                    continue
+            cloud_url = data.get("cloud_url")
+            storage_loc = data.get("storage_location", "render_local")
+            if not cloud_url or storage_loc != "huggingface":
+                rel_path = data.get("rel_path")
+                if rel_path:
+                    local_fpath = os.path.join(self.base_dir, rel_path.replace("/", os.sep))
+                    if os.path.exists(local_fpath):
+                        folder = data.get("folder", "Geral")
+                        filename = os.path.basename(local_fpath)
+                        repo_path = f"videos/{folder}/{filename}"
+                        logger.info(f"[AutoSync] Uploading pending local video to Hugging Face: {filename}")
+                        c_url = cloud_storage.upload_file(local_fpath, repo_path)
+                        if c_url:
+                            meta_cur = self._load_metadata()
+                            if vid_id in meta_cur:
+                                meta_cur[vid_id]["storage_location"] = "huggingface"
+                                meta_cur[vid_id]["cloud_url"] = c_url
+                                self._save_metadata(meta_cur)
+                        if sleep_between:
+                            time.sleep(15)  # Espaçamento seguro entre commits para não estourar taxa
+
     def sync_local_videos_to_cloud(self):
         """Auto-discovers any local videos marked as 'render_local' and uploads them to Hugging Face sequentially."""
         import threading
         def _auto_sync():
             time.sleep(10)  # Aguarda startup completo
             try:
-                if not cloud_storage.is_connected() or time.time() < cloud_storage._rate_limited_until:
-                    return
-                meta = self._load_metadata()
-                for vid_id, data in list(meta.items()):
-                    if time.time() < cloud_storage._rate_limited_until:
-                        break
-                    cloud_url = data.get("cloud_url")
-                    storage_loc = data.get("storage_location", "render_local")
-                    if not cloud_url or storage_loc != "huggingface":
-                        rel_path = data.get("rel_path")
-                        if rel_path:
-                            local_fpath = os.path.join(self.base_dir, rel_path.replace("/", os.sep))
-                            if os.path.exists(local_fpath):
-                                folder = data.get("folder", "Geral")
-                                filename = os.path.basename(local_fpath)
-                                repo_path = f"videos/{folder}/{filename}"
-                                logger.info(f"[AutoSync] Uploading pending local video to Hugging Face: {filename}")
-                                c_url = cloud_storage.upload_file(local_fpath, repo_path)
-                                if c_url:
-                                    meta_cur = self._load_metadata()
-                                    if vid_id in meta_cur:
-                                        meta_cur[vid_id]["storage_location"] = "huggingface"
-                                        meta_cur[vid_id]["cloud_url"] = c_url
-                                        self._save_metadata(meta_cur)
-                                time.sleep(15)  # Espaçamento seguro entre commits para não estourar taxa
+                self._sync_pending_local_videos_step(sleep_between=True)
             except Exception as e:
                 logger.warning(f"[AutoSync] Automatic sync error to HF: {e}")
 
@@ -1361,9 +1399,15 @@ class VideoService:
         if os.path.exists(self.base_dir):
             for entry in os.listdir(self.base_dir):
                 full_path = os.path.join(self.base_dir, entry)
-                if os.path.isdir(full_path) and not entry.startswith("."):
+                if not os.path.isdir(full_path) or entry in (".thumbnails", "__pycache__"):
+                    continue
+                if entry.startswith("."):
+                    if not include_hidden:
+                        continue
+                    clean = _clean_folder_name(entry[1:])
+                else:
                     clean = _clean_folder_name(entry)
-                    candidate_folders.setdefault(_folder_key(clean), []).append(clean)
+                candidate_folders.setdefault(_folder_key(clean), []).append(clean)
 
         for v in meta.values():
             f = v.get("folder")
@@ -1423,11 +1467,29 @@ class VideoService:
         videos = []
 
         for root, dirs, files in os.walk(self.base_dir):
+            if os.path.basename(root) in (".thumbnails", "__pycache__"):
+                continue
             for f in files:
+                if f in (".hidden", ".nomedia"):
+                    continue
                 ext = os.path.splitext(f)[1].lower()
                 if ext in SUPPORTED_EXTENSIONS:
                     full_path = os.path.join(root, f)
-                    rel_path = os.path.relpath(full_path, self.base_dir).replace("\\", "/")
+                    raw_rel = os.path.relpath(full_path, self.base_dir).replace("\\", "/")
+                    raw_parts = raw_rel.split("/")
+                    canon_parts = [p[1:] if p.startswith(".") and p != ".thumbnails" else p for p in raw_parts]
+                    canon_rel = "/".join(canon_parts)
+                    # Resolve back to original un-prefixed rel_path if tracked or present in metadata
+                    if canon_rel != raw_rel:
+                        if self._find_video_id(canon_rel, meta) in meta:
+                            rel_path = canon_rel
+                            canon_fname = canon_parts[-1]
+                        else:
+                            rel_path = raw_rel
+                            canon_fname = f
+                    else:
+                        rel_path = raw_rel
+                        canon_fname = f
                     parts = rel_path.split("/")
                     folder_name = parts[0] if len(parts) > 1 else "Geral"
 
@@ -1450,14 +1512,14 @@ class VideoService:
                     if not entry_meta.get("updated_at"):
                         entry_meta["updated_at"] = updated_at
 
-                    clean_title = entry_meta.get("title") or os.path.splitext(f)[0].replace("_", " ")
+                    clean_title = entry_meta.get("title") or os.path.splitext(canon_fname)[0].replace("_", " ")
                     storage_loc = entry_meta.get("storage_location", "local")
                     if storage_loc == "render_local":
                         storage_loc = "local"
 
                     if _registration_only:
                         videos.append({
-                            "id": vid_id, "title": clean_title, "filename": f,
+                            "id": vid_id, "title": clean_title, "filename": canon_fname,
                             "folder": folder_name, "rel_path": rel_path,
                             "storage_location": storage_loc, "created_at": created_at,
                             "is_favorite": entry_meta.get("is_favorite", False),
@@ -1475,7 +1537,7 @@ class VideoService:
                     videos.append({
                         "id": vid_id,
                         "title": clean_title,
-                        "filename": f,
+                        "filename": canon_fname,
                         "folder": folder_name,
                         "file_size_bytes": size_bytes,
                         "format": ext[1:].upper(),
@@ -1979,6 +2041,8 @@ class VideoService:
                 os.rmdir(folder_path)  # Preserve hidden NSFW files in mixed folders.
             if self._save_metadata(updated_meta) is False:
                 raise OSError("Could not save relocated video metadata")
+            if hasattr(self, "_notify_safety_os_reconcile"):
+                self._notify_safety_os_reconcile()
             return True
         except Exception as e:
             print(f"Error moving videos out of folder: {e}")
@@ -2045,6 +2109,8 @@ class VideoService:
             entry["created_at"] = entry["updated_at"]
         meta[video_id] = entry
         self._save_metadata(meta)
+        if hasattr(self, "_notify_safety_os_reconcile"):
+            self._notify_safety_os_reconcile()
         return self.get_video_by_id(video_id)
 
     def rename_video(self, video_id: str, new_title: str) -> bool:
@@ -2144,6 +2210,8 @@ class VideoService:
                 except Exception:
                     pass
 
+            if hasattr(self, "_notify_safety_os_reconcile"):
+                self._notify_safety_os_reconcile()
             return True
         except Exception as e:
             print(f"Error deleting video {video_id}: {e}")
@@ -2238,6 +2306,7 @@ class VideoService:
             except Exception as te:
                 print(f"[VideoService] Falha ao gerar thumbnail: {te}")
 
+            self._notify_safety_os_reconcile()
             return self.get_video_by_id(vid_id)
         except Exception as e:
             print(f"Error saving uploaded video: {e}")
@@ -2292,6 +2361,7 @@ class VideoService:
             except Exception as te:
                 print(f"[VideoService] Falha ao gerar thumbnail: {te}")
 
+            self._notify_safety_os_reconcile()
             return self.get_video_by_id(vid_id)
         except Exception as e:
             print(f"Error saving uploaded video stream: {e}")
@@ -2366,6 +2436,8 @@ class VideoService:
                     if item:
                         imported.append(item)
 
+        if imported:
+            self._notify_safety_os_reconcile()
         return imported
 
     def open_in_explorer(self, folder: str = "Geral") -> bool:
@@ -2530,9 +2602,21 @@ class VideoService:
 
         self._is_healing = True
         try:
+            from src.server.content_safety_service import get_content_safety_service
+            safety = get_content_safety_service()
+            safe_locked = safety.is_enabled()
+            creator_map = {}
+            if safe_locked:
+                try:
+                    creator_map, _ = self._load_safety_helpers()
+                except Exception:
+                    creator_map = {}
+
             all_vids = self.list_all_videos()
             missing = []
             for v in all_vids:
+                if safe_locked and safety.classify_video(v, creator_folder_map=creator_map).is_nsfw:
+                    continue
                 vid_id = v.get("id")
                 if not vid_id:
                     continue
