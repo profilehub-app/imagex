@@ -316,10 +316,14 @@ class TimelineVideoSaver:
         return None
 
     def statuses(self, urls):
+        safety = get_content_safety_service()
+        safe_locked = safety.is_enabled()
         with self.service._meta_lock:
             metadata = self.read_metadata()
         index = {}
         for video_id, entry in metadata.items():
+            if safe_locked and isinstance(entry, dict) and safety.classify_video(entry).is_nsfw:
+                continue
             try:
                 key = video_identity(entry.get('source_url') or '')
                 if key:
@@ -328,6 +332,9 @@ class TimelineVideoSaver:
                 pass
         result = []
         for url in urls:
+            if safe_locked and safety.classify_url(url, allow_safe_asset_rescue=True).is_nsfw:
+                result.append(None)
+                continue
             try:
                 result.append(index.get(video_identity(url)))
             except (ValueError, TypeError):

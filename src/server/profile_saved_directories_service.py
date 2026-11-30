@@ -26,7 +26,7 @@ def _directory(value):
     return {"id": value["id"], "name": value["name"].strip(), "url": url, "pinned": value.get("pinned") is True}
 
 
-def load_saved_directories():
+def load_saved_directories(*, include_hidden: bool = False):
     with _lock:
         if not DIRECTORIES_FILE.exists():
             return []
@@ -34,7 +34,27 @@ def load_saved_directories():
         data = json.loads(DIRECTORIES_FILE.read_text(encoding="utf-8"))
         if not isinstance(data, list):
             raise ValueError("Saved directories file is invalid")
-        return data
+        if include_hidden:
+            return data
+        from .content_safety_service import get_content_safety_service
+        safety = get_content_safety_service()
+        if safety.is_enabled():
+            return [d for d in data if isinstance(d, dict) and not safety.classify_directory(d).is_nsfw]
+        out = []
+        for d in data:
+            if not isinstance(d, dict):
+                continue
+            v = safety.classify_directory(d)
+            out.append({
+                **d,
+                "contentSafety": {
+                    "isNsfw": bool(v.is_nsfw),
+                    "override": v.explicit_state,
+                    "reason": v.reason,
+                    "source": v.source,
+                },
+            })
+        return out
 
 
 def get_saved_directories_state():
@@ -43,14 +63,22 @@ def get_saved_directories_state():
 
 
 def set_saved_directory(item, removed=False):
+    from .content_safety_service import SafeModeBlockedError, get_content_safety_service
+
     entry = _directory(item)
+    safety = get_content_safety_service()
     with _lock:
-        current = load_saved_directories()
+        current = load_saved_directories(include_hidden=True)
+        if safety.is_enabled():
+            existing = next((v for v in current if v.get("id") == entry["id"]), None)
+            if safety.classify_directory(existing or entry).is_nsfw:
+                safety._emit_blocked_event("directory_nsfw", "saved_directory")
+                raise SafeModeBlockedError("directory_nsfw")
         if removed:
             result = [value for value in current if value.get("id") != entry["id"]]
         else:
             if any(value.get("id") != entry["id"] and _directory(value)["url"] == entry["url"] for value in current):
-                return {"directories": current}
+                return {"directories": load_saved_directories()}
             found = any(value.get("id") == entry["id"] for value in current)
             result = [{**value, **entry} if value.get("id") == entry["id"] else value for value in current] if found else [*current, entry]
         DIRECTORIES_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -64,4 +92,4 @@ def set_saved_directory(item, removed=False):
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
-        return {"directories": result}
+        return {"directories": load_saved_directories()}

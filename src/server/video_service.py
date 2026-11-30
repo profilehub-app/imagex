@@ -215,7 +215,7 @@ def generate_thumbnail_ffmpeg(video_path: str, thumb_path: str, timestamp_sec: O
         if best_temp_path and os.path.exists(best_temp_path):
             if os.path.exists(thumb_path):
                 try:
-                    from .os_file_hider import clear_os_hidden_before_write
+                    from src.server.os_file_hider import clear_os_hidden_before_write
                     clear_os_hidden_before_write(thumb_path)
                     os.remove(thumb_path)
                 except Exception:
@@ -313,7 +313,7 @@ def generate_thumbnail_remote_ffmpeg(
         if best_temp_path and os.path.exists(best_temp_path):
             if os.path.exists(thumb_path):
                 try:
-                    from .os_file_hider import clear_os_hidden_before_write
+                    from src.server.os_file_hider import clear_os_hidden_before_write
                     clear_os_hidden_before_write(thumb_path)
                     os.remove(thumb_path)
                 except Exception:
@@ -1100,7 +1100,7 @@ class VideoService:
                 with open(tmp_path, "w", encoding="utf-8") as fp:
                     json.dump(data, fp, indent=2, ensure_ascii=False)
                 try:
-                    from .os_file_hider import clear_os_hidden_before_write
+                    from src.server.os_file_hider import clear_os_hidden_before_write
                     clear_os_hidden_before_write(self.metadata_file)
                 except Exception:
                     pass
@@ -1287,15 +1287,52 @@ class VideoService:
             self._save_metadata(meta)
             return vid_id
 
-    def list_folders(self, all_videos: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    def _load_safety_helpers(self):
+        creator_map: Dict[str, str] = {}
+        try:
+            import sqlite3
+            db_path = os.path.join(os.path.dirname(self.base_dir), "profile-hub-execution", "timeline-folders.sqlite3")
+            if os.path.exists(db_path):
+                with sqlite3.connect(db_path) as con:
+                    for folder_name, profile_url in con.execute("SELECT folder, profile FROM folders"):
+                        if folder_name and profile_url:
+                            creator_map[str(folder_name).strip().casefold()] = str(profile_url).strip()
+        except Exception:
+            pass
+        fav_profiles: List[Dict[str, Any]] = []
+        try:
+            from src.server import profile_favorites_service
+            raw_favs = profile_favorites_service.load_favorite_profiles(include_hidden=True)
+            if isinstance(raw_favs, list):
+                fav_profiles = raw_favs
+        except Exception:
+            pass
+        return creator_map, fav_profiles
+
+    @staticmethod
+    def _verdict_payload(verdict) -> Dict[str, Any]:
+        return {
+            "isNsfw": bool(verdict.is_nsfw),
+            "override": verdict.explicit_state,
+            "reason": verdict.reason,
+            "source": verdict.source,
+        }
+
+    def list_folders(self, all_videos: Optional[List[Dict[str, Any]]] = None, *, include_hidden: bool = False) -> List[Dict[str, Any]]:
         """Lists all physical and metadata folders, properly counting both local and HF cloud videos, deduplicating phantom variants."""
         import unicodedata
+        from src.server.content_safety_service import get_content_safety_service
+
+        safety = get_content_safety_service()
+        safe_locked = safety.is_enabled() and not include_hidden
+        creator_map, fav_profiles = self._load_safety_helpers()
+
         default_geral = os.path.join(self.base_dir, "Geral")
         os.makedirs(default_geral, exist_ok=True)
 
         meta = self._load_metadata()
         if all_videos is None:
-            all_videos = self.list_all_videos()
+            all_videos = self.list_all_videos(include_hidden=include_hidden)
 
         def _clean_folder_name(name: str) -> str:
             if not name:
@@ -1309,6 +1346,12 @@ class VideoService:
             n = unicodedata.normalize("NFKD", name)
             n = "".join(c for c in n if not unicodedata.combining(c))
             return n.strip(" -").lower() or "geral"
+
+        raw_videos_by_key: Dict[str, List[Dict[str, Any]]] = {}
+        for v in meta.values():
+            if isinstance(v, dict):
+                fk = _folder_key(str(v.get("folder") or "Extraídos"))
+                raw_videos_by_key.setdefault(fk, []).append(v)
 
         # Coletar candidatos de pastas do disco e metadata
         candidate_folders: Dict[str, List[str]] = {}
@@ -1347,22 +1390,34 @@ class VideoService:
                 # Se não há vídeos, usar a variante original mais limpa
                 canonical_name = variants[0]
 
+            f_verdict = safety.classify_video_folder(
+                canonical_name,
+                raw_videos_by_key.get(key, []),
+                creator_folder_map=creator_map,
+                favorite_profiles=fav_profiles,
+            )
+            if safe_locked and str(canonical_name).casefold() != "geral" and f_verdict.is_nsfw:
+                continue
+
             # Garantir pasta física no disco com o nome canônico
             if canonical_name:
                 os.makedirs(os.path.join(self.base_dir, canonical_name), exist_ok=True)
 
-            folders.append({
+            item: Dict[str, Any] = {
                 "id": canonical_name,
                 "name": canonical_name,
                 "video_count": len(vids_in_folder),
-                "total_size_bytes": total_bytes
-            })
+                "total_size_bytes": total_bytes,
+            }
+            if not safety.is_enabled():
+                item["contentSafety"] = self._verdict_payload(f_verdict)
+            folders.append(item)
 
         # Ordenar: Geral primeiro se tiver vídeos ou por ordem alfabética
         folders.sort(key=lambda x: (x["name"] != "Geral", x["name"]))
         return folders
 
-    def list_all_videos(self, *, _registration_only: bool = False) -> List[Dict[str, Any]]:
+    def list_all_videos(self, *, _registration_only: bool = False, include_hidden: bool = False) -> List[Dict[str, Any]]:
         """Scans all folders for video files and merges with saved metadata."""
         meta = self._load_metadata()
         videos = []
@@ -1534,6 +1589,19 @@ class VideoService:
 
         # Sort newest first
         videos.sort(key=lambda v: v.get("created_at", ""), reverse=True)
+        from src.server.content_safety_service import get_content_safety_service
+        safety = get_content_safety_service()
+        creator_map, _ = self._load_safety_helpers()
+        if safety.is_enabled() and not include_hidden:
+            return [
+                v for v in videos
+                if not safety.classify_video(v, creator_folder_map=creator_map).is_nsfw
+            ]
+        if not safety.is_enabled():
+            for v in videos:
+                v["contentSafety"] = self._verdict_payload(
+                    safety.classify_video(v, creator_folder_map=creator_map)
+                )
         return videos
 
     def get_video_by_id(self, video_id: str) -> Optional[Dict[str, Any]]:
@@ -1563,7 +1631,7 @@ class VideoService:
 
             exists = os.path.exists(full_path) if (full_path and not is_remote_stream) else False
             dur = entry.get("duration_seconds") or 0.0
-            return {
+            payload = {
                 "id": video_id,
                 "title": entry.get("title") or entry.get("filename", "").replace("_", " "),
                 "filename": entry.get("filename") or os.path.basename(rel_path),
@@ -1598,9 +1666,17 @@ class VideoService:
                 "stream_error": entry.get("stream_error"),
                 "full_path": full_path if exists else None
             }
+            from src.server.content_safety_service import get_content_safety_service
+            safety = get_content_safety_service()
+            if not safety.is_enabled():
+                creator_map, _ = self._load_safety_helpers()
+                payload["contentSafety"] = self._verdict_payload(
+                    safety.classify_video(payload, creator_folder_map=creator_map)
+                )
+            return payload
 
         # Fallback to list_all_videos only if not in metadata
-        for v in self.list_all_videos():
+        for v in self.list_all_videos(include_hidden=True):
             if v["id"] == video_id:
                 full_path = os.path.join(self.base_dir, v["rel_path"].replace("/", os.sep))
                 v["full_path"] = full_path if os.path.exists(full_path) else None
@@ -1682,19 +1758,118 @@ class VideoService:
         os.makedirs(target_path, exist_ok=True)
         return True
 
+    def _partition_folder_safety(self, folder_name: str, meta: Dict[str, Any]):
+        from src.server.content_safety_service import get_content_safety_service
+
+        safety = get_content_safety_service()
+        creator_map, fav_profiles = self._load_safety_helpers()
+        folder_path = os.path.join(self.base_dir, folder_name)
+        prefix = folder_name + "/"
+
+        matching_meta: Dict[str, Dict[str, Any]] = {}
+        rel_to_vid: Dict[str, str] = {}
+        for vid_id, v in meta.items():
+            if not isinstance(v, dict):
+                continue
+            rp = str(v.get("rel_path") or "").replace("\\", "/")
+            f_curr = str(v.get("folder") or "")
+            if rp.startswith(prefix) or f_curr == folder_name:
+                matching_meta[vid_id] = v
+                if rp:
+                    rel_to_vid[os.path.normcase(rp)] = vid_id
+
+        sfw_ids: set[str] = set()
+        nsfw_ids: set[str] = set()
+        for vid_id, v in matching_meta.items():
+            if safety.classify_video(v, creator_folder_map=creator_map).is_nsfw:
+                nsfw_ids.add(vid_id)
+            else:
+                sfw_ids.add(vid_id)
+
+        physical_files: List[str] = []
+        if os.path.exists(folder_path) and os.path.isdir(folder_path):
+            physical_files = [os.path.join(folder_path, name) for name in os.listdir(folder_path)]
+
+        sfw_files: List[str] = []
+        nsfw_files: List[str] = []
+        for path in physical_files:
+            if not os.path.isfile(path):
+                sfw_files.append(path)
+                continue
+            rel = os.path.relpath(path, self.base_dir).replace("\\", "/")
+            matched_vid = rel_to_vid.get(os.path.normcase(rel))
+            if matched_vid is not None:
+                if matched_vid in nsfw_ids:
+                    nsfw_files.append(path)
+                else:
+                    sfw_files.append(path)
+            else:
+                synth = {
+                    "folder": folder_name,
+                    "title": os.path.splitext(os.path.basename(path))[0],
+                    "rel_path": rel,
+                }
+                if safety.classify_video(synth, creator_folder_map=creator_map).is_nsfw:
+                    nsfw_files.append(path)
+                else:
+                    sfw_files.append(path)
+
+        folder_verdict = safety.classify_video_folder(
+            folder_name,
+            list(matching_meta.values()),
+            creator_folder_map=creator_map,
+            favorite_profiles=fav_profiles,
+        )
+        return safety, folder_verdict, sfw_ids, nsfw_ids, sfw_files, nsfw_files
+
     def rename_folder(self, old_name: str, new_name: str) -> bool:
         """Renames a folder on disk and updates metadata paths while preserving video IDs."""
+        from src.server.content_safety_service import SafeModeLockedError
+        from src.server.os_file_hider import clear_os_hidden_before_write
+
         clean_new = sanitize_folder_name(new_name, default="")
         if not clean_new or clean_new == old_name:
             return False
 
         old_path = os.path.join(self.base_dir, old_name)
         new_path = os.path.join(self.base_dir, clean_new)
+        meta = self._load_metadata()
+        safety, folder_verdict, sfw_ids, nsfw_ids, sfw_files, nsfw_files = self._partition_folder_safety(old_name, meta)
+        has_nsfw = bool(nsfw_ids or nsfw_files or folder_verdict.is_nsfw)
+        has_sfw = bool(sfw_ids or sfw_files)
+
+        if safety.is_enabled() and has_nsfw:
+            if not has_sfw or folder_verdict.is_nsfw:
+                raise SafeModeLockedError("video_folder_locked")
+            if safety.get_policies().mixed_container_delete_policy == "block_while_locked":
+                raise SafeModeLockedError("mixed_container_locked")
+            # Mixed folder under preserve_hidden: move ONLY visible SFW items to new_name
+            if any(not os.path.isfile(path) for path in sfw_files):
+                return False
+            os.makedirs(new_path, exist_ok=True)
+            relocated: Dict[str, str] = {}
+            for src_file in sfw_files:
+                dst_file = os.path.join(new_path, os.path.basename(src_file))
+                clear_os_hidden_before_write(src_file)
+                shutil.move(src_file, dst_file)
+                old_rel = os.path.relpath(src_file, self.base_dir).replace("\\", "/")
+                relocated[old_rel] = os.path.relpath(dst_file, self.base_dir).replace("\\", "/")
+            now_ts = time.strftime("%Y-%m-%d %H:%M:%S")
+            for vid_id in sfw_ids:
+                v = meta.get(vid_id)
+                if not isinstance(v, dict):
+                    continue
+                rp = str(v.get("rel_path") or "").replace("\\", "/")
+                fname = os.path.basename(rp) if rp else f"{v.get('title', 'video')}.mp4"
+                v["rel_path"] = relocated.get(rp, f"{clean_new}/{fname}")
+                v["folder"] = clean_new
+                v["updated_at"] = now_ts
+            self._save_metadata(meta)
+            return True
 
         # Se a pasta antiga existir fisicamente, renomeia; se não, cria a nova
         if os.path.exists(old_path):
             try:
-                from .os_file_hider import clear_os_hidden_before_write
                 clear_os_hidden_before_write(old_path)
                 os.rename(old_path, new_path)
             except Exception as e:
@@ -1704,7 +1879,6 @@ class VideoService:
             os.makedirs(new_path, exist_ok=True)
 
         # Update metadata paths preserving IDs for both local and stream videos
-        meta = self._load_metadata()
         now_ts = time.strftime("%Y-%m-%d %H:%M:%S")
         for vid_id, v in meta.items():
             rp = v.get("rel_path", "")
@@ -1715,16 +1889,36 @@ class VideoService:
                 v["folder"] = clean_new
                 v["updated_at"] = now_ts
         self._save_metadata(meta)
+        safety.migrate_folder_override("videoFolders", old_name, clean_new)
         return True
 
     def delete_folder(self, folder_name: str) -> bool:
         """Deletes a folder from disk. Videos inside are moved to 'Geral' to prevent data loss."""
+        from src.server.content_safety_service import SafeModeLockedError, get_content_safety_service
+        from src.server.os_file_hider import clear_os_hidden_before_write
+
         if folder_name.casefold() == "geral":
             return False  # Cannot delete default folder
 
         folder_path = os.path.join(self.base_dir, folder_name)
         geral_path = os.path.join(self.base_dir, "Geral")
         meta = self._load_metadata()
+        safety = get_content_safety_service()
+        sfw_ids: set[str] = set()
+        sfw_files: List[str] = []
+
+        preserve_hidden_mixed = False
+        if safety.is_enabled():
+            _, folder_verdict, sfw_ids, nsfw_ids, sfw_files, nsfw_files = self._partition_folder_safety(folder_name, meta)
+            has_nsfw = bool(nsfw_ids or nsfw_files or folder_verdict.is_nsfw)
+            has_sfw = bool(sfw_ids or sfw_files)
+            if has_nsfw:
+                if not has_sfw or folder_verdict.is_nsfw:
+                    raise SafeModeLockedError("video_folder_locked")
+                if safety.get_policies().mixed_container_delete_policy == "block_while_locked":
+                    raise SafeModeLockedError("mixed_container_locked")
+                preserve_hidden_mixed = True
+
         updated_meta = {vid_id: dict(value) for vid_id, value in meta.items()}
         moved_files = []
         relocated = {}
@@ -1748,14 +1942,15 @@ class VideoService:
         try:
             os.makedirs(geral_path, exist_ok=True)
             if os.path.exists(folder_path):
-                files = [os.path.join(folder_path, name) for name in os.listdir(folder_path)]
+                files = list(sfw_files) if preserve_hidden_mixed else [
+                    os.path.join(folder_path, name) for name in os.listdir(folder_path)
+                ]
                 # Never recursively remove unexpected subfolders or their contents.
                 if any(not os.path.isfile(path) for path in files):
                     return False
                 for src_file in files:
                     dst_file = available_destination(os.path.basename(src_file))
                     try:
-                        from .os_file_hider import clear_os_hidden_before_write
                         clear_os_hidden_before_write(src_file)
                     except Exception:
                         pass
@@ -1765,7 +1960,9 @@ class VideoService:
                     relocated[old_rel] = os.path.relpath(dst_file, self.base_dir).replace("\\", "/")
 
             now_ts = time.strftime("%Y-%m-%d %H:%M:%S")
-            for value in updated_meta.values():
+            for vid_id, value in updated_meta.items():
+                if preserve_hidden_mixed and vid_id not in sfw_ids:
+                    continue
                 rel_path = value.get("rel_path", "").replace("\\", "/")
                 if rel_path.startswith(folder_name + "/") or value.get("folder") == folder_name:
                     if rel_path in relocated:
@@ -1778,8 +1975,8 @@ class VideoService:
                     value["folder"] = "Geral"
                     value["updated_at"] = now_ts
 
-            if os.path.exists(folder_path):
-                os.rmdir(folder_path)  # Fails safely if any file was left behind.
+            if os.path.exists(folder_path) and not os.listdir(folder_path):
+                os.rmdir(folder_path)  # Preserve hidden NSFW files in mixed folders.
             if self._save_metadata(updated_meta) is False:
                 raise OSError("Could not save relocated video metadata")
             return True
@@ -1827,7 +2024,7 @@ class VideoService:
                 base, ext = os.path.splitext(filename)
                 dst_path = os.path.join(dst_folder_path, f"{base}_{int(time.time())}{ext}")
             try:
-                from .os_file_hider import clear_os_hidden_before_write
+                from src.server.os_file_hider import clear_os_hidden_before_write
                 clear_os_hidden_before_write(src_path)
                 shutil.move(src_path, dst_path)
                 new_rel = os.path.relpath(dst_path, self.base_dir).replace("\\", "/")
@@ -1900,7 +2097,7 @@ class VideoService:
         try:
             if file_path and os.path.exists(file_path):
                 try:
-                    from .os_file_hider import clear_os_hidden_before_write
+                    from src.server.os_file_hider import clear_os_hidden_before_write
                     clear_os_hidden_before_write(file_path)
                 except Exception:
                     pass
@@ -1941,7 +2138,7 @@ class VideoService:
             thumb_path = os.path.join(self.thumbnails_dir, f"{video_id}.jpg")
             if os.path.exists(thumb_path):
                 try:
-                    from .os_file_hider import clear_os_hidden_before_write
+                    from src.server.os_file_hider import clear_os_hidden_before_write
                     clear_os_hidden_before_write(thumb_path)
                     os.remove(thumb_path)
                 except Exception:
@@ -2173,6 +2370,14 @@ class VideoService:
 
     def open_in_explorer(self, folder: str = "Geral") -> bool:
         """Opens target video folder in Windows Explorer."""
+        from src.server.content_safety_service import SafeModeBlockedError
+
+        meta = self._load_metadata()
+        safety, folder_verdict, _, nsfw_ids, _, nsfw_files = self._partition_folder_safety(folder, meta)
+        if safety.is_enabled() and (folder_verdict.is_nsfw or nsfw_ids or nsfw_files):
+            safety._emit_blocked_event("folder_has_hidden_nsfw", "explorer")
+            raise SafeModeBlockedError("folder_has_hidden_nsfw", "Cannot open folder containing hidden items while Safe Mode is active.")
+
         target_dir = os.path.join(self.base_dir, folder)
         os.makedirs(target_dir, exist_ok=True)
         if sys.platform == "win32":

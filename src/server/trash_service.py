@@ -11,6 +11,7 @@ import json
 import time
 import threading
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Dict, Any, List, Optional
 
 # Determina a pasta raiz garantindo funcionamento dentro do executável (.exe) ou script Python
@@ -79,7 +80,7 @@ class TrashService:
         try:
             os.makedirs(os.path.dirname(self.trash_meta_file), exist_ok=True)
             try:
-                from .os_file_hider import clear_os_hidden_before_write
+                from src.server.os_file_hider import clear_os_hidden_before_write
                 clear_os_hidden_before_write(self.trash_meta_file)
             except Exception:
                 pass
@@ -111,11 +112,35 @@ class TrashService:
             print(f"[TrashService] Error syncing trash with HF: {e}")
         return True
 
-    def list_all_items(self) -> List[Dict[str, Any]]:
+    def list_all_items(self, *, include_hidden: bool = False) -> List[Dict[str, Any]]:
         """Returns all items in the trash sorted newest deletion first."""
+        from src.server.content_safety_service import get_content_safety_service
+
+        safety = get_content_safety_service()
         meta = self._load_meta()
         items = list(meta.values())
         items.sort(key=lambda x: x.get("deleted_at", ""), reverse=True)
+        trash_albums_dir = Path(self.trash_albums_dir)
+        if safety.is_enabled() and not include_hidden:
+            return [
+                item
+                for item in items
+                if not safety.classify_trash_item(item, trash_albums_dir=trash_albums_dir).is_nsfw
+            ]
+        if not safety.is_enabled():
+            annotated: List[Dict[str, Any]] = []
+            for item in items:
+                verdict = safety.classify_trash_item(item, trash_albums_dir=trash_albums_dir)
+                annotated.append({
+                    **item,
+                    "contentSafety": {
+                        "isNsfw": bool(verdict.is_nsfw),
+                        "override": verdict.explicit_state,
+                        "reason": verdict.reason,
+                        "source": verdict.source,
+                    },
+                })
+            return annotated
         return items
 
     def get_stats(self) -> Dict[str, Any]:
@@ -159,7 +184,7 @@ class TrashService:
             if os.path.exists(dst_path):
                 return None
             try:
-                from .os_file_hider import clear_os_hidden_before_write
+                from src.server.os_file_hider import clear_os_hidden_before_write
                 clear_os_hidden_before_write(src_path)
                 shutil.move(src_path, dst_path)
             except Exception as e:
@@ -293,7 +318,7 @@ class TrashService:
         meta = self._load_meta()
         meta[trash_id] = item
         try:
-            from .os_file_hider import clear_os_hidden_before_write
+            from src.server.os_file_hider import clear_os_hidden_before_write
             clear_os_hidden_before_write(src_path)
             shutil.move(src_path, dst_path)
         except Exception as e:
@@ -362,6 +387,13 @@ class TrashService:
         if not item:
             return None
 
+        from src.server.content_safety_service import SafeModeBlockedError, get_content_safety_service
+        safety = get_content_safety_service()
+        if safety.is_enabled():
+            if safety.classify_trash_item(item, trash_albums_dir=Path(self.trash_albums_dir)).is_nsfw:
+                safety._emit_blocked_event("trash_item_nsfw", "trash")
+                raise SafeModeBlockedError("trash_item_nsfw")
+
         item_type = item.get("type")
         item_meta = item.get("metadata", {})
         restored_album_paths = None
@@ -380,7 +412,7 @@ class TrashService:
 
             if src_path and os.path.exists(src_path) and dst_path:
                 try:
-                    from .os_file_hider import clear_os_hidden_before_write
+                    from src.server.os_file_hider import clear_os_hidden_before_write
                     clear_os_hidden_before_write(src_path)
                     shutil.move(src_path, dst_path)
                 except Exception as e:
@@ -435,7 +467,7 @@ class TrashService:
             if not os.path.isfile(src_path) or os.path.exists(dst_path):
                 return None
             try:
-                from .os_file_hider import clear_os_hidden_before_write
+                from src.server.os_file_hider import clear_os_hidden_before_write
                 clear_os_hidden_before_write(src_path)
                 shutil.move(src_path, dst_path)
                 restored_album_paths = (src_path, dst_path)
@@ -483,7 +515,7 @@ class TrashService:
                                 alb["metadata"]["updated_at"] = now_ts
                             tmp_path = f"{album_path}.{os.getpid()}.{threading.get_ident()}.tmp"
                             try:
-                                from .os_file_hider import clear_os_hidden_before_write
+                                from src.server.os_file_hider import clear_os_hidden_before_write
                                 clear_os_hidden_before_write(album_path)
                                 with open(tmp_path, "w", encoding="utf-8") as f:
                                     json.dump(alb, f, indent=2, ensure_ascii=False)
@@ -529,6 +561,13 @@ class TrashService:
         if not item:
             return False
 
+        from src.server.content_safety_service import SafeModeBlockedError, get_content_safety_service
+        safety = get_content_safety_service()
+        if safety.is_enabled():
+            if safety.classify_trash_item(item, trash_albums_dir=Path(self.trash_albums_dir)).is_nsfw:
+                safety._emit_blocked_event("trash_item_nsfw", "trash")
+                raise SafeModeBlockedError("trash_item_nsfw")
+
         item_type = item.get("type")
         item_meta = item.get("metadata", {})
 
@@ -539,7 +578,7 @@ class TrashService:
                 vpath = os.path.join(self.trash_videos_dir, trash_filename)
                 if os.path.exists(vpath):
                     try:
-                        from .os_file_hider import clear_os_hidden_before_write
+                        from src.server.os_file_hider import clear_os_hidden_before_write
                         clear_os_hidden_before_write(vpath)
                         os.remove(vpath)
                     except Exception as e:
@@ -576,7 +615,7 @@ class TrashService:
                 apath = os.path.join(self.trash_albums_dir, f"{session_id}.json")
                 if os.path.exists(apath):
                     try:
-                        from .os_file_hider import clear_os_hidden_before_write
+                        from src.server.os_file_hider import clear_os_hidden_before_write
                         clear_os_hidden_before_write(apath)
                         os.remove(apath)
                     except Exception as e:
@@ -604,9 +643,22 @@ class TrashService:
         return deleted
 
     def empty_trash(self) -> Dict[str, Any]:
-        """Completely empties all items in the Trash Bin permanently (local and Hugging Face cloud)."""
+        """Completely empties visible items in the Trash Bin permanently, preserving hidden items while Safe Mode is active."""
+        from src.server.content_safety_service import get_content_safety_service
+
+        safety = get_content_safety_service()
+        safe_locked = safety.is_enabled()
         meta = self._load_meta()
-        trash_ids = list(meta.keys())
+        trash_albums_dir = Path(self.trash_albums_dir)
+        if safe_locked:
+            trash_ids = [
+                tid
+                for tid, entry in meta.items()
+                if not safety.classify_trash_item(entry, trash_albums_dir=trash_albums_dir).is_nsfw
+            ]
+        else:
+            trash_ids = list(meta.keys())
+
         total_items = len(trash_ids)
 
         for tid in trash_ids:
@@ -615,7 +667,15 @@ class TrashService:
             except Exception as e:
                 print(f"[TrashService] Erro ao deletar permanentemente item {tid}: {e}")
 
-        # Clear any remaining files in trash directories
+        if safe_locked:
+            return {
+                "success": True,
+                "items_purged": total_items,
+                "preserved_hidden": True,
+                "message": "Visible trash items emptied successfully",
+            }
+
+        # Clear any remaining files in trash directories (unlocked only)
         if os.path.exists(self.trash_videos_dir):
             for f in os.listdir(self.trash_videos_dir):
                 fp = os.path.join(self.trash_videos_dir, f)

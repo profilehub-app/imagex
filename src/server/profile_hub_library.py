@@ -262,10 +262,63 @@ def _legacy_video_to_library_item(raw: Dict[str, Any]) -> Optional[Dict[str, Any
         return None
 
 
+def _verdict_payload(verdict) -> Dict[str, Any]:
+    return {
+        "isNsfw": bool(verdict.is_nsfw),
+        "override": verdict.explicit_state,
+        "reason": verdict.reason,
+        "source": verdict.source,
+    }
+
+
+def _filter_items(items: List[Dict[str, Any]], safety) -> List[Dict[str, Any]]:
+    safe_locked = safety.is_enabled()
+    out: List[Dict[str, Any]] = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        v = safety.classify_library_item(it)
+        if safe_locked:
+            if v.is_nsfw:
+                continue
+            out.append(dict(it))
+        else:
+            out.append({**it, "contentSafety": _verdict_payload(v)})
+    return out
+
+
+def _filter_playlist_single(playlist: Dict[str, Any], safety) -> Optional[Dict[str, Any]]:
+    verdict, visible_items, safe_cover = safety.classify_playlist(playlist)
+    if safety.is_enabled():
+        if verdict.is_nsfw:
+            return None
+        return {
+            **playlist,
+            "items": [dict(it) for it in visible_items],
+            "coverUrl": safe_cover or "",
+        }
+    return {
+        **playlist,
+        "items": _filter_items(playlist.get("items") or [], safety),
+        "contentSafety": _verdict_payload(verdict),
+    }
+
+
+def _filter_playlists(playlists: List[Dict[str, Any]], safety) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for pl in playlists:
+        if not isinstance(pl, dict):
+            continue
+        filtered = _filter_playlist_single(pl, safety)
+        if filtered is not None:
+            out.append(filtered)
+    return out
+
+
 def _merged_favorites_locked() -> List[Dict[str, Any]]:
     items = [entry for entry in _load_json_list(FAVORITE_MEDIA_FILE, strict=True) if entry.get("kind") in ALLOWED_FAVORITE_MEDIA_KINDS]
     seen_keys = {entry.get("key") for entry in items if entry.get("key")}
-    for legacy in legacy_video_favorites.load_favorite_videos():
+    for legacy in legacy_video_favorites.load_favorite_videos(include_hidden=True):
         converted = _legacy_video_to_library_item(legacy)
         if converted and converted["key"] not in seen_keys:
             items.append(converted)
@@ -274,24 +327,43 @@ def _merged_favorites_locked() -> List[Dict[str, Any]]:
 
 
 @_locked
-def get_library_state() -> Dict[str, Any]:
+def get_library_state(*, include_hidden: bool = False) -> Dict[str, Any]:
+    raw_history = _load_json_list(WATCH_HISTORY_FILE, strict=True)
+    raw_liked = _load_json_list(LIKED_MEDIA_FILE, strict=True)
+    raw_favorites = _merged_favorites_locked()
+    raw_playlists = _load_json_list(PLAYLISTS_FILE, strict=True)
+    if include_hidden:
+        return {
+            "history": raw_history,
+            "liked": raw_liked,
+            "favorites": raw_favorites,
+            "playlists": raw_playlists,
+        }
+    from .content_safety_service import get_content_safety_service
+    safety = get_content_safety_service()
     return {
-        "history": _load_json_list(WATCH_HISTORY_FILE, strict=True),
-        "liked": _load_json_list(LIKED_MEDIA_FILE, strict=True),
-        "favorites": _merged_favorites_locked(),
-        "playlists": _load_json_list(PLAYLISTS_FILE, strict=True),
+        "history": _filter_items(raw_history, safety),
+        "liked": _filter_items(raw_liked, safety),
+        "favorites": _filter_items(raw_favorites, safety),
+        "playlists": _filter_playlists(raw_playlists, safety),
     }
 
 
 @_locked
 def record_watch_history(raw_item: Dict[str, Any], *, enrich_only: bool = False) -> List[Dict[str, Any]]:
+    from .content_safety_service import SafeModeBlockedError, get_content_safety_service
+
+    safety = get_content_safety_service()
     history = _load_json_list(WATCH_HISTORY_FILE, strict=True)
     incoming_key = canonical_media_key(raw_item)
     if not incoming_key:
         raise ValueError("Watch history item requires id or sourceUrl")
     existing_idx = next((idx for idx, entry in enumerate(history) if entry.get("key") == incoming_key), -1)
+    if safety.is_enabled() and isinstance(raw_item, dict) and safety.classify_library_item(raw_item).is_nsfw:
+        safety._emit_blocked_event("history_item_nsfw", "library")
+        raise SafeModeBlockedError("history_item_nsfw")
     if enrich_only and existing_idx < 0:
-        return history
+        return _filter_items(history, safety)
     if enrich_only and existing_idx >= 0:
         existing = history[existing_idx]
         merged = _normalize_media_item(raw_item, existing=existing)
@@ -299,7 +371,7 @@ def record_watch_history(raw_item: Dict[str, Any], *, enrich_only: bool = False)
         merged["watchCount"] = max(1, int(existing.get("watchCount") or 1))
         history[existing_idx] = merged
         _save_json_list(WATCH_HISTORY_FILE, history)
-        return history
+        return _filter_items(history, safety)
     existing = history.pop(existing_idx) if existing_idx >= 0 else None
     merged = _normalize_media_item(raw_item, existing=existing)
     now_ms = int(time.time() * 1000)
@@ -309,52 +381,81 @@ def record_watch_history(raw_item: Dict[str, Any], *, enrich_only: bool = False)
     if len(history) > MAX_WATCH_HISTORY:
         history = history[:MAX_WATCH_HISTORY]
     _save_json_list(WATCH_HISTORY_FILE, history)
-    return history
+    return _filter_items(history, safety)
 
 
 @_locked
 def remove_watch_history_item(item_key: str) -> List[Dict[str, Any]]:
+    from .content_safety_service import SafeModeBlockedError, get_content_safety_service
+
+    safety = get_content_safety_service()
     clean = _clean_str(item_key, 128)
     history = _load_json_list(WATCH_HISTORY_FILE, strict=True)
+    if safety.is_enabled():
+        for entry in history:
+            if (entry.get("key") == clean or entry.get("id") == clean) and safety.classify_library_item(entry).is_nsfw:
+                safety._emit_blocked_event("history_item_nsfw", "library")
+                raise SafeModeBlockedError("history_item_nsfw")
     next_history = [entry for entry in history if entry.get("key") != clean and entry.get("id") != clean]
     if len(next_history) != len(history):
         _save_json_list(WATCH_HISTORY_FILE, next_history)
-    return next_history
+    return _filter_items(next_history, safety)
 
 
 @_locked
 def clear_watch_history() -> List[Dict[str, Any]]:
-    _load_json_list(WATCH_HISTORY_FILE, strict=True)
+    from .content_safety_service import get_content_safety_service
+
+    safety = get_content_safety_service()
+    history = _load_json_list(WATCH_HISTORY_FILE, strict=True)
+    if safety.is_enabled():
+        preserved = [entry for entry in history if safety.classify_library_item(entry).is_nsfw]
+        _save_json_list(WATCH_HISTORY_FILE, preserved)
+        return []
     _save_json_list(WATCH_HISTORY_FILE, [])
     return []
 
 
 @_locked
 def set_liked_media(raw_item: Dict[str, Any], liked: bool) -> Dict[str, Any]:
+    from .content_safety_service import SafeModeBlockedError, get_content_safety_service
+
     if not isinstance(liked, bool):
         raise ValueError("liked boolean is required")
+    safety = get_content_safety_service()
     items = _load_json_list(LIKED_MEDIA_FILE, strict=True)
     key = canonical_media_key(raw_item)
     if not key:
         raise ValueError("Media item requires id or sourceUrl")
     existing_idx = next((idx for idx, entry in enumerate(items) if entry.get("key") == key), -1)
+    if safety.is_enabled():
+        target = raw_item if isinstance(raw_item, dict) else {}
+        existing_entry = items[existing_idx] if existing_idx >= 0 else None
+        if safety.classify_library_item(target).is_nsfw or (existing_entry and safety.classify_library_item(existing_entry).is_nsfw):
+            safety._emit_blocked_event("liked_item_nsfw", "library")
+            raise SafeModeBlockedError("liked_item_nsfw")
     if liked:
         existing = items.pop(existing_idx) if existing_idx >= 0 else None
         normalized = _normalize_media_item(raw_item, existing=existing)
         normalized["likedAt"] = int((existing or {}).get("likedAt") or time.time() * 1000)
         items.insert(0, normalized)
         _save_json_list(LIKED_MEDIA_FILE, items)
-        return {"liked": True, "item": normalized, "items": items, "total": len(items)}
+        visible_items = _filter_items(items, safety)
+        return {"liked": True, "item": normalized, "items": visible_items, "total": len(visible_items)}
     removed = items.pop(existing_idx) if existing_idx >= 0 else None
     if removed is not None:
         _save_json_list(LIKED_MEDIA_FILE, items)
-    return {"liked": False, "item": removed, "items": items, "total": len(items)}
+    visible_items = _filter_items(items, safety)
+    return {"liked": False, "item": removed, "items": visible_items, "total": len(visible_items)}
 
 
 @_locked
 def set_favorite_media(raw_item: Dict[str, Any], favorited: bool) -> Dict[str, Any]:
+    from .content_safety_service import SafeModeBlockedError, get_content_safety_service
+
     if not isinstance(favorited, bool):
         raise ValueError("favorited boolean is required")
+    safety = get_content_safety_service()
     items = _load_json_list(FAVORITE_MEDIA_FILE, strict=True)
     key = canonical_media_key(raw_item)
     if not key:
@@ -364,12 +465,19 @@ def set_favorite_media(raw_item: Dict[str, Any], favorited: bool) -> Dict[str, A
     _coerce_media_kind(raw_item.get("kind") or raw_item.get("type"), strict_favorite=True)
 
     existing_idx = next((idx for idx, entry in enumerate(items) if entry.get("key") == key), -1)
+    if safety.is_enabled():
+        target = raw_item if isinstance(raw_item, dict) else {}
+        existing_entry = items[existing_idx] if existing_idx >= 0 else None
+        if safety.classify_library_item(target).is_nsfw or (existing_entry and safety.classify_library_item(existing_entry).is_nsfw):
+            safety._emit_blocked_event("favorite_item_nsfw", "library")
+            raise SafeModeBlockedError("favorite_item_nsfw")
     if favorited:
         existing = items.pop(existing_idx) if existing_idx >= 0 else None
         normalized = _normalize_media_item(raw_item, strict_favorite=True, existing=existing)
         items.insert(0, normalized)
         _save_json_list(FAVORITE_MEDIA_FILE, items)
-        return {"favorited": True, "item": normalized, "items": _merged_favorites_locked(), "total": len(items)}
+        visible = _filter_items(_merged_favorites_locked(), safety)
+        return {"favorited": True, "item": normalized, "items": visible, "total": len(visible)}
 
     removed = items.pop(existing_idx) if existing_idx >= 0 else None
     if removed is not None:
@@ -378,20 +486,26 @@ def set_favorite_media(raw_item: Dict[str, Any], favorited: bool) -> Dict[str, A
     # If the removed video also lived in legacy favorite_profile_videos.json, remove only that entry cleanly.
     v_id = _clean_str(raw_item.get("id"), 128)
     orig_url = _clean_str(raw_item.get("sourceUrl") or raw_item.get("originalUrl") or raw_item.get("url"), 4096)
-    legacy_videos = legacy_video_favorites.load_favorite_videos()
+    legacy_videos = legacy_video_favorites.load_favorite_videos(include_hidden=True)
     if any(legacy_video_favorites._matches_video(v, v_id, orig_url) for v in legacy_videos):
         next_legacy = [v for v in legacy_videos if not legacy_video_favorites._matches_video(v, v_id, orig_url)]
         legacy_video_favorites.save_favorite_videos(next_legacy)
 
-    merged = _merged_favorites_locked()
-    return {"favorited": False, "item": removed, "items": merged, "total": len(merged)}
+    visible = _filter_items(_merged_favorites_locked(), safety)
+    return {"favorited": False, "item": removed, "items": visible, "total": len(visible)}
 
 
 @_locked
 def create_playlist(name: str, description: str = "", playlist_id: Optional[str] = None) -> Dict[str, Any]:
+    from .content_safety_service import SafeModeBlockedError, get_content_safety_service
+
+    safety = get_content_safety_service()
     clean_name = _clean_str(name, 120)
     if not clean_name:
         raise ValueError("Playlist name is required")
+    if safety.is_enabled() and safety.classify_playlist({"id": playlist_id or "", "name": clean_name, "items": []})[0].is_nsfw:
+        safety._emit_blocked_event("playlist_name_nsfw", "library")
+        raise SafeModeBlockedError("playlist_name_nsfw")
     playlists = _load_json_list(PLAYLISTS_FILE, strict=True)
     now_ms = int(time.time() * 1000)
     new_id = _clean_str(playlist_id, 64) or f"pl-{uuid.uuid4().hex[:10]}"
@@ -408,15 +522,25 @@ def create_playlist(name: str, description: str = "", playlist_id: Optional[str]
     }
     playlists.insert(0, playlist)
     _save_json_list(PLAYLISTS_FILE, playlists)
-    return {"playlist": playlist, "playlists": playlists}
+    return {"playlist": _filter_playlist_single(playlist, safety) or playlist, "playlists": _filter_playlists(playlists, safety)}
 
 
 @_locked
 def update_playlist(playlist_id: str, name: Optional[str] = None, description: Optional[str] = None) -> Dict[str, Any]:
+    from .content_safety_service import SafeModeLockedError, get_content_safety_service
+
+    safety = get_content_safety_service()
     playlists = _load_json_list(PLAYLISTS_FILE, strict=True)
     target = next((pl for pl in playlists if pl.get("id") == playlist_id), None)
     if target is None:
         raise LookupError("Playlist not found")
+    if safety.is_enabled():
+        verdict, visible_items, _ = safety.classify_playlist(target)
+        raw_items = [it for it in (target.get("items") or []) if isinstance(it, dict)]
+        if verdict.is_nsfw:
+            raise SafeModeLockedError("playlist_locked")
+        if len(visible_items) < len(raw_items) and safety.get_policies().mixed_container_delete_policy == "block_while_locked":
+            raise SafeModeLockedError("mixed_container_locked")
     if name is not None:
         clean_name = _clean_str(name, 120)
         if not clean_name:
@@ -426,17 +550,44 @@ def update_playlist(playlist_id: str, name: Optional[str] = None, description: O
         target["description"] = _clean_str(description, 400)
     target["updatedAt"] = int(time.time() * 1000)
     _save_json_list(PLAYLISTS_FILE, playlists)
-    return {"playlist": target, "playlists": playlists}
+    return {"playlist": _filter_playlist_single(target, safety) or target, "playlists": _filter_playlists(playlists, safety)}
 
 
 @_locked
 def delete_playlist(playlist_id: str) -> Dict[str, Any]:
+    from .content_safety_service import SafeModeLockedError, get_content_safety_service
+
+    safety = get_content_safety_service()
     playlists = _load_json_list(PLAYLISTS_FILE, strict=True)
-    next_playlists = [pl for pl in playlists if pl.get("id") != playlist_id]
-    if len(next_playlists) == len(playlists):
+    target = next((pl for pl in playlists if pl.get("id") == playlist_id), None)
+    if target is None:
         raise LookupError("Playlist not found")
+
+    if safety.is_enabled():
+        verdict, visible_items, _ = safety.classify_playlist(target)
+        raw_items = [it for it in (target.get("items") or []) if isinstance(it, dict)]
+        has_hidden = len(visible_items) < len(raw_items)
+        if verdict.is_nsfw:
+            raise SafeModeLockedError("playlist_locked")
+        if has_hidden:
+            if safety.get_policies().mixed_container_delete_policy == "block_while_locked":
+                raise SafeModeLockedError("mixed_container_locked")
+            # Under preserve_hidden: remove ONLY visible SFW items; keep hidden NSFW items intact.
+            hidden_items = [it for it in raw_items if safety.classify_library_item(it).is_nsfw]
+            target["items"] = hidden_items
+            target["updatedAt"] = int(time.time() * 1000)
+            _refresh_playlist_cover(target)
+            _save_json_list(PLAYLISTS_FILE, playlists)
+            return {
+                "deleted": True,
+                "id": playlist_id,
+                "preservedHidden": True,
+                "playlists": _filter_playlists(playlists, safety),
+            }
+
+    next_playlists = [pl for pl in playlists if pl.get("id") != playlist_id]
     _save_json_list(PLAYLISTS_FILE, next_playlists)
-    return {"deleted": True, "id": playlist_id, "playlists": next_playlists}
+    return {"deleted": True, "id": playlist_id, "playlists": _filter_playlists(next_playlists, safety)}
 
 
 def _refresh_playlist_cover(playlist: Dict[str, Any]) -> None:
@@ -447,8 +598,11 @@ def _refresh_playlist_cover(playlist: Dict[str, Any]) -> None:
 
 @_locked
 def set_playlist_item(playlist_id: str, raw_item: Dict[str, Any], present: bool) -> Dict[str, Any]:
+    from .content_safety_service import SafeModeBlockedError, get_content_safety_service
+
     if not isinstance(present, bool):
         raise ValueError("present boolean is required")
+    safety = get_content_safety_service()
     playlists = _load_json_list(PLAYLISTS_FILE, strict=True)
     playlist = next((pl for pl in playlists if pl.get("id") == playlist_id), None)
     if playlist is None:
@@ -458,6 +612,17 @@ def set_playlist_item(playlist_id: str, raw_item: Dict[str, Any], present: bool)
     if not key:
         raise ValueError("Media item requires id or sourceUrl")
     existing_idx = next((idx for idx, entry in enumerate(items) if isinstance(entry, dict) and entry.get("key") == key), -1)
+    if safety.is_enabled():
+        pl_verdict, _, _ = safety.classify_playlist(playlist)
+        if pl_verdict.is_nsfw:
+            safety._emit_blocked_event("playlist_nsfw", "library")
+            raise SafeModeBlockedError("playlist_nsfw")
+        existing_entry = items[existing_idx] if existing_idx >= 0 else None
+        if (isinstance(raw_item, dict) and safety.classify_library_item(raw_item).is_nsfw) or (
+            existing_entry and safety.classify_library_item(existing_entry).is_nsfw
+        ):
+            safety._emit_blocked_event("playlist_item_nsfw", "library")
+            raise SafeModeBlockedError("playlist_item_nsfw")
     if present:
         existing = items.pop(existing_idx) if existing_idx >= 0 else None
         normalized = _normalize_media_item(raw_item, existing=existing)
@@ -467,12 +632,20 @@ def set_playlist_item(playlist_id: str, raw_item: Dict[str, Any], present: bool)
     playlist["updatedAt"] = int(time.time() * 1000)
     _refresh_playlist_cover(playlist)
     _save_json_list(PLAYLISTS_FILE, playlists)
-    return {"playlist": playlist, "playlists": playlists, "present": present}
+    return {
+        "playlist": _filter_playlist_single(playlist, safety) or playlist,
+        "playlists": _filter_playlists(playlists, safety),
+        "present": present,
+    }
 
 
 def _run_route(operation):
+    from .content_safety_service import SafeModeBlockedError, SafeModeLockedError
+
     try:
         return operation()
+    except (SafeModeBlockedError, SafeModeLockedError):
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except LookupError as exc:

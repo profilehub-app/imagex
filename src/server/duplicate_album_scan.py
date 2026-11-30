@@ -60,6 +60,8 @@ class DuplicateAlbumScanner:
 
     def _scan(self, job):
         try:
+            from src.server.content_safety_service import get_content_safety_service
+            safety = get_content_safety_service()
             files = sorted(self.base.glob('*.json'))
             job['total'] = len(files)
             groups = defaultdict(list)
@@ -70,6 +72,12 @@ class DuplicateAlbumScanner:
                 try:
                     before = self._signature(metadata_path)
                     data = json.loads(metadata_path.read_text(encoding='utf-8'))
+                    if safety.is_enabled() and isinstance(data, dict):
+                        probe = dict(data)
+                        probe.setdefault('session_id', metadata_path.stem)
+                        if safety.classify_album(probe).is_nsfw:
+                            job['total'] = max(0, job['total'] - 1)
+                            continue
                     images = data.get('images')
                     if not isinstance(images, list) or not images:
                         raise ValueError('Empty album')

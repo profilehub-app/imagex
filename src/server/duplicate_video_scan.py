@@ -60,6 +60,10 @@ class DuplicateVideoScanner:
                     raise ValueError("Invalid video metadata")
             except FileNotFoundError:
                 meta = {}
+            from src.server.content_safety_service import get_content_safety_service
+            safety = get_content_safety_service()
+            safe_locked = safety.is_enabled()
+            creator_map, _ = self.service._load_safety_helpers() if hasattr(self.service, "_load_safety_helpers") else ({}, [])
             sizes = defaultdict(list)
             seen_ids = set()
             for root, _, names in os.walk(base):
@@ -76,6 +80,16 @@ class DuplicateVideoScanner:
                             continue
                         rel = path.relative_to(base).as_posix()
                         video_id = self.service._find_video_id(rel, meta)
+                        if safe_locked:
+                            entry = meta.get(video_id) if isinstance(meta.get(video_id), dict) else {
+                                "id": video_id,
+                                "rel_path": rel,
+                                "folder": rel.split("/", 1)[0] if "/" in rel else "Geral",
+                                "title": path.stem,
+                            }
+                            if safety.classify_video(entry, creator_folder_map=creator_map).is_nsfw:
+                                seen_ids.add(video_id)
+                                continue
                         if video_id in seen_ids:
                             job["skipped"] += 1
                             continue
@@ -86,7 +100,13 @@ class DuplicateVideoScanner:
                     except (OSError, ValueError):
                         job["skipped"] += 1
             candidates = [item for group in sizes.values() if len(group) > 1 for item in group]
-            job["skipped"] += sum(1 for key, entry in meta.items() if key not in seen_ids and isinstance(entry, dict))
+            job["skipped"] += sum(
+                1
+                for key, entry in meta.items()
+                if key not in seen_ids
+                and isinstance(entry, dict)
+                and not (safe_locked and safety.classify_video(entry, creator_folder_map=creator_map).is_nsfw)
+            )
             if job['mode'] == 'similar':
                 self._scan_similar(job, [item for group in sizes.values() for item in group], meta)
                 return

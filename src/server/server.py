@@ -13,6 +13,7 @@ Features:
 
 import os
 import sys
+from pathlib import Path
 try:
     from dotenv import load_dotenv
     load_dotenv()
@@ -1413,15 +1414,190 @@ def get_image_proxy_client() -> httpx.AsyncClient:
     return _IMAGE_PROXY_CLIENT
 
 
+def _album_to_safety_dict(alb: Any, session_id: str = "") -> Dict[str, Any]:
+    if isinstance(alb, dict):
+        d = dict(alb)
+        if session_id and not d.get("session_id"):
+            d["session_id"] = session_id
+        return d
+    return {
+        "session_id": session_id or getattr(alb, "album_id", ""),
+        "album_id": getattr(alb, "album_id", session_id),
+        "title": getattr(alb, "title", ""),
+        "original_title": getattr(alb, "original_title", ""),
+        "artist": getattr(alb, "artist", None),
+        "folder": getattr(alb, "folder", None) or (alb.metadata.get("folder") if isinstance(getattr(alb, "metadata", None), dict) else "Geral"),
+        "source_page": getattr(alb, "source_page", ""),
+        "forum_thread_url": getattr(alb, "forum_thread_url", None),
+        "external_album_url": getattr(alb, "external_album_url", None),
+        "cover_image_url": getattr(alb, "cover_image_url", None),
+        "source_origin": getattr(alb, "source_origin", None),
+        "source_type": getattr(alb, "source_type", None),
+        "tags": list(getattr(alb, "tags", []) or []),
+        "metadata": dict(getattr(alb, "metadata", {}) or {}) if isinstance(getattr(alb, "metadata", None), dict) else {},
+    }
+
+
+def _safety_verdict_dict(verdict) -> Dict[str, Any]:
+    return {
+        "isNsfw": bool(verdict.is_nsfw),
+        "override": verdict.explicit_state,
+        "reason": verdict.reason,
+        "source": verdict.source,
+    }
+
+
+def _resolve_album_obj_or_404(session_id: str) -> Album:
+    if session_id not in _completed_albums:
+        _load_albums_from_disk()
+    if session_id not in _completed_albums:
+        raise HTTPException(status_code=404, detail="Album not found")
+    return _completed_albums[session_id]
+
+
+def _assert_album_safe_or_block(session_id: str, reason: str = "album_nsfw") -> Album:
+    album = _resolve_album_obj_or_404(session_id)
+    safety = get_content_safety_service()
+    if safety.is_enabled() and safety.classify_album(_album_to_safety_dict(album, session_id)).is_nsfw:
+        raise_safe_mode_blocked(reason)
+    return album
+
+
+def _assert_video_safe_or_block(video_id: str, *, check_trash: bool = False) -> Optional[Dict[str, Any]]:
+    safety = get_content_safety_service()
+    video = video_service.get_video_by_id(video_id)
+    if video is not None:
+        if safety.is_enabled():
+            creator_map = _load_creator_folder_map()
+            if safety.classify_video(video, creator_folder_map=creator_map).is_nsfw:
+                raise_safe_mode_blocked("video_nsfw")
+        return video
+    if check_trash and safety.is_enabled():
+        trash_entry = trash_service._load_meta().get(f"trash_vid_{video_id}")
+        if trash_entry and safety.classify_trash_item(
+            trash_entry,
+            trash_albums_dir=Path(trash_service.trash_albums_dir),
+        ).is_nsfw:
+            raise_safe_mode_blocked("video_nsfw")
+    return None
+
+
+def _assert_local_album_url_safe(url: str) -> None:
+    if not url or not url.startswith("local://albums/"):
+        return
+    safety = get_content_safety_service()
+    if not safety.is_enabled():
+        return
+    rel_fpath = url[len("local://albums/"):].replace("\\", "/").lstrip("/")
+    sid = rel_fpath.split("/", 1)[0].strip()
+    if not sid:
+        raise_safe_mode_blocked("album_nsfw")
+    if sid not in _completed_albums:
+        _load_albums_from_disk()
+    alb = _completed_albums.get(sid)
+    if alb is not None:
+        if safety.classify_album(_album_to_safety_dict(alb, sid)).is_nsfw:
+            raise_safe_mode_blocked("album_nsfw")
+        return
+    json_cand = os.path.join(ALBUMS_DIR, f"{sid}.json")
+    if os.path.isfile(json_cand):
+        try:
+            with open(json_cand, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                raw.setdefault("session_id", sid)
+                if safety.classify_album(raw).is_nsfw:
+                    raise_safe_mode_blocked("album_nsfw")
+                return
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+
+
+def _assert_reveal_path_safe(abs_target: str) -> None:
+    safety = get_content_safety_service()
+    if not safety.is_enabled():
+        return
+    norm_target = os.path.abspath(abs_target)
+
+    def _under(root_dir: str) -> Optional[str]:
+        try:
+            r = os.path.abspath(root_dir)
+            if os.path.commonpath([r, norm_target]) == r:
+                return os.path.relpath(norm_target, r).replace("\\", "/")
+        except ValueError:
+            pass
+        return None
+
+    rel_alb = _under(ALBUMS_DIR)
+    if rel_alb is not None:
+        sid = rel_alb[:-5] if rel_alb.endswith(".json") and "/" not in rel_alb else rel_alb.split("/", 1)[0]
+        if sid and sid != ".":
+            if sid not in _completed_albums:
+                _load_albums_from_disk()
+            alb = _completed_albums.get(sid)
+            if alb is not None:
+                if safety.classify_album(_album_to_safety_dict(alb, sid)).is_nsfw:
+                    raise_safe_mode_blocked("reveal_album_nsfw")
+                return
+            json_cand = os.path.join(ALBUMS_DIR, f"{sid}.json")
+            if os.path.isfile(json_cand):
+                with open(json_cand, "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+                if isinstance(raw, dict) and safety.classify_album({**raw, "session_id": sid}).is_nsfw:
+                    raise_safe_mode_blocked("reveal_album_nsfw")
+                return
+        raise_safe_mode_blocked("reveal_album_blocked")
+
+    rel_vid = _under(VIDEOS_DIR)
+    if rel_vid is not None:
+        creator_map = _load_creator_folder_map()
+        norm_rel = os.path.normcase(rel_vid)
+        meta = video_service._load_metadata()
+        for vid_entry in meta.values():
+            if isinstance(vid_entry, dict) and os.path.normcase(str(vid_entry.get("rel_path") or "").replace("\\", "/")) == norm_rel:
+                if safety.classify_video(vid_entry, creator_folder_map=creator_map).is_nsfw:
+                    raise_safe_mode_blocked("reveal_video_nsfw")
+                return
+        folder_part = rel_vid.split("/", 1)[0] if "/" in rel_vid else rel_vid
+        if folder_part and folder_part != "." and folder_part.casefold() != "geral":
+            if safety.classify_video_folder(folder_part, [], creator_folder_map=creator_map).is_nsfw:
+                raise_safe_mode_blocked("reveal_video_folder_nsfw")
+        if os.path.basename(rel_vid):
+            synth = {"folder": folder_part or "Geral", "title": os.path.basename(rel_vid), "rel_path": rel_vid}
+            if safety.classify_video(synth, creator_folder_map=creator_map).is_nsfw:
+                raise_safe_mode_blocked("reveal_video_nsfw")
+        return
+
+    rel_trash = _under(TRASH_DIR)
+    if rel_trash is not None:
+        t_meta = trash_service._load_meta()
+        trash_albums_dir = Path(trash_service.trash_albums_dir)
+        bname = os.path.basename(norm_target)
+        for t_entry in t_meta.values():
+            if not isinstance(t_entry, dict):
+                continue
+            tm = t_entry.get("metadata") if isinstance(t_entry.get("metadata"), dict) else {}
+            if bname in (tm.get("trash_filename"), f"{tm.get('session_id')}.json"):
+                if safety.classify_trash_item(t_entry, trash_albums_dir=trash_albums_dir).is_nsfw:
+                    raise_safe_mode_blocked("reveal_trash_nsfw")
+                return
+        raise_safe_mode_blocked("reveal_trash_blocked")
+
+    if _under(_IMAGE_CACHE_DIR) is not None:
+        raise_safe_mode_blocked("reveal_cache_blocked")
+
+
 def _build_thumb_response(tbytes: bytes, url_hash: str, target_w: int, if_none_match: Optional[str], cache_status: str) -> Response:
     etag = f'"{url_hash}_w{target_w}"'
     if if_none_match == etag:
-        return Response(status_code=304)
+        return Response(status_code=304, headers={"Cache-Control": "private, no-cache"})
     return Response(
         content=tbytes,
         media_type="image/webp",
         headers={
-            "Cache-Control": "public, max-age=31536000, immutable",
+            "Cache-Control": "private, no-cache",
             "ETag": etag,
             "X-Cache-Status": cache_status,
         }
@@ -1431,12 +1607,12 @@ def _build_thumb_response(tbytes: bytes, url_hash: str, target_w: int, if_none_m
 def _build_orig_response(raw_bytes: bytes, url_hash: str, media_type: str, if_none_match: Optional[str], cache_status: str, etag_val: Optional[str] = None) -> Response:
     etag = etag_val or f'"{url_hash}"'
     if if_none_match == etag:
-        return Response(status_code=304)
+        return Response(status_code=304, headers={"Cache-Control": "private, no-cache"})
     return Response(
         content=raw_bytes,
         media_type=media_type,
         headers={
-            "Cache-Control": "public, max-age=31536000, immutable",
+            "Cache-Control": "private, no-cache",
             "ETag": etag,
             "X-Cache-Status": cache_status,
         }
@@ -1480,17 +1656,20 @@ async def proxy_image(
     """
     # Suporte a imagens salvas localmente via Upload Manual
     if url.startswith("local://albums/"):
+        _assert_local_album_url_safe(url)
         rel_fpath = url.replace("local://albums/", "").replace("\\", "/")
-        local_full = os.path.join(DATA_DIR, "albums", rel_fpath.replace("/", os.sep))
+        local_full = os.path.join(ALBUMS_DIR, rel_fpath.replace("/", os.sep))
+        if not os.path.exists(local_full):
+            local_full = os.path.join(DATA_DIR, "albums", rel_fpath.replace("/", os.sep))
         if os.path.exists(local_full):
             import mimetypes
             mt, _ = mimetypes.guess_type(local_full)
             mtime = os.path.getmtime(local_full)
             etag = f'W/"{int(mtime)}-{os.path.getsize(local_full)}"'
             if request.headers.get("if-none-match") == etag:
-                return Response(status_code=304)
+                return Response(status_code=304, headers={"Cache-Control": "private, no-cache"})
             resp_headers = {
-                "Cache-Control": "public, max-age=31536000, immutable",
+                "Cache-Control": "private, no-cache",
                 "ETag": etag,
             }
             with open(local_full, "rb") as f:
@@ -1499,6 +1678,8 @@ async def proxy_image(
 
     if not url or not (url.startswith("http://") or url.startswith("https://")):
         raise HTTPException(status_code=400, detail="Invalid URL")
+
+    get_content_safety_service().assert_url_allowed(url, allow_safe_asset_rescue=True)
 
     # Qualquer requisição interativa que chega sinaliza preempção ao background worker
     signal_user_interaction(1.5)
@@ -1728,8 +1909,11 @@ async def download_single_image(
         clean_fname += ".jpg"
 
     if url.startswith("local://albums/"):
+        _assert_local_album_url_safe(url)
         rel_fpath = url.replace("local://albums/", "").replace("\\", "/")
-        local_full = os.path.join(DATA_DIR, "albums", rel_fpath.replace("/", os.sep))
+        local_full = os.path.join(ALBUMS_DIR, rel_fpath.replace("/", os.sep))
+        if not os.path.exists(local_full):
+            local_full = os.path.join(DATA_DIR, "albums", rel_fpath.replace("/", os.sep))
         if os.path.exists(local_full):
             import mimetypes
             mt, _ = mimetypes.guess_type(local_full)
@@ -1742,6 +1926,8 @@ async def download_single_image(
 
     if not url or not (url.startswith("http://") or url.startswith("https://")):
         raise HTTPException(status_code=400, detail="Invalid URL")
+
+    get_content_safety_service().assert_url_allowed(url, allow_safe_asset_rescue=True)
 
     url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
     cache_bin = os.path.join(_IMAGE_CACHE_DIR, f"{url_hash}.bin")
@@ -1912,6 +2098,8 @@ async def reveal_file_endpoint(req: RevealFileRequest):
     if not is_allowed:
         raise HTTPException(status_code=403, detail="Path is outside allowed local directories.")
 
+    _assert_reveal_path_safe(abs_target)
+
     if os.path.exists(abs_target):
         _reveal_in_explorer(abs_target)
         return {"success": True, "file_path": abs_target}
@@ -1939,11 +2127,7 @@ async def download_to_disk_endpoint(req: DownloadToDiskRequest):
         if not m:
             raise HTTPException(status_code=400, detail="Invalid album URL.")
         session_id = m.group(1)
-        if session_id not in _completed_albums:
-            _load_albums_from_disk()
-        if session_id not in _completed_albums:
-            raise HTTPException(status_code=404, detail="Album not found.")
-        album = _completed_albums[session_id]
+        album = _assert_album_safe_or_block(session_id)
 
         parsed_q = urllib.parse.parse_qs(urllib.parse.urlparse(req.url).query)
         remove_exif = parsed_q.get("remove_exif", ["false"])[0].lower() == "true"
@@ -1984,6 +2168,7 @@ async def download_to_disk_endpoint(req: DownloadToDiskRequest):
     # 2. Caso Especial: Arquivo local em disco (ex: local://albums/..., data/videos/...)
     url_clean = actual_url.replace("\\", "/")
     if url_clean.startswith("local://") or "data/albums/" in url_clean or "data/videos/" in url_clean:
+        _assert_local_album_url_safe(url_clean)
         rel_path = url_clean.replace("local://albums/", "albums/").replace("local://videos/", "videos/").replace("local://", "")
         if rel_path.startswith("data/"):
             rel_path = rel_path[5:]
@@ -1994,6 +2179,7 @@ async def download_to_disk_endpoint(req: DownloadToDiskRequest):
             local_full = os.path.join(DATA_DIR, "videos", rel_path.replace("/", os.sep))
 
         if os.path.exists(local_full) and os.path.isfile(local_full):
+            _assert_reveal_path_safe(os.path.abspath(local_full))
             magic_bytes = b""
             try:
                 with open(local_full, "rb") as test_f:
@@ -2007,6 +2193,10 @@ async def download_to_disk_endpoint(req: DownloadToDiskRequest):
             if req.open_folder:
                 _reveal_in_explorer(target_path)
             return {"success": True, "file_path": target_path, "filename": os.path.basename(target_path)}
+
+    if actual_url.startswith("http://") or actual_url.startswith("https://"):
+        clean_dl_u, _ = split_mux_audio_url(actual_url)
+        get_content_safety_service().assert_url_allowed(clean_dl_u or actual_url, allow_safe_asset_rescue=True)
 
     # 3. Caso Especial: O arquivo já foi baixado e está no Cache Local em Disco (_IMAGE_CACHE_DIR)!
     import hashlib
@@ -2279,6 +2469,7 @@ def _serve_local_video_file_with_range(
     res_headers = dict(cors_headers)
     res_headers["content-type"] = "video/mp4"
     res_headers["accept-ranges"] = "bytes"
+    res_headers["cache-control"] = "private, no-cache"
 
     if download:
         raw_fname = filename or os.path.basename(file_path) or "video.mp4"
@@ -2615,6 +2806,11 @@ async def animation_stream(
 
     if not target_clean or not (target_clean.startswith("http://") or target_clean.startswith("https://") or target_clean.startswith("local://")):
         raise HTTPException(status_code=400, detail="Invalid animation URL", headers=cors_headers)
+
+    if target_clean.startswith("local://"):
+        _assert_local_album_url_safe(target_clean)
+    else:
+        get_content_safety_service().assert_url_allowed(target_clean, allow_safe_asset_rescue=True)
 
     clean_q = "ultrahq" if str(quality).lower() in ("ultrahq", "hq", "ultra_hq", "ultra") else "standard"
 
@@ -3014,6 +3210,9 @@ async def proxy_video_stream(
 
     if not url or not (url.startswith("http://") or url.startswith("https://")):
         raise HTTPException(status_code=400, detail="Invalid video stream URL", headers=cors_headers)
+
+    clean_stream_u, _ = split_mux_audio_url(url)
+    get_content_safety_service().assert_url_allowed(clean_stream_u or url, allow_safe_asset_rescue=True)
 
     if not referer:
         found_target_page, _, _, _ = _extract_video_info_from_url_or_albums(url, None)
@@ -3831,12 +4030,7 @@ async def download_album_zip(
     Asynchronously streams and packages the entire high-resolution album into a ZIP file using safe disk streaming
     to prevent RAM exhaustion, supporting real EXIF sanitization and custom file naming templates.
     """
-    if session_id not in _completed_albums:
-        _load_albums_from_disk()
-    if session_id not in _completed_albums:
-        raise HTTPException(status_code=404, detail="Album not found")
-
-    album = _completed_albums[session_id]
+    album = _assert_album_safe_or_block(session_id)
     
     from .safe_downloader import safe_downloader
     zip_path = await safe_downloader.create_safe_zip(album, remove_exif, naming_pattern)
@@ -3856,12 +4050,7 @@ async def download_album_zip(
 @app.get("/api/albums/{session_id}/export-json")
 async def export_album_json(session_id: str):
     """Downloads the full JSON entity of the album with all metadata & audit trail."""
-    if session_id not in _completed_albums:
-        _load_albums_from_disk()
-    if session_id not in _completed_albums:
-        raise HTTPException(status_code=404, detail="Album not found")
-
-    album = _completed_albums[session_id]
+    album = _assert_album_safe_or_block(session_id)
     album_name = _sanitize_filename(album.original_title or album.title or f"album_{session_id}")
     filename = f"{album_name}.json"
 
@@ -3878,15 +4067,10 @@ async def rename_album(session_id: str, req: RenameRequest):
     """
     Renames an album's custom title while strictly preserving the original raw site title.
     """
-    if session_id not in _completed_albums:
-        _load_albums_from_disk()
-    if session_id not in _completed_albums:
-        raise HTTPException(status_code=404, detail="Album not found")
+    album = _assert_album_safe_or_block(session_id)
 
     if not req.title or not req.title.strip():
         raise HTTPException(status_code=400, detail="Title cannot be empty")
-
-    album = _completed_albums[session_id]
     album.title = req.title.strip()
     now_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     album.updated_at = now_ts
@@ -3902,16 +4086,11 @@ async def rename_album_image_endpoint(session_id: str, image_identifier: str, re
     Renames an individual image or video inside an album session and persists changes to disk.
     If the video has also been saved to the video gallery, synchronizes its display title there too.
     """
-    if session_id not in _completed_albums:
-        _load_albums_from_disk()
-    if session_id not in _completed_albums:
-        raise HTTPException(status_code=404, detail="Album not found")
+    album = _assert_album_safe_or_block(session_id)
 
     new_title = req.title.strip() if req.title else ""
     if not new_title:
         raise HTTPException(status_code=400, detail="Title cannot be empty")
-
-    album = _completed_albums[session_id]
     target_img = None
     target_idx = -1
 
@@ -3983,16 +4162,11 @@ async def set_album_cover(session_id: str, req: SetCoverRequest):
     """
     Sets the primary thumbnail cover for the album and persists it to disk and cloud mirror.
     """
-    if session_id not in _completed_albums:
-        _load_albums_from_disk()
-    if session_id not in _completed_albums:
-        raise HTTPException(status_code=404, detail="Album not found")
+    album = _assert_album_safe_or_block(session_id)
 
     new_cover = req.cover_image_url.strip() if req.cover_image_url else ""
     if not new_cover:
         raise HTTPException(status_code=400, detail="cover_image_url cannot be empty")
-
-    album = _completed_albums[session_id]
     album.cover_image_url = new_cover
     now_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     album.updated_at = now_ts
@@ -4014,14 +4188,20 @@ async def repair_all_album_covers():
     and persists them to disk.
     """
     _load_albums_from_disk()
+    safety = get_content_safety_service()
+    safe_locked = safety.is_enabled()
     repaired_count = 0
+    total_visible = 0
     for sid, alb in _completed_albums.items():
+        if safe_locked and safety.classify_album(_album_to_safety_dict(alb, sid)).is_nsfw:
+            continue
+        total_visible += 1
         if ensure_album_cover(alb):
             _save_album_to_disk(sid, alb)
             repaired_count += 1
     return {
         "status": "ok",
-        "total_albums": len(_completed_albums),
+        "total_albums": total_visible,
         "repaired_count": repaired_count
     }
 
@@ -4031,12 +4211,7 @@ async def toggle_album_favorite(session_id: str):
     """
     Toggles favorite status for an album and persists changes to disk.
     """
-    if session_id not in _completed_albums:
-        _load_albums_from_disk()
-    if session_id not in _completed_albums:
-        raise HTTPException(status_code=404, detail="Album not found")
-
-    album = _completed_albums[session_id]
+    album = _assert_album_safe_or_block(session_id)
     current_fav = bool(getattr(album, "is_favorite", False) or (album.metadata.get("is_favorite", False) if isinstance(album.metadata, dict) else False))
     new_fav = not current_fav
     album.is_favorite = new_fav
@@ -4097,29 +4272,41 @@ def _get_all_album_folders_with_counts() -> tuple[List[Dict[str, Any]], int]:
     """Gathers all folders (Geral, custom folders, and folders present in saved albums), calculating item counts."""
     _load_albums_from_disk()
     custom_folders = _load_custom_album_folders()
+    safety = get_content_safety_service()
+    safe_locked = safety.is_enabled()
 
     folder_set = {"Geral"}
     for f in custom_folders:
         if f:
             folder_set.add(f)
 
-    counts = {name: 0 for name in folder_set}
+    raw_by_folder: Dict[str, List[Dict[str, Any]]] = {}
+    counts: Dict[str, int] = {name: 0 for name in folder_set}
     total_albums = 0
 
     for aid, alb in _completed_albums.items():
-        total_albums += 1
-        alb_folder = getattr(alb, "folder", None) or (alb.metadata.get("folder") if isinstance(alb.metadata, dict) else None) or "Geral"
-        alb_folder = str(alb_folder).strip() or "Geral"
+        alb_dict = _album_to_safety_dict(alb, aid)
+        alb_folder = str(alb_dict.get("folder") or "Geral").strip() or "Geral"
+        raw_by_folder.setdefault(alb_folder, []).append(alb_dict)
         if alb_folder not in counts:
             counts[alb_folder] = 0
             folder_set.add(alb_folder)
+        if safe_locked and safety.classify_album(alb_dict).is_nsfw:
+            continue
+        total_albums += 1
         counts[alb_folder] += 1
 
     sorted_names = ["Geral"] + sorted([f for f in folder_set if f != "Geral"], key=lambda s: s.lower())
-    result = [
-        {"id": name, "name": name, "count": counts.get(name, 0)}
-        for name in sorted_names
-    ]
+    result = []
+    for name in sorted_names:
+        f_verdict = safety.classify_album_folder(name, raw_by_folder.get(name, []))
+        if safe_locked and name.lower() != "geral":
+            if f_verdict.is_nsfw or (counts.get(name, 0) == 0 and bool(raw_by_folder.get(name))):
+                continue
+        item: Dict[str, Any] = {"id": name, "name": name, "count": counts.get(name, 0)}
+        if not safe_locked:
+            item["contentSafety"] = _safety_verdict_dict(f_verdict)
+        result.append(item)
     return result, total_albums
 
 
@@ -4154,14 +4341,40 @@ async def create_album_folder(req: CreateAlbumFolderRequest):
     clean = req.name.strip()
     if not clean:
         raise HTTPException(status_code=400, detail="Folder name cannot be empty.")
+    safety = get_content_safety_service()
+    if safety.is_enabled() and safety.classify_album_folder(clean, []).is_nsfw:
+        raise_safe_mode_blocked("album_folder_nsfw")
     _ensure_album_folder_exists(clean)
     folders, total = _get_all_album_folders_with_counts()
     return {"success": True, "folders": folders, "total_albums": total}
 
 
+def _partition_album_folder_safety(folder_name: str):
+    _load_albums_from_disk()
+    safety = get_content_safety_service()
+    matching_dicts: List[Dict[str, Any]] = []
+    sfw_ids: List[str] = []
+    nsfw_ids: List[str] = []
+    for aid, alb in _completed_albums.items():
+        curr_folder = str(
+            getattr(alb, "folder", None)
+            or (alb.metadata.get("folder") if isinstance(alb.metadata, dict) else None)
+            or "Geral"
+        ).strip() or "Geral"
+        if curr_folder == folder_name:
+            d = _album_to_safety_dict(alb, aid)
+            matching_dicts.append(d)
+            if safety.classify_album(d).is_nsfw:
+                nsfw_ids.append(aid)
+            else:
+                sfw_ids.append(aid)
+    folder_verdict = safety.classify_album_folder(folder_name, matching_dicts)
+    return safety, folder_verdict, sfw_ids, nsfw_ids
+
+
 @app.post("/api/albums/folders/rename")
 async def rename_album_folder(req: RenameAlbumFolderRequest):
-    """Renames an album folder and updates all assigned albums."""
+    """Renames an album folder and updates assigned visible albums."""
     old_name = req.old_name.strip()
     new_name = req.new_name.strip()
     if not old_name or not new_name:
@@ -4169,23 +4382,40 @@ async def rename_album_folder(req: RenameAlbumFolderRequest):
     if old_name.lower() == "geral":
         raise HTTPException(status_code=400, detail="The 'General' folder cannot be renamed.")
 
+    safety, folder_verdict, sfw_ids, nsfw_ids = _partition_album_folder_safety(old_name)
+    preserve_hidden_mixed = False
+    if safety.is_enabled() and (folder_verdict.is_nsfw or nsfw_ids):
+        if not sfw_ids or folder_verdict.is_nsfw:
+            raise_safe_mode_locked("album_folder_locked")
+        if safety.get_policies().mixed_container_delete_policy == "block_while_locked":
+            raise_safe_mode_locked("mixed_container_locked")
+        preserve_hidden_mixed = True
+
     custom = _load_custom_album_folders()
-    custom = [new_name if f == old_name else f for f in custom]
-    if new_name not in custom:
-        custom.append(new_name)
+    if preserve_hidden_mixed:
+        if new_name not in custom:
+            custom.append(new_name)
+    else:
+        custom = [new_name if f == old_name else f for f in custom]
+        if new_name not in custom:
+            custom.append(new_name)
     _save_custom_album_folders(custom)
 
-    _load_albums_from_disk()
     now_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-    for aid, alb in _completed_albums.items():
-        curr_folder = getattr(alb, "folder", None) or (alb.metadata.get("folder") if isinstance(alb.metadata, dict) else None) or "Geral"
-        if curr_folder == old_name:
-            alb.folder = new_name
-            alb.updated_at = now_ts
-            if isinstance(alb.metadata, dict):
-                alb.metadata["folder"] = new_name
-                alb.metadata["updated_at"] = now_ts
-            _save_album_to_disk(aid, alb)
+    target_ids = sfw_ids if preserve_hidden_mixed else (sfw_ids + nsfw_ids)
+    for aid in target_ids:
+        alb = _completed_albums.get(aid)
+        if not alb:
+            continue
+        alb.folder = new_name
+        alb.updated_at = now_ts
+        if isinstance(alb.metadata, dict):
+            alb.metadata["folder"] = new_name
+            alb.metadata["updated_at"] = now_ts
+        _save_album_to_disk(aid, alb)
+
+    if not preserve_hidden_mixed:
+        safety.migrate_folder_override("albumFolders", old_name, new_name)
 
     folders, total = _get_all_album_folders_with_counts()
     return {"success": True, "folders": folders, "total_albums": total}
@@ -4193,28 +4423,38 @@ async def rename_album_folder(req: RenameAlbumFolderRequest):
 
 @app.post("/api/albums/folders/delete")
 async def delete_album_folder(req: DeleteAlbumFolderRequest):
-    """Deletes an album folder and moves any albums in it back to 'Geral'."""
+    """Deletes an album folder and moves visible albums in it back to 'Geral'."""
     folder_name = req.name.strip()
     if not folder_name:
         raise HTTPException(status_code=400, detail="Folder name is required.")
     if folder_name.lower() == "geral":
         raise HTTPException(status_code=400, detail="The 'General' folder cannot be deleted.")
 
+    safety, folder_verdict, sfw_ids, nsfw_ids = _partition_album_folder_safety(folder_name)
+    preserve_hidden_mixed = False
+    if safety.is_enabled() and (folder_verdict.is_nsfw or nsfw_ids):
+        if not sfw_ids or folder_verdict.is_nsfw:
+            raise_safe_mode_locked("album_folder_locked")
+        if safety.get_policies().mixed_container_delete_policy == "block_while_locked":
+            raise_safe_mode_locked("mixed_container_locked")
+        preserve_hidden_mixed = True
+
     custom = _load_custom_album_folders()
     custom = [f for f in custom if f != folder_name]
     _save_custom_album_folders(custom)
 
-    _load_albums_from_disk()
     now_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-    for aid, alb in _completed_albums.items():
-        curr_folder = getattr(alb, "folder", None) or (alb.metadata.get("folder") if isinstance(alb.metadata, dict) else None) or "Geral"
-        if curr_folder == folder_name:
-            alb.folder = "Geral"
-            alb.updated_at = now_ts
-            if isinstance(alb.metadata, dict):
-                alb.metadata["folder"] = "Geral"
-                alb.metadata["updated_at"] = now_ts
-            _save_album_to_disk(aid, alb)
+    target_ids = sfw_ids if preserve_hidden_mixed else (sfw_ids + nsfw_ids)
+    for aid in target_ids:
+        alb = _completed_albums.get(aid)
+        if not alb:
+            continue
+        alb.folder = "Geral"
+        alb.updated_at = now_ts
+        if isinstance(alb.metadata, dict):
+            alb.metadata["folder"] = "Geral"
+            alb.metadata["updated_at"] = now_ts
+        _save_album_to_disk(aid, alb)
 
     folders, total = _get_all_album_folders_with_counts()
     return {"success": True, "folders": folders, "total_albums": total}
@@ -4226,9 +4466,18 @@ async def move_albums(req: MoveAlbumsRequest):
     target = req.target_folder.strip() or "Geral"
     if not req.album_ids:
         raise HTTPException(status_code=400, detail="No albums selected.")
-    _ensure_album_folder_exists(target)
 
     _load_albums_from_disk()
+    safety = get_content_safety_service()
+    if safety.is_enabled():
+        if safety.classify_album_folder(target, []).is_nsfw:
+            raise_safe_mode_blocked("album_folder_nsfw")
+        for aid in req.album_ids:
+            alb = _completed_albums.get(aid)
+            if alb and safety.classify_album(_album_to_safety_dict(alb, aid)).is_nsfw:
+                raise_safe_mode_blocked("album_nsfw")
+
+    _ensure_album_folder_exists(target)
     moved_count = 0
     now_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     for aid in req.album_ids:
@@ -6701,8 +6950,14 @@ async def get_all_jobs(request: Request):
     Returns full persistent ledger of jobs from data/jobs.json
     sorted newest first.
     """
+    from src.server.content_safety_service import get_content_safety_service
     _load_jobs_from_disk()
-    jobs = list(_active_jobs.values())
+    safety = get_content_safety_service()
+    safe_locked = safety.is_enabled()
+    jobs = [
+        j for j in _active_jobs.values()
+        if not (safe_locked and safety.classify_job(j).is_nsfw)
+    ]
     jobs.sort(key=lambda j: j.get("started_at", ""), reverse=True)
     def encode_jobs():
         body = json.dumps(jobs, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
@@ -6726,8 +6981,13 @@ async def get_active_jobs():
     to enable live reconnection across page reloads, mobile devices, and desktop.
     """
     _load_jobs_from_disk()
-    jobs = list(_active_jobs.values())
-    return [j for j in jobs if j.get("status") in ("active", "running", "paused", "queued")]
+    safety = get_content_safety_service()
+    safe_locked = safety.is_enabled()
+    return [
+        j for j in _active_jobs.values()
+        if j.get("status") in ("active", "running", "paused", "queued")
+        and not (safe_locked and safety.classify_job(j).is_nsfw)
+    ]
 
 
 @app.post("/api/jobs/{session_id}/cancel")
@@ -6735,6 +6995,9 @@ async def cancel_job(session_id: str):
     """
     Cancels an active background extraction job cleanly.
     """
+    safety = get_content_safety_service()
+    if safety.is_enabled() and session_id in _active_jobs and safety.classify_job(_active_jobs[session_id]).is_nsfw:
+        raise_safe_mode_blocked("job_nsfw")
     if session_id in _job_controllers:
         _job_controllers[session_id].cancel()
         _job_controllers.pop(session_id, None)
@@ -7070,9 +7333,13 @@ async def delete_job(session_id: str):
 
 @app.post("/api/jobs/clear-queue")
 async def clear_jobs_queue():
-    """Cancels and clears all active/queued jobs from the queue."""
+    """Cancels and clears all visible active/queued jobs from the queue."""
+    safety = get_content_safety_service()
+    safe_locked = safety.is_enabled()
     cleared = 0
     for jid, j in list(_active_jobs.items()):
+        if safe_locked and safety.classify_job(j).is_nsfw:
+            continue
         if j.get("status") in ("running", "queued", "active"):
             if jid in _job_controllers:
                 try:
@@ -7089,9 +7356,13 @@ async def clear_jobs_queue():
 
 @app.post("/api/jobs/clear-finished")
 async def clear_finished_jobs():
-    """Removes all completed, failed, error, and cancelled jobs from persistent ledger."""
+    """Removes all visible completed, failed, error, and cancelled jobs from persistent ledger."""
+    safety = get_content_safety_service()
+    safe_locked = safety.is_enabled()
     cleared = 0
     for jid, j in list(_active_jobs.items()):
+        if safe_locked and safety.classify_job(j).is_nsfw:
+            continue
         if j.get("status") in ("completed", "failed", "error", "cancelled"):
             del _active_jobs[jid]
             cleared += 1
@@ -7246,7 +7517,29 @@ def list_albums(
             _cached_album_summaries = deduped_summaries
             _summaries_dirty = revision != _album_summary_revision
 
-        result = _cached_album_summaries
+        from src.server.content_safety_service import get_content_safety_service
+        safety = get_content_safety_service()
+        safe_locked = safety.is_enabled()
+        safety_rev = safety.get_revision()
+
+        if safe_locked:
+            result = [
+                s for s in _cached_album_summaries
+                if not safety.classify_album(s).is_nsfw
+            ]
+        else:
+            result = [
+                {
+                    **s,
+                    "contentSafety": (lambda v: {
+                        "isNsfw": bool(v.is_nsfw),
+                        "override": v.explicit_state,
+                        "reason": v.reason,
+                        "source": v.source,
+                    })(safety.classify_album(s)),
+                }
+                for s in _cached_album_summaries
+            ]
 
         if filter == "gifs" or media_type == "gif":
             result = [
@@ -7265,7 +7558,7 @@ def list_albums(
             raise HTTPException(status_code=409, detail="Library changed; restart pagination")
         accept = request.headers.get("accept-encoding", "")
         compressed = accepts_gzip(accept)
-        body = _album_response_cache.encode(_cached_album_summaries, (filter, media_type, after, offset, limit, limit_images_per_album), page, compressed)
+        body = _album_response_cache.encode(_cached_album_summaries, (safe_locked, safety_rev, filter, media_type, after, offset, limit, limit_images_per_album), page, compressed)
         headers = {"X-Total-Count": str(len(result)), "X-Library-Paging": "cursor", "Vary": "Accept-Encoding", "Cache-Control": "private, no-cache"}
         if compressed:
             headers["Content-Encoding"] = "gzip"
@@ -7845,12 +8138,22 @@ async def prewarm_album_thumbnails(session_id: str, background_tasks: Background
 @app.delete("/api/albums/{session_id}")
 async def delete_album(session_id: str):
     """Moves an album to the Trash Bin."""
+    from src.server.content_safety_service import SafeModeBlockedError, get_content_safety_service
     if session_id not in _completed_albums:
         _load_albums_from_disk()
-    
     if session_id not in _completed_albums:
         raise HTTPException(status_code=404, detail="Album not found")
-    summary = AgentDebugger.get_ui_summary(_completed_albums[session_id])
+    album = _completed_albums[session_id]
+    safety = get_content_safety_service()
+    if safety.is_enabled():
+        alb_dict = album.model_dump() if hasattr(album, "model_dump") else (
+            dict(album) if isinstance(album, dict) else {"session_id": session_id}
+        )
+        alb_dict.setdefault("session_id", session_id)
+        if safety.classify_album(alb_dict).is_nsfw:
+            safety._emit_blocked_event("album_nsfw", "album")
+            raise SafeModeBlockedError("album_nsfw")
+    summary = AgentDebugger.get_ui_summary(album)
     trash_item = trash_service.move_album_to_trash(session_id, summary)
     if not trash_item:
         raise HTTPException(status_code=500, detail="Could not move album to trash")
@@ -7879,12 +8182,21 @@ class DeleteImagesRequest(BaseModel):
 @app.post("/api/albums/{session_id}/delete-images")
 async def delete_album_images(session_id: str, req: DeleteImagesRequest):
     """Removes specific images from an album, saving them to the Trash Bin."""
+    from src.server.content_safety_service import SafeModeBlockedError, get_content_safety_service
     if session_id not in _completed_albums:
         _load_albums_from_disk()
     if session_id not in _completed_albums:
         raise HTTPException(status_code=404, detail="Album not found")
-
     original_album = _completed_albums[session_id]
+    safety = get_content_safety_service()
+    if safety.is_enabled():
+        alb_dict = original_album.model_dump() if hasattr(original_album, "model_dump") else (
+            dict(original_album) if isinstance(original_album, dict) else {"session_id": session_id}
+        )
+        alb_dict.setdefault("session_id", session_id)
+        if safety.classify_album(alb_dict).is_nsfw:
+            safety._emit_blocked_event("album_nsfw", "album")
+            raise SafeModeBlockedError("album_nsfw")
     album = original_album.model_copy(deep=True)
     to_delete = set(req.image_ids)
     original_count = len(album.images)
@@ -7976,10 +8288,15 @@ async def delete_album_images(session_id: str, req: DeleteImagesRequest):
 @app.get("/api/patterns")
 async def list_domain_patterns():
     """Lists all learned domain knowledge and inductive patterns from KnowledgeStore."""
+    safety = get_content_safety_service()
+    safe_locked = safety.is_enabled()
     patterns = []
     all_k = knowledge_store.list_all_knowledge()
     for data_obj in all_k:
         domain = data_obj.domain
+        verdict = safety.classify_url(f"https://{domain}/")
+        if safe_locked and verdict.is_nsfw:
+            continue
         test_samples = []
         for method in (data_obj.preferred_resolution_methods or ["individual_page"]):
             test_samples.append({
@@ -8023,6 +8340,9 @@ async def list_domain_patterns():
 @app.delete("/api/patterns/{domain}")
 async def delete_domain_pattern(domain: str):
     """Deletes learned domain knowledge using KnowledgeStore."""
+    safety = get_content_safety_service()
+    if safety.is_enabled() and safety.classify_url(f"https://{domain}/").is_nsfw:
+        raise_safe_mode_blocked("pattern_nsfw")
     deleted = knowledge_store.delete_knowledge(domain)
     return {"domain": domain, "deleted": deleted}
 
@@ -10395,11 +10715,12 @@ async def import_local_path(req: ImportLocalPathRequest):
 
 class OpenFolderRequest(BaseModel):
     folder_name: Optional[str] = None
+    folder: Optional[str] = None
 
 @app.post("/api/videos/open-folder")
 async def open_videos_folder(req: Optional[OpenFolderRequest] = None):
     """Opens video directory in Windows Explorer for instant drag & drop."""
-    folder = req.folder if req and req.folder else "Geral"
+    folder = ((req.folder_name if req else None) or (req.folder if req else None) or "Geral")
     success = video_service.open_in_explorer(folder)
     return {"success": success, "folder": folder}
 
@@ -10606,9 +10927,15 @@ async def get_storage_analytics():
     # 3. Photo Albums Stats
     try:
         _load_albums_from_disk()
-        total_albums = len(_completed_albums)
-        total_photos = sum(len(a.images) for a in _completed_albums.values())
-        total_photos_bytes = sum(sum((img.file_size or 0) for img in a.images) for a in _completed_albums.values())
+        safety = get_content_safety_service()
+        safe_locked = safety.is_enabled()
+        visible_albums = [
+            a for sid, a in _completed_albums.items()
+            if not (safe_locked and safety.classify_album(_album_to_safety_dict(a, sid)).is_nsfw)
+        ]
+        total_albums = len(visible_albums)
+        total_photos = sum(len(a.images) for a in visible_albums)
+        total_photos_bytes = sum(sum((img.file_size or 0) for img in a.images) for a in visible_albums)
     except Exception:
         total_albums = 0
         total_photos = 0
@@ -11142,7 +11469,7 @@ async def stream_video(video_id: str, request: Request):
     """Streams video file with full HTTP Range 206 partial content support for all browsers and mobile.
     When local file is missing (Render restart), proxies content from private HF repo or direct web source."""
     import mimetypes
-    video = video_service.get_video_by_id(video_id)
+    video = _assert_video_safe_or_block(video_id)
     if not video:
         raise HTTPException(status_code=404, detail="Video not found")
 
@@ -11203,7 +11530,7 @@ async def stream_video(video_id: str, request: Request):
         resp_headers = {
             "Accept-Ranges": "bytes",
             "Content-Type": hf_resp.headers.get("content-type", mime_type),
-            "Cache-Control": "no-cache",
+            "Cache-Control": "private, no-cache",
         }
         if "content-length" in hf_resp.headers:
             resp_headers["Content-Length"] = hf_resp.headers["content-length"]
@@ -11244,7 +11571,7 @@ async def stream_video(video_id: str, request: Request):
         content_disposition_type="inline",
         headers={
             "Accept-Ranges": "bytes",
-            "Cache-Control": "public, max-age=3600",
+            "Cache-Control": "private, no-cache",
             "Access-Control-Allow-Origin": "*",
             "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges, Content-Type"
         }
@@ -11256,6 +11583,7 @@ async def stream_video(video_id: str, request: Request):
 async def get_video_thumbnail(video_id: str):
     """Returns a high-speed cached JPEG thumbnail for the video.
     If local file is missing (Render restart), fetches from Hugging Face dataset."""
+    _assert_video_safe_or_block(video_id, check_trash=True)
     thumb_path = video_service.get_or_generate_thumbnail(video_id)
     if not thumb_path or not os.path.exists(thumb_path):
         # Fallback for trashed videos: check trash metadata for source_thumbnail_url
@@ -11269,7 +11597,7 @@ async def get_video_thumbnail(video_id: str):
         return FileResponse(
             thumb_path,
             media_type="image/jpeg",
-            headers={"Cache-Control": "public, max-age=60, must-revalidate"}
+            headers={"Cache-Control": "private, no-cache"}
         )
 
     # Fallback: buscar thumbnail na nuvem Hugging Face
@@ -11291,7 +11619,7 @@ async def get_video_thumbnail(video_id: str):
                             f.write(resp.content)
                     except Exception:
                         pass
-                    return Response(content=resp.content, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
+                    return Response(content=resp.content, media_type="image/jpeg", headers={"Cache-Control": "private, no-cache"})
         except Exception:
             pass
 
@@ -11303,7 +11631,7 @@ async def download_video(video_id: str):
     """Initiates genuine local file download to user's computer.
     When local file is missing (Render restart), proxies from private HF repo using server token."""
     import mimetypes
-    video = video_service.get_video_by_id(video_id)
+    video = _assert_video_safe_or_block(video_id)
     if not video:
         raise HTTPException(status_code=404, detail="Video not found")
 
@@ -11470,6 +11798,7 @@ async def delete_video_folder(folder_name: str):
 @app.patch("/api/videos/{video_id}/rename")
 async def rename_video(video_id: str, req: RenameVideoRequest):
     """Renames a video's display title."""
+    _assert_video_safe_or_block(video_id)
     success = video_service.rename_video(video_id, req.title)
     if not success:
         raise HTTPException(status_code=404, detail="Video not found")
@@ -11479,6 +11808,10 @@ async def rename_video(video_id: str, req: RenameVideoRequest):
 @app.post("/api/videos/{video_id}/move")
 async def move_video(video_id: str, req: MoveVideoRequest):
     """Moves a video to another folder."""
+    _assert_video_safe_or_block(video_id)
+    safety = get_content_safety_service()
+    if safety.is_enabled() and safety.classify_video_folder(req.target_folder, [], creator_folder_map=_load_creator_folder_map()).is_nsfw:
+        raise_safe_mode_blocked("video_folder_nsfw")
     updated = video_service.move_video(video_id, req.target_folder)
     if not updated:
         raise HTTPException(status_code=400, detail="Error moving video")
@@ -11488,7 +11821,7 @@ async def move_video(video_id: str, req: MoveVideoRequest):
 @app.post("/api/videos/{video_id}/favorite")
 async def toggle_video_favorite(video_id: str, request: Request):
     """Toggles favorite state for a video. Supports both local videos and online/profile videos."""
-    video = video_service.get_video_by_id(video_id)
+    video = _assert_video_safe_or_block(video_id)
     if video:
         new_fav = video_service.toggle_favorite(video_id)
         return {"success": True, "video_id": video_id, "is_favorite": new_fav}
@@ -11508,6 +11841,8 @@ async def toggle_video_favorite(video_id: str, request: Request):
     try:
         res = toggle_favorite_video(payload)
         return {"success": True, "video_id": video_id, "is_favorite": res["favorited"], "video": res.get("video")}
+    except SafeModeBlockedError:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=404, detail=f"Video not found: {exc}")
 
@@ -11522,7 +11857,7 @@ async def upload_video_to_hf(video_id: str):
             status_code=400,
             detail=f"Hugging Face desconectado: {err or 'Configure HF_TOKEN e HF_DATASET_REPO nas configurações.'}"
         )
-    video = video_service.get_video_by_id(video_id)
+    video = _assert_video_safe_or_block(video_id)
     if not video:
         raise HTTPException(status_code=404, detail="Vídeo não encontrado")
 
@@ -11671,7 +12006,7 @@ async def recompute_video_smart_highlight(video_id: str, desired_window: float =
 @app.delete("/api/videos/{video_id}")
 async def delete_video(video_id: str):
     """Moves a video to the Trash Bin."""
-    video = video_service.get_video_by_id(video_id)
+    video = _assert_video_safe_or_block(video_id)
     if not video:
         raise HTTPException(status_code=404, detail="Video not found")
     trash_item = trash_service.move_video_to_trash(video)
@@ -11694,7 +12029,7 @@ async def batch_delete_videos(req: BatchDeleteVideosRequest):
     meta = video_service._load_metadata()
     videos_to_move = []
     for vid in req.video_ids:
-        video = video_service.get_video_by_id(vid)
+        video = _assert_video_safe_or_block(vid)
         if video:
             videos_to_move.append(video)
 
@@ -11713,6 +12048,12 @@ async def batch_delete_videos(req: BatchDeleteVideosRequest):
 @app.post("/api/videos/batch-move")
 async def batch_move_videos(req: BatchMoveVideosRequest):
     """Moves multiple videos to a target folder."""
+    safety = get_content_safety_service()
+    if safety.is_enabled():
+        if safety.classify_video_folder(req.target_folder, [], creator_folder_map=_load_creator_folder_map()).is_nsfw:
+            raise_safe_mode_blocked("video_folder_nsfw")
+        for vid in req.video_ids:
+            _assert_video_safe_or_block(vid)
     moved = video_service.move_multiple_videos(req.video_ids, req.target_folder)
     return {"success": True, "moved_ids": moved}
 
@@ -11747,6 +12088,9 @@ async def stream_trash_video(trash_id: str, request: Request):
     item = meta.get(trash_id)
     if not item or item.get("type") != "video":
         raise HTTPException(status_code=404, detail="Video in trash not found")
+    safety = get_content_safety_service()
+    if safety.is_enabled() and safety.classify_trash_item(item, trash_albums_dir=Path(trash_service.trash_albums_dir)).is_nsfw:
+        raise_safe_mode_blocked("trash_video_nsfw")
     item_meta = item.get("metadata", {})
     trash_filename = item_meta.get("trash_filename")
     vpath = os.path.join(trash_service.trash_videos_dir, trash_filename) if trash_filename else ""
@@ -11757,7 +12101,7 @@ async def stream_trash_video(trash_id: str, request: Request):
             content_disposition_type="inline",
             headers={
                 "Accept-Ranges": "bytes",
-                "Cache-Control": "public, max-age=3600"
+                "Cache-Control": "private, no-cache"
             }
         )
 
@@ -11920,9 +12264,9 @@ def _rebuild_safe_asset_allowlist() -> None:
         svc = get_content_safety_service()
         from . import profile_hub_library, profile_favorites_service
         albums = _raw_albums_dicts()
-        videos = video_service.list_all_videos() if not os.environ.get("IMAGEX_TEST_MODE") else list(video_service._load_metadata().values())
-        state = profile_hub_library.get_library_state() if not os.environ.get("IMAGEX_TEST_MODE") else {"playlists": []}
-        favs = profile_favorites_service.load_favorite_profiles() if not os.environ.get("IMAGEX_TEST_MODE") else []
+        videos = video_service.list_all_videos(include_hidden=True) if not os.environ.get("IMAGEX_TEST_MODE") else list(video_service._load_metadata().values())
+        state = profile_hub_library.get_library_state(include_hidden=True) if not os.environ.get("IMAGEX_TEST_MODE") else {"playlists": []}
+        favs = profile_favorites_service.load_favorite_profiles(include_hidden=True) if not os.environ.get("IMAGEX_TEST_MODE") else []
         svc.rebuild_safe_asset_allowlist(albums, videos, state.get("playlists") or [], favs)
     except Exception:
         pass
@@ -11933,17 +12277,16 @@ def _reconcile_safety_os_files() -> None:
         return
     try:
         svc = get_content_safety_service()
-        from pathlib import Path as _P
         from . import profile_favorites_service
         from ..core import runtime_paths
         albums = _raw_albums_dicts()
-        videos = video_service.list_all_videos()
-        trash_items = trash_service.list_all_items()
-        favs = profile_favorites_service.load_favorite_profiles()
+        videos = video_service.list_all_videos(include_hidden=True)
+        trash_items = trash_service.list_all_items(include_hidden=True)
+        favs = profile_favorites_service.load_favorite_profiles(include_hidden=True)
         creator_map = _load_creator_folder_map()
         reconcile_os_hidden_files(
             svc,
-            data_dir=_P(DATA_DIR),
+            data_dir=Path(DATA_DIR),
             config_dir=runtime_paths.get_app_base_dir() / "config",
             albums=albums,
             videos=videos,
