@@ -54,6 +54,7 @@ import { soundEffects } from '../../services/soundEffects';
 import { backendApi } from '../../services/realApi';
 import { translations } from '../../i18n/translations';
 import { IconBadge } from '../common/IconBadge';
+import { SafeModeSettingsSection } from '../settings/SafeModeSettingsSection';
 import {
   getOpenAnimationClass,
   getSwitchAnimationClass,
@@ -424,6 +425,9 @@ export const SettingsView: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Safe Mode & NSFW Content Lock */}
+      <SafeModeSettingsSection />
 
       {/* Community & Project Support Card */}
       {(() => {

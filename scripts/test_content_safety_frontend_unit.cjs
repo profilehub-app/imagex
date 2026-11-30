@@ -489,3 +489,146 @@ test('Task 7: SafeModeToggleButton and SafeModePinModal render cleanly via React
   assert.match(pinDialogPt, /glass-panel-elevated/);
   assert.match(pinDialogPt, /animate-modal-scale/);
 });
+
+test('Task 8: SafeModeSettingsSection satisfies policies, lock-gating, motion-system, i18n, and mounts in SettingsView.tsx', () => {
+  const sectionPath = path.join(front, 'src/components/settings/SafeModeSettingsSection.tsx');
+  assert.ok(fs.existsSync(sectionPath), 'SafeModeSettingsSection.tsx must exist');
+
+  const sectionSrc = fs.readFileSync(sectionPath, 'utf8');
+  const settingsViewSrc = fs.readFileSync(path.join(front, 'src/components/views/SettingsView.tsx'), 'utf8');
+
+  // All 5 configurable policies + startLockedOnBoot
+  assert.match(sectionSrc, /startLockedOnBoot/);
+  assert.match(sectionSrc, /allowRemoteAssetsForSafeOverrides/);
+  assert.match(sectionSrc, /mixedContainerDeletePolicy/);
+  assert.match(sectionSrc, /strictUnratedConnectors/);
+  assert.match(sectionSrc, /quickLockShortcutEnabled/);
+  assert.match(sectionSrc, /osFileHidingMode/);
+  assert.match(sectionSrc, /osFileHidingSupported/);
+
+  // Motion system + theme tokens + i18n
+  assert.match(sectionSrc, /cute-press/);
+  assert.match(sectionSrc, /cute-card-lift/);
+  assert.match(sectionSrc, /cute-tilt-hop/);
+  assert.match(sectionSrc, /cute-badge-pop/);
+  assert.match(sectionSrc, /bookmark-boing/);
+  assert.match(sectionSrc, /cute-halo-pulse/);
+  assert.match(sectionSrc, /getViewTransitionClass/);
+  assert.match(sectionSrc, /getSpeedClass/);
+  assert.match(sectionSrc, /soundEffects/);
+  assert.match(sectionSrc, /disableAllAnimations/);
+  assert.match(sectionSrc, /glass-panel/);
+  assert.match(sectionSrc, /translations\[.*\b(?:lang|language)\b.*\]\??\.safeMode/);
+
+  // Mounted in SettingsView.tsx
+  assert.match(settingsViewSrc, /<SafeModeSettingsSection\s*\/>/);
+});
+
+test('Task 8: SafeModeSettingsPanel hides Override Manager while locked, respects osFileHidingSupported, and renders unlocked tabs cleanly', () => {
+  setupDomGlobals();
+  const bundle = esbuild.buildSync({
+    stdin: {
+      resolveDir: front,
+      loader: 'tsx',
+      contents: `
+        import React from 'react';
+        import { renderToStaticMarkup } from 'react-dom/server';
+        import { SafeModeSettingsPanel } from './src/components/settings/SafeModeSettingsSection';
+        export { React, renderToStaticMarkup, SafeModeSettingsPanel };
+      `,
+    },
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'cjs',
+    jsx: 'automatic',
+    define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env': '{}' },
+    logLevel: 'silent',
+  });
+  const mod = { exports: {} };
+  const fn = new Function('require', 'module', 'exports', '__dirname', '__filename', bundle.outputFiles[0].text);
+  fn(Module.createRequire(path.join(front, 'package.json')), mod, mod.exports, front, path.join(front, 'task8.tsx'));
+  const fx = mod.exports;
+
+  const basePolicies = {
+    allowRemoteAssetsForSafeOverrides: true,
+    mixedContainerDeletePolicy: 'preserve_hidden',
+    strictUnratedConnectors: false,
+    quickLockShortcutEnabled: true,
+    osFileHidingMode: 'hidden_and_system',
+  };
+
+  // While Safe Mode is locked + non-Windows host + policies expanded: no override entries leak, OS notice visible
+  const htmlLocked = fx.renderToStaticMarkup(fx.React.createElement(fx.SafeModeSettingsPanel, {
+    enabled: true,
+    pinEnabled: true,
+    startLockedOnBoot: true,
+    policies: basePolicies,
+    osFileHidingSupported: false,
+    overrides: {
+      sources: {},
+      domains: { 'secret.example': 'nsfw' },
+      creators: {},
+      albumFolders: {},
+      videoFolders: {},
+      playlists: {},
+      albums: { 'alb_secret_99': 'nsfw' },
+      videos: {},
+      directories: {},
+    },
+    learnedDomains: { 'secret.example': { reason: 'heuristics', hits: 3, updatedAt: 1 } },
+    lang: 'en-US',
+    disableAllAnimations: false,
+    policiesOpen: true,
+    activeTab: 'albums',
+    onToggleSafeMode: () => {},
+    onToggleStartLocked: () => {},
+    onOpenPinAction: () => {},
+    onUpdatePolicy: () => {},
+    onTogglePoliciesOpen: () => {},
+    onSelectTab: () => {},
+    onSetOverride: () => {},
+    onDeleteLearnedDomain: () => {},
+  }));
+  assert.match(htmlLocked, /Unlock Safe Mode to inspect and manage manual overrides/);
+  assert.doesNotMatch(htmlLocked, /alb_secret_99/);
+  assert.doesNotMatch(htmlLocked, /secret\.example/);
+  assert.match(htmlLocked, /only applies on Windows hosts/);
+
+  // While Safe Mode is unlocked on Windows: Override Manager & Detected Sites visible with row actions
+  const htmlUnlocked = fx.renderToStaticMarkup(fx.React.createElement(fx.SafeModeSettingsPanel, {
+    enabled: false,
+    pinEnabled: false,
+    startLockedOnBoot: false,
+    policies: basePolicies,
+    osFileHidingSupported: true,
+    overrides: {
+      sources: {},
+      domains: { 'portal.example': 'nsfw' },
+      creators: {},
+      albumFolders: {},
+      videoFolders: {},
+      playlists: {},
+      albums: { 'alb_vis_1': 'sfw' },
+      videos: {},
+      directories: {},
+    },
+    learnedDomains: { 'portal.example': { reason: 'keywords', hits: 2, updatedAt: 1 } },
+    lang: 'pt-BR',
+    disableAllAnimations: false,
+    policiesOpen: true,
+    activeTab: 'albums',
+    onToggleSafeMode: () => {},
+    onToggleStartLocked: () => {},
+    onOpenPinAction: () => {},
+    onUpdatePolicy: () => {},
+    onTogglePoliciesOpen: () => {},
+    onSelectTab: () => {},
+    onSetOverride: () => {},
+    onDeleteLearnedDomain: () => {},
+  }));
+  assert.match(htmlUnlocked, /alb_vis_1/);
+  assert.match(htmlUnlocked, /cute-card-lift/);
+  assert.match(htmlUnlocked, /cute-badge-pop/);
+  assert.match(htmlUnlocked, /Voltar para Automático/);
+});
