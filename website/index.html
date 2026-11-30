@@ -7,7 +7,7 @@
   <meta name="description" content="IMAGEX — Private local media timeline, Smart Shorts climax detection, and 0 MB Web Stream for Windows and mobile Wi-Fi.">
   <title>IMAGEX — Private Local Media Timeline, Smart Shorts &amp; Web Stream</title>
   <link rel="icon" href="./assets/app-icon.png" type="image/png">
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./styles.css?v=first-launch-tips">
 </head>
 <body>
   <header class="site-header">
@@ -46,7 +46,6 @@
             Stop juggling dozens of browser tabs and bloated folders. Unify your favorite web feeds locally, stream with 0 MB on disk, and jump straight to the best moments with Smart Shorts.
           </p>
 
-          <p><a class="inline-link" href="#product-demo" data-i18n="demoJump">Watch the 15-second demo</a></p>
           <div class="hero-cta-row">
             <a id="hero-download-btn" class="btn btn-primary" href="https://github.com/profilehub-app/imagex/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="ctaDownload">Download for Windows</a>
             <a id="hero-community-btn" class="btn btn-secondary" href="https://github.com/profilehub-app/imagex/releases/latest" target="_blank" rel="noopener noreferrer" hidden data-i18n="ctaCommunity">Join Community</a>
@@ -56,18 +55,72 @@
           <p id="download-meta-text" class="download-meta" data-i18n="ctaDownloadMetaFallback">Latest GitHub Release • Portable ZIP</p>
         </div>
 
-        <aside id="product-demo" class="preview-shell" aria-labelledby="demo-title">
-          <div class="tab-panel-card">
-            <span class="panel-badge" data-i18n="demoBadge">Recorded in the real Windows app</span>
-            <h2 id="demo-title" data-i18n="demoTitle">See ImageX in action</h2>
-            <video class="hero-demo-video" controls playsinline preload="none"
-              poster="./assets/smart-shorts-poster.jpg" aria-labelledby="demo-title" aria-describedby="demo-caption">
-              <source src="./assets/smart-shorts-demo.mp4" type="video/mp4">
-              <a href="./assets/smart-shorts-demo.mp4" data-i18n="demoVideoLink">Open the demo video</a>
-            </video>
-            <p id="demo-caption" data-i18n="demoCaption">Smart Shorts jumps between highlighted moments in a sample video. Silent recording.</p>
+        <aside class="preview-shell" aria-label="Interactive product preview">
+          <div class="tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Product workflows">
+            <button type="button" role="tab" id="tab-timeline" aria-selected="true" tabindex="0" focusgroupstart data-i18n="tabTimeline">Unified Timeline</button>
+            <button type="button" role="tab" id="tab-shorts" aria-selected="false" tabindex="-1" data-i18n="tabShorts">Smart Shorts</button>
+            <button type="button" role="tab" id="tab-stream" aria-selected="false" tabindex="-1" data-i18n="tabStream">Web Stream (0 MB)</button>
+            <button type="button" role="tab" id="tab-mobile" aria-selected="false" tabindex="-1" data-i18n="tabMobile">Mobile Wi-Fi</button>
+          </div>
+
+          <div role="tabpanel" aria-labelledby="tab-timeline">
+            <div class="tab-panel-card">
+              <span class="panel-badge" data-i18n="panelTimelineBadge">Profile Hub • Clean Start</span>
+              <h2 data-i18n="panelTimelineTitle">Your creators and local batches in one feed</h2>
+              <p data-i18n="panelTimelineDesc">Add creator links or local collections when you want. Filter by feed, inspect profiles without leaving the workspace, and pick exactly what to save.</p>
+              <p><a class="inline-link" href="#timeline-preview" data-i18n="timelinePreviewJump">See the Timeline screenshot</a></p>
+            </div>
+          </div>
+
+          <div role="tabpanel" aria-labelledby="tab-shorts" hidden="until-found">
+            <div class="tab-panel-card">
+              <span class="panel-badge" data-i18n="panelShortsBadge">Gold / Silver / Bronze Climax Detection</span>
+              <h2 data-i18n="panelShortsTitle">Skip the slow buildup automatically</h2>
+              <p data-i18n="panelShortsDesc">Vertical 9:16 player with automatic highlight markers (15s, 30s, or 60s), persistent sound across swipes, and smart bandwidth preloading.</p>
+              <div class="mock-frame" aria-hidden="true">
+                <div class="mock-row"><span>Climax #1 • Peak Segment</span><span class="mock-tag mock-tag--gold">GOLD 30s</span></div>
+                <div class="mock-row"><span>Persistent Audio • Autoplay</span><span class="mock-tag">9:16 Shorts</span></div>
+              </div>
+            </div>
+          </div>
+
+          <div role="tabpanel" aria-labelledby="tab-stream" hidden="until-found">
+            <div class="tab-panel-card">
+              <span class="panel-badge" data-i18n="panelStreamBadge">Zero Disk Bloat</span>
+              <h2 data-i18n="panelStreamTitle">Collect &amp; watch without filling your SSD</h2>
+              <p data-i18n="panelStreamDesc">Save direct video streams using 0 MB on disk, renew expired links automatically, or archive original-resolution albums locally whenever you want.</p>
+              <div class="mock-frame" aria-hidden="true">
+                <div class="mock-row"><span>Origin Filter • Web Stream</span><span class="mock-tag mock-tag--emerald">0 MB Disk</span></div>
+                <div class="mock-row"><span>Link Healing • Renew Streams</span><span class="mock-tag">Auto Sync</span></div>
+              </div>
+            </div>
+          </div>
+
+          <div role="tabpanel" aria-labelledby="tab-mobile" hidden="until-found">
+            <div class="tab-panel-card">
+              <span class="panel-badge" data-i18n="panelMobileBadge">PC Server -&gt; Phone Browser</span>
+              <h2 data-i18n="panelMobileTitle">Browse comfortably from your phone on local Wi-Fi</h2>
+              <p data-i18n="panelMobileDesc">Run IMAGEX on your PC and open http://&lt;YOUR_IP&gt;:8100 on a phone on the same Wi-Fi.</p>
+              <div class="mock-frame" aria-hidden="true">
+                <div class="mock-row"><span>python -m src.main --server --port 8100</span><span class="mock-tag mock-tag--emerald">LAN Wi-Fi</span></div>
+                <div class="mock-row"><span>Mobile Drawer • Touch Gestures</span><span class="mock-tag">100% Local</span></div>
+              </div>
+            </div>
           </div>
         </aside>
+      </div>
+    </section>
+
+    <section id="timeline-preview" class="section" aria-labelledby="timeline-preview-title">
+      <div class="container">
+        <header class="section-header">
+          <h2 id="timeline-preview-title" data-i18n="timelinePreviewTitle">Timeline in action</h2>
+          <p id="timeline-preview-description" data-i18n="timelinePreviewDescription">The desktop Timeline in v5.9.0 with a sample video, saved creators, and integrated sources.</p>
+        </header>
+        <a class="timeline-screenshot-link" href="./assets/timeline-desktop.webp" aria-labelledby="timeline-preview-link" aria-describedby="timeline-preview-description">
+          <img class="timeline-screenshot" src="./assets/timeline-desktop.webp" width="1440" height="1120" alt="" loading="lazy" decoding="async">
+          <span id="timeline-preview-link" class="inline-link" data-i18n="timelinePreviewLink">Open full-size Timeline screenshot</span>
+        </a>
       </div>
     </section>
 
@@ -80,9 +133,8 @@
 
         <div class="cards-grid">
           <article class="card">
-            <h3 data-i18n="card1Title">Who can see your data?</h3>
-            <p data-i18n="card1Desc">The ImageX team does not automatically receive your library. In the Windows release, automatic error reports go to Sentry when enabled (on by default). People with access to the project's diagnostics dashboard can see those reports. You can turn them off in Settings on each browser or device you use.</p>
-            <p data-i18n="card1CloudNote">Optional cloud integrations can also send data to the services you configure.</p>
+            <h3 data-i18n="card1Title">Local media library</h3>
+            <p data-i18n="card1Desc">Organize and browse your media on your own PC, without an ImageX account.</p>
           </article>
           <article class="card">
             <h3 data-i18n="card2Title">Original Resolution &amp; Dedupe</h3>
@@ -103,8 +155,8 @@
     <section id="install" class="section">
       <div class="container">
         <header class="section-header">
-          <h2 data-i18n="installHeading">Getting started on Windows</h2>
-          <p data-i18n="installSubheading">Use the official GitHub release and see what to expect on first launch.</p>
+          <h2 data-i18n="installHeading">Install in 60 seconds (and why SmartScreen appears)</h2>
+          <p data-i18n="installSubheading">Transparent instructions so you know exactly what you are running on Windows.</p>
         </header>
 
         <div class="cards-grid">
@@ -114,15 +166,29 @@
           </article>
           <article class="card">
             <h3 data-i18n="step2Title">2. Run IMAGEX.exe</h3>
-            <p data-i18n="step2Desc">Open IMAGEX.exe. Windows SmartScreen may show a warning for an unsigned executable. You can check the release checksum and public build logs before deciding whether to run it.</p>
+            <p data-i18n="step2Desc">Windows SmartScreen may warn about an unsigned executable. Check the release checksum and public build logs before deciding whether to run it.</p>
             <p><a id="ci-build-link" class="inline-link" href="https://github.com/profilehub-app/imagex/actions" target="_blank" rel="noopener noreferrer" data-i18n="step2BuildLogs">View GitHub Actions Build Logs -&gt;</a></p>
           </article>
           <article class="card">
-            <h3 data-i18n="step3Title">3. Add your first source</h3>
-            <p data-i18n="step3Desc">The Timeline starts empty. Open Timeline, then Integrated Networks, and paste a YouTube channel link to see its videos and thumbnails.</p>
-            <p data-i18n="step3BrowserNote">The standard package downloads the browser component in the background. If that download is unavailable, the offline ZIP already includes the component.</p>
+            <h3 data-i18n="step3Title">3. Optional Python / Chromium</h3>
+            <p data-i18n="step3Desc">Prefer running from source, or need full browser-backed extraction? Run python -m playwright install chromium and python -m src.main directly from the repo.</p>
           </article>
         </div>
+
+        <aside class="card first-run-tips" aria-labelledby="first-run-tips-title">
+          <h3 id="first-run-tips-title" data-i18n="firstRunTipsTitle">First-launch tips</h3>
+          <div class="first-run-tips-grid">
+            <div>
+              <h4 data-i18n="firstRunZipTitle">Which ZIP should I download?</h4>
+              <p data-i18n="firstRunZipDescription">The standard ZIP downloads Chromium in the background the first time you open the app. The offline ZIP already includes it.</p>
+              <a class="inline-link" data-i18n="firstRunOfflineLink" href="https://github.com/profilehub-app/imagex/releases/latest#assets">Find the offline ZIP</a>
+            </div>
+            <div>
+              <h4 data-i18n="firstRunTimelineTitle">Why is the Timeline empty?</h4>
+              <p data-i18n="firstRunTimelineDescription">Open Timeline → Integrated Networks and paste a supported link, such as a public YouTube channel.</p>
+            </div>
+          </div>
+        </aside>
       </div>
     </section>
 
@@ -152,8 +218,8 @@
     <div class="container footer-inner">
       <p data-i18n="footerLicense">IMAGEX • Proprietary Source-Available Desktop &amp; Local Web Suite.</p>
       <div class="header-actions">
-        <a id="footer-privacy-link" href="./privacy.html#en" data-i18n="footerPrivacy">Data and privacy</a>
         <a id="footer-repo-link" href="https://github.com/profilehub-app/imagex" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a id="footer-privacy-link" href="./privacy.html#en" data-i18n="footerPrivacy">Data and privacy</a>
         <div class="lang-switch" role="group" aria-label="Footer language switcher">
           <button type="button" class="lang-btn" data-lang-btn="en" aria-pressed="true">EN</button>
           <button type="button" class="lang-btn" data-lang-btn="pt-BR" aria-pressed="false">PT</button>
@@ -163,6 +229,6 @@
   </footer>
 
   <script src="./config.js"></script>
-  <script type="module" src="./app.js"></script>
+  <script type="module" src="./app.js?v=first-launch-tips"></script>
 </body>
 </html>

@@ -62,6 +62,45 @@ jobs:
         run: |
           python -m PyInstaller imagex-build.spec --noconfirm
 
+      - name: Testar inicialização do executável sem console
+        shell: pwsh
+        env:
+          IMAGEX_SKIP_STARTUP_MAINTENANCE: '1'
+        run: |
+          $testDir = Join-Path $env:RUNNER_TEMP 'imagex-windowed-startup'
+          New-Item -ItemType Directory -Path $testDir | Out-Null
+          $testExe = Join-Path $testDir 'IMAGEX.exe'
+          Copy-Item -LiteralPath 'dist/IMAGEX.exe' -Destination $testExe
+          $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+          $listener.Start()
+          $port = $listener.LocalEndpoint.Port
+          $listener.Stop()
+          $proc = Start-Process -FilePath $testExe -ArgumentList '--server','--host','127.0.0.1','--port',$port -WorkingDirectory $testDir -PassThru -WindowStyle Hidden
+          try {
+            $deadline = [DateTime]::UtcNow.AddSeconds(45)
+            do {
+              if ($proc.HasExited) { throw "The executable exited before startup (code $($proc.ExitCode))." }
+              try {
+                $health = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/health" -TimeoutSec 2
+              } catch {
+                $health = $null
+              }
+              if ($health.status -eq 'ok' -and $health.version -eq $env:GITHUB_REF_NAME.TrimStart('v')) {
+                Write-Host "IMAGEX $($health.version) started without console output."
+                break
+              }
+              Start-Sleep -Milliseconds 500
+            } while ([DateTime]::UtcNow -lt $deadline)
+            if ($health.status -ne 'ok' -or $health.version -ne $env:GITHUB_REF_NAME.TrimStart('v')) {
+              throw 'The executable did not report the release version on the local health endpoint.'
+            }
+          } finally {
+            if (-not $proc.HasExited) {
+              $proc.Kill($true)
+              $proc.WaitForExit(10000) | Out-Null
+            }
+          }
+
       - name: Testar instalação do Chromium no executável leve
         shell: pwsh
         run: |

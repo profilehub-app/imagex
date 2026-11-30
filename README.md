@@ -1,22 +1,34 @@
-# ⚡ IMAGEX v5.9.0
+# ⚡ IMAGEX v5.10.1
 
 Autonomous platform for intelligent extraction, organization, and inspection of web albums and videos in their original maximum resolution. 🚀🔍
 
 🌐 **[Website & Download](https://profilehub-app.github.io/imagex/)** • 💬 **[Discord Community](https://discord.gg/mJdcBcpsd2)** • ☕ **[Support on Ko-fi](https://ko-fi.com/imagexapp)**
 
+## Timeline in action
+
+[![IMAGEX Timeline with sample media in the desktop app](website/assets/timeline-desktop.webp)](website/assets/timeline-desktop.webp)
+
+The desktop Timeline in v5.9.0 with a sample video, saved creators, and integrated sources.
+
 ---
 
-## What's new in v5.9.0
+## What's new in v5.10.1
 
-- **Autonomous Windows Updater Fix:** Standalone `.exe` updates now stage cleanly in the OS temp folder, wait for the running binary to unlock, replace the existing executable in place without leaving extra files on the Desktop, and restart the app automatically.
-- **Floating Toast Notifications & Folder Reveal:** New animated toast stack (`NotificationToastStack`) paired with synthesized sound feedback and one-click **"Open folder"** actions powered by `/api/system/reveal-file`.
-- **Lively & Cute Motion System + Dock Control:** Standardized spring micro-interactions across buttons, cards, and feedback icons (`docs/motion-system.md`), plus a new Settings toggle for the floating bottom task dock.
-- **Responsive Video Player & Inline Quality Handoff:** Compact-stage HUD sizing (`full` / `play-only` / `none`) and smoother inline quality switching inside album detail views with playback continuity.
-- **Accurate Saved-Media & Video Matching:** Unwraps proxy stream URLs, strips ephemeral CDN parameters, and filters generic IDs/titles to eliminate false-positive duplicate or folder matches.
+- **Windows startup & large-library responsiveness:** Fixed headless Windows launch failures after auto-updating, scoped Timeline saved-status matching to requested items, and pinned connector bundle lookups while rebuilding Safe Mode allowlists.
+- **Safe Mode / NSFW filter overhaul:** Added Unicode/CamelCase/multilingual heuristic normalization, dedicated-folder ($\ge 1$ NSFW) inheritance for unattributed local media, and ingest-time provenance learning.
+- **Optional Advanced Safe Mode tools (default OFF):** Added strict hiding for unattributed local/cloud files, an optional on-demand local ONNX visual thumbnail scanner, and an unlocked Safe Mode Audit panel. [Read the v5.10.1 release notes in English and Portuguese](docs/release-notes-v5.10.1.md).
 
-[Read the v5.9.0 release notes](docs/release-notes-v5.9.0.md).
+## What's new in v5.10.0
+
+- **Safe Mode** filters restricted content across browsing, your library, and notifications. You can manage content classifications, set an unlock PIN, and turn on local file hiding where supported.
+- **Notifications** brings announcements, release updates, and alerts from eligible favorite creators into the app. Set your preferences in Settings or mute a creator from their profile.
+- **Optional Web Push** delivers alerts in supported browsers. Notification preferences are stored on your IMAGEX server.
+
+[Read the v5.10.0 release notes in English and Portuguese](docs/release-notes-v5.10.0.md).
 
 ### Previous releases
+
+- **v5.9.0:** Windows updater, interactive notifications, and video player improvements. [Read v5.9.0 notes](docs/release-notes-v5.9.0.md).
 
 - **v5.8.3:** Smaller standard Windows build with background Chromium Headless Shell setup, plus optional offline Windows ZIP. [Read v5.8.3 notes](docs/release-notes-v5.8.3.md).
 

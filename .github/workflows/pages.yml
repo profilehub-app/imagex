@@ -34,15 +34,21 @@ jobs:
         uses: actions/upload-pages-artifact@v5
         with:
           path: 'website'
+          name: github-pages-${{ github.run_attempt }}
       - name: Wait for the uploaded artifact to appear in the Actions API
         env:
           GH_TOKEN: ${{ github.token }}
+          PAGES_ARTIFACT: github-pages-${{ github.run_attempt }}
         shell: bash
         run: |
-          endpoint="repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?name=github-pages"
+          endpoint="repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?name=${PAGES_ARTIFACT}"
           for attempt in {1..12}; do
             artifact=$(gh api "$endpoint" --jq '.artifacts[] | select(.expired == false) | .id' 2>/dev/null || true)
-            if [[ -n "$artifact" ]]; then exit 0; fi
+            if [[ -n "$artifact" ]]; then
+              # Pages can lag behind the Actions artifact listing.
+              sleep 20
+              exit 0
+            fi
             sleep 5
           done
           echo "::error::The uploaded github-pages artifact did not become visible in the Actions API."
@@ -50,3 +56,5 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
