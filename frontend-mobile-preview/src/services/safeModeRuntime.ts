@@ -31,11 +31,14 @@ export const SAFE_MODE_SENSITIVE_VIEWS: ReadonlySet<string> = new Set([
 ]);
 
 export function isNotificationVisibleInSafeMode(
-  notif: { linkViewId?: string; linkAlbumId?: string; isNsfw?: boolean },
+  notif: { linkViewId?: string; linkAlbumId?: string; isNsfw?: boolean; category?: string },
   albums: ReadonlyArray<{ id: string; contentSafety?: { isNsfw?: boolean } }>
 ): boolean {
   if (notif.isNsfw) {
     return false;
+  }
+  if (notif.category === 'creator' && notif.isNsfw === false) {
+    return true;
   }
   if (notif.linkViewId && SAFE_MODE_SENSITIVE_VIEWS.has(notif.linkViewId)) {
     return false;

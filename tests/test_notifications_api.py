@@ -1,9 +1,24 @@
+import base64
 from pathlib import Path
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.server.notifications_service import NotificationsService
 from src.server.notifications_router import create_notifications_router
+
+
+def _valid_push_keys():
+    priv = ec.generate_private_key(ec.SECP256R1())
+    pub = priv.public_key().public_bytes(
+        encoding=serialization.Encoding.X962,
+        format=serialization.PublicFormat.UncompressedPoint,
+    )
+    return {
+        "p256dh": base64.urlsafe_b64encode(pub).rstrip(b"=").decode(),
+        "auth": base64.urlsafe_b64encode(b"0123456789abcdef").rstrip(b"=").decode(),
+    }
 
 
 def _make_client(tmp_path: Path):
@@ -44,7 +59,7 @@ def test_vapid_key_and_subscription_lifecycle(tmp_path: Path):
     assert key_res.status_code == 200
     assert len(key_res.json()["publicKey"]) > 40
 
-    sub = {"endpoint": "https://push.example/dev1", "keys": {"p256dh": "abc", "auth": "def"}}
+    sub = {"endpoint": "https://push.example/dev1", "keys": _valid_push_keys()}
     assert (
         client.post(
             "/api/notifications/subscriptions",
@@ -55,6 +70,18 @@ def test_vapid_key_and_subscription_lifecycle(tmp_path: Path):
     subs = client.get("/api/notifications/subscriptions").json()["subscriptions"]
     assert len(subs) == 1
     assert subs[0]["deviceLabel"] == "Android Chrome"
+
+    bad_keys = client.post(
+        "/api/notifications/subscriptions",
+        json={"subscription": {"endpoint": "https://push.example/dev2", "keys": {"p256dh": "abc", "auth": "def"}}},
+    )
+    assert bad_keys.status_code == 400
+
+    bad_url = client.post(
+        "/api/notifications/subscriptions",
+        json={"subscription": {"endpoint": "https://", "keys": _valid_push_keys()}},
+    )
+    assert bad_url.status_code == 400
 
     assert (
         client.request(

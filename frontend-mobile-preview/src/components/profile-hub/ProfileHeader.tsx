@@ -192,6 +192,7 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
           {showFavoriteBtn && (
             <CreatorNotificationBell
               creatorUrl={effectiveUrl}
+              source={profile.site || ''}
               active={Boolean(favoriteActive)}
               variant="banner"
             />

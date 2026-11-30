@@ -508,6 +508,9 @@ export const mapServerJobToExtractionJob = (raw: any): ExtractionJob => {
 };
 
 let isPollingJobs = false;
+const _seenServerNotifIds = new Set<string>();
+let _serverSyncBootstrapped = false;
+
 const activeSSESubscriptions = new Map<string, () => void>();
 
 export const triggerJobsPollingLoop = () => {
@@ -661,9 +664,10 @@ export const useAppStore = create<AppState>((set, get) => {
       if (storedNotifs) {
         const parsed = JSON.parse(storedNotifs);
         if (Array.isArray(parsed)) {
-          savedNotifications = parsed.map((n: any) =>
-            n?.linkViewId === 'live-monitor' ? { ...n, linkViewId: 'job-history' } : n
-          );
+          const lockedAtBoot = isSafeModeLocked();
+          savedNotifications = parsed
+            .map((n: any) => (n?.linkViewId === 'live-monitor' ? { ...n, linkViewId: 'job-history' } : n))
+            .filter((n: any) => !lockedAtBoot || !n?.isNsfw);
         }
       }
 
@@ -1873,8 +1877,10 @@ export const useAppStore = create<AppState>((set, get) => {
       };
 
       const nextNotifications = state.notifications.filter(n => {
-        if (n.isNsfw) return false;
-        if (n.linkViewId && (sensitiveViews.has(n.linkViewId) || (n.linkViewId === 'album-detail' && (!n.linkAlbumId || hiddenAlbumIds.has(n.linkAlbumId))))) {
+        if (!isNotificationVisibleInSafeMode(n, state.albums)) {
+          return false;
+        }
+        if (n.linkViewId === 'album-detail' && (!n.linkAlbumId || hiddenAlbumIds.has(n.linkAlbumId))) {
           return false;
         }
         if (hasHiddenIdRef(n.linkAlbumId, `${n.title || ''} ${n.message || ''} ${n.filePath || ''}`)) {
@@ -1882,6 +1888,11 @@ export const useAppStore = create<AppState>((set, get) => {
         }
         return true;
       });
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem('imagex_notifications', JSON.stringify(nextNotifications.filter(n => !n.isNsfw)));
+        } catch (_) {}
+      }
 
       const nextLogs = state.logs.filter(l => {
         const metaText = l.metadata ? JSON.stringify(l.metadata) : '';
@@ -3075,7 +3086,7 @@ export const useAppStore = create<AppState>((set, get) => {
         const nextToasts = [item, ...state.activeToasts].slice(0, 4);
         if (typeof window !== 'undefined') {
           try {
-            localStorage.setItem('imagex_notifications', JSON.stringify(updated));
+            localStorage.setItem('imagex_notifications', JSON.stringify(updated.filter(n => !n.isNsfw)));
           } catch (_) {}
         }
         return { notifications: updated, activeToasts: nextToasts };
@@ -3125,12 +3136,36 @@ export const useAppStore = create<AppState>((set, get) => {
             n => !n.serverManaged && !serverIds.has(n.id) && (!locked || isNotificationVisibleInSafeMode(n, state.albums))
           );
           const merged = [...safeServerItems, ...localOnly].slice(0, 60);
+
+          let nextToasts = state.activeToasts;
+          if (!_serverSyncBootstrapped) {
+            for (const item of safeServerItems) {
+              _seenServerNotifIds.add(item.id);
+            }
+            _serverSyncBootstrapped = true;
+          } else {
+            const newlyArrived = safeServerItems
+              .filter(item => !item.isRead && !_seenServerNotifIds.has(item.id))
+              .slice(0, 2);
+            for (const item of safeServerItems) {
+              _seenServerNotifIds.add(item.id);
+            }
+            if (newlyArrived.length > 0) {
+              const existingToastIds = new Set(state.activeToasts.map(t => t.id));
+              const freshToasts = newlyArrived.filter(item => !existingToastIds.has(item.id));
+              if (freshToasts.length > 0) {
+                nextToasts = [...freshToasts, ...state.activeToasts].slice(0, 4);
+                soundEffects.notify(freshToasts[0].type, state.settings?.soundEnabled !== false);
+              }
+            }
+          }
+
           if (typeof window !== 'undefined') {
             try {
               localStorage.setItem('imagex_notifications', JSON.stringify(merged.filter(n => !n.isNsfw)));
             } catch (_) {}
           }
-          return { notifications: merged };
+          return { notifications: merged, activeToasts: nextToasts };
         });
       } catch {
         // Offline or server still starting; keep existing local notifications cleanly.

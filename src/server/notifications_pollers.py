@@ -18,7 +18,7 @@ from .content_safety_service import get_content_safety_service
 from .integrated_sources_service import _BUILTIN_PLATFORMS
 from .notifications_service import NotificationsService
 from .profile_favorites_service import load_favorite_profiles
-from .profile_hub_service import ProfileScanRequest, scan_profile
+from .profile_hub_recent import read_recent_profile, recent_source
 from .timeline_search_providers import list_search_providers
 
 logger = logging.getLogger("imagex_notifications")
@@ -159,13 +159,16 @@ async def poll_announcements(
         ann_id = str(raw_entry.get("id") or "").strip()
         if not ann_id or ann_id in seen_set:
             continue
-        seen_set.add(ann_id)
-        seen_ids.append(ann_id)
 
         if _is_expired(raw_entry.get("expiresAt"), now):
+            seen_set.add(ann_id)
+            seen_ids.append(ann_id)
             continue
         if not _version_matches(current_version, raw_entry.get("minVersion"), raw_entry.get("maxVersion")):
             continue
+
+        seen_set.add(ann_id)
+        seen_ids.append(ann_id)
 
         title = _pick_localized(raw_entry.get("title"), language)
         message = _pick_localized(raw_entry.get("message"), language)
@@ -225,7 +228,7 @@ async def poll_app_updates(service: NotificationsService, current_version: str) 
         return False
 
     is_pt = str(cfg.get("language") or "en-US").lower().startswith("pt")
-    release_url = _safe_https_url(info.get("release_url"))
+    release_url = _safe_https_url(info.get("html_url") or info.get("release_url"))
     item: dict[str, Any] = {
         "id": f"update-{latest_version}",
         "title": f"ImageX {latest_version} disponível" if is_pt else f"ImageX {latest_version} available",
@@ -272,7 +275,7 @@ def _live_browser_session_sources() -> tuple[set[str], set[str]]:
 
 
 def is_http_watchable_creator(profile: dict[str, Any]) -> bool:
-    """Return True if a creator profile can be polled in the background via lightweight HTTP."""
+    """Return True only if a creator profile has positive lightweight HTTP watch support."""
     if not isinstance(profile, dict):
         return False
     if profile.get("requiresBrowserSession") or profile.get("browserOnly"):
@@ -280,14 +283,8 @@ def is_http_watchable_creator(profile: dict[str, Any]) -> bool:
 
     url = str(profile.get("url") or profile.get("profileUrl") or "").strip()
     parsed = urlsplit(url)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    if parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.username or parsed.password:
         return False
-
-    try:
-        if find_connector_for_url(url) is not None or native_adapter_for_url(url) is not None:
-            return True
-    except Exception:
-        pass
 
     source = str(profile.get("source") or profile.get("platform") or profile.get("site") or "").strip().lower()
     live_ids, live_domains = _live_browser_session_sources()
@@ -299,7 +296,20 @@ def is_http_watchable_creator(profile: dict[str, Any]) -> bool:
         if host == domain or host.endswith(f".{domain}"):
             return False
 
-    return True
+    try:
+        if find_connector_for_url(url) is not None or native_adapter_for_url(url) is not None:
+            return True
+    except Exception:
+        pass
+
+    try:
+        resolved = recent_source(url)
+        if resolved and str(resolved).strip():
+            return True
+    except Exception:
+        pass
+
+    return False
 
 
 def _is_safe_mode_locked() -> bool:
@@ -319,8 +329,16 @@ def _classify_is_nsfw(profile: dict[str, Any]) -> bool:
 def _extract_item_ids_from_manifest(manifest: dict[str, Any]) -> list[str]:
     seen: list[str] = []
     seen_set: set[str] = set()
-    for key in ("canonical_videos", "canonical_albums", "canonical_playlists", "canonical_gifs", "items", "posts"):
-        section = manifest.get(key)
+    sections: list[Any] = [
+        manifest.get(key)
+        for key in ("canonical_videos", "canonical_albums", "canonical_playlists", "canonical_gifs", "items", "posts")
+    ]
+    for bag_key in ("videos", "albums", "playlists", "gifs"):
+        bag = manifest.get(bag_key)
+        if isinstance(bag, dict):
+            sections.append(bag.get("items"))
+
+    for section in sections:
         if not isinstance(section, list):
             continue
         for entry in section:
@@ -337,10 +355,14 @@ def _extract_item_ids_from_manifest(manifest: dict[str, Any]) -> list[str]:
 
 
 async def _default_creator_fetcher(url: str) -> list[str]:
-    manifest = await scan_profile(ProfileScanRequest(url=url))
+    manifest = await read_recent_profile(url)
     if not isinstance(manifest, dict):
         return []
     return _extract_item_ids_from_manifest(manifest)
+
+
+_WATCH_WINDOW = 40
+_BASELINE_LIMIT = 250
 
 
 def _decode_baseline_ids(raw: str) -> list[str]:
@@ -406,16 +428,17 @@ async def poll_creator_watch(
         if not current_ids:
             continue
 
+        recent_ids = current_ids[:_WATCH_WINDOW]
         if norm_url not in baselines:
-            baselines[norm_url] = json.dumps(current_ids[:30])
+            baselines[norm_url] = json.dumps(recent_ids)
             baselines_dirty = True
             continue
 
         previous_ids = _decode_baseline_ids(baselines[norm_url])
         previous_set = set(previous_ids)
-        new_ids = [item_id for item_id in current_ids if item_id not in previous_set]
+        new_ids = [item_id for item_id in recent_ids if item_id not in previous_set]
 
-        merged = list(dict.fromkeys(current_ids + previous_ids))[:50]
+        merged = list(dict.fromkeys(recent_ids + previous_ids))[:_BASELINE_LIMIT]
         baselines[norm_url] = json.dumps(merged)
         baselines_dirty = True
 

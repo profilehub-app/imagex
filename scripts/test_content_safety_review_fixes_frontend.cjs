@@ -602,3 +602,95 @@ test('Finding 20: NotificationDrawer remains openable in Safe Mode while filteri
     'NotificationDrawer must not force itself closed whenever the user opens it in Safe Mode',
   );
 });
+
+test('Finding 21: SFW creator alerts stay visible in Safe Mode, NSFW storage purges on lock, and new server alerts toast', async () => {
+  const { fx } = loadReviewFrontendBundle();
+  fx.useContentSafetyStore.setState({ hydrated: true, enabled: true, revision: 3 });
+  fx.setSafeModeLockedRuntime(true);
+
+  const sfwCreatorNotif = {
+    id: 'creator-sfw-1',
+    type: 'info',
+    category: 'creator',
+    title: 'SFW Creator',
+    message: 'Posted 1 new item.',
+    timestamp: '11:00',
+    isRead: false,
+    linkViewId: 'profile-hub',
+    creatorUrl: 'https://sfw.example/creator',
+    isNsfw: false,
+    serverManaged: true,
+  };
+  const nsfwCreatorNotif = {
+    id: 'creator-nsfw-1',
+    type: 'info',
+    category: 'creator',
+    title: 'NSFW Creator',
+    message: 'Posted 1 new item.',
+    timestamp: '11:01',
+    isRead: false,
+    linkViewId: 'profile-hub',
+    creatorUrl: 'https://nsfw.example/creator',
+    isNsfw: true,
+    serverManaged: true,
+  };
+
+  const html = fx.renderToStaticMarkup(
+    fx.React.createElement(fx.NotificationDrawerPanel, {
+      open: true,
+      safeModeEnabled: true,
+      notifications: [sfwCreatorNotif, nsfwCreatorNotif],
+      albums: [],
+      settings: fx.useAppStore.getState().settings,
+      onClose: () => {},
+      onMarkAllRead: () => {},
+      onNavigate: () => {},
+    }),
+  );
+  assert.match(html, /SFW Creator/);
+  assert.doesNotMatch(html, /NSFW Creator/);
+
+  // Locking Safe Mode purges NSFW/sensitive notifications from localStorage
+  global.localStorage.setItem('imagex_notifications', JSON.stringify([sfwCreatorNotif, nsfwCreatorNotif]));
+  fx.useAppStore.setState({ notifications: [sfwCreatorNotif, nsfwCreatorNotif], activeToasts: [] });
+  fx.useAppStore.getState().applySafeModePrivacyFilter({ preserveSafeView: false });
+  const savedAfterLock = JSON.parse(global.localStorage.getItem('imagex_notifications') || '[]');
+  assert.equal(savedAfterLock.some(n => n.id === 'creator-nsfw-1'), false, 'NSFW notifications must be purged from localStorage on Safe Mode lock');
+
+  // Server-synced unread notifications arriving after initial sync trigger activeToasts
+  const okJson = (payload) => ({ ok: true, status: 200, clone() { return this; }, json: async () => payload });
+  let feedCalls = 0;
+  global.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/api/notifications/feed')) {
+      feedCalls += 1;
+      if (feedCalls === 1) return okJson({ notifications: [sfwCreatorNotif] });
+      return okJson({
+        notifications: [
+          {
+            id: 'ann-live-1',
+            type: 'info',
+            category: 'announcement',
+            title: 'Live Announcement',
+            message: 'Hello!',
+            timestamp: '11:05',
+            isRead: false,
+            isNsfw: false,
+          },
+          sfwCreatorNotif,
+        ],
+      });
+    }
+    if (u.includes('/api/notifications/config')) {
+      return okJson({ language: fx.useAppStore.getState().settings.language });
+    }
+    return okJson({});
+  };
+
+  await fx.useAppStore.getState().syncServerNotifications();
+  await fx.useAppStore.getState().syncServerNotifications();
+  assert.ok(
+    fx.useAppStore.getState().activeToasts.some(t => t.id === 'ann-live-1'),
+    'newly arrived unread server alerts must enqueue into activeToasts',
+  );
+});

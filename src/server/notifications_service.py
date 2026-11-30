@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import base64
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 import uuid
 
+from cryptography.hazmat.primitives.asymmetric import ec
 import httpx
 
 from src.core.runtime_paths import get_app_base_dir
@@ -377,11 +379,20 @@ class NotificationsService:
 
     def add_subscription(self, subscription: dict[str, Any], device_label: str = "") -> dict[str, Any]:
         endpoint = str(subscription.get("endpoint") or "").strip()
+        parts = urlsplit(endpoint)
         keys = subscription.get("keys") if isinstance(subscription.get("keys"), dict) else {}
         p256dh = str(keys.get("p256dh") or "").strip()
         auth = str(keys.get("auth") or "").strip()
-        if not endpoint.startswith("https://") or not p256dh or not auth:
+        if parts.scheme != "https" or not parts.netloc or parts.username or parts.password or not p256dh or not auth:
             raise ValueError("Invalid Web Push subscription")
+        try:
+            p256dh_bytes = base64.urlsafe_b64decode(p256dh + "=" * (-len(p256dh) % 4))
+            auth_bytes = base64.urlsafe_b64decode(auth + "=" * (-len(auth) % 4))
+            if len(p256dh_bytes) != 65 or len(auth_bytes) < 16:
+                raise ValueError("Invalid Web Push subscription keys")
+            ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), p256dh_bytes)
+        except Exception as exc:
+            raise ValueError("Invalid Web Push subscription encryption keys") from exc
 
         record = {
             "endpoint": endpoint,
