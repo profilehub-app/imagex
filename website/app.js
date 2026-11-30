@@ -5,7 +5,7 @@ import {
   resolveLanguage,
   sanitizeExternalUrl,
   selectReleaseAsset,
-} from './lib.mjs?v=timeline-preview';
+} from './lib.mjs?v=first-launch-tips';
 
 const rawConfig = (typeof window !== 'undefined' && window.IMAGEX_SITE_CONFIG) || {};
 const githubRepo = normalizeGithubRepo(rawConfig.githubRepo);
