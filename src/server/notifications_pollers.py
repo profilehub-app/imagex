@@ -468,6 +468,10 @@ class NotificationsScheduler:
     def start(self) -> None:
         if self._tasks:
             return
+        try:
+            self.service.ensure_welcome_announcement_notice()
+        except Exception as exc:
+            logger.debug("Welcome notice failed: %s", exc)
         self._stop_event.clear()
         self._tasks = [
             asyncio.create_task(self._run_announcements_and_updates(), name="imagex-notif-meta"),

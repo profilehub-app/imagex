@@ -175,6 +175,9 @@ async def retry_browser_runtime(request: Request):
         raise HTTPException(status_code=403, detail="Retry is available on the local ImageX desktop")
     return browser_runtime.prepare(retry=True)
 
+_notifications_scheduler = None
+
+
 @app.on_event("startup")
 async def on_app_startup():
     browser_runtime.prepare()
@@ -192,6 +195,20 @@ async def on_app_startup():
     except Exception as e_th:
         logger.warning(f"Could not auto-heal thumbnails on startup: {e_th}")
     asyncio.create_task(auto_migrate_palettes_in_background())
+    try:
+        if _notifications_scheduler is not None:
+            _notifications_scheduler.start()
+    except Exception as e_notif:
+        logger.warning(f"Could not start notifications scheduler: {e_notif}")
+
+
+@app.on_event("shutdown")
+async def on_app_shutdown():
+    try:
+        if _notifications_scheduler is not None:
+            await _notifications_scheduler.stop()
+    except Exception:
+        pass
 
 
 # Enable CORS for local network and iPhone Safari/Chrome access
@@ -12304,6 +12321,14 @@ from .content_safety_service import (
 from .os_file_hider import clear_os_hidden_before_write, reconcile_os_hidden_files, resolve_existing_os_path
 
 app.include_router(content_safety_router)
+
+from .notifications_service import get_notifications_service
+from .notifications_pollers import NotificationsScheduler
+from .notifications_router import create_notifications_router
+
+_notifications_service = get_notifications_service()
+_notifications_scheduler = NotificationsScheduler(_notifications_service, APP_VERSION)
+app.include_router(create_notifications_router(service=_notifications_service, current_version=APP_VERSION))
 
 
 def _load_creator_folder_map() -> dict[str, str]:
