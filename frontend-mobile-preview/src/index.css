@@ -1038,7 +1038,9 @@ input[type="range"] {
     }
 
     .cute-row-btn:not(:disabled):hover {
-      translate: 0px -1px;
+      translate: 0px -2px;
+      scale: 1.012;
+      box-shadow: 0 8px 22px -6px rgb(var(--brand-500, 59 130 246) / 0.22);
     }
 
     .group\/back:hover .cute-nudge-left {
@@ -1050,11 +1052,21 @@ input[type="range"] {
       scale: 1.08;
     }
 
-    .cute-icon-btn:hover .cute-tilt-hop,
-    .cute-row-btn:hover .cute-tilt-hop {
+    .cute-icon-btn:hover .cute-tilt-hop {
       translate: 0px -1.5px;
       rotate: -8deg;
       scale: 1.08;
+    }
+
+    .cute-row-btn:hover .cute-tilt-hop {
+      translate: 0px -2px;
+      rotate: -10deg;
+      scale: 1.14;
+    }
+
+    .cute-row-btn:hover .cute-chevron-hop {
+      translate: 0px 2px;
+      scale: 1.14;
     }
 
     .cute-card-lift {
@@ -1081,13 +1093,14 @@ input[type="range"] {
   }
 
   .cute-row-btn:not(:disabled):active {
-    scale: 0.99;
-    translate: 0px 1px;
+    scale: 0.985;
+    translate: 0px 1.5px;
   }
 
   .cute-nudge-left,
   .cute-nudge-ne,
-  .cute-tilt-hop {
+  .cute-tilt-hop,
+  .cute-chevron-hop {
     translate: 0px 0px;
     rotate: 0deg;
     scale: 1;
@@ -1276,6 +1289,7 @@ input[type="range"] {
   .cute-nudge-left,
   .cute-nudge-ne,
   .cute-tilt-hop,
+  .cute-chevron-hop,
   .heart-pop,
   .cute-halo-pulse,
   .bookmark-boing,

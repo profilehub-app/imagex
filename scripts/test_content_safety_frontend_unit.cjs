@@ -386,7 +386,7 @@ test('Task 7: SafeModeToggleButton & SafeModePinModal exist, satisfy motion-syst
   const appSrc = fs.readFileSync(path.join(front, 'src/App.tsx'), 'utf8');
 
   assert.match(topHeaderSrc, /<SafeModeToggleButton\b[^>]*variant="header"/);
-  assert.match(sidebarSrc, /<SafeModeToggleButton\b[^>]*variant="sidebar"/);
+  assert.doesNotMatch(sidebarSrc, /<SafeModeToggleButton/);
   assert.match(tlMobileSrc, /<SafeModeToggleButton\b[^>]*variant="mobile"/);
   assert.match(tlViewSrc, /<SafeModeToggleButton\b[^>]*variant="toolbar"/);
   assert.match(libViewSrc, /<SafeModeToggleButton\b[^>]*variant="mobile"/);
@@ -798,18 +798,21 @@ test('Safe Mode visual fixes: full-width accordion avoids hover clip and uses Cl
   const menuSrc = fs.readFileSync(path.join(front, 'src/components/common/ContentSafetyMenuItem.tsx'), 'utf8');
 
   // CSS rules for wide tactile rows and Clean Light / dark surface contrast
-  assert.match(indexCss, /\.cute-row-btn:not\(:disabled\):hover/);
+  assert.match(indexCss, /\.cute-row-btn:not\(:disabled\):hover[\s\S]{0,120}scale:\s*1\.012/);
+  assert.match(indexCss, /\.cute-chevron-hop/);
   assert.match(indexCss, /\.safe-surface-panel/);
   assert.match(indexCss, /\.safe-surface-card/);
   assert.match(indexCss, /\.safe-surface-modal/);
   assert.match(indexCss, /\.safe-toggle-locked/);
   assert.match(indexCss, /\.theme-clean-light\s+\.safe-status-badge-locked/);
 
-  // Full-width Advanced Policies trigger uses rowBtnCls (no horizontal scale clip inside overflow-hidden) and shrink-0 icon
-  const accordionMatch = sectionSrc.match(/aria-expanded=\{policiesOpen\}[\s\S]{0,600}/);
+  // Full-width Advanced Policies trigger uses rowBtnCls, chevronHopCls, shrink-0 icon, and avoids overflow-hidden clipping
+  const accordionMatch = sectionSrc.match(/Collapsible Advanced Safe Mode Policies[\s\S]*?<\/button>/);
   assert.ok(accordionMatch, 'Expected policies accordion block');
+  assert.doesNotMatch(accordionMatch[0], /overflow-hidden/);
   assert.match(accordionMatch[0], /rowBtnCls/);
   assert.doesNotMatch(accordionMatch[0], /iconBtnCls/);
+  assert.match(accordionMatch[0], /chevronHopCls/);
   assert.match(accordionMatch[0], /shrink-0[\s\S]{0,80}SlidersHorizontal/);
 
   // Safe Mode components must not use Tailwind /opacity modifiers on hex surface vars
