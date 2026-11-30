@@ -87,6 +87,11 @@ test('website HTML and CSS satisfy modern-web-guidance and structural contracts'
   assert.equal((html.match(/role="tab"/g) || []).length, 4);
   assert.equal((html.match(/role="tabpanel"/g) || []).length, 4);
   assert.equal((html.match(/role="tabpanel"[^>]*hidden/g) || []).length, 3);
+  assert.match(html, /href="#timeline-preview"/);
+  assert.match(html, /<section id="timeline-preview"[^>]*aria-labelledby="timeline-preview-title"/);
+  assert.match(html, /href="\.\/assets\/timeline-desktop\.webp"/);
+  assert.match(html, /<img\b[^>]*src="\.\/assets\/timeline-desktop\.webp"/);
+  assert.ok(fs.existsSync(path.join(websiteDir, 'assets', 'timeline-desktop.webp')));
   assert.match(html, /id="ci-build-link"[^>]*class="inline-link"[^>]*data-i18n="step2BuildLogs"/);
   assert.doesNotMatch(html, /href="#"/);
   assert.doesNotMatch(html + css + configJs, /imagex[-_. ]?ai/i);

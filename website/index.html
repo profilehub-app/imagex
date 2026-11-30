@@ -7,7 +7,7 @@
   <meta name="description" content="IMAGEX — Private local media timeline, Smart Shorts climax detection, and 0 MB Web Stream for Windows and mobile Wi-Fi.">
   <title>IMAGEX — Private Local Media Timeline, Smart Shorts &amp; Web Stream</title>
   <link rel="icon" href="./assets/app-icon.png" type="image/png">
-  <link rel="stylesheet" href="./styles.css?v=a871f99">
+  <link rel="stylesheet" href="./styles.css?v=timeline-preview">
 </head>
 <body>
   <header class="site-header">
@@ -68,10 +68,7 @@
               <span class="panel-badge" data-i18n="panelTimelineBadge">Profile Hub • Clean Start</span>
               <h2 data-i18n="panelTimelineTitle">Your creators and local batches in one feed</h2>
               <p data-i18n="panelTimelineDesc">Add creator links or local collections when you want. Filter by feed, inspect profiles without leaving the workspace, and pick exactly what to save.</p>
-              <div class="mock-frame" aria-hidden="true">
-                <div class="mock-row"><span>Timeline • Saved Creators</span><span class="mock-tag">Local Feed</span></div>
-                <div class="mock-row"><span>Profile Hub • Selected Albums</span><span class="mock-tag mock-tag--emerald">Max Res</span></div>
-              </div>
+              <p><a class="inline-link" href="#timeline-preview" data-i18n="timelinePreviewJump">See the Timeline screenshot</a></p>
             </div>
           </div>
 
@@ -111,6 +108,19 @@
             </div>
           </div>
         </aside>
+      </div>
+    </section>
+
+    <section id="timeline-preview" class="section" aria-labelledby="timeline-preview-title">
+      <div class="container">
+        <header class="section-header">
+          <h2 id="timeline-preview-title" data-i18n="timelinePreviewTitle">Timeline in action</h2>
+          <p id="timeline-preview-description" data-i18n="timelinePreviewDescription">The desktop Timeline in v5.9.0 with a sample video, saved creators, and integrated sources.</p>
+        </header>
+        <a class="timeline-screenshot-link" href="./assets/timeline-desktop.webp" aria-labelledby="timeline-preview-link" aria-describedby="timeline-preview-description">
+          <img class="timeline-screenshot" src="./assets/timeline-desktop.webp" width="1440" height="1120" alt="" loading="lazy" decoding="async">
+          <span id="timeline-preview-link" class="inline-link" data-i18n="timelinePreviewLink">Open full-size Timeline screenshot</span>
+        </a>
       </div>
     </section>
 
@@ -204,6 +214,6 @@
   </footer>
 
   <script src="./config.js"></script>
-  <script type="module" src="./app.js?v=a871f99"></script>
+  <script type="module" src="./app.js?v=timeline-preview"></script>
 </body>
 </html>

@@ -4,6 +4,12 @@ Autonomous platform for intelligent extraction, organization, and inspection of 
 
 🌐 **[Website & Download](https://profilehub-app.github.io/imagex/)** • 💬 **[Discord Community](https://discord.gg/mJdcBcpsd2)** • ☕ **[Support on Ko-fi](https://ko-fi.com/imagexapp)**
 
+## Timeline in action
+
+[![IMAGEX Timeline with sample media in the desktop app](website/assets/timeline-desktop.webp)](website/assets/timeline-desktop.webp)
+
+The desktop Timeline in v5.9.0 with a sample video, saved creators, and integrated sources.
+
 ---
 
 ## What's new in v5.10.0

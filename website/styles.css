@@ -533,3 +533,19 @@
     transform: none;
   }
 }
+
+#timeline-preview { scroll-margin-top: 110px; }
+
+.timeline-screenshot-link {
+  display: grid;
+  gap: 0.75rem;
+  justify-items: start;
+}
+
+.timeline-screenshot {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+}
