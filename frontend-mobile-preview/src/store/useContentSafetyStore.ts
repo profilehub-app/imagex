@@ -73,6 +73,9 @@ const EMPTY_POLICIES: ContentSafetyPolicies = {
   strictUnratedConnectors: false,
   quickLockShortcutEnabled: true,
   osFileHidingMode: 'hidden_and_system',
+  hideUnattributedLocalMedia: false,
+  visualClassifierEnabled: false,
+  visualClassifierThreshold: 0.8,
 };
 
 function createEmptyOverrides(): Record<ContentSafetyEntityType, Record<string, 'nsfw' | 'sfw'>> {

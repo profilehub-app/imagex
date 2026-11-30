@@ -359,6 +359,18 @@ def _collect_nsfw_disk_targets(
 
     videos_dir = data_dir / "videos"
     thumbs_dir = videos_dir / ".thumbnails"
+    nsfw_creators = service.build_nsfw_creator_folder_set(favorite_profiles)
+    nsfw_video_folders = service.find_nsfw_dedicated_folders(
+        videos,
+        kind="video",
+        creator_folder_map=creator_folder_map,
+        nsfw_creator_folders=nsfw_creators,
+    )
+    nsfw_album_folders = service.find_nsfw_dedicated_folders(
+        albums,
+        kind="album",
+        nsfw_creator_folders=nsfw_creators,
+    )
 
     # 1. Video folders (scan both canonical and reversibly dot-prefixed NSFW subfolders)
     if videos_dir.is_dir():
@@ -372,6 +384,7 @@ def _collect_nsfw_disk_targets(
                     videos,
                     creator_folder_map=creator_folder_map,
                     favorite_profiles=favorite_profiles,
+                    nsfw_creator_folders=nsfw_creators,
                 )
                 if v_folder.is_nsfw:
                     _add_path_and_children(videos_dir / canon_name)
@@ -385,7 +398,12 @@ def _collect_nsfw_disk_targets(
     for vid in videos or []:
         if not isinstance(vid, dict):
             continue
-        if not service.classify_video(vid, creator_folder_map=creator_folder_map).is_nsfw:
+        if not service.classify_video(
+            vid,
+            creator_folder_map=creator_folder_map,
+            nsfw_creator_folders=nsfw_creators,
+            nsfw_dedicated_folders=nsfw_video_folders,
+        ).is_nsfw:
             continue
         full_p = vid.get("full_path")
         rel_p = str(vid.get("rel_path") or "").replace("\\", "/")
@@ -409,7 +427,11 @@ def _collect_nsfw_disk_targets(
     for alb in albums or []:
         if not isinstance(alb, dict):
             continue
-        if not service.classify_album(alb).is_nsfw:
+        if not service.classify_album(
+            alb,
+            nsfw_creator_folders=nsfw_creators,
+            nsfw_dedicated_folders=nsfw_album_folders,
+        ).is_nsfw:
             continue
         sid = str(alb.get("session_id") or alb.get("album_id") or "").strip()
         if not sid:

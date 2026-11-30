@@ -45,6 +45,8 @@ import {
   ContentSafetyOverrideValue,
   ContentSafetyPolicies,
   ContentSafetyStatusPayload,
+  ContentSafetyVisualStatus,
+  ContentSafetyAuditVisiblePayload,
 } from '../types';
 import { colorPaletteCache } from './colorExtractor';
 import { cacheAlbumVideoTransport, getAlbumMediaSummary, getMediaCategory, inferMediaFormat, isVideoMedia, normalizeAlbumMediaTags, unwrapMediaSource } from '../utils/mediaClassification';
@@ -2389,6 +2391,52 @@ export class BackendApiClient {
     const safetyErr = await parseSafeModeErrorResponse(res);
     if (safetyErr) throw safetyErr;
     if (!res.ok) throw new Error(`Delete learned domain failed (${res.status})`);
+    return await res.json();
+  }
+
+  async fetchContentSafetyVisualStatus(): Promise<ContentSafetyVisualStatus> {
+    const res = await fetch('/api/content-safety/visual/status', { cache: 'no-store' });
+    if (!res.ok) throw new Error(`Visual status failed (${res.status})`);
+    return await res.json();
+  }
+
+  async downloadContentSafetyVisualModel(): Promise<ContentSafetyVisualStatus> {
+    const res = await fetch('/api/content-safety/visual/download', { method: 'POST', cache: 'no-store' });
+    const safetyErr = await parseSafeModeErrorResponse(res);
+    if (safetyErr) throw safetyErr;
+    if (!res.ok) throw new Error(`Visual model download failed (${res.status})`);
+    return await res.json();
+  }
+
+  async scanContentSafetyVisual(): Promise<ContentSafetyVisualStatus> {
+    const res = await fetch('/api/content-safety/visual/scan', { method: 'POST', cache: 'no-store' });
+    const safetyErr = await parseSafeModeErrorResponse(res);
+    if (safetyErr) throw safetyErr;
+    if (!res.ok) throw new Error(`Visual scan failed (${res.status})`);
+    return await res.json();
+  }
+
+  async deleteContentSafetyVisualModel(): Promise<ContentSafetyVisualStatus> {
+    const res = await fetch('/api/content-safety/visual/model', { method: 'DELETE', cache: 'no-store' });
+    const safetyErr = await parseSafeModeErrorResponse(res);
+    if (safetyErr) throw safetyErr;
+    if (!res.ok) throw new Error(`Visual model removal failed (${res.status})`);
+    return await res.json();
+  }
+
+  async scanContentSafetyLibraryDomains(): Promise<{ scanned: number; newlyFlagged: string[]; learnedDomainsCount: number }> {
+    const res = await fetch('/api/content-safety/scan-library-domains', { method: 'POST', cache: 'no-store' });
+    const safetyErr = await parseSafeModeErrorResponse(res);
+    if (safetyErr) throw safetyErr;
+    if (!res.ok) throw new Error(`Domain scan failed (${res.status})`);
+    return await res.json();
+  }
+
+  async fetchContentSafetyAuditVisible(): Promise<ContentSafetyAuditVisiblePayload> {
+    const res = await fetch('/api/content-safety/audit-visible', { cache: 'no-store' });
+    const safetyErr = await parseSafeModeErrorResponse(res);
+    if (safetyErr) throw safetyErr;
+    if (!res.ok) throw new Error(`Safety audit failed (${res.status})`);
     return await res.json();
   }
 }

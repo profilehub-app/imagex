@@ -3,12 +3,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from typing import Any, NoReturn
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
+import httpx
 from pydantic import BaseModel
 
+from . import connector_registry
 from .content_safety_service import (
     InvalidPinError,
     PinRequiredError,
@@ -16,6 +20,7 @@ from .content_safety_service import (
     SafeModeLockedError,
     get_content_safety_service,
 )
+from .content_safety_visual import get_visual_classifier
 
 router = APIRouter(prefix="/api/content-safety", tags=["Content Safety"])
 
@@ -197,3 +202,251 @@ async def delete_learned_safety_domain(domain: str):
         return _no_store({"ok": True, "deleted": deleted, "domain": domain})
     except SafeModeLockedError as exc:
         raise_safe_mode_locked(exc.reason, exc.message)
+
+
+def _gather_library_snapshot():
+    from . import profile_favorites_service, server as srv
+
+    srv._load_albums_from_disk()
+    albums = srv._raw_albums_dicts()
+    videos = srv.video_service.list_all_videos(include_hidden=True)
+    favs = profile_favorites_service.load_favorite_profiles(include_hidden=True)
+    creator_map = srv._load_creator_folder_map()
+    return albums, videos, favs, creator_map
+
+
+def _unrated_external_hosts(svc, albums: list[dict], videos: list[dict], favs: list[dict]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    with connector_registry.connector_config_paths_for_scan():
+        for raw_url in (
+            *[a.get("source_page") or a.get("forum_thread_url") for a in albums if isinstance(a, dict)],
+            *[v.get("source_url") or v.get("custom_stream_url") for v in videos if isinstance(v, dict)],
+            *[f.get("url") for f in favs if isinstance(f, dict)],
+        ):
+            u = str(raw_url or "").strip()
+            if not u or not u.startswith(("http://", "https://")):
+                continue
+            host = (urlsplit(u).hostname or "").lower().removeprefix("www.").removeprefix("m.")
+            if not host or svc._is_mixed_host_or_source(host):
+                continue
+            if connector_registry.get_content_rating_for_host(host) != "auto":
+                continue
+            verdict = svc.classify_url(u)
+            if verdict.is_nsfw:
+                continue
+            counts[host] = counts.get(host, 0) + 1
+    return counts
+
+
+@router.get("/visual/status")
+async def get_visual_safety_status():
+    svc = get_content_safety_service()
+    visual = get_visual_classifier(svc.state_path.parent)
+    return _no_store(visual.get_status(threshold=svc.get_policies().visual_classifier_threshold))
+
+
+@router.post("/visual/download")
+async def download_visual_safety_model():
+    svc = get_content_safety_service()
+    if svc.is_enabled():
+        raise_safe_mode_locked()
+    visual = get_visual_classifier(svc.state_path.parent)
+    try:
+        status = await visual.download_model()
+        return _no_store(status)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail={"code": "VISUAL_MODEL_DOWNLOAD_FAILED", "message": str(exc)},
+            headers={"Cache-Control": "no-store"},
+        ) from exc
+
+
+@router.post("/visual/scan")
+async def start_visual_safety_scan():
+    svc = get_content_safety_service()
+    if svc.is_enabled():
+        raise_safe_mode_locked()
+    visual = get_visual_classifier(svc.state_path.parent)
+    albums, videos, favs, creator_map = await asyncio.to_thread(_gather_library_snapshot)
+    data_dir = svc.state_path.parent
+    thumbs_dir = data_dir / "videos" / ".thumbnails"
+    candidates: list[Path] = []
+
+    with connector_registry.connector_config_paths_for_scan():
+        nsfw_creators = svc.build_nsfw_creator_folder_set(favs)
+        nsfw_v_folders = svc.find_nsfw_dedicated_folders(
+            videos, kind="video", creator_folder_map=creator_map, nsfw_creator_folders=nsfw_creators
+        )
+        for v in videos:
+            if not isinstance(v, dict):
+                continue
+            if svc.classify_video(
+                v,
+                creator_folder_map=creator_map,
+                nsfw_creator_folders=nsfw_creators,
+                nsfw_dedicated_folders=nsfw_v_folders,
+            ).is_nsfw:
+                continue
+            vid = str(v.get("id") or "").strip()
+            if vid:
+                for ext in (".jpg", ".jpeg", ".png", ".webp"):
+                    tp = thumbs_dir / f"{vid}{ext}"
+                    if tp.is_file():
+                        candidates.append(tp)
+                        break
+
+        nsfw_a_folders = svc.find_nsfw_dedicated_folders(
+            albums, kind="album", nsfw_creator_folders=nsfw_creators
+        )
+        for a in albums:
+            if not isinstance(a, dict):
+                continue
+            if svc.classify_album(
+                a, nsfw_creator_folders=nsfw_creators, nsfw_dedicated_folders=nsfw_a_folders
+            ).is_nsfw:
+                continue
+            cov = str(a.get("cover_image_url") or "").strip()
+            if cov.startswith("local://albums/"):
+                rel = cov[len("local://albums/"):].lstrip("/")
+                tp = data_dir / "albums" / rel
+                if tp.is_file():
+                    candidates.append(tp)
+
+    def _on_done() -> None:
+        svc.notify_library_changed("visual_scan")
+
+    try:
+        status = visual.start_background_scan(candidates, on_complete=_on_done)
+        return _no_store(status)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "VISUAL_SCAN_UNAVAILABLE", "message": str(exc)},
+            headers={"Cache-Control": "no-store"},
+        ) from exc
+
+
+@router.delete("/visual/model")
+async def delete_visual_safety_model():
+    svc = get_content_safety_service()
+    if svc.is_enabled():
+        raise_safe_mode_locked()
+    visual = get_visual_classifier(svc.state_path.parent)
+    status = visual.delete_model()
+    svc.update_config(policies={"visualClassifierEnabled": False})
+    return _no_store(status)
+
+
+@router.post("/scan-library-domains")
+async def scan_library_unrated_domains():
+    svc = get_content_safety_service()
+    if svc.is_enabled():
+        raise_safe_mode_locked()
+    albums, videos, favs, _ = await asyncio.to_thread(_gather_library_snapshot)
+    host_counts = await asyncio.to_thread(_unrated_external_hosts, svc, albums, videos, favs)
+    hosts_to_probe = [h for h, _ in sorted(host_counts.items(), key=lambda kv: kv[1], reverse=True)[:40]]
+
+    sem = asyncio.Semaphore(4)
+    newly_flagged: list[str] = []
+
+    async def _probe(host: str) -> None:
+        url = f"https://{host}/"
+        async with sem:
+            try:
+                async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as client:
+                    resp = await client.get(url)
+                if resp.status_code == 200 and "html" in (resp.headers.get("content-type") or "").lower():
+                    sig = svc.inspect_and_record_html(str(resp.url or url), resp.text[:262_144], headers=dict(resp.headers))
+                    if sig.is_nsfw:
+                        newly_flagged.append(host)
+            except Exception:
+                pass
+
+    await asyncio.gather(*(_probe(h) for h in hosts_to_probe))
+    return _no_store({
+        "scanned": len(hosts_to_probe),
+        "newlyFlagged": newly_flagged,
+        "learnedDomainsCount": len(svc.get_overrides_payload().get("learnedDomains") or {}),
+    })
+
+
+@router.get("/audit-visible")
+async def audit_visible_under_safe_mode():
+    svc = get_content_safety_service()
+    if svc.is_enabled():
+        raise_safe_mode_locked()
+    albums, videos, favs, creator_map = await asyncio.to_thread(_gather_library_snapshot)
+
+    def _compute():
+        with connector_registry.connector_config_paths_for_scan():
+            bundle = connector_registry.load_connector_bundle()
+            connectors_loaded = bool(
+                bundle.catalogs or bundle.forums or bundle.video_portals or bundle.image_hosts or bundle.native_adapters
+            )
+            nsfw_creators = svc.build_nsfw_creator_folder_set(favs)
+            nsfw_v_folders = svc.find_nsfw_dedicated_folders(
+                videos, kind="video", creator_folder_map=creator_map, nsfw_creator_folders=nsfw_creators
+            )
+            nsfw_a_folders = svc.find_nsfw_dedicated_folders(
+                albums, kind="album", nsfw_creator_folders=nsfw_creators
+            )
+
+            vid_folders: dict[str, dict[str, int]] = {}
+            total_v = 0
+            for v in videos:
+                if not isinstance(v, dict):
+                    continue
+                if svc.classify_video(
+                    v,
+                    creator_folder_map=creator_map,
+                    nsfw_creator_folders=nsfw_creators,
+                    nsfw_dedicated_folders=nsfw_v_folders,
+                ).is_nsfw:
+                    continue
+                total_v += 1
+                fld = str(v.get("folder") or "Geral").strip() or "Geral"
+                entry = vid_folders.setdefault(fld, {"visibleCount": 0, "unattributedCount": 0})
+                entry["visibleCount"] += 1
+                src_u = str(v.get("source_url") or v.get("custom_stream_url") or "").strip()
+                if not src_u or src_u.startswith(("local://", "/api/")):
+                    entry["unattributedCount"] += 1
+
+            alb_folders: dict[str, dict[str, int]] = {}
+            total_a = 0
+            for a in albums:
+                if not isinstance(a, dict):
+                    continue
+                if svc.classify_album(
+                    a, nsfw_creator_folders=nsfw_creators, nsfw_dedicated_folders=nsfw_a_folders
+                ).is_nsfw:
+                    continue
+                total_a += 1
+                fld = str(a.get("folder") or "Geral").strip() or "Geral"
+                entry = alb_folders.setdefault(fld, {"visibleCount": 0, "unattributedCount": 0})
+                entry["visibleCount"] += 1
+                src_u = str(a.get("source_page") or a.get("forum_thread_url") or "").strip()
+                if not src_u or src_u.startswith(("local://", "/api/")):
+                    entry["unattributedCount"] += 1
+
+            host_counts = _unrated_external_hosts(svc, albums, videos, favs)
+            return {
+                "connectorsLoaded": connectors_loaded,
+                "videoFolders": [
+                    {"name": k, **val}
+                    for k, val in sorted(vid_folders.items(), key=lambda kv: kv[1]["visibleCount"], reverse=True)
+                ],
+                "albumFolders": [
+                    {"name": k, **val}
+                    for k, val in sorted(alb_folders.items(), key=lambda kv: kv[1]["visibleCount"], reverse=True)
+                ],
+                "unratedHosts": [
+                    {"host": h, "itemCount": c}
+                    for h, c in sorted(host_counts.items(), key=lambda kv: kv[1], reverse=True)
+                ],
+                "totalVisibleVideos": total_v,
+                "totalVisibleAlbums": total_a,
+            }
+
+    payload = await asyncio.to_thread(_compute)
+    return _no_store(payload)

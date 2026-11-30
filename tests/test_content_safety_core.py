@@ -223,3 +223,45 @@ def test_connector_registry_parses_content_rating_across_all_types(tmp_path, mon
     assert connector_registry.get_content_rating_for_host("native.example") == "mixed"
     assert connector_registry.get_content_rating_for_source("vp1") == "nsfw"
     assert connector_registry.get_content_rating_for_source("nat1") == "mixed"
+
+
+def test_heuristics_multilingual_camelcase_and_filename():
+    explicit_samples = [
+        {"title": "ANAL ONLY Getting In"},
+        {"title": "Anal Gape ATM"},
+        {"title": "ALL ANAL Showcase"},
+        {"title": "Pawg Fucks Hard 1080p"},
+        {"title": "Deepthroats Latina"},
+        {"title": "Big Tit Babe Tight Ass"},
+        {"title": "Perfeito Busty MILFs obter seus butthole"},
+        {"filename": "BigTitBabe_TightAss.mp4"},
+        {"rel_path": "Archive/AnalOnlyClip.mp4"},
+        {"title": "Fixação anal fodido"},
+        {"title": "Garganta Profunda Sem Censura"},
+        {"title": "Suruba e boquete explícito"},
+        {"title": "Creampie Compilation 4K"},
+    ]
+    for kwargs in explicit_samples:
+        is_nsfw, _ = score_metadata_heuristics(**kwargs)
+        assert is_nsfw is True, f"Expected NSFW for {kwargs}"
+
+
+def test_heuristics_benign_zero_false_positives():
+    benign_samples = [
+        {"title": "Data Analysis 101"},
+        {"title": "Classic Cocktail Recipe"},
+        {"title": "Quarterly Assessment Review"},
+        {"title": "NASA Roman Space Telescope"},
+        {"title": "Tight Budget Schedule"},
+        {"title": "Assassin's Creed Gameplay"},
+        {"title": "Wildlife Documentary 4K"},
+        {"title": "Classic Rock Hits"},
+        {"title": "Mature Oak Tree Care"},
+        {"title": "Adult Swim Animation"},
+        {"title": "Moby Dick Chapter 3"},
+        {"title": "The Fucking Truth About Politics"},
+        {"title": "Why Creators Are Leaving OnlyFans"},
+    ]
+    for kwargs in benign_samples:
+        is_nsfw, _ = score_metadata_heuristics(**kwargs)
+        assert is_nsfw is False, f"Unexpected false positive for {kwargs}"

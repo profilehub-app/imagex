@@ -557,3 +557,48 @@ def test_library_endpoints_counts_duplicates_analytics_and_copilot_filtered(isol
         time.sleep(0.05)
     assert snap["status"] == "completed"
     assert snap["groups"] == []
+
+
+def test_dedicated_folder_single_nsfw_and_saved_creator_inheritance(isolated_library_env):
+    env = isolated_library_env
+    client: TestClient = env["client"]
+    svc = env["svc"]
+
+    # Dedicated folder with 1 NSFW + 1 unattributed local video -> entire dedicated folder & sibling hidden.
+    # Generic folder "Geral" with 1 NSFW + 1 unattributed local video -> only NSFW video hidden.
+    # Folder matching NSFW saved creator -> unattributed video inside is also hidden.
+    for fld, fname in [("CreatorDedicated", "v_ded_nsfw.mp4"), ("CreatorDedicated", "v_ded_plain.mp4"), ("Geral", "v_gen_nsfw.mp4"), ("Geral", "v_gen_plain.mp4"), ("SavedCreatorX", "v_sav_plain.mp4")]:
+        (env["videos_dir"] / fld).mkdir(parents=True, exist_ok=True)
+        (env["videos_dir"] / fld / fname).write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"x" * 64)
+
+    env["vid_svc"]._save_metadata({
+        "v_ded_nsfw": {"id": "v_ded_nsfw", "title": "Clip A", "folder": "CreatorDedicated", "rel_path": "CreatorDedicated/v_ded_nsfw.mp4", "source_url": "https://portal.example/v/1", "source_origin": "web", "file_size_bytes": 80},
+        "v_ded_plain": {"id": "v_ded_plain", "title": "Video 1", "folder": "CreatorDedicated", "rel_path": "CreatorDedicated/v_ded_plain.mp4", "source_origin": "pc", "file_size_bytes": 80},
+        "v_gen_nsfw": {"id": "v_gen_nsfw", "title": "Clip B", "folder": "Geral", "rel_path": "Geral/v_gen_nsfw.mp4", "source_url": "https://portal.example/v/2", "source_origin": "web", "file_size_bytes": 80},
+        "v_gen_plain": {"id": "v_gen_plain", "title": "Video 2", "folder": "Geral", "rel_path": "Geral/v_gen_plain.mp4", "source_origin": "pc", "file_size_bytes": 80},
+        "v_sav_plain": {"id": "v_sav_plain", "title": "Video 3", "folder": "SavedCreatorX", "rel_path": "SavedCreatorX/v_sav_plain.mp4", "source_origin": "pc", "file_size_bytes": 80},
+    })
+
+    from src.server import profile_favorites_service
+    profile_favorites_service.save_favorite_profiles([
+        {"url": "https://portal.example/users/savedcreatorx", "name": "SavedCreatorX", "handle": "savedcreatorx"}
+    ])
+
+    svc.toggle(True)
+    r_vids = client.get("/api/videos").json()
+    assert [v["id"] for v in r_vids["videos"]] == ["v_gen_plain"]
+    folder_names = {f["name"] for f in r_vids["folders"]}
+    assert "Geral" in folder_names
+    assert "CreatorDedicated" not in folder_names
+    assert "SavedCreatorX" not in folder_names
+
+    # Direct stream access to unattributed sibling inside dedicated NSFW folder is also blocked
+    assert client.head("/api/videos/v_ded_plain/stream").status_code == 403
+    assert client.head("/api/videos/v_gen_plain/stream").status_code == 200
+
+    # Explicit SFW override on the sibling rescues it
+    svc.toggle(False)
+    svc.set_override("videos", "v_ded_plain", "sfw")
+    svc.toggle(True)
+    ids_after = {v["id"] for v in client.get("/api/videos").json()["videos"]}
+    assert ids_after == {"v_gen_plain", "v_ded_plain"}

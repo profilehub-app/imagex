@@ -7,8 +7,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+from pathlib import Path
 import re
 from typing import Any
+import unicodedata
 from urllib.parse import urlsplit
 
 from selectolax.lexbor import LexborHTMLParser
@@ -45,20 +47,47 @@ _RTA_LINK_RE = re.compile(r"(?:rtalabel\.org|asacp\.org)", re.IGNORECASE)
 _STRONG_EXPLICIT_RE = re.compile(
     r"(?<![a-z0-9])(?:"
     r"nsfw|r18|18\+|\+18|rta-5042|"
-    r"porn|porno|pornography|pornographic|"
+    r"porn|porno|pornography|pornographic|pornstar|pornstars|"
     r"hentai|ecchi|xxx|nudes|nudity|nudism|"
     r"explicit|uncensored|hardcore|erotica|erotic|"
     r"bdsm|fetish|sextape|camgirl|camshow|"
+    r"anal|anals|anal\s+gape|double\s+anal|double\s+penetration|interracial\s+sex|"
+    r"blowjob|blowjobs|deepthroat|deepthroats|deepthroating|"
+    r"creampie|creampies|cumshot|cumshots|gangbang|gangbangs|"
+    r"threesome|threesomes|foursome|orgy|orgies|milf|milfs|pawg|pawgs|"
+    r"bukkake|handjob|handjobs|footjob|footjobs|titjob|titjobs|rimjob|rimjobs|"
+    r"cunnilingus|fellatio|dildo|dildos|vibrator|masturbate|masturbating|masturbation|"
+    r"butthole|buttholes|asshole|assholes|pussy|pussies|cunt|cunts|"
+    r"boquete|boquetes|buceta|bucetas|xoxota|xereca|putaria|suruba|surubas|"
+    r"gozada|gozadas|gozando|fodido|fodida|fodendo|foder|transando|"
+    r"garganta\s+profunda|sexo\s+anal|sexo\s+oral|pau\s+grande|"
+    r"follando|cogiendo|mamada|mamadas|verga|cono|putas|"
     r"sem\s+censura|somente\s+adultos|proibido\s+para\s+menores"
-    r")(?![a-z0-9])",
+    r")(?![a-z0-9])|"
+    r"(?<![а-яё])(?:анал|анала|ануса|порно|минет|ебля)(?![а-яё])",
     re.IGNORECASE,
 )
 _MODERATE_SIGNAL_RE = re.compile(
     r"(?<![a-z0-9])(?:"
-    r"adult|mature|nude|lewd|boudoir|lingerie|sensual|uncut|unrated|adulto|adulta|proibido"
+    r"adult|mature|nude|lewd|boudoir|lingerie|sensual|uncut|unrated|adulto|adulta|proibido|"
+    r"ass|tits|tit|boobs|boob|babe|babes|busty|bimbo|bimbos|bbc|horny|tight|stretched|pounded|pounding|"
+    r"gape|gaping|fuck|fucks|fucked|fucking|cock|cocks|dick|dicks|penis|onlyfans|"
+    r"bunda|bundao|gostosa|tesao|pelada|pelado|safada|safado|rabuda|peituda|socada|socando|engolir|engolindo|"
+    r"analisado|analisada|analized|"
+    r"stripper|striptease|orgasm|orgasmo|submissive|dominatrix|panties|calcinha|"
+    r"cum|cumming|squirting|squirt"
     r")(?![a-z0-9])",
     re.IGNORECASE,
 )
+
+
+def _normalize_heuristic_text(raw: str) -> str:
+    """Fold diacritics, split CamelCase tokens, and replace punctuation with spaces."""
+    nfkd = unicodedata.normalize("NFKD", raw)
+    stripped = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+    split = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", stripped)
+    split = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", split)
+    return re.sub(r"[/_\-.+|()\[\]{}:;,!?@#$%^&*=~]+", " ", split).strip()
 
 
 def _is_site_root(url: str) -> bool:
@@ -238,6 +267,8 @@ def score_metadata_heuristics(
     tags: list[str] | None = None,
     folder: str = "",
     category: str = "",
+    filename: str = "",
+    rel_path: str = "",
 ) -> tuple[bool, str]:
     """Word-boundary heuristic scorer for unattributed metadata, titles, tags, and paths."""
     chunks: list[str] = []
@@ -247,7 +278,9 @@ def score_metadata_heuristics(
             chunks.append(f"{parts.path} {parts.query}")
         except ValueError:
             chunks.append(url)
-    for field_val in (title, folder, category):
+    rel_stem = Path(rel_path).stem if rel_path else ""
+    file_stem = Path(filename).stem if filename else ""
+    for field_val in (title, folder, category, file_stem, rel_stem):
         if field_val:
             chunks.append(str(field_val))
     if tags:
@@ -257,8 +290,9 @@ def score_metadata_heuristics(
     if not combined.strip():
         return False, "safe"
 
-    # Normalize underscores/slashes/hyphens to spaces for clean word boundaries
-    normalized = re.sub(r"[/_\-.]+", " ", combined)
+    normalized = _normalize_heuristic_text(combined)
+    if not normalized:
+        return False, "safe"
 
     if _STRONG_EXPLICIT_RE.search(normalized):
         return True, "heuristic_explicit"

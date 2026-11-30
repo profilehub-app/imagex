@@ -14,7 +14,9 @@ The desktop Timeline in v5.9.0 with a sample video, saved creators, and integrat
 
 ## What's new in v5.10.1
 
-Fixed a Windows startup failure that could prevent IMAGEX from opening or restarting after an update. [Read the v5.10.1 release notes in English and Portuguese](docs/release-notes-v5.10.1.md).
+- **Windows startup & large-library responsiveness:** Fixed headless Windows launch failures after auto-updating, scoped Timeline saved-status matching to requested items, and pinned connector bundle lookups while rebuilding Safe Mode allowlists.
+- **Safe Mode / NSFW filter overhaul:** Added Unicode/CamelCase/multilingual heuristic normalization, dedicated-folder ($\ge 1$ NSFW) inheritance for unattributed local media, and ingest-time provenance learning.
+- **Optional Advanced Safe Mode tools (default OFF):** Added strict hiding for unattributed local/cloud files, an optional on-demand local ONNX visual thumbnail scanner, and an unlocked Safe Mode Audit panel. [Read the v5.10.1 release notes in English and Portuguese](docs/release-notes-v5.10.1.md).
 
 ## What's new in v5.10.0
 

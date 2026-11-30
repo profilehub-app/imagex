@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import threading
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -337,13 +338,16 @@ class ConnectorBundle:
 
 
 _BUNDLE_CACHE: tuple[str, float, ConnectorBundle] | None = None
+_BUNDLE_LOCK = threading.RLock()
 _CONFIG_PATHS_FOR_SCAN: ContextVar[tuple[Path, ...] | None] = ContextVar("connector_config_paths_for_scan", default=None)
+_SCAN_BUNDLE: ContextVar[ConnectorBundle | None] = ContextVar("connector_scan_bundle", default=None)
 
 
 def clear_connector_cache() -> None:
     global _BUNDLE_CACHE
-    _BUNDLE_CACHE = None
-    _native_adapter_index.cache_clear()
+    with _BUNDLE_LOCK:
+        _BUNDLE_CACHE = None
+        _native_adapter_index.cache_clear()
 
 
 def _clean_host(host_or_url: str) -> str:
@@ -489,6 +493,17 @@ def connector_config_paths_for_scan():
         _CONFIG_PATHS_FOR_SCAN.reset(token)
 
 
+@contextmanager
+def use_connector_bundle(bundle: ConnectorBundle | None = None):
+    """Pin an already-loaded ConnectorBundle across nested lookups within a classification call."""
+    active = bundle if bundle is not None else load_connector_bundle()
+    token = _SCAN_BUNDLE.set(active)
+    try:
+        yield active
+    finally:
+        _SCAN_BUNDLE.reset(token)
+
+
 _MERGE_KEYS = ("catalogs", "forums", "imageHosts", "videoPortals", "nativeAdapters")
 
 
@@ -553,15 +568,21 @@ def _native_adapter_index(local_override: str, bundled_override: str) -> dict[st
     return {name: row for row in load_connector_bundle().native_adapters for name in (row.id, *row.aliases)}
 
 
-def get_native_adapter(source_id: str) -> NativeAdapter | None:
+def get_native_adapter(source_id: str, *, _bundle: ConnectorBundle | None = None) -> NativeAdapter | None:
     sid = (source_id or "").strip().lower()
+    if not sid:
+        return None
+    if _bundle is not None:
+        return next((row for row in _bundle.native_adapters if sid == row.id or sid in row.aliases), None)
     return _native_adapter_index(
         os.environ.get("IMAGEX_CONNECTORS_FILE", ""),
         os.environ.get("IMAGEX_BUNDLED_CONNECTORS_FILE", ""),
     ).get(sid)
 
 
-def native_adapter_for_url(url: str) -> NativeAdapter | None:
+def native_adapter_for_url(url: str, *, _bundle: ConnectorBundle | None = None) -> NativeAdapter | None:
+    if _bundle is not None:
+        return next((row for row in _bundle.native_adapters if row.matches_url(url)), None)
     entries = _native_adapter_index(
         os.environ.get("IMAGEX_CONNECTORS_FILE", ""),
         os.environ.get("IMAGEX_BUNDLED_CONNECTORS_FILE", ""),
@@ -597,6 +618,10 @@ def load_connector_bundle(force_reload: bool = False) -> ConnectorBundle:
     global _BUNDLE_CACHE
     if force_reload:
         clear_connector_cache()
+    else:
+        pinned = _SCAN_BUNDLE.get()
+        if pinned is not None:
+            return pinned
     scan_paths = None if force_reload else _CONFIG_PATHS_FOR_SCAN.get()
     paths = _resolve_config_paths() if scan_paths is None else scan_paths
     if not paths:
@@ -608,8 +633,9 @@ def load_connector_bundle(force_reload: bool = False) -> ConnectorBundle:
         except OSError:
             continue
     key = "|".join(stamps)
-    if _BUNDLE_CACHE is not None and _BUNDLE_CACHE[0] == key:
-        return _BUNDLE_CACHE[2]
+    with _BUNDLE_LOCK:
+        if _BUNDLE_CACHE is not None and _BUNDLE_CACHE[0] == key:
+            return _BUNDLE_CACHE[2]
     payloads: list[dict[str, Any]] = []
     for p in paths:
         try:
@@ -763,7 +789,8 @@ def load_connector_bundle(force_reload: bool = False) -> ConnectorBundle:
         native_adapters=_read_native_adapters(payload.get("nativeAdapters") or []),
         image_hosts=tuple(hosts),
     )
-    _BUNDLE_CACHE = (key, mtime, bundle)
+    with _BUNDLE_LOCK:
+        _BUNDLE_CACHE = (key, mtime, bundle)
     return bundle
 
 
@@ -783,9 +810,13 @@ def list_image_host_rules() -> tuple[ImageHostRule, ...]:
     return load_connector_bundle().image_hosts
 
 
-def get_connector_descriptor(source_id: str) -> CatalogDescriptor | ForumDescriptor | VideoPortalDescriptor | None:
+def get_connector_descriptor(
+    source_id: str,
+    *,
+    _bundle: ConnectorBundle | None = None,
+) -> CatalogDescriptor | ForumDescriptor | VideoPortalDescriptor | None:
     sid = str(source_id or "").strip().lower()
-    bundle = load_connector_bundle()
+    bundle = _bundle if _bundle is not None else load_connector_bundle()
     for c in bundle.catalogs:
         if c.id == sid:
             return c
@@ -798,11 +829,15 @@ def get_connector_descriptor(source_id: str) -> CatalogDescriptor | ForumDescrip
     return None
 
 
-def find_connector_for_url(url: str) -> CatalogDescriptor | ForumDescriptor | VideoPortalDescriptor | None:
+def find_connector_for_url(
+    url: str,
+    *,
+    _bundle: ConnectorBundle | None = None,
+) -> CatalogDescriptor | ForumDescriptor | VideoPortalDescriptor | None:
     host = _clean_host(url)
     if not host:
         return None
-    bundle = load_connector_bundle()
+    bundle = _bundle if _bundle is not None else load_connector_bundle()
     # Pass 1: exact / subdomain domain matches always take precedence over substring patterns
     for c in bundle.catalogs:
         if c.matches_exact_domain(host):
@@ -826,27 +861,27 @@ def find_connector_for_url(url: str) -> CatalogDescriptor | ForumDescriptor | Vi
     return None
 
 
-def has_connector_for_host(host_or_url: str) -> bool:
+def has_connector_for_host(host_or_url: str, *, _bundle: ConnectorBundle | None = None) -> bool:
     """Return True if any configured catalog, forum, video portal, image host, or native adapter matches host."""
     host = _clean_host(host_or_url)
     if not host:
         return False
+    bundle = _bundle if _bundle is not None else load_connector_bundle()
     url = f"https://{host}/"
-    if find_connector_for_url(url) is not None:
+    if find_connector_for_url(url, _bundle=bundle) is not None:
         return True
-    bundle = load_connector_bundle()
     if any(rule.matches_host(host) for rule in bundle.image_hosts):
         return True
     return any(nat.matches_url(url, include_media=True) for nat in bundle.native_adapters)
 
 
-def get_content_rating_for_host(host_or_url: str) -> str:
+def get_content_rating_for_host(host_or_url: str, *, _bundle: ConnectorBundle | None = None) -> str:
     """Resolve contentRating ('sfw'|'mixed'|'nsfw'|'auto') for a host across all connector types."""
     host = _clean_host(host_or_url)
     if not host:
         return "auto"
-    bundle = load_connector_bundle()
-    conn = find_connector_for_url(f"https://{host}/")
+    bundle = _bundle if _bundle is not None else load_connector_bundle()
+    conn = find_connector_for_url(f"https://{host}/", _bundle=bundle)
     if conn is not None:
         return getattr(conn, "content_rating", "auto") or "auto"
     for rule in bundle.image_hosts:
@@ -858,15 +893,16 @@ def get_content_rating_for_host(host_or_url: str) -> str:
     return "auto"
 
 
-def get_content_rating_for_source(source_id: str) -> str:
+def get_content_rating_for_source(source_id: str, *, _bundle: ConnectorBundle | None = None) -> str:
     """Resolve contentRating ('sfw'|'mixed'|'nsfw'|'auto') by source/connector ID."""
     sid = str(source_id or "").strip().lower()
     if not sid:
         return "auto"
-    conn = get_connector_descriptor(sid)
+    bundle = _bundle if _bundle is not None else load_connector_bundle()
+    conn = get_connector_descriptor(sid, _bundle=bundle)
     if conn is not None:
         return getattr(conn, "content_rating", "auto") or "auto"
-    nat = get_native_adapter(sid)
+    nat = get_native_adapter(sid, _bundle=bundle)
     if nat is not None:
         return nat.content_rating or "auto"
     return "auto"

@@ -9,8 +9,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+import threading
 from urllib.parse import urljoin, urlsplit, urlunsplit
-from typing import Callable
+from typing import Any, Callable
 
 
 from .connector_registry import (
@@ -45,14 +46,29 @@ _YOUTUBE_HANDLE_RE = re.compile(r"/(?:@[^/?#\s]+|channel/UC[A-Za-z0-9_-]{22}|(?:
 _YOUTUBE_CHANNEL_ID_RE = re.compile(r"UC[A-Za-z0-9_-]{22}")
 
 
+_YTDLP_EXTRACTORS_LOCK = threading.Lock()
+_YTDLP_EXTRACTORS: tuple[Any, ...] | None = None
+
+
+def _get_ytdlp_extractors() -> tuple[Any, ...]:
+    global _YTDLP_EXTRACTORS
+    if _YTDLP_EXTRACTORS is not None:
+        return _YTDLP_EXTRACTORS
+    with _YTDLP_EXTRACTORS_LOCK:
+        if _YTDLP_EXTRACTORS is None:
+            from yt_dlp.extractor import gen_extractors
+            _YTDLP_EXTRACTORS = tuple(
+                ie for ie in gen_extractors()
+                if (getattr(ie, "IE_NAME", "") or "").lower() != "generic"
+            )
+        return _YTDLP_EXTRACTORS
+
+
 def match_ytdlp_video_id(url: str) -> str | None:
     if not isinstance(url, str) or not url.strip():
         return None
     try:
-        from yt_dlp.extractor import gen_extractors
-        for ie in gen_extractors():
-            if (getattr(ie, "IE_NAME", "") or "").lower() == "generic":
-                continue
+        for ie in _get_ytdlp_extractors():
             try:
                 if ie.suitable(url):
                     return ie._match_id(url)

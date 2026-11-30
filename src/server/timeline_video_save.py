@@ -333,6 +333,12 @@ class TimelineVideoSaver:
             pending = {key for key in requested if key}
             if not pending:
                 return [None] * len(requested)
+            pending_providers = (
+                {key[0] for key in pending}
+                if video_identity.__module__ == __name__
+                and all(isinstance(key, tuple) and len(key) == 2 for key in pending)
+                else None
+            )
 
             with self.service._meta_lock:
                 metadata = self.read_metadata()
@@ -340,8 +346,19 @@ class TimelineVideoSaver:
             for video_id, entry in metadata.items():
                 if not isinstance(entry, dict):
                     continue
+                src_url = entry.get('source_url') or ''
+                if not src_url:
+                    continue
                 try:
-                    key = video_identity(entry.get('source_url') or '')
+                    if pending_providers is not None:
+                        https_url(src_url)
+                        provider = resolve_provider(src_url)
+                        if provider.provider_id not in pending_providers:
+                            continue
+                        ident = provider.video_identity(src_url)
+                        key = (provider.provider_id, ident) if ident else None
+                    else:
+                        key = video_identity(src_url)
                 except (ValueError, TypeError):
                     continue
                 if key not in pending or (safe_locked and safety.classify_video(entry).is_nsfw):
