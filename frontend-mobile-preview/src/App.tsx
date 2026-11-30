@@ -3,6 +3,8 @@ import { toggleDesktopFullscreen, restoreDesktopWindow, isDesktopApp } from './s
 import React, { useEffect, useState, useRef } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { useAppStore } from './store/useAppStore';
+import { useContentSafetyStore } from './store/useContentSafetyStore';
+import { soundEffects } from './services/soundEffects';
 import { useScrollRestoration } from './hooks/useScrollRestoration';
 import { useProfileHubStore } from './store/useProfileHubStore';
 import { restoreProfileHubLocation } from './services/profileHubRuntime';
@@ -79,10 +81,19 @@ export const App: React.FC = () => {
     activeAlbumId: state.activeAlbumId,
   })));
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const safetyHydrated = useContentSafetyStore(state => state.hydrated);
+  const safetyHydrate = useContentSafetyStore(state => state.hydrate);
+  const connectSafetyRealtime = useContentSafetyStore(state => state.connectRealtimeSync);
   const profileHubVisited = useRef(false);
   if (currentView === 'profile-hub') profileHubVisited.current = true;
   const mainContainerRef = useRef<HTMLElement | null>(null);
   const hubRouteToken = useProfileHubStore(state => state.routeToken);
+
+  // Boot-first gate: hydrate Content Safety lock & connect cross-tab/SSE realtime sync
+  useEffect(() => {
+    void safetyHydrate();
+    return connectSafetyRealtime();
+  }, [safetyHydrate, connectSafetyRealtime]);
 
   // Unified scroll position retention & seamless restoration across views and tabs
   useScrollRestoration({
@@ -93,9 +104,56 @@ export const App: React.FC = () => {
     contextKey: currentView === 'profile-hub' && hubRouteToken ? `profile-hub:${hubRouteToken}` : undefined,
   });
 
-  // Global safety keyboard listener for F11 and Escape (garante que nunca fique preso em tela cheia)
+  // Global safety keyboard listener for Ctrl/Cmd+Shift+L (Quick Lock), F11 and Escape
   useEffect(() => {
+    const isEditableElement = (el: EventTarget | null): boolean => {
+      if (!el || typeof el !== 'object') return false;
+      const node = el as HTMLElement;
+      const tag = String(node.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (node.isContentEditable) return true;
+      if (typeof node.closest === 'function' && node.closest('[contenteditable="true"]')) return true;
+      return false;
+    };
+
     const handleGlobalKeys = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'l' && !e.repeat) {
+        if (isEditableElement(e.target)) return;
+        const safety = useContentSafetyStore.getState();
+        if (!safety.policies.quickLockShortcutEnabled) return;
+        e.preventDefault();
+        const appState = useAppStore.getState();
+        const lang = appState.settings?.language || 'pt-BR';
+        const copy = translations[lang]?.safeMode || translations['pt-BR'].safeMode;
+        if (!safety.enabled) {
+          soundEffects.click(appState.settings?.soundEnabled);
+          void safety.toggleSafeMode(true).then(res => {
+            if (res.ok) {
+              appState.addNotification({
+                type: 'info',
+                title: copy.lockedToastTitle,
+                message: copy.lockedToastDesc,
+              });
+            }
+          });
+        } else if (safety.pinEnabled) {
+          soundEffects.click(appState.settings?.soundEnabled);
+          safety.openPinModal('unlock');
+        } else {
+          soundEffects.click(appState.settings?.soundEnabled);
+          void safety.toggleSafeMode(false).then(res => {
+            if (res.ok) {
+              appState.addNotification({
+                type: 'success',
+                title: copy.unlockedToastTitle,
+                message: copy.unlockedToastDesc,
+              });
+            }
+          });
+        }
+        return;
+      }
+
       if (e.key === 'F11' && isDesktopApp()) {
         e.preventDefault();
         toggleDesktopFullscreen();
@@ -133,9 +191,12 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('wheel', handleGlobalWheel);
   }, []);
 
-  // Sync initial tab from URL hash on load (e.g. /#/videos, /#/gallery, /#/extractor)
+  // Sync initial tab from URL hash ONLY after Safe Mode state is hydrated
   useEffect(() => {
+    if (!safetyHydrated) return;
+
     const parseHash = () => {
+      const safetyLocked = useContentSafetyStore.getState().enabled;
       const rawHash = window.location.hash.replace('#/', '').replace('#', '').trim();
       const [viewPath, queryString] = rawHash.split('?');
       const hash = (viewPath || '').toLowerCase();
@@ -146,7 +207,11 @@ export const App: React.FC = () => {
         const state = useAppStore.getState();
         const activeTab = state.openTabs.find(tab => tab.id === state.activeTabId);
         if (state.currentView !== 'profile-hub' || activeTab?.viewId !== 'profile-hub') navigateToView('profile-hub');
-        restoreProfileHubLocation(window.location.hash);
+        if (!safetyLocked) {
+          restoreProfileHubLocation(window.location.hash);
+        } else {
+          window.history.replaceState(null, '', '#/profile-hub');
+        }
         return;
       }
 
@@ -173,10 +238,11 @@ export const App: React.FC = () => {
       window.removeEventListener('hashchange', parseHash);
       window.removeEventListener('popstate', parseHash);
     };
-  }, [navigateToView]);
+  }, [safetyHydrated, navigateToView]);
 
-  // Update URL hash whenever currentView changes
+  // Update URL hash whenever currentView changes (after Safe Mode hydration settles)
   useEffect(() => {
+    if (!safetyHydrated) return;
     // Parsing a deep link can synchronously navigate before this render's
     // effects finish. Never publish that render's outgoing view over the link.
     if (useAppStore.getState().currentView !== currentView) return;
@@ -188,12 +254,13 @@ export const App: React.FC = () => {
         else window.history.replaceState(null, '', expectedHash);
       }
     }
-  }, [currentView]);
+  }, [safetyHydrated, currentView]);
 
-  // Sync with real backend data on mount
+  // Sync with real backend data ONLY after Safe Mode hydration settles
   useEffect(() => {
+    if (!safetyHydrated) return;
     syncBackendData();
-  }, [syncBackendData]);
+  }, [safetyHydrated, syncBackendData]);
 
   useEffect(() => {
     let active = true;
@@ -294,6 +361,14 @@ export const App: React.FC = () => {
     currentView === 'timeline-playlists' ||
     currentView === 'timeline-favorites' ||
     currentView === 'timeline-liked';
+
+  if (!safetyHydrated) {
+    return (
+      <div className="flex h-[100dvh] w-full max-w-full bg-background text-slate-100 items-center justify-center overflow-hidden select-none">
+        <div className="w-8 h-8 rounded-full border-2 border-brand-500/30 border-t-brand-500 animate-spin" />
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-[100dvh] w-full max-w-full bg-background text-slate-100 overflow-hidden select-none">

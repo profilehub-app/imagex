@@ -247,6 +247,7 @@ interface AppState {
   // Actions
   syncBackendData: () => Promise<void>;
   syncJobs: () => Promise<void>;
+  applySafeModePrivacyFilter: (options?: { blockedAlbumIds?: string[]; preserveSafeView?: boolean }) => void;
   setAiChatOpen: (open: boolean) => void;
   setAiChatProvider: (provider: 'gemini' | 'ollama') => void;
   checkOllamaHealth: (urlOverride?: string) => Promise<OllamaHealthStatus>;
@@ -1283,17 +1284,19 @@ export const useAppStore = create<AppState>((set, get) => {
         });
 
 
-        // 4. Cache persistido do localStorage
-        try {
-          const cached = JSON.parse(localStorage.getItem('app_custom_album_folders_cache') || '[]');
-          if (Array.isArray(cached)) {
-            cached.forEach((name: string) => {
-              if (name && !folderCounts.has(name)) {
-                folderCounts.set(name, 0);
-              }
-            });
-          }
-        } catch (_) {}
+        // 4. Cache persistido do localStorage (apenas quando desbloqueado)
+        if ((globalThis as any).__imagexSafeModeLocked !== true) {
+          try {
+            const cached = JSON.parse(localStorage.getItem('app_custom_album_folders_cache') || '[]');
+            if (Array.isArray(cached)) {
+              cached.forEach((name: string) => {
+                if (name && !folderCounts.has(name)) {
+                  folderCounts.set(name, 0);
+                }
+              });
+            }
+          } catch (_) {}
+        }
 
         // 5. Ordenação: "Geral" sempre em primeiro, seguido pelas demais em ordem alfabética
         const sortedNames = ['Geral', ...Array.from(folderCounts.keys()).filter(k => k !== 'Geral').sort((a, b) => a.localeCompare(b))];
@@ -1306,7 +1309,11 @@ export const useAppStore = create<AppState>((set, get) => {
         set({ albumFolders: mergedFolders });
 
         try {
-          localStorage.setItem('app_custom_album_folders_cache', JSON.stringify(sortedNames.filter(n => n !== 'Geral')));
+          if ((globalThis as any).__imagexSafeModeLocked !== true) {
+            localStorage.setItem('app_custom_album_folders_cache', JSON.stringify(sortedNames.filter(n => n !== 'Geral')));
+          } else {
+            localStorage.removeItem('app_custom_album_folders_cache');
+          }
         } catch (_) {}
       } catch (err) {
         console.warn('Failed to sync album folders:', err);
@@ -1760,6 +1767,169 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
+    applySafeModePrivacyFilter: (options) => {
+      const state = get();
+      const hiddenAlbumIds = new Set<string>(options?.blockedAlbumIds || []);
+      for (const a of state.albums) {
+        if (a.contentSafety?.isNsfw) hiddenAlbumIds.add(a.id);
+      }
+      const hiddenVideoIds = new Set<string>();
+      for (const v of state.videos) {
+        if (v.contentSafety?.isNsfw) hiddenVideoIds.add(v.id);
+      }
+      const hiddenAlbumFolders = new Set<string>(
+        state.albumFolders.filter(f => f.contentSafety?.isNsfw).map(f => f.name)
+      );
+      const hiddenVideoFolders = new Set<string>(
+        state.videoFolders.filter(f => f.contentSafety?.isNsfw).map(f => f.name)
+      );
+
+      const sensitiveViews = new Set<ViewId>([
+        'profile-hub',
+        'timeline-preview',
+        'timeline-history',
+        'timeline-playlists',
+        'timeline-favorites',
+        'timeline-liked',
+        'domain-patterns',
+      ]);
+
+      const preserveSafeView = Boolean(options?.preserveSafeView);
+      const keepTab = (t: SessionTab): boolean => {
+        if (t.viewId === 'album-detail') {
+          if (!t.albumId) return false;
+          if (hiddenAlbumIds.has(t.albumId)) return false;
+          if (!preserveSafeView) {
+            const known = state.albums.find(a => a.id === t.albumId);
+            if (!known || known.contentSafety?.isNsfw) return false;
+          }
+          return true;
+        }
+        if (!preserveSafeView && sensitiveViews.has(t.viewId)) {
+          return false;
+        }
+        return true;
+      };
+
+      let nextTabs = state.openTabs.filter(keepTab);
+      if (nextTabs.length === 0) {
+        nextTabs = [{
+          id: 'tab-home-default',
+          title: state.settings.language === 'en-US' ? 'Home' : 'Início',
+          viewId: 'home',
+          isClosable: false,
+        }];
+      }
+
+      const activeTabStillValid = nextTabs.some(t => t.id === state.activeTabId);
+      let nextActiveTabId = activeTabStillValid ? state.activeTabId : nextTabs[0].id;
+      let nextView: ViewId = activeTabStillValid ? state.currentView : nextTabs[0].viewId;
+      let nextAlbumId: string | null = activeTabStillValid ? state.activeAlbumId : (nextTabs[0].albumId || null);
+
+      const currentAlbumUnsafe =
+        nextView === 'album-detail' &&
+        (!nextAlbumId ||
+          hiddenAlbumIds.has(nextAlbumId) ||
+          (!preserveSafeView && !state.albums.some(a => a.id === nextAlbumId && !a.contentSafety?.isNsfw)));
+      if (currentAlbumUnsafe || (!preserveSafeView && sensitiveViews.has(nextView))) {
+        nextView = nextTabs[0].viewId === 'album-detail' || sensitiveViews.has(nextTabs[0].viewId) ? 'home' : nextTabs[0].viewId;
+        nextActiveTabId = nextTabs[0].id;
+        nextAlbumId = null;
+      }
+
+      persistNav(nextTabs, nextActiveTabId, nextView, nextAlbumId);
+
+      const hasHiddenIdRef = (idVal?: string, text?: string): boolean => {
+        if (idVal && (hiddenAlbumIds.has(idVal) || hiddenVideoIds.has(idVal))) return true;
+        if (!text) return false;
+        for (const aid of hiddenAlbumIds) {
+          if (aid && text.includes(aid)) return true;
+        }
+        for (const vid of hiddenVideoIds) {
+          if (vid && text.includes(vid)) return true;
+        }
+        return false;
+      };
+
+      const nextNotifications = state.notifications.filter(n => {
+        if (n.linkViewId && (sensitiveViews.has(n.linkViewId) || (n.linkViewId === 'album-detail' && (!n.linkAlbumId || hiddenAlbumIds.has(n.linkAlbumId))))) {
+          return false;
+        }
+        if (hasHiddenIdRef(n.linkAlbumId, `${n.title || ''} ${n.message || ''} ${n.filePath || ''}`)) {
+          return false;
+        }
+        return true;
+      });
+
+      const nextLogs = state.logs.filter(l => {
+        const metaText = l.metadata ? JSON.stringify(l.metadata) : '';
+        return !hasHiddenIdRef(undefined, `${l.message || ''} ${metaText}`);
+      });
+      const nextAiMessages = state.aiChatMessages.map(m => {
+        if (!m.mediaItems || m.mediaItems.length === 0) return m;
+        const safeItems = m.mediaItems.filter(mi => {
+          if (mi.album_id && hiddenAlbumIds.has(mi.album_id)) return false;
+          if (mi.id && (hiddenAlbumIds.has(mi.id) || hiddenVideoIds.has(mi.id))) return false;
+          return preserveSafeView ? true : false;
+        });
+        return { ...m, mediaItems: safeItems };
+      });
+
+      const nextActiveAlbFolder = state.activeAlbumFolder && hiddenAlbumFolders.has(state.activeAlbumFolder)
+        ? null
+        : state.activeAlbumFolder;
+      const nextActiveVidFolder = state.activeVideoFolder && hiddenVideoFolders.has(state.activeVideoFolder)
+        ? null
+        : state.activeVideoFolder;
+
+      set({
+        openTabs: nextTabs,
+        activeTabId: nextActiveTabId,
+        currentView: nextView,
+        activeAlbumId: nextAlbumId,
+        albums: state.albums.filter(a => !hiddenAlbumIds.has(a.id)),
+        videos: state.videos.filter(v => !hiddenVideoIds.has(v.id)),
+        albumFolders: state.albumFolders.filter(f => !hiddenAlbumFolders.has(f.name)),
+        videoFolders: state.videoFolders.filter(f => !hiddenVideoFolders.has(f.name)),
+        activeAlbumFolder: nextActiveAlbFolder,
+        activeVideoFolder: nextActiveVidFolder,
+        lightboxImage: null,
+        lightboxAlbum: null,
+        lightboxOriginRect: null,
+        slideshowOpen: false,
+        slideshowTransientAlbum: null,
+        activePlayingVideo: null,
+        contactSheetOpen: false,
+        coPilotOpen: false,
+        exportModalOpen: false,
+        exportModalAlbum: null,
+        keybindingsModalOpen: false,
+        webhookModalOpen: false,
+        commandPaletteOpen: false,
+        notificationDrawerOpen: false,
+        albumDiffModalOpen: false,
+        colorHarmonyOpen: false,
+        aiChatOpen: false,
+        activeFolderModal: null,
+        activeAlbumFolderModal: null,
+        selectedAlbumIds: [],
+        selectedImageIds: [],
+        selectedVideoIds: [],
+        selectedTrashIds: [],
+        highlightedItemId: null,
+        activeJob: null,
+        activeJobs: [],
+        jobs: state.jobs.filter(j => !j.resultAlbumId || !hiddenAlbumIds.has(j.resultAlbumId)),
+        notifications: nextNotifications,
+        activeToasts: [],
+        logs: nextLogs,
+        aiChatMessages: nextAiMessages,
+      });
+
+      get().clearMultiAlbumState();
+      get().clearWebScraperState();
+    },
+
     navigateToView: (viewId: ViewId, albumId?: string) => {
       // Snapshot scroll position of outgoing tab/view before navigating
       scrollRestorationManager.snapshotCurrentPosition(get().activeTabId, get().currentView, get().activeAlbumId);
@@ -1798,7 +1968,13 @@ export const useAppStore = create<AppState>((set, get) => {
               albums: state.albums.map(a => a.id === albumId ? fresh : a)
             }));
           }
-        }).catch(() => {});
+        }).catch((err: any) => {
+          if (err && err.code === 'SAFE_MODE_BLOCKED') {
+            const st = get();
+            st.applySafeModePrivacyFilter({ blockedAlbumIds: [albumId] });
+            st.navigateToView('gallery');
+          }
+        });
       }
 
       const currentActiveTab = openTabs.find(t => t.id === get().activeTabId);

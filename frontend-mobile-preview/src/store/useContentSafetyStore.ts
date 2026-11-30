@@ -1,0 +1,413 @@
+import { create } from 'zustand';
+import { backendApi, ContentSafetyApiError } from '../services/realApi';
+import { setSafeModeCatalogLocked } from '../services/timelineCatalogCache';
+import { runSafeModeRehydrate, runSafeModeTeardown } from '../services/safeModeTeardown';
+import { useAppStore } from './useAppStore';
+import { translations } from '../i18n/translations';
+import type {
+  ContentSafetyEntityType,
+  ContentSafetyLearnedDomainEntry,
+  ContentSafetyOverrideValue,
+  ContentSafetyPolicies,
+  ContentSafetyStatusPayload,
+} from '../types';
+
+const BROADCAST_CHANNEL_NAME = 'imagex_content_safety';
+
+export type PinModalPurpose = 'unlock' | 'setup' | 'change' | 'remove';
+
+const EMPTY_POLICIES: ContentSafetyPolicies = {
+  allowRemoteAssetsForSafeOverrides: true,
+  mixedContainerDeletePolicy: 'preserve_hidden',
+  strictUnratedConnectors: false,
+  quickLockShortcutEnabled: true,
+  osFileHidingMode: 'hidden_and_system',
+};
+
+function createEmptyOverrides(): Record<ContentSafetyEntityType, Record<string, 'nsfw' | 'sfw'>> {
+  return {
+    sources: {},
+    domains: {},
+    creators: {},
+    albumFolders: {},
+    videoFolders: {},
+    playlists: {},
+    albums: {},
+    videos: {},
+    directories: {},
+  };
+}
+
+let inFlightHydration: Promise<void> | null = null;
+let sharedChannel: BroadcastChannel | null = null;
+
+function getChannel(): BroadcastChannel | null {
+  if (typeof BroadcastChannel === 'undefined') return null;
+  if (!sharedChannel) {
+    try {
+      sharedChannel = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
+    } catch {
+      return null;
+    }
+  }
+  return sharedChannel;
+}
+
+function broadcastSafetyMessage(payload: { type: string; enabled: boolean; revision: number }): void {
+  const ch = getChannel();
+  if (!ch) return;
+  try {
+    ch.postMessage(payload);
+  } catch {
+    // Ignore channel errors
+  }
+}
+
+export interface ContentSafetyStoreState {
+  hydrated: boolean;
+  loading: boolean;
+  enabled: boolean;
+  revision: number;
+  startLockedOnBoot: boolean;
+  pinEnabled: boolean;
+  policies: ContentSafetyPolicies;
+  overrideCounts: Partial<Record<ContentSafetyEntityType, number>>;
+  osFileHidingSupported: boolean;
+  overrides: Record<ContentSafetyEntityType, Record<string, 'nsfw' | 'sfw'>>;
+  learnedDomains: Record<string, ContentSafetyLearnedDomainEntry>;
+  pinModalOpen: boolean;
+  pinModalPurpose: PinModalPurpose | null;
+  pinCooldownUntil: number | null;
+  pendingActionAfterUnlock: (() => void) | null;
+
+  hydrate: (force?: boolean) => Promise<void>;
+  connectRealtimeSync: () => () => void;
+  toggleSafeMode: (
+    targetEnabled: boolean,
+    pin?: string
+  ) => Promise<{ ok: boolean; errorCode?: string; retryAfterSeconds?: number; message?: string }>;
+  updateConfig: (patch: {
+    startLockedOnBoot?: boolean;
+    policies?: Partial<ContentSafetyPolicies>;
+    pin?: string;
+    newPin?: string;
+    removePin?: boolean;
+  }) => Promise<{ ok: boolean; errorCode?: string; retryAfterSeconds?: number; message?: string }>;
+  loadOverrides: () => Promise<void>;
+  setEntityOverride: (
+    entityType: ContentSafetyEntityType,
+    entityId: string,
+    state: ContentSafetyOverrideValue
+  ) => Promise<{ ok: boolean; errorCode?: string; message?: string }>;
+  deleteLearnedDomain: (domain: string) => Promise<boolean>;
+  openPinModal: (purpose: PinModalPurpose, onUnlock?: () => void) => void;
+  closePinModal: () => void;
+}
+
+export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) => {
+  const applyStatusPayload = (payload: ContentSafetyStatusPayload) => {
+    const enabled = Boolean(payload.enabled);
+    (globalThis as any).__imagexSafeModeLocked = enabled;
+    setSafeModeCatalogLocked(enabled);
+    set({
+      hydrated: true,
+      enabled,
+      revision: Number(payload.revision || 1),
+      startLockedOnBoot: Boolean(payload.startLockedOnBoot),
+      pinEnabled: Boolean(payload.pinEnabled),
+      policies: { ...EMPTY_POLICIES, ...(payload.policies || {}) },
+      overrideCounts: payload.overrideCounts || {},
+      osFileHidingSupported: Boolean(payload.osFileHidingSupported),
+      ...(enabled
+        ? { overrides: createEmptyOverrides(), learnedDomains: {} }
+        : {}),
+    });
+  };
+
+  return {
+    hydrated: false,
+    loading: false,
+    enabled: false,
+    revision: 0,
+    startLockedOnBoot: false,
+    pinEnabled: false,
+    policies: { ...EMPTY_POLICIES },
+    overrideCounts: {},
+    osFileHidingSupported: true,
+    overrides: createEmptyOverrides(),
+    learnedDomains: {},
+    pinModalOpen: false,
+    pinModalPurpose: null,
+    pinCooldownUntil: null,
+    pendingActionAfterUnlock: null,
+
+    hydrate: async (force = false) => {
+      if (get().hydrated && !force) return;
+      if (inFlightHydration && !force) return inFlightHydration;
+      const run = (async () => {
+        set({ loading: true });
+        try {
+          const status = await backendApi.fetchContentSafetyStatus();
+          const prevEnabled = get().enabled;
+          applyStatusPayload(status);
+          if (status.enabled) {
+            await runSafeModeTeardown({ skipBackendResync: !get().hydrated && !prevEnabled });
+          } else {
+            await get().loadOverrides();
+          }
+        } catch {
+          // If backend status is unreachable during early startup, keep fail-safe hydrated flag false or retry cleanly
+          set({ hydrated: true });
+        } finally {
+          set({ loading: false });
+        }
+      })();
+      inFlightHydration = run.finally(() => {
+        if (inFlightHydration === run) inFlightHydration = null;
+      });
+      return inFlightHydration;
+    },
+
+    connectRealtimeSync: () => {
+      const handleIncomingEvent = async (evt: { type?: string; enabled?: boolean; revision?: number }) => {
+        if (!evt || typeof evt !== 'object') return;
+        const incomingRev = typeof evt.revision === 'number' ? evt.revision : 0;
+        const current = get();
+        const enabledChanged = typeof evt.enabled === 'boolean' && evt.enabled !== current.enabled;
+        if (incomingRev <= current.revision && !enabledChanged && evt.type !== 'ready') {
+          return;
+        }
+        if (typeof evt.enabled === 'boolean') {
+          (globalThis as any).__imagexSafeModeLocked = evt.enabled;
+          setSafeModeCatalogLocked(evt.enabled);
+          set({
+            enabled: evt.enabled,
+            revision: Math.max(current.revision, incomingRev),
+            ...(evt.enabled ? { overrides: createEmptyOverrides(), learnedDomains: {} } : {}),
+          });
+          if (evt.enabled) {
+            await runSafeModeTeardown();
+          }
+        }
+        try {
+          const fresh = await backendApi.fetchContentSafetyStatus();
+          const beforeEnabled = current.enabled;
+          applyStatusPayload(fresh);
+          if (fresh.enabled) {
+            await runSafeModeTeardown();
+          } else if (beforeEnabled && !fresh.enabled) {
+            await runSafeModeRehydrate();
+            await get().loadOverrides();
+          } else if (!fresh.enabled) {
+            await get().loadOverrides();
+          }
+        } catch {
+          // Ignore transient fetch errors during reconnect
+        }
+      };
+
+      const ch = getChannel();
+      const onBroadcast = (event: MessageEvent) => {
+        void handleIncomingEvent(event?.data);
+      };
+      if (ch && typeof ch.addEventListener === 'function') {
+        ch.addEventListener('message', onBroadcast);
+      }
+
+      let es: EventSource | null = null;
+      if (typeof EventSource !== 'undefined') {
+        try {
+          es = new EventSource('/api/content-safety/events');
+          es.onmessage = (event) => {
+            try {
+              const parsed = JSON.parse(event.data);
+              if (parsed?.type === 'blocked') {
+                return;
+              }
+              void handleIncomingEvent(parsed);
+            } catch {
+              // Ignore malformed frames
+            }
+          };
+        } catch {
+          es = null;
+        }
+      }
+
+      const onBlockedNotice = (e: Event) => {
+        const detail = (e as CustomEvent)?.detail;
+        if (!detail || detail.code !== 'SAFE_MODE_BLOCKED') return;
+        const app = useAppStore.getState();
+        const lang = app.settings?.language || 'pt-BR';
+        const copy = translations[lang]?.safeMode || translations['pt-BR'].safeMode;
+        app.addNotification?.({
+          type: 'warning',
+          title: copy.blockedToastTitle,
+          message: copy.blockedToastDesc,
+        });
+      };
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('imagex:safe-mode-blocked', onBlockedNotice);
+      }
+
+      return () => {
+        if (ch && typeof ch.removeEventListener === 'function') {
+          ch.removeEventListener('message', onBroadcast);
+        }
+        if (es) {
+          try {
+            es.close();
+          } catch {}
+        }
+        if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+          window.removeEventListener('imagex:safe-mode-blocked', onBlockedNotice);
+        }
+      };
+    },
+
+    toggleSafeMode: async (targetEnabled, pin) => {
+      try {
+        const status = await backendApi.toggleContentSafety(targetEnabled, pin);
+        const wasEnabled = get().enabled;
+        applyStatusPayload(status);
+        set({ pinCooldownUntil: null });
+        broadcastSafetyMessage({
+          type: 'toggled',
+          enabled: status.enabled,
+          revision: status.revision,
+        });
+        if (status.enabled) {
+          await runSafeModeTeardown();
+        } else {
+          const pending = get().pendingActionAfterUnlock;
+          set({ pinModalOpen: false, pinModalPurpose: null, pendingActionAfterUnlock: null });
+          if (wasEnabled) {
+            await runSafeModeRehydrate();
+          }
+          await get().loadOverrides();
+          if (pending) {
+            try {
+              pending();
+            } catch {}
+          }
+        }
+        return { ok: true };
+      } catch (err) {
+        if (err instanceof ContentSafetyApiError) {
+          if (err.code === 'SAFE_MODE_PIN_THROTTLED' && err.retryAfterSeconds) {
+            set({ pinCooldownUntil: Date.now() + err.retryAfterSeconds * 1000 });
+          }
+          return {
+            ok: false,
+            errorCode: err.code,
+            retryAfterSeconds: err.retryAfterSeconds,
+            message: err.message,
+          };
+        }
+        return { ok: false, errorCode: 'UNKNOWN_ERROR', message: String(err) };
+      }
+    },
+
+    updateConfig: async (patch) => {
+      try {
+        const status = await backendApi.updateContentSafetyConfig(patch);
+        applyStatusPayload(status);
+        set({ pinCooldownUntil: null });
+        broadcastSafetyMessage({
+          type: 'config_updated',
+          enabled: status.enabled,
+          revision: status.revision,
+        });
+        if (status.enabled) {
+          await runSafeModeTeardown({ preserveSafeView: true });
+        } else {
+          await runSafeModeRehydrate();
+          await get().loadOverrides();
+        }
+        return { ok: true };
+      } catch (err) {
+        if (err instanceof ContentSafetyApiError) {
+          if (err.code === 'SAFE_MODE_PIN_THROTTLED' && err.retryAfterSeconds) {
+            set({ pinCooldownUntil: Date.now() + err.retryAfterSeconds * 1000 });
+          }
+          return {
+            ok: false,
+            errorCode: err.code,
+            retryAfterSeconds: err.retryAfterSeconds,
+            message: err.message,
+          };
+        }
+        return { ok: false, errorCode: 'UNKNOWN_ERROR', message: String(err) };
+      }
+    },
+
+    loadOverrides: async () => {
+      if (get().enabled) {
+        set({ overrides: createEmptyOverrides(), learnedDomains: {} });
+        return;
+      }
+      try {
+        const data = await backendApi.fetchContentSafetyOverrides();
+        if (!get().enabled) {
+          set({
+            overrides: { ...createEmptyOverrides(), ...(data.overrides || {}) },
+            learnedDomains: data.learnedDomains || {},
+          });
+        }
+      } catch {
+        // Ignore if locked mid-flight
+      }
+    },
+
+    setEntityOverride: async (entityType, entityId, state) => {
+      try {
+        const res = await backendApi.setContentSafetyOverride(entityType, entityId, state);
+        const locked = get().enabled;
+        broadcastSafetyMessage({
+          type: 'override_updated',
+          enabled: locked,
+          revision: res.revision,
+        });
+        if (locked) {
+          await runSafeModeTeardown({
+            blockedAlbumIds: entityType === 'albums' && state === 'nsfw' ? [entityId] : undefined,
+            preserveSafeView: true,
+          });
+        } else {
+          await get().loadOverrides();
+          await runSafeModeRehydrate();
+        }
+        return { ok: true };
+      } catch (err) {
+        if (err instanceof ContentSafetyApiError) {
+          return { ok: false, errorCode: err.code, message: err.message };
+        }
+        return { ok: false, errorCode: 'UNKNOWN_ERROR', message: String(err) };
+      }
+    },
+
+    deleteLearnedDomain: async (domain) => {
+      try {
+        await backendApi.deleteContentSafetyLearnedDomain(domain);
+        await get().loadOverrides();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+
+    openPinModal: (purpose, onUnlock) =>
+      set({
+        pinModalOpen: true,
+        pinModalPurpose: purpose,
+        pendingActionAfterUnlock: onUnlock || null,
+      }),
+
+    closePinModal: () =>
+      set({
+        pinModalOpen: false,
+        pinModalPurpose: null,
+        pendingActionAfterUnlock: null,
+      }),
+  };
+});

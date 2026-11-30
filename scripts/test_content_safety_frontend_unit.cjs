@@ -1,0 +1,341 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const Module = require('node:module');
+
+const front = path.resolve(__dirname, '../frontend-mobile-preview');
+const esbuild = require(path.join(front, 'node_modules/esbuild'));
+
+function setupDomGlobals() {
+  const storage = new Map();
+  global.localStorage = {
+    getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+    setItem: (k, v) => storage.set(k, String(v)),
+    removeItem: (k) => storage.delete(k),
+    clear: () => storage.clear(),
+  };
+  const sessionMem = new Map();
+  global.sessionStorage = {
+    getItem: (k) => (sessionMem.has(k) ? sessionMem.get(k) : null),
+    setItem: (k, v) => sessionMem.set(k, String(v)),
+    removeItem: (k) => sessionMem.delete(k),
+    clear: () => sessionMem.clear(),
+  };
+  global.window = global;
+  global.window.addEventListener = () => {};
+  global.window.removeEventListener = () => {};
+  global.window.location = { hash: '', pathname: '/', search: '' };
+  global.window.history = {
+    replaceState: (_state, _title, nextUrl) => {
+      if (typeof nextUrl === 'string' && nextUrl.startsWith('#')) {
+        global.window.location.hash = nextUrl;
+      }
+    },
+    pushState: (_state, _title, nextUrl) => {
+      if (typeof nextUrl === 'string' && nextUrl.startsWith('#')) {
+        global.window.location.hash = nextUrl;
+      }
+    },
+  };
+  global.document = {
+    documentElement: { classList: { add() {}, remove() {} } },
+    title: 'IMAGEX',
+    fullscreenElement: null,
+    querySelector: () => null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  if (typeof global.navigator === 'undefined') {
+    global.navigator = {};
+  }
+  const handlers = new Map();
+  global.navigator.mediaSession = {
+    metadata: { title: 'Private Video', artist: 'Secret' },
+    playbackState: 'playing',
+    setActionHandler: (action, fn) => {
+      if (fn == null) handlers.delete(action);
+      else handlers.set(action, fn);
+    },
+    setPositionState: () => {},
+    _handlers: handlers,
+  };
+  global.MediaMetadata = function MediaMetadata(init) {
+    return { ...init };
+  };
+  const deletedDbs = [];
+  global.indexedDB = {
+    open: () => ({
+      onupgradeneeded: null,
+      set onsuccess(cb) {
+        cb({
+          target: {},
+        });
+      },
+      set onerror(_cb) {},
+    }),
+    deleteDatabase: (name) => {
+      deletedDbs.push(name);
+      const req = {};
+      queueMicrotask(() => {
+        if (typeof req.onsuccess === 'function') req.onsuccess();
+      });
+      return req;
+    },
+    _deletedDbs: deletedDbs,
+  };
+  if (!global.__origSetTimeout) {
+    global.__origSetTimeout = global.setTimeout;
+    global.__origSetInterval = global.setInterval;
+  }
+  global.setTimeout = (...args) => {
+    const t = global.__origSetTimeout(...args);
+    if (t && typeof t.unref === 'function') t.unref();
+    return t;
+  };
+  global.setInterval = (...args) => {
+    const t = global.__origSetInterval(...args);
+    if (t && typeof t.unref === 'function') t.unref();
+    return t;
+  };
+}
+
+function loadTask6Bundle() {
+  setupDomGlobals();
+  const bundle = esbuild.buildSync({
+    stdin: {
+      resolveDir: front,
+      loader: 'tsx',
+      contents: `
+        export { translations } from './src/i18n/translations';
+        export { clearAllMediaSessions } from './src/components/video-player/engine/useMediaSession';
+        export {
+          catalogSnapshot,
+          readTimelineCatalog,
+          writeTimelineCatalog,
+          clearTimelineCatalog,
+        } from './src/services/timelineCatalogCache';
+        export { useContentSafetyStore } from './src/store/useContentSafetyStore';
+        export { runSafeModeTeardown, runSafeModeRehydrate } from './src/services/safeModeTeardown';
+        export { useAppStore } from './src/store/useAppStore';
+        export { useMiniPlayerStore } from './src/store/useMiniPlayerStore';
+        export { usePersistentPlayerStore } from './src/store/usePersistentPlayerStore';
+        export { useProfileHubStore } from './src/store/useProfileHubStore';
+        export { useProfileDirectoryLibraryStore } from './src/store/useProfileDirectoryLibraryStore';
+        export { useProfileHubLibraryStore } from './src/store/useProfileHubLibraryStore';
+        export { useProfileTimelineStore } from './src/store/useProfileTimelineStore';
+        export { useProfileAvatarStore } from './src/store/useProfileAvatarStore';
+        export { useSavedDirectoriesStore } from './src/store/useSavedDirectoriesStore';
+      `,
+    },
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'cjs',
+    loader: { '.css': 'empty' },
+    define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env': '{}' },
+    logLevel: 'silent',
+  });
+  const mod = new Module('content-safety-frontend-unit');
+  mod._compile(bundle.outputFiles[0].text, path.join(front, 'content-safety-frontend-unit.cjs'));
+  return mod.exports;
+}
+
+test('translations pt-BR and en-US have complete non-empty safeMode key parity', () => {
+  const fx = loadTask6Bundle();
+  const ptSafe = fx.translations['pt-BR'].safeMode;
+  const enSafe = fx.translations['en-US'].safeMode;
+  assert.ok(ptSafe && typeof ptSafe === 'object', 'pt-BR safeMode translations missing');
+  assert.ok(enSafe && typeof enSafe === 'object', 'en-US safeMode translations missing');
+
+  const ptKeys = Object.keys(ptSafe).sort();
+  const enKeys = Object.keys(enSafe).sort();
+  assert.deepEqual(ptKeys, enKeys, 'safeMode translation keys mismatch between pt-BR and en-US');
+  assert.ok(ptKeys.length >= 45, 'expected comprehensive bilingual safeMode translations');
+  for (const key of ptKeys) {
+    assert.ok(typeof ptSafe[key] === 'string' && ptSafe[key].trim().length > 0, `empty pt-BR.safeMode.${key}`);
+    assert.ok(typeof enSafe[key] === 'string' && enSafe[key].trim().length > 0, `empty en-US.safeMode.${key}`);
+  }
+});
+
+test('clearAllMediaSessions and runSafeModeTeardown wipe active playback, modals, history, tabs, and transient caches cleanly', async () => {
+  const fx = loadTask6Bundle();
+
+  // Seed active NSFW/sensitive UI state across stores and storage
+  fx.useContentSafetyStore.setState({ enabled: true, hydrated: true, revision: 2 });
+  localStorage.setItem('imagex_profile_history_v1', JSON.stringify([{ key: 'p1', url: 'https://portal.example/u1', visitedAt: 1 }]));
+  localStorage.setItem('imagex_profile_hub_library_v1', JSON.stringify({ history: [{ id: 'v1' }], liked: [], favorites: [], playlists: [] }));
+  localStorage.setItem('imagex_web_scraper_draft', JSON.stringify({ url: 'https://portal.example/v' }));
+  localStorage.setItem('imagex_multi_album_state', JSON.stringify({ url: 'https://portal.example/a' }));
+  global.window.location.hash = '#/album-detail?id=alb_nsfw_1';
+
+  fx.useMiniPlayerStore.setState({
+    activeSession: {
+      source: { id: 'vid_n', url: 'https://portal.example/stream.mp4', title: 'Hidden' },
+      handoff: { currentTime: 12, duration: 60, isPlaying: true, isMuted: false, playbackRate: 1 },
+      sessionKey: 'k1',
+      openedAt: Date.now(),
+    },
+  });
+  fx.usePersistentPlayerStore.setState({
+    modalSlot: { element: null, source: { id: 'vid_n', url: 'https://portal.example/stream.mp4' } },
+    watchSlot: { element: null, source: { id: 'vid_n', url: 'https://portal.example/stream.mp4' } },
+    miniSlot: { element: null, sourceId: 'vid_n' },
+  });
+  fx.useAppStore.setState({
+    currentView: 'album-detail',
+    activeAlbumId: 'alb_nsfw_1',
+    lightboxImage: { id: 'img1', title: 'Hidden Photo', originalUrl: 'https://portal.example/1.jpg' },
+    lightboxAlbum: { id: 'alb_nsfw_1', title: 'Hidden', contentSafety: { isNsfw: true, override: 'auto', reason: 'test' } },
+    slideshowOpen: true,
+    activePlayingVideo: { id: 'vid_n', title: 'Hidden', contentSafety: { isNsfw: true, override: 'auto', reason: 'test' } },
+    coPilotOpen: true,
+    exportModalOpen: true,
+    commandPaletteOpen: true,
+    notificationDrawerOpen: true,
+    aiChatOpen: true,
+    albums: [{ id: 'alb_nsfw_1', title: 'Hidden', contentSafety: { isNsfw: true, override: 'auto', reason: 'test' } }],
+    openTabs: [
+      { id: 't-home', title: 'Home', viewId: 'home' },
+      { id: 't-alb-nsfw', title: 'Album NSFW', viewId: 'album-detail', albumId: 'alb_nsfw_1' },
+      { id: 't-ph', title: 'Profile Hub', viewId: 'profile-hub' },
+    ],
+    notifications: [
+      { id: 'n1', type: 'info', title: 'Safe notice', message: 'App updated', timestamp: '12:00', isRead: false },
+      { id: 'n2', type: 'info', title: 'Hidden notice', message: 'Saved from portal.example', linkViewId: 'album-detail', linkAlbumId: 'alb_nsfw_1', timestamp: '12:01', isRead: false },
+    ],
+    aiChatMessages: [
+      { id: 'm1', sender: 'user', text: 'Hi', timestamp: '12:00' },
+      { id: 'm2', sender: 'agent', text: 'Found', timestamp: '12:01', mediaItems: [{ type: 'album', id: 'alb_nsfw_1', album_id: 'alb_nsfw_1' }] },
+    ],
+  });
+
+  // Mock fetch cleanly so re-sync calls inside teardown/rehydrate succeed deterministically
+  global.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/api/health')) return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+    if (u.includes('/api/albums/folders')) return { ok: true, status: 200, json: async () => ({ folders: [{ id: 'Geral', name: 'Geral', count: 0 }], total_albums: 0 }) };
+    if (u.includes('/api/albums')) return { ok: true, status: 200, json: async () => [] };
+    if (u.includes('/api/videos')) return { ok: true, status: 200, json: async () => ({ videos: [], folders: [] }) };
+    if (u.includes('/api/trash')) return { ok: true, status: 200, json: async () => ({ items: [], stats: { total_items: 0, photos_count: 0, videos_count: 0, albums_count: 0, total_size_bytes: 0 } }) };
+    if (u.includes('/api/jobs')) return { ok: true, status: 200, json: async () => [] };
+    if (u.includes('/api/patterns')) return { ok: true, status: 200, json: async () => [] };
+    if (u.includes('/api/profile-hub/favorites')) return { ok: true, status: 200, json: async () => ({ favorites: [] }) };
+    if (u.includes('/api/profile-hub/library/state')) return { ok: true, status: 200, json: async () => ({ history: [], liked: [], favorites: [], playlists: [] }) };
+    if (u.includes('/api/profile-hub/saved-directories')) return { ok: true, status: 200, json: async () => ({ directories: [] }) };
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  };
+
+  await fx.runSafeModeTeardown();
+
+  // MediaSession cleared
+  assert.equal(global.navigator.mediaSession.metadata, null);
+  assert.equal(global.navigator.mediaSession.playbackState, 'none');
+
+  // Mini-player & persistent player slots dismissed
+  assert.equal(fx.useMiniPlayerStore.getState().activeSession, null);
+  assert.equal(fx.usePersistentPlayerStore.getState().modalSlot, null);
+  assert.equal(fx.usePersistentPlayerStore.getState().watchSlot, null);
+  assert.equal(fx.usePersistentPlayerStore.getState().miniSlot, null);
+
+  // App modals closed, album/profile tabs sanitized, URL hash reset off deep link
+  const appState = fx.useAppStore.getState();
+  assert.equal(appState.lightboxImage, null);
+  assert.equal(appState.slideshowOpen, false);
+  assert.equal(appState.activePlayingVideo, null);
+  assert.equal(appState.coPilotOpen, false);
+  assert.equal(appState.exportModalOpen, false);
+  assert.equal(appState.commandPaletteOpen, false);
+  assert.equal(appState.notificationDrawerOpen, false);
+  assert.equal(appState.aiChatOpen, false);
+  assert.notEqual(appState.currentView, 'album-detail');
+  assert.equal(appState.openTabs.some((t) => t.albumId === 'alb_nsfw_1'), false);
+  assert.doesNotMatch(global.window.location.hash, /album-detail/);
+
+  // Transient caches / localStorage sensitive keys scrubbed; IndexedDB catalog wiped
+  assert.equal(localStorage.getItem('imagex_profile_history_v1'), null);
+  assert.equal(localStorage.getItem('imagex_profile_hub_library_v1'), null);
+  assert.equal(localStorage.getItem('imagex_web_scraper_draft'), null);
+  assert.equal(localStorage.getItem('imagex_multi_album_state'), null);
+  assert.ok(global.indexedDB._deletedDbs.includes('imagex_timeline_catalog'));
+
+  // Timeline catalog read/write disabled while Safe Mode is active
+  const snap = fx.catalogSnapshot({ creators: [], posts: [] }, [], {});
+  assert.equal(await fx.writeTimelineCatalog(snap), false);
+  assert.equal(await fx.readTimelineCatalog(), null);
+
+  // Notifications & AI chat messages sanitized cleanly in-memory
+  assert.equal(appState.notifications.some((n) => n.linkAlbumId === 'alb_nsfw_1'), false);
+  assert.ok(appState.notifications.some((n) => n.id === 'n1'));
+  const cleanedAgentMsg = appState.aiChatMessages.find((m) => m.id === 'm2');
+  assert.ok(!cleanedAgentMsg || (cleanedAgentMsg.mediaItems || []).length === 0);
+});
+
+test('BroadcastChannel event with enabled=true triggers teardown immediately', async () => {
+  const listeners = [];
+  global.BroadcastChannel = class MockBroadcastChannel {
+    constructor(name) {
+      this.name = name;
+    }
+    postMessage(_msg) {}
+    addEventListener(type, fn) {
+      if (type === 'message') listeners.push(fn);
+    }
+    removeEventListener(type, fn) {
+      const idx = listeners.indexOf(fn);
+      if (idx >= 0) listeners.splice(idx, 1);
+    }
+    close() {}
+  };
+
+  const fx = loadTask6Bundle();
+  fx.useContentSafetyStore.setState({ enabled: false, hydrated: true, revision: 1 });
+  fx.useAppStore.setState({ lightboxImage: { id: 'x', title: 'Test', originalUrl: 'https://portal.example/a.jpg' } });
+
+  global.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/api/content-safety/status')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          enabled: true,
+          revision: 3,
+          startLockedOnBoot: false,
+          pinEnabled: false,
+          policies: {
+            allowRemoteAssetsForSafeOverrides: true,
+            mixedContainerDeletePolicy: 'preserve_hidden',
+            strictUnratedConnectors: false,
+            quickLockShortcutEnabled: true,
+            osFileHidingMode: 'hidden_and_system',
+          },
+          overrideCounts: {},
+          osFileHidingSupported: true,
+        }),
+      };
+    }
+    if (u.includes('/api/albums') || u.includes('/api/jobs')) {
+      return { ok: true, status: 200, json: async () => [] };
+    }
+    return { ok: true, status: 200, json: async () => ({ items: [], folders: [], directories: [], favorites: [] }) };
+  };
+
+  const disconnect = fx.useContentSafetyStore.getState().connectRealtimeSync();
+  assert.ok(listeners.length >= 1, 'Expected BroadcastChannel message listener registered');
+  await listeners[0]({ data: { type: 'toggled', enabled: true, revision: 3 } });
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(fx.useContentSafetyStore.getState().enabled, true);
+  assert.equal(fx.useAppStore.getState().lightboxImage, null);
+  disconnect();
+});
+
+test('App.tsx gates initial render and deep links behind ContentSafety hydration and binds Ctrl+Shift+L', () => {
+  const appSrc = fs.readFileSync(path.join(front, 'src/App.tsx'), 'utf8');
+  assert.match(appSrc, /useContentSafetyStore/);
+  assert.match(appSrc, /hydrated/);
+  assert.match(appSrc, /connectRealtimeSync/);
+  assert.match(appSrc, /quickLockShortcutEnabled/);
+  assert.match(appSrc, /ctrlKey\s*\|\|\s*metaKey|e\.ctrlKey\s*\|\|\s*e\.metaKey/);
+});

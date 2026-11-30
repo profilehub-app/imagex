@@ -57,6 +57,56 @@ export type AiEngineType =
   | 'ai_react'
   | 'classic';
 
+export type ContentSafetyOverrideValue = 'nsfw' | 'sfw' | 'auto';
+
+export type ContentSafetyEntityType =
+  | 'sources'
+  | 'domains'
+  | 'creators'
+  | 'albumFolders'
+  | 'videoFolders'
+  | 'playlists'
+  | 'albums'
+  | 'videos'
+  | 'directories';
+
+export interface ContentSafetyPolicies {
+  allowRemoteAssetsForSafeOverrides: boolean;
+  mixedContainerDeletePolicy: 'preserve_hidden' | 'block_while_locked';
+  strictUnratedConnectors: boolean;
+  quickLockShortcutEnabled: boolean;
+  osFileHidingMode: 'hidden_and_system' | 'hidden_only' | 'off';
+}
+
+export interface ContentSafetyMeta {
+  isNsfw: boolean;
+  override: ContentSafetyOverrideValue;
+  reason: string;
+  source?: string;
+}
+
+export interface ContentSafetyLearnedDomainEntry {
+  verdict: 'nsfw' | 'sfw';
+  reason: string;
+  updatedAt: string;
+}
+
+export interface ContentSafetyStatusPayload {
+  enabled: boolean;
+  revision: number;
+  startLockedOnBoot: boolean;
+  pinEnabled: boolean;
+  policies: ContentSafetyPolicies;
+  overrideCounts: Partial<Record<ContentSafetyEntityType, number>>;
+  osFileHidingSupported: boolean;
+}
+
+export interface ContentSafetyOverridesPayload {
+  revision: number;
+  overrides: Record<ContentSafetyEntityType, Record<string, 'nsfw' | 'sfw'>>;
+  learnedDomains: Record<string, ContentSafetyLearnedDomainEntry>;
+}
+
 export interface ImageItem {
   id: string;
   thumbnailUrl: string;
@@ -155,6 +205,7 @@ export interface Album {
     failed_details?: string[];
   };
   syncMessage?: string;
+  contentSafety?: ContentSafetyMeta;
 }
 
 export interface ExtractionJob {
@@ -450,6 +501,7 @@ export interface VideoItem {
   uploader?: string;
   performer?: string;
   artistSlug?: string;
+  contentSafety?: ContentSafetyMeta;
 }
 
 export interface StorageAnalytics {
@@ -483,6 +535,7 @@ export interface AlbumFolder {
   id: string;
   name: string;
   count: number;
+  contentSafety?: ContentSafetyMeta;
 }
 
 export interface VideoFolder {
@@ -490,6 +543,7 @@ export interface VideoFolder {
   name: string;
   videoCount: number;
   totalSizeBytes: number;
+  contentSafety?: ContentSafetyMeta;
 }
 
 export interface TrashItem {
