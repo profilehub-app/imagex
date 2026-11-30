@@ -1,4 +1,4 @@
-# ⚡ IMAGEX v5.10.0
+# ⚡ IMAGEX v5.10.1
 
 Autonomous platform for intelligent extraction, organization, and inspection of web albums and videos in their original maximum resolution. 🚀🔍
 
@@ -11,6 +11,10 @@ Autonomous platform for intelligent extraction, organization, and inspection of 
 The desktop Timeline in v5.9.0 with a sample video, saved creators, and integrated sources.
 
 ---
+
+## What's new in v5.10.1
+
+Fixed a Windows startup failure that could prevent IMAGEX from opening or restarting after an update. [Read the v5.10.1 release notes in English and Portuguese](docs/release-notes-v5.10.1.md).
 
 ## What's new in v5.10.0
 

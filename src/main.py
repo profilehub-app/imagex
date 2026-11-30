@@ -4,6 +4,7 @@ Supports launching the web server or running CLI investigation on target URLs.
 """
 
 import multiprocessing
+import os
 import threading
 import sys
 import argparse
@@ -12,10 +13,14 @@ import socket
 import uvicorn
 
 if sys.platform == "win32":
-    if sys.stdout and hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    if sys.stderr and hasattr(sys.stderr, "reconfigure"):
-        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    # PyInstaller's windowed launcher can leave both streams unset. Uvicorn's
+    # default logging formatter calls isatty() during server startup.
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name)
+        if stream is None:
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8", errors="replace"))
+        elif hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     try:
         if sys.version_info < (3, 14):
             asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
@@ -94,7 +99,6 @@ def main():
     parser.add_argument("url", nargs="?", help="Target album or gallery URL to investigate")
     parser.add_argument("--server", action="store_true", help="Launch FastAPI Web UI server")
     parser.add_argument("--no-window", action="store_true", help="Runs web server only, without opening desktop window")
-    import os
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", 8100)), help="Port for web server (default 8100 or $PORT)")
     parser.add_argument("--host", type=str, default=os.environ.get("HOST", "0.0.0.0"), help="Host for web server (default 0.0.0.0)")
     parser.add_argument("--reload", action="store_true", help="Enable auto-reload on code change")

@@ -1337,7 +1337,7 @@ def _infer_extension_from_magic_or_mime(raw_bytes: bytes = b"", content_type: st
     return ".jpg" 
 
 
-APP_VERSION = "5.10.0"
+APP_VERSION = "5.10.1"
 
 
 @app.get("/api/health")
@@ -12417,11 +12417,13 @@ def _rebuild_safe_asset_allowlist() -> None:
     try:
         svc = get_content_safety_service()
         from . import profile_hub_library, profile_favorites_service
+        from .connector_registry import connector_config_paths_for_scan
         albums = _raw_albums_dicts()
         videos = video_service.list_all_videos(include_hidden=True) if not os.environ.get("IMAGEX_TEST_MODE") else list(video_service._load_metadata().values())
         state = profile_hub_library.get_library_state(include_hidden=True) if not os.environ.get("IMAGEX_TEST_MODE") else {"playlists": []}
         favs = profile_favorites_service.load_favorite_profiles(include_hidden=True) if not os.environ.get("IMAGEX_TEST_MODE") else []
-        svc.rebuild_safe_asset_allowlist(albums, videos, state.get("playlists") or [], favs)
+        with connector_config_paths_for_scan():
+            svc.rebuild_safe_asset_allowlist(albums, videos, state.get("playlists") or [], favs)
     except Exception:
         pass
 

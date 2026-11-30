@@ -18,6 +18,8 @@ import sys
 import threading
 from typing import TYPE_CHECKING, Any
 
+from .connector_registry import connector_config_paths_for_scan
+
 if TYPE_CHECKING:
     from .content_safety_service import ContentSafetyService
 
@@ -533,16 +535,17 @@ def reconcile_os_hidden_files(
         keep_canonical_paths: set[Path] = set()
         nomedia_dirs: set[Path] = set()
         if enabled and mode != "off":
-            desired_paths, keep_canonical_paths, nomedia_dirs = _collect_nsfw_disk_targets(
-                service,
-                data_dir=Path(data_dir),
-                config_dir=Path(config_dir),
-                albums=albums,
-                videos=videos,
-                trash_items=trash_items,
-                favorite_profiles=favorite_profiles,
-                creator_folder_map=creator_folder_map,
-            )
+            with connector_config_paths_for_scan():
+                desired_paths, keep_canonical_paths, nomedia_dirs = _collect_nsfw_disk_targets(
+                    service,
+                    data_dir=Path(data_dir),
+                    config_dir=Path(config_dir),
+                    albums=albums,
+                    videos=videos,
+                    trash_items=trash_items,
+                    favorite_profiles=favorite_profiles,
+                    creator_folder_map=creator_folder_map,
+                )
 
         # Include `.thumbnails` etc. when POSIX `.nomedia` is desired even if not hidden on Windows
         if platform_kind in ("linux", "android"):

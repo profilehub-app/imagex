@@ -7,6 +7,8 @@ names or domains.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import lru_cache
 import json
@@ -335,6 +337,7 @@ class ConnectorBundle:
 
 
 _BUNDLE_CACHE: tuple[str, float, ConnectorBundle] | None = None
+_CONFIG_PATHS_FOR_SCAN: ContextVar[tuple[Path, ...] | None] = ContextVar("connector_config_paths_for_scan", default=None)
 
 
 def clear_connector_cache() -> None:
@@ -476,6 +479,16 @@ def _resolve_config_paths() -> list[Path]:
     return out
 
 
+@contextmanager
+def connector_config_paths_for_scan():
+    """Resolve paths once for a scan while retaining file-change checks on each load."""
+    token = _CONFIG_PATHS_FOR_SCAN.set(tuple(_resolve_config_paths()))
+    try:
+        yield
+    finally:
+        _CONFIG_PATHS_FOR_SCAN.reset(token)
+
+
 _MERGE_KEYS = ("catalogs", "forums", "imageHosts", "videoPortals", "nativeAdapters")
 
 
@@ -584,7 +597,8 @@ def load_connector_bundle(force_reload: bool = False) -> ConnectorBundle:
     global _BUNDLE_CACHE
     if force_reload:
         clear_connector_cache()
-    paths = _resolve_config_paths()
+    scan_paths = None if force_reload else _CONFIG_PATHS_FOR_SCAN.get()
+    paths = _resolve_config_paths() if scan_paths is None else scan_paths
     if not paths:
         return ConnectorBundle()
     stamps: list[str] = []

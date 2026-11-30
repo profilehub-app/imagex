@@ -17,6 +17,7 @@ from .profile_hub_execution import ExecutionError, https_url
 from .profile_directory_manifest import recognize_profile_input
 from .profile_hub_providers import resolve_provider
 from .profile_directory_transport import directory_pool
+from .connector_registry import connector_config_paths_for_scan
 from .content_safety_service import get_content_safety_service
 from src.core.network_profiles import codec_compatibility_rank
 
@@ -318,28 +319,38 @@ class TimelineVideoSaver:
     def statuses(self, urls):
         safety = get_content_safety_service()
         safe_locked = safety.is_enabled()
-        with self.service._meta_lock:
-            metadata = self.read_metadata()
-        index = {}
-        for video_id, entry in metadata.items():
-            if safe_locked and isinstance(entry, dict) and safety.classify_video(entry).is_nsfw:
-                continue
-            try:
-                key = video_identity(entry.get('source_url') or '')
-                if key:
-                    index.setdefault(key, {'id': video_id, 'folder': entry.get('folder') or 'Geral'})
-            except (ValueError, TypeError):
-                pass
-        result = []
-        for url in urls:
-            if safe_locked and safety.classify_url(url, allow_safe_asset_rescue=True).is_nsfw:
-                result.append(None)
-                continue
-            try:
-                result.append(index.get(video_identity(url)))
-            except (ValueError, TypeError):
-                result.append(None)
-        return result
+        with connector_config_paths_for_scan():
+            requested = []
+            for url in urls:
+                key = None
+                if not safe_locked or not safety.classify_url(url, allow_safe_asset_rescue=True).is_nsfw:
+                    try:
+                        key = video_identity(url)
+                    except (ValueError, TypeError):
+                        pass
+                requested.append(key)
+
+            pending = {key for key in requested if key}
+            if not pending:
+                return [None] * len(requested)
+
+            with self.service._meta_lock:
+                metadata = self.read_metadata()
+            index = {}
+            for video_id, entry in metadata.items():
+                if not isinstance(entry, dict):
+                    continue
+                try:
+                    key = video_identity(entry.get('source_url') or '')
+                except (ValueError, TypeError):
+                    continue
+                if key not in pending or (safe_locked and safety.classify_video(entry).is_nsfw):
+                    continue
+                index[key] = {'id': video_id, 'folder': entry.get('folder') or 'Geral'}
+                pending.remove(key)
+                if not pending:
+                    break
+            return [index.get(key) for key in requested]
 
     async def save(self, item):
         self.validate(item)
@@ -406,7 +417,7 @@ def timeline_video_router(saver):
     router = APIRouter()
 
     @router.post('/api/profile-hub/timeline/saved-video-status')
-    async def saved_video_status(body: TimelineStatusInput):
+    def saved_video_status(body: TimelineStatusInput):
         try:
             return {'items': saver.statuses(body.urls)}
         except ExecutionError as exc:

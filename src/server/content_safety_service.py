@@ -1168,8 +1168,7 @@ class ContentSafetyService:
         norm_target = _normalize_folder_key(clean_name)
         matching = [v for v in (videos or []) if _normalize_folder_key(str(v.get("folder") or "Extraídos")) == norm_target]
         if matching:
-            verdicts = [self.classify_video(v, creator_folder_map=creator_folder_map) for v in matching]
-            if all(v.is_nsfw for v in verdicts):
+            if all(self.classify_video(v, creator_folder_map=creator_folder_map).is_nsfw for v in matching):
                 return SafetyVerdict(True, "parent_override", "folder_all_nsfw", "auto")
             return SafetyVerdict(False, "safe", "folder_has_safe_items", "auto")
 

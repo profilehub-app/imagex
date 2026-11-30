@@ -5,6 +5,8 @@ import ast
 from pathlib import Path
 import re
 import subprocess
+from threading import RLock
+from types import SimpleNamespace
 from typing import Optional
 import urllib.parse
 
@@ -13,6 +15,37 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIR = REPO_ROOT / "frontend-mobile-preview"
+
+
+def test_timeline_status_classifies_only_requested_saved_videos(monkeypatch, tmp_path):
+    from src.server import timeline_video_save
+
+    target = "https://catalog.example/videos/target"
+    other = "https://catalog.example/videos/other"
+    calls = []
+
+    def classify(entry):
+        calls.append(entry["id"])
+        return SimpleNamespace(is_nsfw=entry["id"] == "blocked")
+
+    safety = SimpleNamespace(
+        is_enabled=lambda: True,
+        classify_url=lambda url, **kwargs: SimpleNamespace(is_nsfw=False),
+        classify_video=classify,
+    )
+    monkeypatch.setattr(timeline_video_save, "get_content_safety_service", lambda: safety)
+    monkeypatch.setattr(timeline_video_save, "video_identity", lambda url: url or None)
+    saver = timeline_video_save.TimelineVideoSaver(SimpleNamespace(_meta_lock=RLock()), None, None, tmp_path / "folders.db")
+    monkeypatch.setattr(saver, "read_metadata", lambda: {
+        "unrelated": {"id": "unrelated", "source_url": other},
+        "blocked": {"id": "blocked", "source_url": target},
+        "allowed": {"id": "allowed", "source_url": target, "folder": "Saved"},
+        "later": {"id": "later", "source_url": target},
+    })
+
+    expected = {"id": "allowed", "folder": "Saved"}
+    assert saver.statuses([target, target]) == [expected, expected]
+    assert calls == ["blocked", "allowed"]
 
 
 def _load_server_video_matchers():
