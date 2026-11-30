@@ -361,6 +361,8 @@ export interface SessionTab {
   isClosable?: boolean;
 }
 
+export type NotificationCategory = 'creator' | 'announcement' | 'update' | 'local';
+
 export interface NotificationItem {
   id: string;
   title: string;
@@ -372,6 +374,14 @@ export interface NotificationItem {
   linkAlbumId?: string;
   filePath?: string;
   actionLabel?: string;
+  category?: NotificationCategory;
+  actionUrl?: string;
+  creatorUrl?: string;
+  isNsfw?: boolean;
+  settingsSection?: string;
+  serverManaged?: boolean;
+  version?: string;
+  createdAt?: string;
 }
 
 export interface KeybindingMap {

@@ -54,7 +54,8 @@ import {
   GlobalSliderConfig
 } from '../types';
 import { soundEffects } from '../services/soundEffects';
-import { claimUpdateNotification, vibrateForUpdate } from '../services/updateAlerts';
+import { claimUpdateNotification, hasServerUpdateNotification, vibrateForUpdate } from '../services/updateAlerts';
+import { notificationsApi } from '../services/notificationsApi';
 import { ambientAudio } from '../services/ambientAudio';
 import { backendApi, UpdateCheckResponse, UpdateStatusResponse } from '../services/realApi';
 import { scrollRestorationManager, getViewScrollKey } from '../services/scrollRestoration';
@@ -300,6 +301,10 @@ interface AppState {
   addNotification: (notif: Omit<NotificationItem, 'id' | 'timestamp' | 'isRead'> & { silent?: boolean }) => void;
   dismissToast: (id: string) => void;
   markNotificationsAsRead: () => void;
+  syncServerNotifications: () => Promise<void>;
+  dismissServerNotification: (id: string) => Promise<void>;
+  settingsFocusSection: string | null;
+  setSettingsFocusSection: (section: string | null) => void;
 
   updateSettings: (updates: Partial<AppSettings>) => void;
   setActiveAiEngine: (engine: AiEngineType) => void;
@@ -871,6 +876,8 @@ export const useAppStore = create<AppState>((set, get) => {
     ollamaModels: [],
     isCheckingOllama: false,
     backendOnline: false,
+    settingsFocusSection: null,
+    setSettingsFocusSection: (section) => set({ settingsFocusSection: section }),
     availableModels: ['qwen2.5:32b', 'qwen3:14b', 'qwen3:8b', 'qwen2.5:14b', 'qwen2.5:7b', 'qwen2.5:3b'],
     albumFolders: [
       { id: 'Geral', name: 'Geral', count: 0 }
@@ -931,6 +938,7 @@ export const useAppStore = create<AppState>((set, get) => {
             backendApi.fetchDomainPatterns(),
             get().syncVideos(),
             get().fetchTrash(),
+            get().syncServerNotifications(),
           ]);
           if (epochAtStart !== getSafeModeEpoch()) return;
           const models = modelsRes.status === 'fulfilled' ? modelsRes.value : null;
@@ -1865,6 +1873,7 @@ export const useAppStore = create<AppState>((set, get) => {
       };
 
       const nextNotifications = state.notifications.filter(n => {
+        if (n.isNsfw) return false;
         if (n.linkViewId && (sensitiveViews.has(n.linkViewId) || (n.linkViewId === 'album-detail' && (!n.linkAlbumId || hiddenAlbumIds.has(n.linkAlbumId))))) {
           return false;
         }
@@ -3084,11 +3093,61 @@ export const useAppStore = create<AppState>((set, get) => {
         const updated = state.notifications.map(n => ({ ...n, isRead: true }));
         if (typeof window !== 'undefined') {
           try {
-            localStorage.setItem('imagex_notifications', JSON.stringify(updated));
+            localStorage.setItem('imagex_notifications', JSON.stringify(updated.filter(n => !n.isNsfw)));
           } catch (_) {}
         }
         return { notifications: updated };
       });
+      void notificationsApi.markAllRead().catch(() => {});
+    },
+
+    syncServerNotifications: async () => {
+      const epochAtStart = getSafeModeEpoch();
+      try {
+        const [feed, cfg] = await Promise.all([
+          notificationsApi.getFeed(),
+          notificationsApi.getConfig().catch(() => null),
+        ]);
+        if (epochAtStart !== getSafeModeEpoch()) return;
+
+        const activeLang = get().settings?.language;
+        if (cfg && activeLang && cfg.language !== activeLang && (activeLang === 'pt-BR' || activeLang === 'en-US')) {
+          void notificationsApi.updateConfig({ language: activeLang }).catch(() => {});
+        }
+
+        set(state => {
+          const locked = isSafeModeLocked();
+          const safeServerItems = feed
+            .map(item => ({ ...item, serverManaged: true }))
+            .filter(item => !locked || isNotificationVisibleInSafeMode(item, state.albums));
+          const serverIds = new Set(safeServerItems.map(item => item.id));
+          const localOnly = state.notifications.filter(
+            n => !n.serverManaged && !serverIds.has(n.id) && (!locked || isNotificationVisibleInSafeMode(n, state.albums))
+          );
+          const merged = [...safeServerItems, ...localOnly].slice(0, 60);
+          if (typeof window !== 'undefined') {
+            try {
+              localStorage.setItem('imagex_notifications', JSON.stringify(merged.filter(n => !n.isNsfw)));
+            } catch (_) {}
+          }
+          return { notifications: merged };
+        });
+      } catch {
+        // Offline or server still starting; keep existing local notifications cleanly.
+      }
+    },
+
+    dismissServerNotification: async (id) => {
+      set(state => {
+        const updated = state.notifications.filter(n => n.id !== id);
+        if (typeof window !== 'undefined') {
+          try {
+            localStorage.setItem('imagex_notifications', JSON.stringify(updated.filter(n => !n.isNsfw)));
+          } catch (_) {}
+        }
+        return { notifications: updated };
+      });
+      void notificationsApi.dismissNotification(id).catch(() => {});
     },
 
     updateSettings: (updates) => {
@@ -3100,6 +3159,9 @@ export const useAppStore = create<AppState>((set, get) => {
 
         if (updates.ambientSoundType !== undefined || updates.ambientSoundVolume !== undefined) {
           ambientAudio.play(newSettings.ambientSoundType, newSettings.ambientSoundVolume);
+        }
+        if (updates.language && (updates.language === 'pt-BR' || updates.language === 'en-US')) {
+          void notificationsApi.updateConfig({ language: updates.language }).catch(() => {});
         }
 
         return { settings: newSettings };
@@ -4094,11 +4156,19 @@ export const useAppStore = create<AppState>((set, get) => {
 
         const dismissed = get().dismissedUpdateVersion;
         if (data.update_available) {
-          if (claimUpdateNotification(data.latest_version, dismissed)) {
+          const notifCfg = await notificationsApi.getConfig().catch(() => null);
+          const updateAlertsOn = notifCfg ? notifCfg.updateAlertsEnabled !== false : true;
+          if (
+            updateAlertsOn &&
+            !hasServerUpdateNotification(get().notifications, data.latest_version) &&
+            claimUpdateNotification(data.latest_version, dismissed)
+          ) {
             const state = get();
             const isEn = state.settings.language === 'en-US';
             state.addNotification({
               type: 'info',
+              category: 'update',
+              version: data.latest_version,
               title: translations[state.settings.language].updater.modalTitle,
               message: isEn
                 ? `Version ${data.latest_version} is available. Open Settings to see what's new.`

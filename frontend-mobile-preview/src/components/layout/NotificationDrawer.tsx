@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo } from 'react';
-import { X, CheckCheck, Bell, AlertTriangle, Info, CheckCircle2, AlertCircle, FolderOpen } from 'lucide-react';
+import { X, CheckCheck, Bell, AlertTriangle, Info, CheckCircle2, AlertCircle, FolderOpen, ExternalLink } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { useContentSafetyStore } from '../../store/useContentSafetyStore';
+import { useProfileHubStore } from '../../store/useProfileHubStore';
 import { isNotificationVisibleInSafeMode } from '../../services/safeModeRuntime';
+import { validatePublicHttpsUrl } from '../../services/communityConfig';
 import { backendApi } from '../../services/realApi';
 import { translations } from '../../i18n/translations';
-import type { Album, AppSettings, NotificationItem, ViewId } from '../../types';
+import type { Album, AppSettings, NotificationCategory, NotificationItem, ViewId } from '../../types';
 import {
   getDrawerAnimationClass,
   getSpeedClass,
@@ -22,6 +24,17 @@ export interface NotificationDrawerPanelProps {
   onMarkAllRead: () => void;
   onNavigate: (viewId: ViewId, albumId?: string) => void;
   onRevealPath?: (path: string) => void;
+  onOpenSettingsSection?: (section: string) => void;
+  onOpenCreatorUrl?: (url: string) => void;
+  onDismissNotification?: (id: string) => void;
+}
+
+function getCategoryLabel(category: NotificationCategory | undefined, isEn: boolean): string | null {
+  if (!category || category === 'local') return null;
+  if (category === 'creator') return 'Timeline';
+  if (category === 'announcement') return isEn ? 'Notice' : 'Aviso';
+  if (category === 'update') return isEn ? 'Update' : 'Atualização';
+  return null;
 }
 
 export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = ({
@@ -36,8 +49,14 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
   onRevealPath = (path) => {
     void backendApi.revealInFolder(path);
   },
+  onOpenSettingsSection,
+  onOpenCreatorUrl,
+  onDismissNotification,
 }) => {
   const t = translations[settings.language]?.notifications || translations['en-US'].notifications;
+  const isEn = settings.language === 'en-US';
+  const noAnim = Boolean(settings.disableAllAnimations);
+  const speedClass = getSpeedClass(settings.animationSpeed || 'normal');
 
   const visibleNotifications = useMemo(() => {
     if (!safeModeEnabled) return notifications;
@@ -93,10 +112,25 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
               {t.noNotifications}
             </div>
           ) : (
-            visibleNotifications.map(notif => (
+            visibleNotifications.map(notif => {
+              const categoryLabel = getCategoryLabel(notif.category, isEn);
+              const safeActionUrl = validatePublicHttpsUrl(notif.actionUrl);
+              return (
               <div
                 key={notif.id}
                 onClick={() => {
+                  if (notif.settingsSection) {
+                    onOpenSettingsSection?.(notif.settingsSection);
+                    onNavigate('settings');
+                    onClose();
+                    return;
+                  }
+                  if (notif.creatorUrl && notif.linkViewId === 'profile-hub') {
+                    onOpenCreatorUrl?.(notif.creatorUrl);
+                    onNavigate('profile-hub');
+                    onClose();
+                    return;
+                  }
                   if (notif.linkViewId) {
                     onNavigate(notif.linkViewId, notif.linkAlbumId);
                     onClose();
@@ -117,10 +151,46 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between gap-2">
-                      <h4 className="text-xs font-semibold text-slate-100 truncate">{notif.title}</h4>
-                      <span className="text-[10px] font-mono text-slate-500">{notif.timestamp}</span>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <h4 className="text-xs font-semibold text-slate-100 truncate">{notif.title}</h4>
+                        {categoryLabel && (
+                          <span className="shrink-0 px-1.5 py-0.5 rounded-md bg-surface border border-border text-[9px] font-semibold uppercase tracking-wide text-brand-400">
+                            {categoryLabel}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span className="text-[10px] font-mono text-slate-500">{notif.timestamp}</span>
+                        {notif.serverManaged && onDismissNotification && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDismissNotification(notif.id);
+                            }}
+                            className={`p-0.5 rounded text-slate-500 hover:text-slate-200 hover:bg-surface transition-colors ${noAnim ? '' : `cute-press ${speedClass}`}`}
+                            aria-label={isEn ? 'Dismiss' : 'Dispensar'}
+                          >
+                            <X size={11} />
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <p className="text-[11px] text-slate-300 mt-1 leading-relaxed">{notif.message}</p>
+                    {safeActionUrl && (
+                      <div className="mt-2">
+                        <a
+                          href={safeActionUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-brand-500/15 hover:bg-brand-500/25 border border-brand-500/30 text-brand-300 text-[10.5px] font-semibold transition-colors ${noAnim ? '' : `cute-press cute-icon-btn ${speedClass}`}`}
+                        >
+                          <ExternalLink size={11} />
+                          <span>{notif.actionLabel || (isEn ? 'Open link' : 'Abrir link')}</span>
+                        </a>
+                      </div>
+                    )}
                     {notif.filePath && (
                       <div className="mt-2 space-y-1.5">
                         <div
@@ -147,7 +217,8 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
                   </div>
                 </div>
               </div>
-            ))
+              );
+            })
           )}
         </div>
       </div>
@@ -162,6 +233,8 @@ export const NotificationDrawer: React.FC = () => {
     notifications,
     albums,
     markNotificationsAsRead,
+    dismissServerNotification,
+    setSettingsFocusSection,
     navigateToView,
     settings
   } = useAppStore();
@@ -178,6 +251,9 @@ export const NotificationDrawer: React.FC = () => {
       onClose={() => setNotificationDrawerOpen(false)}
       onMarkAllRead={markNotificationsAsRead}
       onNavigate={navigateToView}
+      onOpenSettingsSection={(section) => setSettingsFocusSection(section)}
+      onOpenCreatorUrl={(url) => useProfileHubStore.getState().requestProfileOpen(url)}
+      onDismissNotification={(id) => void dismissServerNotification(id)}
     />
   );
 };

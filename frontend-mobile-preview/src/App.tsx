@@ -207,11 +207,27 @@ export const App: React.FC = () => {
         const state = useAppStore.getState();
         const activeTab = state.openTabs.find(tab => tab.id === state.activeTabId);
         if (state.currentView !== 'profile-hub' || activeTab?.viewId !== 'profile-hub') navigateToView('profile-hub');
+        const targetUrlParam = params.get('url');
         if (!safetyLocked) {
-          restoreProfileHubLocation(window.location.hash);
+          if (targetUrlParam && /^https?:\/\//i.test(targetUrlParam.trim())) {
+            useProfileHubStore.getState().requestProfileOpen(targetUrlParam.trim());
+            window.history.replaceState(null, '', '#/profile-hub');
+          } else {
+            restoreProfileHubLocation(window.location.hash);
+          }
         } else {
           window.history.replaceState(null, '', '#/profile-hub');
         }
+        return;
+      }
+
+      if (hash === 'settings') {
+        const sectionParam = params.get('section');
+        if (sectionParam) {
+          useAppStore.getState().setSettingsFocusSection(sectionParam);
+          window.history.replaceState(null, '', '#/settings');
+        }
+        navigateToView('settings');
         return;
       }
 
@@ -284,8 +300,11 @@ export const App: React.FC = () => {
   useEffect(() => {
     const checkWhileVisible = () => {
       const state = useAppStore.getState();
-      if (document.visibilityState === 'visible' && !state.isCheckingUpdate) {
-        void state.checkForUpdates(true, false);
+      if (document.visibilityState === 'visible') {
+        void state.syncServerNotifications();
+        if (!state.isCheckingUpdate) {
+          void state.checkForUpdates(true, false);
+        }
       }
     };
     const timer = window.setInterval(checkWhileVisible, UPDATE_CHECK_INTERVAL_MS);
