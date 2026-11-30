@@ -187,6 +187,7 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
   const pressCls = noAnim ? '' : `cute-press ${speedClass}`;
   const iconBtnCls = noAnim ? '' : `cute-press cute-icon-btn ${speedClass}`;
   const rowBtnCls = noAnim ? '' : `cute-row-btn ${speedClass}`;
+  const headerRowCls = noAnim ? '' : `cute-header-row ${speedClass}`;
   const tiltHopCls = noAnim ? 'inline-flex' : 'inline-flex cute-tilt-hop';
   const chevronHopCls = noAnim ? 'inline-flex shrink-0' : 'inline-flex shrink-0 cute-chevron-hop';
   const cardLiftCls = noAnim ? '' : 'cute-card-lift';
@@ -346,14 +347,16 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
       </div>
 
       {/* Collapsible Advanced Safe Mode Policies */}
-      <div className="rounded-2xl safe-surface-subtle border border-border">
+      <div className={policiesOpen ? 'rounded-2xl safe-surface-subtle border border-border' : ''}>
         <button
           type="button"
           aria-expanded={policiesOpen}
           onClick={onTogglePoliciesOpen}
-          className={`w-full flex items-center justify-between gap-3 px-4 py-3 ${
-            policiesOpen ? 'rounded-t-2xl' : 'rounded-2xl'
-          } text-left safe-surface-hover border border-transparent hover:border-brand-500/35 transition-colors cursor-pointer ${rowBtnCls}`.trim()}
+          className={`w-full flex items-center justify-between gap-3 px-4 py-3 text-left safe-surface-hover transition-colors cursor-pointer ${
+            policiesOpen
+              ? `rounded-t-2xl ${headerRowCls}`
+              : `rounded-2xl safe-surface-subtle border border-border hover:border-brand-500/40 ${rowBtnCls}`
+          }`.trim()}
         >
           <div className="flex items-center gap-2.5 min-w-0">
             <span className={`${tiltHopCls} shrink-0`}>

@@ -1058,13 +1058,15 @@ input[type="range"] {
       scale: 1.08;
     }
 
-    .cute-row-btn:hover .cute-tilt-hop {
+    .cute-row-btn:hover .cute-tilt-hop,
+    .cute-header-row:hover .cute-tilt-hop {
       translate: 0px -2px;
       rotate: -10deg;
       scale: 1.14;
     }
 
-    .cute-row-btn:hover .cute-chevron-hop {
+    .cute-row-btn:hover .cute-chevron-hop,
+    .cute-header-row:hover .cute-chevron-hop {
       translate: 0px 2px;
       scale: 1.14;
     }
@@ -1285,6 +1287,7 @@ input[type="range"] {
   .cute-press,
   .cute-icon-btn,
   .cute-row-btn,
+  .cute-header-row,
   .cute-card-lift,
   .cute-nudge-left,
   .cute-nudge-ne,

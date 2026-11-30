@@ -806,11 +806,12 @@ test('Safe Mode visual fixes: full-width accordion avoids hover clip and uses Cl
   assert.match(indexCss, /\.safe-toggle-locked/);
   assert.match(indexCss, /\.theme-clean-light\s+\.safe-status-badge-locked/);
 
-  // Full-width Advanced Policies trigger uses rowBtnCls, chevronHopCls, shrink-0 icon, and avoids overflow-hidden clipping
+  // Full-width Advanced Policies trigger uses single border without ghost outer frame on hover, rowBtnCls/headerRowCls, chevronHopCls, shrink-0 icon
   const accordionMatch = sectionSrc.match(/Collapsible Advanced Safe Mode Policies[\s\S]*?<\/button>/);
   assert.ok(accordionMatch, 'Expected policies accordion block');
   assert.doesNotMatch(accordionMatch[0], /overflow-hidden/);
   assert.match(accordionMatch[0], /rowBtnCls/);
+  assert.match(accordionMatch[0], /headerRowCls/);
   assert.doesNotMatch(accordionMatch[0], /iconBtnCls/);
   assert.match(accordionMatch[0], /chevronHopCls/);
   assert.match(accordionMatch[0], /shrink-0[\s\S]{0,80}SlidersHorizontal/);
