@@ -37,7 +37,7 @@ def _default_config() -> dict[str, Any]:
         "ntfyServerUrl": "https://ntfy.sh",
         "ntfyTopic": "",
         "ntfyToken": "",
-        "language": "pt-BR",
+        "language": "en-US",
         "mutedCreators": [],
     }
 
@@ -133,8 +133,8 @@ class NotificationsService:
         cfg["ntfyServerUrl"] = ntfy_url or "https://ntfy.sh"
         cfg["ntfyTopic"] = str(raw.get("ntfyTopic") or "").strip()
         cfg["ntfyToken"] = str(raw.get("ntfyToken") or "").strip()
-        lang = str(raw.get("language") or "pt-BR")
-        cfg["language"] = lang if lang in _VALID_LANGUAGES else "pt-BR"
+        lang = str(raw.get("language") or "en-US")
+        cfg["language"] = lang if lang in _VALID_LANGUAGES else "en-US"
         muted = raw.get("mutedCreators")
         if isinstance(muted, list):
             cfg["mutedCreators"] = list(dict.fromkeys(_normalize_url(str(u)) for u in muted if str(u).strip()))
