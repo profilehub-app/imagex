@@ -3,12 +3,12 @@ import { SavedDirectories } from '../profile-hub/SavedDirectories';
 import { useProfileHubPresentation } from '../../services/profileHubPresentation';
 import React, { useState, useRef, useEffect } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { 
+import {
   Search,
-  Star, Link as LinkIcon, ChevronDown, ArrowLeft, 
-  Loader2, 
-  Globe, 
-  Sparkles, 
+  Star, Link as LinkIcon, ChevronDown, ArrowLeft,
+  Loader2,
+  Globe,
+  Sparkles,
   X,
   AlertCircle,
   Play,
@@ -22,14 +22,14 @@ import {
   Home, Compass
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { 
-  ProfileCategoryTab, 
-  ActiveSidePanel, 
-  MediaItemCard, 
-  PlaylistItem, 
-  AlbumItem, 
+import {
+  ProfileCategoryTab,
+  ActiveSidePanel,
+  MediaItemCard,
+  PlaylistItem,
+  AlbumItem,
   HighlightItem,
-  ProfileHeroData 
+  ProfileHeroData
 } from '../profile-hub/profileHubTypes';
 import { ProfileHeader } from '../profile-hub/ProfileHeader';
 import { ProfileTabBar } from '../profile-hub/ProfileTabBar';
@@ -46,7 +46,7 @@ import { ProfileHubSelectionBar } from '../profile-hub/ProfileHubSelectionBar';
 import { ProfileTabsBar } from '../profile-hub/ProfileTabsBar';
 import { ProfileSourceLabel } from '../profile-hub/ProfileSourceLabel';
 import { FolderSelectModal } from '../common/FolderSelectModal';
-import { 
+import {
   discoverProfileRoot,
   loadProfileMetadata,
   MetadataTarget,
@@ -75,15 +75,15 @@ const COLLECTION_CACHE_TTL_MS = 5 * 60 * 1000;
 
 export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ active = true }: { active?: boolean }) => {
   useEffect(() => active ? useProfileHubExecutionStore.getState().monitor() : undefined, [active]);
-  const { 
-    setActivePlayingVideo, 
-    openLightbox, 
+  const {
+    setActivePlayingVideo,
+    openLightbox,
     setSlideshowOpen,
-    syncJobs, 
+    syncJobs,
     syncVideos,
-    albumFolders, 
-    videoFolders, 
-    settings 
+    albumFolders,
+    videoFolders,
+    settings
   } = useAppStore(useShallow(state => ({
     setActivePlayingVideo: state.setActivePlayingVideo, openLightbox: state.openLightbox,
     setSlideshowOpen: state.setSlideshowOpen, syncJobs: state.syncJobs, syncVideos: state.syncVideos,
@@ -360,7 +360,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
   const selectedVideoList = Object.values(selectedVideos);
   const selectedAlbumList = Object.values(selectedAlbums);
   const selectedPhotoList = Object.values(selectedAlbumPhotos);
-  
+
   const totalSelectedCount = selectedVideoList.length + selectedAlbumList.length + selectedPhotoList.length;
   const canExecuteActiveSelection = globalSelection.groups.length === 1 && globalSelection.groups[0].profileKey === profileKey
     && globalSelection.groups[0].playlists.length === 0 && globalSelection.groups[0].photos.length === 0;
@@ -691,14 +691,14 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
       const result = await fetchAlbumPhotos(album.url, controller.signal, 1);
       if (controller.signal.aborted || generation !== profileGeneration.current) return;
       const newPhotos = result.photos.map(photo => ({ ...photo, collectionId: album.id, collectionTitle: album.title }));
-      
+
       const latestSession = useProfileHubStore.getState().profiles[targetProfileKey];
       const existing = latestSession.albumPhotosMap[album.id] || [];
       const existingIds = new Set(existing.map(p => p.id));
       const existingUrls = new Set(existing.map(p => p.originalUrl || (p as any).url));
       const uniqueNew = newPhotos.filter(p => !existingIds.has(p.id) && !existingUrls.has(p.originalUrl || (p as any).url));
       const mergedPhotos = existing.length > 0 ? [...existing, ...uniqueNew] : newPhotos;
-      
+
       setAlbumPhotosMap(prev => ({ ...prev, [album.id]: mergedPhotos }));
       profileHubFieldSetter(targetProfileKey, 'collectionLoadedAt')(prev => ({ ...prev,
         [`album:${album.id}`]: result.metadata.paginationComplete === true ? Date.now() : 0 }));
@@ -753,14 +753,14 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
         if (url) existingUrls.add(url);
         return true;
       });
-      
+
       const mergedPhotos = [...currentPhotos, ...uniqueNew];
       if (uniqueNew.length === 0 && result.metadata.paginationComplete !== true) {
         setCollectionError(copy.photoLoadError);
         return;
       }
       setAlbumPhotosMap(prev => ({ ...prev, [album.id]: mergedPhotos }));
-      
+
       const enriched: AlbumItem = {
         ...(latestSession.albums.find(item => item.id === album.id) ?? album),
         ...result.metadata,
@@ -1212,7 +1212,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
             {!isHubHome && <><span className="pd-slash">/</span>
             <button
               type="button"
-              className="pd-breadcrumb-root hover:text-white transition-colors"
+              className="pd-breadcrumb-root hover:text-slate-100 transition-colors"
               onClick={handleGoToDirectory}
               title={directoryCopy.explore}
             >
@@ -1256,7 +1256,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
               <Smartphone size={14} />
               <span>{directoryCopy.timeline}</span>
             </button>
-            
+
           </div>
         </header>
       )}
@@ -1373,7 +1373,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
             <div className="space-y-4 pt-2">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
-                  <h3 className="text-base sm:text-lg font-bold text-white tracking-tight">
+                  <h3 className="text-base sm:text-lg font-bold text-slate-100 tracking-tight">
                     {copy.ui32}
                   </h3>
                   <span className="text-xs px-2.5 py-0.5 rounded-full bg-purple-600/30 text-purple-300 font-semibold">
@@ -1387,7 +1387,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
                     value={playlistSearchTerm}
                     onChange={(e) => setPlaylistSearchTerm(e.target.value)}
                     placeholder={copy.ui77}
-                    className="w-full pl-9 pr-3 py-1.5 rounded-xl bg-[#171526] border border-white/10 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-purple-500"
+                    className="w-full pl-9 pr-3 py-1.5 rounded-xl bg-surface-elevated border border-white/10 text-xs text-slate-100 placeholder-slate-400 focus:outline-none focus:border-purple-500"
                   />
                 </div>
               </div>
@@ -1434,7 +1434,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
                     </div>
 
                     <div className="p-3">
-                      <h4 className="text-xs sm:text-sm font-bold text-white truncate leading-tight group-hover:text-amber-300 transition-colors flex items-center gap-1.5">
+                      <h4 className="text-xs sm:text-sm font-bold text-slate-100 truncate leading-tight group-hover:text-amber-300 transition-colors flex items-center gap-1.5">
                         <Star size={14} className="fill-amber-400 text-amber-400 shrink-0" />
                         <span>{isEn ? "Favorite Videos" : "Vídeos Favoritos"}</span>
                       </h4>
@@ -1464,7 +1464,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                           />
                           <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
-                          
+
                           <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/80 backdrop-blur-sm text-[11px] font-bold text-white flex items-center gap-1">
                             <Film size={12} className="text-purple-400" />
                             {formatCount(pl.videoCount, copy.videos)}
@@ -1472,7 +1472,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
                         </div>
 
                         <div className="p-3">
-                          <h4 className="text-xs sm:text-sm font-bold text-white truncate leading-tight group-hover:text-purple-300 transition-colors">
+                          <h4 className="text-xs sm:text-sm font-bold text-slate-100 truncate leading-tight group-hover:text-purple-300 transition-colors">
                             {pl.title || copy.unnamedMedia}
                           </h4>
                           <p className="text-[11px] text-slate-400 mt-1">
@@ -1491,7 +1491,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
             <div className="space-y-4 pt-2">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
-                  <h3 className="text-base sm:text-lg font-bold text-white tracking-tight">
+                  <h3 className="text-base sm:text-lg font-bold text-slate-100 tracking-tight">
                     {copy.ui34}
                   </h3>
                   <span className="text-xs px-2.5 py-0.5 rounded-full bg-purple-600/30 text-purple-300 font-semibold">
@@ -1505,7 +1505,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
                     value={albumSearchTerm}
                     onChange={(e) => setAlbumSearchTerm(e.target.value)}
                     placeholder={copy.ui78}
-                    className="w-full pl-9 pr-3 py-1.5 rounded-xl bg-[#171526] border border-white/10 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-purple-500"
+                    className="w-full pl-9 pr-3 py-1.5 rounded-xl bg-surface-elevated border border-white/10 text-xs text-slate-100 placeholder-slate-400 focus:outline-none focus:border-purple-500"
                   />
                 </div>
               </div>
@@ -1531,7 +1531,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                           />
                           <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
-                          
+
                           <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/80 backdrop-blur-sm text-[11px] font-bold text-white flex items-center gap-1">
                             <Images size={12} className="text-purple-400" />
                             {formatCount(alb.photoCount, copy.photos)}
@@ -1539,7 +1539,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
                         </div>
 
                         <div className="p-3">
-                          <h4 className="text-xs sm:text-sm font-bold text-white truncate leading-tight group-hover:text-purple-300 transition-colors">
+                          <h4 className="text-xs sm:text-sm font-bold text-slate-100 truncate leading-tight group-hover:text-purple-300 transition-colors">
                             {alb.title || copy.unnamedMedia}
                           </h4>
                           <p className="text-[11px] text-slate-400 mt-1">
@@ -1558,7 +1558,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
             <div className="space-y-4 pt-2">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
-                  <h3 className="text-base sm:text-lg font-bold text-white tracking-tight flex items-center gap-2">
+                  <h3 className="text-base sm:text-lg font-bold text-slate-100 tracking-tight flex items-center gap-2">
                     <span>{copy.ui35}</span>
                     <span className="text-xs px-2.5 py-0.5 rounded-full bg-purple-600/30 text-purple-300 font-semibold">
                       {filteredVideos.length} {filteredVideos.length !== videos.length ? `de ${videos.length}` : ''}
@@ -1581,7 +1581,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
                       value={videoSearchTerm}
                       onChange={(e) => setVideoSearchTerm(e.target.value)}
                       placeholder={copy.ui79}
-                      className="w-full pl-9 pr-3 py-1.5 rounded-xl bg-[#171526] border border-white/10 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-purple-500"
+                      className="w-full pl-9 pr-3 py-1.5 rounded-xl bg-surface-elevated border border-white/10 text-xs text-slate-100 placeholder-slate-400 focus:outline-none focus:border-purple-500"
                     />
                   </div>
                 </div>
@@ -1596,7 +1596,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
                   className={`px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all shrink-0 cursor-pointer ${
                     videoFilterFavoritesOnly
                       ? 'bg-amber-500/20 border border-amber-500/50 text-amber-300 shadow-glow-amber'
-                      : 'bg-[#181627] text-slate-400 hover:text-white border border-white/5'
+                      : 'bg-[#181627] text-slate-400 hover:text-slate-100 border border-white/5'
                   }`}
                   title={videoFilterFavoritesOnly ? "Mostrar todos os vídeos" : "Filtrar vídeos favoritados"}
                 >
@@ -1616,7 +1616,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
                     className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all shrink-0 ${
                       videoQualityFilter === quality
                         ? 'bg-purple-600 text-white shadow-sm'
-                        : 'bg-[#181627] text-slate-400 hover:text-white border border-white/5'
+                        : 'bg-[#181627] text-slate-400 hover:text-slate-100 border border-white/5'
                     }`}
                   >
                     {quality === 'all' ? copy.ui36 : quality === '4K' ? '4K Ultra HD' : quality}
@@ -1645,7 +1645,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                         />
                         <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
-                        
+
                         {/* Play button hover overlay */}
                         <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity bg-black/30">
                           <div className="w-10 h-10 rounded-full bg-purple-600 flex items-center justify-center text-white shadow-xl">
@@ -1707,7 +1707,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
                       </div>
 
                       <div className="p-3">
-                        <h4 className="text-xs sm:text-sm font-bold text-white truncate leading-tight group-hover:text-purple-300 transition-colors">
+                        <h4 className="text-xs sm:text-sm font-bold text-slate-100 truncate leading-tight group-hover:text-purple-300 transition-colors">
                           {vid.title || copy.unnamedMedia}
                         </h4>
                         <div className="flex items-center justify-between text-[11px] text-slate-400 mt-1.5 gap-2">
@@ -1921,7 +1921,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
             <div className="w-14 h-14 mx-auto rounded-2xl bg-purple-600/20 border border-purple-500/40 flex items-center justify-center text-purple-400">
               <Sparkles size={28} />
             </div>
-            <h3 className="text-xl font-bold text-white">{copy.ui47}</h3>
+            <h3 className="text-xl font-bold text-slate-100">{copy.ui47}</h3>
             <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
               {copy.selectionZipHint.replace("{count}", String(totalSelectedCount)).replace("{summary}", buildSummaryText())}
             </p>

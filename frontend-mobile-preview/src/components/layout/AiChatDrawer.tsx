@@ -30,6 +30,7 @@ import {
   Play
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { translations } from '../../i18n/translations';
 import { IconBadge } from '../common/IconBadge';
 import {
@@ -61,6 +62,14 @@ export const AiChatDrawer: React.FC = () => {
   const [drawerWidth, setDrawerWidth] = useState<DrawerWidth>('standard');
   const [lightboxMedia, setLightboxMedia] = useState<{ url: string; title?: string } | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+
+  useEffect(() => {
+    if (safeModeEnabled) {
+      setLightboxMedia(null);
+      setInputText('');
+    }
+  }, [safeModeEnabled]);
 
   const t = translations[settings.language]?.aiChat || translations['en-US'].aiChat;
   const isEn = settings.language === 'en-US';
@@ -316,7 +325,7 @@ export const AiChatDrawer: React.FC = () => {
                     >
                       {/* Engine Tag on Agent Messages */}
                       {!isUser && msg.provider && (
-                        <div className="flex items-center gap-1.5 text-[10px] font-mono text-slate-400 pb-1 border-b border-white/5">
+                        <div className="flex items-center gap-1.5 text-[10px] font-mono text-slate-400 pb-1 border-b border-border">
                           {msg.provider === 'gemini' ? (
                             <span className="flex items-center gap-1 text-amber-300 font-semibold">
                               <Cloud size={11} /> Gemini Cloud
@@ -334,7 +343,7 @@ export const AiChatDrawer: React.FC = () => {
 
                       {/* --- MULTIMEDIA SECTION: PHOTOS GRID --- */}
                       {photos.length > 0 && (
-                        <div className="pt-2 border-t border-white/10 space-y-2">
+                        <div className="pt-2 border-t border-border space-y-2">
                           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300">
                             <span className="flex items-center gap-1">
                               <ImageIcon size={12} className="text-brand-400" />
@@ -359,7 +368,7 @@ export const AiChatDrawer: React.FC = () => {
                                     title: img.title
                                   })
                                 }
-                                className="group relative aspect-square rounded-xl overflow-hidden bg-black/40 border border-white/10 cursor-pointer hover:border-brand-500 transition-all shadow-sm"
+                                className="media-stage-dark group relative aspect-square rounded-xl overflow-hidden bg-black/40 border border-border cursor-pointer hover:border-brand-500 transition-all shadow-sm"
                               >
                                 <img
                                   src={img.thumbnail_url || img.preview_url || img.original_url}
@@ -380,7 +389,7 @@ export const AiChatDrawer: React.FC = () => {
 
                       {/* --- MULTIMEDIA SECTION: VIDEOS --- */}
                       {videos.length > 0 && (
-                        <div className="pt-2 border-t border-white/10 space-y-2">
+                        <div className="pt-2 border-t border-border space-y-2">
                           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300">
                             <span className="flex items-center gap-1">
                               <Film size={12} className="text-amber-400" />
@@ -407,14 +416,14 @@ export const AiChatDrawer: React.FC = () => {
                                     </span>
                                   </div>
                                   {vid.folder && (
-                                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-surface-elevated text-slate-400 border border-white/5">
+                                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-surface-elevated text-slate-400 border border-border">
                                       {vid.folder}
                                     </span>
                                   )}
                                 </div>
 
                                 {vid.stream_url && (
-                                  <div className="relative aspect-video rounded-lg overflow-hidden bg-black/80 border border-white/10">
+                                  <div className="media-stage-dark relative aspect-video rounded-lg overflow-hidden bg-black/80 border border-border">
                                     <video
                                       src={vid.stream_url}
                                       controls
@@ -432,7 +441,7 @@ export const AiChatDrawer: React.FC = () => {
 
                       {/* --- MULTIMEDIA SECTION: ALBUMS --- */}
                       {albums.length > 0 && (
-                        <div className="pt-2 border-t border-white/10 space-y-2">
+                        <div className="pt-2 border-t border-border space-y-2">
                           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300">
                             <span className="flex items-center gap-1">
                               <Folder size={12} className="text-brand-400" />
@@ -492,7 +501,7 @@ export const AiChatDrawer: React.FC = () => {
 
                       {/* --- AUTONOMY EXECUTED TOOLS AUDIT TRAIL --- */}
                       {msg.executedTools && msg.executedTools.length > 0 && (
-                        <div className="pt-2 border-t border-white/10">
+                        <div className="pt-2 border-t border-border">
                           <button
                             type="button"
                             onClick={() => toggleTools(msg.id)}
@@ -509,9 +518,9 @@ export const AiChatDrawer: React.FC = () => {
                           </button>
 
                           {expandedTools[msg.id] && (
-                            <div className="mt-2 space-y-1.5 p-2 rounded-xl bg-black/50 border border-emerald-500/20 font-mono text-[10px]">
+                            <div className="mt-2 space-y-1.5 p-2 rounded-xl bg-surface-elevated border border-emerald-500/20 font-mono text-[10px]">
                               {msg.executedTools.map((tItem, tidx) => (
-                                <div key={tidx} className="p-1.5 rounded-lg bg-white/5 space-y-0.5">
+                                <div key={tidx} className="p-1.5 rounded-lg bg-surface space-y-0.5">
                                   <div className="flex items-center justify-between text-emerald-300 font-bold">
                                     <span>⚡ {tItem.name}</span>
                                     <span className="text-[9px] text-slate-400 font-normal">
@@ -575,7 +584,7 @@ export const AiChatDrawer: React.FC = () => {
 
                       {/* Action Executed Badge */}
                       {msg.actionExecuted && (
-                        <div className="pt-1.5 border-t border-white/10 flex items-center gap-1.5 text-[10px] font-mono text-emerald-300 font-bold">
+                        <div className="pt-1.5 border-t border-border flex items-center gap-1.5 text-[10px] font-mono text-emerald-300 font-bold">
                           <CheckCircle2 size={12} className="text-emerald-400" />
                           <span>{t.actionExecuted} {msg.actionExecuted.label}</span>
                         </div>
@@ -593,7 +602,7 @@ export const AiChatDrawer: React.FC = () => {
                             {expandedReasoning[msg.id] ? <ChevronUp size={10} /> : <ChevronDown size={10} />}
                           </button>
                           {expandedReasoning[msg.id] && (
-                            <div className="mt-1.5 p-2 rounded-lg bg-black/40 border border-white/5 font-mono text-[10px] text-slate-300 leading-normal">
+                            <div className="mt-1.5 p-2 rounded-lg bg-surface-elevated border border-border font-mono text-[10px] text-slate-300 leading-normal">
                               {msg.reasoning}
                             </div>
                           )}

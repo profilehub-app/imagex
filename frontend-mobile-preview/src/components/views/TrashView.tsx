@@ -1,5 +1,5 @@
 import { normalizePlayerHighlights } from '../video-player/engine/playerHighlights';
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Trash2,
   RotateCcw,
@@ -22,6 +22,7 @@ import {
   Check
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { TrashItem } from '../../types';
 import { formatFileSize } from '../../utils/formatters';
 import { translations } from '../../i18n/translations';
@@ -61,6 +62,17 @@ export const TrashView: React.FC = () => {
   const [confirmDeleteSingle, setConfirmDeleteSingle] = useState<TrashItem | null>(null);
   const [confirmDeleteSelected, setConfirmDeleteSelected] = useState<boolean>(false);
   const [previewingVideoItem, setPreviewingVideoItem] = useState<TrashItem | null>(null);
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+
+  useEffect(() => {
+    if (safeModeEnabled) {
+      setPreviewingVideoItem(null);
+      setConfirmDeleteSingle(null);
+      setConfirmDeleteSelected(false);
+      clearSelectedTrashItems();
+    }
+    void fetchTrash();
+  }, [safeModeEnabled, clearSelectedTrashItems, fetchTrash]);
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
@@ -168,7 +180,7 @@ export const TrashView: React.FC = () => {
           <IconBadge icon={<Trash2 size={28} />} variant="rose" size="xl" />
           <div>
             <div className="flex items-center gap-2.5">
-              <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+              <h1 className="text-xl sm:text-2xl font-bold text-slate-100 tracking-tight">
                 {t.title}
               </h1>
               <span className="px-2.5 py-0.5 rounded-full text-xs font-mono font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30">
@@ -186,7 +198,7 @@ export const TrashView: React.FC = () => {
           <button
             onClick={handleRefresh}
             disabled={isRefreshing}
-            className="p-2.5 rounded-2xl bg-surface-elevated hover:bg-white/10 text-slate-300 border border-border hover:border-white/20 transition-all flex items-center justify-center"
+            className="p-2.5 rounded-2xl bg-surface-elevated hover:bg-surface-hover text-slate-300 border border-border hover:border-brand-500/40 transition-all flex items-center justify-center"
             title={t.refresh}
           >
             <RefreshCw size={18} className={isRefreshing ? 'animate-spin text-brand-400' : ''} />
@@ -210,7 +222,7 @@ export const TrashView: React.FC = () => {
           <IconBadge icon={<ImageIcon size={18} />} variant="sapphire" size="md" />
           <div className="min-w-0">
             <p className="text-[11px] text-slate-400 font-medium truncate">{t.photosInTrash}</p>
-            <p className="text-lg font-bold text-white font-mono">{trashStats.photos_count}</p>
+            <p className="text-lg font-bold text-slate-100 font-mono">{trashStats.photos_count}</p>
           </div>
         </div>
 
@@ -218,7 +230,7 @@ export const TrashView: React.FC = () => {
           <IconBadge icon={<Film size={18} />} variant="gold" size="md" />
           <div className="min-w-0">
             <p className="text-[11px] text-slate-400 font-medium truncate">{t.videosInTrash}</p>
-            <p className="text-lg font-bold text-white font-mono">{trashStats.videos_count}</p>
+            <p className="text-lg font-bold text-slate-100 font-mono">{trashStats.videos_count}</p>
           </div>
         </div>
 
@@ -226,7 +238,7 @@ export const TrashView: React.FC = () => {
           <IconBadge icon={<FolderHeart size={18} />} variant="emerald" size="md" />
           <div className="min-w-0">
             <p className="text-[11px] text-slate-400 font-medium truncate">{t.albumsInTrash}</p>
-            <p className="text-lg font-bold text-white font-mono">{trashStats.albums_count}</p>
+            <p className="text-lg font-bold text-slate-100 font-mono">{trashStats.albums_count}</p>
           </div>
         </div>
 
@@ -234,7 +246,7 @@ export const TrashView: React.FC = () => {
           <IconBadge icon={<HardDrive size={18} />} variant="neon" size="md" />
           <div className="min-w-0">
             <p className="text-[11px] text-slate-400 font-medium truncate">{t.spaceOccupied}</p>
-            <p className="text-lg font-bold text-white font-mono">{formatFileSize(trashStats.total_size_bytes)}</p>
+            <p className="text-lg font-bold text-slate-100 font-mono">{formatFileSize(trashStats.total_size_bytes)}</p>
           </div>
         </div>
       </div>
@@ -260,7 +272,7 @@ export const TrashView: React.FC = () => {
             >
               <span>{tab.label}</span>
               <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
-                trashFilterType === tab.id ? 'bg-white/20 text-white' : 'bg-white/5 text-slate-400'
+                trashFilterType === tab.id ? 'bg-white/20 text-white' : 'bg-surface text-slate-400'
               }`}>
                 {tab.count}
               </span>
@@ -278,12 +290,12 @@ export const TrashView: React.FC = () => {
               placeholder={t.searchPlaceholder}
               value={trashSearchQuery}
               onChange={(e) => setTrashSearchQuery(e.target.value)}
-              className="w-full pl-8 pr-7 py-1.5 text-xs bg-surface-elevated border border-border rounded-xl text-white placeholder-slate-500 focus:outline-none focus:border-brand-500"
+              className="w-full pl-8 pr-7 py-1.5 text-xs bg-surface-elevated border border-border rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-brand-500"
             />
             {trashSearchQuery && (
               <button
                 onClick={() => setTrashSearchQuery('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-100"
               >
                 <X size={12} />
               </button>
@@ -314,7 +326,7 @@ export const TrashView: React.FC = () => {
             className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all flex items-center gap-1.5 ${
               isSelectionMode
                 ? 'bg-brand-500/20 text-brand-300 border-brand-500/40 shadow-glow-brand'
-                : 'bg-surface-elevated text-slate-300 border-border hover:bg-white/10'
+                : 'bg-surface-elevated text-slate-300 border-border hover:bg-surface-hover'
             }`}
           >
             <CheckSquare size={14} />
@@ -325,7 +337,7 @@ export const TrashView: React.FC = () => {
 
       {/* Floating / Sticky Batch Actions Bar when items are selected */}
       {selectedTrashIds.length > 0 && (
-        <div className="sticky top-4 z-40 bg-slate-900/95 backdrop-blur-2xl border border-brand-500/40 rounded-2xl p-3 sm:p-4 shadow-2xl flex flex-wrap items-center justify-between gap-3 animate-scale-up">
+        <div className="sticky top-4 z-40 bg-surface/95 backdrop-blur-2xl border border-brand-500/40 rounded-2xl p-3 sm:p-4 shadow-2xl flex flex-wrap items-center justify-between gap-3 animate-scale-up">
           <div className="flex items-center gap-3">
             <button
               onClick={handleToggleSelectAll}
@@ -334,7 +346,7 @@ export const TrashView: React.FC = () => {
             >
               {allFilteredSelected ? <CheckSquare size={16} className="text-brand-400" /> : <Square size={16} />}
             </button>
-            <span className="text-xs sm:text-sm font-semibold text-white">
+            <span className="text-xs sm:text-sm font-semibold text-slate-100">
               <span className="font-mono text-brand-400 font-bold">{selectedTrashIds.length}</span> item(ns)
             </span>
           </div>
@@ -377,7 +389,7 @@ export const TrashView: React.FC = () => {
             <div className="flex items-center gap-2.5 mt-6">
               <button
                 onClick={() => navigateToView('gallery')}
-                className="px-4 py-2 rounded-xl bg-surface-elevated hover:bg-white/10 text-slate-300 text-xs font-semibold border border-border transition-colors cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-surface-elevated hover:bg-surface-hover text-slate-300 text-xs font-semibold border border-border transition-colors cursor-pointer"
               >
                 {t.viewPhotosGallery || 'Ver Galeria de Fotos'}
               </button>
@@ -401,11 +413,11 @@ export const TrashView: React.FC = () => {
                 className={`group relative bg-surface/70 hover:bg-surface-elevated/90 border rounded-2xl overflow-hidden transition-all duration-200 shadow-md flex flex-col justify-between ${
                   isSelected
                     ? 'border-brand-500 shadow-glow-brand ring-2 ring-brand-500/30'
-                    : 'border-border hover:border-white/20'
+                    : 'border-border hover:border-brand-500/40'
                 }`}
               >
                 {/* Visual Thumbnail Preview Container */}
-                <div className="relative aspect-video sm:aspect-square bg-slate-950 overflow-hidden">
+                <div className="media-stage-dark relative aspect-video sm:aspect-square bg-slate-950 overflow-hidden">
                   {item.thumbnail_url ? (
                     <img
                       src={item.thumbnail_url}
@@ -481,7 +493,7 @@ export const TrashView: React.FC = () => {
                 {/* Card Info Details */}
                 <div className="p-3 flex-1 flex flex-col justify-between space-y-2.5">
                   <div>
-                    <h4 className="text-xs sm:text-sm font-bold text-white truncate group-hover:text-brand-300 transition-colors" title={item.title}>
+                    <h4 className="text-xs sm:text-sm font-bold text-slate-100 truncate group-hover:text-brand-300 transition-colors" title={item.title}>
                       {item.title}
                     </h4>
                     <p className="text-[11px] text-slate-400 truncate mt-0.5" title={item.original_location}>
@@ -534,7 +546,7 @@ export const TrashView: React.FC = () => {
                 <AlertTriangle size={30} />
               </div>
               <div>
-                <h3 className="text-lg font-bold text-white">{t.emptyTrashConfirm}</h3>
+                <h3 className="text-lg font-bold text-slate-100">{t.emptyTrashConfirm}</h3>
                 <p className="text-xs sm:text-sm text-slate-400 mt-2 leading-relaxed">
                   {t.emptyTrashWarning}
                 </p>
@@ -573,7 +585,7 @@ export const TrashView: React.FC = () => {
                 <Trash2 size={24} />
               </div>
               <div>
-                <h3 className="text-base font-bold text-white">{t.confirmDeleteTitle}</h3>
+                <h3 className="text-base font-bold text-slate-100">{t.confirmDeleteTitle}</h3>
                 <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
                   {t.confirmDeleteDesc.replace('{title}', confirmDeleteSingle.title)}
                 </p>
@@ -612,7 +624,7 @@ export const TrashView: React.FC = () => {
                 <Trash2 size={24} />
               </div>
               <div>
-                <h3 className="text-base font-bold text-white">{t.confirmBatchDeleteTitle.replace('{count}', String(selectedTrashIds.length))}</h3>
+                <h3 className="text-base font-bold text-slate-100">{t.confirmBatchDeleteTitle.replace('{count}', String(selectedTrashIds.length))}</h3>
                 <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
                   {t.confirmBatchDeleteDesc.replace('{count}', String(selectedTrashIds.length))}
                 </p>
@@ -649,7 +661,7 @@ export const TrashView: React.FC = () => {
             >
               <div className="p-4 border-b border-border flex items-center justify-between">
                 <div className="min-w-0">
-                  <h4 className="font-bold text-sm text-white truncate">{previewingVideoItem.title}</h4>
+                  <h4 className="font-bold text-sm text-slate-100 truncate">{previewingVideoItem.title}</h4>
                   <p className="text-xs text-slate-400">{previewingVideoItem.original_location}</p>
                 </div>
                 <button

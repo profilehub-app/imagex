@@ -32,6 +32,7 @@ import { TimelineSearchResults } from './TimelineSearchResults';
 import { TimelineSourcesSheet, type SheetCreatorEntry } from './TimelineSourcesSheet';
 import { computeMobileChromeCollapsed, deriveActiveTimelineSources } from './timelineOptIn';
 import { AppDialog } from '../../common/AppDialog';
+import { SafeModeToggleButton } from '../../common/SafeModeToggleButton';
 import { fetchPlaylistVideos } from '../../../services/profileHubApi';
 import {
   createSearchCoordinator,
@@ -2141,6 +2142,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
                   }
                 }
               }}><RefreshCw aria-hidden className={refreshIconClass} /></button>}
+            <SafeModeToggleButton variant="toolbar" />
             {toolbarAction}
           </div>
         </header>

@@ -23,6 +23,12 @@ import {
 export { getCanonicalMediaFingerprint };
 import { deferStorageWrite, cancelStorageWrite } from '../services/deferredStorage';
 import {
+  getSafeModeEpoch,
+  isNotificationVisibleInSafeMode,
+  isSafeModeLocked,
+  SAFE_MODE_SENSITIVE_VIEWS,
+} from '../services/safeModeRuntime';
+import {
   Album,
   AlbumFolder,
   AppSettings,
@@ -48,7 +54,8 @@ import {
   GlobalSliderConfig
 } from '../types';
 import { soundEffects } from '../services/soundEffects';
-import { claimUpdateNotification, vibrateForUpdate } from '../services/updateAlerts';
+import { claimUpdateNotification, hasServerUpdateNotification, vibrateForUpdate } from '../services/updateAlerts';
+import { notificationsApi } from '../services/notificationsApi';
 import { ambientAudio } from '../services/ambientAudio';
 import { backendApi, UpdateCheckResponse, UpdateStatusResponse } from '../services/realApi';
 import { scrollRestorationManager, getViewScrollKey } from '../services/scrollRestoration';
@@ -170,6 +177,8 @@ interface AppState {
   colorHarmonyOpen: boolean;
   aiChatOpen: boolean;
   aiChatMessages: ChatMessage[];
+  _stashedSafeAiMedia?: Record<string, any[]>;
+  restoreSafeAiChatMedia?: () => void;
   ollamaStatus: OllamaHealthStatus | null;
   ollamaModels: OllamaModelInfo[];
   isCheckingOllama: boolean;
@@ -247,6 +256,7 @@ interface AppState {
   // Actions
   syncBackendData: () => Promise<void>;
   syncJobs: () => Promise<void>;
+  applySafeModePrivacyFilter: (options?: { blockedAlbumIds?: string[]; preserveSafeView?: boolean }) => void;
   setAiChatOpen: (open: boolean) => void;
   setAiChatProvider: (provider: 'gemini' | 'ollama') => void;
   checkOllamaHealth: (urlOverride?: string) => Promise<OllamaHealthStatus>;
@@ -291,6 +301,10 @@ interface AppState {
   addNotification: (notif: Omit<NotificationItem, 'id' | 'timestamp' | 'isRead'> & { silent?: boolean }) => void;
   dismissToast: (id: string) => void;
   markNotificationsAsRead: () => void;
+  syncServerNotifications: () => Promise<void>;
+  dismissServerNotification: (id: string) => Promise<void>;
+  settingsFocusSection: string | null;
+  setSettingsFocusSection: (section: string | null) => void;
 
   updateSettings: (updates: Partial<AppSettings>) => void;
   setActiveAiEngine: (engine: AiEngineType) => void;
@@ -494,6 +508,9 @@ export const mapServerJobToExtractionJob = (raw: any): ExtractionJob => {
 };
 
 let isPollingJobs = false;
+const _seenServerNotifIds = new Set<string>();
+let _serverSyncBootstrapped = false;
+
 const activeSSESubscriptions = new Map<string, () => void>();
 
 export const triggerJobsPollingLoop = () => {
@@ -601,10 +618,12 @@ export const useAppStore = create<AppState>((set, get) => {
       if (storedTabs) {
         const parsed = JSON.parse(storedTabs);
         if (Array.isArray(parsed)) {
-          savedTabs = parsed.map((t: any) => ({
-            ...t,
-            isClosable: t.viewId !== 'home' ? true : t.isClosable
-          }));
+          savedTabs = parsed
+            .filter((t: any) => t?.viewId !== 'live-monitor')
+            .map((t: any) => ({
+              ...t,
+              isClosable: t.viewId !== 'home' ? true : t.isClosable
+            }));
         }
       }
 
@@ -612,7 +631,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (storedActiveTab) savedActiveTabId = storedActiveTab;
 
       const storedView = localStorage.getItem('imagex_current_view');
-      if (storedView) savedCurrentView = storedView as ViewId;
+      if (storedView && storedView !== 'live-monitor') savedCurrentView = storedView as ViewId;
 
       const storedAlbum = localStorage.getItem('imagex_active_album');
       if (storedAlbum) savedActiveAlbumId = storedAlbum;
@@ -644,7 +663,12 @@ export const useAppStore = create<AppState>((set, get) => {
       const storedNotifs = localStorage.getItem('imagex_notifications');
       if (storedNotifs) {
         const parsed = JSON.parse(storedNotifs);
-        if (Array.isArray(parsed)) savedNotifications = parsed;
+        if (Array.isArray(parsed)) {
+          const lockedAtBoot = isSafeModeLocked();
+          savedNotifications = parsed
+            .map((n: any) => (n?.linkViewId === 'live-monitor' ? { ...n, linkViewId: 'job-history' } : n))
+            .filter((n: any) => !lockedAtBoot || !n?.isNsfw);
+        }
       }
 
       const storedPatterns = localStorage.getItem('imagex_domain_patterns');
@@ -856,6 +880,8 @@ export const useAppStore = create<AppState>((set, get) => {
     ollamaModels: [],
     isCheckingOllama: false,
     backendOnline: false,
+    settingsFocusSection: null,
+    setSettingsFocusSection: (section) => set({ settingsFocusSection: section }),
     availableModels: ['qwen2.5:32b', 'qwen3:14b', 'qwen3:8b', 'qwen2.5:14b', 'qwen2.5:7b', 'qwen2.5:3b'],
     albumFolders: [
       { id: 'Geral', name: 'Geral', count: 0 }
@@ -916,6 +942,7 @@ export const useAppStore = create<AppState>((set, get) => {
           await get().syncVideos();
           await get().syncAlbumFolders();
           await get().fetchTrash();
+          await get().syncServerNotifications();
           setTimeout(() => {
             get().checkForUpdates(true, false);
           }, 3500);
@@ -1283,17 +1310,19 @@ export const useAppStore = create<AppState>((set, get) => {
         });
 
 
-        // 4. Cache persistido do localStorage
-        try {
-          const cached = JSON.parse(localStorage.getItem('app_custom_album_folders_cache') || '[]');
-          if (Array.isArray(cached)) {
-            cached.forEach((name: string) => {
-              if (name && !folderCounts.has(name)) {
-                folderCounts.set(name, 0);
-              }
-            });
-          }
-        } catch (_) {}
+        // 4. Cache persistido do localStorage (apenas quando desbloqueado)
+        if ((globalThis as any).__imagexSafeModeLocked !== true) {
+          try {
+            const cached = JSON.parse(localStorage.getItem('app_custom_album_folders_cache') || '[]');
+            if (Array.isArray(cached)) {
+              cached.forEach((name: string) => {
+                if (name && !folderCounts.has(name)) {
+                  folderCounts.set(name, 0);
+                }
+              });
+            }
+          } catch (_) {}
+        }
 
         // 5. Ordenação: "Geral" sempre em primeiro, seguido pelas demais em ordem alfabética
         const sortedNames = ['Geral', ...Array.from(folderCounts.keys()).filter(k => k !== 'Geral').sort((a, b) => a.localeCompare(b))];
@@ -1306,7 +1335,11 @@ export const useAppStore = create<AppState>((set, get) => {
         set({ albumFolders: mergedFolders });
 
         try {
-          localStorage.setItem('app_custom_album_folders_cache', JSON.stringify(sortedNames.filter(n => n !== 'Geral')));
+          if ((globalThis as any).__imagexSafeModeLocked !== true) {
+            localStorage.setItem('app_custom_album_folders_cache', JSON.stringify(sortedNames.filter(n => n !== 'Geral')));
+          } else {
+            localStorage.removeItem('app_custom_album_folders_cache');
+          }
         } catch (_) {}
       } catch (err) {
         console.warn('Failed to sync album folders:', err);
@@ -1760,11 +1793,215 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
+    applySafeModePrivacyFilter: (options) => {
+      const state = get();
+      const hiddenAlbumIds = new Set<string>(options?.blockedAlbumIds || []);
+      for (const a of state.albums) {
+        if (a.contentSafety?.isNsfw) hiddenAlbumIds.add(a.id);
+      }
+      const hiddenVideoIds = new Set<string>();
+      for (const v of state.videos) {
+        if (v.contentSafety?.isNsfw) hiddenVideoIds.add(v.id);
+      }
+      const hiddenAlbumFolders = new Set<string>(
+        state.albumFolders.filter(f => f.contentSafety?.isNsfw).map(f => f.name)
+      );
+      const hiddenVideoFolders = new Set<string>(
+        state.videoFolders.filter(f => f.contentSafety?.isNsfw).map(f => f.name)
+      );
+
+      const sensitiveViews = SAFE_MODE_SENSITIVE_VIEWS as ReadonlySet<ViewId>;
+
+      const preserveSafeView = Boolean(options?.preserveSafeView);
+      const keepTab = (t: SessionTab): boolean => {
+        if (t.viewId === 'album-detail') {
+          if (!t.albumId) return false;
+          if (hiddenAlbumIds.has(t.albumId)) return false;
+          if (!preserveSafeView) {
+            const known = state.albums.find(a => a.id === t.albumId);
+            if (!known || known.contentSafety?.isNsfw) return false;
+          }
+          return true;
+        }
+        if (!preserveSafeView && sensitiveViews.has(t.viewId)) {
+          return false;
+        }
+        return true;
+      };
+
+      let nextTabs = state.openTabs.filter(keepTab);
+      if (nextTabs.length === 0) {
+        nextTabs = [{
+          id: 'tab-home-default',
+          title: state.settings.language === 'en-US' ? 'Home' : 'Início',
+          viewId: 'home',
+          isClosable: false,
+        }];
+      }
+
+      const activeTabStillValid = nextTabs.some(t => t.id === state.activeTabId);
+      let nextActiveTabId = activeTabStillValid ? state.activeTabId : nextTabs[0].id;
+      let nextView: ViewId = activeTabStillValid ? state.currentView : nextTabs[0].viewId;
+      let nextAlbumId: string | null = activeTabStillValid ? state.activeAlbumId : (nextTabs[0].albumId || null);
+
+      const currentAlbumUnsafe =
+        nextView === 'album-detail' &&
+        (!nextAlbumId ||
+          hiddenAlbumIds.has(nextAlbumId) ||
+          (!preserveSafeView && !state.albums.some(a => a.id === nextAlbumId && !a.contentSafety?.isNsfw)));
+      if (currentAlbumUnsafe || (!preserveSafeView && sensitiveViews.has(nextView))) {
+        nextView = nextTabs[0].viewId === 'album-detail' || sensitiveViews.has(nextTabs[0].viewId) ? 'home' : nextTabs[0].viewId;
+        nextActiveTabId = nextTabs[0].id;
+        nextAlbumId = null;
+      }
+
+      persistNav(nextTabs, nextActiveTabId, nextView, nextAlbumId);
+
+      const hasHiddenIdRef = (idVal?: string, text?: string): boolean => {
+        if (idVal && (hiddenAlbumIds.has(idVal) || hiddenVideoIds.has(idVal))) return true;
+        if (!text) return false;
+        for (const aid of hiddenAlbumIds) {
+          if (aid && text.includes(aid)) return true;
+        }
+        for (const vid of hiddenVideoIds) {
+          if (vid && text.includes(vid)) return true;
+        }
+        return false;
+      };
+
+      const nextNotifications = state.notifications.filter(n => {
+        if (!isNotificationVisibleInSafeMode(n, state.albums)) {
+          return false;
+        }
+        if (n.linkViewId === 'album-detail' && (!n.linkAlbumId || hiddenAlbumIds.has(n.linkAlbumId))) {
+          return false;
+        }
+        if (hasHiddenIdRef(n.linkAlbumId, `${n.title || ''} ${n.message || ''} ${n.filePath || ''}`)) {
+          return false;
+        }
+        return true;
+      });
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem('imagex_notifications', JSON.stringify(nextNotifications.filter(n => !n.isNsfw)));
+        } catch (_) {}
+      }
+
+      const nextLogs = state.logs.filter(l => {
+        const metaText = l.metadata ? JSON.stringify(l.metadata) : '';
+        return !hasHiddenIdRef(undefined, `${l.message || ''} ${metaText}`);
+      });
+      const nextStash: Record<string, any[]> = { ...(state._stashedSafeAiMedia || {}) };
+      const nextAiMessages = state.aiChatMessages.map(m => {
+        if (!m.mediaItems || m.mediaItems.length === 0) return m;
+        const removedItems: any[] = [];
+        const safeItems = m.mediaItems.filter(mi => {
+          const isHiddenAlb = Boolean(mi.album_id && hiddenAlbumIds.has(mi.album_id));
+          const isHiddenDirect = Boolean(mi.id && (hiddenAlbumIds.has(mi.id) || hiddenVideoIds.has(mi.id)));
+          const keep = !isHiddenAlb && !isHiddenDirect && Boolean(preserveSafeView);
+          if (!keep) removedItems.push(mi);
+          return keep;
+        });
+        if (removedItems.length > 0) {
+          const existing = nextStash[m.id] || [];
+          const seen = new Set(existing.map(x => `${x.id || ''}::${x.thumbnail_url || x.stream_url || ''}`));
+          const merged = [...existing];
+          for (const item of removedItems) {
+            const key = `${item.id || ''}::${item.thumbnail_url || item.stream_url || ''}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              merged.push(item);
+            }
+          }
+          nextStash[m.id] = merged;
+        }
+        return { ...m, mediaItems: safeItems };
+      });
+
+      const nextActiveAlbFolder = state.activeAlbumFolder && hiddenAlbumFolders.has(state.activeAlbumFolder)
+        ? null
+        : state.activeAlbumFolder;
+      const nextActiveVidFolder = state.activeVideoFolder && hiddenVideoFolders.has(state.activeVideoFolder)
+        ? null
+        : state.activeVideoFolder;
+
+      set({
+        openTabs: nextTabs,
+        activeTabId: nextActiveTabId,
+        currentView: nextView,
+        activeAlbumId: nextAlbumId,
+        albums: state.albums.filter(a => !hiddenAlbumIds.has(a.id)),
+        videos: state.videos.filter(v => !hiddenVideoIds.has(v.id)),
+        albumFolders: state.albumFolders.filter(f => !hiddenAlbumFolders.has(f.name)),
+        videoFolders: state.videoFolders.filter(f => !hiddenVideoFolders.has(f.name)),
+        activeAlbumFolder: nextActiveAlbFolder,
+        activeVideoFolder: nextActiveVidFolder,
+        lightboxImage: null,
+        lightboxAlbum: null,
+        lightboxOriginRect: null,
+        slideshowOpen: false,
+        slideshowTransientAlbum: null,
+        activePlayingVideo: null,
+        contactSheetOpen: false,
+        coPilotOpen: false,
+        exportModalOpen: false,
+        exportModalAlbum: null,
+        keybindingsModalOpen: false,
+        webhookModalOpen: false,
+        commandPaletteOpen: false,
+        notificationDrawerOpen: false,
+        albumDiffModalOpen: false,
+        colorHarmonyOpen: false,
+        aiChatOpen: false,
+        activeFolderModal: null,
+        activeAlbumFolderModal: null,
+        selectedAlbumIds: [],
+        selectedImageIds: [],
+        selectedVideoIds: [],
+        selectedTrashIds: [],
+        highlightedItemId: null,
+        activeJob: null,
+        activeJobs: [],
+        jobs: state.jobs.filter(j => !j.resultAlbumId || !hiddenAlbumIds.has(j.resultAlbumId)),
+        notifications: nextNotifications,
+        activeToasts: [],
+        logs: nextLogs,
+        aiChatMessages: nextAiMessages,
+        _stashedSafeAiMedia: nextStash,
+      });
+
+      get().clearMultiAlbumState();
+      get().clearWebScraperState();
+    },
+
+    restoreSafeAiChatMedia: () => {
+      set(state => {
+        const stash = state._stashedSafeAiMedia || {};
+        if (Object.keys(stash).length === 0) return {};
+        const nextAiMessages = state.aiChatMessages.map(m => {
+          const stashed = stash[m.id];
+          if (!stashed || stashed.length === 0) return m;
+          const cur = m.mediaItems || [];
+          const seen = new Set(cur.map(x => `${x.id || ''}::${x.thumbnail_url || x.stream_url || ''}`));
+          const restored = [...cur];
+          for (const item of stashed) {
+            const key = `${item.id || ''}::${item.thumbnail_url || item.stream_url || ''}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              restored.push(item);
+            }
+          }
+          return { ...m, mediaItems: restored };
+        });
+        return { aiChatMessages: nextAiMessages, _stashedSafeAiMedia: {} };
+      });
+    },
+
     navigateToView: (viewId: ViewId, albumId?: string) => {
       // Snapshot scroll position of outgoing tab/view before navigating
       scrollRestorationManager.snapshotCurrentPosition(get().activeTabId, get().currentView, get().activeAlbumId);
 
-      const { settings, openTabs } = get();
+      const { settings } = get();
       soundEffects.click(settings.soundEnabled);
 
       let tabTitle = viewId.replace('-', ' ').toUpperCase();
@@ -1777,7 +2014,6 @@ export const useAppStore = create<AppState>((set, get) => {
       else if (viewId === 'gallery') tabTitle = isPt ? 'Galeria de Álbuns' : 'Album Library';
       else if (viewId === 'videos') tabTitle = isPt ? 'Galeria de Vídeos' : 'Video Gallery';
       else if (viewId === 'shorts') tabTitle = 'Shorts';
-      else if (viewId === 'live-monitor') tabTitle = isPt ? 'Monitor da IA' : 'AI Live Monitor';
       else if (viewId === 'job-history') tabTitle = 'Jobs';
       else if (viewId === 'duplicates') tabTitle = isPt ? 'Detector de Duplicatas' : 'Duplicates Finder';
       else if (viewId === 'trash') tabTitle = isPt ? 'Lixeira' : 'Trash';
@@ -1791,71 +2027,86 @@ export const useAppStore = create<AppState>((set, get) => {
         tabTitle = album
           ? (album.title.length > 24 ? album.title.slice(0, 24) + '...' : album.title)
           : (isPt ? 'Studio do Álbum' : 'Album Studio');
+      }
 
-        backendApi.fetchAlbumDetails(albumId).then(fresh => {
+      const commitNavigation = (overrideTitle?: string) => {
+        const resolvedTitle = overrideTitle || tabTitle;
+        const latestTabs = get().openTabs;
+        const currentActiveTab = latestTabs.find(t => t.id === get().activeTabId);
+        const existingTab = latestTabs.find(t => t.viewId === viewId && (!albumId || t.albumId === albumId));
+
+        if (currentActiveTab && currentActiveTab.viewId === 'home' && viewId !== 'home') {
+          if (existingTab) {
+            let updatedTabs = latestTabs;
+            if (currentActiveTab.isClosable && latestTabs.length > 1) {
+              updatedTabs = latestTabs.filter(t => t.id !== currentActiveTab.id);
+            }
+            persistNav(updatedTabs, existingTab.id, viewId, albumId || null);
+            set({
+              currentView: viewId,
+              activeAlbumId: albumId || null,
+              openTabs: updatedTabs,
+              activeTabId: existingTab.id
+            });
+            return;
+          }
+
+          const updatedTabs = latestTabs.map(t =>
+            t.id === currentActiveTab.id
+              ? { ...t, viewId, title: resolvedTitle, albumId, isClosable: true }
+              : t
+          );
+          persistNav(updatedTabs, currentActiveTab.id, viewId, albumId || null);
+          set({
+            currentView: viewId,
+            activeAlbumId: albumId || null,
+            openTabs: updatedTabs,
+            activeTabId: currentActiveTab.id
+          });
+          return;
+        }
+
+        const randSuffix = Math.random().toString(36).slice(2, 6);
+        const activeTabId = existingTab ? existingTab.id : `tab-${viewId}-${Date.now()}-${randSuffix}`;
+
+        let updatedTabs = latestTabs;
+        if (!existingTab) {
+          updatedTabs = [
+            ...latestTabs,
+            { id: activeTabId, title: resolvedTitle, viewId, albumId, isClosable: true }
+          ];
+        }
+
+        persistNav(updatedTabs, activeTabId, viewId, albumId || null);
+        set({
+          currentView: viewId,
+          activeAlbumId: albumId || null,
+          openTabs: updatedTabs,
+          activeTabId
+        });
+      };
+
+      if (viewId === 'album-detail' && albumId) {
+        return backendApi.fetchAlbumDetails(albumId).then(fresh => {
           if (fresh && fresh.images && fresh.images.length > 0) {
             set(state => ({
               albums: state.albums.map(a => a.id === albumId ? fresh : a)
             }));
           }
-        }).catch(() => {});
-      }
-
-      const currentActiveTab = openTabs.find(t => t.id === get().activeTabId);
-      const existingTab = openTabs.find(t => t.viewId === viewId && (!albumId || t.albumId === albumId));
-
-      // Contextual transition: If user is on a home tab and choosing a module/view
-      if (currentActiveTab && currentActiveTab.viewId === 'home' && viewId !== 'home') {
-        if (existingTab) {
-          // If the target view already exists in an open tab, switch to it without creating duplicate
-          let updatedTabs = openTabs;
-          if (currentActiveTab.isClosable && openTabs.length > 1) {
-            updatedTabs = openTabs.filter(t => t.id !== currentActiveTab.id);
+          const resolvedTitle = fresh?.title
+            ? (fresh.title.length > 24 ? fresh.title.slice(0, 24) + '...' : fresh.title)
+            : tabTitle;
+          commitNavigation(resolvedTitle);
+        }).catch((err: any) => {
+          if (err && (err.code === 'SAFE_MODE_BLOCKED' || err.status === 403)) {
+            get().applySafeModePrivacyFilter({ blockedAlbumIds: [albumId], preserveSafeView: true });
+            return;
           }
-          persistNav(updatedTabs, existingTab.id, viewId, albumId || null);
-          set({
-            currentView: viewId,
-            activeAlbumId: albumId || null,
-            openTabs: updatedTabs,
-            activeTabId: existingTab.id
-          });
-          return;
-        }
-
-        // If target view doesn't exist, transform current home tab into the target view
-        const updatedTabs = openTabs.map(t =>
-          t.id === currentActiveTab.id
-            ? { ...t, viewId, title: tabTitle, albumId, isClosable: true }
-            : t
-        );
-        persistNav(updatedTabs, currentActiveTab.id, viewId, albumId || null);
-        set({
-          currentView: viewId,
-          activeAlbumId: albumId || null,
-          openTabs: updatedTabs,
-          activeTabId: currentActiveTab.id
+          commitNavigation();
         });
-        return;
       }
 
-      const randSuffix = Math.random().toString(36).slice(2, 6);
-      let activeTabId = existingTab ? existingTab.id : `tab-${viewId}-${Date.now()}-${randSuffix}`;
-
-      let updatedTabs = openTabs;
-      if (!existingTab) {
-        updatedTabs = [
-          ...openTabs,
-          { id: activeTabId, title: tabTitle, viewId, albumId, isClosable: true }
-        ];
-      }
-
-      persistNav(updatedTabs, activeTabId, viewId, albumId || null);
-      set({
-        currentView: viewId,
-        activeAlbumId: albumId || null,
-        openTabs: updatedTabs,
-        activeTabId
-      });
+      commitNavigation();
     },
 
     openTab: (tab) => {
@@ -2784,6 +3035,9 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     addNotification: (notif) => {
+      if (isSafeModeLocked() && !isNotificationVisibleInSafeMode(notif, get().albums)) {
+        return;
+      }
       const { silent, ...rest } = notif;
       const now = new Date();
       const timestamp = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`;
@@ -2801,7 +3055,7 @@ export const useAppStore = create<AppState>((set, get) => {
         const nextToasts = [item, ...state.activeToasts].slice(0, 4);
         if (typeof window !== 'undefined') {
           try {
-            localStorage.setItem('imagex_notifications', JSON.stringify(updated));
+            localStorage.setItem('imagex_notifications', JSON.stringify(updated.filter(n => !n.isNsfw)));
           } catch (_) {}
         }
         return { notifications: updated, activeToasts: nextToasts };
@@ -2819,11 +3073,85 @@ export const useAppStore = create<AppState>((set, get) => {
         const updated = state.notifications.map(n => ({ ...n, isRead: true }));
         if (typeof window !== 'undefined') {
           try {
-            localStorage.setItem('imagex_notifications', JSON.stringify(updated));
+            localStorage.setItem('imagex_notifications', JSON.stringify(updated.filter(n => !n.isNsfw)));
           } catch (_) {}
         }
         return { notifications: updated };
       });
+      void notificationsApi.markAllRead().catch(() => {});
+    },
+
+    syncServerNotifications: async () => {
+      const epochAtStart = getSafeModeEpoch();
+      try {
+        const [feed, cfg] = await Promise.all([
+          notificationsApi.getFeed(),
+          notificationsApi.getConfig().catch(() => null),
+        ]);
+        if (epochAtStart !== getSafeModeEpoch()) return;
+
+        const activeLang = get().settings?.language;
+        if (cfg && activeLang && cfg.language !== activeLang && (activeLang === 'pt-BR' || activeLang === 'en-US')) {
+          void notificationsApi.updateConfig({ language: activeLang }).catch(() => {});
+        }
+
+        set(state => {
+          const locked = isSafeModeLocked();
+          const safeServerItems = feed
+            .map(item => ({ ...item, serverManaged: true }))
+            .filter(item => !locked || isNotificationVisibleInSafeMode(item, state.albums));
+          const serverIds = new Set(safeServerItems.map(item => item.id));
+          const localOnly = state.notifications.filter(
+            n => !n.serverManaged && !serverIds.has(n.id) && (!locked || isNotificationVisibleInSafeMode(n, state.albums))
+          );
+          const merged = [...safeServerItems, ...localOnly].slice(0, 60);
+
+          let nextToasts = state.activeToasts;
+          if (!_serverSyncBootstrapped) {
+            for (const item of safeServerItems) {
+              _seenServerNotifIds.add(item.id);
+            }
+            _serverSyncBootstrapped = true;
+          } else {
+            const newlyArrived = safeServerItems
+              .filter(item => !item.isRead && !_seenServerNotifIds.has(item.id))
+              .slice(0, 2);
+            for (const item of safeServerItems) {
+              _seenServerNotifIds.add(item.id);
+            }
+            if (newlyArrived.length > 0) {
+              const existingToastIds = new Set(state.activeToasts.map(t => t.id));
+              const freshToasts = newlyArrived.filter(item => !existingToastIds.has(item.id));
+              if (freshToasts.length > 0) {
+                nextToasts = [...freshToasts, ...state.activeToasts].slice(0, 4);
+                soundEffects.notify(freshToasts[0].type, state.settings?.soundEnabled !== false);
+              }
+            }
+          }
+
+          if (typeof window !== 'undefined') {
+            try {
+              localStorage.setItem('imagex_notifications', JSON.stringify(merged.filter(n => !n.isNsfw)));
+            } catch (_) {}
+          }
+          return { notifications: merged, activeToasts: nextToasts };
+        });
+      } catch {
+        // Offline or server still starting; keep existing local notifications cleanly.
+      }
+    },
+
+    dismissServerNotification: async (id) => {
+      set(state => {
+        const updated = state.notifications.filter(n => n.id !== id);
+        if (typeof window !== 'undefined') {
+          try {
+            localStorage.setItem('imagex_notifications', JSON.stringify(updated.filter(n => !n.isNsfw)));
+          } catch (_) {}
+        }
+        return { notifications: updated };
+      });
+      void notificationsApi.dismissNotification(id).catch(() => {});
     },
 
     updateSettings: (updates) => {
@@ -2835,6 +3163,9 @@ export const useAppStore = create<AppState>((set, get) => {
 
         if (updates.ambientSoundType !== undefined || updates.ambientSoundVolume !== undefined) {
           ambientAudio.play(newSettings.ambientSoundType, newSettings.ambientSoundVolume);
+        }
+        if (updates.language && (updates.language === 'pt-BR' || updates.language === 'en-US')) {
+          void notificationsApi.updateConfig({ language: updates.language }).catch(() => {});
         }
 
         return { settings: newSettings };
@@ -3825,11 +4156,19 @@ export const useAppStore = create<AppState>((set, get) => {
 
         const dismissed = get().dismissedUpdateVersion;
         if (data.update_available) {
-          if (claimUpdateNotification(data.latest_version, dismissed)) {
+          const notifCfg = await notificationsApi.getConfig().catch(() => null);
+          const updateAlertsOn = notifCfg ? notifCfg.updateAlertsEnabled !== false : true;
+          if (
+            updateAlertsOn &&
+            !hasServerUpdateNotification(get().notifications, data.latest_version) &&
+            claimUpdateNotification(data.latest_version, dismissed)
+          ) {
             const state = get();
             const isEn = state.settings.language === 'en-US';
             state.addNotification({
               type: 'info',
+              category: 'update',
+              version: data.latest_version,
               title: translations[state.settings.language].updater.modalTitle,
               message: isEn
                 ? `Version ${data.latest_version} is available. Open Settings to see what's new.`

@@ -238,7 +238,10 @@ async def _fetch_public_httpx_listing(adapter: DirectoryAdapter, url: str, *, ki
     import httpx
     # Import lazily: the execution bridge imports directory_pool from here.
     # This class is import-safe and opens neither storage nor application state.
+    from .content_safety_service import SafeModeBlockedError, get_content_safety_service
     from .profile_hub_execution_runtime import PublicHTTPSHttpxTransport
+    safety = get_content_safety_service()
+    safety.assert_url_allowed(url, allow_safe_asset_rescue=True)
     headers = {**DEFAULT_TRANSPORT_HEADERS, 'Accept-Encoding': 'identity'}
     requested_page = adapter.normalize_url(url, kind=kind)
     seen = set()
@@ -248,6 +251,7 @@ async def _fetch_public_httpx_listing(adapter: DirectoryAdapter, url: str, *, ki
             async with httpx.AsyncClient(transport=PublicHTTPSHttpxTransport(),
                     timeout=REQUEST_TIMEOUT, follow_redirects=False, headers=headers) as client:
                 for attempt in range(MAX_REDIRECTS + 1):
+                    safety.assert_url_allowed(url, allow_safe_asset_rescue=True)
                     if url in seen:
                         raise DirectoryFetchError('directory_redirect_loop')
                     seen.add(url)
@@ -257,6 +261,7 @@ async def _fetch_public_httpx_listing(adapter: DirectoryAdapter, url: str, *, ki
                             if not location:
                                 raise DirectoryFetchError('invalid_directory_redirect')
                             target = urljoin(url, location)
+                            safety.assert_url_allowed(target, allow_safe_asset_rescue=True)
                             try:
                                 normalized = adapter.normalize_url(target, kind=kind)
                             except ValueError as exc:
@@ -279,6 +284,7 @@ async def _fetch_public_httpx_listing(adapter: DirectoryAdapter, url: str, *, ki
                         html = await _read_bounded_listing(response)
                         if not html:
                             raise DirectoryFetchError('directory_upstream_error')
+                        safety.assert_html_allowed(url, html, headers=dict(response.headers))
                         if 'leastFactor' in html:
                             if challenges_solved >= MAX_CHALLENGE_ATTEMPTS or attempt >= MAX_REDIRECTS:
                                 raise DirectoryFetchError('directory_upstream_error')
@@ -292,6 +298,8 @@ async def _fetch_public_httpx_listing(adapter: DirectoryAdapter, url: str, *, ki
                             continue
                         return adapter.normalize_url(url, kind=kind), html
                 raise DirectoryFetchError('directory_redirect_limit')
+    except SafeModeBlockedError:
+        raise
     except DirectoryFetchError:
         raise
     except (TimeoutError, httpx.TimeoutException, httpcore.TimeoutException) as exc:
@@ -358,7 +366,10 @@ async def fetch_profile_metadata_html(adapter: DirectoryAdapter, requested_url: 
 
 
 async def fetch_directory_html(adapter: DirectoryAdapter, requested_url: str) -> tuple[str, str]:
+    from .content_safety_service import SafeModeBlockedError, get_content_safety_service
+    safety = get_content_safety_service()
     url = adapter.normalize_url(requested_url)
+    safety.assert_url_allowed(url, allow_safe_asset_rescue=True)
     if getattr(adapter, "use_public_httpx_listing", False):
         return await _fetch_public_httpx_listing(adapter, url)
 
@@ -377,6 +388,7 @@ async def fetch_directory_html(adapter: DirectoryAdapter, requested_url: str) ->
                 seen = set()
                 challenges_solved = 0
                 for redirect_count in range(MAX_REDIRECTS + 1):
+                    safety.assert_url_allowed(url, allow_safe_asset_rescue=True)
                     if url in seen:
                         raise DirectoryFetchError("directory_redirect_loop")
                     seen.add(url)
@@ -441,6 +453,7 @@ async def fetch_directory_html(adapter: DirectoryAdapter, requested_url: str) ->
                             body.extend(chunk)
 
                         html_str = bytes(body).decode("utf-8", errors="replace")
+                        safety.assert_html_allowed(url, html_str, headers=response_headers)
                         if (
                             "leastFactor" in html_str
                             and challenges_solved < MAX_CHALLENGE_ATTEMPTS
@@ -455,6 +468,8 @@ async def fetch_directory_html(adapter: DirectoryAdapter, requested_url: str) ->
 
                         return adapter.normalize_url(url), html_str
                 raise DirectoryFetchError("directory_redirect_limit")
+    except SafeModeBlockedError:
+        raise
     except DirectoryFetchError:
         raise
     except (TimeoutError, httpcore.TimeoutException) as exc:

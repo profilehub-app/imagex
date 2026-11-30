@@ -5,6 +5,7 @@ import { useProfileTimelineStore } from '../../../store/useProfileTimelineStore'
 import { updateNeedsAttention } from '../../../services/updateAlerts';
 import { translations } from '../../../i18n/translations';
 import { ImagexAppMark } from './ImagexAppMark';
+import { SafeModeToggleButton } from '../../common/SafeModeToggleButton';
 
 export interface TimelineMobileHeaderProps {
   onOpenMobileMenu?: () => void;
@@ -134,6 +135,8 @@ export const TimelineMobileHeader: React.FC<TimelineMobileHeaderProps> = ({
             <Layers className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span>{sourcesBtnText}</span>
           </button>
+
+          <SafeModeToggleButton variant="mobile" />
 
           <button
             type="button"

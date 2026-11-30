@@ -1,14 +1,14 @@
 import { formatProfileBioValue, profileBioEntries, useProfileHubPresentation } from '../../services/profileHubPresentation';
 import { soundEffects } from '../../services/soundEffects';
 import React, { useState, useRef, useEffect } from 'react';
-import { 
-  Folder, 
-  MoreHorizontal, 
-  ChevronDown, 
-  Check, 
-  Film, 
-  ListMusic, 
-  Images, 
+import {
+  Folder,
+  MoreHorizontal,
+  ChevronDown,
+  Check,
+  Film,
+  ListMusic,
+  Images,
   Heart,
   Copy,
   ExternalLink,
@@ -18,6 +18,8 @@ import {
   Square
 } from 'lucide-react';
 import { ProfileHeroData } from './profileHubTypes';
+import { ContentSafetyMenuItem } from '../common/ContentSafetyMenuItem';
+import { CreatorNotificationBell } from '../common/CreatorNotificationBell';
 
 export interface ProfileHeaderProps {
   profile: ProfileHeroData;
@@ -80,8 +82,8 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (
-        moreMenuRef.current && 
-        !moreMenuRef.current.contains(target) && 
+        moreMenuRef.current &&
+        !moreMenuRef.current.contains(target) &&
         !moreTriggerRef.current?.contains(target)
       ) {
         setMoreMenuOpen(false);
@@ -108,8 +110,8 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (
-        folderMenuRef.current && 
-        !folderMenuRef.current.contains(target) && 
+        folderMenuRef.current &&
+        !folderMenuRef.current.contains(target) &&
         !folderTriggerRef.current?.contains(target)
       ) {
         setFolderMenuOpen(false);
@@ -187,6 +189,15 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
             </button>
           )}
 
+          {showFavoriteBtn && (
+            <CreatorNotificationBell
+              creatorUrl={effectiveUrl}
+              source={profile.site || ''}
+              active={Boolean(favoriteActive)}
+              variant="banner"
+            />
+          )}
+
           {/* More Actions Menu Button & Dropdown Popover */}
           <div className="relative">
             <button
@@ -229,11 +240,11 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
                     role="menuitem"
                     onClick={handleCopyLink}
                     disabled={!effectiveUrl}
-                    className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-slate-200 hover:text-white hover:bg-white/10 flex items-center gap-2.5 transition-colors group disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-slate-200 hover:text-slate-100 hover:bg-white/10 flex items-center gap-2.5 transition-colors group disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <div className={`p-1.5 rounded-lg transition-colors ${
-                      copied 
-                        ? 'bg-emerald-500/20 text-emerald-400' 
+                      copied
+                        ? 'bg-emerald-500/20 text-emerald-400'
                         : 'bg-white/5 text-slate-300 group-hover:text-purple-300 group-hover:bg-purple-500/20'
                     }`}>
                       {copied ? <Check size={14} /> : <Copy size={14} />}
@@ -250,7 +261,7 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
                       rel="noopener noreferrer"
                       role="menuitem"
                       onClick={() => setMoreMenuOpen(false)}
-                      className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-slate-200 hover:text-white hover:bg-white/10 flex items-center gap-2.5 transition-colors group"
+                      className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-slate-200 hover:text-slate-100 hover:bg-white/10 flex items-center gap-2.5 transition-colors group"
                     >
                       <div className="p-1.5 rounded-lg bg-white/5 text-slate-300 group-hover:text-blue-300 group-hover:bg-blue-500/20 transition-colors">
                         <ExternalLink size={14} />
@@ -268,11 +279,11 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
                         setMoreMenuOpen(false);
                         handleToggleFav();
                       }}
-                      className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-slate-200 hover:text-white hover:bg-white/10 flex items-center gap-2.5 transition-colors group"
+                      className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-slate-200 hover:text-slate-100 hover:bg-white/10 flex items-center gap-2.5 transition-colors group"
                     >
                       <div className={`p-1.5 rounded-lg transition-colors ${
-                        favoriteActive 
-                          ? 'bg-pink-500/20 text-pink-400' 
+                        favoriteActive
+                          ? 'bg-pink-500/20 text-pink-400'
                           : 'bg-white/5 text-slate-300 group-hover:text-pink-300 group-hover:bg-pink-500/20'
                       }`}>
                         <Heart size={14} className={favoriteActive ? "fill-pink-400" : ""} />
@@ -291,7 +302,7 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
                         setMoreMenuOpen(false);
                         onRefresh();
                       }}
-                      className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-slate-200 hover:text-white hover:bg-white/10 flex items-center gap-2.5 transition-colors group"
+                      className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-slate-200 hover:text-slate-100 hover:bg-white/10 flex items-center gap-2.5 transition-colors group"
                     >
                       <div className="p-1.5 rounded-lg bg-white/5 text-slate-300 group-hover:text-amber-300 group-hover:bg-amber-500/20 transition-colors">
                         <RotateCw size={14} />
@@ -299,6 +310,13 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
                       <span className="flex-1 truncate">{copy.refreshCatalog || 'Refresh catalog'}</span>
                     </button>
                   )}
+                  <div className="my-1 border-t border-white/10" role="separator" />
+                  <ContentSafetyMenuItem
+                    entityType="creators"
+                    entityId={sourceUrl || profile.handle || profile.name}
+                    variant="menu"
+                    onCompleted={() => setMoreMenuOpen(false)}
+                  />
                 </div>
 
                 {/* Section 2: Catalog Selection Commands */}
@@ -314,7 +332,7 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
                             setMoreMenuOpen(false);
                             onSelectAllMedia();
                           }}
-                          className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-slate-200 hover:text-white hover:bg-white/10 flex items-center gap-2.5 transition-colors group"
+                          className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-slate-200 hover:text-slate-100 hover:bg-white/10 flex items-center gap-2.5 transition-colors group"
                         >
                           <div className="p-1.5 rounded-lg bg-white/5 text-slate-300 group-hover:text-purple-300 group-hover:bg-purple-500/20 transition-colors">
                             <CheckSquare size={14} />
@@ -334,7 +352,7 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
                           }}
                           className={`w-full text-left px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition-colors group ${
                             hasSelection
-                              ? 'text-slate-200 hover:text-white hover:bg-white/10'
+                              ? 'text-slate-200 hover:text-slate-100 hover:bg-white/10'
                               : 'text-slate-500 opacity-40 cursor-not-allowed'
                           }`}
                         >
@@ -406,11 +424,11 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
             <div className="min-w-0 space-y-1 sm:pb-1 flex-1">
               {/* Name & Purple Verified Badge */}
               <div className="flex items-center gap-2">
-                <h1 className="text-xl sm:text-2xl md:text-3xl font-extrabold text-white tracking-tight">
+                <h1 className="text-xl sm:text-2xl md:text-3xl font-extrabold text-slate-100 tracking-tight">
                   {profile.name}
                 </h1>
                 {profile.verified && (
-                  <span 
+                  <span
                     title={copy.verified}
                     className="inline-flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-[#7C3AED] text-white shadow-md shadow-purple-600/40"
                   >
@@ -430,10 +448,10 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
                   {bioDetails.map(([key, val]) => {
                     const isRanking = key === 'Ranking';
                     return (
-                      <span 
+                      <span
                         key={key}
                         className={`px-2.5 py-0.5 rounded-lg border text-[11px] font-medium transition-all ${
-                          isRanking 
+                          isRanking
                             ? 'bg-purple-950/60 border-purple-500/30 text-purple-200 shadow-sm'
                             : 'bg-white/5 border-white/10 text-slate-300'
                         }`}
@@ -490,7 +508,7 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
               aria-expanded={folderMenuOpen}
               aria-label={`${copy.ui41}: ${profile.destinationFolder}`}
               onClick={() => setFolderMenuOpen(!folderMenuOpen)}
-              className={`text-left px-3.5 py-2.5 rounded-xl bg-[#181624]/90 hover:bg-[#221F33] border text-slate-200 transition-all flex items-center gap-2.5 min-w-[210px] sm:min-w-[230px] shadow-sm ${
+              className={`text-left px-3.5 py-2.5 rounded-xl bg-surface-elevated hover:bg-surface-hover border text-slate-200 transition-all flex items-center gap-2.5 min-w-[210px] sm:min-w-[230px] shadow-sm ${
                 folderMenuOpen ? 'border-purple-500/50 ring-2 ring-purple-500/20' : 'border-white/10'
               }`}
             >
@@ -510,7 +528,7 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
 
             {/* Folder Dropdown Menu with Click-Outside and Escape Light-Dismiss */}
             {folderMenuOpen && (
-              <div 
+              <div
                 ref={folderMenuRef}
                 role="listbox"
                 aria-label={copy.ui41}
@@ -533,7 +551,7 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
                       className={`w-full text-left px-3 py-2 rounded-lg text-xs font-medium flex items-center justify-between transition-colors ${
                         profile.destinationFolder === folder
                           ? 'bg-purple-600/20 text-purple-300 font-semibold'
-                          : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                          : 'text-slate-300 hover:bg-white/5 hover:text-slate-100'
                       }`}
                     >
                       <span className="truncate">{folder}</span>

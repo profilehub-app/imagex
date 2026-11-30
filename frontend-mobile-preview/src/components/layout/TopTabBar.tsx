@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, Plus, Zap, FolderHeart, Activity, Terminal, Sliders, Layers, Film, Compass, Home } from 'lucide-react';
+import { X, Plus, Zap, FolderHeart, Terminal, Sliders, Layers, Film, Compass, Home } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { translations } from '../../i18n/translations';
 import { ViewId } from '../../types';
@@ -31,7 +31,6 @@ export const TopTabBar: React.FC = () => {
       case 'gallery': return s.albumLibrary;
       case 'videos': return s.videoGallery;
       case 'shorts': return s.shortsFeed;
-      case 'live-monitor': return s.aiLiveMonitor;
       case 'album-detail': return s.albumDetail;
       case 'domain-patterns': return s.domainRules;
       case 'job-history': return s.jobManagement;
@@ -52,7 +51,6 @@ export const TopTabBar: React.FC = () => {
       case 'web-video-scraper': return <Film size={13} className="text-violet-400" />;
       case 'gallery': return <FolderHeart size={13} className="text-accent-purple" />;
       case 'videos': return <Film size={13} className="text-violet-400" />;
-      case 'live-monitor': return <Activity size={13} className="text-emerald-400" />;
       case 'album-detail': return <Sliders size={13} className="text-amber-400" />;
       case 'realtime-logs': return <Terminal size={13} className="text-cyan-400" />;
       default: return <Layers size={13} className="text-slate-400" />;

@@ -9,7 +9,6 @@ export type ViewId =
   | 'web-video-scraper'
   | 'multi-album'
   | 'batch-queue'
-  | 'live-monitor'
   | 'gallery'
   | 'videos'
   | 'shorts'
@@ -56,6 +55,56 @@ export type AiEngineType =
   | 'gemini_surgical_scout'
   | 'ai_react'
   | 'classic';
+
+export type ContentSafetyOverrideValue = 'nsfw' | 'sfw' | 'auto';
+
+export type ContentSafetyEntityType =
+  | 'sources'
+  | 'domains'
+  | 'creators'
+  | 'albumFolders'
+  | 'videoFolders'
+  | 'playlists'
+  | 'albums'
+  | 'videos'
+  | 'directories';
+
+export interface ContentSafetyPolicies {
+  allowRemoteAssetsForSafeOverrides: boolean;
+  mixedContainerDeletePolicy: 'preserve_hidden' | 'block_while_locked';
+  strictUnratedConnectors: boolean;
+  quickLockShortcutEnabled: boolean;
+  osFileHidingMode: 'hidden_and_system' | 'hidden_only' | 'off';
+}
+
+export interface ContentSafetyMeta {
+  isNsfw: boolean;
+  override: ContentSafetyOverrideValue;
+  reason: string;
+  source?: string;
+}
+
+export interface ContentSafetyLearnedDomainEntry {
+  verdict: 'nsfw' | 'sfw';
+  reason: string;
+  updatedAt: string;
+}
+
+export interface ContentSafetyStatusPayload {
+  enabled: boolean;
+  revision: number;
+  startLockedOnBoot: boolean;
+  pinEnabled: boolean;
+  policies: ContentSafetyPolicies;
+  overrideCounts: Partial<Record<ContentSafetyEntityType, number>>;
+  osFileHidingSupported: boolean;
+}
+
+export interface ContentSafetyOverridesPayload {
+  revision: number;
+  overrides: Record<ContentSafetyEntityType, Record<string, 'nsfw' | 'sfw'>>;
+  learnedDomains: Record<string, ContentSafetyLearnedDomainEntry>;
+}
 
 export interface ImageItem {
   id: string;
@@ -155,6 +204,7 @@ export interface Album {
     failed_details?: string[];
   };
   syncMessage?: string;
+  contentSafety?: ContentSafetyMeta;
 }
 
 export interface ExtractionJob {
@@ -311,6 +361,8 @@ export interface SessionTab {
   isClosable?: boolean;
 }
 
+export type NotificationCategory = 'creator' | 'announcement' | 'update' | 'local';
+
 export interface NotificationItem {
   id: string;
   title: string;
@@ -322,6 +374,14 @@ export interface NotificationItem {
   linkAlbumId?: string;
   filePath?: string;
   actionLabel?: string;
+  category?: NotificationCategory;
+  actionUrl?: string;
+  creatorUrl?: string;
+  isNsfw?: boolean;
+  settingsSection?: string;
+  serverManaged?: boolean;
+  version?: string;
+  createdAt?: string;
 }
 
 export interface KeybindingMap {
@@ -450,6 +510,7 @@ export interface VideoItem {
   uploader?: string;
   performer?: string;
   artistSlug?: string;
+  contentSafety?: ContentSafetyMeta;
 }
 
 export interface StorageAnalytics {
@@ -483,6 +544,7 @@ export interface AlbumFolder {
   id: string;
   name: string;
   count: number;
+  contentSafety?: ContentSafetyMeta;
 }
 
 export interface VideoFolder {
@@ -490,6 +552,7 @@ export interface VideoFolder {
   name: string;
   videoCount: number;
   totalSizeBytes: number;
+  contentSafety?: ContentSafetyMeta;
 }
 
 export interface TrashItem {

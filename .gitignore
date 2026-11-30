@@ -87,6 +87,7 @@ frontend/dist/
 # Agent teamwork logs & showcase mockups
 .agents/
 .superpowers/
+.worktrees/
 .showcase/
 album-agent-main/
 frontend-mobile-preview/test-*.mjs

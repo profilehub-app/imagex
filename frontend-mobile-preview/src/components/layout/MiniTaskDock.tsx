@@ -18,6 +18,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { translations } from '../../i18n/translations';
 import {
   getTaskDockAnimationClass,
@@ -49,6 +50,13 @@ export const MiniTaskDock: React.FC = () => {
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [wrapTasks, setWrapTasks] = useState<boolean>(false);
   const tasksScrollRef = useRef<HTMLDivElement | null>(null);
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+
+  useEffect(() => {
+    if (safeModeEnabled) {
+      setSelectedJobId(null);
+    }
+  }, [safeModeEnabled]);
   const t = translations[settings.language]?.dock || translations['en-US'].dock;
   const isEn = settings.language === 'en-US';
 
@@ -583,7 +591,7 @@ export const MiniTaskDock: React.FC = () => {
               </button>
             )}
 
-            {/* View Live / Tasks Button (for active / queued jobs) */}
+            {/* View Tasks Button (for active / queued jobs) */}
             {!isCompleted && !isFailed && !isCancelled && (
               <button
                 onClick={() => {
@@ -595,16 +603,12 @@ export const MiniTaskDock: React.FC = () => {
                       setHighlightedItemId(null);
                     }
                   }, 5000);
-                  if (isVideo) {
-                    navigateToView('job-history');
-                  } else {
-                    navigateToView('live-monitor');
-                  }
+                  navigateToView('job-history');
                 }}
                 className="px-2 sm:px-3.5 py-1.5 rounded-xl bg-brand-600 hover:bg-brand-500 text-white text-[11px] sm:text-xs font-semibold flex items-center gap-1 sm:gap-1.5 transition-colors shadow-glow-brand whitespace-nowrap cursor-pointer"
               >
                 <ExternalLink size={12} className="shrink-0" />
-                <span>{isVideo ? t.viewTasks : t.viewLive}</span>
+                <span>{t.viewTasks}</span>
               </button>
             )}
 

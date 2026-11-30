@@ -9,6 +9,20 @@ const STORE = 'snapshots';
 const CATALOG_KEY = 'catalog';
 const FORMAT_VERSION = 1;
 
+let catalogGuardLocked = false;
+
+export function setSafeModeCatalogLocked(locked: boolean): void {
+  catalogGuardLocked = Boolean(locked);
+}
+
+export function isSafeModeCatalogLocked(): boolean {
+  if (catalogGuardLocked) return true;
+  if (typeof globalThis !== 'undefined' && (globalThis as any).__imagexSafeModeLocked === true) {
+    return true;
+  }
+  return false;
+}
+
 export interface TimelineCatalogSnapshot extends TimelineDataPayload {
   version: 1;
   savedAt: string;
@@ -97,6 +111,7 @@ function openDatabase(): Promise<IDBDatabase | null> {
 }
 
 export async function readTimelineCatalog(): Promise<TimelineCatalogSnapshot | null> {
+  if (isSafeModeCatalogLocked()) return null;
   const database = await openDatabase();
   if (!database) return null;
   try {
@@ -111,6 +126,7 @@ export async function readTimelineCatalog(): Promise<TimelineCatalogSnapshot | n
 }
 
 async function write(snapshot: TimelineCatalogSnapshot): Promise<boolean> {
+  if (isSafeModeCatalogLocked()) return false;
   if (!isTimelineCatalogSnapshot(snapshot)) return false;
   const database = await openDatabase();
   if (!database) return false;
@@ -133,9 +149,26 @@ async function write(snapshot: TimelineCatalogSnapshot): Promise<boolean> {
 
 let writes: Promise<boolean> = Promise.resolve(true);
 export function writeTimelineCatalog(snapshot: TimelineCatalogSnapshot): Promise<boolean> {
+  if (isSafeModeCatalogLocked()) return Promise.resolve(false);
   // Preserve completion order inside this app session, so an older async write
   // cannot overwrite the state captured by a later source response.
   const next = writes.then(() => write(snapshot), () => write(snapshot));
   writes = next;
   return next;
+}
+
+export async function clearTimelineCatalog(): Promise<void> {
+  writes = Promise.resolve(true);
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    await new Promise<void>(resolve => {
+      const req = indexedDB.deleteDatabase(DATABASE);
+      req.onsuccess = () => resolve();
+      req.onerror = () => resolve();
+      req.onblocked = () => resolve();
+      setTimeout(resolve, 150);
+    });
+  } catch {
+    // Best-effort cleanup
+  }
 }

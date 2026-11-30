@@ -9,7 +9,9 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { useProfileHubStore } from '../../store/useProfileHubStore';
 import { backendApi } from '../../services/realApi';
+import { validatePublicHttpsUrl } from '../../services/communityConfig';
 import { getSpeedClass } from '../../services/motionConfig';
 import type { NotificationItem } from '../../types';
 
@@ -24,6 +26,7 @@ const ToastCard: React.FC<{
   const [hovered, setHovered] = useState(false);
   const [closing, setClosing] = useState(false);
   const closeTimerRef = useRef<number | null>(null);
+  const safeActionUrl = validatePublicHttpsUrl(toast.actionUrl);
 
   const durationMs =
     toast.type === 'error'
@@ -132,11 +135,11 @@ const ToastCard: React.FC<{
 
         <div className="flex-1 min-w-0">
           <div className="flex items-start justify-between gap-2">
-            <h4 className="text-xs font-bold text-white leading-snug">{toast.title}</h4>
+            <h4 className="text-xs font-bold text-slate-100 leading-snug">{toast.title}</h4>
             <button
               type="button"
               onClick={triggerClose}
-              className="cute-icon-btn p-0.5 -mr-1 -mt-0.5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+              className="cute-icon-btn p-0.5 -mr-1 -mt-0.5 rounded-md text-slate-400 hover:text-slate-100 hover:bg-surface-hover cursor-pointer shrink-0"
               aria-label={isEn ? 'Close notification' : 'Fechar notificação'}
             >
               <X size={14} />
@@ -149,14 +152,14 @@ const ToastCard: React.FC<{
 
           {toast.filePath && (
             <div
-              className="mt-2 px-2 py-1 rounded-lg bg-white/5 border border-white/10 font-mono text-[10px] text-slate-300 truncate"
+              className="mt-2 px-2 py-1 rounded-lg bg-surface-elevated border border-border font-mono text-[10px] text-slate-300 truncate"
               title={toast.filePath}
             >
               {toast.filePath}
             </div>
           )}
 
-          {(toast.filePath || toast.linkViewId) && (
+          {(toast.filePath || toast.linkViewId || toast.settingsSection || safeActionUrl) && (
             <div className="mt-2.5 flex flex-wrap items-center gap-2">
               {toast.filePath && (
                 <button
@@ -170,7 +173,7 @@ const ToastCard: React.FC<{
                   <span>{isEn ? 'Open folder' : 'Abrir pasta'}</span>
                 </button>
               )}
-              {toast.linkViewId && (
+              {(toast.linkViewId || toast.settingsSection) && (
                 <button
                   type="button"
                   onClick={() => onNavigate(toast)}
@@ -181,6 +184,19 @@ const ToastCard: React.FC<{
                   </span>
                   <span>{toast.actionLabel || (isEn ? 'Open' : 'Abrir')}</span>
                 </button>
+              )}
+              {!toast.linkViewId && !toast.settingsSection && safeActionUrl && (
+                <a
+                  href={safeActionUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="cute-press cute-icon-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-brand-500/20 hover:bg-brand-500/30 border border-brand-400/40 text-brand-200 text-[11px] font-semibold cursor-pointer"
+                >
+                  <span className="cute-nudge-ne inline-flex">
+                    <ExternalLink size={12} />
+                  </span>
+                  <span>{toast.actionLabel || (isEn ? 'Open' : 'Abrir')}</span>
+                </a>
               )}
             </div>
           )}
@@ -205,6 +221,7 @@ export const NotificationToastStack: React.FC = () => {
   const activeToasts = useAppStore(state => state.activeToasts);
   const dismissToast = useAppStore(state => state.dismissToast);
   const navigateToView = useAppStore(state => state.navigateToView);
+  const setSettingsFocusSection = useAppStore(state => state.setSettingsFocusSection);
   const language = useAppStore(state => state.settings.language);
   const animationSpeed = useAppStore(state => state.settings.animationSpeed);
   const disableAllAnimations = useAppStore(state => state.settings.disableAllAnimations);
@@ -215,7 +232,13 @@ export const NotificationToastStack: React.FC = () => {
   const speedClass = getSpeedClass(animationSpeed || 'normal');
 
   const handleNavigate = (toast: NotificationItem) => {
-    if (toast.linkViewId) {
+    if (toast.settingsSection) {
+      setSettingsFocusSection(toast.settingsSection);
+      navigateToView('settings');
+    } else if (toast.creatorUrl && toast.linkViewId === 'profile-hub') {
+      useProfileHubStore.getState().requestProfileOpen(toast.creatorUrl);
+      navigateToView('profile-hub');
+    } else if (toast.linkViewId) {
       navigateToView(toast.linkViewId, toast.linkAlbumId);
     }
     dismissToast(toast.id);

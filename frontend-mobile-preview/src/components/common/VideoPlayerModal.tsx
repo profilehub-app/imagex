@@ -16,6 +16,7 @@ import { formatFileSize } from '../../utils/formatters';
 import { translations } from '../../i18n/translations';
 import { VideoQualityOption } from '../../types';
 import { IconBadge } from './IconBadge';
+import { ContentSafetyBadge, ContentSafetyMenuItem } from './ContentSafetyMenuItem';
 import {
   getVideoPlayerAnimationClass,
   getSpeedClass,
@@ -648,7 +649,7 @@ export const VideoPlayerModal: React.FC = () => {
   return (
     <div
       ref={backdropRef}
-      className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 md:p-6 select-none animate-fade-in"
+      className="media-stage-dark fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 md:p-6 select-none animate-fade-in"
       onClick={(e) => {
         if (e.target === e.currentTarget) handleModalClose();
       }}
@@ -701,7 +702,9 @@ export const VideoPlayerModal: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+            <ContentSafetyBadge entityType="videos" entityId={activePlayingVideo.id} safetyMeta={activePlayingVideo.contentSafety} />
+            <ContentSafetyMenuItem entityType="videos" entityId={activePlayingVideo.id} safetyMeta={activePlayingVideo.contentSafety} variant="pill" />
             {/* Direct Open in New Tab Button */}
             <a
               href={effectiveStreamUrl || activePlayingVideo.streamUrl}

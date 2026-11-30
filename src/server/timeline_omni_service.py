@@ -29,9 +29,12 @@ from .connector_registry import (
     ForumDescriptor,
     VideoPortalDescriptor,
     find_connector_for_url,
+    get_content_rating_for_source,
     get_connector_descriptor,
     get_native_adapter,
 )
+from .content_safety_service import SafeModeBlockedError, SafeModeLockedError, get_content_safety_service
+from .content_safety_router import raise_safe_mode_blocked, raise_safe_mode_locked
 from .forum_board_engine import fetch_board_hierarchy, parse_forum_thread_page
 from .gallery_catalog_engine import enrich_catalog_items, list_catalog_directory, read_catalog_gallery_detail
 from .video_portal_engine import list_video_portal_directory, read_portal_category_cover
@@ -51,8 +54,8 @@ from .timeline_search_providers import (
     SearchCategory,
     SearchPageResult,
     _FXTWITTER_HEADERS,
-    _X_SEARCH_PROFILE_CACHE as _X_PROFILE_CACHE,
-    _X_SEARCH_TWEET_CACHE as _X_TWEET_CACHE,
+    _PROFILE_HYDRATION_CACHE as _X_PROFILE_CACHE,
+    _POST_HYDRATION_CACHE as _POST_CACHE,
     _clean_x_handle,
     _fetch_x_tweet_info,
     _fetch_x_user_info,
@@ -61,6 +64,7 @@ from .timeline_search_providers import (
     _parse_syndication_tweet,
     _parse_vxtwitter_tweet,
     _upgrade_x_avatar,
+    clear_search_caches,
     get_search_provider,
     list_search_providers,
 )
@@ -83,7 +87,7 @@ router = APIRouter(prefix="/api/profile-hub/timeline", tags=["timeline-omni"])
 # In-memory bounded TTL caches so repeated timeline renders and profile opens are instantaneous.
 _OMNI_SEARCH_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
 _DIRECTORY_COVER_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
-_YT_RECO_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+_RECOMMENDATION_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
 
 _CACHE_TTL_SECONDS = 600.0  # 10 minutes
 _MAX_CACHE_ENTRIES = 128
@@ -134,22 +138,58 @@ class XBatchEnrichRequest(BaseModel):
     handles: list[str] = Field(default_factory=list)
 
 
+def _live_source() -> tuple[str, str]:
+    from .integrated_sources_service import get_builtin_source
+
+    for provider in list_search_providers():
+        if provider.capabilities.supports_live_connector:
+            source_id = provider.capabilities.source_id
+            source = get_builtin_source(source_id)
+            if source:
+                return source_id, str(source["originUrl"]).rstrip("/")
+    return "", ""
+
+
+def clear_timeline_omni_caches() -> None:
+    _OMNI_SEARCH_CACHE.clear()
+    _BROWSE_CACHE.clear()
+    _DIRECTORY_COVER_CACHE.clear()
+    _RECOMMENDATION_CACHE.clear()
+    _POST_THREAD_CACHE.clear()
+    clear_search_caches()
+
+
 @router.get("/x-profile-info")
 async def get_x_profile_info(handle: str = Query(..., min_length=1)):
     clean = _clean_x_handle(handle)
     if not clean:
         return {"ok": False, "profile": None}
+    safety = get_content_safety_service()
+    source_id, origin = _live_source()
+    if safety.is_enabled():
+        safety.assert_source_allowed(source_id)
+        verdict = safety.classify_creator({"handle": clean, "source": source_id, "url": f"{origin}/{clean}"})
+        if verdict.is_nsfw:
+            raise_safe_mode_blocked(verdict.reason)
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         "Accept": "application/json",
     }
     async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=headers) as client:
         profile = await _fetch_x_user_info(client, clean)
+    if safety.is_enabled() and isinstance(profile, dict):
+        verdict = safety.classify_creator({**profile, "source": source_id, "url": f"{origin}/{clean}"})
+        if verdict.is_nsfw:
+            raise_safe_mode_blocked(verdict.reason)
     return {"ok": bool(profile), "profile": profile}
 
 
 @router.post("/x-batch-enrich")
 async def batch_enrich_x_items(req: XBatchEnrichRequest):
+    safety = get_content_safety_service()
+    source_id, origin = _live_source()
+    if safety.is_enabled():
+        safety.assert_source_allowed(source_id)
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         "Accept": "application/json",
@@ -160,21 +200,30 @@ async def batch_enrich_x_items(req: XBatchEnrichRequest):
 
     async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=headers) as client:
         async def _enrich_tweet(item: XBatchEnrichItem):
+            if safety.is_enabled() and item.handle:
+                ch = item.handle.strip().lstrip("@")
+                if ch and safety.classify_creator({"handle": ch, "source": source_id, "url": f"{origin}/{ch}"}).is_nsfw:
+                    return
             async with sem:
                 info = await _fetch_x_tweet_info(client, item.handle, item.id)
                 if info and info.get("id"):
+                    if safety.is_enabled() and safety.classify_library_item({**info, "platform": source_id}).is_nsfw:
+                        return
                     tweets_out[info["id"]] = info
                     prof = info.get("profile")
                     if isinstance(prof, dict) and prof.get("handle"):
-                        profiles_out[prof["handle"].lstrip("@").lower()] = prof
+                        if not safety.is_enabled() or not safety.classify_creator({**prof, "source": source_id}).is_nsfw:
+                            profiles_out[prof["handle"].lstrip("@").lower()] = prof
 
         async def _enrich_handle(h: str):
             clean = _clean_x_handle(h)
             if not clean:
                 return
+            if safety.is_enabled() and safety.classify_creator({"handle": clean, "source": source_id, "url": f"{origin}/{clean}"}).is_nsfw:
+                return
             async with sem:
                 prof = await _fetch_x_user_info(client, clean)
-                if prof:
+                if prof and (not safety.is_enabled() or not safety.classify_creator({**prof, "source": source_id, "url": f"{origin}/{clean}"}).is_nsfw):
                     profiles_out[clean.lower()] = prof
 
         tweet_items = [it for it in req.items[:24] if it.id]
@@ -450,12 +499,16 @@ async def list_timeline_local_connectors():
 @router.get("/connectors/export")
 async def export_timeline_local_connectors():
     """Export current local connector bundle JSON."""
+    if get_content_safety_service().is_enabled():
+        raise_safe_mode_blocked("export_blocked_while_locked")
     return export_connector_bundle()
 
 
 @router.post("/connectors/import")
 async def import_timeline_local_connectors(request: Request):
     """Validate and merge a JSON connector bundle into local connectors config."""
+    if get_content_safety_service().is_enabled():
+        raise_safe_mode_locked("import_blocked_while_locked")
     raw = await request.body()
     try:
         res = import_connector_bundle(raw)
@@ -506,6 +559,8 @@ class OmniSearchRequest(BaseModel):
 async def get_search_sources(integrated_only: bool = Query(default=False)):
     """Return dynamically registered search providers and their supported categories."""
     allowed_ids = get_integrated_source_ids() if integrated_only else None
+    safety = get_content_safety_service()
+    safe_locked = safety.is_enabled()
     sources_out = []
     for provider in list_search_providers():
         sid = provider.capabilities.source_id.lower()
@@ -513,6 +568,10 @@ async def get_search_sources(integrated_only: bool = Query(default=False)):
             continue
         conn = get_connector_descriptor(provider.capabilities.source_id)
         native = get_native_adapter(sid)
+        domains = (tuple(native.domains) if native else tuple(_connector_origins(conn)))
+        verdict = safety.classify_source(sid, domains=domains)
+        if safe_locked and verdict.is_nsfw:
+            continue
         sources_out.append({
             "id": provider.capabilities.source_id,
             "name": native.display_name if native else provider.capabilities.display_name,
@@ -523,6 +582,13 @@ async def get_search_sources(integrated_only: bool = Query(default=False)):
             "urlHints": dict(getattr(conn, "url_hints", {}) or {}) if conn is not None else {},
             "origins": [native.origin_url] if native else _connector_origins(conn),
             "subfilters": list(conn.subfilters) if conn is not None else [],
+            "contentRating": get_content_rating_for_source(sid),
+            "contentSafety": {
+                "isNsfw": verdict.is_nsfw,
+                "source": verdict.source,
+                "reason": verdict.reason,
+                "override": verdict.explicit_state,
+            },
             "capabilities": (
                 conn.capabilities.to_frontend_dict(conn.search_categories)
                 if conn is not None
@@ -548,12 +614,18 @@ async def omni_search_timeline(req: OmniSearchRequest):
             "hasMore": False,
         }
 
+    safety = get_content_safety_service()
+    safe_locked = safety.is_enabled()
     target_source = (req.source or "all").strip().lower()
     native = get_native_adapter(target_source)
     if native is not None:
         target_source = native.id
+    if target_source != "all":
+        safety.assert_source_allowed(target_source)
     target_category = (req.category or "all").strip().lower()
     providers = list_search_providers()
+    if safe_locked:
+        providers = [p for p in providers if not safety.classify_source(p.capabilities.source_id.lower()).is_nsfw]
     allowed_ids = get_integrated_source_ids() if req.integrated_only else None
     if allowed_ids is not None:
         providers = [p for p in providers if p.capabilities.source_id.lower() in allowed_ids]
@@ -573,7 +645,8 @@ async def omni_search_timeline(req: OmniSearchRequest):
     cursor_sig = json.dumps(req.cursors or {}, sort_keys=True)
     options_sig = json.dumps(req.options or {}, sort_keys=True)
     gate_sig = ",".join(sorted(allowed_ids)) if allowed_ids is not None else "all"
-    cache_key = f"{target_source}::{target_category}::{q.lower()}::{cursor_sig}::{options_sig}::{gate_sig}::{hash(provider_sig)}"
+    safety_sig = f"{int(safe_locked)}:{safety.get_revision()}"
+    cache_key = f"{safety_sig}::{target_source}::{target_category}::{q.lower()}::{cursor_sig}::{options_sig}::{gate_sig}::{hash(provider_sig)}"
     now = time.time()
     cached = _cache_get(_OMNI_SEARCH_CACHE, cache_key, 180.0)
     if cached is not None:
@@ -680,6 +753,8 @@ async def omni_search_timeline(req: OmniSearchRequest):
             st["hasMore"] = True
 
         for prof in res.profiles:
+            if safe_locked and safety.classify_creator(prof).is_nsfw:
+                continue
             p_key = str(prof.get("profileUrl") or prof.get("id") or "").strip().lower()
             if not p_key or p_key in seen_profiles:
                 continue
@@ -688,6 +763,8 @@ async def omni_search_timeline(req: OmniSearchRequest):
             st["count"] += 1
 
         for item in res.items:
+            if safe_locked and safety.classify_library_item(item).is_nsfw:
+                continue
             i_key = str(item.get("originalUrl") or item.get("id") or "").strip().lower()
             if not i_key:
                 continue
@@ -739,11 +816,14 @@ async def omni_search_timeline(req: OmniSearchRequest):
 
 @router.get("/youtube-recommendations")
 async def youtube_recommendations(seed: str = Query("")):
+    safety = get_content_safety_service()
+    from .integrated_sources_service import get_builtin_source_for_url
+
     clean_seed = (seed or "").strip()
     if not clean_seed:
         return {"ok": True, "posts": [], "creators": []}
-    cache_key = clean_seed.lower()
-    cached = _cache_get(_YT_RECO_CACHE, cache_key, _CACHE_TTL_SECONDS)
+    cache_key = f"{int(safety.is_enabled())}:{safety.get_revision()}::{clean_seed.lower()}"
+    cached = _cache_get(_RECOMMENDATION_CACHE, cache_key, _CACHE_TTL_SECONDS)
     if cached is not None:
         return cached
 
@@ -763,25 +843,34 @@ async def youtube_recommendations(seed: str = Query("")):
         async def _run_q(q_str: str):
             try:
                 url = f"https://www.youtube.com/results?search_query={quote_plus(q_str)}"
+                source = get_builtin_source_for_url(url)
+                safety.assert_source_allowed(str(source["id"]) if source else "")
+                safety.assert_url_allowed(url)
                 resp = await client.get(url)
                 if resp.status_code == 200:
                     p_list, c_list = _extract_youtube_search_results(resp.text, q_str)
                     for p in p_list:
+                        if safety.is_enabled() and safety.classify_library_item(p).is_nsfw:
+                            continue
                         if p["id"] not in seen_ids:
                             seen_ids.add(p["id"])
                             posts.append(p)
                     for c in c_list:
+                        if safety.is_enabled() and safety.classify_creator(c).is_nsfw:
+                            continue
                         if c["profileUrl"] not in seen_ids:
                             seen_ids.add(c["profileUrl"])
                             creators.append(c)
+            except SafeModeBlockedError:
+                raise
             except Exception:
                 pass
 
-        await asyncio.gather(*(_run_q(q_str) for q_str in queries[:2]), return_exceptions=True)
+        await asyncio.gather(*(_run_q(q_str) for q_str in queries[:2]))
 
     payload = {"ok": True, "posts": posts[:30], "creators": creators[:10]}
     if posts:
-        _cache_put(_YT_RECO_CACHE, cache_key, payload, _CACHE_TTL_SECONDS)
+        _cache_put(_RECOMMENDATION_CACHE, cache_key, payload, _CACHE_TTL_SECONDS)
     return payload
 
 
@@ -795,6 +884,11 @@ async def stream_x_video(request: Request, url: str = Query(..., min_length=10))
     host = (parsed.hostname or "").lower()
     if parsed.scheme != "https" or host not in _ALLOWED_X_VIDEO_HOSTS or parsed.username or parsed.password:
         raise HTTPException(status_code=400, detail="Unsupported X video host")
+    safety = get_content_safety_service()
+    source_id, origin = _live_source()
+    if safety.is_enabled():
+        safety.assert_source_allowed(source_id)
+        safety.assert_url_allowed(url.strip(), source_id=source_id, allow_safe_asset_rescue=True)
 
     upstream_headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -821,7 +915,7 @@ async def stream_x_video(request: Request, url: str = Query(..., min_length=10))
 
     out_headers: dict[str, str] = {
         "Accept-Ranges": resp.headers.get("accept-ranges", "bytes"),
-        "Cache-Control": "public, max-age=3600",
+        "Cache-Control": "private, no-cache",
     }
     for h_key in ("content-length", "content-range"):
         if h_key in resp.headers:
@@ -845,7 +939,7 @@ async def stream_x_video(request: Request, url: str = Query(..., min_length=10))
     )
 
 
-_X_THREAD_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+_POST_THREAD_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
 
 
 @router.get("/x-post-thread")
@@ -858,8 +952,15 @@ async def get_x_post_thread(
     if not clean_id:
         return {"ok": False, "post": None, "authorProfile": None, "parent": None, "replies": []}
 
-    cache_key = f"{clean_handle.lower()}::{clean_id}"
-    cached = _cache_get(_X_THREAD_CACHE, cache_key, 180.0)
+    safety = get_content_safety_service()
+    source_id, origin = _live_source()
+    if safety.is_enabled():
+        safety.assert_source_allowed(source_id)
+        if clean_handle and safety.classify_creator({"handle": clean_handle, "source": source_id, "url": f"{origin}/{clean_handle}"}).is_nsfw:
+            raise_safe_mode_blocked("creator_override")
+
+    cache_key = f"{int(safety.is_enabled())}:{safety.get_revision()}::{clean_handle.lower()}::{clean_id}"
+    cached = _cache_get(_POST_THREAD_CACHE, cache_key, 180.0)
     if cached is not None:
         return cached
 
@@ -905,6 +1006,14 @@ async def get_x_post_thread(
                     "verified": bool(author_profile.get("verified") or focal_post.get("verified")),
                 }
 
+    if safety.is_enabled():
+        if isinstance(focal_post, dict) and safety.classify_library_item({**focal_post, "platform": source_id}).is_nsfw:
+            raise_safe_mode_blocked("platform_flag_sensitive")
+        if isinstance(author_profile, dict) and safety.classify_creator({**author_profile, "source": source_id}).is_nsfw:
+            raise_safe_mode_blocked("creator_nsfw")
+        if isinstance(parent_post, dict) and safety.classify_library_item({**parent_post, "platform": source_id}).is_nsfw:
+            parent_post = None
+
     payload = {
         "ok": bool(focal_post or author_profile),
         "post": focal_post,
@@ -913,7 +1022,7 @@ async def get_x_post_thread(
         "replies": [],
     }
     if payload["ok"]:
-        _cache_put(_X_THREAD_CACHE, cache_key, payload, 180.0)
+        _cache_put(_POST_THREAD_CACHE, cache_key, payload, 180.0)
     return payload
 
 
@@ -933,12 +1042,17 @@ class TimelineBrowseRequest(BaseModel):
 async def get_browse_sources(integrated_only: bool = Query(default=False)):
     """Return registered visual discovery browse providers and supported categories/subfilters."""
     allowed_ids = get_integrated_source_ids() if integrated_only else None
+    safety = get_content_safety_service()
+    safe_locked = safety.is_enabled()
     sources_list = []
     for provider in list_browse_providers():
         sid = provider.capabilities.source_id.lower()
         if allowed_ids is not None and sid not in allowed_ids:
             continue
         conn = get_connector_descriptor(provider.capabilities.source_id)
+        verdict = safety.classify_source(sid, domains=tuple(conn.domains) if conn is not None else ())
+        if safe_locked and verdict.is_nsfw:
+            continue
         sources_list.append({
             "source_id": provider.capabilities.source_id,
             "display_name": provider.capabilities.display_name,
@@ -950,6 +1064,13 @@ async def get_browse_sources(integrated_only: bool = Query(default=False)):
             "accentColor": getattr(conn, "accent_color", "") if conn is not None else "",
             "urlHints": dict(getattr(conn, "url_hints", {}) or {}) if conn is not None else {},
             "origins": _connector_origins(conn),
+            "contentRating": get_content_rating_for_source(sid),
+            "contentSafety": {
+                "isNsfw": verdict.is_nsfw,
+                "source": verdict.source,
+                "reason": verdict.reason,
+                "override": verdict.explicit_state,
+            },
             "capabilities": getattr(provider.capabilities, "capabilities_meta", {}),
         })
     return {"ok": True, "sources": sources_list}
@@ -959,6 +1080,9 @@ async def get_browse_sources(integrated_only: bool = Query(default=False)):
 async def browse_timeline_source(req: TimelineBrowseRequest):
     """Fetch a live paginated discovery page for any configured visual catalog or forum board."""
     source_id = (req.source or "").strip().lower()
+    safety = get_content_safety_service()
+    conn = get_connector_descriptor(source_id)
+    safety.assert_source_allowed(source_id, domains=tuple(conn.domains) if conn is not None else ())
     if req.integrated_only and source_id not in get_integrated_source_ids():
         return {
             "source": source_id,
@@ -977,9 +1101,8 @@ async def browse_timeline_source(req: TimelineBrowseRequest):
 
     category = (req.category or provider.capabilities.default_category).strip().lower()
     subfilter = (req.subfilter or "").strip() or None
-    conn = get_connector_descriptor(source_id)
     origin_hint = conn.effective_base_url() if conn is not None else source_id
-    cache_key = f"{source_id}::{category}::{subfilter or ''}::{req.cursor or ''}::{req.limit}::{origin_hint}"
+    cache_key = f"{int(safety.is_enabled())}:{safety.get_revision()}::{source_id}::{category}::{subfilter or ''}::{req.cursor or ''}::{req.limit}::{origin_hint}"
     now = time.time()
     cached = _BROWSE_CACHE.get(cache_key)
     if cached and (now - cached[0]) < 120.0:
@@ -992,6 +1115,8 @@ async def browse_timeline_source(req: TimelineBrowseRequest):
                 provider.browse(client, category, subfilter=subfilter, cursor=req.cursor, limit=req.limit),
                 timeout=12.0,
             )
+    except SafeModeBlockedError:
+        raise
     except Exception as exc:
         res = BrowsePageResult(
             source_id=source_id,
@@ -1001,12 +1126,22 @@ async def browse_timeline_source(req: TimelineBrowseRequest):
             error=str(exc),
         )
 
+    items_out = (
+        [it for it in res.items if not safety.classify_library_item(it).is_nsfw]
+        if safety.is_enabled()
+        else res.items
+    )
+    profiles_out = (
+        [p for p in res.profiles if not safety.classify_creator(p).is_nsfw]
+        if safety.is_enabled()
+        else res.profiles
+    )
     payload = {
         "source": res.source_id,
         "category": res.category,
         "subfilter": res.subfilter,
-        "items": res.items,
-        "profiles": res.profiles,
+        "items": items_out,
+        "profiles": profiles_out,
         "dynamicSubfilters": list(getattr(res, "dynamic_subfilters", []) or []),
         "next_cursor": res.next_cursor,
         "has_more": res.has_more,
@@ -1052,6 +1187,10 @@ async def get_catalog_directory(
     conn = get_connector_descriptor(source)
     if not isinstance(conn, (CatalogDescriptor, VideoPortalDescriptor)):
         raise HTTPException(status_code=404, detail="Directory unavailable")
+    safety = get_content_safety_service()
+    safety.assert_source_allowed(conn.id, domains=tuple(conn.domains))
+    if page_url:
+        safety.assert_url_allowed(page_url, source_id=conn.id)
     headers = {**DEFAULT_TRANSPORT_HEADERS, "Accept-Language": "en-US,en;q=0.9"}
     try:
         async with httpx.AsyncClient(
@@ -1061,8 +1200,17 @@ async def get_catalog_directory(
             transport=PublicHTTPSHttpxTransport(),
         ) as client:
             if isinstance(conn, VideoPortalDescriptor):
-                return await asyncio.wait_for(list_video_portal_directory(client, conn, kind, page=page, page_url=page_url), timeout=12.0)
-            return await asyncio.wait_for(list_catalog_directory(client, conn, kind, page=page, page_url=page_url), timeout=12.0)
+                res_dir = await asyncio.wait_for(list_video_portal_directory(client, conn, kind, page=page, page_url=page_url), timeout=12.0)
+            else:
+                res_dir = await asyncio.wait_for(list_catalog_directory(client, conn, kind, page=page, page_url=page_url), timeout=12.0)
+            if safety.is_enabled() and isinstance(res_dir, dict) and isinstance(res_dir.get("items"), list):
+                res_dir = {
+                    **res_dir,
+                    "items": [it for it in res_dir["items"] if not safety.classify_directory(it).is_nsfw],
+                }
+            return res_dir
+    except SafeModeBlockedError:
+        raise
     except (TimeoutError, httpx.HTTPError, ValueError):
         return {"source": conn.id, "kind": kind, "page": page, "items": [], "error": "directory_unavailable"}
 
@@ -1075,13 +1223,18 @@ async def get_directory_cover(
     conn = get_connector_descriptor(source)
     if not isinstance(conn, VideoPortalDescriptor):
         raise HTTPException(status_code=404, detail="Directory unavailable")
-    key = f"{conn.id}:{url}"
+    safety = get_content_safety_service()
+    safety.assert_source_allowed(conn.id, domains=tuple(conn.domains))
+    safety.assert_url_allowed(url, source_id=conn.id, allow_safe_asset_rescue=True)
+    key = f"{int(safety.is_enabled())}:{safety.get_revision()}::{conn.id}:{url}"
     cached = _cache_get(_DIRECTORY_COVER_CACHE, key, _CACHE_TTL_SECONDS)
     if cached is not None:
         return cached
     try:
         async with httpx.AsyncClient(timeout=5.0, follow_redirects=True, transport=PublicHTTPSHttpxTransport()) as client:
             thumbnail = await asyncio.wait_for(read_portal_category_cover(client, conn, url), timeout=6.0)
+    except SafeModeBlockedError:
+        raise
     except (ValueError, TimeoutError, httpx.HTTPError):
         return {"thumbnailUrl": None}
     result = {"thumbnailUrl": thumbnail or None}
@@ -1092,8 +1245,17 @@ async def get_directory_cover(
 @router.post("/catalog-enrich")
 async def enrich_catalog_metadata(req: CatalogEnrichRequest):
     """Hydrate artist, channel, tag, and photo count metadata for visible gallery cards."""
+    safety = get_content_safety_service()
     headers = {**DEFAULT_TRANSPORT_HEADERS, "Accept-Language": "en-US,en;q=0.9"}
     raw_items = [{"url": it.url, "source": it.source or ""} for it in req.items[:8]]
+    if safety.is_enabled():
+        raw_items = [
+            it
+            for it in raw_items
+            if not safety.classify_url(it["url"], source_id=it["source"], allow_safe_asset_rescue=True).is_nsfw
+        ]
+        if not raw_items:
+            return {"ok": True, "metadata": {}}
     async with httpx.AsyncClient(
         timeout=12.0,
         follow_redirects=True,
@@ -1110,6 +1272,8 @@ async def get_forum_boards(source: str = Query(..., min_length=1)):
     conn = get_connector_descriptor(source)
     if not isinstance(conn, ForumDescriptor):
         raise HTTPException(status_code=404, detail=f"Unsupported forum source: {source}")
+    safety = get_content_safety_service()
+    safety.assert_source_allowed(conn.id, domains=tuple(conn.domains))
     headers = {**DEFAULT_TRANSPORT_HEADERS, "Accept-Language": "en-US,en;q=0.9"}
     try:
         async with httpx.AsyncClient(
@@ -1120,6 +1284,8 @@ async def get_forum_boards(source: str = Query(..., min_length=1)):
         ) as client:
             sections = await asyncio.wait_for(fetch_board_hierarchy(client, conn), timeout=12.0)
             return {"ok": True, "source": conn.id, "sections": sections}
+    except SafeModeBlockedError:
+        raise
     except Exception as exc:
         return {"ok": False, "source": conn.id, "sections": [], "error": str(exc)}
 
@@ -1130,9 +1296,15 @@ async def read_forum_thread_view(req: ThreadViewRequest):
     target_url = (req.page_url or req.url or "").strip()
     if not target_url.startswith(("http://", "https://")):
         raise HTTPException(status_code=400, detail="Valid thread URL is required")
+    safety = get_content_safety_service()
     conn = find_connector_for_url(req.url.strip())
+    if conn is None:
+        safety.assert_url_allowed(target_url, allow_safe_asset_rescue=True)
+        raise HTTPException(status_code=404, detail="Unknown forum thread connector")
     if not isinstance(conn, ForumDescriptor):
         raise HTTPException(status_code=404, detail="Unknown forum thread connector")
+    safety.assert_source_allowed(conn.id, domains=tuple(conn.domains))
+    safety.assert_url_allowed(target_url, source_id=conn.id, allow_safe_asset_rescue=True)
     parsed_req = urlsplit(req.url.strip())
     if req.page_url:
         parsed_page = urlsplit(req.page_url.strip())
@@ -1143,6 +1315,7 @@ async def read_forum_thread_view(req: ThreadViewRequest):
     if not req.page_url and req.page > 1 and not re.search(r"/page\d+$", parsed_req.path, re.I):
         base_path = re.sub(r"/page\d+$", "", parsed_req.path.rstrip("/"))
         target_url = f"{parsed_req.scheme}://{parsed_req.netloc}{base_path}/page{req.page}"
+        safety.assert_url_allowed(target_url, source_id=conn.id, allow_safe_asset_rescue=True)
     headers = {**DEFAULT_TRANSPORT_HEADERS, "Accept-Language": "en-US,en;q=0.9"}
     req_headers = resolve_anti_hotlink_headers(target_url, referer=req.url.strip() or conn.effective_base_url())
     try:
@@ -1154,11 +1327,14 @@ async def read_forum_thread_view(req: ThreadViewRequest):
         ) as client:
             resp = await asyncio.wait_for(client.get(target_url, headers=req_headers), timeout=15.0)
             resp.raise_for_status()
+            safety.assert_html_allowed(str(resp.url or target_url), resp.text or "", headers=dict(resp.headers), source_id=conn.id)
             return parse_forum_thread_page(
                 resp.text or "",
                 str(resp.url or target_url),
                 conn,
             )
+    except SafeModeBlockedError:
+        raise
     except HTTPException:
         raise
     except Exception as exc:
@@ -1171,9 +1347,15 @@ async def read_catalog_gallery_detail_route(req: GalleryDetailRequest):
     target_url = (req.url or "").strip()
     if not target_url.startswith(("http://", "https://")):
         raise HTTPException(status_code=400, detail="Valid gallery URL is required")
+    safety = get_content_safety_service()
     conn = find_connector_for_url(target_url)
+    if conn is None:
+        safety.assert_url_allowed(target_url, allow_safe_asset_rescue=True)
+        raise HTTPException(status_code=404, detail="Unknown gallery catalog connector")
     if not isinstance(conn, CatalogDescriptor):
         raise HTTPException(status_code=404, detail="Unknown gallery catalog connector")
+    safety.assert_source_allowed(conn.id, domains=tuple(conn.domains))
+    safety.assert_url_allowed(target_url, source_id=conn.id, allow_safe_asset_rescue=True)
     headers = {**DEFAULT_TRANSPORT_HEADERS, "Accept-Language": "en-US,en;q=0.9"}
     try:
         async with httpx.AsyncClient(
@@ -1186,6 +1368,8 @@ async def read_catalog_gallery_detail_route(req: GalleryDetailRequest):
                 read_catalog_gallery_detail(client, conn, target_url),
                 timeout=15.0,
             )
+    except SafeModeBlockedError:
+        raise
     except HTTPException:
         raise
     except Exception as exc:

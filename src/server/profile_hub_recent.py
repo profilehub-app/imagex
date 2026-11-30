@@ -60,6 +60,7 @@ from .profile_hub_workers import (is_youtube_channel_url, normalize_youtube_chan
     normalize_portal_tube_profile_base_url, normalize_portal_state_profile_base_url)
 from .profile_hub_workers import _extract_window_initials, _extract_yt_initial_data
 from .profile_hub_publication_dates import enrich_publication_dates, enrich_portal_tube_publication_dates
+from .content_safety_service import SafeModeBlockedError, get_content_safety_service
 
 logger = logging.getLogger(__name__)
 
@@ -1563,8 +1564,11 @@ async def read_recent_profile(url, expected_name=None, known_video_urls=(), know
 
 @router.post('/recent')
 async def recent_profile(request: RecentProfileRequest):
+    get_content_safety_service().assert_url_allowed(request.url, allow_safe_asset_rescue=True)
     try:
         return await read_recent_profile(request.url, request.expected_name, request.known_video_urls, request.known_media_urls, page=request.page, sort=request.sort)
+    except SafeModeBlockedError:
+        raise
     except ValueError as error:
         raise HTTPException(422, detail=str(error)) from error
     except (httpx.HTTPError, httpcore.NetworkError, httpcore.ProtocolError, httpcore.TimeoutException,
@@ -1577,6 +1581,7 @@ async def recent_profile(request: RecentProfileRequest):
 @router.post('/recent-stream')
 async def recent_profile_stream(request: RecentProfileRequest):
     """Stream recent profile root immediately and emit incremental batches in the background."""
+    get_content_safety_service().assert_url_allowed(request.url, allow_safe_asset_rescue=True)
     async def events():
         queue = asyncio.Queue(maxsize=32)
 

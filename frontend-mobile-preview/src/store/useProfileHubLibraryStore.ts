@@ -23,7 +23,7 @@ interface PersistedLibrarySnapshot {
 }
 
 function readLocalSnapshot(): PersistedLibrarySnapshot {
-  if (typeof window === 'undefined') {
+  if (typeof window === 'undefined' || (globalThis as any).__imagexSafeModeLocked) {
     return { history: [], liked: [], favorites: [], playlists: [] };
   }
   try {
@@ -45,6 +45,14 @@ function readLocalSnapshot(): PersistedLibrarySnapshot {
 
 function writeLocalSnapshot(snapshot: PersistedLibrarySnapshot): void {
   if (typeof window === 'undefined') return;
+  if ((globalThis as any).__imagexSafeModeLocked) {
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore storage access failures
+    }
+    return;
+  }
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
   } catch {

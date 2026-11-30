@@ -26,6 +26,7 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { toggleAppFullscreen, exitAllFullscreen } from '../../services/desktopService';
 import { translations } from '../../i18n/translations';
 import { VideoHighlight } from '../../types';
@@ -188,6 +189,7 @@ export const ShortsView: React.FC = () => {
   const [sequenceMode, setSequenceMode] = useState<ShortsSequenceMode>('random');
   const [orientationFilter, setOrientationFilter] = useState<ShortsOrientationFilter>('all');
   const [selectedFolder, setSelectedFolder] = useState<string>('');
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
   const [shuffleSeed, setShuffleSeed] = useState<number>(() => Date.now());
   const [autoAdvance, setAutoAdvance] = useState<boolean>(true);
   const [isMuted, setIsMuted] = useState<boolean>(true);
@@ -566,6 +568,23 @@ export const ShortsView: React.FC = () => {
   }, [feedItems, highlightIndexMap]);
 
   // Guard activeIndex within feed boundary and align scroll if catalog shrinks
+  useEffect(() => {
+    if (safeModeEnabled) {
+      const vid = activeVideoRef.current;
+      if (vid) {
+        try {
+          vid.pause();
+          vid.removeAttribute('src');
+          vid.load();
+        } catch {}
+      }
+      setSelectedFolder('');
+      setExpandedCaptionId(null);
+      setActiveIndex(0);
+      setShortsActiveIndex(0);
+    }
+  }, [safeModeEnabled, setShortsActiveIndex]);
+
   useEffect(() => {
     if (feedItems.length > 0 && activeIndex >= feedItems.length) {
       setActiveIndex(feedItems.length - 1);
@@ -1435,7 +1454,7 @@ export const ShortsView: React.FC = () => {
       onMouseMove={resetControlsTimer}
       onTouchMove={resetControlsTimer}
       onTouchStart={resetControlsTimer}
-      className="relative w-full h-full bg-black overflow-hidden flex flex-col select-none"
+      className="media-stage-dark relative w-full h-full bg-black overflow-hidden flex flex-col select-none"
     >
       {/* Ultra-Clean Social Media Top Overlay Bar (TikTok / Reels Style) */}
       <div

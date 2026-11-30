@@ -29,6 +29,7 @@ import {
   useProfileTimelineStore,
 } from '../../../store/useProfileTimelineStore';
 import { useProfileHubLibraryStore } from '../../../store/useProfileHubLibraryStore';
+import { useContentSafetyStore } from '../../../store/useContentSafetyStore';
 import { translations } from '../../../i18n/translations';
 import { handleProxiedImageError } from '../../../services/profileHubImageFallback';
 import {
@@ -42,6 +43,8 @@ import { TimelineWatchSession, TimelineWatchView } from '../timeline/TimelineWat
 import { TimelineLightboxState } from '../timeline/timelineModel';
 import { PhotoLightboxModal } from '../timeline/PhotoLightboxModal';
 import { SourceAvatar } from '../common/SourceAvatar';
+import { SafeModeToggleButton } from '../../common/SafeModeToggleButton';
+import { ContentSafetyBadge, ContentSafetyMenuItem } from '../../common/ContentSafetyMenuItem';
 import { useProfileAvatarStore } from '../../../store/useProfileAvatarStore';
 import { fetchAlbumPhotos } from '../../../services/profileHubApi';
 
@@ -117,6 +120,7 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
   const setPendingCreatorProfileUrl = useProfileTimelineStore((state) => state.setPendingCreatorProfileUrl);
   const pendingLibraryWatchRestore = useProfileTimelineStore((state) => state.pendingLibraryWatchRestore);
   const clearPendingLibraryWatchRestore = useProfileTimelineStore((state) => state.clearPendingLibraryWatchRestore);
+  const safeModeEnabled = useContentSafetyStore((state) => state.enabled);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [favoriteFilter, setFavoriteFilter] = useState<FavoritesMediaFilter>('all');
@@ -148,6 +152,25 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
   useEffect(() => {
     void hydrateLibrary(true);
   }, [hydrateLibrary, mode]);
+
+  useEffect(() => {
+    if (!safeModeEnabled) return;
+    setWatchSession(null);
+    setWatchPlaylistContext(null);
+    setLightbox({
+      isOpen: false,
+      images: [],
+      items: [],
+      currentIndex: 0,
+      title: '',
+      albumUrl: undefined,
+      isLoadingAlbum: false,
+    });
+    setSelectedPlaylistId(null);
+    setEditingPlaylistId(null);
+    setConfirmDeletePlaylistId(null);
+    setSearchQuery('');
+  }, [safeModeEnabled]);
 
   useEffect(() => {
     setWatchSession(null);
@@ -393,18 +416,21 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
           </span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => setNotificationDrawerOpen(true)}
-          className="w-8 h-8 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border-strong)] flex items-center justify-center text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] transition-colors relative shrink-0"
-          title={isEn ? 'Notifications' : 'Notificações'}
-          aria-label={isEn ? `Notifications (${unreadCount} unread)` : `Notificações (${unreadCount} não lidas)`}
-        >
-          <Bell className="w-3.5 h-3.5" />
-          {unreadCount > 0 && (
-            <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-[var(--tl-accent)] ring-2 ring-[var(--tl-surface)]" />
-          )}
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <SafeModeToggleButton variant="mobile" />
+          <button
+            type="button"
+            onClick={() => setNotificationDrawerOpen(true)}
+            className="w-8 h-8 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border-strong)] flex items-center justify-center text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] transition-colors relative shrink-0"
+            title={isEn ? 'Notifications' : 'Notificações'}
+            aria-label={isEn ? `Notifications (${unreadCount} unread)` : `Notificações (${unreadCount} não lidas)`}
+          >
+            <Bell className="w-3.5 h-3.5" />
+            {unreadCount > 0 && (
+              <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-[var(--tl-accent)] ring-2 ring-[var(--tl-surface)]" />
+            )}
+          </button>
+        </div>
       </header>
 
       {watchSession ? (
@@ -490,6 +516,7 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
             </div>
 
             <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              <SafeModeToggleButton variant="toolbar" />
               {mode === 'playlists' && !selectedPlaylist && (
                 <button
                   type="button"
@@ -530,6 +557,12 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
                     <Pencil className="w-3.5 h-3.5" />
                     <span>{t.renamePlaylist}</span>
                   </button>
+                  <ContentSafetyMenuItem
+                    entityType="playlists"
+                    entityId={selectedPlaylist.id}
+                    safetyMeta={(selectedPlaylist as any).contentSafety}
+                    variant="pill"
+                  />
                 </>
               )}
 
@@ -890,6 +923,8 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
                               </>
                             ) : (
                               <>
+                                <ContentSafetyBadge entityType="playlists" entityId={playlist.id} safetyMeta={(playlist as any).contentSafety} />
+                                <ContentSafetyMenuItem entityType="playlists" entityId={playlist.id} safetyMeta={(playlist as any).contentSafety} variant="icon" />
                                 <button
                                   type="button"
                                   onClick={() => {

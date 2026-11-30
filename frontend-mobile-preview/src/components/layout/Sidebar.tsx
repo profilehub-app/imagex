@@ -53,7 +53,7 @@ interface NavSection {
 
 export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseMobile }) => {
   const [collapsed, setCollapsed] = useState(false);
-  const { currentView, navigateToView, albums, videos, trashItems, jobs, logs, settings, updateInfo, dismissedUpdateVersion, setUpdateModalOpen } = useAppStore();
+  const { currentView, navigateToView, albums, videos, trashItems, logs, settings, updateInfo, dismissedUpdateVersion, setUpdateModalOpen } = useAppStore();
   const libraryHistoryCount = useProfileHubLibraryStore((state) => state.history.length);
   const libraryPlaylistsCount = useProfileHubLibraryStore((state) => state.playlists.length);
   const libraryFavoritesCount = useProfileHubLibraryStore((state) => state.favorites.length);
@@ -67,7 +67,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseM
     void hydrateLibrary();
   }, [hydrateLibrary]);
 
-  const activeJobsCount = jobs.filter(j => j.status === 'active').length;
   const errorLogsCount = logs.filter(l => l.level === 'error').length;
 
   const navSections: NavSection[] = [
@@ -79,7 +78,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseM
         { id: 'multi-album' as ViewId, label: t.multiAlbum, icon: Compass, badge: null },
         { id: 'web-video-scraper' as ViewId, label: t.webVideoScraper, icon: Film, badge: null },
         { id: 'batch-queue' as ViewId, label: t.batchProcessor, icon: Layers, badge: null },
-        { id: 'live-monitor' as ViewId, label: t.aiLiveMonitor, icon: Activity, badge: activeJobsCount > 0 ? `${activeJobsCount} ${t.badgeLive || 'LIVE'}` : null, badgeColor: 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' },
       ]
     },
     {
@@ -130,7 +128,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseM
       <div className="p-4 border-b border-border flex items-center justify-between">
         {!collapsed || isMobileOpen ? (
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl overflow-hidden shadow-glow-brand border border-white/10 shrink-0 bg-slate-950 flex items-center justify-center">
+            <div className="w-10 h-10 rounded-xl overflow-hidden shadow-glow-brand border border-border shrink-0 bg-surface-elevated flex items-center justify-center">
               <img
                 src="/app-icon.png"
                 alt="IMAGEX"
@@ -170,7 +168,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseM
           <button
             type="button"
             onClick={() => setUpdateModalOpen(true)}
-            className="w-10 h-10 mx-auto rounded-xl overflow-hidden shadow-glow-brand border border-white/10 relative cursor-pointer block p-0 bg-slate-950"
+            className="w-10 h-10 mx-auto rounded-xl overflow-hidden shadow-glow-brand border border-border relative cursor-pointer block p-0 bg-surface-elevated"
             title={updateAttention ? updateLabel : `IMAGEX v${appVersion}`}
             aria-label={updateAttention ? updateLabel : `IMAGEX v${appVersion}`}
           >
@@ -189,7 +187,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseM
         {isMobileOpen ? (
           <button
             onClick={onCloseMobile}
-            className="md:hidden p-2 rounded-lg text-slate-400 hover:text-white hover:bg-surface-elevated"
+            className="md:hidden p-2 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-surface-elevated"
           >
             <X size={20} />
           </button>

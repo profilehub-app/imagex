@@ -40,6 +40,7 @@ import { formatFileSize } from '../../utils/formatters';
 import { getAlbumMediaSummary, getMediaCategory, getMediaExtension, isVideoMedia, getAnimationVideoUrl } from '../../utils/mediaClassification';
 import { FolderSelectModal } from '../common/FolderSelectModal';
 import { SavedRedirectBadge } from '../common/SavedRedirectBadge';
+import { ContentSafetyBadge, ContentSafetyMenuItem } from '../common/ContentSafetyMenuItem';
 import { CHROMATIC_PALETTE_COLORS, matchesPaletteFuzzy, colorPaletteCache } from '../../services/colorExtractor';
 import { ColorFilterPopover } from '../common/ColorFilterPopover';
 import { ImageItem, Album, ExtractionJob } from '../../types';
@@ -403,7 +404,7 @@ const InlineStreamPlayer: React.FC<{
   );
 
   return (
-    <div className="w-full h-full relative bg-black flex items-center justify-center">
+    <div className="media-stage-dark w-full h-full relative bg-black flex items-center justify-center">
       {hasError ? (
         <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center bg-slate-950/95 z-20 relative">
           <div className="absolute top-1.5 right-2">{topActionButtons}</div>
@@ -1246,7 +1247,7 @@ const AlbumMediaCard: React.FC<{
                         e.stopPropagation();
                         setShowDownloadQualityMenu(false);
                       }}
-                      className="min-w-[24px] min-h-[24px] flex items-center justify-center text-slate-400 hover:text-white rounded-md hover:bg-white/10 transition-colors cursor-pointer"
+                      className="min-w-[24px] min-h-[24px] flex items-center justify-center text-slate-400 hover:text-slate-100 rounded-md hover:bg-white/10 transition-colors cursor-pointer"
                       aria-label={isEn ? 'Close download quality menu' : 'Fechar menu de qualidade de download'}
                     >
                       <X size={12} />
@@ -1995,8 +1996,10 @@ export const AlbumDetailView: React.FC = () => {
             })()}
           </div>
 
-          {/* Quick Utility Actions: Favoritar Álbum, Sincronizar Metadados & Excluir Álbum */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Quick Utility Actions: Favoritar Álbum, Sincronizar Metadados, Segurança & Excluir Álbum */}
+          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+            <ContentSafetyBadge entityType="albums" entityId={album.id} safetyMeta={album.contentSafety} />
+            <ContentSafetyMenuItem entityType="albums" entityId={album.id} safetyMeta={album.contentSafety} variant="pill" />
             {/* Botão Favoritar Álbum */}
             <button
               type="button"
@@ -2141,7 +2144,7 @@ export const AlbumDetailView: React.FC = () => {
               </button>
             )}
           </div>
-        
+
         {/* Dedicated Sync Feedback Banner HUD */}
         {syncBanner && (
           <div className={`mt-3 p-3.5 sm:p-4 rounded-2xl border transition-all flex items-start justify-between gap-3 shadow-lg ${
@@ -2490,7 +2493,7 @@ export const AlbumDetailView: React.FC = () => {
                 <Trash2 size={24} />
               </div>
               <div>
-                <h4 className="font-bold text-base text-white">{isEn ? 'Delete this Album?' : 'Excluir este Álbum?'}</h4>
+                <h4 className="font-bold text-base text-slate-100">{isEn ? 'Delete this Album?' : 'Excluir este Álbum?'}</h4>
                 <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
                   {isEn ? 'Are you sure you want to delete album ' : 'Tem certeza que deseja apagar o álbum '}<span className="font-semibold text-slate-200">"{album.title}"</span>{isEn ? '? It will be moved to app trash.' : '? Ele será movido para a lixeira do app.'}
                 </p>

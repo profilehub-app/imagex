@@ -1,9 +1,17 @@
+import type { NotificationItem } from '../types';
 import type { UpdateCheckResponse } from './realApi';
 
 const LAST_NOTIFIED_KEY = 'imagex_update_notified_version';
 // A brief haptic signal, independent of the operating system's sound setting.
 const UPDATE_VIBRATION_MS = 120;
 let sessionNotifiedVersion: string | null = null;
+
+export function hasServerUpdateNotification(notifications: ReadonlyArray<NotificationItem>, version?: string | null): boolean {
+  if (!version) return false;
+  return notifications.some(
+    (n) => n.category === 'update' && (n.version === version || n.id === `update-${version}`)
+  );
+}
 
 export function updateNeedsAttention(info: UpdateCheckResponse | null, dismissed: string | null): boolean {
   return !!info?.update_available && !!info.latest_version && info.latest_version !== dismissed;

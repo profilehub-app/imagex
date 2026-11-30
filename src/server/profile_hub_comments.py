@@ -27,6 +27,7 @@ from .profile_hub_execution import ExecutionError, https_url
 from .profile_hub_execution_source import YouTubeExecutionSource
 from .profile_hub_comment_sources import html_comment_source
 from .profile_hub_engagement import youtube_page_counts,youtube_reported_comment_total,exact_source_count
+from .content_safety_service import SafeModeBlockedError, get_content_safety_service
 
 router=APIRouter(prefix='/api/profile-hub',tags=['Profile Hub comments'])
 # Technical response/work bounds, explicitly returned as partial when reached.
@@ -176,6 +177,7 @@ def _youtube_records(video_id,html,rpc,stopped,record_limit=None,engagement_only
 
 
 async def read_comments(url,*,engagement_only=False):
+    get_content_safety_service().assert_url_allowed(url,allow_safe_asset_rescue=True)
     try:
         identity=youtube_identity(url)
         html_source=html_comment_source(url) if identity is None else None
@@ -212,6 +214,7 @@ async def read_comments(url,*,engagement_only=False):
                 comments=_group_comments(records,final)
                 if not comments:raise ValueError('comments_invalid_parentage')
                 return {'status':'ready','source_url':final,'comments':comments,'reported_total':counts['comment_count'] if counts['comment_count']!=0 else None,'like_count':counts['like_count'],'complete':False}
+        except SafeModeBlockedError:raise
         except (TimeoutError,httpx.TimeoutException) as exc:raise HTTPException(504,detail={'code':'comments_timeout'}) from exc
         except Exception as exc:raise HTTPException(502,detail={'code':'comments_source_unavailable'}) from exc
     video_id,canonical=identity

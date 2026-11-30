@@ -1,0 +1,524 @@
+"""Self-hosted notifications config, synced feed, subscription store, and Safe Mode guard."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import base64
+import json
+import os
+from pathlib import Path
+import tempfile
+import threading
+from typing import Any
+from urllib.parse import urlsplit
+import uuid
+
+from cryptography.hazmat.primitives.asymmetric import ec
+import httpx
+
+from src.core.runtime_paths import get_app_base_dir
+from .content_safety_service import get_content_safety_service
+from .push_dispatchers import build_external_push_payload, send_ntfy, send_web_push
+from .web_push_crypto import VapidKeyPair, load_or_create_vapid_keys
+
+_FEED_LIMIT = 100
+_VALID_INTERVALS = {15, 30, 60}
+_VALID_LANGUAGES = {"pt-BR", "en-US"}
+_VALID_TYPES = {"info", "success", "warning", "error"}
+_VALID_CATEGORIES = {"creator", "announcement", "update", "local"}
+
+
+def _default_config() -> dict[str, Any]:
+    return {
+        "creatorWatchEnabled": False,
+        "announcementsEnabled": True,
+        "updateAlertsEnabled": True,
+        "creatorWatchIntervalMinutes": 30,
+        "discreetLockScreen": False,
+        "ntfyEnabled": False,
+        "ntfyServerUrl": "",
+        "ntfyTopic": "",
+        "ntfyToken": "",
+        "language": "en-US",
+        "mutedCreators": [],
+    }
+
+
+def _default_state() -> dict[str, Any]:
+    return {
+        "feed": [],
+        "subscriptions": [],
+        "seenAnnouncementIds": [],
+        "announcementsEtag": "",
+        "lastNotifiedAppVersion": "",
+        "creatorWatchBaselines": {},
+        "welcomeAnnouncementNoticeShown": False,
+    }
+
+
+def _normalize_url(url: str) -> str:
+    value = (url or "").strip()
+    parts = urlsplit(value)
+    if parts.scheme in ("http", "https") and parts.netloc:
+        return f"{parts.scheme}://{parts.netloc.lower()}{parts.path.rstrip('/')}" + (
+            f"?{parts.query}" if parts.query else ""
+        )
+    return value.rstrip("/")
+
+
+def _validate_https_url(url: str) -> str:
+    cleaned = (url or "").strip()
+    if not cleaned:
+        return ""
+    parts = urlsplit(cleaned)
+    if parts.scheme != "https" or not parts.netloc:
+        raise ValueError("URL must use https://")
+    return cleaned.rstrip("/")
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".notif_", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    finally:
+        if os.path.exists(tmp_name):
+            try:
+                os.remove(tmp_name)
+            except OSError:
+                pass
+
+
+def _load_json_dict(path: Path, defaults: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(defaults)
+    if not path.exists():
+        return merged
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            merged.update(raw)
+    except Exception:
+        pass
+    return merged
+
+
+class NotificationsService:
+    """Manages local notification settings, synced Notification Center feed, and push channels."""
+
+    def __init__(self, data_dir: Path | None = None):
+        self._lock = threading.RLock()
+        self.data_dir = Path(data_dir) if data_dir is not None else (get_app_base_dir() / "data")
+        self.config_path = self.data_dir / "notifications_config.json"
+        self.state_path = self.data_dir / "notifications_state.json"
+        self.vapid_path = self.data_dir / "vapid_keys.json"
+        self._config = self._sanitize_loaded_config(_load_json_dict(self.config_path, _default_config()))
+        self._state = self._sanitize_loaded_state(_load_json_dict(self.state_path, _default_state()))
+
+    @staticmethod
+    def _sanitize_loaded_config(raw: dict[str, Any]) -> dict[str, Any]:
+        cfg = _default_config()
+        cfg["creatorWatchEnabled"] = bool(raw.get("creatorWatchEnabled", False))
+        cfg["announcementsEnabled"] = bool(raw.get("announcementsEnabled", True))
+        cfg["updateAlertsEnabled"] = bool(raw.get("updateAlertsEnabled", True))
+        interval = raw.get("creatorWatchIntervalMinutes", 30)
+        cfg["creatorWatchIntervalMinutes"] = interval if interval in _VALID_INTERVALS else 30
+        cfg["discreetLockScreen"] = bool(raw.get("discreetLockScreen", False))
+        cfg["ntfyEnabled"] = bool(raw.get("ntfyEnabled", False))
+        try:
+            ntfy_url = _validate_https_url(str(raw.get("ntfyServerUrl") or ""))
+        except ValueError:
+            ntfy_url = ""
+        cfg["ntfyServerUrl"] = ntfy_url or ""
+        cfg["ntfyTopic"] = str(raw.get("ntfyTopic") or "").strip()
+        cfg["ntfyToken"] = str(raw.get("ntfyToken") or "").strip()
+        lang = str(raw.get("language") or "en-US")
+        cfg["language"] = lang if lang in _VALID_LANGUAGES else "en-US"
+        muted = raw.get("mutedCreators")
+        if isinstance(muted, list):
+            cfg["mutedCreators"] = list(dict.fromkeys(_normalize_url(str(u)) for u in muted if str(u).strip()))
+        return cfg
+
+    @staticmethod
+    def _sanitize_loaded_state(raw: dict[str, Any]) -> dict[str, Any]:
+        st = _default_state()
+        if isinstance(raw.get("feed"), list):
+            st["feed"] = [dict(item) for item in raw["feed"] if isinstance(item, dict)][:_FEED_LIMIT]
+        if isinstance(raw.get("subscriptions"), list):
+            st["subscriptions"] = [dict(sub) for sub in raw["subscriptions"] if isinstance(sub, dict)]
+        if isinstance(raw.get("seenAnnouncementIds"), list):
+            st["seenAnnouncementIds"] = [str(x) for x in raw["seenAnnouncementIds"] if str(x).strip()]
+        st["announcementsEtag"] = str(raw.get("announcementsEtag") or "")
+        st["lastNotifiedAppVersion"] = str(raw.get("lastNotifiedAppVersion") or "")
+        if isinstance(raw.get("creatorWatchBaselines"), dict):
+            st["creatorWatchBaselines"] = {
+                str(k): str(v) for k, v in raw["creatorWatchBaselines"].items() if str(k).strip()
+            }
+        st["welcomeAnnouncementNoticeShown"] = bool(raw.get("welcomeAnnouncementNoticeShown", False))
+        return st
+
+    def _save_config(self) -> None:
+        _atomic_write_json(self.config_path, self._config)
+
+    def _save_state(self) -> None:
+        _atomic_write_json(self.state_path, self._state)
+
+    def _is_safe_mode_locked(self, override: bool | None = None) -> bool:
+        if override is not None:
+            return bool(override)
+        try:
+            return bool(get_content_safety_service().is_enabled())
+        except Exception:
+            return False
+
+    def _is_creator_url_nsfw(self, url: str) -> bool:
+        if not url:
+            return False
+        try:
+            return bool(get_content_safety_service().classify_url(url).is_nsfw)
+        except Exception:
+            return False
+
+    def _raw_ntfy_token(self) -> str:
+        with self._lock:
+            return str(self._config.get("ntfyToken") or "")
+
+    def get_vapid_keys(self) -> VapidKeyPair:
+        with self._lock:
+            return load_or_create_vapid_keys(self.vapid_path)
+
+    def get_config(self, safe_mode_enabled: bool | None = None) -> dict[str, Any]:
+        with self._lock:
+            locked = self._is_safe_mode_locked(safe_mode_enabled)
+            muted = list(self._config.get("mutedCreators") or [])
+            if locked:
+                muted = [url for url in muted if not self._is_creator_url_nsfw(url)]
+            return {
+                "creatorWatchEnabled": bool(self._config["creatorWatchEnabled"]),
+                "announcementsEnabled": bool(self._config["announcementsEnabled"]),
+                "updateAlertsEnabled": bool(self._config["updateAlertsEnabled"]),
+                "creatorWatchIntervalMinutes": int(self._config["creatorWatchIntervalMinutes"]),
+                "discreetLockScreen": bool(self._config["discreetLockScreen"]),
+                "ntfyEnabled": bool(self._config["ntfyEnabled"]),
+                "ntfyServerUrl": str(self._config["ntfyServerUrl"]),
+                "ntfyTopic": str(self._config["ntfyTopic"]),
+                "ntfyTokenConfigured": bool(self._config.get("ntfyToken")),
+                "language": str(self._config["language"]),
+                "mutedCreators": muted,
+            }
+
+    def update_config(self, updates: dict[str, Any], safe_mode_enabled: bool | None = None) -> dict[str, Any]:
+        with self._lock:
+            locked = self._is_safe_mode_locked(safe_mode_enabled)
+            for key in ("creatorWatchEnabled", "announcementsEnabled", "updateAlertsEnabled", "discreetLockScreen", "ntfyEnabled"):
+                if key in updates and updates[key] is not None:
+                    self._config[key] = bool(updates[key])
+
+            if "creatorWatchIntervalMinutes" in updates and updates["creatorWatchIntervalMinutes"] is not None:
+                val = int(updates["creatorWatchIntervalMinutes"])
+                if val not in _VALID_INTERVALS:
+                    raise ValueError("creatorWatchIntervalMinutes must be 15, 30, or 60")
+                self._config["creatorWatchIntervalMinutes"] = val
+
+            if "ntfyServerUrl" in updates and updates["ntfyServerUrl"] is not None:
+                validated = _validate_https_url(str(updates["ntfyServerUrl"]))
+                self._config["ntfyServerUrl"] = validated or ""
+
+            if "ntfyTopic" in updates and updates["ntfyTopic"] is not None:
+                topic = str(updates["ntfyTopic"]).strip().strip("/")
+                if "/" in topic:
+                    raise ValueError("ntfyTopic cannot contain '/'")
+                self._config["ntfyTopic"] = topic
+
+            if "ntfyToken" in updates and updates["ntfyToken"] is not None:
+                self._config["ntfyToken"] = str(updates["ntfyToken"]).strip()
+
+            if "language" in updates and updates["language"] is not None:
+                lang = str(updates["language"])
+                if lang not in _VALID_LANGUAGES:
+                    raise ValueError("Unsupported language")
+                self._config["language"] = lang
+
+            if "mutedCreators" in updates and isinstance(updates["mutedCreators"], list):
+                incoming = list(
+                    dict.fromkeys(_normalize_url(str(u)) for u in updates["mutedCreators"] if str(u).strip())
+                )
+                if locked:
+                    preserved_nsfw = [
+                        url for url in self._config.get("mutedCreators", []) if self._is_creator_url_nsfw(url)
+                    ]
+                    incoming = list(dict.fromkeys(preserved_nsfw + incoming))
+                self._config["mutedCreators"] = incoming
+
+            self._save_config()
+            return self.get_config(safe_mode_enabled=locked)
+
+    def toggle_creator_muted(self, creator_url: str, muted: bool, safe_mode_enabled: bool | None = None) -> dict[str, Any]:
+        normalized = _normalize_url(creator_url)
+        if not normalized:
+            raise ValueError("creatorUrl is required")
+        with self._lock:
+            current = list(self._config.get("mutedCreators") or [])
+            if muted:
+                if normalized not in current:
+                    current.append(normalized)
+            else:
+                current = [u for u in current if u != normalized]
+            self._config["mutedCreators"] = current
+            self._save_config()
+            return self.get_config(safe_mode_enabled=safe_mode_enabled)
+
+    def ensure_welcome_announcement_notice(self) -> dict[str, Any] | None:
+        with self._lock:
+            if not self._config.get("announcementsEnabled", True):
+                return None
+            if self._state.get("welcomeAnnouncementNoticeShown"):
+                return None
+
+            is_pt = str(self._config.get("language") or "pt-BR").lower().startswith("pt")
+            item = {
+                "id": f"welcome-announcements-{uuid.uuid4().hex[:8]}",
+                "title": "Avisos do desenvolvedor ativados" if is_pt else "Developer announcements are on",
+                "message": (
+                    "Você recebe avisos ocasionais diretamente no app sem coleta de dados. Clique aqui para desativar em Configurações."
+                    if is_pt
+                    else "You receive occasional release notes directly in the app with zero data collected. Click here to turn them off in Settings."
+                ),
+                "category": "announcement",
+                "type": "info",
+                "linkViewId": "settings",
+                "settingsSection": "notifications",
+                "isNsfw": False,
+            }
+            self._state["welcomeAnnouncementNoticeShown"] = True
+            return self._append_feed_item_locked(item)
+
+    def _append_feed_item_locked(self, item: dict[str, Any]) -> dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        category = str(item.get("category") or "local")
+        if category not in _VALID_CATEGORIES:
+            category = "local"
+        notif_type = str(item.get("type") or "info")
+        if notif_type not in _VALID_TYPES:
+            notif_type = "info"
+
+        entry: dict[str, Any] = {
+            "id": str(item.get("id") or uuid.uuid4().hex[:12]),
+            "title": str(item.get("title") or "ImageX"),
+            "message": str(item.get("message") or ""),
+            "timestamp": str(item.get("timestamp") or now.astimezone().strftime("%H:%M")),
+            "createdAt": str(item.get("createdAt") or now.isoformat()),
+            "type": notif_type,
+            "category": category,
+            "isRead": bool(item.get("isRead", False)),
+            "isNsfw": bool(item.get("isNsfw", False)),
+            "serverManaged": True,
+        }
+        for optional_key in ("linkViewId", "linkAlbumId", "filePath", "actionLabel", "actionUrl", "creatorUrl", "settingsSection", "version"):
+            val = item.get(optional_key)
+            if isinstance(val, str) and val.strip():
+                entry[optional_key] = val.strip()
+
+        feed = [existing for existing in self._state["feed"] if existing.get("id") != entry["id"]]
+        feed.insert(0, entry)
+        self._state["feed"] = feed[:_FEED_LIMIT]
+        self._save_state()
+        return dict(entry)
+
+    def add_notification(self, item: dict[str, Any], dispatch_push: bool = False) -> dict[str, Any]:
+        """Store a notification in the synced local feed (use publish_notification for async push)."""
+        with self._lock:
+            return self._append_feed_item_locked(item)
+
+    async def publish_notification(
+        self,
+        item: dict[str, Any],
+        channel: str = "all",
+        client: httpx.AsyncClient | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Persist a notification to the feed and dispatch external push channels when safe."""
+        stored = self.add_notification(item, dispatch_push=False)
+        dispatch_summary = await self.dispatch_to_channels(stored, channel=channel, client=client)
+        return stored, dispatch_summary
+
+    def get_feed(self, safe_mode_enabled: bool | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            locked = self._is_safe_mode_locked(safe_mode_enabled)
+            items = self._state.get("feed") or []
+            if locked:
+                return [dict(item) for item in items if not item.get("isNsfw")]
+            return [dict(item) for item in items]
+
+    def mark_all_read(self, safe_mode_enabled: bool | None = None) -> int:
+        with self._lock:
+            locked = self._is_safe_mode_locked(safe_mode_enabled)
+            updated = 0
+            for item in self._state.get("feed") or []:
+                if locked and item.get("isNsfw"):
+                    continue
+                if not item.get("isRead"):
+                    item["isRead"] = True
+                    updated += 1
+            if updated:
+                self._save_state()
+            return updated
+
+    def dismiss_notification(self, notification_id: str) -> bool:
+        with self._lock:
+            before = len(self._state.get("feed") or [])
+            self._state["feed"] = [
+                item for item in (self._state.get("feed") or []) if item.get("id") != notification_id
+            ]
+            removed = len(self._state["feed"]) != before
+            if removed:
+                self._save_state()
+            return removed
+
+    def add_subscription(self, subscription: dict[str, Any], device_label: str = "") -> dict[str, Any]:
+        endpoint = str(subscription.get("endpoint") or "").strip()
+        parts = urlsplit(endpoint)
+        keys = subscription.get("keys") if isinstance(subscription.get("keys"), dict) else {}
+        p256dh = str(keys.get("p256dh") or "").strip()
+        auth = str(keys.get("auth") or "").strip()
+        if parts.scheme != "https" or not parts.netloc or parts.username or parts.password or not p256dh or not auth:
+            raise ValueError("Invalid Web Push subscription")
+        try:
+            p256dh_bytes = base64.urlsafe_b64decode(p256dh + "=" * (-len(p256dh) % 4))
+            auth_bytes = base64.urlsafe_b64decode(auth + "=" * (-len(auth) % 4))
+            if len(p256dh_bytes) != 65 or len(auth_bytes) < 16:
+                raise ValueError("Invalid Web Push subscription keys")
+            ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), p256dh_bytes)
+        except Exception as exc:
+            raise ValueError("Invalid Web Push subscription encryption keys") from exc
+
+        record = {
+            "endpoint": endpoint,
+            "keys": {"p256dh": p256dh, "auth": auth},
+            "deviceLabel": (device_label or "Browser").strip()[:80],
+            "createdAt": datetime.now(timezone.utc).isoformat(),
+        }
+        with self._lock:
+            subs = [s for s in (self._state.get("subscriptions") or []) if s.get("endpoint") != endpoint]
+            subs.insert(0, record)
+            self._state["subscriptions"] = subs[:25]
+            self._save_state()
+            return {"endpoint": record["endpoint"], "deviceLabel": record["deviceLabel"], "createdAt": record["createdAt"]}
+
+    def remove_subscription(self, endpoint: str) -> bool:
+        target = (endpoint or "").strip()
+        with self._lock:
+            before = len(self._state.get("subscriptions") or [])
+            self._state["subscriptions"] = [
+                s for s in (self._state.get("subscriptions") or []) if s.get("endpoint") != target
+            ]
+            removed = len(self._state["subscriptions"]) != before
+            if removed:
+                self._save_state()
+            return removed
+
+    def list_subscriptions(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [
+                {
+                    "endpoint": s.get("endpoint", ""),
+                    "deviceLabel": s.get("deviceLabel", "Browser"),
+                    "createdAt": s.get("createdAt", ""),
+                }
+                for s in (self._state.get("subscriptions") or [])
+            ]
+
+    def get_poller_state(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "seenAnnouncementIds": list(self._state.get("seenAnnouncementIds") or []),
+                "announcementsEtag": str(self._state.get("announcementsEtag") or ""),
+                "lastNotifiedAppVersion": str(self._state.get("lastNotifiedAppVersion") or ""),
+                "creatorWatchBaselines": dict(self._state.get("creatorWatchBaselines") or {}),
+            }
+
+    def update_poller_state(self, **updates: Any) -> None:
+        with self._lock:
+            for key in ("seenAnnouncementIds", "announcementsEtag", "lastNotifiedAppVersion", "creatorWatchBaselines"):
+                if key in updates and updates[key] is not None:
+                    self._state[key] = updates[key]
+            self._save_state()
+
+    async def dispatch_to_channels(
+        self,
+        item: dict[str, Any],
+        channel: str = "all",
+        client: httpx.AsyncClient | None = None,
+    ) -> dict[str, Any]:
+        """Dispatch external Web Push and/or ntfy alerts for an item, pruning expired subscriptions."""
+        with self._lock:
+            locked = self._is_safe_mode_locked()
+            if locked and item.get("isNsfw"):
+                return {"webPushSent": 0, "webPushPruned": 0, "ntfySent": False, "skipped": "safe_mode"}
+            discreet = bool(self._config.get("discreetLockScreen", False))
+            language = str(self._config.get("language") or "pt-BR")
+            subscriptions = list(self._state.get("subscriptions") or [])
+            ntfy_enabled = bool(self._config.get("ntfyEnabled", False))
+            ntfy_server = str(self._config.get("ntfyServerUrl") or "")
+            ntfy_topic = str(self._config.get("ntfyTopic") or "")
+            ntfy_token = str(self._config.get("ntfyToken") or "")
+
+        payload = build_external_push_payload(item, discreet=discreet, language=language)
+        web_sent = 0
+        web_pruned = 0
+        ntfy_sent = False
+        errors: list[str] = []
+
+        if channel in ("all", "web_push") and subscriptions:
+            vapid = self.get_vapid_keys()
+            expired_endpoints: list[str] = []
+            for sub in subscriptions:
+                result = await send_web_push(sub, payload, vapid, client=client)
+                if result.ok:
+                    web_sent += 1
+                elif result.expired:
+                    expired_endpoints.append(str(sub.get("endpoint") or ""))
+                elif result.error:
+                    errors.append(result.error)
+            if expired_endpoints:
+                with self._lock:
+                    exp_set = set(expired_endpoints)
+                    self._state["subscriptions"] = [
+                        s for s in (self._state.get("subscriptions") or []) if s.get("endpoint") not in exp_set
+                    ]
+                    self._save_state()
+                web_pruned = len(expired_endpoints)
+
+        if channel in ("all", "ntfy") and (channel == "ntfy" or ntfy_enabled) and ntfy_topic:
+            ntfy_res = await send_ntfy(
+                server_url=ntfy_server,
+                topic=ntfy_topic,
+                title=payload["title"],
+                body=payload["body"],
+                token=ntfy_token or None,
+                client=client,
+            )
+            ntfy_sent = ntfy_res.ok
+            if not ntfy_res.ok and ntfy_res.error:
+                errors.append(ntfy_res.error)
+
+        return {
+            "webPushSent": web_sent,
+            "webPushPruned": web_pruned,
+            "ntfySent": ntfy_sent,
+            "errors": errors,
+        }
+
+
+_service_singleton: NotificationsService | None = None
+_service_lock = threading.Lock()
+
+
+def get_notifications_service() -> NotificationsService:
+    global _service_singleton
+    with _service_lock:
+        if _service_singleton is None:
+            _service_singleton = NotificationsService()
+        return _service_singleton

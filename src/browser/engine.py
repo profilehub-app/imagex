@@ -24,12 +24,14 @@ try:
         get_domain_specific_cookies,
         get_domain_specific_headers,
     )
+    from ..server.content_safety_service import SafeModeBlockedError, get_content_safety_service
 except (ImportError, ValueError):
     from src.core.network_profiles import (
         get_preseeded_domain_cookies,
         get_domain_specific_cookies,
         get_domain_specific_headers,
     )
+    from src.server.content_safety_service import SafeModeBlockedError, get_content_safety_service
 
 logger = logging.getLogger(__name__)
 
@@ -90,10 +92,11 @@ class BrowserEngine:
 
         # Pre-seed universal verification & consent cookies to prevent blocking on cloud datacenters (Render/AWS)
         default_cookies = get_preseeded_domain_cookies()
-        try:
-            await self._context.add_cookies(default_cookies)
-        except Exception:
-            pass
+        if default_cookies:
+            try:
+                await self._context.add_cookies(default_cookies)
+            except Exception:
+                pass
 
         self._main_page = await self._context.new_page()
         self._setup_network_interception(self._main_page)
@@ -167,6 +170,16 @@ class BrowserEngine:
 
     async def dismiss_age_gates_and_popups(self, page: Page):
         """Auto-dismisses verification modals, disclaimers, and inert blockers."""
+        svc = get_content_safety_service()
+        if svc.is_enabled():
+            try:
+                html = await page.content()
+                svc.assert_html_allowed(getattr(page, "url", "") or "", html or "")
+            except SafeModeBlockedError:
+                raise
+            except Exception:
+                pass
+            return
         try:
             clicked = await page.evaluate("""() => {
                 // 1. Generic modalGate unblock & class cleanup
@@ -228,33 +241,37 @@ class BrowserEngine:
 
     async def navigate(self, url: str, wait_until: str = "domcontentloaded") -> bool:
         """Navigates main page to specified URL."""
+        svc = get_content_safety_service()
+        svc.assert_url_allowed(url, allow_safe_asset_rescue=True)
         if not self._main_page:
             await self.start()
 
         # Seed domain-specific verification cookies across all subdomain combinations
-        try:
-            parsed = urlparse(url)
-            netloc = parsed.netloc.lower()
-            parts = netloc.split(".")
-            base_d = ".".join(parts[-2:]) if len(parts) >= 2 else netloc
-            cookies_to_add = []
-            for d in {netloc, f".{netloc}", base_d, f".{base_d}"}:
-                for c_name, c_val in [
-                    ("ageverif_accepted", "T"),
-                    ("age_verified", "1"),
-                    ("over18", "1"),
-                    ("disclaimer_accepted", "1"),
-                    ("has_visited", "1"),
-                ]:
-                    cookies_to_add.append({"name": c_name, "value": c_val, "domain": d, "path": "/"})
-            cookies_to_add.extend(get_domain_specific_cookies(netloc))
-            await self._context.add_cookies(cookies_to_add)
+        if not svc.is_enabled():
+            try:
+                parsed = urlparse(url)
+                netloc = parsed.netloc.lower()
+                parts = netloc.split(".")
+                base_d = ".".join(parts[-2:]) if len(parts) >= 2 else netloc
+                cookies_to_add = []
+                for d in {netloc, f".{netloc}", base_d, f".{base_d}"}:
+                    for c_name, c_val in [
+                        ("ageverif_accepted", "T"),
+                        ("age_verified", "1"),
+                        ("over18", "1"),
+                        ("disclaimer_accepted", "1"),
+                        ("has_visited", "1"),
+                    ]:
+                        cookies_to_add.append({"name": c_name, "value": c_val, "domain": d, "path": "/"})
+                cookies_to_add.extend(get_domain_specific_cookies(netloc))
+                if cookies_to_add:
+                    await self._context.add_cookies(cookies_to_add)
 
-            extra_headers = get_domain_specific_headers(url, netloc)
-            if extra_headers:
-                await self._main_page.set_extra_http_headers(extra_headers)
-        except Exception:
-            pass
+                extra_headers = get_domain_specific_headers(url, netloc)
+                if extra_headers:
+                    await self._main_page.set_extra_http_headers(extra_headers)
+            except Exception:
+                pass
 
         # Block ad networks and ad hijack redirects away from the target domain
         try:
@@ -266,6 +283,10 @@ class BrowserEngine:
                     if any(ad in r_url for ad in ("exoclick", "trafficjunky", "popads", "juicyads", "tsyndicate", "ero-advertising")):
                         await route.abort()
                         return
+                    if svc.is_enabled() and req.is_navigation_request():
+                        if svc.classify_url(req.url, allow_safe_asset_rescue=True).is_nsfw:
+                            await route.abort()
+                            return
                     if req.is_navigation_request():
                         req_netloc = urlparse(req.url).netloc.lower().replace("www.", "")
                         if req_netloc and target_netloc not in req_netloc and req_netloc not in target_netloc and not req.url.startswith("about:"):
@@ -287,6 +308,8 @@ class BrowserEngine:
             await asyncio.sleep(0.3)
             await self.dismiss_age_gates_and_popups(self.main_page)
             return True
+        except SafeModeBlockedError:
+            raise
         except Exception as e:
             logger.warning(f"Navigation error to {url}: {e}")
             return False
@@ -310,6 +333,7 @@ class BrowserEngine:
         Opens link in a background page guarded by semaphore concurrency limiter,
         extracts detail page data, and closes the tab.
         """
+        get_content_safety_service().assert_url_allowed(url, allow_safe_asset_rescue=True)
         if not self._context:
             await self.start()
 

@@ -31,7 +31,7 @@ export const ProfileTabBar: React.FC<ProfileTabBarProps> = ({
             className={`px-5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-all whitespace-nowrap active:scale-95 ${
               isActive
                 ? 'bg-[#7C3AED] text-white shadow-lg shadow-purple-600/30 ring-1 ring-purple-400/30'
-                : 'bg-[#181624] text-slate-300 hover:bg-[#221F33] hover:text-white border border-white/5'
+                : 'bg-surface-elevated text-slate-300 hover:bg-surface-hover hover:text-slate-100 border border-white/5'
             }`}
           >
             {tab.label}

@@ -31,6 +31,7 @@ import { AiEngineSelector } from '../common/AiEngineSelector';
 import { FolderSelectModal } from '../common/FolderSelectModal';
 import { IconBadge } from '../common/IconBadge';
 import { getMediaCategory } from '../../utils/mediaClassification';
+import { resolveSafeDefaultFolder } from '../../utils/safeDefaultFolder';
 
 export const ExtractorView: React.FC = () => {
   const {
@@ -216,7 +217,7 @@ export const ExtractorView: React.FC = () => {
           title: settings.language === 'en-US' ? 'Extraction Started' : 'Extração Iniciada',
           message: (settings.language === 'en-US' ? 'Extraction of "{host}" started in background.' : 'Extração de "{host}" iniciada em segundo plano.').replace('{host}', new URL(targetUrl).hostname),
           type: 'info',
-          linkViewId: 'live-monitor'
+          linkViewId: 'job-history'
         });
 
         backendApi.subscribeToSessionEvents(
@@ -445,7 +446,9 @@ export const ExtractorView: React.FC = () => {
         targetUrl: targetUrl.trim()
       });
     } else {
-      const defaultFolder = isVid ? (settings.defaultVideoFolder || (isEn ? 'Extracted' : 'Extraídos')) : (settings.defaultAlbumFolder || (isEn ? 'General' : 'Geral'));
+      const defaultFolder = isVid
+        ? resolveSafeDefaultFolder({ configured: settings.defaultVideoFolder, visibleFolders: videoFolders, fallback: isEn ? 'Extracted' : 'Extraídos' })
+        : resolveSafeDefaultFolder({ configured: settings.defaultAlbumFolder, visibleFolders: albumFolders, fallback: isEn ? 'General' : 'Geral' });
       handleStartExtraction(targetUrl.trim(), defaultFolder);
     }
   };
@@ -460,7 +463,9 @@ export const ExtractorView: React.FC = () => {
         mode: 'batch'
       });
     } else {
-      const defaultFolder = hasVid ? (settings.defaultVideoFolder || (isEn ? 'Extracted' : 'Extraídos')) : (settings.defaultAlbumFolder || (isEn ? 'General' : 'Geral'));
+      const defaultFolder = hasVid
+        ? resolveSafeDefaultFolder({ configured: settings.defaultVideoFolder, visibleFolders: videoFolders, fallback: isEn ? 'Extracted' : 'Extraídos' })
+        : resolveSafeDefaultFolder({ configured: settings.defaultAlbumFolder, visibleFolders: albumFolders, fallback: isEn ? 'General' : 'Geral' });
       handleBatchExtraction(defaultFolder);
     }
   };
@@ -724,8 +729,8 @@ export const ExtractorView: React.FC = () => {
         }
         currentFolder={
           folderModalMediaType === 'videos'
-            ? (settings.defaultVideoFolder || (isEn ? 'Extracted' : 'Extraídos'))
-            : (settings.defaultAlbumFolder || (isEn ? 'General' : 'Geral'))
+            ? resolveSafeDefaultFolder({ configured: settings.defaultVideoFolder, visibleFolders: videoFolders, fallback: isEn ? 'Extracted' : 'Extraídos' })
+            : resolveSafeDefaultFolder({ configured: settings.defaultAlbumFolder, visibleFolders: albumFolders, fallback: isEn ? 'General' : 'Geral' })
         }
         mediaType={
           folderModalMediaType === 'videos'

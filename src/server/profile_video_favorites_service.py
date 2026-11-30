@@ -53,16 +53,37 @@ def _matches_video(fav: Dict[str, Any], v_id: str, orig_url: str) -> bool:
     return False
 
 
-def load_favorite_videos() -> List[Dict[str, Any]]:
-    """Loads all favorite profile videos from data/favorite_profile_videos.json."""
+def load_favorite_videos(*, include_hidden: bool = False) -> List[Dict[str, Any]]:
+    """Loads favorite profile videos from data/favorite_profile_videos.json."""
     if not FAVORITES_FILE.exists():
         return []
     try:
         with open(FAVORITES_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-            return data if isinstance(data, list) else []
+            items = data if isinstance(data, list) else []
     except Exception:
         return []
+    if include_hidden:
+        return items
+    from .content_safety_service import get_content_safety_service
+    safety = get_content_safety_service()
+    if safety.is_enabled():
+        return [v for v in items if isinstance(v, dict) and not safety.classify_library_item(v).is_nsfw]
+    out: List[Dict[str, Any]] = []
+    for v in items:
+        if not isinstance(v, dict):
+            continue
+        verdict = safety.classify_library_item(v)
+        out.append({
+            **v,
+            "contentSafety": {
+                "isNsfw": bool(verdict.is_nsfw),
+                "override": verdict.explicit_state,
+                "reason": verdict.reason,
+                "source": verdict.source,
+            },
+        })
+    return out
 
 
 def save_favorite_videos(videos: List[Dict[str, Any]]) -> None:
@@ -89,6 +110,8 @@ def toggle_favorite_video(video_data: Dict[str, Any]) -> Dict[str, Any]:
 
     If already favorited, removes it. If not, adds to top of list with complete metadata.
     """
+    from .content_safety_service import SafeModeBlockedError, get_content_safety_service
+
     v_id = _clean_str(video_data.get("id"))
     orig_url = _clean_str(
         video_data.get("originalUrl")
@@ -100,11 +123,17 @@ def toggle_favorite_video(video_data: Dict[str, Any]) -> Dict[str, Any]:
     if not v_id and not orig_url:
         raise ValueError("Video ID or URL is required to favorite")
 
-    videos = load_favorite_videos()
+    safety = get_content_safety_service()
+    videos = load_favorite_videos(include_hidden=True)
     existing_index = next(
         (i for i, v in enumerate(videos) if _matches_video(v, v_id, orig_url)),
         -1,
     )
+    if safety.is_enabled():
+        cand = videos[existing_index] if existing_index >= 0 else video_data
+        if safety.classify_library_item(cand).is_nsfw:
+            safety._emit_blocked_event("favorite_video_nsfw", "favorite_video")
+            raise SafeModeBlockedError("favorite_video_nsfw")
 
     if existing_index >= 0:
         removed = videos.pop(existing_index)
@@ -113,7 +142,7 @@ def toggle_favorite_video(video_data: Dict[str, Any]) -> Dict[str, Any]:
             "favorited": False,
             "id": v_id or removed.get("id"),
             "video": removed,
-            "total": len(videos),
+            "total": len(load_favorite_videos()),
         }
     else:
         # Determine artist name & slug
@@ -163,7 +192,7 @@ def toggle_favorite_video(video_data: Dict[str, Any]) -> Dict[str, Any]:
             "favorited": True,
             "id": canonical_id,
             "video": entry,
-            "total": len(videos),
+            "total": len(load_favorite_videos()),
         }
 
 

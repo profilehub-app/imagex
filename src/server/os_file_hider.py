@@ -1,0 +1,660 @@
+"""Cross-platform OS-level filesystem hiding for Safe Mode.
+
+Supports Windows (Win32 HIDDEN / SYSTEM / NOT_CONTENT_INDEXED attributes), Linux
+(freedesktop `.hidden` directory manifests + `.nomedia` media-indexer markers +
+optional reversible dotfile hiding), and Android (`.nomedia` MediaStore markers +
+reversible dotfile hiding for file managers). Only iOS and unknown platforms act
+as no-ops.
+
+Every state transition is stored cleanly in `osHiddenPaths` keyed by the canonical
+(un-prefixed) path with bitmask flags so writes, moves, and unlocks remain lossless.
+"""
+from __future__ import annotations
+
+import ctypes
+import os
+from pathlib import Path
+import sys
+import threading
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .content_safety_service import ContentSafetyService
+
+FILE_ATTRIBUTE_HIDDEN = 0x02
+FILE_ATTRIBUTE_SYSTEM = 0x04
+FILE_ATTRIBUTE_NOT_CONTENT_INDEXED = 0x2000
+_INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
+
+# POSIX bitmask flags stored inside osHiddenPaths alongside Win32 bits
+POSIX_BIT_HIDDEN_LIST = 0x10000
+POSIX_BIT_NOMEDIA = 0x20000
+POSIX_BIT_DOT_PREFIX = 0x40000
+
+_ATTR_LOCK = threading.RLock()
+
+if sys.platform == "win32":
+    from ctypes import wintypes
+
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _GetFileAttributesW = _kernel32.GetFileAttributesW
+    _GetFileAttributesW.argtypes = [wintypes.LPCWSTR]
+    _GetFileAttributesW.restype = wintypes.DWORD
+    _SetFileAttributesW = _kernel32.SetFileAttributesW
+    _SetFileAttributesW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
+    _SetFileAttributesW.restype = wintypes.BOOL
+else:
+    _GetFileAttributesW = None
+    _SetFileAttributesW = None
+
+
+def get_os_platform_kind() -> str:
+    """Detect runtime OS platform for OS-level file hiding ('windows'|'linux'|'android'|'ios'|'macos'|'unknown')."""
+    if sys.platform == "win32":
+        return "windows"
+    if sys.platform == "ios":
+        return "ios"
+    if (
+        sys.platform == "android"
+        or hasattr(sys, "getandroidapilevel")
+        or bool(os.environ.get("ANDROID_ROOT") or os.environ.get("ANDROID_DATA"))
+        or "com.termux" in os.environ.get("PREFIX", "")
+        or (sys.platform.startswith("linux") and os.path.exists("/system/build.prop"))
+    ):
+        return "android"
+    if sys.platform.startswith("linux"):
+        return "linux"
+    if sys.platform == "darwin":
+        return "macos"
+    return "unknown"
+
+
+def is_os_hiding_supported() -> bool:
+    """Return True on Windows, Linux, and Android; iOS remains excluded."""
+    return get_os_platform_kind() in ("windows", "linux", "android")
+
+
+def get_win_attributes(path: str | Path) -> int | None:
+    if get_os_platform_kind() != "windows" or _GetFileAttributesW is None:
+        return None
+    attrs = int(_GetFileAttributesW(str(path)))
+    if attrs == _INVALID_FILE_ATTRIBUTES:
+        return None
+    return attrs
+
+
+def _set_win_attributes(path: str | Path, attrs: int) -> bool:
+    if get_os_platform_kind() != "windows" or _SetFileAttributesW is None:
+        return False
+    return bool(_SetFileAttributesW(str(path), int(attrs)))
+
+
+def _win_target_bits_for_mode(mode: str) -> int:
+    if mode == "hidden_and_system":
+        return FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED
+    if mode == "hidden_only":
+        return FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED
+    return 0
+
+
+def resolve_existing_os_path(path: str | Path) -> Path:
+    """Return `path` if present on disk, or its reversible `.`-prefixed hidden counterpart."""
+    p = Path(path)
+    if p.exists():
+        return p
+    if p.name and not p.name.startswith("."):
+        dot_leaf = p.with_name("." + p.name)
+        if dot_leaf.exists():
+            return dot_leaf
+    # Also check one parent segment dot-prefixed (e.g., CreatorNSFW/clip.mp4 -> .CreatorNSFW/clip.mp4)
+    parent = p.parent
+    if parent != p and parent.name and not parent.name.startswith("."):
+        dot_parent_leaf = parent.with_name("." + parent.name) / p.name
+        if dot_parent_leaf.exists():
+            return dot_parent_leaf
+        if p.name and not p.name.startswith("."):
+            both_dotted = parent.with_name("." + parent.name) / ("." + p.name)
+            if both_dotted.exists():
+                return both_dotted
+    return p
+
+
+def _add_to_hidden_manifest(parent_dir: Path, entry_name: str) -> int:
+    if not parent_dir.is_dir() or not entry_name:
+        return 0
+    manifest = parent_dir / ".hidden"
+    try:
+        existing_lines = (
+            manifest.read_text(encoding="utf-8").splitlines() if manifest.is_file() else []
+        )
+    except OSError:
+        existing_lines = []
+    if entry_name in existing_lines:
+        return POSIX_BIT_HIDDEN_LIST
+    updated = [*existing_lines, entry_name]
+    try:
+        manifest.write_text("\n".join(updated) + "\n", encoding="utf-8")
+        return POSIX_BIT_HIDDEN_LIST
+    except OSError:
+        return 0
+
+
+def _remove_from_hidden_manifest(parent_dir: Path, entry_name: str) -> bool:
+    manifest = parent_dir / ".hidden"
+    if not manifest.is_file():
+        return False
+    try:
+        lines = manifest.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    if entry_name not in lines:
+        return True
+    remaining = [line for line in lines if line != entry_name and line.strip() != ""]
+    try:
+        if remaining:
+            manifest.write_text("\n".join(remaining) + "\n", encoding="utf-8")
+        else:
+            manifest.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def _ensure_nomedia_marker(target_dir: Path) -> tuple[int, bool]:
+    """Create `.nomedia` in `target_dir`. Returns (POSIX_BIT_NOMEDIA or 0, created_new)."""
+    if not target_dir.is_dir():
+        return 0, False
+    marker = target_dir / ".nomedia"
+    if marker.exists():
+        return 0, False
+    try:
+        marker.write_text("", encoding="utf-8")
+        return POSIX_BIT_NOMEDIA, True
+    except OSError:
+        return 0, False
+
+
+def _remove_nomedia_marker(target_dir: Path) -> bool:
+    marker = target_dir / ".nomedia"
+    if not marker.exists():
+        return True
+    try:
+        marker.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def _apply_dot_prefix(canonical: Path) -> int:
+    if not canonical.name or canonical.name.startswith("."):
+        return 0
+    dot_path = canonical.with_name("." + canonical.name)
+    if dot_path.exists() and not canonical.exists():
+        return POSIX_BIT_DOT_PREFIX
+    if canonical.exists() and not dot_path.exists():
+        try:
+            canonical.rename(dot_path)
+            return POSIX_BIT_DOT_PREFIX
+        except OSError:
+            return 0
+    return 0
+
+
+def _remove_dot_prefix(canonical: Path) -> bool:
+    if not canonical.name or canonical.name.startswith("."):
+        return False
+    dot_path = canonical.with_name("." + canonical.name)
+    if not dot_path.exists():
+        return canonical.exists()
+    if canonical.exists():
+        return False  # Never overwrite conflicting visible file
+    try:
+        dot_path.rename(canonical)
+        return True
+    except OSError:
+        return False
+
+
+def apply_os_hide(path: str | Path, mode: str) -> int:
+    """Apply configured OS attributes/mechanisms to `path`; return bitmask of applied changes."""
+    platform_kind = get_os_platform_kind()
+    if platform_kind == "windows":
+        target_bits = _win_target_bits_for_mode(mode)
+        if not target_bits:
+            return 0
+        with _ATTR_LOCK:
+            cur = get_win_attributes(path)
+            if cur is None:
+                return 0
+            added = target_bits & ~cur
+            if added:
+                if not _set_win_attributes(path, cur | target_bits):
+                    return 0
+            return added
+
+    if platform_kind in ("linux", "android") and mode != "off":
+        p = Path(path)
+        applied = 0
+        with _ATTR_LOCK:
+            cur_p = resolve_existing_os_path(p)
+            if cur_p.is_dir():
+                nomedia_bit, _ = _ensure_nomedia_marker(cur_p)
+                applied |= nomedia_bit
+            if platform_kind == "linux":
+                applied |= _add_to_hidden_manifest(p.parent, p.name)
+            if mode == "hidden_and_system" or (platform_kind == "android" and cur_p.is_file()):
+                applied |= _apply_dot_prefix(p)
+        return applied
+
+    return 0
+
+
+def apply_os_unhide(path: str | Path, added_bits: int) -> bool:
+    """Restore only the OS hiding mechanisms recorded in `added_bits` for `path`."""
+    platform_kind = get_os_platform_kind()
+    bits = int(added_bits or 0)
+    if bits <= 0:
+        return True
+
+    if platform_kind == "windows":
+        with _ATTR_LOCK:
+            cur = get_win_attributes(path)
+            if cur is None:
+                return False
+            new_attrs = cur & ~bits
+            if new_attrs == cur:
+                return True
+            return _set_win_attributes(path, new_attrs)
+
+    if platform_kind in ("linux", "android"):
+        p = Path(path)
+        ok = True
+        with _ATTR_LOCK:
+            if bits & POSIX_BIT_DOT_PREFIX:
+                ok = _remove_dot_prefix(p) and ok
+            if bits & POSIX_BIT_NOMEDIA:
+                dir_target = resolve_existing_os_path(p)
+                if dir_target.is_dir():
+                    ok = _remove_nomedia_marker(dir_target) and ok
+            if bits & POSIX_BIT_HIDDEN_LIST:
+                _remove_from_hidden_manifest(p.parent, p.name)
+        return ok
+
+    return False
+
+
+def clear_os_hidden_before_write(path: str | Path) -> int:
+    """Prepare a possibly hidden path on Windows/Linux/Android before overwriting or moving it."""
+    platform_kind = get_os_platform_kind()
+    if platform_kind == "windows":
+        with _ATTR_LOCK:
+            cur = get_win_attributes(path)
+            if cur is None:
+                return 0
+            strip = cur & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)
+            if not strip:
+                return 0
+            _set_win_attributes(path, cur & ~strip)
+            return strip
+
+    if platform_kind in ("linux", "android"):
+        p = Path(path)
+        cleared = 0
+        with _ATTR_LOCK:
+            if p.name and not p.name.startswith("."):
+                dot_leaf = p.with_name("." + p.name)
+                if dot_leaf.exists() and not p.exists():
+                    try:
+                        dot_leaf.rename(p)
+                        cleared |= POSIX_BIT_DOT_PREFIX
+                    except OSError:
+                        pass
+            if _remove_from_hidden_manifest(p.parent, p.name):
+                cleared |= POSIX_BIT_HIDDEN_LIST
+        return cleared
+
+    return 0
+
+
+def _collect_nsfw_disk_targets(
+    service: ContentSafetyService,
+    *,
+    data_dir: Path,
+    config_dir: Path,
+    albums: list[dict[str, Any]],
+    videos: list[dict[str, Any]],
+    trash_items: list[dict[str, Any]],
+    favorite_profiles: list[dict[str, Any]],
+    creator_folder_map: dict[str, str],
+) -> tuple[set[Path], set[Path], set[Path]]:
+    """Return `(all_targets, keep_canonical_name_targets, nomedia_dir_targets)` with canonical Paths."""
+    targets: set[Path] = set()
+    keep_canonical_name: set[Path] = set()
+    nomedia_dirs: set[Path] = set()
+
+    def _add_path_and_children(canon_dir: Path, *, allow_dotprefix_dir: bool = True) -> None:
+        actual = resolve_existing_os_path(canon_dir)
+        if not actual.exists():
+            return
+        targets.add(canon_dir)
+        if not allow_dotprefix_dir:
+            keep_canonical_name.add(canon_dir)
+        if actual.is_dir():
+            nomedia_dirs.add(canon_dir)
+            try:
+                for child in actual.rglob("*"):
+                    if child.name in (".nomedia", ".hidden"):
+                        continue
+                    rel = child.relative_to(actual)
+                    canon_child = canon_dir / rel
+                    targets.add(canon_child)
+                    if not allow_dotprefix_dir:
+                        keep_canonical_name.add(canon_child)
+                    if child.is_dir():
+                        nomedia_dirs.add(canon_child)
+            except OSError:
+                pass
+
+    videos_dir = data_dir / "videos"
+    thumbs_dir = videos_dir / ".thumbnails"
+
+    # 1. Video folders (scan both canonical and reversibly dot-prefixed NSFW subfolders)
+    if videos_dir.is_dir():
+        try:
+            for sub in videos_dir.iterdir():
+                if not sub.is_dir() or sub.name in (".thumbnails", "__pycache__"):
+                    continue
+                canon_name = sub.name[1:] if sub.name.startswith(".") else sub.name
+                v_folder = service.classify_video_folder(
+                    canon_name,
+                    videos,
+                    creator_folder_map=creator_folder_map,
+                    favorite_profiles=favorite_profiles,
+                )
+                if v_folder.is_nsfw:
+                    _add_path_and_children(videos_dir / canon_name)
+        except OSError:
+            pass
+
+    if thumbs_dir.is_dir():
+        nomedia_dirs.add(thumbs_dir)
+
+    # 2. Individual NSFW videos (including inside mixed folders) and thumbnails
+    for vid in videos or []:
+        if not isinstance(vid, dict):
+            continue
+        if not service.classify_video(vid, creator_folder_map=creator_folder_map).is_nsfw:
+            continue
+        full_p = vid.get("full_path")
+        rel_p = str(vid.get("rel_path") or "").replace("\\", "/")
+        canon_vid = (videos_dir / rel_p) if rel_p else (Path(full_p) if full_p else None)
+        if canon_vid is not None:
+            # Normalize any previously dot-prefixed rel segment back to canonical path
+            if rel_p:
+                parts = [part[1:] if part.startswith(".") and part != ".thumbnails" else part for part in rel_p.split("/")]
+                canon_vid = videos_dir.joinpath(*parts)
+            if resolve_existing_os_path(canon_vid).exists():
+                targets.add(canon_vid)
+        vid_id = str(vid.get("id") or "").strip()
+        if vid_id and thumbs_dir.is_dir():
+            for ext in (".jpg", ".jpeg", ".png", ".webp"):
+                tp = thumbs_dir / f"{vid_id}{ext}"
+                if resolve_existing_os_path(tp).exists():
+                    targets.add(tp)
+
+    # 3. NSFW albums JSON + local album media directories
+    albums_dir = data_dir / "albums"
+    for alb in albums or []:
+        if not isinstance(alb, dict):
+            continue
+        if not service.classify_album(alb).is_nsfw:
+            continue
+        sid = str(alb.get("session_id") or alb.get("album_id") or "").strip()
+        if not sid:
+            continue
+        alb_json = albums_dir / f"{sid}.json"
+        if resolve_existing_os_path(alb_json).exists():
+            targets.add(alb_json)
+        alb_media_dir = albums_dir / sid
+        if resolve_existing_os_path(alb_media_dir).exists():
+            _add_path_and_children(alb_media_dir)
+
+    # 4. NSFW trash items (trashed video files, trashed album files/dirs, thumbnails)
+    trash_videos_dir = data_dir / "trash" / "videos"
+    trash_albums_dir = data_dir / "trash" / "albums"
+    for entry in trash_items or []:
+        if not isinstance(entry, dict):
+            continue
+        if not service.classify_trash_item(entry, trash_albums_dir=trash_albums_dir).is_nsfw:
+            continue
+        meta = entry.get("metadata") if isinstance(entry.get("metadata"), dict) else {}
+        item_type = str(entry.get("type") or "").strip().lower()
+        if item_type == "video":
+            tf = str(meta.get("trash_filename") or "").strip()
+            if tf:
+                vp = trash_videos_dir / tf
+                if resolve_existing_os_path(vp).exists():
+                    targets.add(vp)
+            orig_id = str(meta.get("original_video_id") or "").strip()
+            if orig_id and thumbs_dir.is_dir():
+                for ext in (".jpg", ".jpeg", ".png", ".webp"):
+                    tp = thumbs_dir / f"{orig_id}{ext}"
+                    if resolve_existing_os_path(tp).exists():
+                        targets.add(tp)
+        elif item_type == "album":
+            sid = str(meta.get("session_id") or "").strip()
+            if sid:
+                ap = trash_albums_dir / f"{sid}.json"
+                if resolve_existing_os_path(ap).exists():
+                    targets.add(ap)
+                adir = trash_albums_dir / sid
+                if resolve_existing_os_path(adir).exists():
+                    _add_path_and_children(adir)
+
+    # 5. Media cache directories (keep canonical directory names so SFW caching keeps working)
+    for cache_sub in ("images", "muxed_videos", "animations"):
+        cpath = data_dir / "cache" / cache_sub
+        if cpath.exists():
+            targets.add(cpath)
+            keep_canonical_name.add(cpath)
+            nomedia_dirs.add(cpath)
+
+    # 6. Learned domain knowledge files whose domain is classified NSFW
+    kdir = data_dir / "knowledge"
+    if kdir.is_dir():
+        try:
+            for kfile in kdir.iterdir():
+                if not kfile.is_file() or kfile.name in (".hidden", ".nomedia"):
+                    continue
+                canon_kname = kfile.name[1:] if kfile.name.startswith(".") else kfile.name
+                domain_guess = Path(canon_kname).stem
+                if domain_guess and "." in domain_guess:
+                    if service.classify_url(f"https://{domain_guess}/").is_nsfw:
+                        targets.add(kdir / canon_kname)
+        except OSError:
+            pass
+
+    # 7. Local connector configs (keep canonical filenames so connector_registry stays active when locked)
+    for cfg_name in ("connectors.local.json", "connectors.adapters.local.json"):
+        cfg_file = config_dir / cfg_name
+        if cfg_file.exists():
+            targets.add(cfg_file)
+            keep_canonical_name.add(cfg_file)
+
+    return targets, keep_canonical_name, nomedia_dirs
+
+
+def _posix_desired_bits_for_path(
+    p: Path,
+    *,
+    platform_kind: str,
+    mode: str,
+    is_dir: bool,
+    keep_canonical: bool,
+    has_dotprefix_ancestor: bool,
+    wants_nomedia: bool,
+) -> int:
+    bits = 0
+    if platform_kind == "linux":
+        bits |= POSIX_BIT_HIDDEN_LIST
+    if wants_nomedia and is_dir:
+        bits |= POSIX_BIT_NOMEDIA
+    if not keep_canonical and not has_dotprefix_ancestor:
+        if mode == "hidden_and_system":
+            bits |= POSIX_BIT_DOT_PREFIX
+        elif platform_kind == "android" and not is_dir and not wants_nomedia:
+            # Mixed-folder individual files & Android unindexed items use reversible dotfile hiding
+            bits |= POSIX_BIT_DOT_PREFIX
+    return bits
+
+
+def reconcile_os_hidden_files(
+    service: ContentSafetyService,
+    *,
+    data_dir: Path,
+    config_dir: Path,
+    albums: list[dict[str, Any]],
+    videos: list[dict[str, Any]],
+    trash_items: list[dict[str, Any]],
+    favorite_profiles: list[dict[str, Any]],
+    creator_folder_map: dict[str, str],
+) -> dict[str, int]:
+    """Reconcile OS-level hiding mechanisms across Windows, Linux, and Android in place."""
+    if not is_os_hiding_supported():
+        return {"hidden": 0, "unhidden": 0, "supported": 0}
+
+    platform_kind = get_os_platform_kind()
+    with _ATTR_LOCK:
+        prev_hidden = service.get_os_hidden_paths()
+        mode = service.get_policies().os_file_hiding_mode
+        enabled = service.is_enabled()
+
+        desired_paths: set[Path] = set()
+        keep_canonical_paths: set[Path] = set()
+        nomedia_dirs: set[Path] = set()
+        if enabled and mode != "off":
+            desired_paths, keep_canonical_paths, nomedia_dirs = _collect_nsfw_disk_targets(
+                service,
+                data_dir=Path(data_dir),
+                config_dir=Path(config_dir),
+                albums=albums,
+                videos=videos,
+                trash_items=trash_items,
+                favorite_profiles=favorite_profiles,
+                creator_folder_map=creator_folder_map,
+            )
+
+        # Include `.thumbnails` etc. when POSIX `.nomedia` is desired even if not hidden on Windows
+        if platform_kind in ("linux", "android"):
+            desired_paths = desired_paths | nomedia_dirs
+
+        desired_keys = {str(p.resolve()): p for p in desired_paths}
+        keep_canonical_keys = {str(p.resolve()) for p in keep_canonical_paths}
+        nomedia_keys = {str(p.resolve()) for p in nomedia_dirs}
+
+        if platform_kind == "windows":
+            new_hidden: dict[str, int] = {}
+            unhidden_count = 0
+            hidden_count = 0
+            target_bits = _win_target_bits_for_mode(mode)
+
+            for path_str, old_bits in prev_hidden.items():
+                if path_str not in desired_keys:
+                    if apply_os_unhide(path_str, old_bits):
+                        unhidden_count += 1
+                elif target_bits and (old_bits & ~target_bits):
+                    apply_os_unhide(path_str, old_bits & ~target_bits)
+                    kept = old_bits & target_bits
+                    if kept:
+                        new_hidden[path_str] = kept
+
+            if enabled and mode != "off":
+                for path_str, p_obj in desired_keys.items():
+                    newly_added = apply_os_hide(p_obj, mode)
+                    prior = new_hidden.get(path_str, prev_hidden.get(path_str, 0) & target_bits)
+                    combined = prior | newly_added
+                    if combined > 0:
+                        new_hidden[path_str] = combined
+                        hidden_count += 1
+
+            service.set_os_hidden_paths(new_hidden)
+            return {"hidden": hidden_count, "unhidden": unhidden_count, "supported": 1}
+
+        # POSIX (Linux / Android): unhide shallowest paths first so dot-prefixed dirs unlock before children
+        new_hidden = {}
+        unhidden_count = 0
+        hidden_count = 0
+
+        # Compute desired POSIX bits per key (checking parent directories first for dotprefix inheritance)
+        sorted_desired = sorted(desired_keys.items(), key=lambda kv: len(kv[1].parts))
+        dotprefixed_dirs: set[Path] = set()
+        desired_bits_map: dict[str, int] = {}
+
+        if enabled and mode != "off":
+            for path_str, p_obj in sorted_desired:
+                actual = resolve_existing_os_path(p_obj)
+                is_dir = actual.is_dir()
+                has_dot_anc = any(anc in dotprefixed_dirs for anc in p_obj.parents)
+                bits = _posix_desired_bits_for_path(
+                    p_obj,
+                    platform_kind=platform_kind,
+                    mode=mode,
+                    is_dir=is_dir,
+                    keep_canonical=path_str in keep_canonical_keys or p_obj.name.startswith("."),
+                    has_dotprefix_ancestor=has_dot_anc,
+                    wants_nomedia=path_str in nomedia_keys,
+                )
+                desired_bits_map[path_str] = bits
+                if is_dir and (bits & POSIX_BIT_DOT_PREFIX):
+                    dotprefixed_dirs.add(p_obj)
+
+        # Unhide obsolete paths or stripped bits (parents before children so children live inside restored dir)
+        for path_str, old_bits in sorted(prev_hidden.items(), key=lambda kv: len(Path(kv[0]).parts)):
+            want_bits = desired_bits_map.get(path_str, 0)
+            drop_bits = old_bits & ~want_bits
+            if path_str not in desired_keys:
+                if apply_os_unhide(path_str, old_bits):
+                    unhidden_count += 1
+            else:
+                if drop_bits:
+                    apply_os_unhide(path_str, drop_bits)
+                kept = old_bits & want_bits
+                if kept:
+                    new_hidden[path_str] = kept
+
+        # Apply desired POSIX hiding mechanisms: children/markers BEFORE parent dir dot-prefix rename!
+        if enabled and mode != "off":
+            # Phase A: .hidden manifest and .nomedia inside target directories while canonical paths exist
+            for path_str, p_obj in sorted_desired:
+                want = desired_bits_map.get(path_str, 0)
+                if not want:
+                    continue
+                prior = new_hidden.get(path_str, 0)
+                actual = resolve_existing_os_path(p_obj)
+                if (want & POSIX_BIT_NOMEDIA) and actual.is_dir():
+                    if not (prior & POSIX_BIT_NOMEDIA):
+                        nbit, created_new = _ensure_nomedia_marker(actual)
+                        if created_new:
+                            prior |= nbit
+                if want & POSIX_BIT_HIDDEN_LIST:
+                    # Only write .hidden if parent wasn't dot-prefixed away
+                    if p_obj.parent.exists():
+                        prior |= _add_to_hidden_manifest(p_obj.parent, p_obj.name)
+                if prior:
+                    new_hidden[path_str] = prior
+
+            # Phase B: reversible dot-prefixing deepest-safe or topmost-only (directories without dot-ancestors)
+            for path_str, p_obj in sorted(desired_keys.items(), key=lambda kv: len(kv[1].parts), reverse=True):
+                want = desired_bits_map.get(path_str, 0)
+                if not (want & POSIX_BIT_DOT_PREFIX):
+                    continue
+                prior = new_hidden.get(path_str, 0)
+                dot_bit = _apply_dot_prefix(p_obj)
+                if dot_bit:
+                    prior |= dot_bit
+                    new_hidden[path_str] = prior
+
+            hidden_count = sum(1 for v in new_hidden.values() if v > 0)
+
+        service.set_os_hidden_paths(new_hidden)
+        return {"hidden": hidden_count, "unhidden": unhidden_count, "supported": 1}

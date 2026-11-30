@@ -15,6 +15,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 from selectolax.lexbor import LexborHTMLParser
 
 from .connector_registry import VideoPortalDescriptor
+from .content_safety_service import get_content_safety_service
 from .original_image_resolver import is_placeholder_media_url
 
 
@@ -1815,6 +1816,7 @@ async def browse_video_portal(
     limit: int = 24,
 ):
     """Fetch a paginated browse feed page for any VideoPortalDescriptor."""
+    get_content_safety_service().assert_source_allowed(desc.id, domains=tuple(desc.domains))
     from .timeline_browse_providers import BrowsePageResult
     from .timeline_search_providers import decode_search_cursor, encode_search_cursor
 
@@ -1904,6 +1906,7 @@ async def list_video_portal_directory(
     query: str = "",
 ) -> dict[str, Any]:
     """Fetch paginated categories, channels, artists, or tags directories for a VideoPortal."""
+    get_content_safety_service().assert_source_allowed(desc.id, domains=tuple(desc.domains))
     from .timeline_directory import directory_path, valid_directory_url
 
     dirs = (desc.browse or {}).get("directories") or {}
@@ -1944,6 +1947,9 @@ async def list_video_portal_directory(
 
 
 async def read_portal_category_cover(client, desc: VideoPortalDescriptor, url: str) -> str:
+    safety = get_content_safety_service()
+    safety.assert_source_allowed(desc.id, domains=tuple(desc.domains))
+    safety.assert_url_allowed(url, source_id=desc.id, allow_safe_asset_rescue=True)
     rule = ((desc.browse or {}).get("directories") or {}).get("categories") or {}
     if not rule.get("coverFromEntryPage") or not desc.matches_host(urlsplit(url).hostname or ""):
         return ""
@@ -1969,6 +1975,7 @@ async def search_video_portal(
     options: dict[str, Any] | None = None,
 ):
     """Execute federated search for videos, profiles, and playlists."""
+    get_content_safety_service().assert_source_allowed(desc.id, domains=tuple(desc.domains))
     from urllib.parse import quote, quote_plus
     from .timeline_search_providers import (
         SearchPageResult,

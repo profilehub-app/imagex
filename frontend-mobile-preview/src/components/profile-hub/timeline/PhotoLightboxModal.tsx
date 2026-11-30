@@ -370,7 +370,7 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
     <AppDialog
       titleId="timeline-photo-lightbox-title"
       onClose={onClose}
-      className="fixed inset-0 m-0 h-[100dvh] w-screen max-h-none max-w-none border-0 bg-transparent p-0 text-white"
+      className="media-stage-dark fixed inset-0 m-0 h-[100dvh] w-screen max-h-none max-w-none border-0 bg-transparent p-0 text-white"
     >
     <div
       data-modal="photo-lightbox"

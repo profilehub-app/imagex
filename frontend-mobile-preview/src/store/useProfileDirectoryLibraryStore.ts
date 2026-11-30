@@ -77,11 +77,17 @@ export const useProfileDirectoryLibraryStore = create<LibraryState>((set, get) =
   const favorites = read(FAVORITES_KEY, MAX_PROFILE_FAVORITES);
   const unavailableKeys = new Set([...(history.ok ? [] : [HISTORY_KEY]), ...(favorites.ok ? [] : [FAVORITES_KEY])]);
   let serverAvailable = true;
-  const persist = (key: string, items: ProfileShortcut[]) => deferStorageWrite(key, () => JSON.stringify(items),
-    success => {
-      if (success) unavailableKeys.delete(key); else unavailableKeys.add(key);
-      set({ storageAvailable: unavailableKeys.size === 0 && serverAvailable });
-    });
+  const persist = (key: string, items: ProfileShortcut[]) => {
+    if ((globalThis as any).__imagexSafeModeLocked) {
+      try { localStorage.removeItem(key); } catch {}
+      return;
+    }
+    deferStorageWrite(key, () => JSON.stringify(items),
+      success => {
+        if (success) unavailableKeys.delete(key); else unavailableKeys.add(key);
+        set({ storageAvailable: unavailableKeys.size === 0 && serverAvailable });
+      });
+  };
   const durable = createDurableShortcutSync<ProfileShortcut>({
     journalKey: 'imagex_profile_favorites_sync_v1', endpoint: '/api/profile-hub/favorites',
     identity: item => shortcutKey('profile', item.url), items: () => get().favorites,

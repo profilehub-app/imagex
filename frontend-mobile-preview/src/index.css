@@ -31,11 +31,158 @@
   --bg-surface: #ffffff;
   --bg-surface-elevated: #f1f5f9;
   --bg-surface-hover: #e2e8f0;
-  --border-color: rgba(0, 0, 0, 0.1);
+  --border-color: rgba(15, 23, 42, 0.11);
   --border-focus: #2563eb;
   --text-primary: #0f172a;
   --text-secondary: #475569;
-  --text-muted: #94a3b8;
+  --text-muted: #64748b;
+  --accent-color: #2563eb;
+  /* Inverted semantic neutral channels so Tailwind slate-* utilities adapt cleanly to light surfaces */
+  --neutral-50: 2 6 23;
+  --neutral-100: 15 23 42;
+  --neutral-200: 30 41 59;
+  --neutral-300: 51 65 85;
+  --neutral-400: 71 85 105;
+  --neutral-500: 100 116 139;
+  --neutral-600: 148 163 184;
+  --neutral-700: 203 213 225;
+  --neutral-800: 226 232 240;
+  --neutral-900: 241 245 249;
+  --neutral-950: 248 250 252;
+  /* Accessible blue accent channels for light surfaces while preserving solid primary buttons */
+  --brand-200: 30 64 175;
+  --brand-300: 29 78 216;
+  --brand-400: 37 99 235;
+  --brand-500: 37 99 235;
+  --brand-600: 29 78 216;
+  --brand-700: 30 64 175;
+  color-scheme: light;
+}
+
+.theme-clean-light .glass-panel {
+  background: rgba(255, 255, 255, 0.88);
+  border-color: var(--border-color);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.theme-clean-light .glass-panel-elevated {
+  background: rgba(255, 255, 255, 0.96);
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 10px 30px -12px rgba(15, 23, 42, 0.14), 0 2px 6px -2px rgba(15, 23, 42, 0.06);
+}
+
+.theme-clean-light .shadow-card-elevated {
+  box-shadow: 0 10px 28px -8px rgba(15, 23, 42, 0.14), 0 2px 6px -2px rgba(15, 23, 42, 0.06);
+}
+
+.theme-clean-light .shadow-glow-brand {
+  box-shadow: 0 6px 20px -6px rgba(37, 99, 235, 0.26);
+}
+
+.theme-clean-light .custom-scrollbar {
+  --scrollbar-thumb: rgba(100, 116, 139, 0.45);
+  --scrollbar-track: rgba(226, 232, 240, 0.7);
+}
+
+.theme-clean-light ::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.2);
+}
+
+.theme-clean-light ::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.36);
+}
+
+/* Explicit dark media theater / terminal stage protection inside Clean Light */
+.theme-clean-light .media-stage-dark {
+  --bg-main: #0b0f19;
+  --bg-surface: #111827;
+  --bg-surface-elevated: #162032;
+  --bg-surface-hover: #1e293b;
+  --border-color: rgba(255, 255, 255, 0.12);
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+  --neutral-50: 248 250 252;
+  --neutral-100: 241 245 249;
+  --neutral-200: 226 232 240;
+  --neutral-300: 203 213 225;
+  --neutral-400: 148 163 184;
+  --neutral-500: 100 116 139;
+  --neutral-600: 71 85 105;
+  --neutral-700: 51 65 85;
+  --neutral-800: 30 41 59;
+  --neutral-900: 15 23 42;
+  --neutral-950: 2 6 23;
+  --brand-200: 191 219 254;
+  --brand-300: 147 197 253;
+  --brand-400: 96 165 250;
+  --brand-500: 59 130 246;
+  --brand-600: 37 99 235;
+  color-scheme: dark;
+}
+
+.theme-clean-light .media-stage-dark .glass-panel {
+  background: rgba(17, 24, 39, 0.82);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: none;
+}
+
+.theme-clean-light .media-stage-dark .glass-panel-elevated {
+  background: rgba(22, 32, 50, 0.9);
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 10px 35px -5px rgba(0, 0, 0, 0.5);
+}
+
+/* WCAG AA light-surface accent text tuning (excludes dark media stages & solid gradient CTAs) */
+.theme-clean-light :where(.text-emerald-200, .text-emerald-300, .text-emerald-400):not(.media-stage-dark *):not(.bg-gradient-to-r *) {
+  color: #047857;
+}
+.theme-clean-light :where(.text-rose-200, .text-rose-300, .text-rose-400):not(.media-stage-dark *):not(.bg-gradient-to-r *) {
+  color: #be123c;
+}
+.theme-clean-light :where(.text-red-200, .text-red-300, .text-red-400):not(.media-stage-dark *):not(.bg-gradient-to-r *) {
+  color: #b91c1c;
+}
+.theme-clean-light :where(.text-amber-200, .text-amber-300, .text-amber-400):not(.media-stage-dark *):not(.bg-gradient-to-r *) {
+  color: #b45309;
+}
+.theme-clean-light :where(.text-sky-200, .text-sky-300, .text-sky-400):not(.media-stage-dark *):not(.bg-gradient-to-r *) {
+  color: #0369a1;
+}
+.theme-clean-light :where(.text-cyan-200, .text-cyan-300, .text-cyan-400):not(.media-stage-dark *):not(.bg-gradient-to-r *) {
+  color: #0e7490;
+}
+.theme-clean-light :where(.text-indigo-200, .text-indigo-300, .text-indigo-400):not(.media-stage-dark *):not(.bg-gradient-to-r *) {
+  color: #4338ca;
+}
+.theme-clean-light :where(.text-violet-200, .text-violet-300, .text-violet-400):not(.media-stage-dark *):not(.bg-gradient-to-r *) {
+  color: #6d28d9;
+}
+.theme-clean-light :where(.text-purple-200, .text-purple-300, .text-purple-400):not(.media-stage-dark *):not(.bg-gradient-to-r *) {
+  color: #7e22ce;
+}
+.theme-clean-light :where(.text-fuchsia-200, .text-fuchsia-300, .text-fuchsia-400):not(.media-stage-dark *):not(.bg-gradient-to-r *) {
+  color: #a21caf;
+}
+.theme-clean-light :where(.text-pink-200, .text-pink-300, .text-pink-400):not(.media-stage-dark *):not(.bg-gradient-to-r *) {
+  color: #be185d;
+}
+.theme-clean-light :where(.text-blue-200, .text-blue-300, .text-blue-400):not(.media-stage-dark *):not(.bg-gradient-to-r *) {
+  color: #1d4ed8;
+}
+
+/* Light-surface fallbacks for translucent white borders/fills outside dark media stages */
+.theme-clean-light :where(.border-white\/5, .border-white\/10, .border-white\/15, .border-white\/20):not(.media-stage-dark):not(.media-stage-dark *) {
+  border-color: var(--border-color);
+}
+.theme-clean-light :where(.bg-white\/5):not(.media-stage-dark):not(.media-stage-dark *):not(.bg-gradient-to-r *) {
+  background-color: rgba(15, 23, 42, 0.04);
+}
+.theme-clean-light :where(.bg-white\/10):not(.media-stage-dark):not(.media-stage-dark *):not(.bg-gradient-to-r *) {
+  background-color: rgba(15, 23, 42, 0.07);
+}
+.theme-clean-light :where(.hover\:bg-white\/5:hover, .hover\:bg-white\/10:hover):not(.media-stage-dark):not(.media-stage-dark *) {
+  background-color: rgba(15, 23, 42, 0.08);
 }
 
 /* Theme: Cyber Studio */
@@ -184,6 +331,49 @@ html, body, #root {
   -webkit-backdrop-filter: blur(20px);
   border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow: 0 10px 35px -5px rgba(0, 0, 0, 0.5);
+}
+
+/* Theme-aware Safe Mode surfaces across dark & Clean Light themes */
+.glass-panel.safe-surface-panel,
+.safe-surface-panel {
+  background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
+}
+
+.safe-surface-card {
+  background: color-mix(in srgb, var(--bg-surface-elevated) 72%, transparent);
+}
+
+.safe-surface-subtle {
+  background: color-mix(in srgb, var(--bg-surface-elevated) 48%, transparent);
+}
+
+.safe-surface-hover:hover {
+  background: color-mix(in srgb, var(--bg-surface-elevated) 85%, transparent);
+}
+
+.glass-panel-elevated.safe-surface-modal,
+.safe-surface-modal {
+  background: color-mix(in srgb, var(--bg-surface-elevated) 96%, transparent);
+  border-color: var(--border-color);
+}
+
+.safe-toggle-locked {
+  background: color-mix(in srgb, #10b981 18%, var(--bg-surface));
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+.safe-toggle-locked:hover {
+  background: color-mix(in srgb, #10b981 24%, var(--bg-surface));
+}
+
+.safe-focus-border:hover {
+  border-color: color-mix(in srgb, var(--border-focus) 45%, transparent);
+}
+
+.theme-clean-light .safe-status-badge-locked {
+  background: rgba(16, 185, 129, 0.16);
+  color: #047857;
+  border-color: rgba(5, 150, 105, 0.35);
 }
 
 /* 3D Perspective for Coverflow */
@@ -944,7 +1134,8 @@ input[type="range"] {
 
 /* Tactile spring interactions (individual transform properties keep stacking contexts stable) */
 .cute-press,
-.cute-icon-btn {
+.cute-icon-btn,
+.cute-row-btn {
   translate: 0px 0px;
   rotate: 0deg;
   scale: 1;
@@ -970,7 +1161,8 @@ input[type="range"] {
 
 @media (prefers-reduced-motion: no-preference) {
   .cute-press,
-  .cute-icon-btn {
+  .cute-icon-btn,
+  .cute-row-btn {
     transition:
       background-color 180ms ease-out,
       border-color 180ms ease-out,
@@ -996,6 +1188,20 @@ input[type="range"] {
       scale: 1.05;
     }
 
+    .cute-row-btn:not(:disabled):hover {
+      translate: 0px -2px;
+      scale: 1.012;
+      box-shadow:
+        0 0 12px -2px color-mix(in srgb, var(--border-focus) 34%, transparent),
+        0 6px 26px 0px color-mix(in srgb, var(--border-focus) 20%, transparent);
+    }
+
+    .theme-clean-light .cute-row-btn:not(:disabled):hover {
+      box-shadow:
+        0 0 10px -2px color-mix(in srgb, var(--border-focus) 22%, transparent),
+        0 6px 22px 0px color-mix(in srgb, var(--border-focus) 14%, transparent);
+    }
+
     .group\/back:hover .cute-nudge-left {
       translate: -3px 0px;
     }
@@ -1009,6 +1215,19 @@ input[type="range"] {
       translate: 0px -1.5px;
       rotate: -8deg;
       scale: 1.08;
+    }
+
+    .cute-row-btn:hover .cute-tilt-hop,
+    .cute-header-row:hover .cute-tilt-hop {
+      translate: 0px -2px;
+      rotate: -10deg;
+      scale: 1.14;
+    }
+
+    .cute-row-btn:hover .cute-chevron-hop,
+    .cute-header-row:hover .cute-chevron-hop {
+      translate: 0px 2px;
+      scale: 1.14;
     }
 
     .cute-card-lift {
@@ -1034,9 +1253,15 @@ input[type="range"] {
     translate: 0px 1px;
   }
 
+  .cute-row-btn:not(:disabled):active {
+    scale: 0.985;
+    translate: 0px 1.5px;
+  }
+
   .cute-nudge-left,
   .cute-nudge-ne,
-  .cute-tilt-hop {
+  .cute-tilt-hop,
+  .cute-chevron-hop {
     translate: 0px 0px;
     rotate: 0deg;
     scale: 1;
@@ -1220,10 +1445,13 @@ input[type="range"] {
   .smooth-transition,
   .cute-press,
   .cute-icon-btn,
+  .cute-row-btn,
+  .cute-header-row,
   .cute-card-lift,
   .cute-nudge-left,
   .cute-nudge-ne,
   .cute-tilt-hop,
+  .cute-chevron-hop,
   .heart-pop,
   .cute-halo-pulse,
   .bookmark-boing,

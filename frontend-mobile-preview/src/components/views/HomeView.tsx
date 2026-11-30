@@ -17,6 +17,7 @@ import {
   Flame
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { translations } from '../../i18n/translations';
 import { Album, VideoItem, ViewId } from '../../types';
 import { IconBadge, IconBadgeVariant } from '../common/IconBadge';
@@ -74,6 +75,16 @@ export const HomeView: React.FC = () => {
     return albums.filter(isGifAlbum).length;
   }, [albums]);
 
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+  const visibleAlbums = useMemo(
+    () => (safeModeEnabled ? albums.filter((a) => !a.contentSafety?.isNsfw) : albums),
+    [albums, safeModeEnabled]
+  );
+  const visibleVideos = useMemo(
+    () => (safeModeEnabled ? videos.filter((v) => !v.contentSafety?.isNsfw) : videos),
+    [videos, safeModeEnabled]
+  );
+
   // Combine and sort recent items (albums, videos, and gifs)
   const allRecentItems = useMemo<UnifiedRecentItem[]>(() => {
     const list: UnifiedRecentItem[] = [];
@@ -88,7 +99,7 @@ export const HomeView: React.FC = () => {
     };
 
     // Albums & GIFs
-    albums.forEach(album => {
+    visibleAlbums.forEach(album => {
       const dateStr = album.updatedAt || album.createdAt;
       const parsedTime = parseTime(dateStr);
       const cover = album.coverImage || album.rawCoverImage || album.images?.[0]?.thumbnailUrl || '';
@@ -108,7 +119,7 @@ export const HomeView: React.FC = () => {
     });
 
     // Videos
-    videos.forEach(video => {
+    visibleVideos.forEach(video => {
       const dateStr = video.updatedAt || video.createdAt;
       const parsedTime = parseTime(dateStr);
       list.push({
@@ -125,7 +136,7 @@ export const HomeView: React.FC = () => {
 
     // Sort descending by timestamp with stable tie-breaker
     return list.sort((a, b) => (b.timestamp - a.timestamp) || a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
-  }, [albums, videos, isEn, t.statGifs, t.untitledAlbum, t.untitledVideo]);
+  }, [visibleAlbums, visibleVideos, isEn, t.statGifs, t.untitledAlbum, t.untitledVideo]);
 
   const recentAll = useMemo(() => allRecentItems.slice(0, 18), [allRecentItems]);
   const recentAlbums = useMemo(() => allRecentItems.filter(i => i.type === 'album').slice(0, 18), [allRecentItems]);
@@ -438,7 +449,7 @@ export const HomeView: React.FC = () => {
                 >
                   <div className="space-y-2.5">
                     {/* Media Thumbnail */}
-                    <div className="aspect-video w-full rounded-xl overflow-hidden bg-slate-950/80 flex items-center justify-center border border-border relative group/thumb">
+                    <div className="media-stage-dark aspect-video w-full rounded-xl overflow-hidden bg-slate-950/80 flex items-center justify-center border border-border relative group/thumb">
                       {/* Fallback placeholder background icon always rendered */}
                       <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-600 gap-1 bg-slate-950">
                         {isVideo ? <Film size={24} /> : isGif ? <Zap size={24} className="text-fuchsia-500/50" /> : <Images size={24} />}

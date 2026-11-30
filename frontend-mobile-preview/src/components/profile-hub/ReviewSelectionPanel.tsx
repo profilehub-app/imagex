@@ -1,13 +1,13 @@
 import { useProfileHubPresentation } from '../../services/profileHubPresentation';
 import React, { useState, useRef, useEffect } from 'react';
-import { 
-  ArrowLeft, 
-  MoreHorizontal, 
-  Check, 
-  Folder, 
-  ChevronDown, 
-  Download, 
-  Bookmark, 
+import {
+  ArrowLeft,
+  MoreHorizontal,
+  Check,
+  Folder,
+  ChevronDown,
+  Download,
+  Bookmark,
   Trash2,
   Film,
   Images
@@ -82,13 +82,13 @@ export const ReviewSelectionPanel: React.FC<ReviewSelectionPanelProps> = ({
   const showAlbums = filterTab === 'all' || filterTab === 'albums';
 
   return (
-    <div className="flex flex-col h-full bg-[#100F1A] rounded-2xl md:rounded-3xl border border-white/10 overflow-hidden shadow-2xl">
+    <div className="flex flex-col h-full bg-surface rounded-2xl md:rounded-3xl border border-white/10 overflow-hidden shadow-2xl">
       {/* Header with Back Button */}
-      <div className="px-4 sm:px-6 py-3.5 border-b border-white/10 flex items-center justify-between bg-[#141322]/80 backdrop-blur-md">
+      <div className="px-4 sm:px-6 py-3.5 border-b border-white/10 flex items-center justify-between bg-surface/95 backdrop-blur-md">
         <button
           type="button"
           onClick={onBack}
-          className="flex items-center gap-2 text-xs sm:text-sm font-semibold text-slate-300 hover:text-white transition-colors group"
+          className="flex items-center gap-2 text-xs sm:text-sm font-semibold text-slate-300 hover:text-slate-100 transition-colors group"
         >
           <ArrowLeft size={16} className="group-hover:-translate-x-1 transition-transform" />
           <span>{copy.ui9}</span>
@@ -97,7 +97,7 @@ export const ReviewSelectionPanel: React.FC<ReviewSelectionPanelProps> = ({
         <button
           type="button"
           title={copy.ui73}
-          className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
+          className="p-2 rounded-xl text-slate-400 hover:text-slate-100 hover:bg-white/10 transition-colors"
          disabled>
           <MoreHorizontal size={18} />
         </button>
@@ -107,7 +107,7 @@ export const ReviewSelectionPanel: React.FC<ReviewSelectionPanelProps> = ({
       <div className="flex-1 overflow-y-auto no-scrollbar p-4 sm:p-6 space-y-6">
         {/* Title & Context */}
         <div>
-          <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight">
+          <h2 className="text-xl sm:text-2xl font-black text-slate-100 tracking-tight">
             {copy.ui37}
           </h2>
           <p className="text-xs sm:text-sm text-slate-400 font-medium mt-1">
@@ -123,7 +123,7 @@ export const ReviewSelectionPanel: React.FC<ReviewSelectionPanelProps> = ({
             className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
               filterTab === 'all'
                 ? 'bg-purple-600 text-white shadow-md shadow-purple-600/30'
-                : 'bg-[#181624] text-slate-300 hover:text-white'
+                : 'bg-surface-elevated text-slate-300 hover:text-slate-100'
             }`}
           >
             Todos ({totalItemsCount})
@@ -135,7 +135,7 @@ export const ReviewSelectionPanel: React.FC<ReviewSelectionPanelProps> = ({
             className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
               filterTab === 'videos'
                 ? 'bg-purple-600 text-white shadow-md shadow-purple-600/30'
-                : 'bg-[#181624] text-slate-300 hover:text-white'
+                : 'bg-surface-elevated text-slate-300 hover:text-slate-100'
             }`}
           >
             {copy.ui4} ({selectedVideos.length})
@@ -147,7 +147,7 @@ export const ReviewSelectionPanel: React.FC<ReviewSelectionPanelProps> = ({
             className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
               filterTab === 'albums'
                 ? 'bg-purple-600 text-white shadow-md shadow-purple-600/30'
-                : 'bg-[#181624] text-slate-300 hover:text-white'
+                : 'bg-surface-elevated text-slate-300 hover:text-slate-100'
             }`}
           >
             {copy.ui5} ({selectedAlbums.length})
@@ -156,11 +156,11 @@ export const ReviewSelectionPanel: React.FC<ReviewSelectionPanelProps> = ({
 
         {/* Empty State */}
         {totalItemsCount === 0 && (
-          <div className="text-center py-12 px-4 rounded-2xl bg-[#151322] border border-white/5 space-y-3">
+          <div className="text-center py-12 px-4 rounded-2xl bg-surface-elevated border border-white/5 space-y-3">
             <div className="w-12 h-12 rounded-full bg-purple-500/10 text-purple-400 flex items-center justify-center mx-auto">
               <Bookmark size={24} />
             </div>
-            <h3 className="text-base font-bold text-white">{copy.ui50}</h3>
+            <h3 className="text-base font-bold text-slate-100">{copy.ui50}</h3>
             <p className="text-xs text-slate-400 max-w-xs mx-auto">
               {copy.ui65}
             </p>
@@ -172,7 +172,7 @@ export const ReviewSelectionPanel: React.FC<ReviewSelectionPanelProps> = ({
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
+                <h3 className="text-sm font-bold text-slate-100 flex items-center gap-1.5">
                   <Film size={15} className="text-purple-400" />
                   <span>{copy.ui38}</span>
                 </h3>
@@ -186,7 +186,7 @@ export const ReviewSelectionPanel: React.FC<ReviewSelectionPanelProps> = ({
               {selectedVideos.map(video => (
                 <div
                   key={video.id}
-                  className="p-2.5 sm:p-3 rounded-xl bg-[#171524] border border-white/10 hover:border-purple-500/40 transition-all flex items-center gap-3 group"
+                  className="p-2.5 sm:p-3 rounded-xl bg-surface-elevated border border-white/10 hover:border-purple-500/40 transition-all flex items-center gap-3 group"
                 >
                   {/* Thumbnail */}
                   <div className="relative w-24 sm:w-28 aspect-video rounded-lg overflow-hidden bg-slate-900 shrink-0">
@@ -203,7 +203,7 @@ export const ReviewSelectionPanel: React.FC<ReviewSelectionPanelProps> = ({
 
                   {/* Info */}
                   <div className="min-w-0 flex-1">
-                    <h4 className="text-xs sm:text-sm font-bold text-white truncate leading-tight">
+                    <h4 className="text-xs sm:text-sm font-bold text-slate-100 truncate leading-tight">
                       {video.title || copy.unnamedMedia}
                     </h4>
                     <p className="text-[11px] text-slate-400 mt-1">
@@ -244,7 +244,7 @@ export const ReviewSelectionPanel: React.FC<ReviewSelectionPanelProps> = ({
         {showAlbums && selectedAlbums.length > 0 && (
           <div className="space-y-3 pt-2">
             <div>
-              <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
+              <h3 className="text-sm font-bold text-slate-100 flex items-center gap-1.5">
                 <Images size={15} className="text-purple-400" />
                 <span>{copy.ui39}</span>
               </h3>
@@ -257,7 +257,7 @@ export const ReviewSelectionPanel: React.FC<ReviewSelectionPanelProps> = ({
               {selectedAlbums.map(album => (
                 <div
                   key={album.id}
-                  className="p-2.5 sm:p-3 rounded-xl bg-[#171524] border border-white/10 hover:border-purple-500/40 transition-all flex items-center gap-3 group"
+                  className="p-2.5 sm:p-3 rounded-xl bg-surface-elevated border border-white/10 hover:border-purple-500/40 transition-all flex items-center gap-3 group"
                 >
                   <div className="relative w-24 sm:w-28 aspect-video rounded-lg overflow-hidden bg-slate-900 shrink-0">
                     <img loading="lazy" decoding="async" src={album.thumbnailUrl}
@@ -267,7 +267,7 @@ export const ReviewSelectionPanel: React.FC<ReviewSelectionPanelProps> = ({
                   </div>
 
                   <div className="min-w-0 flex-1">
-                    <h4 className="text-xs sm:text-sm font-bold text-white truncate leading-tight">
+                    <h4 className="text-xs sm:text-sm font-bold text-slate-100 truncate leading-tight">
                       {album.title || copy.unnamedMedia}
                     </h4>
                     <p className="text-[11px] text-slate-400 mt-1">
@@ -313,7 +313,7 @@ export const ReviewSelectionPanel: React.FC<ReviewSelectionPanelProps> = ({
               aria-haspopup="listbox"
               aria-expanded={folderDropdownOpen}
               onClick={() => setFolderDropdownOpen(!folderDropdownOpen)}
-              className="w-full px-3.5 py-3 rounded-xl bg-[#181624] border border-white/10 text-left text-xs sm:text-sm font-medium text-white flex items-center justify-between hover:bg-[#221F33] transition-colors"
+              className="w-full px-3.5 py-3 rounded-xl bg-surface-elevated border border-white/10 text-left text-xs sm:text-sm font-medium text-slate-100 flex items-center justify-between hover:bg-surface-hover transition-colors"
             >
               <div className="flex items-center gap-2 min-w-0">
                 <Folder size={16} className="text-purple-400 shrink-0" />
@@ -323,10 +323,10 @@ export const ReviewSelectionPanel: React.FC<ReviewSelectionPanelProps> = ({
             </button>
 
             {folderDropdownOpen && (
-              <div 
+              <div
                 ref={folderDropdownRef}
                 role="listbox"
-                className="absolute left-0 bottom-full mb-1.5 w-full max-h-64 overflow-y-auto no-scrollbar rounded-xl bg-[#1A1828] border border-white/15 p-1.5 shadow-2xl z-30 animate-in fade-in zoom-in-95 duration-150"
+                className="absolute left-0 bottom-full mb-1.5 w-full max-h-64 overflow-y-auto no-scrollbar rounded-xl bg-surface-elevated border border-white/15 p-1.5 shadow-2xl z-30 animate-in fade-in zoom-in-95 duration-150"
               >
                 {availableFolders.map(folder => (
                   <button
@@ -339,7 +339,7 @@ export const ReviewSelectionPanel: React.FC<ReviewSelectionPanelProps> = ({
                     className={`w-full text-left px-3 py-2 rounded-lg text-xs font-medium flex items-center justify-between ${
                       destinationFolder === folder
                         ? 'bg-purple-600/20 text-purple-300'
-                        : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                        : 'text-slate-300 hover:bg-white/5 hover:text-slate-100'
                     }`}
                   >
                     <span>{folder}</span>
@@ -379,7 +379,7 @@ export const ReviewSelectionPanel: React.FC<ReviewSelectionPanelProps> = ({
               <button
                 type="button"
                 onClick={onDownloadZip}
-                className="w-full py-3 px-4 rounded-xl bg-[#221F33] hover:bg-[#2C2842] border border-white/10 text-white font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 transition-all active:scale-98"
+                className="w-full py-3 px-4 rounded-xl bg-surface-hover hover:bg-[#2C2842] border border-white/10 text-slate-100 font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 transition-all active:scale-98"
               >
                 <Download size={15} />
                 <span>{copy.ui43}</span>

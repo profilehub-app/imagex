@@ -4,6 +4,7 @@ import { toggleAppFullscreen, isAppFullscreen, isDesktopApp, getDesktopFullscree
 import { useAppStore } from '../../store/useAppStore';
 import { translations } from '../../i18n/translations';
 import { updateNeedsAttention } from '../../services/updateAlerts';
+import { SafeModeToggleButton } from '../common/SafeModeToggleButton';
 
 interface TopHeaderProps {
   onOpenMobileMenu?: () => void;
@@ -67,7 +68,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onOpenMobileMenu }) => {
         {onOpenMobileMenu && (
           <button
             onClick={onOpenMobileMenu}
-            className="md:hidden relative p-2 rounded-xl bg-surface-elevated border border-border text-slate-300 hover:text-white shrink-0 active:scale-95 transition-transform"
+            className="md:hidden relative p-2 rounded-xl bg-surface-elevated border border-border text-slate-300 hover:text-slate-100 shrink-0 active:scale-95 transition-transform"
             title={t.navigationMenu || (isEn ? 'Navigation Menu' : 'Menu de Navegação')}
             aria-label={`${t.openMenu || (isEn ? 'Open Menu' : 'Abrir Menu')}${updateAttention ? `: ${translations[settings.language].updater.modalTitle}` : ''}`}
           >
@@ -111,7 +112,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onOpenMobileMenu }) => {
             </span>
             <button
               onClick={() => setActiveAlbumFolder(null)}
-              className="p-0.5 rounded-md hover:bg-white/10 text-slate-400 hover:text-rose-400 transition-colors cursor-pointer ml-0.5"
+              className="p-0.5 rounded-md hover:bg-surface-hover text-slate-400 hover:text-rose-400 transition-colors cursor-pointer ml-0.5"
               title={t.clearFolderFilter || 'Limpar filtro de pasta'}
             >
               <X size={12} />
@@ -136,12 +137,13 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onOpenMobileMenu }) => {
         </button>
       </div>
 
-      {/* Right: Language switch + Fullscreen Toggle + AI Chat & Notification Bell */}
+      {/* Right: Safe Mode + Language switch + Fullscreen Toggle + AI Chat & Notification Bell */}
       <div className="flex items-center gap-2 shrink-0">
+        <SafeModeToggleButton variant="header" />
         {/* Toggle Window Fullscreen / Restore Button */}
         <button
           onClick={() => isDesktopApp() ? toggleDesktopFullscreen() : toggleAppFullscreen(isFullscreen, setIsFullscreen)}
-          className="px-2.5 py-1.5 rounded-xl bg-surface-elevated border border-border text-slate-300 hover:text-white hover:border-brand-500/40 transition-all flex items-center gap-1.5 active:scale-95 shadow-sm cursor-pointer"
+          className="px-2.5 py-1.5 rounded-xl bg-surface-elevated border border-border text-slate-300 hover:text-slate-100 hover:border-brand-500/40 transition-all flex items-center gap-1.5 active:scale-95 shadow-sm cursor-pointer"
           title={
             isFullscreen
               ? (isEn ? "Exit Fullscreen (Esc / F11)" : "Sair da Tela Cheia (Esc / F11)")
@@ -163,7 +165,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onOpenMobileMenu }) => {
         {/* Language Toggle Button */}
         <button
           onClick={() => updateSettings({ language: settings.language === 'en-US' ? 'pt-BR' : 'en-US' })}
-          className="px-2.5 py-1.5 rounded-xl bg-surface-elevated border border-border text-xs font-mono font-bold text-slate-300 hover:text-white hover:border-brand-500/40 transition-all flex items-center gap-1.5 active:scale-95 shadow-sm"
+          className="px-2.5 py-1.5 rounded-xl bg-surface-elevated border border-border text-xs font-mono font-bold text-slate-300 hover:text-slate-100 hover:border-brand-500/40 transition-all flex items-center gap-1.5 active:scale-95 shadow-sm"
           title={settings.language === 'en-US' ? t.switchToPt : t.switchToEn}
           aria-label={t.languageToggle}
         >
@@ -174,7 +176,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onOpenMobileMenu }) => {
         {/* AI Co-Pilot Chat Drawer Trigger */}
         <button
           onClick={() => setAiChatOpen(true)}
-          className="p-2 sm:px-3 sm:py-2 rounded-xl bg-surface-elevated border border-border text-slate-300 hover:text-white hover:border-brand-500/40 relative transition-all shrink-0 active:scale-95 flex items-center gap-1.5 group"
+          className="p-2 sm:px-3 sm:py-2 rounded-xl bg-surface-elevated border border-border text-slate-300 hover:text-slate-100 hover:border-brand-500/40 relative transition-all shrink-0 active:scale-95 flex items-center gap-1.5 group"
           title={t.openAiChat || 'Abrir AI Chat Co-Pilot'}
           aria-label={t.openAiChat || 'Abrir AI Chat Co-Pilot'}
         >

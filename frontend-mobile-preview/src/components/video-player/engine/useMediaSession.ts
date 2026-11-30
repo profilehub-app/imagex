@@ -319,6 +319,33 @@ function clearMediaSession(ms: MediaSession, reg: MediaSessionRegistry, clearedO
 }
 
 /**
+ * Unconditionally clears OS lockscreen MediaMetadata, playbackState, and action handlers.
+ * Used during Safe Mode Lock teardown to leave zero media metadata behind.
+ */
+export function clearAllMediaSessions(): void {
+  const ms = getSafeMediaSession();
+  if (!ms) return;
+  const reg = getRegistry(ms);
+  reg.stack.length = 0;
+  reg.lastOwnerId = null;
+  reg.lastMetadataSig = '';
+  try {
+    ms.metadata = null;
+  } catch {
+    // Safe guard
+  }
+  try {
+    ms.playbackState = 'none';
+  } catch {
+    // Safe guard
+  }
+  for (const action of MANAGED_MEDIA_SESSION_ACTIONS) {
+    setHandlerSafe(ms, action, null);
+  }
+  setHandlerSafe(ms, 'enterpictureinpicture' as MediaSessionAction, null);
+}
+
+/**
  * React hook registering lockscreen metadata, playback state, position state,
  * and hardware media control handlers for the highest-priority active player.
  */

@@ -3,6 +3,8 @@ import { toggleDesktopFullscreen, restoreDesktopWindow, isDesktopApp } from './s
 import React, { useEffect, useState, useRef } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { useAppStore } from './store/useAppStore';
+import { useContentSafetyStore } from './store/useContentSafetyStore';
+import { soundEffects } from './services/soundEffects';
 import { useScrollRestoration } from './hooks/useScrollRestoration';
 import { useProfileHubStore } from './store/useProfileHubStore';
 import { restoreProfileHubLocation } from './services/profileHubRuntime';
@@ -27,6 +29,7 @@ import { VideoPlayerModal } from './components/common/VideoPlayerModal';
 import { FloatingMiniPlayer } from './components/video-player/FloatingMiniPlayer';
 import { PersistentPlayerHost } from './components/video-player/engine/PersistentPlayerHost';
 import { FolderModal } from './components/common/FolderModal';
+import { SafeModePinModal } from './components/common/SafeModePinModal';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { translations } from './i18n/translations';
 import {
@@ -42,7 +45,6 @@ import { MultiAlbumView } from './components/views/MultiAlbumView';
 import { WebVideoScraperView } from './components/views/WebVideoScraperView';
 import { ProfileHubView } from './components/views/ProfileHubView';
 import { BatchQueueView } from './components/views/BatchQueueView';
-import { LiveMonitorView } from './components/views/LiveMonitorView';
 import { GalleryView } from './components/views/GalleryView';
 import { VideosView } from './components/views/VideosView';
 import { ShortsView } from './components/views/ShortsView';
@@ -79,10 +81,19 @@ export const App: React.FC = () => {
     activeAlbumId: state.activeAlbumId,
   })));
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const safetyHydrated = useContentSafetyStore(state => state.hydrated);
+  const safetyHydrate = useContentSafetyStore(state => state.hydrate);
+  const connectSafetyRealtime = useContentSafetyStore(state => state.connectRealtimeSync);
   const profileHubVisited = useRef(false);
   if (currentView === 'profile-hub') profileHubVisited.current = true;
   const mainContainerRef = useRef<HTMLElement | null>(null);
   const hubRouteToken = useProfileHubStore(state => state.routeToken);
+
+  // Boot-first gate: hydrate Content Safety lock & connect cross-tab/SSE realtime sync
+  useEffect(() => {
+    void safetyHydrate();
+    return connectSafetyRealtime();
+  }, [safetyHydrate, connectSafetyRealtime]);
 
   // Unified scroll position retention & seamless restoration across views and tabs
   useScrollRestoration({
@@ -93,9 +104,56 @@ export const App: React.FC = () => {
     contextKey: currentView === 'profile-hub' && hubRouteToken ? `profile-hub:${hubRouteToken}` : undefined,
   });
 
-  // Global safety keyboard listener for F11 and Escape (garante que nunca fique preso em tela cheia)
+  // Global safety keyboard listener for Ctrl/Cmd+Shift+L (Quick Lock), F11 and Escape
   useEffect(() => {
+    const isEditableElement = (el: EventTarget | null): boolean => {
+      if (!el || typeof el !== 'object') return false;
+      const node = el as HTMLElement;
+      const tag = String(node.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (node.isContentEditable) return true;
+      if (typeof node.closest === 'function' && node.closest('[contenteditable="true"]')) return true;
+      return false;
+    };
+
     const handleGlobalKeys = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'l' && !e.repeat) {
+        if (isEditableElement(e.target)) return;
+        const safety = useContentSafetyStore.getState();
+        if (!safety.policies.quickLockShortcutEnabled) return;
+        e.preventDefault();
+        const appState = useAppStore.getState();
+        const lang = appState.settings?.language || 'pt-BR';
+        const copy = translations[lang]?.safeMode || translations['pt-BR'].safeMode;
+        if (!safety.enabled) {
+          soundEffects.click(appState.settings?.soundEnabled);
+          void safety.toggleSafeMode(true).then(res => {
+            if (res.ok) {
+              appState.addNotification({
+                type: 'info',
+                title: copy.lockedToastTitle,
+                message: copy.lockedToastDesc,
+              });
+            }
+          });
+        } else if (safety.pinEnabled) {
+          soundEffects.click(appState.settings?.soundEnabled);
+          safety.openPinModal('unlock');
+        } else {
+          soundEffects.click(appState.settings?.soundEnabled);
+          void safety.toggleSafeMode(false).then(res => {
+            if (res.ok) {
+              appState.addNotification({
+                type: 'success',
+                title: copy.unlockedToastTitle,
+                message: copy.unlockedToastDesc,
+              });
+            }
+          });
+        }
+        return;
+      }
+
       if (e.key === 'F11' && isDesktopApp()) {
         e.preventDefault();
         toggleDesktopFullscreen();
@@ -133,9 +191,12 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('wheel', handleGlobalWheel);
   }, []);
 
-  // Sync initial tab from URL hash on load (e.g. /#/videos, /#/gallery, /#/extractor)
+  // Sync initial tab from URL hash ONLY after Safe Mode state is hydrated
   useEffect(() => {
+    if (!safetyHydrated) return;
+
     const parseHash = () => {
+      const safetyLocked = useContentSafetyStore.getState().enabled;
       const rawHash = window.location.hash.replace('#/', '').replace('#', '').trim();
       const [viewPath, queryString] = rawHash.split('?');
       const hash = (viewPath || '').toLowerCase();
@@ -146,7 +207,27 @@ export const App: React.FC = () => {
         const state = useAppStore.getState();
         const activeTab = state.openTabs.find(tab => tab.id === state.activeTabId);
         if (state.currentView !== 'profile-hub' || activeTab?.viewId !== 'profile-hub') navigateToView('profile-hub');
-        restoreProfileHubLocation(window.location.hash);
+        const targetUrlParam = params.get('url');
+        if (!safetyLocked) {
+          if (targetUrlParam && /^https?:\/\//i.test(targetUrlParam.trim())) {
+            useProfileHubStore.getState().requestProfileOpen(targetUrlParam.trim());
+            window.history.replaceState(null, '', '#/profile-hub');
+          } else {
+            restoreProfileHubLocation(window.location.hash);
+          }
+        } else {
+          window.history.replaceState(null, '', '#/profile-hub');
+        }
+        return;
+      }
+
+      if (hash === 'settings') {
+        const sectionParam = params.get('section');
+        if (sectionParam) {
+          useAppStore.getState().setSettingsFocusSection(sectionParam);
+          window.history.replaceState(null, '', '#/settings');
+        }
+        navigateToView('settings');
         return;
       }
 
@@ -156,7 +237,7 @@ export const App: React.FC = () => {
       }
 
       const validViews = [
-        'home', 'extractor', 'profile-hub', 'multi-album', 'web-video-scraper', 'batch-queue', 'live-monitor', 'gallery',
+        'home', 'extractor', 'profile-hub', 'multi-album', 'web-video-scraper', 'batch-queue', 'gallery',
         'videos', 'shorts', 'trash', 'duplicates', 'domain-patterns', 'job-history',
         'realtime-logs', 'performance-metrics', 'settings', 'timeline-preview',
         'timeline-history', 'timeline-playlists', 'timeline-favorites', 'timeline-liked'
@@ -173,10 +254,11 @@ export const App: React.FC = () => {
       window.removeEventListener('hashchange', parseHash);
       window.removeEventListener('popstate', parseHash);
     };
-  }, [navigateToView]);
+  }, [safetyHydrated, navigateToView]);
 
-  // Update URL hash whenever currentView changes
+  // Update URL hash whenever currentView changes (after Safe Mode hydration settles)
   useEffect(() => {
+    if (!safetyHydrated) return;
     // Parsing a deep link can synchronously navigate before this render's
     // effects finish. Never publish that render's outgoing view over the link.
     if (useAppStore.getState().currentView !== currentView) return;
@@ -188,12 +270,13 @@ export const App: React.FC = () => {
         else window.history.replaceState(null, '', expectedHash);
       }
     }
-  }, [currentView]);
+  }, [safetyHydrated, currentView]);
 
-  // Sync with real backend data on mount
+  // Sync with real backend data ONLY after Safe Mode hydration settles
   useEffect(() => {
+    if (!safetyHydrated) return;
     syncBackendData();
-  }, [syncBackendData]);
+  }, [safetyHydrated, syncBackendData]);
 
   useEffect(() => {
     let active = true;
@@ -217,8 +300,11 @@ export const App: React.FC = () => {
   useEffect(() => {
     const checkWhileVisible = () => {
       const state = useAppStore.getState();
-      if (document.visibilityState === 'visible' && !state.isCheckingUpdate) {
-        void state.checkForUpdates(true, false);
+      if (document.visibilityState === 'visible') {
+        void state.syncServerNotifications();
+        if (!state.isCheckingUpdate) {
+          void state.checkForUpdates(true, false);
+        }
       }
     };
     const timer = window.setInterval(checkWhileVisible, UPDATE_CHECK_INTERVAL_MS);
@@ -229,11 +315,22 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Apply Theme class to document element
+  // Apply Theme class to document element & sync browser chrome theme-color
   useEffect(() => {
     const root = document.documentElement;
     root.classList.remove('theme-dark-slate', 'theme-deep-oled', 'theme-clean-light', 'theme-cyber-studio', 'theme-hub-violet');
     root.classList.add(`theme-${settings.theme}`);
+    const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeColorMeta) {
+      const themeColors: Record<string, string> = {
+        'clean-light': '#f8fafc',
+        'deep-oled': '#000000',
+        'cyber-studio': '#080614',
+        'hub-violet': '#0c0a13',
+        'dark-slate': '#090b11',
+      };
+      themeColorMeta.setAttribute('content', themeColors[settings.theme] || '#090b11');
+    }
   }, [settings.theme]);
 
   const renderActiveView = () => {
@@ -250,8 +347,6 @@ export const App: React.FC = () => {
         return <WebVideoScraperView />;
       case 'batch-queue':
         return <BatchQueueView />;
-      case 'live-monitor':
-        return <LiveMonitorView />;
       case 'gallery':
         return <GalleryView />;
       case 'videos':
@@ -294,6 +389,14 @@ export const App: React.FC = () => {
     currentView === 'timeline-playlists' ||
     currentView === 'timeline-favorites' ||
     currentView === 'timeline-liked';
+
+  if (!safetyHydrated) {
+    return (
+      <div className="flex h-[100dvh] w-full max-w-full bg-background text-slate-100 items-center justify-center overflow-hidden select-none">
+        <div className="w-8 h-8 rounded-full border-2 border-brand-500/30 border-t-brand-500 animate-spin" />
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-[100dvh] w-full max-w-full bg-background text-slate-100 overflow-hidden select-none">
@@ -395,6 +498,7 @@ export const App: React.FC = () => {
         <VideoPlayerModal />
       </ErrorBoundary>
       <FolderModal />
+      <SafeModePinModal />
       <AiChatDrawer />
       <AddToPlaylistModal />
     </div>

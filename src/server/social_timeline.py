@@ -16,6 +16,10 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from playwright.async_api import Error, Page, TimeoutError, async_playwright
 from pydantic import BaseModel, Field
 
+from .content_safety_service import SafeModeBlockedError, get_content_safety_service
+from .content_safety_signals import inspect_platform_item_flags, score_metadata_heuristics
+from .timeline_search_providers import SearchProvider, list_search_providers
+
 
 X_HOME = "https://x.com/home"
 X_EXPLORE = "https://x.com/explore"
@@ -158,6 +162,7 @@ READ_TIMELINE = r"""() => {
       ...author(node, source.handle),
       text: textWithEmoji(owned('[data-testid="tweetText"]')[0]),
       date: stamp?.dateTime || '',
+      isSensitive: Boolean(sensitive),
       photos: unique(media),
       video: cdn(video?.currentSrc || video?.src || video?.getAttribute('src'), ['video.twimg.com'])
         || cdn(video?.querySelector('source')?.src || video?.querySelector('source')?.getAttribute('src'), ['video.twimg.com']),
@@ -235,6 +240,9 @@ READ_TIMELINE = r"""() => {
     const headerBlock = main.querySelector('h2[role="heading"]')?.parentElement?.innerText || '';
     const postsMatch = headerBlock.match(/(\d+(?:[.,]\d+)?\s*(?:[KMB]|mil|mi|bi)?)\s*(?:posts?|tweets?|publica)/i);
     const isFollowing = Boolean(main.querySelector('[data-testid$="-unfollow"]'));
+    const profileSensitive = Boolean(
+      /(?:media|content)\s+(?:that\s+)?may\s+be\s+sensitive/i.test(main.innerText || '')
+    );
     profile = {
       handle: handlePart,
       name: displayName,
@@ -242,6 +250,7 @@ READ_TIMELINE = r"""() => {
       banner: bannerUrl,
       verified,
       isFollowing,
+      isSensitive: profileSensitive,
       bio: value(main, '[data-testid="UserDescription"]'),
       location: value(main, '[data-testid="UserLocation"]'),
       website: value(main, '[data-testid="UserUrl"]'),
@@ -277,6 +286,8 @@ class Feed:
     background_only: bool = False
     ready: bool = False
     seen: set[str] = field(default_factory=set)
+    sensitive_ids: set[str] = field(default_factory=set)
+    listener_attached: bool = False
     # Keep the last batch for idempotent retries of a request that reached the browser.
     offset: int = 0
     batch: dict | None = None
@@ -336,10 +347,70 @@ class SocialTimeline:
         self.context = None
         self.feeds.clear()
 
+    @property
+    def _feed_source(self) -> SearchProvider | None:
+        return next((
+            source for source in list_search_providers()
+            if source.capabilities.supports_live_connector
+        ), None)
+
+    @property
+    def _feed_source_id(self) -> str:
+        provider = self._feed_source
+        return provider.capabilities.source_id if provider else ""
+
+    @property
+    def _feed_origin(self) -> str:
+        from .integrated_sources_service import get_builtin_source
+
+        source = get_builtin_source(self._feed_source_id)
+        return str(source["originUrl"]).rstrip("/") if source else ""
+
+    def _attach_safety_response_listener(self, feed: Feed) -> None:
+        if feed.listener_attached:
+            return
+        feed.listener_attached = True
+
+        async def inspect_response(response):
+            if urlsplit(response.url).netloc != urlsplit(self._feed_origin).netloc:
+                return
+            if "json" not in response.headers.get("content-type", "").lower():
+                return
+            try:
+                pending = [await response.json()]
+            except Exception:
+                return
+            while pending:
+                node = pending.pop()
+                if isinstance(node, list):
+                    pending.extend(node)
+                elif isinstance(node, dict):
+                    pending.extend(node.values())
+                    payload = node.get("legacy")
+                    item = payload if isinstance(payload, dict) else node
+                    item_id = str(node.get("id") or node.get("rest_id") or item.get("id_str") or "").strip()
+                    if item_id and inspect_platform_item_flags(item)[0]:
+                        feed.sensitive_ids.add(item_id)
+
+        feed.page.on("response", inspect_response)
+
     async def open_feed(self, feed: Feed):
+        source_id = self._feed_source_id
+        origin = self._feed_origin
+        safety = get_content_safety_service()
+        if safety.is_enabled():
+            safety.assert_source_allowed(source_id)
+            if feed.scope == "profile" and feed.handle:
+                if safety.classify_creator({"handle": feed.handle, "source": source_id, "url": f"{origin}/{feed.handle}"}).is_nsfw:
+                    raise SafeModeBlockedError("creator_override")
+        self._attach_safety_response_listener(feed)
         page = feed.page
+        async def open_target(url: str, **options):
+            safety.assert_url_allowed(url, source_id=source_id)
+            return await page.goto(url, **options)
+
         if feed.scope == "post":
-            await page.goto(
+            await open_target(
                 f"https://x.com/{feed.handle}/status/{feed.post_id}",
                 wait_until="domcontentloaded",
                 timeout=15000,
@@ -373,6 +444,7 @@ class SocialTimeline:
         return True
 
     async def read_batch(self, feed: Feed, advance: bool):
+        source_id = self._feed_source_id
         page = feed.page
         is_search_people = feed.scope == "search" and feed.search_tab == "people"
         items_key = "accounts" if (feed.scope == "accounts" or is_search_people) else "posts"
@@ -412,6 +484,8 @@ class SocialTimeline:
             if source.path.startswith(("/i/flow/login", "/login")):
                 feed.ready = False
                 return "login_required", 0
+            safety = get_content_safety_service()
+            safe_locked = safety.is_enabled()
             snapshot = await page.evaluate(READ_TIMELINE)
             if snapshot.get("profile"):
                 prof = snapshot["profile"]
@@ -422,21 +496,42 @@ class SocialTimeline:
                     }
                 else:
                     last_profile = prof
+            if safe_locked and (last_profile and last_profile.get("isSensitive")):
+                last_profile = None
+                return "ok", 0
             for tr in snapshot.get("trends") or []:
                 topic = (tr or {}).get("topic")
+                if safe_locked and topic and score_metadata_heuristics(title=str(topic))[0]:
+                    continue
                 if topic and topic.lower() not in trend_map:
                     trend_map[topic.lower()] = tr
             for rp in snapshot.get("relevantPeople") or []:
+                if safe_locked and safety.classify_creator({**(rp or {}), "source": source_id}).is_nsfw:
+                    continue
                 h = ((rp or {}).get("handle") or "").lower()
                 if h and h not in relevant_map:
                     relevant_map[h] = rp
             if feed.scope == "search" and feed.search_tab == "top":
                 for rp in snapshot.get("accounts") or []:
+                    if safe_locked and safety.classify_creator({**(rp or {}), "source": source_id}).is_nsfw:
+                        continue
                     h = ((rp or {}).get("handle") or "").lower()
                     if h and h not in relevant_map:
                         relevant_map[h] = rp
             added = 0
             for raw_item in snapshot[items_key]:
+                if safe_locked:
+                    if items_key == "accounts":
+                        if safety.classify_creator({**raw_item, "source": source_id}).is_nsfw:
+                            continue
+                    else:
+                        tid_str = str(raw_item.get("id") or "")
+                        if (
+                            raw_item.get("isSensitive")
+                            or tid_str in feed.sensitive_ids
+                            or safety.classify_library_item({**raw_item, "platform": source_id}).is_nsfw
+                        ):
+                            continue
                 item = (
                     {**raw_item, "isFollowing": raw_item.get("isFollowing", True)}
                     if feed.scope in ("following", "accounts")
@@ -603,6 +698,14 @@ def social_timeline_router(service: SocialTimeline) -> APIRouter:
             query.searchQuery = query.searchQuery.strip()
             if not query.searchQuery:
                 raise HTTPException(422, "invalid_search")
+        safety = get_content_safety_service()
+        source_id = service._feed_source_id
+        origin = service._feed_origin
+        if safety.is_enabled():
+            safety.assert_source_allowed(source_id)
+            if query.scope == "profile" and query.handle:
+                if safety.classify_creator({"handle": query.handle, "source": source_id, "url": f"{origin}/{query.handle}"}).is_nsfw:
+                    raise SafeModeBlockedError("creator_override")
         response.headers["Cache-Control"] = "no-store"
         try:
             return await service.batch(query, offset)

@@ -12,6 +12,8 @@ import {
 import { TimelineCreator, resolveCreatorHandle, resolveTimelinePlatform } from './timelineModel';
 import { getDynamicSourceLabel, getSourceCapabilities } from './timelineSourceCapabilities';
 import { SourceAvatar } from '../common/SourceAvatar';
+import { ContentSafetyBadge, ContentSafetyMenuItem } from '../../common/ContentSafetyMenuItem';
+import { CreatorNotificationBell } from '../../common/CreatorNotificationBell';
 import { useResolvedAvatar } from '../../../store/useProfileAvatarStore';
 import { useProfileTimelineStore } from '../../../store/useProfileTimelineStore';
 import { useAppStore } from '../../../store/useAppStore';
@@ -247,9 +249,12 @@ export const AdaptiveProfileHeader: React.FC<AdaptiveProfileHeaderProps> = ({
             </div>
 
             <div className="space-y-0.5 flex-1 min-w-0 pb-1">
-              <h3 data-profile-creator-name={creator.name} className="text-base font-black text-[var(--tl-text-primary)] truncate">
-                {creatorName}
-              </h3>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <h3 data-profile-creator-name={creator.name} className="text-base font-black text-[var(--tl-text-primary)] truncate">
+                  {creatorName}
+                </h3>
+                <ContentSafetyBadge entityType="creators" entityId={creator.profileUrl || creator.id} safetyMeta={(creator as any).contentSafety} />
+              </div>
               {cleanHandle && (
                 <p className="text-[11px] font-semibold text-[var(--tl-accent-text)] font-mono truncate">
                   {cleanHandle}
@@ -316,6 +321,18 @@ export const AdaptiveProfileHeader: React.FC<AdaptiveProfileHeaderProps> = ({
               </button>
             )}
 
+            <ContentSafetyMenuItem
+              entityType="creators"
+              entityId={creator.profileUrl || creator.id}
+              safetyMeta={(creator as any).contentSafety}
+              variant="pill"
+            />
+            <CreatorNotificationBell
+              creatorUrl={creator.profileUrl}
+              source={site}
+              active={isFollowing}
+              variant="pill"
+            />
             <button
               onClick={handleShare}
               className="cute-press p-2 rounded-xl bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)] transition-colors"

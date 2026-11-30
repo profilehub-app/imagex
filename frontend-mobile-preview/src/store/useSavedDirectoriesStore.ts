@@ -25,7 +25,15 @@ export const useSavedDirectoriesStore = create<{
 }>((set, get) => {
   let localAvailable = initial.available;
   let serverAvailable = true;
-  const persist = (items: SavedDirectory[]) => { set({ items }); deferStorageWrite(KEY, () => JSON.stringify(items), available => { localAvailable = available; set({ available: available && serverAvailable }); }); flushStorageWrite(KEY); };
+  const persist = (items: SavedDirectory[]) => {
+    set({ items });
+    if ((globalThis as any).__imagexSafeModeLocked) {
+      try { localStorage.removeItem(KEY); } catch {}
+      return;
+    }
+    deferStorageWrite(KEY, () => JSON.stringify(items), available => { localAvailable = available; set({ available: available && serverAvailable }); });
+    flushStorageWrite(KEY);
+  };
   const durable = createDurableShortcutSync<SavedDirectory>({
     journalKey: 'imagex_saved_directories_sync_v1', endpoint: '/api/profile-hub/saved-directories',
     identity: item => item.id, items: () => get().items, apply: persist,

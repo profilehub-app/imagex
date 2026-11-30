@@ -6,6 +6,7 @@ import { IconBadge } from './IconBadge';
 import { ModalPortal } from './ModalPortal';
 import { AppDialog } from './AppDialog';
 import { validGalleryDestination, validVideoDestination } from '../../services/destinationValidation';
+import { resolveSafeDefaultFolder } from '../../utils/safeDefaultFolder';
 
 interface FolderSelectModalProps {
   isOpen: boolean;
@@ -45,7 +46,14 @@ export const FolderSelectModal: React.FC<FolderSelectModalProps> = ({
   const modalTitle = title || t.defaultTitle;
   const initialMediaType = (mediaType || type || 'album') as 'video' | 'album';
   const defaultFallbackFolder = initialMediaType === 'video' ? (tCommon.defaultVideoFolder || 'Extracted') : (tCommon.defaultAlbumFolder || 'General');
-  const initialFolder = currentFolder || defaultFolder || defaultFallbackFolder;
+  const visibleStoreFolders = initialMediaType === 'video' ? (videoFolders || []) : (albumFolders || []);
+  const safeCurrentFolder = currentFolder
+    ? resolveSafeDefaultFolder({ configured: currentFolder, visibleFolders: visibleStoreFolders, fallback: defaultFallbackFolder })
+    : undefined;
+  const safeDefaultProp = defaultFolder
+    ? resolveSafeDefaultFolder({ configured: defaultFolder, visibleFolders: visibleStoreFolders, fallback: defaultFallbackFolder })
+    : undefined;
+  const initialFolder = safeCurrentFolder || safeDefaultProp || defaultFallbackFolder;
   const [selectedFolder, setSelectedFolder] = useState<string>(initialFolder);
   const [newFolderName, setNewFolderName] = useState('');
   const [createdFolders, setCreatedFolders] = useState<string[]>([]);
@@ -56,20 +64,20 @@ export const FolderSelectModal: React.FC<FolderSelectModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      setSelectedFolder(currentFolder || defaultFolder || defaultFallbackFolder);
+      setSelectedFolder(safeCurrentFolder || safeDefaultProp || defaultFallbackFolder);
       setIsCreatingNew(false);
       setNewFolderName('');
       setDestinationError('');
     }
-  }, [isOpen, currentFolder, defaultFolder, defaultFallbackFolder]);
+  }, [isOpen, safeCurrentFolder, safeDefaultProp, defaultFallbackFolder]);
 
   if (!isOpen) return null;
 
   // Clean and deduplicate folders list including pre-suggested/current folder, store folders, and newly created folders
   const storeFolders = (initialMediaType === 'video' ? (videoFolders || []) : (albumFolders || [])).map(f => f.name);
   const folders = Array.from(new Set([
-    ...(currentFolder ? [currentFolder.trim()] : []),
-    ...(defaultFolder ? [defaultFolder.trim()] : []),
+    ...(safeCurrentFolder ? [safeCurrentFolder.trim()] : []),
+    ...(safeDefaultProp ? [safeDefaultProp.trim()] : []),
     defaultFallbackFolder,
     ...(existingFolders || []).filter(Boolean),
     ...storeFolders.filter(Boolean),

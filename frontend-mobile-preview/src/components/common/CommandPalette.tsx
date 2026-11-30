@@ -3,7 +3,6 @@ import {
   Search,
   Zap,
   FolderHeart,
-  Activity,
   Copy,
   Terminal,
   BarChart3,
@@ -17,6 +16,7 @@ import {
   Video
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { translations } from '../../i18n/translations';
 import {
   getModalAnimationClass,
@@ -41,6 +41,14 @@ export const CommandPalette: React.FC = () => {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const resultsContainerRef = useRef<HTMLDivElement>(null);
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+
+  useEffect(() => {
+    if (safeModeEnabled) {
+      setQuery('');
+      setSelectedIndex(0);
+    }
+  }, [safeModeEnabled]);
 
   const {
     commandPaletteOpen,
@@ -66,7 +74,6 @@ export const CommandPalette: React.FC = () => {
     { label: t.goToWebVideoScraper, viewId: 'web-video-scraper' as ViewId, icon: Film },
     { label: t.goToGallery, viewId: 'gallery' as ViewId, icon: FolderHeart },
     { label: t.goToVideos, viewId: 'videos' as ViewId, icon: Film },
-    { label: t.goToLiveMonitor, viewId: 'live-monitor' as ViewId, icon: Activity },
     { label: t.goToDuplicates, viewId: 'duplicates' as ViewId, icon: Copy },
     { label: t.goToDomainPatterns, viewId: 'domain-patterns' as ViewId, icon: BookOpen },
     { label: t.goToRealtimeLogs, viewId: 'realtime-logs' as ViewId, icon: Terminal },
@@ -131,6 +138,7 @@ export const CommandPalette: React.FC = () => {
   // 3. Album items (including GIF detection and examples when empty)
   const filteredAlbums: PaletteItem[] = (albums || [])
     .filter(a => {
+      if (safeModeEnabled && a.contentSafety?.isNsfw) return false;
       if (!q) return true;
       const isGifQuery = q === 'gif' || q === 'gifs' || q === 'animado';
       const hasGif = a.hasGifs || a.mediaType === 'gif' || (a.tags && a.tags.some(tItem => tItem.toLowerCase().includes('gif')));
@@ -162,6 +170,7 @@ export const CommandPalette: React.FC = () => {
   // 4. Video items (including GIF detection and examples when empty)
   const filteredVideos: PaletteItem[] = (videos || [])
     .filter(v => {
+      if (safeModeEnabled && v.contentSafety?.isNsfw) return false;
       if (!q) return true;
       const isGifQuery = q === 'gif' || q === 'gifs' || q === 'animado';
       const isGif = v.format?.toLowerCase() === 'gif' || v.format?.toLowerCase() === 'webp' || v.filename?.toLowerCase().includes('.gif') || v.title?.toLowerCase().includes('gif');

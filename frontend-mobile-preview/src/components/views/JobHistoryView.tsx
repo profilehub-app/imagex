@@ -434,7 +434,7 @@ export const JobHistoryView: React.FC = () => {
                       <span className="truncate max-w-md">{job.url}</span>
                       <button
                         onClick={() => handleCopyUrl(job.url, job.id)}
-                        className="text-slate-400 hover:text-white p-1 rounded hover:bg-surface-elevated shrink-0 transition-colors"
+                        className="text-slate-400 hover:text-slate-100 p-1 rounded hover:bg-surface-elevated shrink-0 transition-colors"
                         title="Copiar URL"
                       >
                         {copiedId === job.id ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
@@ -446,7 +446,7 @@ export const JobHistoryView: React.FC = () => {
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       onClick={() => setInspectedJob(job)}
-                      className="p-2 rounded-xl bg-surface-elevated hover:bg-surface-hover text-slate-400 hover:text-white border border-border transition-colors text-xs flex items-center gap-1"
+                      className="p-2 rounded-xl bg-surface-elevated hover:bg-surface-hover text-slate-400 hover:text-slate-100 border border-border transition-colors text-xs flex items-center gap-1"
                       title="Auditoria Detalhada"
                     >
                       <Info size={14} />
@@ -529,15 +529,6 @@ export const JobHistoryView: React.FC = () => {
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   {isActive && (
                     <>
-                      {!isVideoSave && (
-                        <button
-                          onClick={() => navigateToView('live-monitor')}
-                          className="px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-glow-brand transition-colors"
-                        >
-                          <Activity size={14} />
-                          <span>{isEn ? "Open in Live Monitor" : "Abrir no Live Monitor"}</span>
-                        </button>
-                      )}
                       <button
                         onClick={() => pauseJob(job.id)}
                         className="px-4 py-2 rounded-xl bg-amber-600/20 hover:bg-amber-600 text-amber-400 hover:text-white border border-amber-500/30 font-bold text-xs flex items-center gap-1.5 transition-colors"
@@ -618,7 +609,7 @@ export const JobHistoryView: React.FC = () => {
                       {!isVideoSave && (
                         <button
                           onClick={() => handleRetryJob(job)}
-                          className="px-3.5 py-2 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-300 hover:text-white font-semibold text-xs flex items-center gap-1.5 transition-colors"
+                          className="px-3.5 py-2 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-300 hover:text-slate-100 font-semibold text-xs flex items-center gap-1.5 transition-colors"
                         >
                           <RotateCcw size={13} />
                           <span>{isEn ? "Re-extract" : "Re-extrair"}</span>
@@ -667,7 +658,7 @@ export const JobHistoryView: React.FC = () => {
                 </div>
                 <button
                   onClick={() => setInspectedJob(null)}
-                  className="text-slate-400 hover:text-white p-1"
+                  className="text-slate-400 hover:text-slate-100 p-1"
                 >
                   <X size={16} />
                 </button>
@@ -688,7 +679,7 @@ export const JobHistoryView: React.FC = () => {
                     <span className="text-brand-400 break-all">{inspectedJob.url}</span>
                     <button
                       onClick={() => handleCopyUrl(inspectedJob.url, 'modal-' + inspectedJob.id)}
-                      className="p-1 rounded bg-surface-elevated hover:bg-surface-hover text-slate-400 hover:text-white transition-colors shrink-0"
+                      className="p-1 rounded bg-surface-elevated hover:bg-surface-hover text-slate-400 hover:text-slate-100 transition-colors shrink-0"
                       title="Copiar URL"
                     >
                       {copiedId === 'modal-' + inspectedJob.id ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}

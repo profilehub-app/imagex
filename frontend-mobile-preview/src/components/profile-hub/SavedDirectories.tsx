@@ -3,6 +3,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Bookmark, Plus, Search, X, Pencil, Trash2, MoreHorizontal } from 'lucide-react';
 
 import { AppDialog } from '../common/AppDialog';
+import { ContentSafetyBadge, ContentSafetyMenuItem } from '../common/ContentSafetyMenuItem';
 
 import { useAppStore } from '../../store/useAppStore';
 
@@ -141,7 +142,7 @@ export function SavedDirectories({ onOpenUrl, currentUrl = '', active = true }: 
 
       <div className="sd-rows" onScroll={() => setMenu(null)}>{filtered.length ? filtered.map(item => <div className="sd-row" key={item.id}>
 
-        <button type="button" className="sd-open" aria-current={currentUrl && directoryIdentity(currentUrl) === directoryIdentity(item.url) ? true : undefined} onClick={() => { setOpen(false); onOpenUrl(item.url); }}><span className="sd-mark" aria-hidden="true">{item.name.slice(0, 2).toLocaleUpperCase(language)}</span><span><strong>{item.name}</strong><small title={item.url}>{item.url}</small></span>{currentUrl && directoryIdentity(currentUrl) === directoryIdentity(item.url) && <span className="sd-active-label">{language === 'pt-BR' ? 'Em exibição' : 'Viewing'}</span>}</button>
+        <button type="button" className="sd-open" aria-current={currentUrl && directoryIdentity(currentUrl) === directoryIdentity(item.url) ? true : undefined} onClick={() => { setOpen(false); onOpenUrl(item.url); }}><span className="sd-mark" aria-hidden="true">{item.name.slice(0, 2).toLocaleUpperCase(language)}</span><span><strong>{item.name}</strong><small title={item.url}>{item.url}</small></span><ContentSafetyBadge entityType="directories" entityId={item.url || item.id} safetyMeta={(item as any).contentSafety} />{currentUrl && directoryIdentity(currentUrl) === directoryIdentity(item.url) && <span className="sd-active-label">{language === 'pt-BR' ? 'Em exibição' : 'Viewing'}</span>}</button>
 
         <button type="button" className="sd-row-pin" aria-label={`${item.pinned ? copy.unpin : copy.pin}: ${item.name}`} aria-pressed={item.pinned} onClick={() => { useSavedDirectoriesStore.getState().save({ ...item, pinned: !item.pinned }); search.current?.focus(); }}><Bookmark size={15} /></button>
 
@@ -149,7 +150,7 @@ export function SavedDirectories({ onOpenUrl, currentUrl = '', active = true }: 
 
       </div>) : <p className="pd-shortcut-empty">{copy.empty}</p>}</div>
 
-      {menu && <div ref={menuElement} role="group" aria-label={language === 'pt-BR' ? 'Ações do diretório' : 'Directory actions'} className="sd-popover" style={{ top: menu.top, left: menu.left }}><button type="button" onClick={() => { setError(''); setEditing({ ...menu.item }); setMenu(null); }}><Pencil size={14} />{copy.edit}</button><button type="button" className="sd-remove" onClick={() => { setRemoving(menu.item); setMenu(null); }}><Trash2 size={14} />{copy.remove}</button></div>}
+      {menu && <div ref={menuElement} role="group" aria-label={language === 'pt-BR' ? 'Ações do diretório' : 'Directory actions'} className="sd-popover" style={{ top: menu.top, left: menu.left }}><button type="button" onClick={() => { setError(''); setEditing({ ...menu.item }); setMenu(null); }}><Pencil size={14} />{copy.edit}</button><ContentSafetyMenuItem entityType="directories" entityId={menu.item.url || menu.item.id} safetyMeta={(menu.item as any).contentSafety} variant="menu" onCompleted={() => setMenu(null)} /><button type="button" className="sd-remove" onClick={() => { setRemoving(menu.item); setMenu(null); }}><Trash2 size={14} />{copy.remove}</button></div>}
       {removed && <div className="sd-notice" role="status">{copy.removed}<button type="button" className="pd-button" onClick={() => { if (useSavedDirectoriesStore.getState().save(removed)) { setRemoved(null); search.current?.focus(); } else setError(copy.error); }}>{copy.undo}</button></div>}
 
       {error && !editing && <p role="alert" className="sd-notice">{error}</p>}

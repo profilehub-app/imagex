@@ -287,7 +287,7 @@ export const PerformanceMetricsView: React.FC = () => {
         <button
           onClick={handleGlobalRefresh}
           disabled={isRefreshing}
-          className="self-start sm:self-auto px-3.5 py-1.5 rounded-xl bg-surface-elevated hover:bg-surface border border-border text-xs text-slate-200 hover:text-white flex items-center gap-2 transition-all shadow-sm"
+          className="self-start sm:self-auto px-3.5 py-1.5 rounded-xl bg-surface-elevated hover:bg-surface border border-border text-xs text-slate-200 hover:text-slate-100 flex items-center gap-2 transition-all shadow-sm"
           title={isEn ? "Sync with database and local files" : "Sincronizar com banco de dados e arquivos locais"}
         >
           <RefreshCw size={13} className={isRefreshing ? 'animate-spin text-brand-400' : 'text-slate-400'} />
@@ -618,7 +618,7 @@ const StorageInfrastructureSection: React.FC<StorageInfrastructureProps> = ({ st
         <button
           onClick={onRefresh}
           disabled={loading}
-          className="self-start sm:self-auto px-3.5 py-1.5 rounded-xl bg-surface-elevated border border-border text-xs text-slate-300 hover:text-white flex items-center gap-1.5 transition-all shadow-sm"
+          className="self-start sm:self-auto px-3.5 py-1.5 rounded-xl bg-surface-elevated border border-border text-xs text-slate-300 hover:text-slate-100 flex items-center gap-1.5 transition-all shadow-sm"
         >
           <RefreshCw size={13} className={loading ? 'animate-spin text-brand-400' : ''} />
           <span>{loading ? (isEn ? 'Updating...' : 'Atualizando...') : (isEn ? 'Refresh Storage' : 'Atualizar Espaço')}</span>

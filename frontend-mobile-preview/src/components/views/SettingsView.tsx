@@ -54,6 +54,8 @@ import { soundEffects } from '../../services/soundEffects';
 import { backendApi } from '../../services/realApi';
 import { translations } from '../../i18n/translations';
 import { IconBadge } from '../common/IconBadge';
+import { SafeModeSettingsSection } from '../settings/SafeModeSettingsSection';
+import { NotificationsSettingsSection } from '../settings/NotificationsSettingsSection';
 import {
   getOpenAnimationClass,
   getSwitchAnimationClass,
@@ -425,6 +427,12 @@ export const SettingsView: React.FC = () => {
         </div>
       </div>
 
+      {/* Safe Mode & NSFW Content Lock */}
+      <SafeModeSettingsSection />
+
+      {/* Self-Hosted Notifications & Cross-Platform Push */}
+      <NotificationsSettingsSection />
+
       {/* Community & Project Support Card */}
       {(() => {
         const supportT = (translations[settings.language]?.support || translations['pt-BR']?.support) as Record<string, string>;
@@ -522,7 +530,7 @@ export const SettingsView: React.FC = () => {
             type="button"
             onClick={fetchKeysStatus}
             disabled={loadingKeys}
-            className="self-start sm:self-auto flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface-elevated border border-border text-xs font-semibold text-slate-300 hover:text-white transition-all"
+            className="self-start sm:self-auto flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface-elevated border border-border text-xs font-semibold text-slate-300 hover:text-slate-100 transition-all"
           >
             <RefreshCw size={13} className={loadingKeys ? 'animate-spin text-brand-400' : 'text-slate-400'} />
             <span>{loadingKeys ? t.retesting : t.retestConnections}</span>
@@ -977,7 +985,7 @@ export const SettingsView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => handleCopyCommand('ollama run llama3.2')}
-                  className="p-1 rounded-lg hover:bg-surface text-slate-400 hover:text-white transition-colors shrink-0"
+                  className="p-1 rounded-lg hover:bg-surface text-slate-400 hover:text-slate-100 transition-colors shrink-0"
                   title={t.copyCmd}
                 >
                   {copiedCmd === 'ollama run llama3.2' ? (
@@ -1010,7 +1018,7 @@ export const SettingsView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => handleCopyCommand('ollama run qwen2.5:7b')}
-                  className="p-1 rounded-lg hover:bg-surface text-slate-400 hover:text-white transition-colors shrink-0"
+                  className="p-1 rounded-lg hover:bg-surface text-slate-400 hover:text-slate-100 transition-colors shrink-0"
                   title={t.copyCmd}
                 >
                   {copiedCmd === 'ollama run qwen2.5:7b' ? (
@@ -1043,7 +1051,7 @@ export const SettingsView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => handleCopyCommand('ollama run deepseek-r1:8b')}
-                  className="p-1 rounded-lg hover:bg-surface text-slate-400 hover:text-white transition-colors shrink-0"
+                  className="p-1 rounded-lg hover:bg-surface text-slate-400 hover:text-slate-100 transition-colors shrink-0"
                   title={t.copyCmd}
                 >
                   {copiedCmd === 'ollama run deepseek-r1:8b' ? (
@@ -1357,7 +1365,7 @@ export const SettingsView: React.FC = () => {
             className={`px-4 py-2 rounded-2xl border flex items-center gap-2 text-xs font-bold transition-all shadow-lg active:scale-95 cursor-pointer ${
               settings.disableAllAnimations
                 ? 'bg-rose-500/20 border-rose-500 text-rose-300 ring-1 ring-rose-500 shadow-glow-rose'
-                : 'bg-surface-elevated/80 border-border text-slate-300 hover:text-white hover:border-slate-600'
+                : 'bg-surface-elevated/80 border-border text-slate-300 hover:text-slate-100 hover:border-slate-600'
             }`}
           >
             <Power size={14} className={settings.disableAllAnimations ? 'text-rose-400' : 'text-slate-400'} />
@@ -1897,7 +1905,7 @@ export const SettingsView: React.FC = () => {
                   className={`px-2.5 py-1.5 rounded-xl border text-[10px] font-semibold transition-all cursor-pointer ${
                     previewMode === btn.id
                       ? 'bg-purple-600 text-white border-purple-400 shadow-glow-brand ring-1 ring-purple-400'
-                      : 'bg-surface-elevated border-border text-slate-300 hover:text-white'
+                      : 'bg-surface-elevated border-border text-slate-300 hover:text-slate-100'
                   }`}
                 >
                   {btn.label}

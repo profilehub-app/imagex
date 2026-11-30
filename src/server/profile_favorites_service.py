@@ -38,9 +38,16 @@ def set_favorite_profile(profile_data: Dict[str, Any], favorited: bool) -> Dict[
     if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password:
         raise ValueError("A valid HTTP profile URL is required")
     with _favorites_lock:
-        profiles = load_favorite_profiles(strict=True)
+        from .content_safety_service import SafeModeBlockedError, get_content_safety_service
+        safety = get_content_safety_service()
+        profiles = load_favorite_profiles(strict=True, include_hidden=True)
         existing_idx = next((idx for idx, value in enumerate(profiles) if _clean_url(value.get("url", "")) == url), -1)
         existing = profiles[existing_idx] if existing_idx >= 0 else None
+        if safety.is_enabled():
+            cand = existing or profile_data
+            if safety.classify_creator(cand).is_nsfw:
+                safety._emit_blocked_event("creator_nsfw", "favorite_profile")
+                raise SafeModeBlockedError("creator_nsfw")
         if favorited and existing is None:
             return toggle_favorite_profile(profile_data)
         if favorited and existing is not None:
@@ -71,14 +78,14 @@ def set_favorite_profile(profile_data: Dict[str, Any], favorited: bool) -> Dict[
             if updated != existing:
                 profiles[existing_idx] = updated
                 save_favorite_profiles(profiles)
-            return {"favorited": True, "url": url, "profile": updated, "total": len(profiles)}
+            return {"favorited": True, "url": url, "profile": updated, "total": len(load_favorite_profiles())}
         if not favorited and existing is not None:
             remove_favorite_profile(url)
         return {"favorited": favorited, "url": url, "profile": existing, "total": len(load_favorite_profiles())}
 
 
-def load_favorite_profiles(strict=False) -> List[Dict[str, Any]]:
-    """Loads all favorite profiles from data/favorite_profiles.json."""
+def load_favorite_profiles(strict=False, *, include_hidden: bool = False) -> List[Dict[str, Any]]:
+    """Loads favorite profiles from data/favorite_profiles.json (filtered by Safe Mode unless include_hidden)."""
     if not FAVORITES_FILE.exists():
         return []
     try:
@@ -86,11 +93,32 @@ def load_favorite_profiles(strict=False) -> List[Dict[str, Any]]:
             data = json.load(f)
             if not isinstance(data, list) and strict:
                 raise ValueError("Favorite profiles file is invalid")
-            return data if isinstance(data, list) else []
+            items = data if isinstance(data, list) else []
     except Exception:
         if strict:
             raise
         return []
+    if include_hidden:
+        return items
+    from .content_safety_service import get_content_safety_service
+    safety = get_content_safety_service()
+    if safety.is_enabled():
+        return [p for p in items if isinstance(p, dict) and not safety.classify_creator(p).is_nsfw]
+    out: List[Dict[str, Any]] = []
+    for p in items:
+        if not isinstance(p, dict):
+            continue
+        v = safety.classify_creator(p)
+        out.append({
+            **p,
+            "contentSafety": {
+                "isNsfw": bool(v.is_nsfw),
+                "override": v.explicit_state,
+                "reason": v.reason,
+                "source": v.source,
+            },
+        })
+    return out
 
 
 def save_favorite_profiles(profiles: List[Dict[str, Any]]) -> None:
@@ -120,16 +148,24 @@ def toggle_favorite_profile(profile_data: Dict[str, Any]) -> Dict[str, Any]:
 
     If exists, removes it. If not, adds to top of list.
     """
+    from .content_safety_service import SafeModeBlockedError, get_content_safety_service
+
     raw_url = profile_data.get("url") or profile_data.get("id") or ""
     url = _clean_url(raw_url)
     if not url:
         raise ValueError("Profile URL or ID is required")
 
-    profiles = load_favorite_profiles(strict=True)
+    safety = get_content_safety_service()
+    profiles = load_favorite_profiles(strict=True, include_hidden=True)
     existing_index = next(
         (i for i, p in enumerate(profiles) if _clean_url(p.get("url", "")) == url),
         -1,
     )
+    if safety.is_enabled():
+        cand = profiles[existing_index] if existing_index >= 0 else profile_data
+        if safety.classify_creator(cand).is_nsfw:
+            safety._emit_blocked_event("creator_nsfw", "favorite_profile")
+            raise SafeModeBlockedError("creator_nsfw")
 
     if existing_index >= 0:
         removed = profiles.pop(existing_index)
@@ -138,7 +174,7 @@ def toggle_favorite_profile(profile_data: Dict[str, Any]) -> Dict[str, Any]:
             "favorited": False,
             "url": url,
             "profile": removed,
-            "total": len(profiles),
+            "total": len(load_favorite_profiles()),
         }
     else:
         # Unknown source metadata stays unknown; presentation owns localization.
@@ -172,17 +208,25 @@ def toggle_favorite_profile(profile_data: Dict[str, Any]) -> Dict[str, Any]:
             "favorited": True,
             "url": url,
             "profile": new_entry,
-            "total": len(profiles),
+            "total": len(load_favorite_profiles()),
         }
 
 
 @_locked
 def remove_favorite_profile(url: str) -> bool:
     """Removes a favorite profile by url."""
+    from .content_safety_service import SafeModeBlockedError, get_content_safety_service
+
     clean = _clean_url(url)
     if not clean:
         return False
-    profiles = load_favorite_profiles(strict=True)
+    safety = get_content_safety_service()
+    profiles = load_favorite_profiles(strict=True, include_hidden=True)
+    if safety.is_enabled():
+        for p in profiles:
+            if _clean_url(p.get("url", "")) == clean and safety.classify_creator(p).is_nsfw:
+                safety._emit_blocked_event("creator_nsfw", "favorite_profile")
+                raise SafeModeBlockedError("creator_nsfw")
     initial_len = len(profiles)
     profiles = [p for p in profiles if _clean_url(p.get("url", "")) != clean]
     if len(profiles) != initial_len:

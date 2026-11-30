@@ -16,6 +16,8 @@ import re
 import time
 from typing import Any, Literal, Protocol
 from src.server.connector_registry import native_adapter_url, get_native_adapter
+from .content_safety_service import SafeModeBlockedError, get_content_safety_service
+from .content_safety_signals import inspect_platform_item_flags, score_metadata_heuristics
 from urllib.parse import quote, quote_plus, unquote, urljoin, urlsplit
 
 import httpx
@@ -141,6 +143,12 @@ def get_search_provider(source_id: str) -> SearchProvider | None:
     adapter = get_native_adapter(source_id)
     sid = adapter.id if adapter else str(source_id or "").strip().lower()
     return _dynamic_search_providers().get(sid)
+
+
+def clear_search_caches() -> None:
+    """Clear in-memory profile and post hydration caches."""
+    _PROFILE_HYDRATION_CACHE.clear()
+    _POST_HYDRATION_CACHE.clear()
 
 
 def encode_search_cursor(payload: dict[str, Any]) -> str:
@@ -686,6 +694,9 @@ class YouTubeSearchProvider:
         if category not in self.capabilities.categories:
             return SearchPageResult(source_id="youtube", category=category)
 
+        safety = get_content_safety_service()
+        safety.assert_source_allowed(self.capabilities.source_id)
+        safe_locked = safety.is_enabled()
         cursor_data = decode_search_cursor(cursor)
         headers = {"Accept-Language": "en-US,en;q=0.9"}
         try:
@@ -714,6 +725,9 @@ class YouTubeSearchProvider:
                     )
                 payload = resp.json()
                 profiles, items, next_tok, _, _ = parse_youtube_search_payload(payload, query, category)
+                if safe_locked:
+                    profiles = [p for p in profiles if not safety.classify_creator(p).is_nsfw]
+                    items = [it for it in items if not safety.classify_library_item(it).is_nsfw]
                 has_page_results = bool(items or profiles)
                 can_more = bool(next_tok and has_page_results)
                 next_cursor = (
@@ -749,6 +763,9 @@ class YouTubeSearchProvider:
             profiles, items, next_tok, api_key, client_version = parse_youtube_search_payload(
                 yt_data, query, category, raw_html=resp.text
             )
+            if safe_locked:
+                profiles = [p for p in profiles if not safety.classify_creator(p).is_nsfw]
+                items = [it for it in items if not safety.classify_library_item(it).is_nsfw]
             can_paginate = bool(next_tok and api_key and (items or profiles))
             next_cursor = (
                 encode_search_cursor(
@@ -1818,6 +1835,13 @@ async def fetch_imgur_album_photos(client: httpx.AsyncClient, album_url: str) ->
     host = parsed_album.netloc.lower().split(":")[0]
     if parsed_album.scheme not in ("http", "https") or not (host == "imgur.com" or host.endswith(".imgur.com")):
         return None
+    safety = get_content_safety_service()
+    from .integrated_sources_service import get_builtin_source_for_url
+
+    source = get_builtin_source_for_url(album_url)
+    source_id = str(source["id"]) if source else ""
+    safety.assert_source_allowed(source_id)
+    safety.assert_url_allowed(album_url, source_id=source_id, allow_safe_asset_rescue=True)
     m = re.search(r"/(?:gallery|a)/(?:[a-z0-9-]+-)?([A-Za-z0-9]{4,12})(?:[/?#]|$)", parsed_album.path, re.I)
     if not m:
         return None
@@ -1831,9 +1855,15 @@ async def fetch_imgur_album_photos(client: httpx.AsyncClient, album_url: str) ->
         r = await client.get(api_url, headers=headers)
         if r.status_code == 200:
             data = r.json()
+            if safety.is_enabled():
+                flagged, flag_reason = inspect_platform_item_flags(data)
+                if flagged and not safety.is_url_rescued_by_safe_override(album_url):
+                    raise SafeModeBlockedError(flag_reason)
             title = str(data.get("title") or "").strip()
             for idx, item in enumerate(data.get("media") or []):
                 if not isinstance(item, dict):
+                    continue
+                if safety.is_enabled() and inspect_platform_item_flags(item)[0]:
                     continue
                 orig = str(item.get("url") or "").strip()
                 if not orig:
@@ -1861,6 +1891,8 @@ async def fetch_imgur_album_photos(client: httpx.AsyncClient, album_url: str) ->
                 if is_anim and orig.lower().endswith(".mp4"):
                     entry["streamUrl"] = f"/api/proxy-video-stream?url={quote(orig, safe='')}&referer={quote('https://imgur.com/', safe='')}"
                 photos.append(entry)
+    except SafeModeBlockedError:
+        raise
     except Exception:
         photos = []
 
@@ -1943,12 +1975,17 @@ class ImgurSearchProvider:
         except Exception:
             return None
 
+        safety = get_content_safety_service()
+        safe_locked = safety.is_enabled()
         items: list[dict[str, Any]] = []
         for raw in raw_list:
             if not isinstance(raw, dict):
                 continue
             item_id = str(raw.get("id") or "").strip()
             if not item_id:
+                continue
+            is_nsfw_flag, _ = inspect_platform_item_flags(raw)
+            if safe_locked and is_nsfw_flag:
                 continue
             is_album = bool(raw.get("is_album"))
             raw_imgs = [im for im in (raw.get("images") or []) if isinstance(im, dict)]
@@ -2060,6 +2097,8 @@ class ImgurSearchProvider:
                 )
             if isinstance(raw.get("ups"), int):
                 entry["likes"] = raw["ups"]
+            if is_nsfw_flag:
+                entry["isSensitive"] = True
             items.append(entry)
 
         can_more = bool(raw_list) and bool(items)
@@ -2082,6 +2121,9 @@ class ImgurSearchProvider:
         if category not in self.capabilities.categories:
             return SearchPageResult(source_id="imgur", category=category)
 
+        safety = get_content_safety_service()
+        safety.assert_source_allowed(self.capabilities.source_id)
+        safe_locked = safety.is_enabled()
         cursor_data = decode_search_cursor(cursor)
         page = int(cursor_data.get("page") or 1)
         seen_list = list(cursor_data.get("seen") or [])
@@ -2196,8 +2238,8 @@ _FXTWITTER_HEADERS = {
     "User-Agent": "ImageXTimeline/1.0",
     "Accept": "application/json",
 }
-_X_SEARCH_PROFILE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
-_X_SEARCH_TWEET_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_PROFILE_HYDRATION_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_POST_HYDRATION_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _X_CACHE_TTL_SECONDS = 600.0
 _X_RESERVED_HANDLES = frozenset({
     "home", "explore", "search", "notifications", "messages", "i", "compose",
@@ -2221,6 +2263,7 @@ def _upgrade_x_avatar(url: str | None) -> str:
 
 def _parse_vxtwitter_user(user: dict[str, Any], fallback_handle: str = "") -> dict[str, Any]:
     screen_name = str(user.get("screen_name") or fallback_handle or "").strip().lstrip("@")
+    is_sensitive, _ = inspect_platform_item_flags(user)
     return {
         "handle": f"@{screen_name}" if screen_name else "",
         "name": str(user.get("name") or screen_name or "").strip(),
@@ -2235,6 +2278,7 @@ def _parse_vxtwitter_user(user: dict[str, Any], fallback_handle: str = "") -> di
         "postsCount": user.get("tweet_count") if isinstance(user.get("tweet_count"), int) else None,
         "likesCount": None,
         "verified": bool(user.get("verified")),
+        "isSensitive": bool(is_sensitive),
     }
 
 
@@ -2248,6 +2292,7 @@ def _parse_fxtwitter_user(user: dict[str, Any], fallback_handle: str = "") -> di
         website = website_obj.strip()
     ver_obj = user.get("verification")
     verified = bool(user.get("verified") or (isinstance(ver_obj, dict) and ver_obj.get("verified")))
+    is_sensitive, _ = inspect_platform_item_flags(user)
     return {
         "handle": f"@{screen_name}" if screen_name else "",
         "name": str(user.get("name") or screen_name or "").strip(),
@@ -2262,6 +2307,7 @@ def _parse_fxtwitter_user(user: dict[str, Any], fallback_handle: str = "") -> di
         "postsCount": user.get("tweets") if isinstance(user.get("tweets"), int) else None,
         "likesCount": user.get("likes") if isinstance(user.get("likes"), int) else None,
         "verified": verified,
+        "isSensitive": bool(is_sensitive),
     }
 
 
@@ -2274,6 +2320,10 @@ def _parse_syndication_tweet(data: dict[str, Any], fallback_handle: str = "") ->
     name = str(user.get("name") or screen_name).strip()
     avatar = _upgrade_x_avatar(str(user.get("profile_image_url_https") or "").strip())
     verified = bool(user.get("is_blue_verified") or user.get("verified"))
+    is_sensitive = bool(
+        inspect_platform_item_flags(data)[0]
+        or inspect_platform_item_flags(user)[0]
+    )
     photos: list[str] = []
     for p in data.get("photos") or []:
         if isinstance(p, dict) and p.get("url"):
@@ -2314,6 +2364,7 @@ def _parse_syndication_tweet(data: dict[str, Any], fallback_handle: str = "") ->
         "video": video_url,
         "poster": poster_url,
         "hasVideo": bool(video_url),
+        "isSensitive": bool(is_sensitive),
         "metrics": {
             "replies": data.get("conversation_count") if isinstance(data.get("conversation_count"), int) else None,
             "reposts": None,
@@ -2331,6 +2382,7 @@ def _parse_vxtwitter_tweet(data: dict[str, Any], fallback_handle: str = "") -> d
     screen_name = str(data.get("user_screen_name") or fallback_handle or "x").strip().lstrip("@")
     name = str(data.get("user_name") or screen_name).strip()
     avatar = _upgrade_x_avatar(str(data.get("user_profile_image_url") or "").strip())
+    is_sensitive, _ = inspect_platform_item_flags(data)
     photos: list[str] = []
     video_url: str | None = None
     poster_url: str | None = None
@@ -2366,6 +2418,7 @@ def _parse_vxtwitter_tweet(data: dict[str, Any], fallback_handle: str = "") -> d
         "video": video_url,
         "poster": poster_url,
         "hasVideo": bool(video_url),
+        "isSensitive": bool(is_sensitive),
         "metrics": {
             "replies": data.get("replies") if isinstance(data.get("replies"), int) else None,
             "reposts": data.get("retweets") if isinstance(data.get("retweets"), int) else None,
@@ -2379,6 +2432,10 @@ def _parse_vxtwitter_tweet(data: dict[str, Any], fallback_handle: str = "") -> d
 def _parse_fxtwitter_tweet(tweet: dict[str, Any], fallback_handle: str = "") -> dict[str, Any]:
     author = tweet.get("author") if isinstance(tweet.get("author"), dict) else {}
     profile = _parse_fxtwitter_user(author, fallback_handle=fallback_handle)
+    is_sensitive = bool(
+        inspect_platform_item_flags(tweet)[0]
+        or profile.get("isSensitive")
+    )
     media = tweet.get("media") if isinstance(tweet.get("media"), dict) else {}
     photos = [str(p["url"]) for p in (media.get("photos") or []) if isinstance(p, dict) and p.get("url")]
     video_url: str | None = None
@@ -2400,6 +2457,7 @@ def _parse_fxtwitter_tweet(tweet: dict[str, Any], fallback_handle: str = "") -> 
         "video": video_url,
         "poster": poster_url,
         "hasVideo": bool(video_url),
+        "isSensitive": bool(is_sensitive),
         "metrics": {
             "replies": tweet.get("replies") if isinstance(tweet.get("replies"), int) else None,
             "reposts": tweet.get("retweets") if isinstance(tweet.get("retweets"), int) else None,
@@ -2416,7 +2474,7 @@ async def _fetch_x_user_info(client: httpx.AsyncClient, handle: str) -> dict[str
         return None
     cache_key = clean.lower()
     now = time.time()
-    cached = _X_SEARCH_PROFILE_CACHE.get(cache_key)
+    cached = _PROFILE_HYDRATION_CACHE.get(cache_key)
     if cached and (now - cached[0]) < _X_CACHE_TTL_SECONDS:
         return cached[1]
     try:
@@ -2426,7 +2484,7 @@ async def _fetch_x_user_info(client: httpx.AsyncClient, handle: str) -> dict[str
             user = payload.get("user") if isinstance(payload, dict) else None
             if isinstance(user, dict) and (user.get("screen_name") or user.get("name")):
                 parsed = _parse_fxtwitter_user(user, fallback_handle=clean)
-                _X_SEARCH_PROFILE_CACHE[cache_key] = (now, parsed)
+                _PROFILE_HYDRATION_CACHE[cache_key] = (now, parsed)
                 return parsed
     except Exception:
         pass
@@ -2436,7 +2494,7 @@ async def _fetch_x_user_info(client: httpx.AsyncClient, handle: str) -> dict[str
             vpayload = vresp.json()
             if isinstance(vpayload, dict) and (vpayload.get("screen_name") or vpayload.get("name")):
                 parsed = _parse_vxtwitter_user(vpayload, fallback_handle=clean)
-                _X_SEARCH_PROFILE_CACHE[cache_key] = (now, parsed)
+                _PROFILE_HYDRATION_CACHE[cache_key] = (now, parsed)
                 return parsed
     except Exception:
         pass
@@ -2470,7 +2528,7 @@ async def _fetch_x_tweet_info(client: httpx.AsyncClient, handle: str, tweet_id: 
     if not clean_id:
         return None
     now = time.time()
-    cached = _X_SEARCH_TWEET_CACHE.get(clean_id)
+    cached = _POST_HYDRATION_CACHE.get(clean_id)
     if cached and (now - cached[0]) < _X_CACHE_TTL_SECONDS:
         return cached[1]
     vx_parsed: dict[str, Any] | None = None
@@ -2521,14 +2579,14 @@ async def _fetch_x_tweet_info(client: httpx.AsyncClient, handle: str, tweet_id: 
             }
         else:
             parsed = base
-        _X_SEARCH_TWEET_CACHE[clean_id] = (now, parsed)
+        _POST_HYDRATION_CACHE[clean_id] = (now, parsed)
         return parsed
 
     try:
         resp = await client.get(f"https://api.fxtwitter.com/{clean_handle}/status/{clean_id}", headers=_FXTWITTER_HEADERS, timeout=3.5)
         if resp.status_code == 200 and isinstance(resp.json(), dict) and isinstance(resp.json().get("tweet"), dict):
             parsed = _parse_fxtwitter_tweet(resp.json()["tweet"], fallback_handle=clean_handle)
-            _X_SEARCH_TWEET_CACHE[clean_id] = (now, parsed)
+            _POST_HYDRATION_CACHE[clean_id] = (now, parsed)
             return parsed
     except Exception:
         pass
@@ -2555,6 +2613,9 @@ class XFallbackSearchProvider:
         if category not in self.capabilities.categories:
             return SearchPageResult(source_id="x", category=category)
 
+        safety = get_content_safety_service()
+        safety.assert_source_allowed("x")
+        safe_locked = safety.is_enabled()
         cursor_data = decode_search_cursor(cursor)
         offset = int(cursor_data.get("offset") or 1)
         seen_list = list(cursor_data.get("seen") or [])
@@ -2588,19 +2649,22 @@ class XFallbackSearchProvider:
                     if not isinstance(u, dict) or not u.get("handle"):
                         continue
                     clean_h = u["handle"].lstrip("@")
-                    profiles.append(
-                        make_profile_entry(
-                            source_id="x",
-                            entry_id=f"x:{clean_h.lower()}",
-                            name=str(u.get("name") or clean_h),
-                            profile_url=f"https://x.com/{clean_h}",
-                            handle=clean_h,
-                            avatar=str(u.get("avatar") or ""),
-                            verified=bool(u.get("verified")),
-                            bio=str(u.get("bio") or ""),
-                            followers=u.get("followers"),
-                        )
+                    prof_entry = make_profile_entry(
+                        source_id="x",
+                        entry_id=f"x:{clean_h.lower()}",
+                        name=str(u.get("name") or clean_h),
+                        profile_url=f"https://x.com/{clean_h}",
+                        handle=clean_h,
+                        avatar=str(u.get("avatar") or ""),
+                        verified=bool(u.get("verified")),
+                        bio=str(u.get("bio") or ""),
+                        followers=u.get("followers"),
                     )
+                    if u.get("isSensitive"):
+                        prof_entry["isSensitive"] = True
+                    if safe_locked and safety.classify_creator(prof_entry).is_nsfw:
+                        continue
+                    profiles.append(prof_entry)
                 can_more = len(new_handles) > 0 and resp.status_code == 200
                 next_cursor = encode_search_cursor({"offset": offset + 10, "seen": seen_list[-200:]}) if can_more else None
                 return SearchPageResult(
@@ -2683,6 +2747,10 @@ class XFallbackSearchProvider:
                 )
                 if isinstance(tw.get("metrics"), dict):
                     entry["metrics"] = tw["metrics"]
+                if tw.get("isSensitive"):
+                    entry["isSensitive"] = True
+                if safe_locked and safety.classify_library_item({**entry, "platform": "x"}).is_nsfw:
+                    continue
                 items.append(entry)
 
             can_more = len(items) > 0 and resp.status_code == 200
@@ -2718,6 +2786,7 @@ class CatalogSearchProvider:
         cursor: str | None = None,
         options: dict[str, Any] | None = None,
     ) -> SearchPageResult:
+        get_content_safety_service().assert_source_allowed(self._desc.id, domains=tuple(self._desc.domains))
         from .gallery_catalog_engine import search_catalog
 
         return await search_catalog(client, self._desc, query, category, cursor=cursor, options=options)
@@ -2743,6 +2812,7 @@ class VideoPortalSearchProvider:
         cursor: str | None = None,
         options: dict[str, Any] | None = None,
     ) -> SearchPageResult:
+        get_content_safety_service().assert_source_allowed(self._desc.id, domains=tuple(self._desc.domains))
         from .video_portal_engine import search_video_portal
 
         return await search_video_portal(client, self._desc, query, category, cursor=cursor, options=options)
@@ -2768,6 +2838,7 @@ class ForumSearchProvider:
         cursor: str | None = None,
         options: dict[str, Any] | None = None,
     ) -> SearchPageResult:
+        get_content_safety_service().assert_source_allowed(self._desc.id, domains=tuple(self._desc.domains))
         from .forum_board_engine import search_forum_board
 
         return await search_forum_board(client, self._desc, query, category, cursor=cursor, options=options)

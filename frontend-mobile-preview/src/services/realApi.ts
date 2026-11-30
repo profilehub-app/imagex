@@ -26,7 +26,26 @@ export interface UpdateStatusResponse {
   logs: string[];
   networkError?: boolean;
 }
-import { Album, AlbumFolder, ExtractionJob, ImageItem, DomainPattern, VideoItem, VideoFolder, TrashItem, TrashStats, ScanPageVideosResponse, OllamaHealthStatus, OllamaModelInfo, MultiAlbumPreviewImage } from '../types';
+import {
+  Album,
+  AlbumFolder,
+  ExtractionJob,
+  ImageItem,
+  DomainPattern,
+  VideoItem,
+  VideoFolder,
+  TrashItem,
+  TrashStats,
+  ScanPageVideosResponse,
+  OllamaHealthStatus,
+  OllamaModelInfo,
+  MultiAlbumPreviewImage,
+  ContentSafetyEntityType,
+  ContentSafetyOverridesPayload,
+  ContentSafetyOverrideValue,
+  ContentSafetyPolicies,
+  ContentSafetyStatusPayload,
+} from '../types';
 import { colorPaletteCache } from './colorExtractor';
 import { cacheAlbumVideoTransport, getAlbumMediaSummary, getMediaCategory, inferMediaFormat, isVideoMedia, normalizeAlbumMediaTags, unwrapMediaSource } from '../utils/mediaClassification';
 
@@ -41,6 +60,62 @@ const getIsEn = (): boolean => {
   } catch {}
   return false;
 };
+
+export class ContentSafetyApiError extends Error {
+  status: number;
+  code: string;
+  reason?: string;
+  retryAfterSeconds?: number;
+
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    options?: { reason?: string; retryAfterSeconds?: number }
+  ) {
+    super(message);
+    this.name = 'ContentSafetyApiError';
+    this.status = status;
+    this.code = code;
+    this.reason = options?.reason;
+    this.retryAfterSeconds = options?.retryAfterSeconds;
+  }
+}
+
+export async function parseSafeModeErrorResponse(res: Response): Promise<ContentSafetyApiError | null> {
+  if (res.ok || (res.status !== 403 && res.status !== 429 && res.status !== 400)) {
+    return null;
+  }
+  try {
+    const body = typeof res.clone === 'function' ? await res.clone().json() : await res.json();
+    const detail = body?.detail && typeof body.detail === 'object' ? body.detail : body;
+    const code = String(detail?.code || '');
+    if (
+      code === 'SAFE_MODE_BLOCKED' ||
+      code === 'SAFE_MODE_LOCKED' ||
+      code === 'SAFE_MODE_PIN_INVALID' ||
+      code === 'SAFE_MODE_PIN_THROTTLED' ||
+      code === 'INVALID_CONFIG' ||
+      code === 'INVALID_OVERRIDE'
+    ) {
+      const err = new ContentSafetyApiError(res.status, code, String(detail?.message || res.statusText), {
+        reason: typeof detail?.reason === 'string' ? detail.reason : undefined,
+        retryAfterSeconds: typeof detail?.retryAfterSeconds === 'number' ? detail.retryAfterSeconds : undefined,
+      });
+      if ((code === 'SAFE_MODE_BLOCKED' || code === 'SAFE_MODE_LOCKED') && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        try {
+          window.dispatchEvent(
+            new CustomEvent('imagex:safe-mode-blocked', { detail: { code, reason: err.reason, message: err.message } })
+          );
+        } catch {}
+      }
+      return err;
+    }
+  } catch {
+    // Non-JSON error body
+  }
+  return null;
+}
 
 export class BackendApiClient {
   private inFlight = new Map<string, Promise<any>>();
@@ -153,6 +228,8 @@ export class BackendApiClient {
   async fetchAlbumDetails(sessionId: string): Promise<Album | null> {
     try {
       const res = await fetch(`/api/albums/${encodeURIComponent(sessionId)}`, { cache: 'no-store' });
+      const safetyErr = await parseSafeModeErrorResponse(res);
+      if (safetyErr) throw safetyErr;
       if (!res.ok) return null;
       const data = await res.json();
       const rawAlbum = data.album || data;
@@ -160,7 +237,8 @@ export class BackendApiClient {
       if (data.sync_stats || data.stats) mapped.syncStats = data.sync_stats || data.stats;
       if (data.sync_message || data.message) mapped.syncMessage = data.sync_message || data.message;
       return mapped;
-    } catch {
+    } catch (err) {
+      if (err instanceof ContentSafetyApiError) throw err;
       return null;
     }
   }
@@ -816,14 +894,16 @@ export class BackendApiClient {
               highlightScore: v.highlight_score ?? undefined,
               highlights: v.highlights || [],
               streamStatus: v.stream_status,
-              streamError: v.stream_error
+              streamError: v.stream_error,
+              contentSafety: v.contentSafety,
             };
           }),
           folders: (data.folders || []).map((f: any) => ({
             id: f.id,
             name: f.name,
             videoCount: f.video_count || 0,
-            totalSizeBytes: f.total_size_bytes || 0
+            totalSizeBytes: f.total_size_bytes || 0,
+            contentSafety: f.contentSafety,
           }))
         };
       } catch (err) {
@@ -1563,7 +1643,8 @@ export class BackendApiClient {
       folder: (raw.folder && raw.folder !== 'My Fun new Collection') ? raw.folder : ((raw.metadata?.folder && raw.metadata.folder !== 'My Fun new Collection') ? raw.metadata.folder : 'Geral'),
       isFavorite: raw.is_favorite ?? raw.isFavorite ?? raw.metadata?.is_favorite ?? false,
       syncStats: raw.sync_stats || raw.syncStats,
-      syncMessage: raw.sync_message || raw.syncMessage
+      syncMessage: raw.sync_message || raw.syncMessage,
+      contentSafety: raw.contentSafety,
     };
   }
 
@@ -2230,6 +2311,85 @@ export class BackendApiClient {
     } catch (err: any) {
       return { status: 'error', message: err.message || String(err) };
     }
+  }
+
+  // ==========================================
+  // Content Safety / Safe Mode API
+  // ==========================================
+  async fetchContentSafetyStatus(): Promise<ContentSafetyStatusPayload> {
+    const res = await fetch('/api/content-safety/status', { cache: 'no-store' });
+    const safetyErr = await parseSafeModeErrorResponse(res);
+    if (safetyErr) throw safetyErr;
+    if (!res.ok) throw new Error(`Content safety status failed (${res.status})`);
+    return await res.json();
+  }
+
+  async toggleContentSafety(enabled: boolean, pin?: string): Promise<ContentSafetyStatusPayload> {
+    const res = await fetch('/api/content-safety/toggle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify(pin !== undefined ? { enabled, pin } : { enabled }),
+    });
+    const safetyErr = await parseSafeModeErrorResponse(res);
+    if (safetyErr) throw safetyErr;
+    if (!res.ok) throw new Error(`Content safety toggle failed (${res.status})`);
+    return await res.json();
+  }
+
+  async updateContentSafetyConfig(patch: {
+    startLockedOnBoot?: boolean;
+    policies?: Partial<ContentSafetyPolicies>;
+    pin?: string;
+    newPin?: string;
+    removePin?: boolean;
+  }): Promise<ContentSafetyStatusPayload> {
+    const res = await fetch('/api/content-safety/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify(patch),
+    });
+    const safetyErr = await parseSafeModeErrorResponse(res);
+    if (safetyErr) throw safetyErr;
+    if (!res.ok) throw new Error(`Content safety config failed (${res.status})`);
+    return await res.json();
+  }
+
+  async fetchContentSafetyOverrides(): Promise<ContentSafetyOverridesPayload> {
+    const res = await fetch('/api/content-safety/overrides', { cache: 'no-store' });
+    const safetyErr = await parseSafeModeErrorResponse(res);
+    if (safetyErr) throw safetyErr;
+    if (!res.ok) throw new Error(`Content safety overrides failed (${res.status})`);
+    return await res.json();
+  }
+
+  async setContentSafetyOverride(
+    entityType: ContentSafetyEntityType,
+    entityId: string,
+    state: ContentSafetyOverrideValue
+  ): Promise<{ ok: boolean; entityType: string; entityId: string; state: string; revision: number }> {
+    const res = await fetch('/api/content-safety/override', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({ entityType, entityId, state }),
+    });
+    const safetyErr = await parseSafeModeErrorResponse(res);
+    if (safetyErr) throw safetyErr;
+    if (!res.ok) throw new Error(`Content safety override failed (${res.status})`);
+    return await res.json();
+  }
+
+  async deleteContentSafetyLearnedDomain(domain: string): Promise<{ ok: boolean; deleted: boolean; domain: string }> {
+    const res = await fetch(`/api/content-safety/learned-domains/${encodeURIComponent(domain)}`, {
+      method: 'DELETE',
+      cache: 'no-store',
+    });
+    const safetyErr = await parseSafeModeErrorResponse(res);
+    if (safetyErr) throw safetyErr;
+    if (!res.ok) throw new Error(`Delete learned domain failed (${res.status})`);
+    return await res.json();
   }
 }
 

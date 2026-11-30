@@ -110,6 +110,19 @@ chrome.runtime.onMessageExternal.addListener((query, sender, respond) => {
     respond({ ok: true, version: VERSION, scopes: [...scopes] });
     return;
   }
+  if (query?.type === 'CLEAR_SAFE_MODE_CACHE') {
+    chrome.storage.session.get(null).then(async (all) => {
+      const feedEntries = Object.entries(all || {}).filter(([k]) => k.startsWith('feed:'));
+      const feedKeys = feedEntries.map(([k]) => k);
+      const tabIds = [...new Set(feedEntries.map(([, feed]) => feed?.tab).filter(id => Number.isInteger(id)))];
+      await Promise.all(tabIds.map(id => chrome.tabs.remove(id).catch(() => {})));
+      if (feedKeys.length) {
+        await chrome.storage.session.remove(feedKeys);
+      }
+      respond({ ok: true, cleared: feedKeys.length, closedTabs: tabIds.length });
+    }).catch(() => respond({ ok: false, cleared: 0 }));
+    return true;
+  }
   if (query?.type !== 'imagex-x-batch') {
     respond({ error: 'invalid_request' });
     return;

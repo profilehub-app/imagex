@@ -2,6 +2,7 @@ import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { Copy, Trash2, CheckCircle2, ShieldCheck, AlertCircle, ImageOff, Shapes, ChevronDown, ChevronUp, FolderHeart, Film, Play, ExternalLink } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { ImageItem } from '../../types';
 import { translations } from '../../i18n/translations';
 import { IconBadge } from '../common/IconBadge';
@@ -92,6 +93,24 @@ export const DuplicatesView: React.FC = () => {
   const [mediaRemoving, setMediaRemoving] = useState(false);
   const videoController = useRef<AbortController | null>(null);
   const mediaRemovalLock = useRef(false);
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+
+  useEffect(() => {
+    if (!safeModeEnabled) return;
+    scanController.current?.abort();
+    scanController.current = null;
+    localAlbumController.current?.abort();
+    localAlbumController.current = null;
+    videoController.current?.abort();
+    videoController.current = null;
+    setIsScanning(false);
+    setLocalAlbumScanning(false);
+    setVideoScanning(false);
+    setLocalAlbumResult(null);
+    setVideoResult(null);
+    setSelectedCleanupKeys([]);
+    setFilterQuery('');
+  }, [safeModeEnabled]);
   const videoFingerprint = (items: typeof videos) => JSON.stringify([...items].sort((a, b) => a.id.localeCompare(b.id)));
   const currentVideoFingerprint = useMemo(() => (videoResult || activePanel === 'videos') ? videoFingerprint(videos) : '', [videos, videoResult, activePanel]);
   const albumFingerprint = (items: typeof albums) => items.map(a => `${a.id}:${a.updatedAt || ''}:${a.imageCount}`).sort().join(';');

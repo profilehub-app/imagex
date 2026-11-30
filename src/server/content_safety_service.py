@@ -1,0 +1,1443 @@
+"""Central Content Safety (Safe Mode / NSFW Lock) service.
+
+Acts as the single source of truth for lock state, configurable policies,
+scrypt PIN protection, 5-tier source-agnostic classification, Safe Asset URL
+Allowlist indexing, learned domain cache, and real-time SSE pub/sub.
+"""
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import threading
+import time
+from typing import Any, Callable
+from urllib.parse import urlsplit, urlunsplit
+
+from ..core import runtime_paths
+from . import connector_registry
+from .content_safety_signals import (
+    HtmlSafetySignal,
+    inspect_html_safety,
+    inspect_platform_item_flags,
+    score_metadata_heuristics,
+)
+
+
+class SafeModeBlockedError(RuntimeError):
+    """Raised when Safe Mode blocks loading/serving NSFW content."""
+
+    def __init__(self, reason: str = "safe_mode", message: str = "Content blocked while Safe Mode is active."):
+        super().__init__(message)
+        self.code = "SAFE_MODE_BLOCKED"
+        self.reason = reason
+        self.message = message
+
+
+class SafeModeLockedError(RuntimeError):
+    """Raised when an operation requires Safe Mode to be unlocked first."""
+
+    def __init__(self, reason: str = "safe_mode_locked", message: str = "Unlock Safe Mode before performing this action."):
+        super().__init__(message)
+        self.code = "SAFE_MODE_LOCKED"
+        self.reason = reason
+        self.message = message
+
+
+class PinRequiredError(ValueError):
+    pass
+
+
+class InvalidPinError(ValueError):
+    pass
+
+
+class PinThrottledError(RuntimeError):
+    def __init__(self, retry_after: int):
+        super().__init__(f"Too many incorrect PIN attempts. Try again in {retry_after}s.")
+        self.retry_after = retry_after
+
+
+OVERRIDE_ENTITY_TYPES = (
+    "sources",
+    "domains",
+    "creators",
+    "albumFolders",
+    "videoFolders",
+    "playlists",
+    "albums",
+    "videos",
+    "directories",
+)
+VALID_OVERRIDE_STATES = ("nsfw", "sfw", "auto")
+VALID_DELETE_POLICIES = ("preserve_hidden", "block_while_locked")
+VALID_OS_HIDING_MODES = ("hidden_and_system", "hidden_only", "off")
+@dataclass(frozen=True)
+class SafetyVerdict:
+    is_nsfw: bool
+    source: str
+    reason: str
+    explicit_state: str = "auto"
+
+
+@dataclass(frozen=True)
+class SafetyPolicies:
+    allow_remote_assets_for_safe_overrides: bool = True
+    mixed_container_delete_policy: str = "preserve_hidden"
+    strict_unrated_connectors: bool = False
+    quick_lock_shortcut_enabled: bool = True
+    os_file_hiding_mode: str = "hidden_and_system"
+
+    def to_camel_dict(self) -> dict[str, Any]:
+        return {
+            "allowRemoteAssetsForSafeOverrides": self.allow_remote_assets_for_safe_overrides,
+            "mixedContainerDeletePolicy": self.mixed_container_delete_policy,
+            "strictUnratedConnectors": self.strict_unrated_connectors,
+            "quickLockShortcutEnabled": self.quick_lock_shortcut_enabled,
+            "osFileHidingMode": self.os_file_hiding_mode,
+        }
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _clean_host(raw: str) -> str:
+    txt = str(raw or "").strip()
+    if not txt:
+        return ""
+    if "://" in txt:
+        try:
+            txt = urlsplit(txt).hostname or ""
+        except ValueError:
+            return ""
+    h = txt.lower().split(":", 1)[0].strip(".")
+    if h.startswith("www."):
+        h = h[4:]
+    elif h.startswith("m."):
+        h = h[2:]
+    return h
+
+
+def _normalize_url(raw: str) -> str:
+    txt = str(raw or "").strip()
+    if not txt:
+        return ""
+    if txt.startswith("local://"):
+        return txt
+    try:
+        parts = urlsplit(txt)
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return ""
+    host = (parts.hostname or "").lower()
+    if parts.port:
+        netloc = f"{host}:{parts.port}"
+    else:
+        netloc = host
+    return urlunsplit((parts.scheme.lower(), netloc, parts.path.rstrip("/"), parts.query, ""))
+
+
+def _normalize_folder_key(folder: str) -> str:
+    return str(folder or "").strip().casefold()
+
+
+def _normalize_creator_key(value: str) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    if "://" in raw:
+        return _normalize_url(raw).lower()
+    return raw.lower()
+
+
+def _normalize_entity_key(entity_type: str, entity_id: str) -> str:
+    raw = str(entity_id or "").strip()
+    if not raw:
+        return ""
+    if entity_type == "sources":
+        return raw.lower()
+    if entity_type == "domains":
+        return _clean_host(raw)
+    if entity_type == "creators":
+        return _normalize_creator_key(raw)
+    if entity_type in ("albumFolders", "videoFolders"):
+        return _normalize_folder_key(raw)
+    if entity_type == "directories":
+        return _normalize_url(raw).lower() if "://" in raw else raw
+    return raw
+
+
+def _domain_candidates(host: str) -> tuple[str, ...]:
+    h = _clean_host(host)
+    if not h:
+        return ()
+    parts = h.split(".")
+    out = [h]
+    if len(parts) >= 3:
+        out.append(".".join(parts[-2:]))
+    return tuple(dict.fromkeys(out))
+
+
+def _default_state() -> dict[str, Any]:
+    return {
+        "version": 1,
+        "revision": 1,
+        "enabled": False,
+        "startLockedOnBoot": False,
+        "policies": SafetyPolicies().to_camel_dict(),
+        "pin": {
+            "enabled": False,
+            "salt": "",
+            "hash": "",
+            "algorithm": "scrypt",
+        },
+        "overrides": {k: {} for k in OVERRIDE_ENTITY_TYPES},
+        "learnedDomains": {},
+        "learnedUrls": {},
+        "osHiddenPaths": {},
+    }
+
+
+_GLOBAL_HOOKS_LOCK = threading.RLock()
+_GLOBAL_CHANGE_HOOKS: list[Callable[[dict[str, Any]], None]] = []
+
+
+def register_global_state_change_hook(cb: Callable[[dict[str, Any]], None]) -> None:
+    with _GLOBAL_HOOKS_LOCK:
+        if cb not in _GLOBAL_CHANGE_HOOKS:
+            _GLOBAL_CHANGE_HOOKS.append(cb)
+
+
+def _hash_pin(pin: str, salt_hex: str) -> str:
+    digest = hashlib.scrypt(
+        pin.encode("utf-8"),
+        salt=bytes.fromhex(salt_hex),
+        n=2**14,
+        r=8,
+        p=1,
+        dklen=32,
+    )
+    return digest.hex()
+
+
+class ContentSafetyService:
+    def __init__(self, state_path: Path | None = None) -> None:
+        if state_path is None:
+            env_override = (os.environ.get("IMAGEX_CONTENT_SAFETY_FILE") or "").strip()
+            if env_override:
+                state_path = Path(env_override)
+            else:
+                state_path = runtime_paths.get_app_base_dir() / "data" / "content_safety.json"
+        self.state_path = Path(state_path)
+        self._lock = threading.RLock()
+        self._state: dict[str, Any] = _default_state()
+        self._failed_pin_attempts = 0
+        self._throttle_until = 0.0
+        self._safe_asset_urls: set[str] = set()
+        self._trash_album_cache: dict[str, tuple[int, dict[str, Any]]] = {}
+        self._event_subscribers: set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = set()
+        self._change_hooks: list[Callable[[dict[str, Any]], None]] = []
+        self._load()
+
+    def _load(self) -> None:
+        with self._lock:
+            base = _default_state()
+            if self.state_path.is_file():
+                try:
+                    raw = json.loads(self.state_path.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        base["version"] = int(raw.get("version") or 1)
+                        base["revision"] = int(raw.get("revision") or 1)
+                        base["enabled"] = bool(raw.get("enabled", False))
+                        base["startLockedOnBoot"] = bool(raw.get("startLockedOnBoot", False))
+                        if isinstance(raw.get("policies"), dict):
+                            p = base["policies"]
+                            rp = raw["policies"]
+                            if "allowRemoteAssetsForSafeOverrides" in rp:
+                                p["allowRemoteAssetsForSafeOverrides"] = bool(rp["allowRemoteAssetsForSafeOverrides"])
+                            if rp.get("mixedContainerDeletePolicy") in VALID_DELETE_POLICIES:
+                                p["mixedContainerDeletePolicy"] = rp["mixedContainerDeletePolicy"]
+                            if "strictUnratedConnectors" in rp:
+                                p["strictUnratedConnectors"] = bool(rp["strictUnratedConnectors"])
+                            if "quickLockShortcutEnabled" in rp:
+                                p["quickLockShortcutEnabled"] = bool(rp["quickLockShortcutEnabled"])
+                            if rp.get("osFileHidingMode") in VALID_OS_HIDING_MODES:
+                                p["osFileHidingMode"] = rp["osFileHidingMode"]
+                        if isinstance(raw.get("pin"), dict):
+                            rpin = raw["pin"]
+                            base["pin"] = {
+                                "enabled": bool(rpin.get("enabled", False) and rpin.get("salt") and rpin.get("hash")),
+                                "salt": str(rpin.get("salt") or ""),
+                                "hash": str(rpin.get("hash") or ""),
+                                "algorithm": "scrypt",
+                            }
+                        if isinstance(raw.get("overrides"), dict):
+                            for k in OVERRIDE_ENTITY_TYPES:
+                                raw_map = raw["overrides"].get(k)
+                                if isinstance(raw_map, dict):
+                                    base["overrides"][k] = {
+                                        str(ek): str(ev)
+                                        for ek, ev in raw_map.items()
+                                        if ev in ("nsfw", "sfw")
+                                    }
+                        if isinstance(raw.get("learnedDomains"), dict):
+                            base["learnedDomains"] = dict(raw["learnedDomains"])
+                        if isinstance(raw.get("learnedUrls"), dict):
+                            base["learnedUrls"] = dict(raw["learnedUrls"])
+                        if isinstance(raw.get("osHiddenPaths"), dict):
+                            base["osHiddenPaths"] = {
+                                str(pk): int(pv) for pk, pv in raw["osHiddenPaths"].items() if isinstance(pv, int)
+                            }
+                except Exception:
+                    pass
+            if base["startLockedOnBoot"]:
+                base["enabled"] = True
+            self._state = base
+
+    def _save(self) -> None:
+        with self._lock:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                from .os_file_hider import clear_os_hidden_before_write
+                clear_os_hidden_before_write(self.state_path)
+            except Exception:
+                pass
+            tmp = self.state_path.with_name(f"{self.state_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            payload = json.dumps(self._state, ensure_ascii=False, indent=2)
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(tmp, self.state_path)
+
+    def _bump_revision_and_save(self, *, event_type: str = "state_changed", emit: bool = True) -> dict[str, Any]:
+        with self._lock:
+            self._state["revision"] = int(self._state.get("revision") or 1) + 1
+            self._save()
+            evt = {
+                "type": event_type,
+                "enabled": bool(self._state["enabled"]),
+                "revision": int(self._state["revision"]),
+            }
+        if emit:
+            self._emit_change(evt)
+        return evt
+
+    def _emit_change(self, evt: dict[str, Any]) -> None:
+        with _GLOBAL_HOOKS_LOCK:
+            global_hooks = list(_GLOBAL_CHANGE_HOOKS)
+        hooks = [*global_hooks, *list(self._change_hooks)]
+        for hook in hooks:
+            try:
+                hook(dict(evt))
+            except Exception:
+                pass
+        with self._lock:
+            subs = list(self._event_subscribers)
+        for loop, queue in subs:
+            try:
+                if not loop.is_closed():
+                    loop.call_soon_threadsafe(queue.put_nowait, dict(evt))
+            except Exception:
+                pass
+
+    def register_state_change_hook(self, cb: Callable[[dict[str, Any]], None]) -> None:
+        with self._lock:
+            if cb not in self._change_hooks:
+                self._change_hooks.append(cb)
+
+    def subscribe_events(self) -> asyncio.Queue[dict[str, Any]]:
+        loop = asyncio.get_running_loop()
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=32)
+        with self._lock:
+            self._event_subscribers.add((loop, q))
+        return q
+
+    def unsubscribe_events(self, q: asyncio.Queue[dict[str, Any]]) -> None:
+        with self._lock:
+            self._event_subscribers = {(lp, sq) for (lp, sq) in self._event_subscribers if sq is not q}
+
+    def is_enabled(self) -> bool:
+        with self._lock:
+            return bool(self._state.get("enabled", False))
+
+    def get_revision(self) -> int:
+        with self._lock:
+            return int(self._state.get("revision") or 1)
+
+    def get_policies(self) -> SafetyPolicies:
+        with self._lock:
+            p = self._state.get("policies") or {}
+            return SafetyPolicies(
+                allow_remote_assets_for_safe_overrides=bool(p.get("allowRemoteAssetsForSafeOverrides", True)),
+                mixed_container_delete_policy=str(p.get("mixedContainerDeletePolicy") or "preserve_hidden"),
+                strict_unrated_connectors=bool(p.get("strictUnratedConnectors", False)),
+                quick_lock_shortcut_enabled=bool(p.get("quickLockShortcutEnabled", True)),
+                os_file_hiding_mode=str(p.get("osFileHidingMode") or "hidden_and_system"),
+            )
+
+    def _is_pin_enabled(self) -> bool:
+        pin_cfg = self._state.get("pin") or {}
+        return bool(pin_cfg.get("enabled") and pin_cfg.get("salt") and pin_cfg.get("hash"))
+
+    def _verify_pin_or_raise(self, pin: str | None) -> None:
+        with self._lock:
+            if not self._is_pin_enabled():
+                return
+            now = time.monotonic()
+            if now < self._throttle_until:
+                raise PinThrottledError(max(1, int(self._throttle_until - now + 0.999)))
+            if not pin:
+                raise PinRequiredError("PIN required.")
+            pin_cfg = self._state["pin"]
+            candidate_hash = _hash_pin(str(pin), str(pin_cfg["salt"]))
+            if not hmac.compare_digest(candidate_hash, str(pin_cfg["hash"])):
+                self._failed_pin_attempts += 1
+                if self._failed_pin_attempts >= 5:
+                    exponent = min(4, self._failed_pin_attempts - 5)
+                    cooldown = 15 * (2**exponent)
+                    self._throttle_until = time.monotonic() + cooldown
+                raise InvalidPinError("Incorrect PIN.")
+            self._failed_pin_attempts = 0
+            self._throttle_until = 0.0
+
+    def get_status_payload(self) -> dict[str, Any]:
+        from .os_file_hider import is_os_hiding_supported
+
+        with self._lock:
+            overrides = self._state.get("overrides") or {}
+            counts = {k: len(overrides.get(k) or {}) for k in OVERRIDE_ENTITY_TYPES}
+            return {
+                "enabled": bool(self._state.get("enabled", False)),
+                "revision": int(self._state.get("revision") or 1),
+                "startLockedOnBoot": bool(self._state.get("startLockedOnBoot", False)),
+                "pinEnabled": self._is_pin_enabled(),
+                "policies": self.get_policies().to_camel_dict(),
+                "overrideCounts": counts,
+                "osFileHidingSupported": is_os_hiding_supported(),
+            }
+
+    def get_overrides_payload(self) -> dict[str, Any]:
+        with self._lock:
+            if self._state.get("enabled"):
+                raise SafeModeLockedError()
+            return {
+                "revision": int(self._state.get("revision") or 1),
+                "overrides": {
+                    k: dict((self._state.get("overrides") or {}).get(k) or {})
+                    for k in OVERRIDE_ENTITY_TYPES
+                },
+                "learnedDomains": {
+                    k: dict(v) for k, v in (self._state.get("learnedDomains") or {}).items()
+                },
+            }
+
+    def toggle(self, enabled: bool, *, pin: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            target = bool(enabled)
+            if not target and self._state.get("enabled"):
+                self._verify_pin_or_raise(pin)
+            if self._state.get("enabled") != target:
+                self._state["enabled"] = target
+                evt = self._bump_revision_and_save(event_type="toggled", emit=False)
+            else:
+                evt = None
+            status = self.get_status_payload()
+        if evt is not None:
+            self._emit_change(evt)
+        return status
+
+    def update_config(
+        self,
+        *,
+        start_locked_on_boot: bool | None = None,
+        policies: dict[str, Any] | None = None,
+        pin: str | None = None,
+        new_pin: str | None = None,
+        remove_pin: bool = False,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if self._is_pin_enabled():
+                self._verify_pin_or_raise(pin)
+
+            changed = False
+            if start_locked_on_boot is not None:
+                val = bool(start_locked_on_boot)
+                if self._state.get("startLockedOnBoot") != val:
+                    self._state["startLockedOnBoot"] = val
+                    changed = True
+
+            if isinstance(policies, dict):
+                cur = self._state["policies"]
+                if "allowRemoteAssetsForSafeOverrides" in policies:
+                    v = bool(policies["allowRemoteAssetsForSafeOverrides"])
+                    if cur.get("allowRemoteAssetsForSafeOverrides") != v:
+                        cur["allowRemoteAssetsForSafeOverrides"] = v
+                        changed = True
+                if policies.get("mixedContainerDeletePolicy") in VALID_DELETE_POLICIES:
+                    v = policies["mixedContainerDeletePolicy"]
+                    if cur.get("mixedContainerDeletePolicy") != v:
+                        cur["mixedContainerDeletePolicy"] = v
+                        changed = True
+                if "strictUnratedConnectors" in policies:
+                    v = bool(policies["strictUnratedConnectors"])
+                    if cur.get("strictUnratedConnectors") != v:
+                        cur["strictUnratedConnectors"] = v
+                        changed = True
+                if "quickLockShortcutEnabled" in policies:
+                    v = bool(policies["quickLockShortcutEnabled"])
+                    if cur.get("quickLockShortcutEnabled") != v:
+                        cur["quickLockShortcutEnabled"] = v
+                        changed = True
+                if policies.get("osFileHidingMode") in VALID_OS_HIDING_MODES:
+                    v = policies["osFileHidingMode"]
+                    if cur.get("osFileHidingMode") != v:
+                        cur["osFileHidingMode"] = v
+                        changed = True
+
+            if remove_pin:
+                self._state["pin"] = {"enabled": False, "salt": "", "hash": "", "algorithm": "scrypt"}
+                changed = True
+            elif new_pin is not None:
+                clean_pin = str(new_pin).strip()
+                if not (4 <= len(clean_pin) <= 32):
+                    raise ValueError("PIN must be between 4 and 32 characters.")
+                salt = secrets.token_hex(16)
+                self._state["pin"] = {
+                    "enabled": True,
+                    "salt": salt,
+                    "hash": _hash_pin(clean_pin, salt),
+                    "algorithm": "scrypt",
+                }
+                changed = True
+
+            if changed:
+                evt = self._bump_revision_and_save(event_type="config_updated", emit=False)
+            else:
+                evt = None
+            status = self.get_status_payload()
+        if evt is not None:
+            self._emit_change(evt)
+        return status
+
+    def set_override(self, entity_type: str, entity_id: str, state: str) -> dict[str, Any]:
+        if entity_type not in OVERRIDE_ENTITY_TYPES:
+            raise ValueError(f"Unsupported entityType: {entity_type}")
+        if state not in VALID_OVERRIDE_STATES:
+            raise ValueError(f"Unsupported override state: {state}")
+        key = _normalize_entity_key(entity_type, entity_id)
+        if not key:
+            raise ValueError("entityId cannot be empty")
+        with self._lock:
+            if self._state.get("enabled") and state != "nsfw":
+                raise SafeModeLockedError()
+            bucket = self._state["overrides"].setdefault(entity_type, {})
+            if state == "auto":
+                bucket.pop(key, None)
+            else:
+                bucket[key] = state
+            evt = self._bump_revision_and_save(event_type="override_updated", emit=False)
+            resp = {"ok": True, "entityType": entity_type, "entityId": key, "state": state, "revision": self.get_revision()}
+        self._emit_change(evt)
+        return resp
+
+    def migrate_folder_override(self, entity_type: str, old_name: str, new_name: str) -> None:
+        if entity_type not in ("albumFolders", "videoFolders"):
+            return
+        old_key = _normalize_folder_key(old_name)
+        new_key = _normalize_folder_key(new_name)
+        if not old_key or not new_key or old_key == new_key:
+            return
+        with self._lock:
+            bucket = self._state["overrides"].setdefault(entity_type, {})
+            if old_key in bucket and new_key not in bucket:
+                bucket[new_key] = bucket.pop(old_key)
+                evt = self._bump_revision_and_save(event_type="override_migrated", emit=False)
+            else:
+                evt = None
+        if evt is not None:
+            self._emit_change(evt)
+
+    def delete_learned_domain(self, domain: str) -> bool:
+        key = _clean_host(domain)
+        if not key:
+            return False
+        with self._lock:
+            if self._state.get("enabled"):
+                raise SafeModeLockedError()
+            existed = False
+            learned_domains = self._state.get("learnedDomains") or {}
+            for dkey in [d for d in list(learned_domains.keys()) if d == key or d.endswith("." + key)]:
+                learned_domains.pop(dkey, None)
+                existed = True
+            learned_urls = self._state.get("learnedUrls") or {}
+            for ukey in [
+                u for u in list(learned_urls.keys())
+                if (_clean_host(u) == key or _clean_host(u).endswith("." + key))
+            ]:
+                learned_urls.pop(ukey, None)
+                existed = True
+            if existed:
+                evt = self._bump_revision_and_save(event_type="learned_domain_deleted", emit=False)
+            else:
+                evt = None
+        if evt is not None:
+            self._emit_change(evt)
+        return existed
+
+    def _is_mixed_host_or_source(self, host: str, source_id: str = "") -> bool:
+        h = _clean_host(host)
+        if h:
+            # Built-in integrations may carry different classifications per item.
+            from .integrated_sources_service import get_builtin_source_for_url
+
+            if get_builtin_source_for_url(f"https://{h}/") is not None:
+                return True
+            rating = connector_registry.get_content_rating_for_host(h)
+            if rating in ("mixed", "sfw"):
+                return True
+        if source_id:
+            rating = connector_registry.get_content_rating_for_source(source_id)
+            if rating in ("mixed", "sfw"):
+                return True
+        return False
+
+    def record_learned_domain(self, domain: str, *, verdict: str = "nsfw", reason: str = "html_signal") -> None:
+        host = _clean_host(domain)
+        if not host or self._is_mixed_host_or_source(host):
+            return
+        with self._lock:
+            existing = self._state.setdefault("learnedDomains", {}).get(host)
+            if isinstance(existing, dict) and existing.get("verdict") == verdict:
+                return
+            self._state["learnedDomains"][host] = {
+                "verdict": verdict,
+                "reason": reason,
+                "updatedAt": _now_iso(),
+            }
+            self._save()
+
+    def record_learned_url(self, url: str, *, verdict: str = "nsfw", reason: str = "html_signal") -> None:
+        norm = _normalize_url(url)
+        if not norm:
+            return
+        with self._lock:
+            learned = self._state.setdefault("learnedUrls", {})
+            if norm in learned and learned[norm].get("verdict") == verdict:
+                return
+            # Cap learnedUrls cleanly so state stays compact
+            if len(learned) > 2000:
+                oldest = next(iter(learned))
+                learned.pop(oldest, None)
+            learned[norm] = {"verdict": verdict, "reason": reason, "updatedAt": _now_iso()}
+            self._save()
+
+    def notify_library_changed(self, source: str = "library") -> None:
+        with self._lock:
+            evt = {
+                "type": "library_changed",
+                "source": source,
+                "enabled": bool(self._state.get("enabled", False)),
+                "revision": int(self._state.get("revision", 1)),
+            }
+        self._emit_change(evt)
+
+    def get_os_hidden_paths(self) -> dict[str, int]:
+        with self._lock:
+            return dict(self._state.get("osHiddenPaths") or {})
+
+    def set_os_hidden_paths(self, paths: dict[str, int]) -> None:
+        with self._lock:
+            clean = {str(k): int(v) for k, v in (paths or {}).items() if int(v) > 0}
+            if clean != (self._state.get("osHiddenPaths") or {}):
+                self._state["osHiddenPaths"] = clean
+                self._save()
+
+    def _get_override(self, entity_type: str, entity_id: str) -> str | None:
+        key = _normalize_entity_key(entity_type, entity_id)
+        if not key:
+            return None
+        with self._lock:
+            return (self._state.get("overrides") or {}).get(entity_type, {}).get(key)
+
+    def _check_domain_and_source_tiers(
+        self,
+        *,
+        url: str = "",
+        source_id: str = "",
+        domains: tuple[str, ...] = (),
+        creator_id_or_url: str = "",
+    ) -> SafetyVerdict | None:
+        host = _clean_host(url)
+        sid = (source_id or "").strip().lower()
+        if not sid and url:
+            conn = connector_registry.find_connector_for_url(url)
+            if conn is not None:
+                sid = conn.id
+            else:
+                nat = connector_registry.native_adapter_for_url(url)
+                if nat is not None:
+                    sid = nat.id
+
+        # Check explicit creator override
+        if creator_id_or_url:
+            ov = self._get_override("creators", creator_id_or_url)
+            if ov is not None:
+                return SafetyVerdict(ov == "nsfw", "parent_override", "creator_override", ov)
+
+        # Check explicit source override
+        if sid:
+            ov = self._get_override("sources", sid)
+            if ov is not None:
+                return SafetyVerdict(ov == "nsfw", "parent_override", "source_override", ov)
+
+        # Check explicit domain overrides (host + base domain + extra domains)
+        all_hosts: list[str] = []
+        if host:
+            all_hosts.extend(_domain_candidates(host))
+        for d in domains:
+            all_hosts.extend(_domain_candidates(d))
+        for cand in all_hosts:
+            ov = self._get_override("domains", cand)
+            if ov is not None:
+                return SafetyVerdict(ov == "nsfw", "parent_override", "domain_override", ov)
+
+        # Tier 3: connector content rating
+        if sid:
+            rating = connector_registry.get_content_rating_for_source(sid)
+            if rating == "nsfw":
+                return SafetyVerdict(True, "connector_rating", "connector_nsfw", "auto")
+            if rating == "sfw":
+                return None  # Still allow item-level heuristics if needed unless overridden
+            if rating == "auto" and self.get_policies().strict_unrated_connectors:
+                # Only trigger strictUnratedConnectors for configured connectors (not unconfigured safe hosts)
+                if connector_registry.get_connector_descriptor(sid) is not None or connector_registry.get_native_adapter(sid) is not None:
+                    return SafetyVerdict(True, "connector_rating", "strict_unrated_connector", "auto")
+
+        for cand in all_hosts:
+            rating = connector_registry.get_content_rating_for_host(cand)
+            if rating == "nsfw":
+                return SafetyVerdict(True, "connector_rating", "connector_nsfw", "auto")
+            if rating == "auto" and self.get_policies().strict_unrated_connectors:
+                if connector_registry.has_connector_for_host(cand):
+                    return SafetyVerdict(True, "connector_rating", "strict_unrated_connector", "auto")
+
+        # Learned domains cache
+        with self._lock:
+            learned_domains = self._state.get("learnedDomains") or {}
+            learned_urls = self._state.get("learnedUrls") or {}
+        for cand in all_hosts:
+            entry = learned_domains.get(cand)
+            if isinstance(entry, dict) and entry.get("verdict") == "nsfw":
+                return SafetyVerdict(True, "learned_domain", str(entry.get("reason") or "learned_domain"), "auto")
+
+        norm_url = _normalize_url(url)
+        if norm_url:
+            entry = learned_urls.get(norm_url)
+            if isinstance(entry, dict) and entry.get("verdict") == "nsfw":
+                return SafetyVerdict(True, "html_signal", str(entry.get("reason") or "learned_url"), "auto")
+
+        return None
+
+    def is_url_rescued_by_safe_override(self, url: str) -> bool:
+        if not self.get_policies().allow_remote_assets_for_safe_overrides:
+            return False
+        norm = _normalize_url(url)
+        if not norm:
+            return False
+        with self._lock:
+            return norm in self._safe_asset_urls
+
+    def rebuild_safe_asset_allowlist(
+        self,
+        albums: list[dict[str, Any]],
+        videos: list[dict[str, Any]],
+        playlists: list[dict[str, Any]],
+        favorites: list[dict[str, Any]],
+    ) -> None:
+        urls: set[str] = set()
+
+        def _add(raw: Any) -> None:
+            if isinstance(raw, str) and raw.strip():
+                norm = _normalize_url(raw)
+                if norm:
+                    urls.add(norm)
+
+        for alb in albums or []:
+            if not isinstance(alb, dict):
+                continue
+            verdict = self.classify_album(alb)
+            if not verdict.is_nsfw and verdict.source in ("user_override", "parent_override"):
+                _add(alb.get("cover_image_url") or alb.get("coverImageUrl"))
+                _add(alb.get("source_page") or alb.get("sourcePage"))
+                for img in alb.get("images") or []:
+                    if isinstance(img, dict):
+                        _add(img.get("url"))
+                        _add(img.get("thumbnail_url") or img.get("thumbnailUrl"))
+                        _add(img.get("original_url") or img.get("originalUrl"))
+                    elif isinstance(img, str):
+                        _add(img)
+
+        for vid in videos or []:
+            if not isinstance(vid, dict):
+                continue
+            verdict = self.classify_video(vid)
+            if not verdict.is_nsfw and verdict.source in ("user_override", "parent_override"):
+                _add(vid.get("source_url"))
+                _add(vid.get("custom_stream_url"))
+                _add(vid.get("source_thumbnail_url"))
+                _add(vid.get("thumbnailUrl"))
+
+        for pl in playlists or []:
+            if not isinstance(pl, dict):
+                continue
+            pid = str(pl.get("id") or "")
+            pl_ov = self._get_override("playlists", pid)
+            if pl_ov == "sfw":
+                _add(pl.get("coverUrl"))
+            for item in pl.get("items") or []:
+                if not isinstance(item, dict):
+                    continue
+                if pl_ov == "sfw" or self.classify_library_item(item).source in ("user_override", "parent_override"):
+                    if not self.classify_library_item(item).is_nsfw:
+                        _add(item.get("sourceUrl"))
+                        _add(item.get("thumbnailUrl"))
+                        _add(item.get("videoUrl"))
+                        _add(item.get("masterHlsUrl"))
+                        _add(item.get("creatorAvatar"))
+                        for ph in item.get("photos") or []:
+                            if isinstance(ph, dict):
+                                _add(ph.get("url") or ph.get("thumbnailUrl"))
+                            elif isinstance(ph, str):
+                                _add(ph)
+
+        for prof in favorites or []:
+            if not isinstance(prof, dict):
+                continue
+            verdict = self.classify_creator(prof)
+            if not verdict.is_nsfw and verdict.source == "user_override":
+                _add(prof.get("url"))
+                _add(prof.get("avatar_url") or prof.get("avatarUrl"))
+                _add(prof.get("cover_url") or prof.get("coverUrl"))
+                _add(prof.get("banner_url") or prof.get("bannerUrl"))
+
+        with self._lock:
+            self._safe_asset_urls = urls
+
+    def classify_source(self, source_id: str, *, domains: tuple[str, ...] = ()) -> SafetyVerdict:
+        sid = (source_id or "").strip().lower()
+        ov = self._get_override("sources", sid)
+        if ov is not None:
+            return SafetyVerdict(ov == "nsfw", "user_override", "source_override", ov)
+        conn = connector_registry.get_connector_descriptor(sid)
+        extra_domains = domains or (tuple(getattr(conn, "domains", ()) or ()))
+        tier = self._check_domain_and_source_tiers(source_id=sid, domains=extra_domains)
+        if tier is not None:
+            return tier
+        return SafetyVerdict(False, "safe", "safe", "auto")
+
+    def classify_url(
+        self,
+        url: str,
+        *,
+        source_id: str = "",
+        title: str = "",
+        tags: list[str] | None = None,
+        allow_safe_asset_rescue: bool = False,
+    ) -> SafetyVerdict:
+        if allow_safe_asset_rescue and self.is_url_rescued_by_safe_override(url):
+            return SafetyVerdict(False, "user_override", "safe_asset_allowlist", "sfw")
+
+        tier = self._check_domain_and_source_tiers(url=url, source_id=source_id)
+        if tier is not None:
+            return tier
+
+        if title or tags or url:
+            hit, reason = score_metadata_heuristics(url=url, title=title, tags=tags)
+            if hit:
+                return SafetyVerdict(True, "heuristic", reason, "auto")
+        return SafetyVerdict(False, "safe", "safe", "auto")
+
+    def inspect_and_record_html(
+        self,
+        url: str,
+        html: str,
+        *,
+        headers: dict[str, str] | None = None,
+        source_id: str = "",
+    ) -> HtmlSafetySignal:
+        sig = inspect_html_safety(html, headers=headers, url=url)
+        if sig.is_nsfw:
+            host = _clean_host(url)
+            if sig.site_wide and host and not self._is_mixed_host_or_source(host, source_id):
+                self.record_learned_domain(host, verdict="nsfw", reason=sig.reason)
+            else:
+                self.record_learned_url(url, verdict="nsfw", reason=sig.reason)
+        return sig
+
+    def classify_creator(self, profile: dict[str, Any]) -> SafetyVerdict:
+        if not isinstance(profile, dict):
+            return SafetyVerdict(False, "safe", "safe", "auto")
+        url = str(profile.get("url") or profile.get("profileUrl") or "").strip()
+        handle = str(profile.get("handle") or "").strip()
+        source_id = str(profile.get("source") or profile.get("platform") or profile.get("site") or "").strip().lower()
+        for cand_id in (url, f"{source_id}:{handle}" if source_id and handle else "", handle):
+            if cand_id:
+                ov = self._get_override("creators", cand_id)
+                if ov is not None:
+                    return SafetyVerdict(ov == "nsfw", "user_override", "creator_override", ov)
+        flagged, flag_reason = inspect_platform_item_flags(profile)
+        if flagged:
+            return SafetyVerdict(True, "platform_flag", flag_reason, "auto")
+        tier = self._check_domain_and_source_tiers(url=url, source_id=source_id)
+        if tier is not None:
+            return tier
+        name = str(profile.get("name") or "")
+        hit, h_reason = score_metadata_heuristics(url=url, title=name)
+        if hit:
+            return SafetyVerdict(True, "heuristic", h_reason, "auto")
+        return SafetyVerdict(False, "safe", "safe", "auto")
+
+    def classify_directory(self, directory: dict[str, Any]) -> SafetyVerdict:
+        if not isinstance(directory, dict):
+            return SafetyVerdict(False, "safe", "safe", "auto")
+        did = str(directory.get("id") or "").strip()
+        url = str(directory.get("url") or "").strip()
+        for cand in (did, url):
+            if cand:
+                ov = self._get_override("directories", cand)
+                if ov is not None:
+                    return SafetyVerdict(ov == "nsfw", "user_override", "directory_override", ov)
+        tier = self._check_domain_and_source_tiers(url=url)
+        if tier is not None:
+            return tier
+        hit, h_reason = score_metadata_heuristics(url=url, title=str(directory.get("name") or ""))
+        if hit:
+            return SafetyVerdict(True, "heuristic", h_reason, "auto")
+        return SafetyVerdict(False, "safe", "safe", "auto")
+
+    def classify_album(self, album: dict[str, Any]) -> SafetyVerdict:
+        if not isinstance(album, dict):
+            return SafetyVerdict(False, "safe", "safe", "auto")
+        aid = str(album.get("session_id") or album.get("album_id") or album.get("id") or "").strip()
+        if aid:
+            ov = self._get_override("albums", aid)
+            if ov is not None:
+                return SafetyVerdict(ov == "nsfw", "user_override", "album_override", ov)
+        folder = str(album.get("folder") or "").strip()
+        if folder:
+            fov = self._get_override("albumFolders", folder)
+            if fov is not None:
+                return SafetyVerdict(fov == "nsfw", "parent_override", "album_folder_override", fov)
+
+        src_url = str(
+            album.get("source_page")
+            or album.get("forum_thread_url")
+            or album.get("external_album_url")
+            or album.get("sourceUrl")
+            or ""
+        ).strip()
+        cover_url = str(album.get("cover_image_url") or album.get("coverImageUrl") or "").strip()
+        meta = album.get("metadata") if isinstance(album.get("metadata"), dict) else {}
+        source_id = str(
+            album.get("source_id")
+            or meta.get("source_id")
+            or album.get("source_origin")
+            or album.get("source_type")
+            or ""
+        ).strip().lower()
+        creator = str(album.get("artist") or album.get("creator") or "").strip()
+
+        checked_source_tier = False
+        for candidate_url in (src_url, cover_url):
+            if candidate_url and not candidate_url.startswith(("local://", "/api/")):
+                checked_source_tier = True
+                tier = self._check_domain_and_source_tiers(
+                    url=candidate_url,
+                    source_id=source_id,
+                    creator_id_or_url=creator,
+                )
+                if tier is not None:
+                    return tier
+
+        if not checked_source_tier and (source_id or creator):
+            tier = self._check_domain_and_source_tiers(
+                url="",
+                source_id=source_id,
+                creator_id_or_url=creator,
+            )
+            if tier is not None:
+                return tier
+
+        if creator:
+            cov = self._get_override("creators", creator)
+            if cov is not None:
+                return SafetyVerdict(cov == "nsfw", "parent_override", "creator_override", cov)
+
+        if meta:
+            flagged, flag_reason = inspect_platform_item_flags(meta)
+            if flagged:
+                return SafetyVerdict(True, "platform_flag", flag_reason, "auto")
+
+        title = str(album.get("title") or album.get("original_title") or "")
+        tags = album.get("tags") if isinstance(album.get("tags"), list) else []
+        hit, h_reason = score_metadata_heuristics(
+            url=src_url,
+            title=title,
+            tags=[str(t) for t in tags],
+            folder=folder,
+        )
+        if hit:
+            return SafetyVerdict(True, "heuristic", h_reason, "auto")
+        return SafetyVerdict(False, "safe", "safe", "auto")
+
+    def classify_video(
+        self,
+        video: dict[str, Any],
+        *,
+        creator_folder_map: dict[str, str] | None = None,
+    ) -> SafetyVerdict:
+        if not isinstance(video, dict):
+            return SafetyVerdict(False, "safe", "safe", "auto")
+        vid = str(video.get("id") or "").strip()
+        if vid:
+            ov = self._get_override("videos", vid)
+            if ov is not None:
+                return SafetyVerdict(ov == "nsfw", "user_override", "video_override", ov)
+        folder = str(video.get("folder") or "").strip()
+        if folder:
+            fov = self._get_override("videoFolders", folder)
+            if fov is not None:
+                return SafetyVerdict(fov == "nsfw", "parent_override", "video_folder_override", fov)
+
+        src_url = str(video.get("source_url") or video.get("originalUrl") or "").strip()
+        stream_url = str(video.get("custom_stream_url") or video.get("streamUrl") or "").strip()
+        thumb_url = str(video.get("source_thumbnail_url") or video.get("thumbnailUrl") or "").strip()
+        creator_ident = str(
+            video.get("timeline_profile_identity")
+            or video.get("artistSlug")
+            or video.get("artistName")
+            or ""
+        ).strip()
+        if not creator_ident and creator_folder_map and folder:
+            creator_ident = str(creator_folder_map.get(_normalize_folder_key(folder)) or "")
+
+        source_id = str(video.get("source_id") or video.get("source_origin") or "").strip().lower()
+        flagged, flag_reason = inspect_platform_item_flags(video)
+        if flagged:
+            return SafetyVerdict(True, "platform_flag", flag_reason, "auto")
+
+        checked_source_tier = False
+        for u in (src_url, stream_url, thumb_url):
+            if u and not u.startswith(("local://", "/api/")):
+                checked_source_tier = True
+                tier = self._check_domain_and_source_tiers(
+                    url=u,
+                    source_id=source_id,
+                    creator_id_or_url=creator_ident,
+                )
+                if tier is not None:
+                    return tier
+
+        if not checked_source_tier and (source_id or creator_ident):
+            tier = self._check_domain_and_source_tiers(
+                url="",
+                source_id=source_id,
+                creator_id_or_url=creator_ident,
+            )
+            if tier is not None:
+                return tier
+
+        if creator_ident:
+            cov = self._get_override("creators", creator_ident)
+            if cov is not None:
+                return SafetyVerdict(cov == "nsfw", "parent_override", "creator_override", cov)
+            if "://" in creator_ident:
+                tier = self._check_domain_and_source_tiers(url=creator_ident)
+                if tier is not None:
+                    return tier
+
+        title = str(video.get("title") or video.get("subtitle") or "")
+        hit, h_reason = score_metadata_heuristics(url=src_url or stream_url, title=title, folder=folder)
+        if hit:
+            return SafetyVerdict(True, "heuristic", h_reason, "auto")
+        return SafetyVerdict(False, "safe", "safe", "auto")
+
+    def classify_library_item(self, item: dict[str, Any]) -> SafetyVerdict:
+        """Classify a Profile Hub item (watch history, liked, favorite, playlist item, browse/search card)."""
+        if not isinstance(item, dict):
+            return SafetyVerdict(False, "safe", "safe", "auto")
+        item_id = str(item.get("key") or item.get("id") or "").strip()
+        kind = str(item.get("kind") or item.get("type") or "").strip().lower()
+        if item_id:
+            ent_types = (
+                ("albums",)
+                if kind in ("album", "photo_grid", "photos")
+                else (("videos",) if kind in ("video", "short", "clip") else ("videos", "albums"))
+            )
+            for ent_type in ent_types:
+                ov = self._get_override(ent_type, item_id)
+                if ov is not None:
+                    return SafetyVerdict(ov == "nsfw", "user_override", f"{ent_type}_override", ov)
+
+        platform = str(item.get("platform") or item.get("source") or "").strip().lower()
+        flagged, flag_reason = inspect_platform_item_flags(item)
+        if flagged:
+            return SafetyVerdict(True, "platform_flag", flag_reason, "auto")
+
+        creator_url = str(item.get("creatorUrl") or "").strip()
+        creator_id = str(item.get("creatorId") or item.get("creatorHandle") or "").strip()
+        for cid in (creator_url, creator_id):
+            if cid:
+                cov = self._get_override("creators", cid)
+                if cov is not None:
+                    return SafetyVerdict(cov == "nsfw", "parent_override", "creator_override", cov)
+
+        for u in (
+            item.get("sourceUrl"),
+            item.get("originalUrl"),
+            item.get("url"),
+            creator_url,
+            item.get("thumbnailUrl"),
+            item.get("videoUrl"),
+        ):
+            u_str = str(u or "").strip()
+            if u_str and not u_str.startswith(("local://", "/api/", "demo:")):
+                tier = self._check_domain_and_source_tiers(url=u_str, source_id=platform, creator_id_or_url=creator_url or creator_id)
+                if tier is not None:
+                    return tier
+
+        if platform:
+            tier = self._check_domain_and_source_tiers(source_id=platform, creator_id_or_url=creator_url or creator_id)
+            if tier is not None:
+                return tier
+
+        tags = item.get("tags") if isinstance(item.get("tags"), list) else []
+        hit, h_reason = score_metadata_heuristics(
+            url=str(item.get("sourceUrl") or item.get("url") or ""),
+            title=str(item.get("title") or ""),
+            tags=[str(t) for t in tags],
+            category=str(item.get("category") or ""),
+        )
+        if hit:
+            return SafetyVerdict(True, "heuristic", h_reason, "auto")
+        return SafetyVerdict(False, "safe", "safe", "auto")
+
+    def classify_album_folder(self, folder_name: str, albums: list[dict[str, Any]]) -> SafetyVerdict:
+        clean_name = str(folder_name or "").strip()
+        if not clean_name:
+            return SafetyVerdict(False, "safe", "safe", "auto")
+        ov = self._get_override("albumFolders", clean_name)
+        if ov is not None:
+            return SafetyVerdict(ov == "nsfw", "user_override", "album_folder_override", ov)
+
+        norm_target = _normalize_folder_key(clean_name)
+        matching = [a for a in (albums or []) if _normalize_folder_key(str(a.get("folder") or "Geral")) == norm_target]
+        if matching:
+            verdicts = [self.classify_album(a) for a in matching]
+            if all(v.is_nsfw for v in verdicts):
+                return SafetyVerdict(True, "parent_override", "folder_all_nsfw", "auto")
+            return SafetyVerdict(False, "safe", "folder_has_safe_items", "auto")
+
+        hit, h_reason = score_metadata_heuristics(folder=clean_name)
+        if hit:
+            return SafetyVerdict(True, "heuristic", h_reason, "auto")
+        return SafetyVerdict(False, "safe", "safe", "auto")
+
+    def classify_video_folder(
+        self,
+        folder_name: str,
+        videos: list[dict[str, Any]],
+        *,
+        creator_folder_map: dict[str, str] | None = None,
+        favorite_profiles: list[dict[str, Any]] | None = None,
+    ) -> SafetyVerdict:
+        clean_name = str(folder_name or "").strip()
+        if not clean_name:
+            return SafetyVerdict(False, "safe", "safe", "auto")
+        ov = self._get_override("videoFolders", clean_name)
+        if ov is not None:
+            return SafetyVerdict(ov == "nsfw", "user_override", "video_folder_override", ov)
+
+        norm_target = _normalize_folder_key(clean_name)
+        matching = [v for v in (videos or []) if _normalize_folder_key(str(v.get("folder") or "Extraídos")) == norm_target]
+        if matching:
+            verdicts = [self.classify_video(v, creator_folder_map=creator_folder_map) for v in matching]
+            if all(v.is_nsfw for v in verdicts):
+                return SafetyVerdict(True, "parent_override", "folder_all_nsfw", "auto")
+            return SafetyVerdict(False, "safe", "folder_has_safe_items", "auto")
+
+        # Empty/unindexed folder check against timeline-folders mapping & saved NSFW creators
+        if creator_folder_map and norm_target in creator_folder_map:
+            mapped_profile = str(creator_folder_map[norm_target] or "").strip()
+            if mapped_profile:
+                v = self.classify_url(mapped_profile)
+                if v.is_nsfw:
+                    return SafetyVerdict(True, "parent_override", "folder_mapped_creator_nsfw", "auto")
+
+        if favorite_profiles:
+            for prof in favorite_profiles:
+                if not isinstance(prof, dict):
+                    continue
+                pname = _normalize_folder_key(str(prof.get("name") or ""))
+                phandle = _normalize_folder_key(str(prof.get("handle") or ""))
+                if norm_target and norm_target in (pname, phandle):
+                    if self.classify_creator(prof).is_nsfw:
+                        return SafetyVerdict(True, "parent_override", "folder_matches_nsfw_creator", "auto")
+
+        hit, h_reason = score_metadata_heuristics(folder=clean_name)
+        if hit:
+            return SafetyVerdict(True, "heuristic", h_reason, "auto")
+        return SafetyVerdict(False, "safe", "safe", "auto")
+
+    def classify_playlist(self, playlist: dict[str, Any]) -> tuple[SafetyVerdict, list[dict[str, Any]], str | None]:
+        if not isinstance(playlist, dict):
+            return SafetyVerdict(False, "safe", "safe", "auto"), [], None
+        pid = str(playlist.get("id") or "").strip()
+        ov = self._get_override("playlists", pid) if pid else None
+        raw_items = [it for it in (playlist.get("items") or []) if isinstance(it, dict)]
+
+        if ov == "nsfw":
+            return SafetyVerdict(True, "user_override", "playlist_override", "nsfw"), [], None
+
+        if ov == "sfw":
+            safe_items = []
+            for it in raw_items:
+                iv = self.classify_library_item(it)
+                if iv.is_nsfw and iv.explicit_state != "sfw":
+                    continue
+                safe_items.append(it)
+            cover = playlist.get("coverUrl")
+            if isinstance(cover, str) and cover.strip():
+                cv = self.classify_url(cover, allow_safe_asset_rescue=True)
+                if cv.is_nsfw and cv.explicit_state != "sfw":
+                    cover = next(
+                        (str(it.get("thumbnailUrl") or "") for it in safe_items if str(it.get("thumbnailUrl") or "").strip()),
+                        None,
+                    ) or None
+            return SafetyVerdict(False, "user_override", "playlist_override", "sfw"), safe_items, cover
+
+        safe_items = [it for it in raw_items if not self.classify_library_item(it).is_nsfw]
+        if raw_items and not safe_items:
+            return SafetyVerdict(True, "parent_override", "playlist_all_nsfw", "auto"), [], None
+
+        cover = playlist.get("coverUrl")
+        if isinstance(cover, str) and cover.strip():
+            cv = self.classify_url(cover)
+            if cv.is_nsfw:
+                cover = next(
+                    (str(it.get("thumbnailUrl") or "") for it in safe_items if str(it.get("thumbnailUrl") or "").strip()),
+                    None,
+                ) or None
+        if not raw_items:
+            hit, h_reason = score_metadata_heuristics(title=str(playlist.get("name") or ""))
+            if hit:
+                return SafetyVerdict(True, "heuristic", h_reason, "auto"), [], None
+        return SafetyVerdict(False, "safe", "safe", "auto"), safe_items, cover
+
+    def classify_trash_item(
+        self,
+        entry: dict[str, Any],
+        *,
+        trash_albums_dir: Path | None = None,
+    ) -> SafetyVerdict:
+        if not isinstance(entry, dict):
+            return SafetyVerdict(False, "safe", "safe", "auto")
+        meta = entry.get("metadata") if isinstance(entry.get("metadata"), dict) else {}
+        orig_folder = str(entry.get("original_location") or meta.get("folder") or "").strip()
+        item_type = str(entry.get("type") or "").strip().lower()
+
+        if orig_folder:
+            if item_type == "video":
+                fov = self._get_override("videoFolders", orig_folder)
+                if fov is not None:
+                    return SafetyVerdict(fov == "nsfw", "parent_override", "video_folder_override", fov)
+            else:
+                fov = self._get_override("albumFolders", orig_folder)
+                if fov is not None:
+                    return SafetyVerdict(fov == "nsfw", "parent_override", "album_folder_override", fov)
+
+        for u in (
+            meta.get("source_page"),
+            meta.get("source_url"),
+            meta.get("forum_thread_url"),
+            entry.get("thumbnail_url"),
+        ):
+            u_str = str(u or "").strip()
+            if u_str and not u_str.startswith(("local://", "/api/")):
+                tier = self._check_domain_and_source_tiers(url=u_str, source_id=str(meta.get("source_origin") or ""))
+                if tier is not None:
+                    return tier
+
+        # Fallback: inspect underlying trashed album JSON if summary metadata lacks source URLs
+        if item_type == "album" and trash_albums_dir is not None:
+            sid = str(meta.get("session_id") or entry.get("id") or "").replace("trash_album_", "").strip()
+            if sid:
+                candidate = Path(trash_albums_dir) / f"{sid}.json"
+                if candidate.is_file():
+                    try:
+                        mtime = candidate.stat().st_mtime_ns
+                        cached = self._trash_album_cache.get(sid)
+                        if cached and cached[0] == mtime:
+                            raw_alb = cached[1]
+                        else:
+                            raw_alb = json.loads(candidate.read_text(encoding="utf-8"))
+                            if isinstance(raw_alb, dict):
+                                self._trash_album_cache[sid] = (mtime, raw_alb)
+                        if isinstance(raw_alb, dict):
+                            v = self.classify_album(raw_alb)
+                            if v.is_nsfw:
+                                return v
+                    except Exception:
+                        pass
+
+        hit, h_reason = score_metadata_heuristics(
+            url=str(meta.get("source_page") or meta.get("source_url") or ""),
+            title=str(entry.get("title") or meta.get("album_title") or ""),
+            folder=orig_folder,
+        )
+        if hit:
+            return SafetyVerdict(True, "heuristic", h_reason, "auto")
+        return SafetyVerdict(False, "safe", "safe", "auto")
+
+    def classify_job(self, job: dict[str, Any]) -> SafetyVerdict:
+        if not isinstance(job, dict):
+            return SafetyVerdict(False, "safe", "safe", "auto")
+        url = str(job.get("url") or job.get("source_url") or "").strip()
+        folder = str(job.get("folder") or "").strip()
+        title = str(job.get("clean_title") or job.get("title") or "").strip()
+        if folder:
+            for ft in ("albumFolders", "videoFolders"):
+                fov = self._get_override(ft, folder)
+                if fov is not None:
+                    return SafetyVerdict(fov == "nsfw", "parent_override", f"{ft}_override", fov)
+        if url:
+            tier = self._check_domain_and_source_tiers(url=url)
+            if tier is not None:
+                return tier
+        hit, h_reason = score_metadata_heuristics(url=url, title=title, folder=folder)
+        if hit:
+            return SafetyVerdict(True, "heuristic", h_reason, "auto")
+        return SafetyVerdict(False, "safe", "safe", "auto")
+
+    def _emit_blocked_event(self, reason: str, entity_kind: str = "request") -> None:
+        evt = {
+            "type": "blocked",
+            "enabled": True,
+            "revision": self.get_revision(),
+            "reason": str(reason or "safe_mode"),
+            "entityKind": entity_kind,
+        }
+        with self._lock:
+            subs = list(self._event_subscribers)
+        for loop, queue in subs:
+            try:
+                if not loop.is_closed():
+                    loop.call_soon_threadsafe(queue.put_nowait, dict(evt))
+            except Exception:
+                pass
+
+    def assert_url_allowed(
+        self,
+        url: str,
+        *,
+        source_id: str = "",
+        title: str = "",
+        tags: list[str] | None = None,
+        allow_safe_asset_rescue: bool = False,
+    ) -> None:
+        if not self.is_enabled():
+            return
+        verdict = self.classify_url(
+            url,
+            source_id=source_id,
+            title=title,
+            tags=tags,
+            allow_safe_asset_rescue=allow_safe_asset_rescue,
+        )
+        if verdict.is_nsfw:
+            self._emit_blocked_event(verdict.reason, "url")
+            raise SafeModeBlockedError(verdict.reason)
+
+    def assert_source_allowed(
+        self,
+        source_id: str,
+        *,
+        domains: tuple[str, ...] = (),
+    ) -> None:
+        if not self.is_enabled():
+            return
+        verdict = self.classify_source(source_id, domains=domains)
+        if verdict.is_nsfw:
+            self._emit_blocked_event(verdict.reason, "source")
+            raise SafeModeBlockedError(verdict.reason)
+
+    def assert_html_allowed(
+        self,
+        url: str,
+        html: str,
+        *,
+        headers: dict[str, str] | None = None,
+        source_id: str = "",
+    ) -> HtmlSafetySignal:
+        sig = self.inspect_and_record_html(url, html, headers=headers, source_id=source_id)
+        if not self.is_enabled():
+            return sig
+        if self.is_url_rescued_by_safe_override(url):
+            return sig
+        tier = self._check_domain_and_source_tiers(url=url, source_id=source_id)
+        if tier is not None and not tier.is_nsfw and tier.explicit_state == "sfw":
+            return sig
+        if sig.is_nsfw:
+            self._emit_blocked_event(sig.reason, "html")
+            raise SafeModeBlockedError(sig.reason)
+        return sig
+
+    def assert_ytdlp_info_allowed(self, info: dict[str, Any], *, url: str = "") -> None:
+        if not self.is_enabled() or not isinstance(info, dict):
+            return
+        target_url = str(url or info.get("webpage_url") or info.get("original_url") or "").strip()
+        if target_url and self.is_url_rescued_by_safe_override(target_url):
+            return
+        tier = self._check_domain_and_source_tiers(url=target_url) if target_url else None
+        if tier is not None and not tier.is_nsfw and tier.explicit_state == "sfw":
+            return
+        if tier is not None and tier.is_nsfw:
+            self._emit_blocked_event(tier.reason, "video_metadata")
+            raise SafeModeBlockedError(tier.reason)
+        flagged, flag_reason = inspect_platform_item_flags(info)
+        if flagged:
+            self._emit_blocked_event(flag_reason, "video_metadata")
+            raise SafeModeBlockedError(flag_reason)
+        raw_tags = info.get("tags") or info.get("categories") or []
+        tags = [str(t) for t in raw_tags if isinstance(t, (str, int, float))] if isinstance(raw_tags, list) else None
+        title = str(info.get("title") or info.get("fulltitle") or "")
+        hit, h_reason = score_metadata_heuristics(url=target_url, title=title, tags=tags)
+        if hit:
+            self._emit_blocked_event(h_reason, "video_metadata")
+            raise SafeModeBlockedError(h_reason)
+
+
+_SINGLETON_LOCK = threading.Lock()
+_SINGLETON: ContentSafetyService | None = None
+
+
+def get_content_safety_service() -> ContentSafetyService:
+    global _SINGLETON
+    with _SINGLETON_LOCK:
+        if _SINGLETON is None:
+            _SINGLETON = ContentSafetyService()
+        return _SINGLETON
+
+
+def reset_content_safety_service_for_tests(state_path: Path | None = None) -> ContentSafetyService:
+    global _SINGLETON
+    with _SINGLETON_LOCK:
+        _SINGLETON = ContentSafetyService(state_path)
+        return _SINGLETON

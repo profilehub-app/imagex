@@ -55,14 +55,14 @@ export class ErrorBoundary extends Component<Props, State> {
       }
 
       return (
-        <div className="min-h-screen w-full bg-slate-950 text-white flex items-center justify-center p-4 select-none">
+        <div className="min-h-screen w-full bg-background text-slate-100 flex items-center justify-center p-4 select-none">
           <div className="max-w-md w-full bg-slate-900 border border-rose-500/40 rounded-3xl p-6 sm:p-8 shadow-2xl space-y-5 text-center">
             <div className="w-14 h-14 rounded-2xl bg-rose-500/20 text-rose-400 border border-rose-500/30 flex items-center justify-center mx-auto shadow-glow-rose">
               <AlertTriangle size={32} />
             </div>
 
             <div className="space-y-1.5">
-              <h2 className="text-lg sm:text-xl font-bold text-white">{isEn ? "Oops, something went wrong" : "Ops, algo deu errado"}</h2>
+              <h2 className="text-lg sm:text-xl font-bold text-slate-100">{isEn ? "Oops, something went wrong" : "Ops, algo deu errado"}</h2>
               <p className="text-xs text-slate-400 leading-relaxed">
                 {isEn ? "An unexpected error was safely caught to prevent application crash." : "Um erro inesperado foi capturado com segurança pelo sistema de proteção para evitar travamento da tela."}
               </p>
