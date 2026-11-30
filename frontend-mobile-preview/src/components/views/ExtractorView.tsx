@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { version as appVersion } from '../../../package.json';
 import {
   Zap,
@@ -23,7 +23,6 @@ import {
   Save
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { backendApi } from '../../services/realApi';
 import { soundEffects } from '../../services/soundEffects';
 import { ExtractionMode, ExtractionJob, MediaExtractFilter } from '../../types';
@@ -63,26 +62,18 @@ export const ExtractorView: React.FC = () => {
     }
     return 'single';
   });
-  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
   const [singleUrl, setSingleUrl] = useState(() => {
-    if (typeof window !== 'undefined' && !useContentSafetyStore.getState().enabled) {
+    if (typeof window !== 'undefined') {
       return localStorage.getItem('imagex_extractor_single_url') || '';
     }
     return '';
   });
   const [batchUrls, setBatchUrls] = useState(() => {
-    if (typeof window !== 'undefined' && !useContentSafetyStore.getState().enabled) {
+    if (typeof window !== 'undefined') {
       return localStorage.getItem('imagex_extractor_batch_urls') || '';
     }
     return '';
   });
-
-  useEffect(() => {
-    if (safeModeEnabled) {
-      setSingleUrl('');
-      setBatchUrls('');
-    }
-  }, [safeModeEnabled]);
   const [mode, setMode] = useState<ExtractionMode>(() => {
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('imagex_extractor_mode');
@@ -139,25 +130,13 @@ export const ExtractorView: React.FC = () => {
   const handleSetSingleUrl = (val: string) => {
     setSingleUrl(val);
     if (typeof window !== 'undefined') {
-      try {
-        if (useContentSafetyStore.getState().enabled) {
-          localStorage.removeItem('imagex_extractor_single_url');
-        } else {
-          localStorage.setItem('imagex_extractor_single_url', val);
-        }
-      } catch (_) {}
+      try { localStorage.setItem('imagex_extractor_single_url', val); } catch (_) {}
     }
   };
   const handleSetBatchUrls = (val: string) => {
     setBatchUrls(val);
     if (typeof window !== 'undefined') {
-      try {
-        if (useContentSafetyStore.getState().enabled) {
-          localStorage.removeItem('imagex_extractor_batch_urls');
-        } else {
-          localStorage.setItem('imagex_extractor_batch_urls', val);
-        }
-      } catch (_) {}
+      try { localStorage.setItem('imagex_extractor_batch_urls', val); } catch (_) {}
     }
   };
   const handleSetMode = (m: ExtractionMode) => {

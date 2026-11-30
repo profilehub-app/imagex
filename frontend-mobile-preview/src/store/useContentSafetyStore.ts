@@ -1,6 +1,5 @@
 import { create } from 'zustand';
 import { backendApi, ContentSafetyApiError } from '../services/realApi';
-import { setSafeModeLockedRuntime } from '../services/safeModeRuntime';
 import { setSafeModeCatalogLocked } from '../services/timelineCatalogCache';
 import { runSafeModeRehydrate, runSafeModeTeardown } from '../services/safeModeTeardown';
 import { useAppStore } from './useAppStore';
@@ -172,23 +171,13 @@ export interface ContentSafetyStoreState {
 
 export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) => {
   const applyStatusPayload = (payload: ContentSafetyStatusPayload) => {
-    const prev = get();
     const enabled = Boolean(payload.enabled);
-    const nextRevision = Number(payload.revision || 1);
-    if (
-      (prev.hydrated && (enabled !== prev.enabled || nextRevision !== prev.revision)) ||
-      (!prev.hydrated && enabled)
-    ) {
-      setSafeModeLockedRuntime(enabled);
-      backendApi.resetSafetyRequestCaches?.();
-    } else if (typeof globalThis !== 'undefined') {
-      (globalThis as any).__imagexSafeModeLocked = enabled;
-    }
+    (globalThis as any).__imagexSafeModeLocked = enabled;
     setSafeModeCatalogLocked(enabled);
     set({
       hydrated: true,
       enabled,
-      revision: nextRevision,
+      revision: Number(payload.revision || 1),
       startLockedOnBoot: Boolean(payload.startLockedOnBoot),
       pinEnabled: Boolean(payload.pinEnabled),
       policies: { ...EMPTY_POLICIES, ...(payload.policies || {}) },
@@ -235,8 +224,7 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
           }
         } catch {
           // Fail closed when status endpoint is unreachable at startup or on refresh
-          setSafeModeLockedRuntime(true);
-          backendApi.resetSafetyRequestCaches?.();
+          (globalThis as any).__imagexSafeModeLocked = true;
           setSafeModeCatalogLocked(true);
           set({
             enabled: true,
@@ -266,47 +254,32 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
         if (!evt || typeof evt !== 'object') return;
         const incomingRev = typeof evt.revision === 'number' ? evt.revision : 0;
         const current = get();
-        const beforeEnabled = current.enabled;
-        const beforeRevision = current.revision;
         const enabledChanged = typeof evt.enabled === 'boolean' && evt.enabled !== current.enabled;
         if (incomingRev <= current.revision && !enabledChanged && evt.type !== 'ready') {
           return;
         }
-        let syncedRevision = -1;
         if (typeof evt.enabled === 'boolean') {
-          if (enabledChanged || (evt.type !== 'ready' && incomingRev > beforeRevision)) {
-            setSafeModeLockedRuntime(evt.enabled);
-            backendApi.resetSafetyRequestCaches?.();
-          } else if (typeof globalThis !== 'undefined') {
-            (globalThis as any).__imagexSafeModeLocked = evt.enabled;
-          }
+          (globalThis as any).__imagexSafeModeLocked = evt.enabled;
           setSafeModeCatalogLocked(evt.enabled);
-          const nextRev = Math.max(current.revision, incomingRev);
           set({
             enabled: evt.enabled,
-            revision: nextRev,
+            revision: Math.max(current.revision, incomingRev),
             ...(evt.enabled ? { overrides: createEmptyOverrides(), learnedDomains: {} } : {}),
           });
-          if (evt.enabled && (!beforeEnabled || (evt.type !== 'ready' && incomingRev > beforeRevision))) {
-            await runSafeModeTeardown({ preserveSafeView: beforeEnabled && evt.type !== 'toggled' });
-            syncedRevision = nextRev;
+          if (evt.enabled) {
+            await runSafeModeTeardown();
           }
         }
         try {
           const fresh = await backendApi.fetchContentSafetyStatus();
-          const freshRev = Number(fresh.revision || 1);
+          const beforeEnabled = current.enabled;
           applyStatusPayload(fresh);
           if (fresh.enabled) {
-            if (syncedRevision < freshRev && (!beforeEnabled || freshRev > beforeRevision)) {
-              await runSafeModeTeardown({ preserveSafeView: beforeEnabled && evt.type !== 'toggled' });
-            }
+            await runSafeModeTeardown();
           } else if (beforeEnabled && !fresh.enabled) {
             await runSafeModeRehydrate();
             await get().loadOverrides();
           } else if (!fresh.enabled) {
-            if (evt.type === 'config_updated' || evt.type === 'override_updated' || freshRev > beforeRevision) {
-              await runSafeModeRehydrate();
-            }
             await get().loadOverrides();
           }
         } catch {
@@ -377,8 +350,6 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
       try {
         const status = await backendApi.toggleContentSafety(targetEnabled, pin);
         const wasEnabled = get().enabled;
-        setSafeModeLockedRuntime(Boolean(status.enabled));
-        backendApi.resetSafetyRequestCaches?.();
         applyStatusPayload(status);
         set({ pinCooldownUntil: null });
         broadcastSafetyMessage({
@@ -421,8 +392,6 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
     updateConfig: async (patch) => {
       try {
         const status = await backendApi.updateContentSafetyConfig(patch);
-        setSafeModeLockedRuntime(Boolean(status.enabled));
-        backendApi.resetSafetyRequestCaches?.();
         applyStatusPayload(status);
         set({ pinCooldownUntil: null });
         broadcastSafetyMessage({
@@ -475,8 +444,6 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
       try {
         const res = await backendApi.setContentSafetyOverride(entityType, entityId, state);
         const locked = get().enabled;
-        setSafeModeLockedRuntime(locked);
-        backendApi.resetSafetyRequestCaches?.();
         broadcastSafetyMessage({
           type: 'override_updated',
           enabled: locked,

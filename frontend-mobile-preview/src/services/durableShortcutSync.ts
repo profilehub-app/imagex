@@ -1,5 +1,3 @@
-import { getSafeModeEpoch } from './safeModeRuntime';
-
 /** Explicit shortcut edits use an outbox, so retries send the desired state,
  * never a toggle. A successful server read replaces stale browser snapshots. */
 export function createDurableShortcutSync<T>(options: {
@@ -18,7 +16,6 @@ export function createDurableShortcutSync<T>(options: {
   let initialized = false;
   let generation = 0;
   let running: Promise<void> | null = null;
-  let runningEpoch = -1;
   try {
     const saved = JSON.parse(localStorage.getItem(options.journalKey) || 'null');
     if (saved && saved.version === 1 && saved.pending && typeof saved.pending === 'object' && !Array.isArray(saved.pending)) {
@@ -31,22 +28,14 @@ export function createDurableShortcutSync<T>(options: {
     catch { /* The live operation can still be committed to the server. */ }
   };
   const synchronize = (): Promise<void> => {
-    const currentEpoch = getSafeModeEpoch();
-    if (running) {
-      if (runningEpoch === currentEpoch) return running;
-      return running.then(() => synchronize());
-    }
+    if (running) return running;
     if (typeof window === 'undefined') return Promise.resolve();
-    const epochAtStart = currentEpoch;
-    runningEpoch = epochAtStart;
     running = (async () => {
       try {
         if (!initialized) {
-          const response = await fetch(options.endpoint, { cache: 'no-store' });
-          if (epochAtStart !== getSafeModeEpoch()) return;
+          const response = await fetch(options.endpoint);
           if (!response.ok) throw new Error('Shortcut initialization failed');
           const initial = await response.json();
-          if (epochAtStart !== getSafeModeEpoch()) return;
           options.decode(initial); // Validate before recording initialization.
           // Only bootstrap browser directories when the server has never had a
           // collection. An intentionally empty server collection stays empty.
@@ -59,30 +48,22 @@ export function createDurableShortcutSync<T>(options: {
           initialized = true; persist();
         }
         for (;;) {
-          if (epochAtStart !== getSafeModeEpoch()) return;
           for (const [id, edit] of Object.entries(pending)) {
             const response = await fetch(options.endpoint, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(options.body(edit.item, edit.removed)) });
-            if (epochAtStart !== getSafeModeEpoch()) return;
             if (!response.ok) throw new Error('Shortcut write failed');
             if (pending[id] === edit) { delete pending[id]; persist(); }
           }
           if (Object.keys(pending).length) continue;
           const checkpoint = generation;
-          const response = await fetch(options.endpoint, { cache: 'no-store' });
-          if (epochAtStart !== getSafeModeEpoch()) return;
+          const response = await fetch(options.endpoint);
           if (!response.ok) throw new Error('Shortcut read failed');
           const remote = options.decode(await response.json());
-          if (epochAtStart !== getSafeModeEpoch()) return;
           if (checkpoint !== generation) continue;
           options.apply(remote);
           options.availability(true);
           break;
         }
-      } catch {
-        if (epochAtStart === getSafeModeEpoch()) {
-          options.availability(false);
-        }
-      }
+      } catch { options.availability(false); }
     })().finally(() => { running = null; });
     return running;
   };

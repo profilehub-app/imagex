@@ -1,5 +1,4 @@
 import { create } from 'zustand';
-import { getSafeModeEpoch } from '../services/safeModeRuntime';
 import {
   LibraryMediaItem,
   LibraryPlaylist,
@@ -71,9 +70,6 @@ function persistStateSnapshot(state: PersistedLibrarySnapshot): void {
 }
 
 let inFlightHydration: Promise<void> | null = null;
-let inFlightEpoch = -1;
-let lastHydratedEpoch = -1;
-let hydrationSeq = 0;
 
 export interface ProfileHubLibraryState extends PersistedLibrarySnapshot {
   hydrated: boolean;
@@ -118,25 +114,19 @@ export const useProfileHubLibraryStore = create<ProfileHubLibraryState>((set, ge
   closePlaylistModal: () => set({ playlistModalItem: null }),
 
   hydrateLibrary: async (force = false) => {
-    const epochAtStart = getSafeModeEpoch();
-    if (get().hydrated && !force && lastHydratedEpoch === epochAtStart) return;
-    if (inFlightHydration && !force && inFlightEpoch === epochAtStart) return inFlightHydration;
+    if (get().hydrated && !force) return;
+    if (inFlightHydration && !force) return inFlightHydration;
     if (typeof fetch === 'undefined') return;
-
-    const mySeq = ++hydrationSeq;
-    inFlightEpoch = epochAtStart;
 
     const task = (async () => {
       set({ isLoading: true });
       try {
-        const res = await fetch('/api/profile-hub/library/state', { cache: 'no-store' });
-        if (mySeq !== hydrationSeq || epochAtStart !== getSafeModeEpoch()) return;
+        const res = await fetch('/api/profile-hub/library/state');
         if (!res.ok) {
           set({ serverAvailable: false });
           return;
         }
         const data = (await res.json()) as Partial<PersistedLibrarySnapshot>;
-        if (mySeq !== hydrationSeq || epochAtStart !== getSafeModeEpoch()) return;
         const next: PersistedLibrarySnapshot = {
           history: Array.isArray(data.history) ? data.history : [],
           liked: Array.isArray(data.liked) ? data.liked : [],
@@ -146,26 +136,18 @@ export const useProfileHubLibraryStore = create<ProfileHubLibraryState>((set, ge
           playlists: Array.isArray(data.playlists) ? data.playlists : [],
         };
         persistStateSnapshot(next);
-        lastHydratedEpoch = epochAtStart;
         set({
           ...next,
           hydrated: true,
           serverAvailable: true,
         });
       } catch {
-        if (mySeq === hydrationSeq && epochAtStart === getSafeModeEpoch()) {
-          set({ serverAvailable: false });
-        }
+        set({ serverAvailable: false });
       } finally {
-        if (mySeq === hydrationSeq) {
-          set({ isLoading: false });
-        }
+        set({ isLoading: false });
       }
     })().finally(() => {
-      if (inFlightHydration === task) {
-        inFlightHydration = null;
-        inFlightEpoch = -1;
-      }
+      if (inFlightHydration === task) inFlightHydration = null;
     });
 
     inFlightHydration = task;

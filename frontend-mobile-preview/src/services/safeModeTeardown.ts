@@ -1,9 +1,6 @@
 import { clearAllMediaSessions } from '../components/video-player/engine/useMediaSession';
 import { clearTimelineCatalog, setSafeModeCatalogLocked } from './timelineCatalogCache';
 import { clearXConnectorSessionCache } from './liveXConnector';
-import { cancelStorageWrites } from './deferredStorage';
-import { backendApi } from './realApi';
-import { setSafeModeLockedRuntime } from './safeModeRuntime';
 import { useAppStore } from '../store/useAppStore';
 import { useMiniPlayerStore } from '../store/useMiniPlayerStore';
 import { usePersistentPlayerStore } from '../store/usePersistentPlayerStore';
@@ -29,12 +26,9 @@ const TRANSIENT_LOCAL_KEYS = [
   'imagex_favorite_images',
   'app_custom_album_folders_cache',
   'imagex_active_album',
-  'imagex_extractor_single_url',
-  'imagex_extractor_batch_urls',
 ];
 
 function clearTransientLocalStorage(): void {
-  cancelStorageWrites(TRANSIENT_LOCAL_KEYS);
   if (typeof localStorage === 'undefined') return;
   for (const key of TRANSIENT_LOCAL_KEYS) {
     try {
@@ -76,9 +70,8 @@ export async function runSafeModeTeardown(options?: TeardownOptions): Promise<vo
   }
 
   const run = (async () => {
-    setSafeModeLockedRuntime(true);
+    (globalThis as any).__imagexSafeModeLocked = true;
     setSafeModeCatalogLocked(true);
-    backendApi.resetSafetyRequestCaches?.();
 
     // 1. OS Media Session & active hardware player metadata
     clearAllMediaSessions();
@@ -116,36 +109,31 @@ export async function runSafeModeTeardown(options?: TeardownOptions): Promise<vo
 
     // 5. Reset Profile Hub / Timeline / Directory / Execution / Avatar stores in RAM
     try {
-      const timelineStore = useProfileTimelineStore.getState();
-      if (typeof timelineStore.resetForSafeMode === 'function') {
-        timelineStore.resetForSafeMode({ locked: true });
-      } else {
-        timelineStore.suspendRequests?.();
-        timelineStore.closeLightbox?.();
-        useProfileTimelineStore.setState({
-          creators: [],
-          creatorProfiles: {},
-          posts: [],
-          isLoading: false,
-          error: null,
-          selectedCreatorId: null,
-          activeAutoplayPostId: null,
-          activeCommentsPostId: null,
-          browseFeedsBySource: {},
-          enrichedCatalogByUrl: {},
-          dynamicSubfiltersBySource: {},
-          directoriesByKey: {},
-          forumBoardsBySource: {},
-          activeThreadView: null,
-          integratedSources: [],
-          lastIntegrationResult: null,
-          pendingCreatorProfileUrl: null,
-          pendingCreatorSeed: null,
-          pendingCreatorReturn: null,
-          pendingLibraryWatchRestore: null,
-          searchQuery: '',
-        });
-      }
+      useProfileTimelineStore.getState().suspendRequests?.();
+      useProfileTimelineStore.getState().closeLightbox?.();
+      useProfileTimelineStore.setState({
+        creators: [],
+        creatorProfiles: {},
+        posts: [],
+        isLoading: false,
+        error: null,
+        selectedCreatorId: null,
+        activeAutoplayPostId: null,
+        activeCommentsPostId: null,
+        browseFeedsBySource: {},
+        enrichedCatalogByUrl: {},
+        dynamicSubfiltersBySource: {},
+        directoriesByKey: {},
+        forumBoardsBySource: {},
+        activeThreadView: null,
+        integratedSources: [],
+        lastIntegrationResult: null,
+        pendingCreatorProfileUrl: null,
+        pendingCreatorSeed: null,
+        pendingCreatorReturn: null,
+        pendingLibraryWatchRestore: null,
+        searchQuery: '',
+      });
     } catch {}
 
     try {
@@ -192,7 +180,7 @@ export async function runSafeModeTeardown(options?: TeardownOptions): Promise<vo
     clearTransientLocalStorage();
     await Promise.allSettled([clearTimelineCatalog(), clearXConnectorSessionCache()]);
 
-    // 7. Re-sync ONLY filtered SFW state eagerly across all pages/stores if online
+    // 7. Re-sync ONLY filtered SFW state from backend if online
     if (!options?.skipBackendResync) {
       try {
         await Promise.allSettled([
@@ -200,8 +188,6 @@ export async function runSafeModeTeardown(options?: TeardownOptions): Promise<vo
           useProfileHubLibraryStore.getState().hydrateLibrary?.(true),
           useProfileDirectoryLibraryStore.getState().initSync?.(),
           useSavedDirectoriesStore.getState().initSync?.(),
-          useProfileTimelineStore.getState().loadTimelineData?.(),
-          useProfileTimelineStore.getState().hydrateBrowseCapabilities?.(true),
         ]);
       } catch {}
     }
@@ -218,12 +204,10 @@ export async function runSafeModeTeardown(options?: TeardownOptions): Promise<vo
 }
 
 export async function runSafeModeRehydrate(): Promise<void> {
-  setSafeModeLockedRuntime(false);
+  (globalThis as any).__imagexSafeModeLocked = false;
   setSafeModeCatalogLocked(false);
-  backendApi.resetSafetyRequestCaches?.();
   try {
     useAppStore.getState().restoreSafeAiChatMedia?.();
-    useProfileTimelineStore.getState().resetForSafeMode?.({ locked: false });
   } catch {}
   try {
     await Promise.allSettled([
@@ -232,7 +216,6 @@ export async function runSafeModeRehydrate(): Promise<void> {
       useProfileDirectoryLibraryStore.getState().initSync?.(),
       useSavedDirectoriesStore.getState().initSync?.(),
       useProfileTimelineStore.getState().loadTimelineData?.(),
-      useProfileTimelineStore.getState().hydrateBrowseCapabilities?.(true),
     ]);
   } catch {}
 }

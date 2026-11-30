@@ -21,16 +21,6 @@ export function deferStorageWrite(key: string, value: () => string, onResult?: (
   if (!timer) timer = setTimeout(flush, 400);
 }
 export function cancelStorageWrite(key: string) { pending.delete(key); results.delete(key); }
-export function cancelStorageWrites(keys: readonly string[]) {
-  for (const key of keys) {
-    pending.delete(key);
-    results.delete(key);
-  }
-  if (pending.size === 0 && timer) {
-    clearTimeout(timer);
-    timer = undefined;
-  }
-}
 /** Commit one explicit action's recovery marker before sending its request. */
 export function flushStorageWrite(key: string) {
   if (!pending.has(key)) return;

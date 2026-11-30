@@ -71,15 +71,15 @@ export const HomeView: React.FC = () => {
     return t.greetingEvening || (isEn ? 'Good evening' : 'Boa noite');
   }, [t, isEn]);
 
+  const gifCount = useMemo(() => {
+    return albums.filter(isGifAlbum).length;
+  }, [albums]);
+
   const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
   const visibleAlbums = useMemo(
     () => (safeModeEnabled ? albums.filter((a) => !a.contentSafety?.isNsfw) : albums),
     [albums, safeModeEnabled]
   );
-
-  const gifCount = useMemo(() => {
-    return visibleAlbums.filter(isGifAlbum).length;
-  }, [visibleAlbums]);
   const visibleVideos = useMemo(
     () => (safeModeEnabled ? videos.filter((v) => !v.contentSafety?.isNsfw) : videos),
     [videos, safeModeEnabled]

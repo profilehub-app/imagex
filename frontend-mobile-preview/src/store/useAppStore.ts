@@ -929,33 +929,35 @@ export const useAppStore = create<AppState>((set, get) => {
     ],
 
     syncBackendData: async () => {
-      const epochAtStart = getSafeModeEpoch();
       try {
         const isOnline = await backendApi.checkBackendHealth();
-        if (epochAtStart !== getSafeModeEpoch()) return;
         set({ backendOnline: isOnline });
         if (isOnline) {
-          const [, modelsRes, allServerJobsRes, patternsRes] = await Promise.allSettled([
-            get().syncAlbums(false).then(() => get().syncAlbumFolders()),
+          const [realAlbums, models, allServerJobs, patterns] = await Promise.all([
+            get().syncAlbums(false).then(() => [] as Album[]),
             backendApi.fetchAvailableModels(),
             backendApi.fetchAllJobs().catch(() => []),
-            backendApi.fetchDomainPatterns(),
-            get().syncVideos(),
-            get().fetchTrash(),
-            get().syncServerNotifications(),
+            backendApi.fetchDomainPatterns()
           ]);
-          if (epochAtStart !== getSafeModeEpoch()) return;
-          const models = modelsRes.status === 'fulfilled' ? modelsRes.value : null;
-          const allServerJobs = allServerJobsRes.status === 'fulfilled' ? allServerJobsRes.value : null;
-          const patterns = patternsRes.status === 'fulfilled' ? patternsRes.value : null;
+          await get().syncVideos();
+          await get().syncAlbumFolders();
+          await get().fetchTrash();
+          await get().syncServerNotifications();
           setTimeout(() => {
             get().checkForUpdates(true, false);
           }, 3500);
           if (models && models.length > 0) {
             set({ availableModels: models });
           }
-          if (Array.isArray(patterns)) {
+          if (patterns && patterns.length > 0) {
             set({ domainPatterns: patterns });
+          }
+          if (realAlbums && realAlbums.length > 0) {
+            set(state => {
+              const existingIds = new Set(state.albums.map(a => a.id));
+              const newReal = realAlbums.filter(a => !existingIds.has(a.id));
+              return { albums: [...newReal, ...state.albums] };
+            });
           }
           if (allServerJobs && Array.isArray(allServerJobs)) {
             const mappedJobs: ExtractionJob[] = allServerJobs.map(mapServerJobToExtractionJob);
@@ -1126,10 +1128,8 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     syncJobs: async () => {
-      const epochAtStart = getSafeModeEpoch();
       try {
         const allServerJobs = await backendApi.fetchAllJobs();
-        if (epochAtStart !== getSafeModeEpoch()) return;
         if (allServerJobs && Array.isArray(allServerJobs)) {
           const currentJobs = get().jobs;
           const currentById = new Map(currentJobs.map(job => [job.id, job]));
@@ -1238,14 +1238,9 @@ export const useAppStore = create<AppState>((set, get) => {
       albumSync = (async () => {
         do {
           albumRefreshRequested = false;
-          const epochAtStart = getSafeModeEpoch();
           try {
             const albumsAtStart = get().albums;
             const freshAlbums = await backendApi.fetchRealAlbums();
-            if (epochAtStart !== getSafeModeEpoch()) {
-              albumRefreshRequested = true;
-              continue;
-            }
             if (albumRefreshRequested || get().albums !== albumsAtStart) {
               albumRefreshRequested = true;
               continue;
@@ -1288,10 +1283,8 @@ export const useAppStore = create<AppState>((set, get) => {
 
 
     syncAlbumFolders: async () => {
-      const epochAtStart = getSafeModeEpoch();
       try {
         const res = await backendApi.fetchAlbumFolders();
-        if (epochAtStart !== getSafeModeEpoch()) return;
         const apiFolders = (res && Array.isArray(res.folders)) ? res.folders : [];
         const { albums } = get();
 
@@ -1932,41 +1925,17 @@ export const useAppStore = create<AppState>((set, get) => {
         ? null
         : state.activeVideoFolder;
 
-      const nextTrashItems = (state.trashItems || []).filter(item => {
-        if ((item as any).contentSafety?.isNsfw) return false;
-        const meta = (item as any).metadata || {};
-        if (meta.folder && (hiddenAlbumFolders.has(meta.folder) || hiddenVideoFolders.has(meta.folder))) {
-          return false;
-        }
-        return !hasHiddenIdRef(
-          meta.album_id || meta.video_id || item.id,
-          `${item.title || ''} ${item.original_location || ''}`
-        );
-      });
-      const nextTrashStats = {
-        total_items: nextTrashItems.length,
-        photos_count: nextTrashItems.filter(i => i.type === 'photo').length,
-        videos_count: nextTrashItems.filter(i => i.type === 'video').length,
-        albums_count: nextTrashItems.filter(i => i.type === 'album').length,
-        total_size_bytes: nextTrashItems.reduce((sum, i) => sum + (i.file_size_bytes || 0), 0),
-      };
-
       set({
         openTabs: nextTabs,
         activeTabId: nextActiveTabId,
         currentView: nextView,
         activeAlbumId: nextAlbumId,
-        albums: state.albums.filter(a => !hiddenAlbumIds.has(a.id) && !(a.folder && hiddenAlbumFolders.has(a.folder))),
-        videos: state.videos.filter(v => !hiddenVideoIds.has(v.id) && !(v.folder && hiddenVideoFolders.has(v.folder))),
+        albums: state.albums.filter(a => !hiddenAlbumIds.has(a.id)),
+        videos: state.videos.filter(v => !hiddenVideoIds.has(v.id)),
         albumFolders: state.albumFolders.filter(f => !hiddenAlbumFolders.has(f.name)),
         videoFolders: state.videoFolders.filter(f => !hiddenVideoFolders.has(f.name)),
-        trashItems: nextTrashItems,
-        trashStats: nextTrashStats,
-        domainPatterns: [],
         activeAlbumFolder: nextActiveAlbFolder,
         activeVideoFolder: nextActiveVidFolder,
-        setOfMarks: [],
-        inspectingMarkId: null,
         lightboxImage: null,
         lightboxAlbum: null,
         lightboxOriginRect: null,
@@ -3348,11 +3317,9 @@ export const useAppStore = create<AppState>((set, get) => {
     // Video Gallery Actions
     // ==========================================
     syncVideos: async (healThumbnails: boolean = false) => {
-      const epochAtStart = getSafeModeEpoch();
       try {
         const { videos, folders } = await backendApi.fetchVideos(healThumbnails);
-        if (epochAtStart !== getSafeModeEpoch()) return;
-        if (videos && (videos.length > 0 || isSafeModeLocked())) {
+        if (videos && videos.length > 0) {
           set({ videos, videoFolders: folders });
         } else {
           // Guard: Preserve existing library if server returned empty (e.g. during restart or network hiccup)
@@ -3850,10 +3817,8 @@ export const useAppStore = create<AppState>((set, get) => {
 
     // Trash Bin Actions
     fetchTrash: async () => {
-      const epochAtStart = getSafeModeEpoch();
       try {
         const res = await backendApi.getTrash();
-        if (epochAtStart !== getSafeModeEpoch()) return;
         set({ trashItems: res.items, trashStats: res.stats });
       } catch (err) {
         console.error('Failed to sync trash:', err);
