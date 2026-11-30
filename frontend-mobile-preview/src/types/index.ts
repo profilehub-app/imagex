@@ -9,7 +9,6 @@ export type ViewId =
   | 'web-video-scraper'
   | 'multi-album'
   | 'batch-queue'
-  | 'live-monitor'
   | 'gallery'
   | 'videos'
   | 'shorts'

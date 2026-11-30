@@ -230,7 +230,7 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
                     role="menuitem"
                     onClick={handleCopyLink}
                     disabled={!effectiveUrl}
-                    className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-slate-200 hover:text-white hover:bg-white/10 flex items-center gap-2.5 transition-colors group disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-slate-200 hover:text-slate-100 hover:bg-white/10 flex items-center gap-2.5 transition-colors group disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <div className={`p-1.5 rounded-lg transition-colors ${
                       copied 
@@ -251,7 +251,7 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
                       rel="noopener noreferrer"
                       role="menuitem"
                       onClick={() => setMoreMenuOpen(false)}
-                      className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-slate-200 hover:text-white hover:bg-white/10 flex items-center gap-2.5 transition-colors group"
+                      className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-slate-200 hover:text-slate-100 hover:bg-white/10 flex items-center gap-2.5 transition-colors group"
                     >
                       <div className="p-1.5 rounded-lg bg-white/5 text-slate-300 group-hover:text-blue-300 group-hover:bg-blue-500/20 transition-colors">
                         <ExternalLink size={14} />
@@ -269,7 +269,7 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
                         setMoreMenuOpen(false);
                         handleToggleFav();
                       }}
-                      className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-slate-200 hover:text-white hover:bg-white/10 flex items-center gap-2.5 transition-colors group"
+                      className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-slate-200 hover:text-slate-100 hover:bg-white/10 flex items-center gap-2.5 transition-colors group"
                     >
                       <div className={`p-1.5 rounded-lg transition-colors ${
                         favoriteActive 
@@ -292,7 +292,7 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
                         setMoreMenuOpen(false);
                         onRefresh();
                       }}
-                      className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-slate-200 hover:text-white hover:bg-white/10 flex items-center gap-2.5 transition-colors group"
+                      className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-slate-200 hover:text-slate-100 hover:bg-white/10 flex items-center gap-2.5 transition-colors group"
                     >
                       <div className="p-1.5 rounded-lg bg-white/5 text-slate-300 group-hover:text-amber-300 group-hover:bg-amber-500/20 transition-colors">
                         <RotateCw size={14} />
@@ -322,7 +322,7 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
                             setMoreMenuOpen(false);
                             onSelectAllMedia();
                           }}
-                          className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-slate-200 hover:text-white hover:bg-white/10 flex items-center gap-2.5 transition-colors group"
+                          className="w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-slate-200 hover:text-slate-100 hover:bg-white/10 flex items-center gap-2.5 transition-colors group"
                         >
                           <div className="p-1.5 rounded-lg bg-white/5 text-slate-300 group-hover:text-purple-300 group-hover:bg-purple-500/20 transition-colors">
                             <CheckSquare size={14} />
@@ -342,7 +342,7 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
                           }}
                           className={`w-full text-left px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-2.5 transition-colors group ${
                             hasSelection
-                              ? 'text-slate-200 hover:text-white hover:bg-white/10'
+                              ? 'text-slate-200 hover:text-slate-100 hover:bg-white/10'
                               : 'text-slate-500 opacity-40 cursor-not-allowed'
                           }`}
                         >
@@ -414,7 +414,7 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
             <div className="min-w-0 space-y-1 sm:pb-1 flex-1">
               {/* Name & Purple Verified Badge */}
               <div className="flex items-center gap-2">
-                <h1 className="text-xl sm:text-2xl md:text-3xl font-extrabold text-white tracking-tight">
+                <h1 className="text-xl sm:text-2xl md:text-3xl font-extrabold text-slate-100 tracking-tight">
                   {profile.name}
                 </h1>
                 {profile.verified && (
@@ -498,7 +498,7 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
               aria-expanded={folderMenuOpen}
               aria-label={`${copy.ui41}: ${profile.destinationFolder}`}
               onClick={() => setFolderMenuOpen(!folderMenuOpen)}
-              className={`text-left px-3.5 py-2.5 rounded-xl bg-[#181624]/90 hover:bg-[#221F33] border text-slate-200 transition-all flex items-center gap-2.5 min-w-[210px] sm:min-w-[230px] shadow-sm ${
+              className={`text-left px-3.5 py-2.5 rounded-xl bg-surface-elevated hover:bg-surface-hover border text-slate-200 transition-all flex items-center gap-2.5 min-w-[210px] sm:min-w-[230px] shadow-sm ${
                 folderMenuOpen ? 'border-purple-500/50 ring-2 ring-purple-500/20' : 'border-white/10'
               }`}
             >
@@ -541,7 +541,7 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
                       className={`w-full text-left px-3 py-2 rounded-lg text-xs font-medium flex items-center justify-between transition-colors ${
                         profile.destinationFolder === folder
                           ? 'bg-purple-600/20 text-purple-300 font-semibold'
-                          : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                          : 'text-slate-300 hover:bg-white/5 hover:text-slate-100'
                       }`}
                     >
                       <span className="truncate">{folder}</span>

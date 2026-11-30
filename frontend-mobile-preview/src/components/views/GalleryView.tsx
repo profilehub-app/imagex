@@ -449,7 +449,7 @@ export const GalleryView: React.FC = () => {
                   selectAllAlbums(filtered.map(a => a.id));
                 }
               }}
-              className="px-3 py-2 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-300 hover:text-white text-xs font-semibold flex items-center gap-1.5 transition-colors"
+              className="px-3 py-2 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-300 hover:text-slate-100 text-xs font-semibold flex items-center gap-1.5 transition-colors"
             >
               <span>{selectedAlbumIds.length === filtered.length ? t.deselectAll : t.selectAll}</span>
             </button>
@@ -546,7 +546,7 @@ export const GalleryView: React.FC = () => {
           <button
             type="button"
             onClick={() => foldersScrollRef.current?.scrollBy({ left: -280, behavior: 'smooth' })}
-            className="shrink-0 p-2 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-300 hover:text-white transition-colors shadow-sm cursor-pointer"
+            className="shrink-0 p-2 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-300 hover:text-slate-100 transition-colors shadow-sm cursor-pointer"
             title={isEn ? 'Scroll folders left' : 'Rolar pastas para a esquerda'}
           >
             <ChevronLeft size={15} />
@@ -624,7 +624,7 @@ export const GalleryView: React.FC = () => {
                     className={`ml-1 p-1.5 rounded-xl border transition-colors ${
                       activeFolderMenuName === folder.name
                         ? 'bg-brand-600 text-white border-brand-500'
-                        : 'opacity-0 group-hover:opacity-100 hover:bg-white/10 text-slate-400 hover:text-white border-transparent'
+                        : 'opacity-0 group-hover:opacity-100 hover:bg-white/10 text-slate-400 hover:text-slate-100 border-transparent'
                     }`}
                     title={t.folderActions}
                   >
@@ -644,7 +644,7 @@ export const GalleryView: React.FC = () => {
                           setActiveAlbumFolderModal({ type: 'rename', folderName: folder.name });
                           setActiveFolderMenuName(null);
                         }}
-                        className="w-full text-left px-3 py-2 text-xs font-medium text-slate-200 hover:text-white hover:bg-white/10 rounded-xl flex items-center gap-2"
+                        className="w-full text-left px-3 py-2 text-xs font-medium text-slate-200 hover:text-slate-100 hover:bg-white/10 rounded-xl flex items-center gap-2"
                       >
                         <Edit2 size={13} className="text-brand-400" />
                         <span>{t.renameFolder}</span>
@@ -699,7 +699,7 @@ export const GalleryView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => foldersScrollRef.current?.scrollBy({ left: 280, behavior: 'smooth' })}
-                className="p-2 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-300 hover:text-white transition-colors shadow-sm cursor-pointer"
+                className="p-2 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-300 hover:text-slate-100 transition-colors shadow-sm cursor-pointer"
                 title={isEn ? 'Scroll folders right' : 'Rolar pastas para a direita'}
               >
                 <ChevronRight size={15} />
@@ -711,7 +711,7 @@ export const GalleryView: React.FC = () => {
               className={`px-2.5 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
                 wrapFolders
                   ? 'bg-violet-600 text-white border-violet-500'
-                  : 'bg-surface-elevated hover:bg-surface-hover border-border text-slate-300 hover:text-white'
+                  : 'bg-surface-elevated hover:bg-surface-hover border-border text-slate-300 hover:text-slate-100'
               }`}
               title={isEn ? (wrapFolders ? 'Single row scroll' : 'Show all folders wrapped') : (wrapFolders ? 'Mostrar em linha única' : 'Expandir todas as pastas')}
             >
@@ -1283,7 +1283,7 @@ export const GalleryView: React.FC = () => {
               }`}
             >
               {/* Cover Image & Hover Badges */}
-              <div className="relative aspect-[4/3] overflow-hidden bg-slate-900">
+              <div className="media-stage-dark relative aspect-[4/3] overflow-hidden bg-slate-900">
                 {album.coverImage ? (
                   <img
                     src={album.coverImage}
@@ -1509,7 +1509,7 @@ export const GalleryView: React.FC = () => {
                   <FolderHeart size={20} />
                 </div>
                 <div>
-                  <h4 className="font-bold text-base text-white">{isEn ? "Create New Photo Album" : "Criar Novo Álbum de Fotos"}</h4>
+                  <h4 className="font-bold text-base text-slate-100">{isEn ? "Create New Photo Album" : "Criar Novo Álbum de Fotos"}</h4>
                   <p className="text-xs text-slate-400">{isEn ? "Upload photos from your device to the gallery" : "Faça upload de fotos do seu dispositivo para a galeria"}</p>
                 </div>
               </div>
@@ -1639,7 +1639,7 @@ export const GalleryView: React.FC = () => {
                 <Trash2 size={24} />
               </div>
               <div>
-                <h4 className="font-bold text-base text-white">{isEn ? "Delete Album?" : "Excluir Álbum?"}</h4>
+                <h4 className="font-bold text-base text-slate-100">{isEn ? "Delete Album?" : "Excluir Álbum?"}</h4>
                 <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
                   {isEn ? (
                     <>Are you sure you want to delete album <span className="font-semibold text-slate-200">"{albumToDelete.title}"</span>? The album will be moved to trash.</>
@@ -1687,7 +1687,7 @@ export const GalleryView: React.FC = () => {
                 <Trash2 size={24} />
               </div>
               <div>
-                <h4 className="font-bold text-base text-white">{isEn ? `Delete ${selectedAlbumIds.length} Albums?` : `Excluir ${selectedAlbumIds.length} Álbuns?`}</h4>
+                <h4 className="font-bold text-base text-slate-100">{isEn ? `Delete ${selectedAlbumIds.length} Albums?` : `Excluir ${selectedAlbumIds.length} Álbuns?`}</h4>
                 <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
                   {isEn ? (
                     <>Are you sure you want to delete the <span className="font-semibold text-rose-300">{selectedAlbumIds.length}</span> selected albums? All will be moved to trash.</>
@@ -1742,7 +1742,7 @@ export const GalleryView: React.FC = () => {
                   <FolderPlus size={20} />
                 </div>
                 <div>
-                  <h4 className="font-bold text-base text-white">{isEn ? "New Album Folder" : "Nova Pasta de Álbuns"}</h4>
+                  <h4 className="font-bold text-base text-slate-100">{isEn ? "New Album Folder" : "Nova Pasta de Álbuns"}</h4>
                   <p className="text-xs text-slate-400">{isEn ? "Organize your albums by artist or category" : "Organize seus álbuns por artista ou categoria"}</p>
                 </div>
               </div>
@@ -1806,7 +1806,7 @@ export const GalleryView: React.FC = () => {
                   <Edit2 size={20} />
                 </div>
                 <div>
-                  <h4 className="font-bold text-base text-white">{isEn ? "Rename Folder" : "Renomear Pasta"}</h4>
+                  <h4 className="font-bold text-base text-slate-100">{isEn ? "Rename Folder" : "Renomear Pasta"}</h4>
                   <p className="text-xs text-slate-400">{isEn ? "Update selected folder name" : "Atualize o nome da pasta selecionada"}</p>
                 </div>
               </div>
@@ -1870,7 +1870,7 @@ export const GalleryView: React.FC = () => {
                   <Folder size={20} />
                 </div>
                 <div>
-                  <h4 className="font-bold text-base text-white">{isEn ? "Move to Folder" : "Mover para Pasta"}</h4>
+                  <h4 className="font-bold text-base text-slate-100">{isEn ? "Move to Folder" : "Mover para Pasta"}</h4>
                   <p className="text-xs text-slate-400">
                     {isEn ? `Moving ${activeAlbumFolderModal.albumIds?.length || 1} selected album(s)` : `Movendo ${activeAlbumFolderModal.albumIds?.length || 1} álbum(ns) selecionado(s)`}
                   </p>

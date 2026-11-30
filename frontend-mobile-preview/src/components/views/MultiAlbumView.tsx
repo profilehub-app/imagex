@@ -1509,7 +1509,7 @@ export const MultiAlbumView: React.FC = () => {
                         {draftSelectedImageUrls.size} / {albumPreviewImages.length} {isEn ? 'selected' : 'selecionadas'}
                       </span>
                     </div>
-                    <h2 className="text-sm sm:text-base font-black text-white truncate mt-1" title={inspectingAlbum.title}>
+                    <h2 className="text-sm sm:text-base font-black text-slate-100 truncate mt-1" title={inspectingAlbum.title}>
                       {inspectingAlbum.title}
                     </h2>
                     <p className="text-[11px] text-slate-400 font-mono truncate">{inspectingAlbum.url}</p>

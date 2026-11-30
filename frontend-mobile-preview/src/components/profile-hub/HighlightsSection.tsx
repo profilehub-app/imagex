@@ -40,7 +40,7 @@ export const HighlightsSection: React.FC<HighlightsSectionProps> = ({
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center gap-2">
           <Sparkles size={18} className="text-purple-400" />
-          <h2 className="text-base sm:text-lg font-bold text-white tracking-tight">
+          <h2 className="text-base sm:text-lg font-bold text-slate-100 tracking-tight">
             {copy.ui0}
           </h2>
         </div>
@@ -84,7 +84,7 @@ export const HighlightsSection: React.FC<HighlightsSectionProps> = ({
               {/* Bottom Info and Play Button */}
               <div className="absolute inset-x-0 bottom-0 p-3.5 sm:p-4 flex items-end justify-between gap-3">
                 <div className="min-w-0 pr-1 flex-1">
-                  <h3 className="text-sm sm:text-base font-bold text-white leading-tight truncate">
+                  <h3 className="text-sm sm:text-base font-bold text-slate-100 leading-tight truncate">
                     {heroItem.title || copy.unnamedMedia}
                   </h3>
                   {heroItem.subtitle && (
@@ -116,7 +116,7 @@ export const HighlightsSection: React.FC<HighlightsSectionProps> = ({
               <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent" />
 
               <div className="relative p-3">
-                <h3 className="text-xs sm:text-sm font-bold text-white leading-tight truncate">
+                <h3 className="text-xs sm:text-sm font-bold text-slate-100 leading-tight truncate">
                   {item.title || copy.unnamedMedia}
                 </h3>
                 {item.countLabel && (
@@ -134,7 +134,7 @@ export const HighlightsSection: React.FC<HighlightsSectionProps> = ({
           type="button"
           onClick={scrollNext}
           title={copy.ui71}
-          className="hidden md:flex absolute -right-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-[#181624]/90 border border-white/20 items-center justify-center text-white shadow-xl hover:bg-purple-600 hover:border-purple-500 transition-all z-10"
+          className="hidden md:flex absolute -right-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-surface-elevated border border-white/20 items-center justify-center text-white shadow-xl hover:bg-purple-600 hover:border-purple-500 transition-all z-10"
         >
           <ChevronRight size={18} />
         </button>

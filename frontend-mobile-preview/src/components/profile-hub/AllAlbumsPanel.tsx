@@ -55,13 +55,13 @@ export const AllAlbumsPanel: React.FC<AllAlbumsPanelProps> = ({
     .reduce((acc, alb) => acc + (alb.photoCount ?? 0), 0);
 
   return (
-    <div className="flex flex-col h-full bg-[#100F1A] rounded-2xl md:rounded-3xl border border-white/10 overflow-hidden shadow-2xl">
+    <div className="flex flex-col h-full bg-surface rounded-2xl md:rounded-3xl border border-white/10 overflow-hidden shadow-2xl">
       {/* Header */}
-      <div className="px-4 sm:px-6 py-3.5 border-b border-white/10 flex items-center justify-between bg-[#141322]/80 backdrop-blur-md">
+      <div className="px-4 sm:px-6 py-3.5 border-b border-white/10 flex items-center justify-between bg-surface/95 backdrop-blur-md">
         <button
           type="button"
           onClick={onBack}
-          className="flex items-center gap-2 text-xs sm:text-sm font-semibold text-slate-300 hover:text-white transition-colors group"
+          className="flex items-center gap-2 text-xs sm:text-sm font-semibold text-slate-300 hover:text-slate-100 transition-colors group"
         >
           <ArrowLeft size={16} className="group-hover:-translate-x-1 transition-transform" />
           <span>{copy.ui9}</span>
@@ -70,7 +70,7 @@ export const AllAlbumsPanel: React.FC<AllAlbumsPanelProps> = ({
         <button
           type="button"
           title={copy.ui73}
-          className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
+          className="p-2 rounded-xl text-slate-400 hover:text-slate-100 hover:bg-white/10 transition-colors"
          disabled>
           <MoreHorizontal size={18} />
         </button>
@@ -80,7 +80,7 @@ export const AllAlbumsPanel: React.FC<AllAlbumsPanelProps> = ({
       <div className="flex-1 overflow-y-auto no-scrollbar p-4 sm:p-6 space-y-5">
         {/* Title */}
         <div>
-          <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight">
+          <h2 className="text-xl sm:text-2xl font-black text-slate-100 tracking-tight">
             {copy.ui33}
           </h2>
           <p className="text-xs sm:text-sm text-slate-400 font-medium mt-1">
@@ -97,13 +97,13 @@ export const AllAlbumsPanel: React.FC<AllAlbumsPanelProps> = ({
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder={copy.ui78}
-              className="w-full pl-9 pr-4 py-2.5 rounded-xl bg-[#171524] border border-white/10 text-xs sm:text-sm text-white placeholder-slate-400 focus:outline-none focus:border-purple-500 transition-colors"
+              className="w-full pl-9 pr-4 py-2.5 rounded-xl bg-surface-elevated border border-white/10 text-xs sm:text-sm text-slate-100 placeholder-slate-400 focus:outline-none focus:border-purple-500 transition-colors"
             />
           </div>
 
           <button
             type="button"
-            className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#171524] border border-white/10 text-xs font-medium text-slate-300 hover:text-white"
+            className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-surface-elevated border border-white/10 text-xs font-medium text-slate-300 hover:text-slate-100"
            disabled>
             <div className="flex items-center gap-1.5">
               <SlidersHorizontal size={13} className="text-purple-400" />
@@ -115,7 +115,7 @@ export const AllAlbumsPanel: React.FC<AllAlbumsPanelProps> = ({
 
         {/* Select All Checkbox */}
         <div className="flex items-center justify-between pt-1 border-t border-white/10">
-          <label className="flex items-center gap-2.5 cursor-pointer text-xs sm:text-sm font-semibold text-slate-300 hover:text-white">
+          <label className="flex items-center gap-2.5 cursor-pointer text-xs sm:text-sm font-semibold text-slate-300 hover:text-slate-100">
             <input
               type="checkbox"
               checked={allSelected}
@@ -123,7 +123,7 @@ export const AllAlbumsPanel: React.FC<AllAlbumsPanelProps> = ({
                 if (allSelected) onClearAll();
                 else onSelectAll();
               }}
-              className="w-4 h-4 rounded text-purple-600 bg-[#1A1828] border-white/20 focus:ring-purple-500 focus:ring-offset-0"
+              className="w-4 h-4 rounded text-purple-600 bg-surface-elevated border-white/20 focus:ring-purple-500 focus:ring-offset-0"
             />
             <span>{copy.ui17}</span>
           </label>
@@ -141,10 +141,10 @@ export const AllAlbumsPanel: React.FC<AllAlbumsPanelProps> = ({
               <div
                 key={album.id}
                 onClick={() => onOpenAlbum(album)}
-                className={`relative rounded-2xl overflow-hidden bg-[#161522] border transition-all cursor-pointer group flex flex-col ${
+                className={`relative rounded-2xl overflow-hidden bg-surface-elevated border transition-all cursor-pointer group flex flex-col ${
                   isSelected
                     ? 'border-purple-500 ring-2 ring-purple-500/30 shadow-[0_0_20px_rgba(168,85,247,0.2)]'
-                    : 'border-white/10 hover:border-white/25 hover:bg-[#1C1A2C]'
+                    : 'border-white/10 hover:border-white/25 hover:bg-surface-hover'
                 }`}
               >
                 {/* Thumbnail */}
@@ -176,7 +176,7 @@ export const AllAlbumsPanel: React.FC<AllAlbumsPanelProps> = ({
                 {/* Info */}
                 <div className="p-3.5 flex items-start justify-between gap-2 flex-1">
                   <div className="min-w-0">
-                    <h3 className="text-xs sm:text-sm font-bold text-white truncate group-hover:text-purple-200 transition-colors">
+                    <h3 className="text-xs sm:text-sm font-bold text-slate-100 truncate group-hover:text-purple-200 transition-colors">
                       {album.title || copy.unnamedMedia}
                     </h3>
                     <p className="text-[11px] text-slate-400 mt-1 font-medium">
@@ -189,7 +189,7 @@ export const AllAlbumsPanel: React.FC<AllAlbumsPanelProps> = ({
                     onClick={(e) => {
                       e.stopPropagation();
                     }}
-                    className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-white/10 shrink-0"
+                    className="text-slate-400 hover:text-slate-100 p-1 rounded-lg hover:bg-white/10 shrink-0"
                   >
                     <MoreHorizontal size={14} />
                   </button>
@@ -217,7 +217,7 @@ export const AllAlbumsPanel: React.FC<AllAlbumsPanelProps> = ({
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                className="py-2.5 px-3 rounded-xl bg-[#221F33] hover:bg-[#2C2842] border border-white/10 text-white font-medium text-xs flex items-center justify-center gap-1.5 transition-all"
+                className="py-2.5 px-3 rounded-xl bg-surface-hover hover:bg-[#2C2842] border border-white/10 text-slate-100 font-medium text-xs flex items-center justify-center gap-1.5 transition-all"
                disabled>
                 <FolderPlus size={14} />
                 <span>{copy.ui40}</span>
@@ -226,7 +226,7 @@ export const AllAlbumsPanel: React.FC<AllAlbumsPanelProps> = ({
               <button
                 type="button"
                 onClick={onClearAll}
-                className="py-2.5 px-3 rounded-xl bg-[#221F33] hover:bg-rose-950/40 border border-white/10 text-slate-300 hover:text-rose-300 font-medium text-xs flex items-center justify-center gap-1.5 transition-all"
+                className="py-2.5 px-3 rounded-xl bg-surface-hover hover:bg-rose-950/40 border border-white/10 text-slate-300 hover:text-rose-300 font-medium text-xs flex items-center justify-center gap-1.5 transition-all"
               >
                 <Trash2 size={14} />
                 <span>{copy.ui76}</span>

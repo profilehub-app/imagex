@@ -922,7 +922,7 @@ export const SlideshowModal: React.FC = () => {
           setControlsVisible(false);
         }
       }}
-      className={`fixed inset-0 w-full h-full bg-black flex flex-col items-center justify-center select-none animate-backdrop-fade overflow-hidden transition-all duration-300 ease-out ${
+      className={`media-stage-dark fixed inset-0 w-full h-full bg-black flex flex-col items-center justify-center select-none animate-backdrop-fade overflow-hidden transition-all duration-300 ease-out ${
         isFullscreen ? 'z-[9999] m-0 p-0 border-0' : 'z-50'
       } ${
         !controlsVisible && !showDopaminePanel ? 'fullscreen-cursor-hidden cursor-none' : 'cursor-default'

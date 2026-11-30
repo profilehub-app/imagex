@@ -613,7 +613,7 @@ export const LightboxModal: React.FC = () => {
   };
 
   return (
-    <div className={`fixed inset-0 h-[100dvh] max-h-[100dvh] select-none animate-fade-in flex flex-col bg-black overflow-hidden ${
+    <div className={`media-stage-dark fixed inset-0 h-[100dvh] max-h-[100dvh] select-none animate-fade-in flex flex-col bg-black overflow-hidden ${
       isFullscreen ? 'z-[999] w-screen h-screen max-w-screen max-h-screen' : 'z-50'
     }`}>
       {/* Ambient Glacier Frosted Glass Background Layer */}

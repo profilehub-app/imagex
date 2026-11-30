@@ -1454,7 +1454,7 @@ export const ShortsView: React.FC = () => {
       onMouseMove={resetControlsTimer}
       onTouchMove={resetControlsTimer}
       onTouchStart={resetControlsTimer}
-      className="relative w-full h-full bg-black overflow-hidden flex flex-col select-none"
+      className="media-stage-dark relative w-full h-full bg-black overflow-hidden flex flex-col select-none"
     >
       {/* Ultra-Clean Social Media Top Overlay Bar (TikTok / Reels Style) */}
       <div

@@ -132,11 +132,11 @@ const ToastCard: React.FC<{
 
         <div className="flex-1 min-w-0">
           <div className="flex items-start justify-between gap-2">
-            <h4 className="text-xs font-bold text-white leading-snug">{toast.title}</h4>
+            <h4 className="text-xs font-bold text-slate-100 leading-snug">{toast.title}</h4>
             <button
               type="button"
               onClick={triggerClose}
-              className="cute-icon-btn p-0.5 -mr-1 -mt-0.5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+              className="cute-icon-btn p-0.5 -mr-1 -mt-0.5 rounded-md text-slate-400 hover:text-slate-100 hover:bg-surface-hover cursor-pointer shrink-0"
               aria-label={isEn ? 'Close notification' : 'Fechar notificação'}
             >
               <X size={14} />
@@ -149,7 +149,7 @@ const ToastCard: React.FC<{
 
           {toast.filePath && (
             <div
-              className="mt-2 px-2 py-1 rounded-lg bg-white/5 border border-white/10 font-mono text-[10px] text-slate-300 truncate"
+              className="mt-2 px-2 py-1 rounded-lg bg-surface-elevated border border-border font-mono text-[10px] text-slate-300 truncate"
               title={toast.filePath}
             >
               {toast.filePath}

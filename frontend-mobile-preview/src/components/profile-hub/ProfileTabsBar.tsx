@@ -79,7 +79,7 @@ export const ProfileTabsBar: React.FC<ProfileTabsBarProps> = ({
           title={directoryLabel}
           className={`group h-8 sm:h-9 px-3 rounded-t-lg flex items-center gap-2 text-xs font-semibold cursor-pointer transition-all border-t border-x shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 ${
             isDirectoryActive
-              ? 'bg-[#1e1b2e] text-white border-purple-500/50 shadow-[0_-4px_12px_rgba(168,85,247,0.15)] ring-1 ring-purple-500/30'
+              ? 'bg-surface-elevated text-slate-100 border-purple-500/50 shadow-[0_-4px_12px_rgba(168,85,247,0.15)] ring-1 ring-purple-500/30'
               : 'bg-black/30 text-slate-400 hover:bg-white/5 hover:text-slate-200 border-white/5'
           }`}
         >
@@ -103,7 +103,7 @@ export const ProfileTabsBar: React.FC<ProfileTabsBarProps> = ({
               title={`${tab.name}${tab.sourceUrl ? ` • ${tab.sourceUrl}` : ''}`}
               className={`group h-8 sm:h-9 px-2.5 sm:px-3 ${hasSiteSource ? 'pr-4 sm:pr-4' : ''} rounded-t-lg flex items-center gap-2 text-xs font-semibold cursor-pointer transition-all border-t border-x shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 ${
                 isActive
-                  ? 'bg-[#1e1b2e] text-white border-purple-500/50 shadow-[0_-4px_12px_rgba(168,85,247,0.15)] ring-1 ring-purple-500/30'
+                  ? 'bg-surface-elevated text-slate-100 border-purple-500/50 shadow-[0_-4px_12px_rgba(168,85,247,0.15)] ring-1 ring-purple-500/30'
                   : 'bg-black/30 text-slate-400 hover:bg-white/5 hover:text-slate-200 border-white/5'
               }`}
             >

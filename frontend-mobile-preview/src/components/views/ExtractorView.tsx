@@ -238,7 +238,7 @@ export const ExtractorView: React.FC = () => {
           title: settings.language === 'en-US' ? 'Extraction Started' : 'Extração Iniciada',
           message: (settings.language === 'en-US' ? 'Extraction of "{host}" started in background.' : 'Extração de "{host}" iniciada em segundo plano.').replace('{host}', new URL(targetUrl).hostname),
           type: 'info',
-          linkViewId: 'live-monitor'
+          linkViewId: 'job-history'
         });
 
         backendApi.subscribeToSessionEvents(

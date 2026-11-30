@@ -45,7 +45,6 @@ import { MultiAlbumView } from './components/views/MultiAlbumView';
 import { WebVideoScraperView } from './components/views/WebVideoScraperView';
 import { ProfileHubView } from './components/views/ProfileHubView';
 import { BatchQueueView } from './components/views/BatchQueueView';
-import { LiveMonitorView } from './components/views/LiveMonitorView';
 import { GalleryView } from './components/views/GalleryView';
 import { VideosView } from './components/views/VideosView';
 import { ShortsView } from './components/views/ShortsView';
@@ -222,7 +221,7 @@ export const App: React.FC = () => {
       }
 
       const validViews = [
-        'home', 'extractor', 'profile-hub', 'multi-album', 'web-video-scraper', 'batch-queue', 'live-monitor', 'gallery',
+        'home', 'extractor', 'profile-hub', 'multi-album', 'web-video-scraper', 'batch-queue', 'gallery',
         'videos', 'shorts', 'trash', 'duplicates', 'domain-patterns', 'job-history',
         'realtime-logs', 'performance-metrics', 'settings', 'timeline-preview',
         'timeline-history', 'timeline-playlists', 'timeline-favorites', 'timeline-liked'
@@ -297,11 +296,22 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Apply Theme class to document element
+  // Apply Theme class to document element & sync browser chrome theme-color
   useEffect(() => {
     const root = document.documentElement;
     root.classList.remove('theme-dark-slate', 'theme-deep-oled', 'theme-clean-light', 'theme-cyber-studio', 'theme-hub-violet');
     root.classList.add(`theme-${settings.theme}`);
+    const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeColorMeta) {
+      const themeColors: Record<string, string> = {
+        'clean-light': '#f8fafc',
+        'deep-oled': '#000000',
+        'cyber-studio': '#080614',
+        'hub-violet': '#0c0a13',
+        'dark-slate': '#090b11',
+      };
+      themeColorMeta.setAttribute('content', themeColors[settings.theme] || '#090b11');
+    }
   }, [settings.theme]);
 
   const renderActiveView = () => {
@@ -318,8 +328,6 @@ export const App: React.FC = () => {
         return <WebVideoScraperView />;
       case 'batch-queue':
         return <BatchQueueView />;
-      case 'live-monitor':
-        return <LiveMonitorView />;
       case 'gallery':
         return <GalleryView />;
       case 'videos':

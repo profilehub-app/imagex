@@ -31,7 +31,7 @@ export const AlbumsSection: React.FC<AlbumsSectionProps> = ({
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center gap-2">
           <Images size={18} className="text-purple-400" />
-          <h2 className="text-base sm:text-lg font-bold text-white tracking-tight">
+          <h2 className="text-base sm:text-lg font-bold text-slate-100 tracking-tight">
             {copy.ui5}
           </h2>
         </div>
@@ -57,10 +57,10 @@ export const AlbumsSection: React.FC<AlbumsSectionProps> = ({
               <div
                 key={album.id}
                 onClick={() => onSelectAlbum(album)}
-                className={`relative shrink-0 w-[180px] sm:w-[210px] rounded-2xl overflow-hidden bg-[#161522] border transition-all cursor-pointer group/card snap-start flex flex-col ${
+                className={`relative shrink-0 w-[180px] sm:w-[210px] rounded-2xl overflow-hidden bg-surface-elevated border transition-all cursor-pointer group/card snap-start flex flex-col ${
                   isSelected
                     ? 'border-purple-500 ring-2 ring-purple-500/30 shadow-[0_0_20px_rgba(168,85,247,0.25)]'
-                    : 'border-white/10 hover:border-white/25 hover:bg-[#1C1A2C]'
+                    : 'border-white/10 hover:border-white/25 hover:bg-surface-hover'
                 }`}
               >
                 {/* Thumbnail */}
@@ -74,7 +74,7 @@ export const AlbumsSection: React.FC<AlbumsSectionProps> = ({
 
                 {/* Info */}
                 <div className="p-3">
-                  <h3 className="text-xs sm:text-sm font-bold text-white truncate leading-tight group-hover/card:text-purple-200 transition-colors">
+                  <h3 className="text-xs sm:text-sm font-bold text-slate-100 truncate leading-tight group-hover/card:text-purple-200 transition-colors">
                     {album.title || copy.unnamedMedia}
                   </h3>
                   <p className="text-[11px] text-slate-400 mt-1 font-medium">
@@ -91,7 +91,7 @@ export const AlbumsSection: React.FC<AlbumsSectionProps> = ({
           type="button"
           onClick={scrollNext}
           title={copy.ui70}
-          className="hidden md:flex absolute -right-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-[#181624]/90 border border-white/20 items-center justify-center text-white shadow-xl hover:bg-purple-600 hover:border-purple-500 transition-all z-10"
+          className="hidden md:flex absolute -right-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-surface-elevated border border-white/20 items-center justify-center text-white shadow-xl hover:bg-purple-600 hover:border-purple-500 transition-all z-10"
         >
           <ChevronRight size={18} />
         </button>

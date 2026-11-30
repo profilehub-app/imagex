@@ -610,10 +610,12 @@ export const useAppStore = create<AppState>((set, get) => {
       if (storedTabs) {
         const parsed = JSON.parse(storedTabs);
         if (Array.isArray(parsed)) {
-          savedTabs = parsed.map((t: any) => ({
-            ...t,
-            isClosable: t.viewId !== 'home' ? true : t.isClosable
-          }));
+          savedTabs = parsed
+            .filter((t: any) => t?.viewId !== 'live-monitor')
+            .map((t: any) => ({
+              ...t,
+              isClosable: t.viewId !== 'home' ? true : t.isClosable
+            }));
         }
       }
 
@@ -621,7 +623,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (storedActiveTab) savedActiveTabId = storedActiveTab;
 
       const storedView = localStorage.getItem('imagex_current_view');
-      if (storedView) savedCurrentView = storedView as ViewId;
+      if (storedView && storedView !== 'live-monitor') savedCurrentView = storedView as ViewId;
 
       const storedAlbum = localStorage.getItem('imagex_active_album');
       if (storedAlbum) savedActiveAlbumId = storedAlbum;
@@ -653,7 +655,11 @@ export const useAppStore = create<AppState>((set, get) => {
       const storedNotifs = localStorage.getItem('imagex_notifications');
       if (storedNotifs) {
         const parsed = JSON.parse(storedNotifs);
-        if (Array.isArray(parsed)) savedNotifications = parsed;
+        if (Array.isArray(parsed)) {
+          savedNotifications = parsed.map((n: any) =>
+            n?.linkViewId === 'live-monitor' ? { ...n, linkViewId: 'job-history' } : n
+          );
+        }
       }
 
       const storedPatterns = localStorage.getItem('imagex_domain_patterns');
@@ -2019,7 +2025,6 @@ export const useAppStore = create<AppState>((set, get) => {
       else if (viewId === 'gallery') tabTitle = isPt ? 'Galeria de Álbuns' : 'Album Library';
       else if (viewId === 'videos') tabTitle = isPt ? 'Galeria de Vídeos' : 'Video Gallery';
       else if (viewId === 'shorts') tabTitle = 'Shorts';
-      else if (viewId === 'live-monitor') tabTitle = isPt ? 'Monitor da IA' : 'AI Live Monitor';
       else if (viewId === 'job-history') tabTitle = 'Jobs';
       else if (viewId === 'duplicates') tabTitle = isPt ? 'Detector de Duplicatas' : 'Duplicates Finder';
       else if (viewId === 'trash') tabTitle = isPt ? 'Lixeira' : 'Trash';

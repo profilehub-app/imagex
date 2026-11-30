@@ -149,7 +149,7 @@ export const RealtimeLogsView: React.FC = () => {
       {/* Centralized Terminal Display */}
       {viewMode === 'cli' ? (
         /* Pure Windows CLI Terminal Console Mode */
-        <div className="bg-black/95 rounded-3xl border border-white/10 p-3 sm:p-5 font-mono text-[11px] sm:text-xs overflow-y-auto max-h-[580px] shadow-2xl touch-scroll min-h-[320px] flex flex-col space-y-1.5 border-t-2 border-t-cyan-500/60 leading-relaxed select-text">
+        <div className="media-stage-dark bg-black/95 rounded-3xl border border-white/10 p-3 sm:p-5 font-mono text-[11px] sm:text-xs overflow-y-auto max-h-[580px] shadow-2xl touch-scroll min-h-[320px] flex flex-col space-y-1.5 border-t-2 border-t-cyan-500/60 leading-relaxed select-text">
           <div ref={terminalTopRef} />
           {filteredLogs.length > 0 ? (
             filteredLogs.map((log) => {
@@ -203,7 +203,7 @@ export const RealtimeLogsView: React.FC = () => {
         </div>
       ) : (
         /* Rich Structured Cards Mode */
-        <div className="bg-zinc-950 rounded-3xl border border-white/10 p-3.5 sm:p-4 font-mono text-xs overflow-y-auto max-h-[580px] space-y-2 shadow-2xl touch-scroll min-h-[320px] flex flex-col">
+        <div className="media-stage-dark bg-zinc-950 rounded-3xl border border-white/10 p-3.5 sm:p-4 font-mono text-xs overflow-y-auto max-h-[580px] space-y-2 shadow-2xl touch-scroll min-h-[320px] flex flex-col">
           <div ref={terminalTopRef} />
           {filteredLogs.length > 0 ? (
             filteredLogs.map(log => (

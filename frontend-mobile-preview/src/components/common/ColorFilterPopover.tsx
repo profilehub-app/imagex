@@ -120,8 +120,8 @@ export const ColorFilterPopover: React.FC<ColorFilterPopoverProps> = ({
         onClick={() => setIsOpen(prev => !prev)}
         className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-semibold border transition-all cursor-pointer shadow-sm ${
           activeColor
-            ? 'bg-zinc-900 text-white border-brand-500 shadow-glow-brand ring-1 ring-brand-400/30'
-            : 'bg-zinc-900/90 hover:bg-zinc-800 text-zinc-300 hover:text-white border-zinc-800 hover:border-zinc-700'
+            ? 'bg-surface-elevated text-slate-100 border-brand-500 shadow-glow-brand ring-1 ring-brand-400/30'
+            : 'bg-surface-elevated hover:bg-surface-hover text-slate-300 hover:text-slate-100 border-border hover:border-slate-600'
         }`}
         title={isPt ? 'Filtrar coleção por tonalidade' : 'Filter collection by color'}
       >
@@ -129,7 +129,7 @@ export const ColorFilterPopover: React.FC<ColorFilterPopoverProps> = ({
         <span>{isPt ? 'Filtrar por Cor' : 'Filter by Color'}</span>
 
         {activeColor ? (
-          <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-zinc-800 text-white font-mono text-[11px] border border-white/20">
+          <span className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-surface text-slate-100 font-mono text-[11px] border border-border">
             <span
               className="w-2.5 h-2.5 rounded-full shrink-0 shadow-sm"
               style={{ backgroundColor: activeColor }}
@@ -147,10 +147,10 @@ export const ColorFilterPopover: React.FC<ColorFilterPopoverProps> = ({
       {/* Active filter badge beside button */}
       {activeColor && (
         <div className="flex items-center gap-1.5 text-xs animate-fade-in shrink-0">
-          <span className="text-zinc-400">{isPt ? 'Filtro ativo:' : 'Active filter:'}</span>
-          <span className="font-semibold text-white">{activeColorName}</span>
+          <span className="text-slate-400">{isPt ? 'Filtro ativo:' : 'Active filter:'}</span>
+          <span className="font-semibold text-slate-100">{activeColorName}</span>
           {totalMatchedCount !== undefined && (
-            <span className="text-zinc-400 font-mono text-[11px]">
+            <span className="text-slate-400 font-mono text-[11px]">
               ({totalMatchedCount} {totalMatchedCount === 1 ? (singularLabel || (isPt ? 'item' : 'item')) : (pluralLabel || (isPt ? 'itens' : 'items'))})
             </span>
           )}
@@ -175,11 +175,11 @@ export const ColorFilterPopover: React.FC<ColorFilterPopoverProps> = ({
             left: `${coords.left}px`,
             zIndex: 99999
           }}
-          className="w-76 sm:w-80 bg-zinc-950/95 backdrop-blur-2xl border border-white/20 rounded-2xl p-4 shadow-2xl space-y-3.5 animate-scale-up"
+          className="w-76 sm:w-80 bg-surface/95 backdrop-blur-2xl border border-border rounded-2xl p-4 shadow-2xl space-y-3.5 animate-scale-up"
         >
           {/* Header */}
-          <div className="flex items-center justify-between border-b border-zinc-800/90 pb-2.5">
-            <span className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-1.5">
+          <div className="flex items-center justify-between border-b border-border pb-2.5">
+            <span className="text-xs font-bold text-slate-100 uppercase tracking-wider flex items-center gap-1.5">
               <Layers size={13} className="text-brand-400" />
               <span>{isPt ? 'Cores da Coleção' : 'Collection Colors'}</span>
             </span>
@@ -191,7 +191,7 @@ export const ColorFilterPopover: React.FC<ColorFilterPopoverProps> = ({
                   onSelectColor(null);
                   setIsOpen(false);
                 }}
-                className="text-[11px] text-zinc-400 hover:text-white underline cursor-pointer"
+                className="text-[11px] text-slate-400 hover:text-slate-100 underline cursor-pointer"
               >
                 {isPt ? 'Limpar Filtro' : 'Clear Filter'}
               </button>
@@ -200,7 +200,7 @@ export const ColorFilterPopover: React.FC<ColorFilterPopoverProps> = ({
 
           {/* Collection Swatches Grid */}
           <div className="space-y-1.5">
-            <span className="text-[11px] text-zinc-400 font-medium">
+            <span className="text-[11px] text-slate-400 font-medium">
               {isPt ? 'Tons encontrados nesta tela:' : 'Tones found on this screen:'}
             </span>
 
@@ -219,7 +219,7 @@ export const ColorFilterPopover: React.FC<ColorFilterPopoverProps> = ({
                     className={`flex items-center gap-2 p-2 rounded-xl text-xs font-semibold transition-all text-left cursor-pointer ${
                       isSelected
                         ? 'bg-brand-600 text-white shadow-glow-brand ring-1 ring-white/30'
-                        : 'bg-white/5 hover:bg-white/10 text-zinc-300 hover:text-white border border-white/5'
+                        : 'bg-surface-elevated hover:bg-surface-hover text-slate-300 hover:text-slate-100 border border-border'
                     }`}
                   >
                     <span

@@ -1,24 +1,26 @@
 @echo off
+setlocal
 chcp 65001 > nul
 cd /d "%~dp0"
 
 echo ========================================================
-echo  Iniciando Cloudflare Tunnel para o Servidor Local (:8100)
+echo  ImageX - Cloudflare Tunnel (acesso por link)
 echo ========================================================
 echo.
 
-set CF_PATH="C:\Program Files (x86)\cloudflared\cloudflared.exe"
-
-if exist %CF_PATH% (
-    %CF_PATH% tunnel --url http://127.0.0.1:8100
+if exist "venv\Scripts\python.exe" (
+    "venv\Scripts\python.exe" "scripts\start_mobile_tunnel.py"
+) else if exist "%LOCALAPPDATA%\Python\pythoncore-3.14-64\python.exe" (
+    "%LOCALAPPDATA%\Python\pythoncore-3.14-64\python.exe" "scripts\start_mobile_tunnel.py"
 ) else (
-    where cloudflared >nul 2>nul
-    if %errorlevel% equ 0 (
-        cloudflared tunnel --url http://127.0.0.1:8100
+    where py >nul 2>nul
+    if not errorlevel 1 (
+        py "scripts\start_mobile_tunnel.py"
     ) else (
-        echo [ERRO] cloudflared.exe nao encontrado.
-        pause
+        python "scripts\start_mobile_tunnel.py"
     )
 )
 
-pause
+set "RESULT=%errorlevel%"
+if /i not "%~1"=="--no-pause" pause
+exit /b %RESULT%

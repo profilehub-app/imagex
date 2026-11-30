@@ -553,7 +553,7 @@ export const VideosView: React.FC = () => {
           <button
             onClick={handleSync}
             disabled={isSyncing}
-            className="p-2 sm:px-3 py-2 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-300 hover:text-white text-xs font-semibold flex items-center gap-1.5 transition-all"
+            className="p-2 sm:px-3 py-2 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-300 hover:text-slate-100 text-xs font-semibold flex items-center gap-1.5 transition-all"
             title={t.syncTitle}
           >
             <IconBadge variant="cyan" size="xs">
@@ -700,13 +700,13 @@ export const VideosView: React.FC = () => {
 
       {/* Floating Sticky Batch Action Dock when Videos are Selected */}
       {selectedVideoIds.length > 0 && (
-        <div className="sticky top-2 z-30 p-3 sm:p-4 rounded-2xl bg-slate-900/95 backdrop-blur-xl border border-violet-500/50 shadow-2xl flex flex-wrap items-center justify-between gap-3 animate-scale-up">
+        <div className="sticky top-2 z-30 p-3 sm:p-4 rounded-2xl bg-surface/95 backdrop-blur-xl border border-violet-500/50 shadow-2xl flex flex-wrap items-center justify-between gap-3 animate-scale-up">
           <div className="flex items-center gap-3">
             <span className="flex items-center justify-center w-7 h-7 rounded-xl bg-violet-600 text-white font-bold text-xs shadow-glow-brand shrink-0">
               {selectedVideoIds.length}
             </span>
             <div>
-              <p className="text-xs font-bold text-white">
+              <p className="text-xs font-bold text-slate-100">
                 {selectedVideoIds.length === 1 ? t.selectedVideoSingle : t.selectedVideosCount.replace('{count}', String(selectedVideoIds.length))}
               </p>
               <p className="text-[10px] text-slate-400">
@@ -724,7 +724,7 @@ export const VideosView: React.FC = () => {
                   selectAllVideos(filtered.map(v => v.id));
                 }
               }}
-              className="px-3 py-1.5 rounded-xl bg-surface hover:bg-surface-elevated text-slate-300 hover:text-white text-xs font-semibold border border-border transition-colors flex items-center gap-1.5"
+              className="px-3 py-1.5 rounded-xl bg-surface hover:bg-surface-elevated text-slate-300 hover:text-slate-100 text-xs font-semibold border border-border transition-colors flex items-center gap-1.5"
             >
               <Check size={14} />
               <span>{selectedVideoIds.length === filtered.length ? t.deselectAll : t.selectAll}</span>
@@ -858,7 +858,7 @@ export const VideosView: React.FC = () => {
           <button
             type="button"
             onClick={() => foldersScrollRef.current?.scrollBy({ left: -280, behavior: 'smooth' })}
-            className="shrink-0 p-2 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-300 hover:text-white transition-colors shadow-sm cursor-pointer"
+            className="shrink-0 p-2 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-300 hover:text-slate-100 transition-colors shadow-sm cursor-pointer"
             title={isEn ? 'Scroll folders left' : 'Rolar pastas para a esquerda'}
           >
             <ChevronLeft size={15} />
@@ -994,7 +994,7 @@ export const VideosView: React.FC = () => {
                   className={`ml-1 p-1.5 rounded-xl border transition-colors ${
                     activeFolderMenuName === folder.name
                       ? 'bg-brand-600 text-white border-brand-500'
-                      : 'hover:bg-white/10 text-slate-400 hover:text-white border-transparent'
+                      : 'hover:bg-white/10 text-slate-400 hover:text-slate-100 border-transparent'
                   }`}
                   title={t.actions || "Folder Actions"}
                 >
@@ -1047,7 +1047,7 @@ export const VideosView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => foldersScrollRef.current?.scrollBy({ left: 280, behavior: 'smooth' })}
-                className="p-2 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-300 hover:text-white transition-colors shadow-sm cursor-pointer"
+                className="p-2 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-300 hover:text-slate-100 transition-colors shadow-sm cursor-pointer"
                 title={isEn ? 'Scroll folders right' : 'Rolar pastas para a direita'}
               >
                 <ChevronRight size={15} />
@@ -1059,7 +1059,7 @@ export const VideosView: React.FC = () => {
               className={`px-2.5 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
                 wrapFolders
                   ? 'bg-violet-600 text-white border-violet-500'
-                  : 'bg-surface-elevated hover:bg-surface-hover border-border text-slate-300 hover:text-white'
+                  : 'bg-surface-elevated hover:bg-surface-hover border-border text-slate-300 hover:text-slate-100'
               }`}
               title={isEn ? (wrapFolders ? 'Single row scroll' : 'Show all folders wrapped') : (wrapFolders ? 'Mostrar em linha única' : 'Expandir todas as pastas')}
             >
@@ -1361,7 +1361,7 @@ export const VideosView: React.FC = () => {
                   </div>
                 ) : (
                   <div
-                    className="relative aspect-video bg-slate-950 flex items-center justify-center cursor-pointer overflow-hidden group/thumb"
+                    className="media-stage-dark relative aspect-video bg-slate-950 flex items-center justify-center cursor-pointer overflow-hidden group/thumb"
                     onClick={(e) => {
                       if (isSelectionMode || selectedVideoIds.length > 0) {
                         e.stopPropagation();
@@ -2007,7 +2007,7 @@ export const VideosView: React.FC = () => {
                 </IconBadge>
               </div>
               <div>
-                <h4 className="font-bold text-base text-white">{t.confirmDeleteTitle}</h4>
+                <h4 className="font-bold text-base text-slate-100">{t.confirmDeleteTitle}</h4>
                 <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
                   {t.confirmDeleteDesc.replace('{title}', videoToDelete.title)}
                 </p>
@@ -2056,7 +2056,7 @@ export const VideosView: React.FC = () => {
                 </IconBadge>
               </div>
               <div>
-                <h4 id="deleted-video-dialog-title" className="font-bold text-base text-white">
+                <h4 id="deleted-video-dialog-title" className="font-bold text-base text-slate-100">
                   {isEn ? "Video Removed on Source Platform" : "Vídeo Removido no Site de Origem"}
                 </h4>
                 <p className="text-xs text-rose-300/90 font-medium mt-1 truncate max-w-xs mx-auto" title={deletedNoticeVideo.title}>
@@ -2119,7 +2119,7 @@ export const VideosView: React.FC = () => {
                 </IconBadge>
               </div>
               <div>
-                <h4 className="font-bold text-base text-white">{t.confirmBatchDeleteTitle.replace('{count}', String(selectedVideoIds.length))}</h4>
+                <h4 className="font-bold text-base text-slate-100">{t.confirmBatchDeleteTitle.replace('{count}', String(selectedVideoIds.length))}</h4>
                 <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
                   {t.confirmBatchDeleteDesc.replace('{count}', String(selectedVideoIds.length))}
                 </p>
@@ -2164,7 +2164,7 @@ export const VideosView: React.FC = () => {
                   <Edit2 size={18} />
                 </div>
                 <div>
-                  <h4 className="font-bold text-sm text-white">{t.rename}</h4>
+                  <h4 className="font-bold text-sm text-slate-100">{t.rename}</h4>
                   <p className="text-xs text-slate-400">
                     {t.renameDesc || (isEn ? "Change display title of file" : "Altere o título de exibição do arquivo")}
                   </p>
@@ -2233,7 +2233,7 @@ export const VideosView: React.FC = () => {
                   <Folder size={18} />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <h4 className="font-bold text-sm text-white truncate">{activeFolderMenuName}</h4>
+                  <h4 className="font-bold text-sm text-slate-100 truncate">{activeFolderMenuName}</h4>
                   <p className="text-[10px] text-slate-400">
                     {t.folderOptions || (isEn ? "Folder Options" : "Opções da Pasta")}
                   </p>
@@ -2241,7 +2241,7 @@ export const VideosView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setActiveFolderMenuName(null)}
-                  className="p-1 rounded-lg text-slate-400 hover:text-white"
+                  className="p-1 rounded-lg text-slate-400 hover:text-slate-100"
                 >
                   <X size={16} />
                 </button>
@@ -2287,7 +2287,7 @@ export const VideosView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setActiveFolderMenuName(null)}
-                className="w-full py-2 rounded-xl bg-surface hover:bg-surface-elevated text-slate-400 hover:text-white text-xs font-semibold transition-colors mt-2"
+                className="w-full py-2 rounded-xl bg-surface hover:bg-surface-elevated text-slate-400 hover:text-slate-100 text-xs font-semibold transition-colors mt-2"
               >
                 {isEn ? 'Close' : 'Fechar'}
               </button>
@@ -2313,7 +2313,7 @@ export const VideosView: React.FC = () => {
                 </IconBadge>
               </div>
               <div>
-                <h4 className="font-bold text-base text-white">{t.confirmDeleteFolderTitle}</h4>
+                <h4 className="font-bold text-base text-slate-100">{t.confirmDeleteFolderTitle}</h4>
                 <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
                   {t.confirmDeleteFolderDesc.replace('{folder}', folderToDelete)}
                 </p>
@@ -2359,7 +2359,7 @@ export const VideosView: React.FC = () => {
                 </IconBadge>
               </div>
               <div>
-                <h4 className="font-bold text-base text-white">
+                <h4 className="font-bold text-base text-slate-100">
                   {t.deleteSelectedFolders.replace('{count}', String(selectedFolderNames.length))}?
                 </h4>
                 <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
@@ -2404,7 +2404,7 @@ export const VideosView: React.FC = () => {
                   <RefreshCw size={16} className="animate-spin" />
                 </div>
                 <div className="min-w-0">
-                  <h4 className="text-xs font-bold text-white truncate" title={uploadProgress.filename}>
+                  <h4 className="text-xs font-bold text-slate-100 truncate" title={uploadProgress.filename}>
                     {uploadProgress.filename}
                   </h4>
                   <p className="text-[10px] text-slate-400">
@@ -2557,7 +2557,7 @@ export const VideosView: React.FC = () => {
           <div className="fixed inset-0 z-50 bg-brand-950/80 backdrop-blur-md border-4 border-dashed border-brand-400 flex flex-col items-center justify-center p-6 animate-fade-in pointer-events-none">
             <div className="p-6 rounded-3xl bg-slate-900 border border-brand-500/50 shadow-2xl flex flex-col items-center text-center max-w-sm">
               <Upload size={48} className="text-brand-400 animate-bounce mb-3" />
-              <h3 className="text-lg font-bold text-white mb-1">{isEn ? "Drop your videos here" : "Solte seus vídeos aqui"}</h3>
+              <h3 className="text-lg font-bold text-slate-100 mb-1">{isEn ? "Drop your videos here" : "Solte seus vídeos aqui"}</h3>
               <p className="text-xs text-slate-400">
                 {isEn ? 'Files will be imported with accelerated streaming to folder ' : 'Os arquivos serão importados com streaming acelerado para a pasta '}
                 <strong className="text-brand-300">{activeVideoFolder || (isEn ? 'General' : 'Geral')}</strong>

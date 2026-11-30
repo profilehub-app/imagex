@@ -101,13 +101,13 @@ export const CollectionDetailPanel: React.FC<CollectionDetailPanelProps> = ({
   const allSelected = visibleItems.length > 0 && visibleItems.every(item => selectedItemIds.has(item.id));
 
   return (
-    <div className="flex flex-col h-full bg-[#100F1A] rounded-2xl md:rounded-3xl border border-white/10 overflow-hidden shadow-2xl">
+    <div className="flex flex-col h-full bg-surface rounded-2xl md:rounded-3xl border border-white/10 overflow-hidden shadow-2xl">
       {/* Top Bar with Back Button */}
-      <div className="px-4 sm:px-6 py-3.5 border-b border-white/10 flex items-center justify-between bg-[#141322]/80 backdrop-blur-md">
+      <div className="px-4 sm:px-6 py-3.5 border-b border-white/10 flex items-center justify-between bg-surface/95 backdrop-blur-md">
         <button
           type="button"
           onClick={onBack}
-          className="flex items-center gap-2 text-xs sm:text-sm font-semibold text-slate-300 hover:text-white transition-colors group"
+          className="flex items-center gap-2 text-xs sm:text-sm font-semibold text-slate-300 hover:text-slate-100 transition-colors group"
         >
           <ArrowLeft size={16} className="group-hover:-translate-x-1 transition-transform" />
           <span>
@@ -118,7 +118,7 @@ export const CollectionDetailPanel: React.FC<CollectionDetailPanelProps> = ({
         <button
           type="button"
           title={copy.ui73}
-          className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
+          className="p-2 rounded-xl text-slate-400 hover:text-slate-100 hover:bg-white/10 transition-colors"
          disabled>
           <MoreHorizontal size={18} />
         </button>
@@ -152,7 +152,7 @@ export const CollectionDetailPanel: React.FC<CollectionDetailPanelProps> = ({
           {/* Banner Meta Info */}
           <div className="p-4 sm:p-5 space-y-3 -mt-6 sm:-mt-8 relative z-10">
             <div>
-              <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight">
+              <h2 className="text-xl sm:text-2xl font-black text-slate-100 tracking-tight">
                 {collection.title}
               </h2>
               <p className="text-xs sm:text-sm text-slate-300 font-medium mt-1">
@@ -217,7 +217,7 @@ export const CollectionDetailPanel: React.FC<CollectionDetailPanelProps> = ({
                 className={`py-3 px-3.5 rounded-xl border text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-all shrink-0 ${
                   allSelected
                     ? 'bg-purple-600/20 border-purple-500 text-purple-300'
-                    : 'bg-[#1D1B2D] border-white/10 text-slate-300 hover:text-white'
+                    : 'bg-[#1D1B2D] border-white/10 text-slate-300 hover:text-slate-100'
                 }`}
                 title={allSelected ? copy.ui18 : copy.ui16}
               >
@@ -239,7 +239,7 @@ export const CollectionDetailPanel: React.FC<CollectionDetailPanelProps> = ({
               className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
                 subTab === 'items'
                   ? 'bg-purple-600 text-white shadow-sm'
-                  : 'bg-[#1A1829] text-slate-300 hover:text-white'
+                  : 'bg-[#1A1829] text-slate-300 hover:text-slate-100'
               }`}
             >
               {isGifCollection ? `GIFs (${visibleItems.length})` : (isPlaylist ? `${copy.ui4} (${items.length})` : `${copy.photos} (${items.length})`)}
@@ -252,7 +252,7 @@ export const CollectionDetailPanel: React.FC<CollectionDetailPanelProps> = ({
                 className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
                   subTab === 'albums'
                     ? 'bg-purple-600 text-white shadow-sm'
-                    : 'bg-[#1A1829] text-slate-300 hover:text-white'
+                    : 'bg-[#1A1829] text-slate-300 hover:text-slate-100'
                 }`}
               >
                 {copy.ui5} ({albums.length})
@@ -265,7 +265,7 @@ export const CollectionDetailPanel: React.FC<CollectionDetailPanelProps> = ({
               className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
                 subTab === 'about'
                   ? 'bg-purple-600 text-white shadow-sm'
-                  : 'bg-[#1A1829] text-slate-300 hover:text-white'
+                  : 'bg-[#1A1829] text-slate-300 hover:text-slate-100'
               }`}
             >
               {copy.ui6}
@@ -276,7 +276,7 @@ export const CollectionDetailPanel: React.FC<CollectionDetailPanelProps> = ({
           <div className="relative">
             <button
               type="button"
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#181625] border border-white/10 text-slate-300 hover:text-white text-xs font-medium"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#181625] border border-white/10 text-slate-300 hover:text-slate-100 text-xs font-medium"
              disabled>
               <SlidersHorizontal size={13} className="text-purple-400" />
               <span>{sortOrder}</span>
@@ -310,10 +310,10 @@ export const CollectionDetailPanel: React.FC<CollectionDetailPanelProps> = ({
                   onClick={() => {
                     if (onItemClick) onItemClick(item, visibleItems);
                   }}
-                  className={`group/item relative rounded-xl sm:rounded-2xl overflow-hidden bg-[#171524] border transition-all cursor-pointer flex flex-col ${
+                  className={`group/item relative rounded-xl sm:rounded-2xl overflow-hidden bg-surface-elevated border transition-all cursor-pointer flex flex-col ${
                     isSelected
                       ? 'border-purple-500 ring-2 ring-purple-500/30 shadow-[0_0_15px_rgba(168,85,247,0.2)]'
-                      : 'border-white/10 hover:border-white/20 hover:bg-[#1E1B2E]'
+                      : 'border-white/10 hover:border-white/20 hover:bg-surface-elevated'
                   }`}
                 >
                   {/* Thumbnail */}
@@ -371,7 +371,7 @@ export const CollectionDetailPanel: React.FC<CollectionDetailPanelProps> = ({
                   {/* Card Bottom Info */}
                   <div className="p-2.5 sm:p-3 flex items-start justify-between gap-1 flex-1">
                     <div className="min-w-0">
-                      <h4 className="text-xs sm:text-sm font-bold text-white truncate leading-tight group-hover/item:text-purple-200 transition-colors">
+                      <h4 className="text-xs sm:text-sm font-bold text-slate-100 truncate leading-tight group-hover/item:text-purple-200 transition-colors">
                         {item.title || copy.unnamedMedia}
                       </h4>
                       <p className="text-[10px] sm:text-[11px] text-slate-400 mt-0.5">
@@ -384,7 +384,7 @@ export const CollectionDetailPanel: React.FC<CollectionDetailPanelProps> = ({
                       onClick={(e) => {
                         e.stopPropagation();
                       }}
-                      className="text-slate-400 hover:text-white p-1 rounded-md hover:bg-white/10 shrink-0"
+                      className="text-slate-400 hover:text-slate-100 p-1 rounded-md hover:bg-white/10 shrink-0"
                     >
                       <MoreHorizontal size={14} />
                     </button>
@@ -440,10 +440,10 @@ export const CollectionDetailPanel: React.FC<CollectionDetailPanelProps> = ({
                     <div
                       key={album.id}
                       onClick={() => onOpenAlbum && onOpenAlbum(album)}
-                      className={`group/album relative rounded-xl sm:rounded-2xl overflow-hidden bg-[#171524] border transition-all cursor-pointer flex flex-col ${
+                      className={`group/album relative rounded-xl sm:rounded-2xl overflow-hidden bg-surface-elevated border transition-all cursor-pointer flex flex-col ${
                         isSelected
                           ? 'border-purple-500 ring-2 ring-purple-500/30 shadow-[0_0_15px_rgba(168,85,247,0.2)]'
-                          : 'border-white/10 hover:border-white/20 hover:bg-[#1E1B2E]'
+                          : 'border-white/10 hover:border-white/20 hover:bg-surface-elevated'
                       }`}
                     >
                       <div className="relative aspect-square w-full overflow-hidden bg-slate-900">
@@ -475,7 +475,7 @@ export const CollectionDetailPanel: React.FC<CollectionDetailPanelProps> = ({
                         </span>
                       </div>
                       <div className="p-2.5 flex items-center justify-between gap-1 flex-1">
-                        <h4 className="text-xs font-bold text-white truncate leading-tight group-hover/album:text-purple-200 transition-colors">
+                        <h4 className="text-xs font-bold text-slate-100 truncate leading-tight group-hover/album:text-purple-200 transition-colors">
                           {album.title || copy.unnamedMedia}
                         </h4>
                       </div>
@@ -512,7 +512,7 @@ export const CollectionDetailPanel: React.FC<CollectionDetailPanelProps> = ({
                     {(collection.author || '?').slice(0, 2).toUpperCase()}
                   </div>
                   <div>
-                    <h4 className="text-sm font-bold text-white">
+                    <h4 className="text-sm font-bold text-slate-100">
                       {formatMetadata(collection.author ? `@${collection.author}` : undefined, collection.metadataStatus, copy.unknownAuthor)}
                     </h4>
                     <p className="text-[11px] text-slate-400">

@@ -124,7 +124,7 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
                     {notif.filePath && (
                       <div className="mt-2 space-y-1.5">
                         <div
-                          className="px-2 py-1 rounded-lg bg-black/25 border border-white/10 font-mono text-[10px] text-slate-300 truncate"
+                          className="px-2 py-1 rounded-lg bg-surface-elevated border border-border font-mono text-[10px] text-slate-300 truncate"
                           title={notif.filePath}
                         >
                           {notif.filePath}

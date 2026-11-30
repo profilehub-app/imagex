@@ -1942,7 +1942,7 @@ export function XPhotoThreadModal({
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex bg-black/92 backdrop-blur-md"
+      className="media-stage-dark fixed inset-0 z-[70] flex bg-black/92 backdrop-blur-md"
       role="dialog"
       aria-modal="true"
       aria-label={isEn ? 'X Post media viewer' : 'Visualizador de mídia do X'}

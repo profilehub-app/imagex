@@ -1352,7 +1352,7 @@ export const WebVideoScraperView: React.FC = () => {
                   }}
                   className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm ${
                     activeTab === 'all'
-                      ? 'bg-slate-700 text-white shadow-slate-700/30 ring-1 ring-slate-400/30'
+                      ? 'bg-slate-700 text-slate-100 shadow-slate-700/30 ring-1 ring-slate-400/30'
                       : 'bg-surface-elevated hover:bg-surface-hover text-slate-300 border border-border'
                   }`}
                 >
@@ -1861,7 +1861,7 @@ export const WebVideoScraperView: React.FC = () => {
                         {draftAlbumSelectedIds.size} / {inspectingAlbum.videos.length} {isEn ? 'selected' : 'selecionados'}
                       </span>
                     </div>
-                    <h2 className="text-sm sm:text-base font-black text-white truncate mt-1" title={inspectingAlbum.title}>
+                    <h2 className="text-sm sm:text-base font-black text-slate-100 truncate mt-1" title={inspectingAlbum.title}>
                       {inspectingAlbum.title}
                     </h2>
                     <p className="text-[11px] text-slate-400 font-mono truncate">{inspectingAlbum.url}</p>

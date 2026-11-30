@@ -151,7 +151,7 @@ export const UpdateModal: React.FC = () => {
       }
       if (trimmed.startsWith('## ')) {
         return (
-          <h3 key={idx} className="text-sm font-extrabold text-white mt-3 mb-1.5 border-b border-border/50 pb-1">
+          <h3 key={idx} className="text-sm font-extrabold text-slate-100 mt-3 mb-1.5 border-b border-border/50 pb-1">
             {trimmed.replace('## ', '')}
           </h3>
         );
@@ -218,7 +218,7 @@ export const UpdateModal: React.FC = () => {
 
             <div>
               <div className="flex items-center gap-2">
-                <h2 id="update-dialog-title" className="text-base sm:text-lg font-extrabold tracking-wide text-white">
+                <h2 id="update-dialog-title" className="text-base sm:text-lg font-extrabold tracking-wide text-slate-100">
                   {isCompleted
                     ? t.completedTitle
                     : isApplyingUpdate
@@ -243,7 +243,7 @@ export const UpdateModal: React.FC = () => {
             <button
               type="button"
               onClick={remindUpdateLater}
-              className="text-slate-400 hover:text-white p-1.5 rounded-xl hover:bg-white/5 transition-colors cursor-pointer"
+              className="text-slate-400 hover:text-slate-100 p-1.5 rounded-xl hover:bg-surface-hover transition-colors cursor-pointer"
               aria-label={t.close}
             >
               <X size={18} />

@@ -287,7 +287,7 @@ export const TeachingView: React.FC = () => {
             addJob(newJob);
             setIsExtracting(false);
             soundEffects.success(settings.soundEnabled);
-            navigateToView('live-monitor');
+            navigateToView('job-history');
 
             backendApi.subscribeToSessionEvents(
               sessionId,
@@ -372,7 +372,7 @@ export const TeachingView: React.FC = () => {
     }
 
     setIsExtracting(false);
-    navigateToView('live-monitor');
+    navigateToView('job-history');
   };
 
   return (
@@ -446,7 +446,7 @@ export const TeachingView: React.FC = () => {
             <button
               onClick={() => setSelectedCards(candidatesList.map(s => s.id))}
               disabled={candidatesList.length === 0}
-              className="px-3 py-1.5 rounded-xl bg-surface-elevated hover:bg-surface-hover text-slate-300 hover:text-white border border-border whitespace-nowrap shrink-0 transition-colors disabled:opacity-40 flex items-center gap-1.5"
+              className="px-3 py-1.5 rounded-xl bg-surface-elevated hover:bg-surface-hover text-slate-300 hover:text-slate-100 border border-border whitespace-nowrap shrink-0 transition-colors disabled:opacity-40 flex items-center gap-1.5"
             >
               <CheckSquare size={13} className="text-emerald-400" />
               <span>{t.selectAll}</span>
@@ -454,7 +454,7 @@ export const TeachingView: React.FC = () => {
             <button
               onClick={() => setSelectedCards([])}
               disabled={candidatesList.length === 0}
-              className="px-3 py-1.5 rounded-xl bg-surface-elevated hover:bg-surface-hover text-slate-300 hover:text-white border border-border whitespace-nowrap shrink-0 transition-colors disabled:opacity-40 flex items-center gap-1.5"
+              className="px-3 py-1.5 rounded-xl bg-surface-elevated hover:bg-surface-hover text-slate-300 hover:text-slate-100 border border-border whitespace-nowrap shrink-0 transition-colors disabled:opacity-40 flex items-center gap-1.5"
             >
               <Square size={13} className="text-slate-400" />
               <span>{t.deselectAll}</span>

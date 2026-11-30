@@ -449,7 +449,7 @@ export const HomeView: React.FC = () => {
                 >
                   <div className="space-y-2.5">
                     {/* Media Thumbnail */}
-                    <div className="aspect-video w-full rounded-xl overflow-hidden bg-slate-950/80 flex items-center justify-center border border-border relative group/thumb">
+                    <div className="media-stage-dark aspect-video w-full rounded-xl overflow-hidden bg-slate-950/80 flex items-center justify-center border border-border relative group/thumb">
                       {/* Fallback placeholder background icon always rendered */}
                       <div className="absolute inset-0 flex flex-col items-center justify-center text-slate-600 gap-1 bg-slate-950">
                         {isVideo ? <Film size={24} /> : isGif ? <Zap size={24} className="text-fuchsia-500/50" /> : <Images size={24} />}

@@ -649,7 +649,7 @@ export const VideoPlayerModal: React.FC = () => {
   return (
     <div
       ref={backdropRef}
-      className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 md:p-6 select-none animate-fade-in"
+      className="media-stage-dark fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 md:p-6 select-none animate-fade-in"
       onClick={(e) => {
         if (e.target === e.currentTarget) handleModalClose();
       }}
