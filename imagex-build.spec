@@ -2,7 +2,12 @@
 from PyInstaller.utils.hooks import collect_all, get_package_paths
 
 import os
+import importlib
 from pathlib import Path
+
+# Fail the build rather than ship an executable missing the optional scanner runtime.
+for _module in ('numpy', 'onnxruntime', 'PIL.Image'):
+    importlib.import_module(_module)
 
 datas = [
     ('frontend-mobile-preview/dist', 'frontend-mobile-preview/dist'),
@@ -15,7 +20,7 @@ _DEFAULT_CONNECTORS = os.path.join('config', 'connectors.defaults.json')
 if os.path.isfile(_DEFAULT_CONNECTORS):
     datas.append((_DEFAULT_CONNECTORS, 'config'))
 binaries = []
-hiddenimports = ['uvicorn.logging', 'uvicorn.loops.auto', 'uvicorn.protocols.http.auto', 'uvicorn.lifespan.on']
+hiddenimports = ['uvicorn.logging', 'uvicorn.loops.auto', 'uvicorn.protocols.http.auto', 'uvicorn.lifespan.on', 'numpy', 'onnxruntime', 'PIL.Image']
 tmp_ret = collect_all('src')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('webview')
