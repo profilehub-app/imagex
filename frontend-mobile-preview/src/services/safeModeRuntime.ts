@@ -19,3 +19,28 @@ export function setSafeModeLockedRuntime(locked: boolean): number {
   }
   return bumpSafeModeEpoch();
 }
+
+export const SAFE_MODE_SENSITIVE_VIEWS: ReadonlySet<string> = new Set([
+  'profile-hub',
+  'timeline-preview',
+  'timeline-history',
+  'timeline-playlists',
+  'timeline-favorites',
+  'timeline-liked',
+  'domain-patterns',
+]);
+
+export function isNotificationVisibleInSafeMode(
+  notif: { linkViewId?: string; linkAlbumId?: string },
+  albums: ReadonlyArray<{ id: string; contentSafety?: { isNsfw?: boolean } }>
+): boolean {
+  if (notif.linkViewId && SAFE_MODE_SENSITIVE_VIEWS.has(notif.linkViewId)) {
+    return false;
+  }
+  if (notif.linkViewId === 'album-detail') {
+    if (!notif.linkAlbumId) return false;
+    const album = albums.find((a) => a.id === notif.linkAlbumId);
+    if (!album || album.contentSafety?.isNsfw) return false;
+  }
+  return true;
+}

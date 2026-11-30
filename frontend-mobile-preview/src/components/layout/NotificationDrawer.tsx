@@ -1,51 +1,66 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { X, CheckCheck, Bell, AlertTriangle, Info, CheckCircle2, AlertCircle, FolderOpen } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { useContentSafetyStore } from '../../store/useContentSafetyStore';
+import { isNotificationVisibleInSafeMode } from '../../services/safeModeRuntime';
 import { backendApi } from '../../services/realApi';
 import { translations } from '../../i18n/translations';
+import type { Album, AppSettings, NotificationItem, ViewId } from '../../types';
 import {
   getDrawerAnimationClass,
   getSpeedClass,
   getDistanceClass
 } from '../../services/motionConfig';
 
-export const NotificationDrawer: React.FC = () => {
-  const {
-    notificationDrawerOpen,
-    setNotificationDrawerOpen,
-    notifications,
-    markNotificationsAsRead,
-    navigateToView,
-    settings
-  } = useAppStore();
+export interface NotificationDrawerPanelProps {
+  open: boolean;
+  safeModeEnabled: boolean;
+  notifications: NotificationItem[];
+  albums: Album[];
+  settings: AppSettings;
+  onClose: () => void;
+  onMarkAllRead: () => void;
+  onNavigate: (viewId: ViewId, albumId?: string) => void;
+  onRevealPath?: (path: string) => void;
+}
 
+export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = ({
+  open,
+  safeModeEnabled,
+  notifications,
+  albums,
+  settings,
+  onClose,
+  onMarkAllRead,
+  onNavigate,
+  onRevealPath = (path) => {
+    void backendApi.revealInFolder(path);
+  },
+}) => {
   const t = translations[settings.language]?.notifications || translations['en-US'].notifications;
-  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+
+  const visibleNotifications = useMemo(() => {
+    if (!safeModeEnabled) return notifications;
+    return notifications.filter((notif) => isNotificationVisibleInSafeMode(notif, albums));
+  }, [notifications, albums, safeModeEnabled]);
 
   useEffect(() => {
-    if (safeModeEnabled && notificationDrawerOpen) {
-      setNotificationDrawerOpen(false);
-    }
-  }, [safeModeEnabled, notificationDrawerOpen, setNotificationDrawerOpen]);
-
-  useEffect(() => {
-    if (!notificationDrawerOpen) return;
+    if (!open) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setNotificationDrawerOpen(false);
+      if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [notificationDrawerOpen, setNotificationDrawerOpen]);
+  }, [open, onClose]);
 
-  if (!notificationDrawerOpen) return null;
+  if (!open) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
       {/* Backdrop */}
       <div
         className="absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity"
-        onClick={() => setNotificationDrawerOpen(false)}
+        onClick={onClose}
       ></div>
 
       {/* Drawer Content */}
@@ -57,14 +72,14 @@ export const NotificationDrawer: React.FC = () => {
           </div>
           <div className="flex items-center gap-2">
             <button
-              onClick={markNotificationsAsRead}
+              onClick={onMarkAllRead}
               className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-surface-elevated text-xs flex items-center gap-1 transition-colors"
               title={t.markAllRead}
             >
               <CheckCheck size={14} />
             </button>
             <button
-              onClick={() => setNotificationDrawerOpen(false)}
+              onClick={onClose}
               className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-surface-elevated transition-colors"
             >
               <X size={16} />
@@ -73,18 +88,18 @@ export const NotificationDrawer: React.FC = () => {
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-3">
-          {notifications.length === 0 ? (
+          {visibleNotifications.length === 0 ? (
             <div className="text-center py-12 text-slate-500 text-xs">
               {t.noNotifications}
             </div>
           ) : (
-            notifications.map(notif => (
+            visibleNotifications.map(notif => (
               <div
                 key={notif.id}
                 onClick={() => {
                   if (notif.linkViewId) {
-                    navigateToView(notif.linkViewId, notif.linkAlbumId);
-                    setNotificationDrawerOpen(false);
+                    onNavigate(notif.linkViewId, notif.linkAlbumId);
+                    onClose();
                   }
                 }}
                 className={`p-3 rounded-xl border transition-all cursor-pointer ${
@@ -118,7 +133,7 @@ export const NotificationDrawer: React.FC = () => {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            void backendApi.revealInFolder(notif.filePath!);
+                            onRevealPath(notif.filePath!);
                           }}
                           className="cute-press cute-icon-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-[10.5px] font-semibold cursor-pointer"
                         >
@@ -137,5 +152,32 @@ export const NotificationDrawer: React.FC = () => {
         </div>
       </div>
     </div>
+  );
+};
+
+export const NotificationDrawer: React.FC = () => {
+  const {
+    notificationDrawerOpen,
+    setNotificationDrawerOpen,
+    notifications,
+    albums,
+    markNotificationsAsRead,
+    navigateToView,
+    settings
+  } = useAppStore();
+
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+
+  return (
+    <NotificationDrawerPanel
+      open={notificationDrawerOpen}
+      safeModeEnabled={safeModeEnabled}
+      notifications={notifications}
+      albums={albums}
+      settings={settings}
+      onClose={() => setNotificationDrawerOpen(false)}
+      onMarkAllRead={markNotificationsAsRead}
+      onNavigate={navigateToView}
+    />
   );
 };

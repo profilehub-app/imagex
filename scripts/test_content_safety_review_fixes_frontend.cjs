@@ -83,6 +83,10 @@ function loadReviewFrontendBundle() {
       resolveDir: front,
       loader: 'tsx',
       contents: `
+        import React from 'react';
+        import { renderToStaticMarkup } from 'react-dom/server';
+        export { React, renderToStaticMarkup };
+        export { NotificationDrawer, NotificationDrawerPanel } from './src/components/layout/NotificationDrawer';
         export { translations } from './src/i18n/translations';
         export { useContentSafetyStore, normalizeSafetyOverrideKey } from './src/store/useContentSafetyStore';
         export { useAppStore } from './src/store/useAppStore';
@@ -520,5 +524,81 @@ test('Finding 19: pre-lock in-flight fetch responses resolving after lock are di
     JSON.stringify(fx.useProfileHubLibraryStore.getState()).includes('leaked_pl'),
     false,
     'stale pre-lock /api/profile-hub/library response must never populate locked state',
+  );
+});
+
+test('Finding 20: NotificationDrawer remains openable in Safe Mode while filtering restricted notifications', () => {
+  const { fx } = loadReviewFrontendBundle();
+  fx.useContentSafetyStore.setState({ hydrated: true, enabled: true, revision: 2 });
+  fx.setSafeModeLockedRuntime(true);
+
+  fx.useAppStore.setState({
+    notificationDrawerOpen: true,
+    albums: [
+      { id: 'alb_safe', title: 'Safe Album', folder: 'Geral', images: [], contentSafety: { isNsfw: false, state: 'safe' } },
+      { id: 'alb_nsfw', title: 'Hidden Album', folder: 'Private', images: [], contentSafety: { isNsfw: true, state: 'nsfw' } },
+    ],
+    notifications: [
+      { id: 'n_safe', type: 'info', title: 'Safe Backup Notice', message: 'System ready', timestamp: '10:00', isRead: false },
+      { id: 'n_safe_alb', type: 'success', title: 'Safe Album Done', message: 'Saved OK', timestamp: '10:01', isRead: false, linkViewId: 'album-detail', linkAlbumId: 'alb_safe' },
+      { id: 'n_nsfw_alb', type: 'info', title: 'Hidden Album Notice', message: 'Should stay hidden', timestamp: '10:02', isRead: false, linkViewId: 'album-detail', linkAlbumId: 'alb_nsfw' },
+      { id: 'n_hub', type: 'info', title: 'Restricted Hub Notice', message: 'Should stay hidden', timestamp: '10:03', isRead: false, linkViewId: 'profile-hub' },
+    ],
+  });
+
+  const html = fx.renderToStaticMarkup(
+    fx.React.createElement(fx.NotificationDrawerPanel, {
+      open: true,
+      safeModeEnabled: true,
+      notifications: fx.useAppStore.getState().notifications,
+      albums: fx.useAppStore.getState().albums,
+      settings: fx.useAppStore.getState().settings,
+      onClose: () => {},
+      onMarkAllRead: () => {},
+      onNavigate: () => {},
+    }),
+  );
+  assert.match(html, /Safe Backup Notice/);
+  assert.match(html, /Safe Album Done/);
+  assert.doesNotMatch(html, /Hidden Album Notice/);
+  assert.doesNotMatch(html, /Restricted Hub Notice/);
+  assert.equal(fx.useAppStore.getState().notificationDrawerOpen, true);
+
+  // Adding runtime notifications while locked ignores restricted items and keeps safe ones
+  const beforeLen = fx.useAppStore.getState().notifications.length;
+  fx.useAppStore.getState().addNotification({
+    type: 'info',
+    title: 'Blocked Hub Ping',
+    message: 'Sensitive route',
+    linkViewId: 'profile-hub',
+    silent: true,
+  });
+  fx.useAppStore.getState().addNotification({
+    type: 'info',
+    title: 'Blocked NSFW Album Ping',
+    message: 'Hidden album',
+    linkViewId: 'album-detail',
+    linkAlbumId: 'alb_nsfw',
+    silent: true,
+  });
+  assert.equal(fx.useAppStore.getState().notifications.length, beforeLen);
+
+  fx.useAppStore.getState().addNotification({
+    type: 'warning',
+    title: 'Safe Runtime Notice',
+    message: 'Action completed',
+    silent: true,
+  });
+  assert.equal(fx.useAppStore.getState().notifications.length, beforeLen + 1);
+  assert.equal(fx.useAppStore.getState().notifications[0].title, 'Safe Runtime Notice');
+
+  const drawerSrc = fs.readFileSync(
+    path.join(front, 'src', 'components', 'layout', 'NotificationDrawer.tsx'),
+    'utf-8',
+  );
+  assert.doesNotMatch(
+    drawerSrc,
+    /safeModeEnabled\s*&&\s*notificationDrawerOpen[\s\S]*setNotificationDrawerOpen\s*\(\s*false\s*\)/,
+    'NotificationDrawer must not force itself closed whenever the user opens it in Safe Mode',
   );
 });

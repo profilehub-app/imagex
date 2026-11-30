@@ -22,7 +22,12 @@ import {
 } from '../services/savedMediaLookup';
 export { getCanonicalMediaFingerprint };
 import { deferStorageWrite, cancelStorageWrite } from '../services/deferredStorage';
-import { getSafeModeEpoch, isSafeModeLocked } from '../services/safeModeRuntime';
+import {
+  getSafeModeEpoch,
+  isNotificationVisibleInSafeMode,
+  isSafeModeLocked,
+  SAFE_MODE_SENSITIVE_VIEWS,
+} from '../services/safeModeRuntime';
 import {
   Album,
   AlbumFolder,
@@ -1794,15 +1799,7 @@ export const useAppStore = create<AppState>((set, get) => {
         state.videoFolders.filter(f => f.contentSafety?.isNsfw).map(f => f.name)
       );
 
-      const sensitiveViews = new Set<ViewId>([
-        'profile-hub',
-        'timeline-preview',
-        'timeline-history',
-        'timeline-playlists',
-        'timeline-favorites',
-        'timeline-liked',
-        'domain-patterns',
-      ]);
+      const sensitiveViews = SAFE_MODE_SENSITIVE_VIEWS as ReadonlySet<ViewId>;
 
       const preserveSafeView = Boolean(options?.preserveSafeView);
       const keepTab = (t: SessionTab): boolean => {
@@ -3044,6 +3041,9 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     addNotification: (notif) => {
+      if (isSafeModeLocked() && !isNotificationVisibleInSafeMode(notif, get().albums)) {
+        return;
+      }
       const { silent, ...rest } = notif;
       const now = new Date();
       const timestamp = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`;
