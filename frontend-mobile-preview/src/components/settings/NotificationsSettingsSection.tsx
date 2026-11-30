@@ -5,8 +5,11 @@ import {
   EyeOff,
   Lock,
   Megaphone,
+  Monitor,
+  Power,
   RefreshCw,
   Send,
+  ShieldCheck,
   Smartphone,
   Sparkles,
   Trash2,
@@ -22,6 +25,12 @@ import {
   type ServerNotificationsConfig,
   type ServerNotificationsConfigUpdate,
 } from '../../services/notificationsApi';
+import {
+  desktopBackgroundApi,
+  type DesktopBackgroundConfig,
+  type DesktopBackgroundConfigUpdate,
+  type DesktopCloseBehavior,
+} from '../../services/desktopBackgroundApi';
 import {
   detectPushSupport,
   getCurrentPushEndpoint,
@@ -108,6 +117,7 @@ export const NotificationsSettingsSection: React.FC = () => {
 
   const sectionRef = useRef<HTMLElement>(null);
   const [config, setConfig] = useState<ServerNotificationsConfig | null>(null);
+  const [bgConfig, setBgConfig] = useState<DesktopBackgroundConfig | null>(null);
   const [subscriptions, setSubscriptions] = useState<PushSubscriptionSummary[]>([]);
   const [currentEndpoint, setCurrentEndpoint] = useState<string | null>(null);
   const [ntfyServerUrl, setNtfyServerUrl] = useState('https://ntfy.sh');
@@ -128,12 +138,14 @@ export const NotificationsSettingsSection: React.FC = () => {
 
   const refreshState = async () => {
     try {
-      const [cfg, subs, endpoint] = await Promise.all([
+      const [cfg, subs, endpoint, desktopBg] = await Promise.all([
         notificationsApi.getConfig(),
         notificationsApi.listSubscriptions().catch(() => []),
         getCurrentPushEndpoint(),
+        desktopBackgroundApi.getConfig().catch(() => null),
       ]);
       setConfig(cfg);
+      setBgConfig(desktopBg);
       setNtfyServerUrl(cfg.ntfyServerUrl || 'https://ntfy.sh');
       setNtfyTopic(cfg.ntfyTopic || '');
       setSubscriptions(subs);
@@ -163,6 +175,20 @@ export const NotificationsSettingsSection: React.FC = () => {
       triggerPulse(msg);
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : t.testSentFail);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const patchDesktopBg = async (updates: DesktopBackgroundConfigUpdate) => {
+    setBusy(true);
+    soundEffects.click(settings.soundEnabled);
+    try {
+      const updated = await desktopBackgroundApi.updateConfig(updates);
+      setBgConfig(updated);
+      triggerPulse(t.desktopBgSavedNotice);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : t.desktopBgSaveError);
     } finally {
       setBusy(false);
     }
@@ -601,6 +627,103 @@ export const NotificationsSettingsSection: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Windows Background Tray & Startup */}
+      {bgConfig?.windowsSupported && (
+        <div className="space-y-3 pt-2 border-t border-border/70">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+            {t.desktopBgHeading}
+          </div>
+
+          <div className="flex items-start gap-2.5 rounded-2xl bg-brand-500/10 border border-brand-500/25 p-3 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+            <ShieldCheck size={14} className="text-brand-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{t.desktopBgPrivacyBanner}</span>
+          </div>
+
+          <div className="rounded-2xl safe-surface-card border border-border p-3.5 space-y-2.5">
+            <div className="space-y-1">
+              <div className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                <Monitor size={13} className="text-brand-400 shrink-0" aria-hidden="true" />
+                <span>{t.desktopBgCloseActionLabel}</span>
+              </div>
+              <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                {t.desktopBgCloseActionDesc}
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+              {(
+                [
+                  { id: 'ask' as DesktopCloseBehavior, label: t.desktopBgOptionAsk },
+                  { id: 'minimize_to_tray' as DesktopCloseBehavior, label: t.desktopBgOptionTray },
+                  { id: 'quit' as DesktopCloseBehavior, label: t.desktopBgOptionQuit },
+                ] as const
+              ).map((opt) => {
+                const selected = bgConfig.closeBehavior === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void patchDesktopBg({ closeBehavior: opt.id })}
+                    className={`px-3 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                      selected
+                        ? 'bg-brand-600 border-brand-500 text-white shadow'
+                        : 'bg-surface border-border text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-brand-500/40'
+                    } ${pressCls}`.trim()}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="rounded-2xl safe-surface-card border border-border p-3.5 space-y-2">
+            <div className="flex items-start justify-between gap-4">
+              <div className="min-w-0 space-y-1">
+                <div className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                  <Power size={13} className="text-brand-400 shrink-0" aria-hidden="true" />
+                  <span>{t.desktopBgStartWithWindowsTitle}</span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                  {t.desktopBgStartWithWindowsDesc}
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(bgConfig.startWithWindows)}
+                aria-label={t.desktopBgStartWithWindowsTitle}
+                disabled={busy}
+                onClick={() => void patchDesktopBg({ startWithWindows: !bgConfig.startWithWindows })}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 ${
+                  bgConfig.startWithWindows ? 'bg-brand-600 border-brand-500' : 'bg-surface border-border'
+                } ${pressCls}`.trim()}
+              >
+                <span
+                  className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                    bgConfig.startWithWindows ? 'translate-x-5' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+            <p className="text-[11px] leading-relaxed text-[var(--text-muted)] pt-1.5 border-t border-border/60">
+              {t.desktopBgStartWithWindowsWhy}
+            </p>
+          </div>
+
+          <NotificationSwitchRow
+            icon={<BellRing size={13} />}
+            label={t.desktopBgOsNotifTitle}
+            description={t.desktopBgOsNotifDesc}
+            checked={Boolean(bgConfig.desktopOsNotificationsEnabled)}
+            disabled={busy}
+            noAnim={noAnim}
+            speedClass={speedClass}
+            onToggle={(next) => void patchDesktopBg({ desktopOsNotificationsEnabled: next })}
+          />
+        </div>
+      )}
     </section>
   );
 };

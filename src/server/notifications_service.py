@@ -18,6 +18,7 @@ import httpx
 
 from src.core.runtime_paths import get_app_base_dir
 from .content_safety_service import get_content_safety_service
+from .desktop_background_service import get_desktop_background_service
 from .push_dispatchers import build_external_push_payload, send_ntfy, send_web_push
 from .web_push_crypto import VapidKeyPair, load_or_create_vapid_keys
 
@@ -504,10 +505,21 @@ class NotificationsService:
             if not ntfy_res.ok and ntfy_res.error:
                 errors.append(ntfy_res.error)
 
+        desktop_os_sent = False
+        if channel in ("all", "desktop_os"):
+            try:
+                desktop_os_sent = get_desktop_background_service().send_desktop_notification(
+                    payload["title"],
+                    payload["body"],
+                )
+            except Exception:
+                desktop_os_sent = False
+
         return {
             "webPushSent": web_sent,
             "webPushPruned": web_pruned,
             "ntfySent": ntfy_sent,
+            "desktopOsSent": desktop_os_sent,
             "errors": errors,
         }
 

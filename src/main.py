@@ -4,6 +4,7 @@ Supports launching the web server or running CLI investigation on target URLs.
 """
 
 import multiprocessing
+import os
 import threading
 import sys
 import argparse
@@ -12,10 +13,14 @@ import socket
 import uvicorn
 
 if sys.platform == "win32":
-    if sys.stdout and hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    if sys.stderr and hasattr(sys.stderr, "reconfigure"):
-        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    # PyInstaller's windowed launcher can leave both streams unset. Uvicorn's
+    # default logging formatter calls isatty() during server startup.
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name)
+        if stream is None:
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8", errors="replace"))
+        elif hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     try:
         if sys.version_info < (3, 14):
             asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
@@ -94,7 +99,7 @@ def main():
     parser.add_argument("url", nargs="?", help="Target album or gallery URL to investigate")
     parser.add_argument("--server", action="store_true", help="Launch FastAPI Web UI server")
     parser.add_argument("--no-window", action="store_true", help="Runs web server only, without opening desktop window")
-    import os
+    parser.add_argument("--background", action="store_true", help="Start desktop host silently hidden in the system tray")
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", 8100)), help="Port for web server (default 8100 or $PORT)")
     parser.add_argument("--host", type=str, default=os.environ.get("HOST", "0.0.0.0"), help="Host for web server (default 0.0.0.0)")
     parser.add_argument("--reload", action="store_true", help="Enable auto-reload on code change")
@@ -153,7 +158,28 @@ def main():
                     print(f"\n[Server] Reiniciando uvicorn após erro: {e}", flush=True)
                     time.sleep(1)
         else:
+            import urllib.request
             import webview
+
+            # Smart single-instance wake-up: if ImageX is already running in the tray on this port,
+            # bring its window to the front instead of failing with a port conflict.
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{args.port}/api/health", timeout=0.6) as resp:
+                    if resp.status == 200:
+                        if not getattr(args, "background", False):
+                            wake_req = urllib.request.Request(
+                                f"http://127.0.0.1:{args.port}/api/desktop/show-window",
+                                data=b"{}",
+                                headers={"Content-Type": "application/json"},
+                                method="POST",
+                            )
+                            try:
+                                urllib.request.urlopen(wake_req, timeout=1.0).read()
+                            except Exception:
+                                pass
+                        return
+            except Exception:
+                pass
 
             server_thread = threading.Thread(
                 target=uvicorn.run,
@@ -352,24 +378,119 @@ def main():
                 except (ConnectionRefusedError, OSError):
                     time.sleep(0.15)
 
-            webview.create_window(
+            win = webview.create_window(
                 title="IMAGEX - Media Suite",
                 url=f"http://127.0.0.1:{args.port}",
                 width=1280,
                 height=800,
                 resizable=True,
                 background_color='#000000',
-                js_api=desktop_api
+                js_api=desktop_api,
+                hidden=bool(getattr(args, "background", False)),
             )
             base_dir = getattr(sys, '_MEIPASS', os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
             icon_file = os.path.join(base_dir, 'assets', 'app-icon.ico')
             if not os.path.exists(icon_file):
                 icon_file = os.path.abspath(os.path.join(os.getcwd(), 'assets', 'app-icon.ico'))
             icon_path = icon_file if os.path.exists(icon_file) else None
-            if icon_path:
-                webview.start(icon=icon_path)
-            else:
-                webview.start()
+
+            from src.server.desktop_background_service import get_desktop_background_service
+            from src.server.notifications_service import get_notifications_service
+            from src.server.windows_tray import WindowsTrayManager
+
+            bg_service = get_desktop_background_service()
+            notif_lang = str(get_notifications_service().get_config(safe_mode_enabled=False).get("language") or "en-US")
+            is_pt = notif_lang.lower().startswith("pt")
+            force_quit = {"value": False}
+
+            def _show_desktop_window():
+                try:
+                    win.show()
+                except Exception:
+                    pass
+                try:
+                    win.restore()
+                except Exception:
+                    pass
+                try:
+                    hwnd = desktop_api._get_hwnd()
+                    if hwnd and sys.platform == "win32":
+                        import ctypes
+                        ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                        ctypes.windll.user32.SetForegroundWindow(hwnd)
+                except Exception:
+                    pass
+
+            tray_manager = WindowsTrayManager(
+                icon_path=icon_path,
+                tooltip="ImageX - Media Suite",
+                on_open=_show_desktop_window,
+                on_quit=lambda: _quit_desktop_app(),
+                open_label="Abrir ImageX" if is_pt else "Open ImageX",
+                quit_label="Encerrar ImageX" if is_pt else "Quit ImageX",
+            )
+
+            def _hide_desktop_to_tray():
+                tray_manager.start()
+                try:
+                    win.hide()
+                except Exception:
+                    pass
+                if bg_service.claim_tray_hint():
+                    tray_manager.show_notification(
+                        "ImageX",
+                        (
+                            "Rodando em segundo plano. Seu celular continua conectado; clique com o botão direito no ícone para encerrar."
+                            if is_pt
+                            else "Still running in the background. Your phone stays connected; right-click the tray icon to quit."
+                        ),
+                    )
+
+            def _quit_desktop_app():
+                force_quit["value"] = True
+                tray_manager.stop()
+                try:
+                    win.destroy()
+                except Exception:
+                    os._exit(0)
+
+            bg_service.register_controller(
+                show_window=_show_desktop_window,
+                hide_to_tray=_hide_desktop_to_tray,
+                quit_app=_quit_desktop_app,
+                send_notification=lambda title, body: tray_manager.show_notification(title, body),
+            )
+
+            if sys.platform == "win32":
+                tray_manager.start()
+
+            def _on_window_closing():
+                if force_quit["value"] or sys.platform != "win32":
+                    tray_manager.stop()
+                    return True
+                behavior = bg_service.get_config().get("closeBehavior", "ask")
+                if behavior == "quit":
+                    tray_manager.stop()
+                    return True
+                if behavior == "minimize_to_tray":
+                    threading.Thread(target=_hide_desktop_to_tray, daemon=True).start()
+                    return False
+                try:
+                    win.evaluate_js("window.dispatchEvent(new CustomEvent('imagex:desktop-close-requested'))")
+                    return False
+                except Exception:
+                    tray_manager.stop()
+                    return True
+
+            win.events.closing += _on_window_closing
+
+            try:
+                if icon_path:
+                    webview.start(icon=icon_path)
+                else:
+                    webview.start()
+            finally:
+                tray_manager.stop()
     else:
         asyncio.run(run_cli_investigation(
             url=args.url,
