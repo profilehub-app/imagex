@@ -37,19 +37,19 @@ def set_favorite_profile(profile_data: Dict[str, Any], favorited: bool) -> Dict[
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password:
         raise ValueError("A valid HTTP profile URL is required")
-        with _favorites_lock:
-            from .content_safety_service import SafeModeBlockedError, get_content_safety_service
-            safety = get_content_safety_service()
-            profiles = load_favorite_profiles(strict=True, include_hidden=True)
-            existing_idx = next((idx for idx, value in enumerate(profiles) if _clean_url(value.get("url", "")) == url), -1)
-            existing = profiles[existing_idx] if existing_idx >= 0 else None
-            if safety.is_enabled():
-                cand = existing or profile_data
-                if safety.classify_creator(cand).is_nsfw:
-                    safety._emit_blocked_event("creator_nsfw", "favorite_profile")
-                    raise SafeModeBlockedError("creator_nsfw")
-            if favorited and existing is None:
-                return toggle_favorite_profile(profile_data)
+    with _favorites_lock:
+        from .content_safety_service import SafeModeBlockedError, get_content_safety_service
+        safety = get_content_safety_service()
+        profiles = load_favorite_profiles(strict=True, include_hidden=True)
+        existing_idx = next((idx for idx, value in enumerate(profiles) if _clean_url(value.get("url", "")) == url), -1)
+        existing = profiles[existing_idx] if existing_idx >= 0 else None
+        if safety.is_enabled():
+            cand = existing or profile_data
+            if safety.classify_creator(cand).is_nsfw:
+                safety._emit_blocked_event("creator_nsfw", "favorite_profile")
+                raise SafeModeBlockedError("creator_nsfw")
+        if favorited and existing is None:
+            return toggle_favorite_profile(profile_data)
         if favorited and existing is not None:
             updated = dict(existing)
             if isinstance(profile_data.get("name"), str) and profile_data["name"].strip():
