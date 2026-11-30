@@ -29,6 +29,7 @@ import { VideoPlayerModal } from './components/common/VideoPlayerModal';
 import { FloatingMiniPlayer } from './components/video-player/FloatingMiniPlayer';
 import { PersistentPlayerHost } from './components/video-player/engine/PersistentPlayerHost';
 import { FolderModal } from './components/common/FolderModal';
+import { SafeModePinModal } from './components/common/SafeModePinModal';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { translations } from './i18n/translations';
 import {
@@ -470,6 +471,7 @@ export const App: React.FC = () => {
         <VideoPlayerModal />
       </ErrorBoundary>
       <FolderModal />
+      <SafeModePinModal />
       <AiChatDrawer />
       <AddToPlaylistModal />
     </div>

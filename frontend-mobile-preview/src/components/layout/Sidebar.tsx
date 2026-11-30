@@ -32,6 +32,7 @@ import { translations } from '../../i18n/translations';
 import { updateNeedsAttention } from '../../services/updateAlerts';
 import { FeedbackButton } from '../common/FeedbackButton';
 import { SupportButton } from '../common/SupportButton';
+import { SafeModeToggleButton } from '../common/SafeModeToggleButton';
 import { ViewId } from '../../types';
 
 interface SidebarProps {
@@ -270,8 +271,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseM
         ))}
       </div>
 
-      {/* Community support and feedback entries */}
+      {/* Safe Mode quick toggle + Community support and feedback entries */}
       <div className="px-3 pb-2 space-y-2">
+        <SafeModeToggleButton variant="sidebar" compact={collapsed && !isMobileOpen} onAction={onCloseMobile} />
         <SupportButton compact={collapsed && !isMobileOpen} onOpen={onCloseMobile} />
         <FeedbackButton compact={collapsed && !isMobileOpen} onOpen={onCloseMobile} />
       </div>

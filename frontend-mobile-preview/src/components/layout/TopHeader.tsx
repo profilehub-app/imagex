@@ -4,6 +4,7 @@ import { toggleAppFullscreen, isAppFullscreen, isDesktopApp, getDesktopFullscree
 import { useAppStore } from '../../store/useAppStore';
 import { translations } from '../../i18n/translations';
 import { updateNeedsAttention } from '../../services/updateAlerts';
+import { SafeModeToggleButton } from '../common/SafeModeToggleButton';
 
 interface TopHeaderProps {
   onOpenMobileMenu?: () => void;
@@ -136,8 +137,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onOpenMobileMenu }) => {
         </button>
       </div>
 
-      {/* Right: Language switch + Fullscreen Toggle + AI Chat & Notification Bell */}
+      {/* Right: Safe Mode + Language switch + Fullscreen Toggle + AI Chat & Notification Bell */}
       <div className="flex items-center gap-2 shrink-0">
+        <SafeModeToggleButton variant="header" />
         {/* Toggle Window Fullscreen / Restore Button */}
         <button
           onClick={() => isDesktopApp() ? toggleDesktopFullscreen() : toggleAppFullscreen(isFullscreen, setIsFullscreen)}

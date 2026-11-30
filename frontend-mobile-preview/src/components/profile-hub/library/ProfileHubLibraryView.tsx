@@ -42,6 +42,7 @@ import { TimelineWatchSession, TimelineWatchView } from '../timeline/TimelineWat
 import { TimelineLightboxState } from '../timeline/timelineModel';
 import { PhotoLightboxModal } from '../timeline/PhotoLightboxModal';
 import { SourceAvatar } from '../common/SourceAvatar';
+import { SafeModeToggleButton } from '../../common/SafeModeToggleButton';
 import { useProfileAvatarStore } from '../../../store/useProfileAvatarStore';
 import { fetchAlbumPhotos } from '../../../services/profileHubApi';
 
@@ -393,18 +394,21 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
           </span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => setNotificationDrawerOpen(true)}
-          className="w-8 h-8 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border-strong)] flex items-center justify-center text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] transition-colors relative shrink-0"
-          title={isEn ? 'Notifications' : 'Notificações'}
-          aria-label={isEn ? `Notifications (${unreadCount} unread)` : `Notificações (${unreadCount} não lidas)`}
-        >
-          <Bell className="w-3.5 h-3.5" />
-          {unreadCount > 0 && (
-            <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-[var(--tl-accent)] ring-2 ring-[var(--tl-surface)]" />
-          )}
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <SafeModeToggleButton variant="mobile" />
+          <button
+            type="button"
+            onClick={() => setNotificationDrawerOpen(true)}
+            className="w-8 h-8 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border-strong)] flex items-center justify-center text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] transition-colors relative shrink-0"
+            title={isEn ? 'Notifications' : 'Notificações'}
+            aria-label={isEn ? `Notifications (${unreadCount} unread)` : `Notificações (${unreadCount} não lidas)`}
+          >
+            <Bell className="w-3.5 h-3.5" />
+            {unreadCount > 0 && (
+              <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-[var(--tl-accent)] ring-2 ring-[var(--tl-surface)]" />
+            )}
+          </button>
+        </div>
       </header>
 
       {watchSession ? (
@@ -490,6 +494,7 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
             </div>
 
             <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              <SafeModeToggleButton variant="toolbar" />
               {mode === 'playlists' && !selectedPlaylist && (
                 <button
                   type="button"

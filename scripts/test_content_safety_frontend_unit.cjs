@@ -339,3 +339,153 @@ test('App.tsx gates initial render and deep links behind ContentSafety hydration
   assert.match(appSrc, /quickLockShortcutEnabled/);
   assert.match(appSrc, /ctrlKey\s*\|\|\s*metaKey|e\.ctrlKey\s*\|\|\s*e\.metaKey/);
 });
+
+test('Task 7: SafeModeToggleButton & SafeModePinModal exist, satisfy motion-system, theme contrast, i18n, and mount in all 5 views + App.tsx', () => {
+  const togglePath = path.join(front, 'src/components/common/SafeModeToggleButton.tsx');
+  const pinModalPath = path.join(front, 'src/components/common/SafeModePinModal.tsx');
+  assert.ok(fs.existsSync(togglePath), 'SafeModeToggleButton.tsx must exist');
+  assert.ok(fs.existsSync(pinModalPath), 'SafeModePinModal.tsx must exist');
+
+  const toggleSrc = fs.readFileSync(togglePath, 'utf8');
+  const modalSrc = fs.readFileSync(pinModalPath, 'utf8');
+
+  // Motion architecture compliance (docs/motion-system.md & motionConfig.ts)
+  assert.match(toggleSrc, /cute-press/);
+  assert.match(toggleSrc, /cute-icon-btn/);
+  assert.match(toggleSrc, /cute-tilt-hop/);
+  assert.match(toggleSrc, /bookmark-boing/);
+  assert.match(toggleSrc, /cute-halo-pulse/);
+  assert.match(toggleSrc, /cute-badge-pop/);
+  assert.match(toggleSrc, /getSpeedClass/);
+  assert.match(toggleSrc, /soundEffects/);
+  assert.match(toggleSrc, /disableAllAnimations/);
+
+  assert.match(modalSrc, /ModalPortal/);
+  assert.match(modalSrc, /getModalAnimationClass/);
+  assert.match(modalSrc, /getSpeedClass/);
+  assert.match(modalSrc, /glass-panel-elevated/);
+  assert.match(modalSrc, /cute-toast-wiggle/);
+  assert.match(modalSrc, /cute-press/);
+  assert.match(modalSrc, /soundEffects/);
+  assert.match(modalSrc, /disableAllAnimations/);
+  assert.match(modalSrc, /retryAfterSeconds|pinCooldownUntil/);
+  assert.match(modalSrc, /Escape/);
+
+  // Theme tokens & bilingual translations
+  assert.match(toggleSrc, /bg-surface-elevated/);
+  assert.match(toggleSrc, /border-border/);
+  assert.match(toggleSrc, /translations\[.*\b(?:lang|language)\b.*\]\??\.safeMode/);
+  assert.match(modalSrc, /translations\[.*\b(?:lang|language)\b.*\]\??\.safeMode/);
+
+  // Mount points across all 5 headers/bars & App.tsx
+  const topHeaderSrc = fs.readFileSync(path.join(front, 'src/components/layout/TopHeader.tsx'), 'utf8');
+  const sidebarSrc = fs.readFileSync(path.join(front, 'src/components/layout/Sidebar.tsx'), 'utf8');
+  const tlMobileSrc = fs.readFileSync(path.join(front, 'src/components/profile-hub/timeline/TimelineMobileHeader.tsx'), 'utf8');
+  const tlViewSrc = fs.readFileSync(path.join(front, 'src/components/profile-hub/timeline/ProfileTimelineView.tsx'), 'utf8');
+  const libViewSrc = fs.readFileSync(path.join(front, 'src/components/profile-hub/library/ProfileHubLibraryView.tsx'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(front, 'src/App.tsx'), 'utf8');
+
+  assert.match(topHeaderSrc, /<SafeModeToggleButton\b[^>]*variant="header"/);
+  assert.match(sidebarSrc, /<SafeModeToggleButton\b[^>]*variant="sidebar"/);
+  assert.match(tlMobileSrc, /<SafeModeToggleButton\b[^>]*variant="mobile"/);
+  assert.match(tlViewSrc, /<SafeModeToggleButton\b[^>]*variant="toolbar"/);
+  assert.match(libViewSrc, /<SafeModeToggleButton\b[^>]*variant="mobile"/);
+  assert.match(libViewSrc, /<SafeModeToggleButton\b[^>]*variant="toolbar"/);
+  assert.match(appSrc, /<SafeModePinModal\s*\/>/);
+});
+
+test('Task 7: SafeModeToggleButton and SafeModePinModal render cleanly via React SSR in pt-BR/en-US and respect disableAllAnimations', () => {
+  setupDomGlobals();
+  const bundle = esbuild.buildSync({
+    stdin: {
+      resolveDir: front,
+      loader: 'tsx',
+      contents: `
+        import React from 'react';
+        import { renderToStaticMarkup } from 'react-dom/server';
+        import { SafeModeToggleButton, SafeModeToggleView } from './src/components/common/SafeModeToggleButton';
+        import { SafeModePinDialogContent } from './src/components/common/SafeModePinModal';
+        export { React, renderToStaticMarkup, SafeModeToggleButton, SafeModeToggleView, SafeModePinDialogContent };
+      `,
+    },
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'cjs',
+    jsx: 'automatic',
+    define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env': '{}' },
+    logLevel: 'silent',
+  });
+  const mod = { exports: {} };
+  const fn = new Function('require', 'module', 'exports', '__dirname', '__filename', bundle.outputFiles[0].text);
+  fn(Module.createRequire(path.join(front, 'package.json')), mod, mod.exports, front, path.join(front, 'task7.tsx'));
+  const fx = mod.exports;
+
+  // Store-backed default toggle renders cleanly
+  const defaultHtml = fx.renderToStaticMarkup(fx.React.createElement(fx.SafeModeToggleButton, { variant: 'header' }));
+  assert.match(defaultHtml, /data-safe-mode-toggle="true"/);
+
+  // Presentational trigger variants respect pt-BR / en-US and disableAllAnimations
+  const htmlLockedPt = fx.renderToStaticMarkup(fx.React.createElement(fx.SafeModeToggleView, {
+    variant: 'header',
+    enabled: true,
+    pinEnabled: true,
+    lang: 'pt-BR',
+    disableAllAnimations: false,
+    confirmAnim: 'locked',
+    onClick: () => {},
+  }));
+  assert.match(htmlLockedPt, /Modo Seguro ON/);
+  assert.match(htmlLockedPt, /Protegido/);
+  assert.match(htmlLockedPt, /cute-tilt-hop/);
+  assert.match(htmlLockedPt, /bookmark-boing/);
+  assert.match(htmlLockedPt, /cute-halo-pulse/);
+  assert.match(htmlLockedPt, /cute-badge-pop/);
+
+  const htmlMobilePt = fx.renderToStaticMarkup(fx.React.createElement(fx.SafeModeToggleView, {
+    variant: 'mobile',
+    enabled: true,
+    pinEnabled: false,
+    lang: 'pt-BR',
+    disableAllAnimations: false,
+    onClick: () => {},
+  }));
+  assert.match(htmlMobilePt, /data-safe-mode-enabled="true"/);
+  assert.match(htmlMobilePt, /cute-icon-btn/);
+
+  const htmlUnlockedEnNoAnim = fx.renderToStaticMarkup(fx.React.createElement(fx.SafeModeToggleView, {
+    variant: 'sidebar',
+    compact: false,
+    enabled: false,
+    pinEnabled: false,
+    lang: 'en-US',
+    disableAllAnimations: true,
+    onClick: () => {},
+  }));
+  assert.match(htmlUnlockedEnNoAnim, /Safe Mode OFF/);
+  assert.doesNotMatch(htmlUnlockedEnNoAnim, /cute-tilt-hop|cute-press|cute-badge-pop|bookmark-boing|cute-halo-pulse/);
+
+  const pinDialogPt = fx.renderToStaticMarkup(fx.React.createElement(fx.SafeModePinDialogContent, {
+    purpose: 'unlock',
+    lang: 'pt-BR',
+    disableAllAnimations: false,
+    modalAnimation: 'scale',
+    animationSpeed: 'normal',
+    currentPin: '',
+    newPin: '',
+    confirmPin: '',
+    onCurrentPinChange: () => {},
+    onNewPinChange: () => {},
+    onConfirmPinChange: () => {},
+    displayedError: 'PIN incorreto. Tente novamente.',
+    errorKey: 1,
+    submitting: false,
+    cooldownSeconds: 0,
+    onCancel: () => {},
+    onSubmit: () => {},
+  }));
+  assert.match(pinDialogPt, /Desbloquear Modo Seguro/);
+  assert.match(pinDialogPt, /cute-toast-wiggle/);
+  assert.match(pinDialogPt, /glass-panel-elevated/);
+  assert.match(pinDialogPt, /animate-modal-scale/);
+});
