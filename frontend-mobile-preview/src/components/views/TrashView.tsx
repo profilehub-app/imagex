@@ -1,5 +1,5 @@
 import { normalizePlayerHighlights } from '../video-player/engine/playerHighlights';
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Trash2,
   RotateCcw,
@@ -22,6 +22,7 @@ import {
   Check
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { TrashItem } from '../../types';
 import { formatFileSize } from '../../utils/formatters';
 import { translations } from '../../i18n/translations';
@@ -61,6 +62,17 @@ export const TrashView: React.FC = () => {
   const [confirmDeleteSingle, setConfirmDeleteSingle] = useState<TrashItem | null>(null);
   const [confirmDeleteSelected, setConfirmDeleteSelected] = useState<boolean>(false);
   const [previewingVideoItem, setPreviewingVideoItem] = useState<TrashItem | null>(null);
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+
+  useEffect(() => {
+    if (safeModeEnabled) {
+      setPreviewingVideoItem(null);
+      setConfirmDeleteSingle(null);
+      setConfirmDeleteSelected(false);
+      clearSelectedTrashItems();
+    }
+    void fetchTrash();
+  }, [safeModeEnabled, clearSelectedTrashItems, fetchTrash]);
 
   const handleRefresh = async () => {
     setIsRefreshing(true);

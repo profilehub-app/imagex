@@ -30,6 +30,7 @@ import {
   Play
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { translations } from '../../i18n/translations';
 import { IconBadge } from '../common/IconBadge';
 import {
@@ -61,6 +62,14 @@ export const AiChatDrawer: React.FC = () => {
   const [drawerWidth, setDrawerWidth] = useState<DrawerWidth>('standard');
   const [lightboxMedia, setLightboxMedia] = useState<{ url: string; title?: string } | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+
+  useEffect(() => {
+    if (safeModeEnabled) {
+      setLightboxMedia(null);
+      setInputText('');
+    }
+  }, [safeModeEnabled]);
 
   const t = translations[settings.language]?.aiChat || translations['en-US'].aiChat;
   const isEn = settings.language === 'en-US';

@@ -632,3 +632,160 @@ test('Task 8: SafeModeSettingsPanel hides Override Manager while locked, respect
   assert.match(htmlUnlocked, /cute-badge-pop/);
   assert.match(htmlUnlocked, /Voltar para Automático/);
 });
+
+test('Task 9: ContentSafetyMenuItem & ContentSafetyBadge follow lock-gating, motion-system, i18n, and wire across all views', () => {
+  const menuPath = path.join(front, 'src/components/common/ContentSafetyMenuItem.tsx');
+  assert.ok(fs.existsSync(menuPath), 'ContentSafetyMenuItem.tsx must exist');
+
+  const menuSrc = fs.readFileSync(menuPath, 'utf8');
+  assert.match(menuSrc, /cute-press/);
+  assert.match(menuSrc, /cute-icon-btn/);
+  assert.match(menuSrc, /cute-tilt-hop/);
+  assert.match(menuSrc, /cute-badge-pop/);
+  assert.match(menuSrc, /bookmark-boing/);
+  assert.match(menuSrc, /cute-halo-pulse/);
+  assert.match(menuSrc, /getSpeedClass/);
+  assert.match(menuSrc, /soundEffects/);
+  assert.match(menuSrc, /disableAllAnimations/);
+  assert.match(menuSrc, /translations\[.*\b(?:lang|language)\b.*\]\??\.safeMode/);
+
+  const expectedWired = [
+    'src/components/views/GalleryView.tsx',
+    'src/components/views/AlbumDetailView.tsx',
+    'src/components/views/VideosView.tsx',
+    'src/components/common/VideoPlayerModal.tsx',
+    'src/components/profile-hub/library/ProfileHubLibraryView.tsx',
+    'src/components/profile-hub/timeline/AdaptiveProfileHeader.tsx',
+    'src/components/profile-hub/timeline/TimelineSourcesSheet.tsx',
+    'src/components/profile-hub/ProfileHeader.tsx',
+    'src/components/profile-hub/QuickProfileFavorites.tsx',
+    'src/components/profile-hub/SavedDirectories.tsx',
+  ];
+  for (const rel of expectedWired) {
+    const src = fs.readFileSync(path.join(front, rel), 'utf8');
+    assert.match(src, /ContentSafetyMenuItem/, `Expected ${rel} to wire ContentSafetyMenuItem`);
+  }
+
+  // TimelineSourcesSheet wires both integrated sources ('sources') and saved creators ('creators')
+  const sourcesSheetSrc = fs.readFileSync(path.join(front, 'src/components/profile-hub/timeline/TimelineSourcesSheet.tsx'), 'utf8');
+  assert.match(sourcesSheetSrc, /entityType=["']sources["']/);
+  assert.match(sourcesSheetSrc, /entityType=["']creators["']/);
+
+  // GalleryView wires both folders ('albumFolders') and albums ('albums')
+  const gallerySrc = fs.readFileSync(path.join(front, 'src/components/views/GalleryView.tsx'), 'utf8');
+  assert.match(gallerySrc, /entityType=["']albumFolders["']/);
+  assert.match(gallerySrc, /entityType=["']albums["']/);
+
+  // VideosView wires both folders ('videoFolders') and videos ('videos') + clears inline playing videos on lock
+  const videosSrc = fs.readFileSync(path.join(front, 'src/components/views/VideosView.tsx'), 'utf8');
+  assert.match(videosSrc, /entityType=["']videoFolders["']/);
+  assert.match(videosSrc, /entityType=["']videos["']/);
+  assert.match(videosSrc, /useContentSafetyStore/);
+
+  // Subtle UI leak hardening & default folder fallback checks
+  const fallbackUsers = [
+    'src/components/common/FolderSelectModal.tsx',
+    'src/components/views/ExtractorView.tsx',
+    'src/components/views/WebVideoScraperView.tsx',
+  ];
+  for (const rel of fallbackUsers) {
+    const src = fs.readFileSync(path.join(front, rel), 'utf8');
+    assert.match(src, /resolveSafeDefaultFolder/, `Expected ${rel} to use resolveSafeDefaultFolder`);
+  }
+
+  const leakGuarded = [
+    'src/components/common/CommandPalette.tsx',
+    'src/components/views/HomeView.tsx',
+    'src/components/views/ShortsView.tsx',
+    'src/components/views/TrashView.tsx',
+    'src/components/views/DuplicatesView.tsx',
+    'src/components/layout/MiniTaskDock.tsx',
+    'src/components/layout/NotificationDrawer.tsx',
+    'src/components/layout/AiChatDrawer.tsx',
+  ];
+  for (const rel of leakGuarded) {
+    const src = fs.readFileSync(path.join(front, rel), 'utf8');
+    assert.match(src, /useContentSafetyStore/, `Expected ${rel} to observe useContentSafetyStore for Safe Mode hardening`);
+  }
+
+  // Chrome X Connector bridge checks
+  const rootDir = path.resolve(front, '..');
+  const readXSrc = fs.readFileSync(path.join(rootDir, 'chrome-x-connector/read-x.js'), 'utf8');
+  const workerSrc = fs.readFileSync(path.join(rootDir, 'chrome-x-connector/worker.js'), 'utf8');
+  const liveXSrc = fs.readFileSync(path.join(front, 'src/services/liveXConnector.ts'), 'utf8');
+  const teardownSrc = fs.readFileSync(path.join(front, 'src/services/safeModeTeardown.ts'), 'utf8');
+
+  assert.match(readXSrc, /isSensitive:\s*Boolean\(sensitive\)/);
+  assert.match(readXSrc, /isSensitive:\s*profileSensitive/);
+  assert.match(workerSrc, /CLEAR_SAFE_MODE_CACHE/);
+  assert.match(liveXSrc, /CLEAR_SAFE_MODE_CACHE/);
+  assert.match(teardownSrc, /clearXConnectorSessionCache/);
+});
+
+test('Task 9: ContentSafetyMenuView and ContentSafetyBadge enforce lock-only Mark NSFW vs unlocked Safe/Auto actions', () => {
+  setupDomGlobals();
+  const bundle = esbuild.buildSync({
+    stdin: {
+      resolveDir: front,
+      loader: 'tsx',
+      contents: `
+        import React from 'react';
+        import { renderToStaticMarkup } from 'react-dom/server';
+        import { ContentSafetyMenuView, ContentSafetyBadgeView } from './src/components/common/ContentSafetyMenuItem';
+        export { React, renderToStaticMarkup, ContentSafetyMenuView, ContentSafetyBadgeView };
+      `,
+    },
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'cjs',
+    jsx: 'automatic',
+    define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env': '{}' },
+    logLevel: 'silent',
+  });
+  const mod = { exports: {} };
+  const fn = new Function('require', 'module', 'exports', '__dirname', '__filename', bundle.outputFiles[0].text);
+  fn(Module.createRequire(path.join(front, 'package.json')), mod, mod.exports, front, path.join(front, 'task9.tsx'));
+  const fx = mod.exports;
+
+  // When Safe Mode is ON: ONLY "Mark as NSFW" is allowed/shown; badge NEVER renders
+  const lockedHtml = fx.renderToStaticMarkup(fx.React.createElement(fx.ContentSafetyMenuView, {
+    safeModeEnabled: true,
+    safetyMeta: { isNsfw: false, override: 'auto', reason: 'auto' },
+    variant: 'menu',
+    lang: 'en-US',
+    disableAllAnimations: false,
+    onSelectOverride: () => {},
+  }));
+  assert.match(lockedHtml, /Mark as NSFW/);
+  assert.doesNotMatch(lockedHtml, /Mark as Safe|Reset to Auto/);
+
+  const lockedBadgeHtml = fx.renderToStaticMarkup(fx.React.createElement(fx.ContentSafetyBadgeView, {
+    safeModeEnabled: true,
+    safetyMeta: { isNsfw: true, override: 'nsfw', reason: 'test' },
+    lang: 'en-US',
+    disableAllAnimations: false,
+  }));
+  assert.equal(lockedBadgeHtml, '');
+
+  // When Safe Mode is OFF and item is manual/auto NSFW: Mark as Safe & Reset to Auto appear + Badge pops
+  const unlockedNsfwHtml = fx.renderToStaticMarkup(fx.React.createElement(fx.ContentSafetyMenuView, {
+    safeModeEnabled: false,
+    safetyMeta: { isNsfw: true, override: 'nsfw', reason: 'manual' },
+    variant: 'menu',
+    lang: 'pt-BR',
+    disableAllAnimations: false,
+    onSelectOverride: () => {},
+  }));
+  assert.match(unlockedNsfwHtml, /Marcar como Seguro \(SFW\)/);
+  assert.match(unlockedNsfwHtml, /Voltar para Automático/);
+
+  const unlockedBadgeHtml = fx.renderToStaticMarkup(fx.React.createElement(fx.ContentSafetyBadgeView, {
+    safeModeEnabled: false,
+    safetyMeta: { isNsfw: true, override: 'nsfw', reason: 'manual' },
+    lang: 'pt-BR',
+    disableAllAnimations: false,
+  }));
+  assert.match(unlockedBadgeHtml, /NSFW/);
+  assert.match(unlockedBadgeHtml, /cute-badge-pop/);
+});

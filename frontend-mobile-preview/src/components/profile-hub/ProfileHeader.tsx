@@ -18,6 +18,7 @@ import {
   Square
 } from 'lucide-react';
 import { ProfileHeroData } from './profileHubTypes';
+import { ContentSafetyMenuItem } from '../common/ContentSafetyMenuItem';
 
 export interface ProfileHeaderProps {
   profile: ProfileHeroData;
@@ -299,6 +300,13 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
                       <span className="flex-1 truncate">{copy.refreshCatalog || 'Refresh catalog'}</span>
                     </button>
                   )}
+                  <div className="my-1 border-t border-white/10" role="separator" />
+                  <ContentSafetyMenuItem
+                    entityType="creators"
+                    entityId={sourceUrl || profile.handle || profile.name}
+                    variant="menu"
+                    onCompleted={() => setMoreMenuOpen(false)}
+                  />
                 </div>
 
                 {/* Section 2: Catalog Selection Commands */}

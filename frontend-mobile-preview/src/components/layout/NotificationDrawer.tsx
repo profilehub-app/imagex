@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { X, CheckCheck, Bell, AlertTriangle, Info, CheckCircle2, AlertCircle, FolderOpen } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { backendApi } from '../../services/realApi';
 import { translations } from '../../i18n/translations';
 import {
@@ -20,6 +21,13 @@ export const NotificationDrawer: React.FC = () => {
   } = useAppStore();
 
   const t = translations[settings.language]?.notifications || translations['en-US'].notifications;
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+
+  useEffect(() => {
+    if (safeModeEnabled && notificationDrawerOpen) {
+      setNotificationDrawerOpen(false);
+    }
+  }, [safeModeEnabled, notificationDrawerOpen, setNotificationDrawerOpen]);
 
   useEffect(() => {
     if (!notificationDrawerOpen) return;

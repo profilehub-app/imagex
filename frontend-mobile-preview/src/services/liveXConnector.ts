@@ -53,6 +53,33 @@ export async function pingXExtension(signal?: AbortSignal): Promise<{
   return { installed: false };
 }
 
+export async function clearXConnectorSessionCache(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  const runtime = (window as Window & { chrome?: { runtime?: ExternalRuntime } }).chrome?.runtime;
+  if (
+    !runtime?.sendMessage ||
+    !['127.0.0.1', 'localhost'].includes(window.location.hostname) ||
+    window.location.port !== '8100'
+  ) {
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const timer = window.setTimeout(finish, 800);
+    try {
+      runtime.sendMessage(EXTENSION_ID, { type: 'CLEAR_SAFE_MODE_CACHE' }, () => finish());
+    } catch {
+      finish();
+    }
+  });
+}
+
 export function proxyXVideoUrl(url?: string): string | undefined {
   if (!url) return undefined;
   const trimmed = url.trim();

@@ -18,6 +18,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { translations } from '../../i18n/translations';
 import {
   getTaskDockAnimationClass,
@@ -49,6 +50,13 @@ export const MiniTaskDock: React.FC = () => {
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [wrapTasks, setWrapTasks] = useState<boolean>(false);
   const tasksScrollRef = useRef<HTMLDivElement | null>(null);
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+
+  useEffect(() => {
+    if (safeModeEnabled) {
+      setSelectedJobId(null);
+    }
+  }, [safeModeEnabled]);
   const t = translations[settings.language]?.dock || translations['en-US'].dock;
   const isEn = settings.language === 'en-US';
 

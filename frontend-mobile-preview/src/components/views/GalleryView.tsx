@@ -40,6 +40,7 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { useAppStore, getCanonicalMediaFingerprint } from '../../store/useAppStore';
+import { ContentSafetyBadge, ContentSafetyMenuItem } from '../common/ContentSafetyMenuItem';
 import { GalleryViewMode, Album } from '../../types';
 import { translations } from '../../i18n/translations';
 import { matchesPaletteFuzzy, CHROMATIC_PALETTE_COLORS, colorPaletteCache } from '../../services/colorExtractor';
@@ -566,6 +567,7 @@ export const GalleryView: React.FC = () => {
               >
                 <Folder size={14} className={isActive ? 'text-white' : 'text-purple-400'} />
                 <span>{folder.name}</span>
+                <ContentSafetyBadge entityType="albumFolders" entityId={folder.name} safetyMeta={folder.contentSafety} />
                 <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-black/30">
                   {folder.count}
                 </span>
@@ -622,6 +624,14 @@ export const GalleryView: React.FC = () => {
                         <Trash2 size={13} />
                         <span>{t.deleteFolder}</span>
                       </button>
+                      <div className="my-1 border-t border-white/10" />
+                      <ContentSafetyMenuItem
+                        entityType="albumFolders"
+                        entityId={folder.name}
+                        safetyMeta={folder.contentSafety}
+                        variant="menu"
+                        onCompleted={() => setActiveFolderMenuName(null)}
+                      />
                     </div>
                   )}
                 </div>
@@ -1073,6 +1083,7 @@ export const GalleryView: React.FC = () => {
                       >
                         <Heart size={14} className={album.isFavorite ? 'fill-rose-400' : ''} />
                       </button>
+                      <ContentSafetyMenuItem entityType="albums" entityId={album.id} safetyMeta={album.contentSafety} variant="icon" />
                       <button
                         onClick={() => openExportModal(album)}
                         className="p-2 rounded-xl bg-surface-elevated border border-border hover:bg-brand-600 hover:border-brand-500 hover:text-white text-slate-400 transition-all shadow-sm"
@@ -1326,9 +1337,12 @@ export const GalleryView: React.FC = () => {
               <div className="p-3 sm:p-4 space-y-1.5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
-                    <h3 className="font-bold text-xs sm:text-sm text-slate-100 truncate group-hover:text-brand-400 transition-colors">
-                      {album.title}
-                    </h3>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <h3 className="font-bold text-xs sm:text-sm text-slate-100 truncate group-hover:text-brand-400 transition-colors">
+                        {album.title}
+                      </h3>
+                      <ContentSafetyBadge entityType="albums" entityId={album.id} safetyMeta={album.contentSafety} />
+                    </div>
                     <div className="flex items-center gap-1.5 text-[10px] sm:text-[11px] text-slate-400 truncate mt-0.5">
                       <span className="truncate">{album.sourceDomain}</span>
                       <span className="text-slate-600">•</span>
@@ -1362,6 +1376,7 @@ export const GalleryView: React.FC = () => {
                     >
                       <Heart size={14} className={album.isFavorite ? 'fill-rose-400' : ''} />
                     </button>
+                    <ContentSafetyMenuItem entityType="albums" entityId={album.id} safetyMeta={album.contentSafety} variant="icon" />
                     <button
                       type="button"
                       onClick={(e) => {

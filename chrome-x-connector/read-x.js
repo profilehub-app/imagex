@@ -131,6 +131,7 @@ const readImageXTimeline = () => {
       ...author(node, source.handle),
       text: textWithEmoji(owned('[data-testid="tweetText"]')[0]),
       date: stamp?.dateTime || '',
+      isSensitive: Boolean(sensitive),
       photos: unique(media),
       video: cdn(video?.currentSrc || video?.src || video?.getAttribute('src'), ['video.twimg.com'])
         || cdn(video?.querySelector('source')?.src || video?.querySelector('source')?.getAttribute('src'), ['video.twimg.com']),
@@ -208,6 +209,10 @@ const readImageXTimeline = () => {
     const headerBlock = main.querySelector('h2[role="heading"]')?.parentElement?.innerText || '';
     const postsMatch = headerBlock.match(/(\d+(?:[.,]\d+)?\s*(?:[KMB]|mil|mi|bi)?)\s*(?:posts?|tweets?|publica)/i);
     const isFollowing = Boolean(main.querySelector('[data-testid$="-unfollow"]'));
+    const profileSensitive = Boolean(
+      main.querySelector('[data-testid="empty_state_button_text"], [data-testid="caution_sensitive_profile"]')
+      || /caution:\s*this\s+account\s+is\s+temporarily\s+restricted|media\s+that\s+may\s+be\s+sensitive/i.test(main.innerText || '')
+    );
     profile = {
       handle: handlePart,
       name: displayName,
@@ -215,6 +220,7 @@ const readImageXTimeline = () => {
       banner: bannerUrl,
       verified,
       isFollowing,
+      isSensitive: profileSensitive,
       bio: value(main, '[data-testid="UserDescription"]'),
       location: value(main, '[data-testid="UserLocation"]'),
       website: value(main, '[data-testid="UserUrl"]'),

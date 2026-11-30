@@ -110,6 +110,16 @@ chrome.runtime.onMessageExternal.addListener((query, sender, respond) => {
     respond({ ok: true, version: VERSION, scopes: [...scopes] });
     return;
   }
+  if (query?.type === 'CLEAR_SAFE_MODE_CACHE') {
+    chrome.storage.session.get(null).then(async (all) => {
+      const feedKeys = Object.keys(all || {}).filter((k) => k.startsWith('feed:'));
+      if (feedKeys.length) {
+        await chrome.storage.session.remove(feedKeys);
+      }
+      respond({ ok: true, cleared: feedKeys.length });
+    }).catch(() => respond({ ok: false, cleared: 0 }));
+    return true;
+  }
   if (query?.type !== 'imagex-x-batch') {
     respond({ error: 'invalid_request' });
     return;

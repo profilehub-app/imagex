@@ -29,6 +29,7 @@ import {
   useProfileTimelineStore,
 } from '../../../store/useProfileTimelineStore';
 import { useProfileHubLibraryStore } from '../../../store/useProfileHubLibraryStore';
+import { useContentSafetyStore } from '../../../store/useContentSafetyStore';
 import { translations } from '../../../i18n/translations';
 import { handleProxiedImageError } from '../../../services/profileHubImageFallback';
 import {
@@ -43,6 +44,7 @@ import { TimelineLightboxState } from '../timeline/timelineModel';
 import { PhotoLightboxModal } from '../timeline/PhotoLightboxModal';
 import { SourceAvatar } from '../common/SourceAvatar';
 import { SafeModeToggleButton } from '../../common/SafeModeToggleButton';
+import { ContentSafetyBadge, ContentSafetyMenuItem } from '../../common/ContentSafetyMenuItem';
 import { useProfileAvatarStore } from '../../../store/useProfileAvatarStore';
 import { fetchAlbumPhotos } from '../../../services/profileHubApi';
 
@@ -118,6 +120,7 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
   const setPendingCreatorProfileUrl = useProfileTimelineStore((state) => state.setPendingCreatorProfileUrl);
   const pendingLibraryWatchRestore = useProfileTimelineStore((state) => state.pendingLibraryWatchRestore);
   const clearPendingLibraryWatchRestore = useProfileTimelineStore((state) => state.clearPendingLibraryWatchRestore);
+  const safeModeEnabled = useContentSafetyStore((state) => state.enabled);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [favoriteFilter, setFavoriteFilter] = useState<FavoritesMediaFilter>('all');
@@ -149,6 +152,25 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
   useEffect(() => {
     void hydrateLibrary(true);
   }, [hydrateLibrary, mode]);
+
+  useEffect(() => {
+    if (!safeModeEnabled) return;
+    setWatchSession(null);
+    setWatchPlaylistContext(null);
+    setLightbox({
+      isOpen: false,
+      images: [],
+      items: [],
+      currentIndex: 0,
+      title: '',
+      albumUrl: undefined,
+      isLoadingAlbum: false,
+    });
+    setSelectedPlaylistId(null);
+    setEditingPlaylistId(null);
+    setConfirmDeletePlaylistId(null);
+    setSearchQuery('');
+  }, [safeModeEnabled]);
 
   useEffect(() => {
     setWatchSession(null);
@@ -895,6 +917,8 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
                               </>
                             ) : (
                               <>
+                                <ContentSafetyBadge entityType="playlists" entityId={playlist.id} />
+                                <ContentSafetyMenuItem entityType="playlists" entityId={playlist.id} variant="icon" />
                                 <button
                                   type="button"
                                   onClick={() => {

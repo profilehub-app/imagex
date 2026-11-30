@@ -41,6 +41,8 @@ import { translations } from '../../i18n/translations';
 import { IconBadge } from '../common/IconBadge';
 import { ModalPortal } from '../common/ModalPortal';
 import { UniversalVideoPlayer } from '../video-player/ui/UniversalVideoPlayer';
+import { useContentSafetyStore } from '../../store/useContentSafetyStore';
+import { resolveSafeDefaultFolder } from '../../utils/safeDefaultFolder';
 
 export const WebVideoScraperView: React.FC = () => {
   const {
@@ -80,6 +82,19 @@ export const WebVideoScraperView: React.FC = () => {
   const t = translations[settings.language].webVideoScraper || translations['en-US'].webVideoScraper;
   const isEn = settings.language === 'en-US';
   const defaultFallbackFolder = isEn ? 'Extracted' : 'Extraídos';
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+  const safeDefaultVideoFolder = resolveSafeDefaultFolder({
+    configured: settings.defaultVideoFolder,
+    visibleFolders: videoFolders,
+    fallback: defaultFallbackFolder,
+    safeModeEnabled,
+  });
+
+  useEffect(() => {
+    if (safeModeEnabled) {
+      clearWebScraperState();
+    }
+  }, [safeModeEnabled, clearWebScraperState]);
 
   const { url, scanResult, selectedIds, targetFolder, errorMsg } = webScraperState;
   const saveLocally = Boolean(webScraperState.saveLocally);
@@ -666,7 +681,7 @@ export const WebVideoScraperView: React.FC = () => {
       executeBatchSave(
         selectedVideosFromSelectedAlbums,
         true,
-        prefilledFolder || settings.defaultVideoFolder || defaultFallbackFolder
+        prefilledFolder || safeDefaultVideoFolder
       );
     }
   };
@@ -687,7 +702,7 @@ export const WebVideoScraperView: React.FC = () => {
       executeBatchSave(
         videosToDownload,
         true,
-        prefilledFolder || settings.defaultVideoFolder || defaultFallbackFolder
+        prefilledFolder || safeDefaultVideoFolder
       );
     }
   };
@@ -733,7 +748,7 @@ export const WebVideoScraperView: React.FC = () => {
         mode: 'batch'
       });
     } else {
-      executeBatchSave(selectedVideos, true, prefilledFolder || settings.defaultVideoFolder || defaultFallbackFolder);
+      executeBatchSave(selectedVideos, true, prefilledFolder || safeDefaultVideoFolder);
     }
   };
 
@@ -848,7 +863,7 @@ export const WebVideoScraperView: React.FC = () => {
         targetVideo: item
       });
     } else {
-      handleSaveSingleVideo(item, prefilledFolder || settings.defaultVideoFolder || defaultFallbackFolder);
+      handleSaveSingleVideo(item, prefilledFolder || safeDefaultVideoFolder);
     }
   };
 
@@ -2267,7 +2282,7 @@ export const WebVideoScraperView: React.FC = () => {
         }
         subtitle={t.folderModalSubtitle}
         existingFolders={videoFolders.map(f => f.name)}
-        defaultFolder={targetFolder.trim() || settings.defaultVideoFolder || defaultFallbackFolder}
+        defaultFolder={targetFolder.trim() || safeDefaultVideoFolder}
         type="video"
         onConfirm={(selectedFolder: string) => {
           setWebScraperState({ targetFolder: selectedFolder });

@@ -1,5 +1,5 @@
 import { useShallow } from 'zustand/react/shallow';
-import React, { useState, useRef, useMemo } from 'react';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
 import {
   Film,
   Folder,
@@ -39,6 +39,8 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { useAppStore, getCanonicalMediaFingerprint } from '../../store/useAppStore';
+import { useContentSafetyStore } from '../../store/useContentSafetyStore';
+import { ContentSafetyBadge, ContentSafetyMenuItem } from '../common/ContentSafetyMenuItem';
 import { backendApi } from '../../services/realApi';
 import { VideoItem, Album } from '../../types';
 import { formatFileSize } from '../../utils/formatters';
@@ -199,6 +201,7 @@ export const VideosView: React.FC = () => {
   const [sortBy, setSortBy] = useState<'date' | 'modified' | 'name' | 'size'>('date');
   const [activeMenuVideoId, setActiveMenuVideoId] = useState<string | null>(null);
   const [activeFolderMenuName, setActiveFolderMenuName] = useState<string | null>(null);
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
   const [isUrlModalOpen, setIsUrlModalOpen] = useState<boolean>(false);
   const [urlInput, setUrlInput] = useState<string>('');
   const [urlTitleInput, setUrlTitleInput] = useState<string>('');
@@ -236,6 +239,13 @@ export const VideosView: React.FC = () => {
   const closeInlinePlay = (id: string) => {
     setPlayingVideoIds(prev => prev.filter(vId => vId !== id));
   };
+  useEffect(() => {
+    if (safeModeEnabled) {
+      setPlayingVideoIds([]);
+      setActiveFolderMenuName(null);
+      setActiveMenuVideoId(null);
+    }
+  }, [safeModeEnabled]);
 
   const normalizeFolderKey = (s: string) =>
     (s || '').normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
@@ -1596,6 +1606,14 @@ export const VideosView: React.FC = () => {
                       <span>{isEn ? "Open in New Tab" : "Abrir em Nova Aba"}</span>
                     </a>
 
+                    <ContentSafetyMenuItem
+                      entityType="videos"
+                      entityId={video.id}
+                      safetyMeta={video.contentSafety}
+                      variant="menu"
+                      onCompleted={() => setActiveMenuVideoId(null)}
+                    />
+
                     {(() => {
                       const matchedAlbum = findMatchingOriginAlbum(video, albums);
                       if (!matchedAlbum) return null;
@@ -2213,6 +2231,15 @@ export const VideosView: React.FC = () => {
                   <Trash2 size={16} className="text-rose-400" />
                   <span>{t.deleteFolder}</span>
                 </button>
+
+                <div className="my-1 border-t border-white/10" />
+                <ContentSafetyMenuItem
+                  entityType="videoFolders"
+                  entityId={activeFolderMenuName}
+                  safetyMeta={videoFolders.find(f => f.name === activeFolderMenuName)?.contentSafety}
+                  variant="menu"
+                  onCompleted={() => setActiveFolderMenuName(null)}
+                />
               </div>
 
               <button

@@ -40,6 +40,7 @@ import { formatFileSize } from '../../utils/formatters';
 import { getAlbumMediaSummary, getMediaCategory, getMediaExtension, isVideoMedia, getAnimationVideoUrl } from '../../utils/mediaClassification';
 import { FolderSelectModal } from '../common/FolderSelectModal';
 import { SavedRedirectBadge } from '../common/SavedRedirectBadge';
+import { ContentSafetyBadge, ContentSafetyMenuItem } from '../common/ContentSafetyMenuItem';
 import { CHROMATIC_PALETTE_COLORS, matchesPaletteFuzzy, colorPaletteCache } from '../../services/colorExtractor';
 import { ColorFilterPopover } from '../common/ColorFilterPopover';
 import { ImageItem, Album, ExtractionJob } from '../../types';
@@ -1995,8 +1996,10 @@ export const AlbumDetailView: React.FC = () => {
             })()}
           </div>
 
-          {/* Quick Utility Actions: Favoritar Álbum, Sincronizar Metadados & Excluir Álbum */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Quick Utility Actions: Favoritar Álbum, Sincronizar Metadados, Segurança & Excluir Álbum */}
+          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+            <ContentSafetyBadge entityType="albums" entityId={album.id} safetyMeta={album.contentSafety} />
+            <ContentSafetyMenuItem entityType="albums" entityId={album.id} safetyMeta={album.contentSafety} variant="pill" />
             {/* Botão Favoritar Álbum */}
             <button
               type="button"

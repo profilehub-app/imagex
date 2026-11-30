@@ -10,6 +10,7 @@ import { closeWithExitTransition, isReducedMotionPreferred } from '../../video-p
 import { useAppStore } from '../../../store/useAppStore';
 import { translations } from '../../../i18n/translations';
 import { renderSourceIcon } from './TimelineSourceBar';
+import { ContentSafetyMenuItem } from '../../common/ContentSafetyMenuItem';
 import { getTimelineSourceDisplayName } from './timelineSourceNavigation';
 import {
   computeBottomSheetDismiss,
@@ -350,6 +351,7 @@ export const TimelineSourcesSheetBody: React.FC<TimelineSourcesSheetBodyProps> =
                       </small>
                     </span>
                   </button>
+                  <ContentSafetyMenuItem entityType="sources" entityId={sid} variant="icon" />
                   <button
                     type="button"
                     data-remove-integrated={sid}
@@ -399,27 +401,36 @@ export const TimelineSourcesSheetBody: React.FC<TimelineSourcesSheetBodyProps> =
         ) : (
           <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
             {filteredCreators.map((c) => (
-              <button
+              <div
                 key={c.id}
-                type="button"
-                onClick={() => onSelectCreator(c.id)}
-                className="tl-pressable w-full min-h-[44px] px-2.5 py-1.5 rounded-xl border border-[var(--tl-border)] bg-[var(--tl-surface-elevated)] hover:bg-[var(--tl-surface-hover)] flex items-center gap-2.5 text-left"
+                className="flex items-center gap-1.5 rounded-xl border border-[var(--tl-border)] bg-[var(--tl-surface-elevated)] hover:bg-[var(--tl-surface-hover)] pr-1.5"
               >
-                {c.avatar ? (
-                  <img src={c.avatar} alt="" className="w-8 h-8 rounded-full object-cover shrink-0" />
-                ) : (
-                  <span className="w-8 h-8 rounded-full bg-[var(--tl-accent-soft)] text-[var(--tl-accent-text-strong)] flex items-center justify-center text-xs font-bold shrink-0">
-                    {(c.name[0] || '@').toUpperCase()}
+                <button
+                  type="button"
+                  onClick={() => onSelectCreator(c.id)}
+                  className="tl-pressable flex-1 min-w-0 min-h-[44px] px-2.5 py-1.5 rounded-xl flex items-center gap-2.5 text-left"
+                >
+                  {c.avatar ? (
+                    <img src={c.avatar} alt="" className="w-8 h-8 rounded-full object-cover shrink-0" />
+                  ) : (
+                    <span className="w-8 h-8 rounded-full bg-[var(--tl-accent-soft)] text-[var(--tl-accent-text-strong)] flex items-center justify-center text-xs font-bold shrink-0">
+                      {(c.name[0] || '@').toUpperCase()}
+                    </span>
+                  )}
+                  <span className="flex-1 min-w-0">
+                    <strong className="block text-xs font-bold text-[var(--tl-text-primary)] truncate">{c.name}</strong>
+                    <small className="block text-[11px] text-[var(--tl-text-muted)] truncate">
+                      {c.handle} · {getTimelineSourceDisplayName(c.site, isEn ? 'en' : 'pt')}
+                    </small>
                   </span>
-                )}
-                <span className="flex-1 min-w-0">
-                  <strong className="block text-xs font-bold text-[var(--tl-text-primary)] truncate">{c.name}</strong>
-                  <small className="block text-[11px] text-[var(--tl-text-muted)] truncate">
-                    {c.handle} · {getTimelineSourceDisplayName(c.site, isEn ? 'en' : 'pt')}
-                  </small>
-                </span>
-                <span className="text-xs font-mono text-[var(--tl-text-muted)] shrink-0">{c.postCount}</span>
-              </button>
+                  <span className="text-xs font-mono text-[var(--tl-text-muted)] shrink-0">{c.postCount}</span>
+                </button>
+                <ContentSafetyMenuItem
+                  entityType="creators"
+                  entityId={c.profileUrl || c.id}
+                  variant="icon"
+                />
+              </div>
             ))}
           </div>
         )}
