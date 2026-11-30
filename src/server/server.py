@@ -8366,9 +8366,6 @@ async def delete_album_images(session_id: str, req: DeleteImagesRequest):
         raise HTTPException(status_code=500, detail="Could not save album changes")
     _completed_albums[session_id] = album
 
-    safety = get_content_safety_service()
-    if safety.is_enabled():
-        _assert_album_safe_or_block(session_id)
     summary = AgentDebugger.get_ui_summary(album)
     summary["session_id"] = session_id
     deleted_count = original_count - len(retained_images)

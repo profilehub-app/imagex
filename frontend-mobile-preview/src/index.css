@@ -186,6 +186,45 @@ html, body, #root {
   box-shadow: 0 10px 35px -5px rgba(0, 0, 0, 0.5);
 }
 
+/* Theme-aware Safe Mode surfaces across dark & Clean Light themes */
+.glass-panel.safe-surface-panel,
+.safe-surface-panel {
+  background: color-mix(in srgb, var(--bg-surface) 92%, transparent);
+}
+
+.safe-surface-card {
+  background: color-mix(in srgb, var(--bg-surface-elevated) 72%, transparent);
+}
+
+.safe-surface-subtle {
+  background: color-mix(in srgb, var(--bg-surface-elevated) 48%, transparent);
+}
+
+.safe-surface-hover:hover {
+  background: color-mix(in srgb, var(--bg-surface-elevated) 85%, transparent);
+}
+
+.glass-panel-elevated.safe-surface-modal,
+.safe-surface-modal {
+  background: color-mix(in srgb, var(--bg-surface-elevated) 96%, transparent);
+  border-color: var(--border-color);
+}
+
+.safe-toggle-locked {
+  background: color-mix(in srgb, #10b981 18%, var(--bg-surface));
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+.safe-toggle-locked:hover {
+  background: color-mix(in srgb, #10b981 24%, var(--bg-surface));
+}
+
+.theme-clean-light .safe-status-badge-locked {
+  background: rgba(16, 185, 129, 0.16);
+  color: #047857;
+  border-color: rgba(5, 150, 105, 0.35);
+}
+
 /* 3D Perspective for Coverflow */
 .perspective-1000 {
   perspective: 1000px;
@@ -944,7 +983,8 @@ input[type="range"] {
 
 /* Tactile spring interactions (individual transform properties keep stacking contexts stable) */
 .cute-press,
-.cute-icon-btn {
+.cute-icon-btn,
+.cute-row-btn {
   translate: 0px 0px;
   rotate: 0deg;
   scale: 1;
@@ -970,7 +1010,8 @@ input[type="range"] {
 
 @media (prefers-reduced-motion: no-preference) {
   .cute-press,
-  .cute-icon-btn {
+  .cute-icon-btn,
+  .cute-row-btn {
     transition:
       background-color 180ms ease-out,
       border-color 180ms ease-out,
@@ -996,6 +1037,10 @@ input[type="range"] {
       scale: 1.05;
     }
 
+    .cute-row-btn:not(:disabled):hover {
+      translate: 0px -1px;
+    }
+
     .group\/back:hover .cute-nudge-left {
       translate: -3px 0px;
     }
@@ -1005,7 +1050,8 @@ input[type="range"] {
       scale: 1.08;
     }
 
-    .cute-icon-btn:hover .cute-tilt-hop {
+    .cute-icon-btn:hover .cute-tilt-hop,
+    .cute-row-btn:hover .cute-tilt-hop {
       translate: 0px -1.5px;
       rotate: -8deg;
       scale: 1.08;
@@ -1031,6 +1077,11 @@ input[type="range"] {
   .cute-press:not(:disabled):active,
   .cute-icon-btn:not(:disabled):active {
     scale: 0.9;
+    translate: 0px 1px;
+  }
+
+  .cute-row-btn:not(:disabled):active {
+    scale: 0.99;
     translate: 0px 1px;
   }
 
@@ -1220,6 +1271,7 @@ input[type="range"] {
   .smooth-transition,
   .cute-press,
   .cute-icon-btn,
+  .cute-row-btn,
   .cute-card-lift,
   .cute-nudge-left,
   .cute-nudge-ne,

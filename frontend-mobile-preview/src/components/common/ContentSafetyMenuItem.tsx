@@ -126,6 +126,7 @@ export const ContentSafetyMenuView: React.FC<ContentSafetyMenuViewProps> = ({
 
   const pressCls = noAnim ? '' : `cute-press ${speedClass}`;
   const iconBtnCls = noAnim ? '' : `cute-press cute-icon-btn ${speedClass}`;
+  const rowBtnCls = noAnim ? '' : `cute-row-btn ${speedClass}`;
   const tiltHopCls = noAnim ? 'inline-flex' : 'inline-flex cute-tilt-hop';
   const confirmCls = confirmPulse && !noAnim ? 'bookmark-boing' : '';
 
@@ -256,9 +257,9 @@ export const ContentSafetyMenuView: React.FC<ContentSafetyMenuViewProps> = ({
             e.stopPropagation();
             onSelectOverride('nsfw');
           }}
-          className={`w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-rose-400 hover:bg-rose-500/15 flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50 ${iconBtnCls}`.trim()}
+          className={`w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-rose-500 hover:bg-rose-500/15 flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50 ${rowBtnCls}`.trim()}
         >
-          <span className={tiltHopCls}>
+          <span className={`${tiltHopCls} shrink-0`}>
             <ShieldAlert size={13} aria-hidden="true" />
           </span>
           <span>{t.overrideMarkNsfw}</span>
@@ -276,9 +277,9 @@ export const ContentSafetyMenuView: React.FC<ContentSafetyMenuViewProps> = ({
             e.stopPropagation();
             onSelectOverride('sfw');
           }}
-          className={`w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-emerald-400 hover:bg-emerald-500/15 flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50 ${iconBtnCls}`.trim()}
+          className={`w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-emerald-500 hover:bg-emerald-500/15 flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50 ${rowBtnCls}`.trim()}
         >
-          <span className={tiltHopCls}>
+          <span className={`${tiltHopCls} shrink-0`}>
             <ShieldCheck size={13} aria-hidden="true" />
           </span>
           <span>{t.overrideMarkSafe}</span>
@@ -296,9 +297,9 @@ export const ContentSafetyMenuView: React.FC<ContentSafetyMenuViewProps> = ({
             e.stopPropagation();
             onSelectOverride('auto');
           }}
-          className={`w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-surface-elevated flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50 ${iconBtnCls}`.trim()}
+          className={`w-full text-left px-3 py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-surface-elevated flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50 ${rowBtnCls}`.trim()}
         >
-          <span className={tiltHopCls}>
+          <span className={`${tiltHopCls} shrink-0`}>
             <RotateCcw size={13} aria-hidden="true" />
           </span>
           <span>{t.overrideResetAuto}</span>

@@ -87,11 +87,11 @@ export const SafeModePinDialogContent: React.FC<SafeModePinDialogContentProps> =
 
   return (
     <div
-      className={`w-full max-w-md rounded-3xl bg-surface-elevated/95 glass-panel-elevated border border-border text-[var(--text-primary)] shadow-2xl p-6 space-y-5 relative ${modalAnimClass} ${speedClass}`.trim()}
+      className={`w-full max-w-md rounded-3xl glass-panel-elevated safe-surface-modal border border-border text-[var(--text-primary)] shadow-2xl p-6 space-y-5 relative ${modalAnimClass} ${speedClass}`.trim()}
     >
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-start gap-3 min-w-0">
-          <div className="w-11 h-11 rounded-2xl bg-brand-500/15 border border-brand-500/30 flex items-center justify-center text-brand-400 shrink-0">
+          <div className="w-11 h-11 rounded-2xl bg-brand-500/15 border border-brand-500/30 flex items-center justify-center text-brand-500 shrink-0">
             <span className={noAnim ? 'inline-flex' : 'inline-flex cute-tilt-hop'}>
               {purpose === 'unlock' ? (
                 <Lock size={20} aria-hidden="true" />
@@ -184,7 +184,7 @@ export const SafeModePinDialogContent: React.FC<SafeModePinDialogContentProps> =
           <div
             key={errorKey}
             role="alert"
-            className="flex items-start gap-2.5 rounded-2xl bg-rose-500/15 border border-rose-500/40 px-3.5 py-2.5 text-xs font-semibold text-rose-400"
+            className="flex items-start gap-2.5 rounded-2xl bg-rose-500/15 border border-rose-500/40 px-3.5 py-2.5 text-xs font-semibold text-rose-500"
           >
             <span className={noAnim ? 'inline-flex mt-0.5 shrink-0' : 'inline-flex mt-0.5 shrink-0 cute-toast-wiggle'}>
               <AlertTriangle size={15} aria-hidden="true" />

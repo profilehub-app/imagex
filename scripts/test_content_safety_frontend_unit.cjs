@@ -463,7 +463,7 @@ test('Task 7: SafeModeToggleButton and SafeModePinModal render cleanly via React
     onClick: () => {},
   }));
   assert.match(htmlUnlockedEnNoAnim, /Safe Mode OFF/);
-  assert.doesNotMatch(htmlUnlockedEnNoAnim, /cute-tilt-hop|cute-press|cute-badge-pop|bookmark-boing|cute-halo-pulse/);
+  assert.doesNotMatch(htmlUnlockedEnNoAnim, /cute-tilt-hop|cute-press|cute-row-btn|cute-badge-pop|bookmark-boing|cute-halo-pulse/);
 
   const pinDialogPt = fx.renderToStaticMarkup(fx.React.createElement(fx.SafeModePinDialogContent, {
     purpose: 'unlock',
@@ -788,4 +788,36 @@ test('Task 9: ContentSafetyMenuView and ContentSafetyBadge enforce lock-only Mar
   }));
   assert.match(unlockedBadgeHtml, /NSFW/);
   assert.match(unlockedBadgeHtml, /cute-badge-pop/);
+});
+
+test('Safe Mode visual fixes: full-width accordion avoids hover clip and uses Clean Light compatible surface classes', () => {
+  const indexCss = fs.readFileSync(path.join(front, 'src/index.css'), 'utf8');
+  const sectionSrc = fs.readFileSync(path.join(front, 'src/components/settings/SafeModeSettingsSection.tsx'), 'utf8');
+  const modalSrc = fs.readFileSync(path.join(front, 'src/components/common/SafeModePinModal.tsx'), 'utf8');
+  const toggleSrc = fs.readFileSync(path.join(front, 'src/components/common/SafeModeToggleButton.tsx'), 'utf8');
+  const menuSrc = fs.readFileSync(path.join(front, 'src/components/common/ContentSafetyMenuItem.tsx'), 'utf8');
+
+  // CSS rules for wide tactile rows and Clean Light / dark surface contrast
+  assert.match(indexCss, /\.cute-row-btn:not\(:disabled\):hover/);
+  assert.match(indexCss, /\.safe-surface-panel/);
+  assert.match(indexCss, /\.safe-surface-card/);
+  assert.match(indexCss, /\.safe-surface-modal/);
+  assert.match(indexCss, /\.safe-toggle-locked/);
+  assert.match(indexCss, /\.theme-clean-light\s+\.safe-status-badge-locked/);
+
+  // Full-width Advanced Policies trigger uses rowBtnCls (no horizontal scale clip inside overflow-hidden) and shrink-0 icon
+  const accordionMatch = sectionSrc.match(/aria-expanded=\{policiesOpen\}[\s\S]{0,600}/);
+  assert.ok(accordionMatch, 'Expected policies accordion block');
+  assert.match(accordionMatch[0], /rowBtnCls/);
+  assert.doesNotMatch(accordionMatch[0], /iconBtnCls/);
+  assert.match(accordionMatch[0], /shrink-0[\s\S]{0,80}SlidersHorizontal/);
+
+  // Safe Mode components must not use Tailwind /opacity modifiers on hex surface vars
+  for (const src of [sectionSrc, modalSrc, toggleSrc, menuSrc]) {
+    assert.doesNotMatch(src, /\bbg-surface(?:-elevated)?\/\d+\b/);
+  }
+  assert.match(sectionSrc, /safe-surface-panel/);
+  assert.match(sectionSrc, /safe-surface-card/);
+  assert.match(modalSrc, /safe-surface-modal/);
+  assert.match(toggleSrc, /safe-toggle-locked/);
 });

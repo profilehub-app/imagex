@@ -97,7 +97,7 @@ const PolicySwitchRow: React.FC<PolicySwitchRowProps> = ({
   speedClass,
   onToggle,
 }) => (
-  <div className="flex items-start justify-between gap-4 rounded-2xl bg-surface-elevated/70 border border-border p-3.5">
+  <div className="flex items-start justify-between gap-4 rounded-2xl safe-surface-card border border-border p-3.5">
     <div className="min-w-0 space-y-0.5">
       <div className="text-xs font-bold text-[var(--text-primary)]">{label}</div>
       <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">{description}</p>
@@ -186,6 +186,7 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
 
   const pressCls = noAnim ? '' : `cute-press ${speedClass}`;
   const iconBtnCls = noAnim ? '' : `cute-press cute-icon-btn ${speedClass}`;
+  const rowBtnCls = noAnim ? '' : `cute-row-btn ${speedClass}`;
   const tiltHopCls = noAnim ? 'inline-flex' : 'inline-flex cute-tilt-hop';
   const cardLiftCls = noAnim ? '' : 'cute-card-lift';
   const badgePopCls = noAnim ? '' : 'cute-badge-pop';
@@ -214,7 +215,7 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
   return (
     <section
       aria-labelledby="safe-mode-settings-heading"
-      className="glass-panel p-4 sm:p-6 rounded-3xl border border-border space-y-5"
+      className="glass-panel safe-surface-panel p-4 sm:p-6 rounded-3xl border border-border space-y-5"
     >
       {/* Header + Master Toggle */}
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
@@ -283,11 +284,11 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
           onToggle={onToggleStartLocked}
         />
 
-        <div className="rounded-2xl bg-surface-elevated/70 border border-border p-3.5 space-y-3">
+        <div className="rounded-2xl safe-surface-card border border-border p-3.5 space-y-3">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 space-y-0.5">
               <div className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
-                <KeyRound size={13} className="text-brand-400 shrink-0" aria-hidden="true" />
+                <KeyRound size={13} className="text-brand-500 shrink-0" aria-hidden="true" />
                 <span>{t.pinSectionTitle}</span>
               </div>
               <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
@@ -318,7 +319,7 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface border border-border hover:border-brand-500/40 text-xs font-bold text-[var(--text-primary)] cursor-pointer disabled:opacity-50 ${iconBtnCls}`.trim()}
                 >
                   <span className={tiltHopCls}>
-                    <KeyRound size={13} className="text-brand-400" aria-hidden="true" />
+                    <KeyRound size={13} className="text-brand-500" aria-hidden="true" />
                   </span>
                   <span>{t.pinChangeBtn}</span>
                 </button>
@@ -326,7 +327,7 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
                   type="button"
                   disabled={busy}
                   onClick={() => onOpenPinAction('remove')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/40 hover:bg-rose-500/20 text-xs font-bold text-rose-400 cursor-pointer disabled:opacity-50 ${iconBtnCls}`.trim()}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/40 hover:bg-rose-500/20 text-xs font-bold text-rose-500 cursor-pointer disabled:opacity-50 ${iconBtnCls}`.trim()}
                 >
                   <span className={tiltHopCls}>
                     <Trash2 size={13} aria-hidden="true" />
@@ -344,16 +345,16 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
       </div>
 
       {/* Collapsible Advanced Safe Mode Policies */}
-      <div className="rounded-2xl bg-surface-elevated/40 border border-border overflow-hidden">
+      <div className="rounded-2xl safe-surface-subtle border border-border overflow-hidden">
         <button
           type="button"
           aria-expanded={policiesOpen}
           onClick={onTogglePoliciesOpen}
-          className={`w-full flex items-center justify-between gap-3 px-4 py-3 text-left hover:bg-surface-elevated/80 transition-colors cursor-pointer ${iconBtnCls}`.trim()}
+          className={`w-full flex items-center justify-between gap-3 px-4 py-3 text-left safe-surface-hover transition-colors cursor-pointer ${rowBtnCls}`.trim()}
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            <span className={tiltHopCls}>
-              <SlidersHorizontal size={15} className="text-brand-400" aria-hidden="true" />
+            <span className={`${tiltHopCls} shrink-0`}>
+              <SlidersHorizontal size={15} className="text-brand-500" aria-hidden="true" />
             </span>
             <div className="min-w-0">
               <div className="text-xs font-bold text-[var(--text-primary)]">
@@ -365,9 +366,9 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
             </div>
           </div>
           {policiesOpen ? (
-            <ChevronUp size={16} className="text-[var(--text-secondary)] shrink-0" />
+            <ChevronUp size={16} className="text-[var(--text-secondary)] shrink-0" aria-hidden="true" />
           ) : (
-            <ChevronDown size={16} className="text-[var(--text-secondary)] shrink-0" />
+            <ChevronDown size={16} className="text-[var(--text-secondary)] shrink-0" aria-hidden="true" />
           )}
         </button>
 
@@ -384,7 +385,7 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
             />
 
             {/* Mixed Container Delete Policy */}
-            <div className="rounded-2xl bg-surface-elevated/70 border border-border p-3.5 space-y-2.5">
+            <div className="rounded-2xl safe-surface-card border border-border p-3.5 space-y-2.5">
               <div className="space-y-0.5">
                 <div className="text-xs font-bold text-[var(--text-primary)]">
                   {t.policyMixedDeleteLabel}
@@ -412,7 +413,7 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
                         selected
                           ? 'bg-brand-500/15 border-brand-500 text-[var(--text-primary)]'
                           : 'bg-surface border-border text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                      } ${pressCls}`.trim()}
+                      } ${rowBtnCls}`.trim()}
                     >
                       {opt.label}
                     </button>
@@ -442,9 +443,9 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
             />
 
             {/* OS File Hiding Mode */}
-            <div className="rounded-2xl bg-surface-elevated/70 border border-border p-3.5 space-y-2.5">
+            <div className="rounded-2xl safe-surface-card border border-border p-3.5 space-y-2.5">
               <div className="flex items-start gap-2">
-                <FolderLock size={14} className="text-brand-400 shrink-0 mt-0.5" aria-hidden="true" />
+                <FolderLock size={14} className="text-brand-500 shrink-0 mt-0.5" aria-hidden="true" />
                 <div className="space-y-0.5 min-w-0">
                   <div className="text-xs font-bold text-[var(--text-primary)]">
                     {t.policyOsHidingLabel}
@@ -475,7 +476,7 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
                         selected
                           ? 'bg-brand-500/15 border-brand-500 text-[var(--text-primary)]'
                           : 'bg-surface border-border text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                      } ${pressCls}`.trim()}
+                      } ${rowBtnCls}`.trim()}
                     >
                       {opt.label}
                     </button>
@@ -484,7 +485,7 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
               </div>
 
               {!osFileHidingSupported && (
-                <p className="text-[11px] font-semibold text-amber-400">
+                <p className="text-[11px] font-semibold text-amber-500">
                   {t.policyOsUnsupportedNotice}
                 </p>
               )}
@@ -494,9 +495,9 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
       </div>
 
       {/* Overrides & Detected Sites Manager (hidden while locked) */}
-      <div className="rounded-2xl bg-surface-elevated/40 border border-border p-4 space-y-4">
+      <div className="rounded-2xl safe-surface-subtle border border-border p-4 space-y-4">
         <div className="flex items-center gap-2">
-          <ShieldAlert size={15} className="text-brand-400 shrink-0" aria-hidden="true" />
+          <ShieldAlert size={15} className="text-brand-500 shrink-0" aria-hidden="true" />
           <h4 className="text-xs font-extrabold text-[var(--text-primary)]">
             {t.overrideManagerTitle}
           </h4>
@@ -540,7 +541,7 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
               learnedEntries.length === 0 ? (
                 <p className="text-xs text-[var(--text-secondary)] py-2">{t.overrideDetectedEmpty}</p>
               ) : (
-                <div className="space-y-2 max-h-72 overflow-y-auto custom-scrollbar pr-1">
+                <div className="space-y-2 max-h-72 overflow-y-auto overflow-x-hidden custom-scrollbar px-1 py-1">
                   {learnedEntries.map(([domain, meta]) => (
                     <div
                       key={domain}
@@ -548,7 +549,7 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
                     >
                       <div className="min-w-0 space-y-0.5">
                         <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)] truncate">
-                          <Globe size={13} className="text-brand-400 shrink-0" aria-hidden="true" />
+                          <Globe size={13} className="text-brand-500 shrink-0" aria-hidden="true" />
                           <span className="truncate">{domain}</span>
                         </div>
                         <div className="text-[11px] text-[var(--text-secondary)] truncate">
@@ -568,7 +569,7 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
                           type="button"
                           disabled={busy}
                           onClick={() => onDeleteLearnedDomain(domain)}
-                          className={`px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/40 text-[11px] font-bold text-rose-400 cursor-pointer ${pressCls}`.trim()}
+                          className={`px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/40 text-[11px] font-bold text-rose-500 cursor-pointer ${pressCls}`.trim()}
                         >
                           {t.overrideRemoveBtn}
                         </button>
@@ -580,7 +581,7 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
             ) : activeRows.length === 0 ? (
               <p className="text-xs text-[var(--text-secondary)] py-2">{t.overrideEmptyTab}</p>
             ) : (
-              <div className="space-y-2 max-h-72 overflow-y-auto custom-scrollbar pr-1">
+              <div className="space-y-2 max-h-72 overflow-y-auto overflow-x-hidden custom-scrollbar px-1 py-1">
                 {activeRows.map((row) => {
                   const isNsfw = row.state === 'nsfw';
                   return (
@@ -592,7 +593,7 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
                         <span
                           className={`px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${
                             isNsfw
-                              ? 'bg-rose-500/15 border-rose-500/40 text-rose-400'
+                              ? 'bg-rose-500/15 border-rose-500/40 text-rose-500'
                               : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-500'
                           } ${badgePopCls}`.trim()}
                         >

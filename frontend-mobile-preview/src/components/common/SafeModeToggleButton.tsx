@@ -53,7 +53,9 @@ export const SafeModeToggleView: React.FC<SafeModeToggleViewProps> = ({
     ? ''
     : variant === 'mobile' || compact
       ? `cute-icon-btn ${speedClass}`
-      : `cute-press cute-icon-btn ${speedClass}`;
+      : variant === 'sidebar'
+        ? `cute-row-btn ${speedClass}`
+        : `cute-press cute-icon-btn ${speedClass}`;
 
   const iconWrapClass = noAnim
     ? 'relative inline-flex items-center justify-center shrink-0'
@@ -68,10 +70,10 @@ export const SafeModeToggleView: React.FC<SafeModeToggleViewProps> = ({
       ? 'bg-emerald-500/15 border-emerald-500/45 text-[var(--tl-text-primary)] hover:bg-emerald-500/20'
       : 'bg-[var(--tl-surface-elevated)] border-[var(--tl-border)] text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)]'
     : enabled
-      ? 'bg-emerald-500/15 border-emerald-500/40 text-[var(--text-primary)] hover:bg-emerald-500/20'
+      ? 'safe-toggle-locked text-[var(--text-primary)]'
       : 'bg-surface-elevated border-border text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-brand-500/40';
 
-  const iconColor = enabled ? 'text-emerald-500' : 'text-brand-400';
+  const iconColor = enabled ? 'text-emerald-500' : 'text-brand-500';
 
   if (variant === 'mobile') {
     return (
@@ -148,7 +150,7 @@ export const SafeModeToggleView: React.FC<SafeModeToggleViewProps> = ({
             key={enabled ? 'locked' : 'unlocked'}
             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 border ${
               enabled
-                ? 'bg-emerald-500/20 text-emerald-500 border-emerald-500/35'
+                ? 'bg-emerald-500/20 text-emerald-500 border-emerald-500/35 safe-status-badge-locked'
                 : 'bg-surface border-border text-[var(--text-secondary)]'
             } ${badgeMotionClass}`}
           >
@@ -200,7 +202,7 @@ export const SafeModeToggleView: React.FC<SafeModeToggleViewProps> = ({
         key={enabled ? 'locked-pill' : 'unlocked-pill'}
         className={`hidden xl:inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-bold border ${
           enabled
-            ? 'bg-emerald-500/20 text-emerald-500 border-emerald-500/35'
+            ? 'bg-emerald-500/20 text-emerald-500 border-emerald-500/35 safe-status-badge-locked'
             : 'bg-surface border-border text-[var(--text-secondary)]'
         } ${badgeMotionClass}`}
       >
