@@ -2,8 +2,8 @@ name: Build and Release Executable
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - 'release/v5.10.1-visual-runtime'
 
 permissions:
   contents: write
@@ -85,13 +85,13 @@ jobs:
               } catch {
                 $health = $null
               }
-              if ($health.status -eq 'ok' -and $health.version -eq $env:GITHUB_REF_NAME.TrimStart('v')) {
+              if ($health.status -eq 'ok' -and $health.version -eq '5.10.1') {
                 Write-Host "IMAGEX $($health.version) started without console output."
                 break
               }
               Start-Sleep -Milliseconds 500
             } while ([DateTime]::UtcNow -lt $deadline)
-            if ($health.status -ne 'ok' -or $health.version -ne $env:GITHUB_REF_NAME.TrimStart('v')) {
+            if ($health.status -ne 'ok' -or $health.version -ne '5.10.1') {
               throw 'The executable did not report the release version on the local health endpoint.'
             }
           } finally {
@@ -122,6 +122,10 @@ jobs:
           }
           Write-Host "Chromium started successfully: $($result.version)"
 
+      - name: Verificar runtime visual no executável leve
+        shell: pwsh
+        run: ./scripts/check_packaged_visual_runtime.ps1 -Executable dist/IMAGEX.exe
+
       - name: Montar pacote offline opcional
         env:
           IMAGEX_OFFLINE_BUILD: "1"
@@ -144,6 +148,7 @@ jobs:
           if ($proc.ExitCode -ne 0 -or $result.ok -ne $true -or (Test-Path (Join-Path $env:LOCALAPPDATA "IMAGEX/pw"))) {
             throw "Offline Chromium check failed: $($result.error)"
           }
+          ./scripts/check_packaged_visual_runtime.ps1 -Executable dist-offline/IMAGEX.exe
           Compress-Archive -Path "dist-offline/IMAGEX.exe" -DestinationPath IMAGEX-Windows-Offline.zip
 
       - name: Compactar para ZIP
@@ -153,7 +158,8 @@ jobs:
       - name: Publicar Release no GitHub
         uses: softprops/action-gh-release@v2
         with:
-          body_path: docs/release-notes-${{ github.ref_name }}.md
+          tag_name: v5.10.1
+          body_path: docs/release-notes-v5.10.1.md
           fail_on_unmatched_files: true
           files: |
             dist/IMAGEX.exe
