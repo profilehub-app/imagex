@@ -55,6 +55,7 @@ import { backendApi } from '../../services/realApi';
 import { translations } from '../../i18n/translations';
 import { IconBadge } from '../common/IconBadge';
 import { SafeModeSettingsSection } from '../settings/SafeModeSettingsSection';
+import { NotificationsSettingsSection } from '../settings/NotificationsSettingsSection';
 import {
   getOpenAnimationClass,
   getSwitchAnimationClass,
@@ -428,6 +429,9 @@ export const SettingsView: React.FC = () => {
 
       {/* Safe Mode & NSFW Content Lock */}
       <SafeModeSettingsSection />
+
+      {/* Self-Hosted Notifications & Cross-Platform Push */}
+      <NotificationsSettingsSection />
 
       {/* Community & Project Support Card */}
       {(() => {

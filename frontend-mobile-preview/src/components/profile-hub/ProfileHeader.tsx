@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { ProfileHeroData } from './profileHubTypes';
 import { ContentSafetyMenuItem } from '../common/ContentSafetyMenuItem';
+import { CreatorNotificationBell } from '../common/CreatorNotificationBell';
 
 export interface ProfileHeaderProps {
   profile: ProfileHeroData;
@@ -186,6 +187,14 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
               />
               <span>{favoriteActive ? (copy.favoriteProfileActive || 'Favoritado') : (copy.favoriteProfileCta || 'Favoritar')}</span>
             </button>
+          )}
+
+          {showFavoriteBtn && (
+            <CreatorNotificationBell
+              creatorUrl={effectiveUrl}
+              active={Boolean(favoriteActive)}
+              variant="banner"
+            />
           )}
 
           {/* More Actions Menu Button & Dropdown Popover */}

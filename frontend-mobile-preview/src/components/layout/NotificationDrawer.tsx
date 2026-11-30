@@ -29,11 +29,11 @@ export interface NotificationDrawerPanelProps {
   onDismissNotification?: (id: string) => void;
 }
 
-function getCategoryLabel(category: NotificationCategory | undefined, isEn: boolean): string | null {
+function getCategoryLabel(category: NotificationCategory | undefined, t: Record<string, string>, isEn: boolean): string | null {
   if (!category || category === 'local') return null;
-  if (category === 'creator') return 'Timeline';
-  if (category === 'announcement') return isEn ? 'Notice' : 'Aviso';
-  if (category === 'update') return isEn ? 'Update' : 'Atualização';
+  if (category === 'creator') return t.categoryCreator || 'Timeline';
+  if (category === 'announcement') return t.categoryAnnouncement || (isEn ? 'Notice' : 'Aviso');
+  if (category === 'update') return t.categoryUpdate || (isEn ? 'Update' : 'Atualização');
   return null;
 }
 
@@ -113,7 +113,7 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
             </div>
           ) : (
             visibleNotifications.map(notif => {
-              const categoryLabel = getCategoryLabel(notif.category, isEn);
+              const categoryLabel = getCategoryLabel(notif.category, t as Record<string, string>, isEn);
               const safeActionUrl = validatePublicHttpsUrl(notif.actionUrl);
               return (
               <div
@@ -169,7 +169,7 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
                               onDismissNotification(notif.id);
                             }}
                             className={`p-0.5 rounded text-slate-500 hover:text-slate-200 hover:bg-surface transition-colors ${noAnim ? '' : `cute-press ${speedClass}`}`}
-                            aria-label={isEn ? 'Dismiss' : 'Dispensar'}
+                            aria-label={(t as Record<string, string>).dismiss || (isEn ? 'Dismiss' : 'Dispensar')}
                           >
                             <X size={11} />
                           </button>
@@ -187,7 +187,7 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
                           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-brand-500/15 hover:bg-brand-500/25 border border-brand-500/30 text-brand-300 text-[10.5px] font-semibold transition-colors ${noAnim ? '' : `cute-press cute-icon-btn ${speedClass}`}`}
                         >
                           <ExternalLink size={11} />
-                          <span>{notif.actionLabel || (isEn ? 'Open link' : 'Abrir link')}</span>
+                          <span>{notif.actionLabel || (t as Record<string, string>).openLink || (isEn ? 'Open link' : 'Abrir link')}</span>
                         </a>
                       </div>
                     )}

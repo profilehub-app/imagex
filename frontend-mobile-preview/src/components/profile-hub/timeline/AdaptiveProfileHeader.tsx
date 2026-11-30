@@ -13,6 +13,7 @@ import { TimelineCreator, resolveCreatorHandle, resolveTimelinePlatform } from '
 import { getDynamicSourceLabel, getSourceCapabilities } from './timelineSourceCapabilities';
 import { SourceAvatar } from '../common/SourceAvatar';
 import { ContentSafetyBadge, ContentSafetyMenuItem } from '../../common/ContentSafetyMenuItem';
+import { CreatorNotificationBell } from '../../common/CreatorNotificationBell';
 import { useResolvedAvatar } from '../../../store/useProfileAvatarStore';
 import { useProfileTimelineStore } from '../../../store/useProfileTimelineStore';
 import { useAppStore } from '../../../store/useAppStore';
@@ -324,6 +325,12 @@ export const AdaptiveProfileHeader: React.FC<AdaptiveProfileHeaderProps> = ({
               entityType="creators"
               entityId={creator.profileUrl || creator.id}
               safetyMeta={(creator as any).contentSafety}
+              variant="pill"
+            />
+            <CreatorNotificationBell
+              creatorUrl={creator.profileUrl}
+              source={site}
+              active={isFollowing}
               variant="pill"
             />
             <button
