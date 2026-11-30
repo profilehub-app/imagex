@@ -22,6 +22,7 @@ import {
   Home, Compass
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { 
   ProfileCategoryTab, 
   ActiveSidePanel, 
@@ -296,10 +297,25 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
   const [selectedPlaylists, setSelectedPlaylists] = useProfileHubField(profileKey, 'selectedPlaylists');
 
   // URL Scanner & Live Scraping State
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
   const [urlInput, setUrlInput] = useState('');
   const [isScanning, setIsScanning] = useState(false);
   const [scanMessage, setScanMessage] = useState('');
   const [scanError, setScanError] = useState('');
+
+  useEffect(() => {
+    if (!safeModeEnabled) return;
+    scanController.current?.abort();
+    collectionController.current?.abort();
+    setIsScanning(false);
+    setIsLoadingCollection(false);
+    setIsLoadingMore(false);
+    setUrlInput('');
+    setScanMessage('');
+    setScanError('');
+    setCollectionError('');
+    setDialog(null);
+  }, [safeModeEnabled]);
 
   const currentProfileRawUrl = (demoMode ? DEMO_PROFILE_KEY : profiles[profileKey]?.sourceUrl) || profile.id || urlInput || (demoMode ? 'demo:canonical' : '');
   const isCurrentProfileFavorite = React.useMemo(() => {

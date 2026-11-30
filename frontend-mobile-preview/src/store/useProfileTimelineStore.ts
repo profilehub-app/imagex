@@ -52,6 +52,7 @@ import { loadTimelineCreatorProfile } from '../services/timelineCreatorProfile';
 import { registerDynamicOrigin } from '../components/profile-hub/timeline/timelineSourceCapabilities';
 import { useAppStore } from './useAppStore';
 import { readTimelineCatalog, writeTimelineCatalog, catalogSnapshot } from '../services/timelineCatalogCache';
+import { getSafeModeEpoch } from '../services/safeModeRuntime';
 import {useProfileDirectoryLibraryStore} from './useProfileDirectoryLibraryStore';
 import {useProfileHubLibraryStore} from './useProfileHubLibraryStore';
 import {
@@ -107,6 +108,7 @@ function rememberEnrichedUrl(url: string): void {
 let lightboxRequestVersion = 0;
 let lightboxAlbumController: AbortController | undefined;
 let timelineBootstrapRequest: Promise<void> | undefined;
+let timelineBootstrapEpoch = -1;
 let timelineIdentityHints: TimelineSourceIdentityHint[] = [];
 const creatorCatalogControllers = new Map<string, AbortController>();
 let timelineHasBootstrapped = false;
@@ -186,6 +188,7 @@ interface ProfileTimelineState {
   isGlobalMuted: boolean;
 
   // Actions
+  resetForSafeMode: (options?: { locked?: boolean }) => void;
   loadTimelineData: () => Promise<void>;
   setActiveFilter: (filter: 'recentes' | 'para_voce') => void;
   setSearchQuery: (query: string) => void;
@@ -581,8 +584,71 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
   setPendingLibraryWatchRestore: (target) => set({ pendingLibraryWatchRestore: target }),
   clearPendingLibraryWatchRestore: () => set({ pendingLibraryWatchRestore: null }),
 
+  resetForSafeMode: (options) => {
+    const locked = Boolean(options?.locked);
+    get().suspendRequests();
+    albumPhotosMemoryCache.clear();
+    enrichedCatalogUrls.clear();
+    enrichingCatalogUrls.clear();
+    timelineIdentityHints = [];
+    timelineHasBootstrapped = false;
+    timelineBootstrapRequest = undefined;
+    timelineBootstrapEpoch = -1;
+    if (locked) {
+      set({
+        creators: [],
+        creatorProfiles: {},
+        posts: [],
+        isLoading: false,
+        error: null,
+        selectedCreatorId: null,
+        activeAutoplayPostId: null,
+        activeCommentsPostId: null,
+        isDiscoveringCreator: {},
+        discoveredCreatorIds: {},
+        creatorRefreshErrors: {},
+        creatorRefreshedAt: {},
+        browseCapabilities: {},
+        browseFeedsBySource: {},
+        enrichedCatalogByUrl: {},
+        dynamicSubfiltersBySource: {},
+        directoriesByKey: {},
+        forumBoardsBySource: {},
+        activeThreadView: null,
+        integratedSources: [],
+        integratedSourcesStatus: 'idle',
+        lastIntegrationResult: null,
+        pendingCreatorProfileUrl: null,
+        pendingCreatorSeed: null,
+        pendingCreatorReturn: null,
+        pendingLibraryWatchRestore: null,
+        searchQuery: '',
+        likedPostIds: {},
+        savedPostIds: {},
+        favoritedPostIds: {},
+        followedCreatorIds: {},
+        userComments: {},
+      });
+    } else {
+      set({
+        browseCapabilities: {},
+        browseFeedsBySource: {},
+        directoriesByKey: {},
+        forumBoardsBySource: {},
+        creatorRefreshErrors: {},
+        error: null,
+      });
+    }
+  },
+
   loadTimelineData: () => {
-    if (timelineBootstrapRequest) return timelineBootstrapRequest;
+    const currentEpoch = getSafeModeEpoch();
+    if (timelineBootstrapRequest) {
+      if (timelineBootstrapEpoch === currentEpoch) return timelineBootstrapRequest;
+      return timelineBootstrapRequest.then(() => get().loadTimelineData());
+    }
+    const epochAtStart = currentEpoch;
+    timelineBootstrapEpoch = epochAtStart;
     const request = (async () => {
     set({ isLoading: true, error: null });
     const isEn = useAppStore.getState().settings?.language === 'en-US';
@@ -590,6 +656,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     try {
       if(!timelineHasBootstrapped) {
         const cached = await readTimelineCatalog();
+        if (epochAtStart !== getSafeModeEpoch()) return;
         if(cached) {
           timelineIdentityHints=cached.identityHints;
           const cleanCachedCreators = cached.creators.map((creator) => {
@@ -627,12 +694,14 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
         useProfileHubLibraryStore.getState().hydrateLibrary(),
         get().loadIntegratedSources(),
       ]);
+      if (epochAtStart !== getSafeModeEpoch()) return;
       reconcileSavedCreators();
       reconcileLibraryInteractions();
       const library=useProfileDirectoryLibraryStore.getState();
       set({isLoading:false,error:!library.favoritesHydrated && !get().creators.length
         ? (isEn ? 'Could not load saved creators. Try again.' : 'Não foi possível carregar os criadores salvos. Tente novamente.') : null});
     } catch (err: any) {
+      if (epochAtStart !== getSafeModeEpoch()) return;
       set({
         error: err.message || (isEn ? 'Unknown error' : 'Erro desconhecido'),
         isLoading: false,
@@ -641,7 +710,10 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     })();
     timelineBootstrapRequest = request;
     void request.finally(() => {
-      if (timelineBootstrapRequest === request) timelineBootstrapRequest = undefined;
+      if (timelineBootstrapRequest === request) {
+        timelineBootstrapRequest = undefined;
+        timelineBootstrapEpoch = -1;
+      }
     });
     return request;
   },
@@ -1439,9 +1511,11 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
   },
 
   hydrateBrowseCapabilities: async (force = false) => {
+    const epochAtStart = getSafeModeEpoch();
     if (!force && Object.keys(get().browseCapabilities).length > 0) return;
     try {
       const caps = await fetchBrowseSources();
+      if (epochAtStart !== getSafeModeEpoch()) return;
       const map: Record<string, TimelineBrowseSourceCapability> = {};
       for (const c of caps) {
         if (c?.source_id) map[c.source_id] = c;
@@ -1453,15 +1527,19 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
   },
 
   loadIntegratedSources: async () => {
+    const epochAtStart = getSafeModeEpoch();
     set({ integratedSourcesStatus: 'loading' });
     try {
       const res = await fetchIntegratedSourcesApi();
+      if (epochAtStart !== getSafeModeEpoch()) return;
       set({
         integratedSources: Array.isArray(res.sources) ? res.sources : [],
         integratedSourcesStatus: 'loaded',
       });
     } catch {
-      set({ integratedSourcesStatus: 'unavailable' });
+      if (epochAtStart === getSafeModeEpoch()) {
+        set({ integratedSourcesStatus: 'unavailable' });
+      }
     }
   },
 

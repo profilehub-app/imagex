@@ -1,5 +1,6 @@
 import { version as appVersion } from '../../package.json';
 import { getCommunityConfig } from './communityConfig';
+import { getSafeModeEpoch } from './safeModeRuntime';
 
 export interface UpdateCheckResponse {
   update_available: boolean;
@@ -121,12 +122,21 @@ export class BackendApiClient {
   private inFlight = new Map<string, Promise<any>>();
   private jobsEtag: string | null = null;
   private previousJobs: any[] | null = null;
+  private jobsEpoch = -1;
+
+  resetSafetyRequestCaches(): void {
+    this.inFlight.clear();
+    this.jobsEtag = null;
+    this.previousJobs = null;
+    this.jobsEpoch = -1;
+  }
 
   private coalesce<T>(key: string, load: () => Promise<T>): Promise<T> {
-    const existing = this.inFlight.get(key);
+    const scopedKey = `${getSafeModeEpoch()}:${key}`;
+    const existing = this.inFlight.get(scopedKey);
     if (existing) return existing;
-    const request = load().finally(() => { if (this.inFlight.get(key) === request) this.inFlight.delete(key); });
-    this.inFlight.set(key, request);
+    const request = load().finally(() => { if (this.inFlight.get(scopedKey) === request) this.inFlight.delete(scopedKey); });
+    this.inFlight.set(scopedKey, request);
     return request;
   }
 
@@ -274,15 +284,19 @@ export class BackendApiClient {
    */
   async fetchAllJobs(): Promise<any[]> {
     return this.coalesce('jobs', async () => {
+      const epoch = getSafeModeEpoch();
       const headers: Record<string, string> = {};
-      if (this.jobsEtag && this.previousJobs) headers['If-None-Match'] = this.jobsEtag;
+      if (this.jobsEtag && this.previousJobs && this.jobsEpoch === epoch) headers['If-None-Match'] = this.jobsEtag;
       const res = await fetch('/api/jobs', { cache: 'no-store', headers });
-      if (res.status === 304 && this.previousJobs) return this.previousJobs;
+      if (res.status === 304 && this.previousJobs && this.jobsEpoch === epoch) return this.previousJobs;
       if (!res.ok) throw new Error(`Jobs request failed: ${res.status}`);
       const jobs = await res.json();
       if (!Array.isArray(jobs)) throw new Error('Invalid jobs response');
-      this.jobsEtag = res.headers?.get('ETag') || null;
-      this.previousJobs = jobs;
+      if (this.jobsEpoch === epoch || epoch === getSafeModeEpoch()) {
+        this.jobsEtag = res.headers?.get('ETag') || null;
+        this.previousJobs = jobs;
+        this.jobsEpoch = epoch;
+      }
       return jobs;
     });
   }
