@@ -219,6 +219,10 @@ html, body, #root {
   background: color-mix(in srgb, #10b981 24%, var(--bg-surface));
 }
 
+.safe-focus-border:hover {
+  border-color: color-mix(in srgb, var(--border-focus) 45%, transparent);
+}
+
 .theme-clean-light .safe-status-badge-locked {
   background: rgba(16, 185, 129, 0.16);
   color: #047857;
@@ -1040,7 +1044,15 @@ input[type="range"] {
     .cute-row-btn:not(:disabled):hover {
       translate: 0px -2px;
       scale: 1.012;
-      box-shadow: 0 8px 22px -6px rgb(var(--brand-500, 59 130 246) / 0.22);
+      box-shadow:
+        0 0 12px -2px color-mix(in srgb, var(--border-focus) 34%, transparent),
+        0 6px 26px 0px color-mix(in srgb, var(--border-focus) 20%, transparent);
+    }
+
+    .theme-clean-light .cute-row-btn:not(:disabled):hover {
+      box-shadow:
+        0 0 10px -2px color-mix(in srgb, var(--border-focus) 22%, transparent),
+        0 6px 22px 0px color-mix(in srgb, var(--border-focus) 14%, transparent);
     }
 
     .group\/back:hover .cute-nudge-left {

@@ -355,7 +355,7 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
           className={`w-full flex items-center justify-between gap-3 px-4 py-3 text-left safe-surface-hover transition-colors cursor-pointer ${
             policiesOpen
               ? `rounded-t-2xl ${headerRowCls}`
-              : `rounded-2xl safe-surface-subtle border border-border hover:border-brand-500/40 ${rowBtnCls}`
+              : `rounded-2xl safe-surface-subtle border border-border safe-focus-border ${rowBtnCls}`
           }`.trim()}
         >
           <div className="flex items-center gap-2.5 min-w-0">

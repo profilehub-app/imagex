@@ -797,8 +797,9 @@ test('Safe Mode visual fixes: full-width accordion avoids hover clip and uses Cl
   const toggleSrc = fs.readFileSync(path.join(front, 'src/components/common/SafeModeToggleButton.tsx'), 'utf8');
   const menuSrc = fs.readFileSync(path.join(front, 'src/components/common/ContentSafetyMenuItem.tsx'), 'utf8');
 
-  // CSS rules for wide tactile rows and Clean Light / dark surface contrast
-  assert.match(indexCss, /\.cute-row-btn:not\(:disabled\):hover[\s\S]{0,120}scale:\s*1\.012/);
+  // CSS rules for wide tactile rows, theme-aware border-focus backlight, and Clean Light / dark surface contrast
+  assert.match(indexCss, /\.cute-row-btn:not\(:disabled\):hover[\s\S]{0,180}scale:\s*1\.012[\s\S]{0,180}--border-focus/);
+  assert.match(indexCss, /\.safe-focus-border:hover[\s\S]{0,120}--border-focus/);
   assert.match(indexCss, /\.cute-chevron-hop/);
   assert.match(indexCss, /\.safe-surface-panel/);
   assert.match(indexCss, /\.safe-surface-card/);
