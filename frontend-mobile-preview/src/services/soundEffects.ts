@@ -45,6 +45,23 @@ function scheduleTone(
 }
 
 export const soundEffects = {
+  // Resume audio during a click, before waiting for a server confirmation.
+  prepare(enabled = true) {
+    if (!enabled) return;
+    try { getAudioContext(); } catch (_) {}
+  },
+
+  creatorAlertToggle(alertsEnabled: boolean, soundEnabled = true) {
+    if (!soundEnabled) return;
+    try {
+      const ctx = getAudioContext();
+      if (!ctx) return;
+      const [first, second] = alertsEnabled ? [784, 1047] : [659, 440];
+      scheduleTone(ctx, { startFreq: first, duration: 0.08, volume: 0.035 });
+      scheduleTone(ctx, { startFreq: second, delay: 0.06, duration: 0.11, volume: 0.03 });
+    } catch (_) {}
+  },
+
   // Soft mechanical click for tabs / buttons
   click(enabled = true) {
     if (!enabled) return;

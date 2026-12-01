@@ -37,6 +37,7 @@ export const CreatorNotificationBell: React.FC<CreatorNotificationBellProps> = (
   const [watchable, setWatchable] = useState<boolean | null>(null);
   const [muted, setMuted] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [ringKey, setRingKey] = useState(0);
 
   useEffect(() => {
     if (!active || !creatorUrl || !/^https?:\/\//i.test(creatorUrl)) return;
@@ -81,11 +82,14 @@ export const CreatorNotificationBell: React.FC<CreatorNotificationBellProps> = (
   const handleToggle = async () => {
     if (busy) return;
     setBusy(true);
+    setRingKey(0);
     const nextMuted = !muted;
     setMuted(nextMuted);
-    soundEffects.click(settings.soundEnabled);
+    soundEffects.prepare(settings.soundEnabled);
     try {
       await notificationsApi.toggleCreatorMuted(creatorUrl, nextMuted);
+      soundEffects.creatorAlertToggle(!nextMuted, useAppStore.getState().settings.soundEnabled);
+      if (!nextMuted) setRingKey((key) => key + 1);
     } catch {
       setMuted(!nextMuted);
     } finally {
@@ -119,7 +123,11 @@ export const CreatorNotificationBell: React.FC<CreatorNotificationBellProps> = (
       className={cls}
     >
       <span className={noAnim ? 'inline-flex' : 'inline-flex cute-tilt-hop'}>
-        {muted ? <BellOff size={15} /> : <Bell size={15} />}
+        {muted ? (
+          <BellOff size={15} aria-hidden="true" />
+        ) : (
+          <Bell key={ringKey} size={15} aria-hidden="true" className={!noAnim && ringKey > 0 ? "creator-bell-swing" : undefined} />
+        )}
       </span>
     </button>
   );

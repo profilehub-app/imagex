@@ -1272,6 +1272,19 @@ input[type="range"] {
   }
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .creator-bell-swing {
+    transform-origin: center 20%;
+    animation: creator-bell-swing var(--anim-speed-duration, 350ms) ease-in-out both;
+  }
+}
+@keyframes creator-bell-swing {
+  0%, 100% { transform: rotate(0); }
+  25% { transform: rotate(-18deg); }
+  50% { transform: rotate(14deg); }
+  75% { transform: rotate(-7deg); }
+}
+
 /* Single-row swipeable action toolbar & artists strip with edge-fade scrollability hints */
 .watch-swipe-row {
   --watch-fade-size: 1.5rem;
