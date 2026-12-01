@@ -876,7 +876,7 @@ export const VideosView: React.FC = () => {
               }
             }
           }}
-          className={`flex-1 flex items-center gap-2 py-2 ${
+          className={`min-w-0 flex-1 flex items-center gap-2 py-2 ${
             wrapFolders
               ? 'flex-wrap'
               : 'overflow-x-auto overflow-y-visible custom-scrollbar scroll-smooth'
@@ -1085,12 +1085,12 @@ export const VideosView: React.FC = () => {
         </div>
 
         {/* Sort Controls */}
-        <div className="flex items-center gap-2 self-end sm:self-auto">
+        <div className="flex flex-wrap items-center gap-2 min-w-0 w-full sm:w-auto sm:self-auto">
           <span className="text-xs text-slate-400 flex items-center gap-1">
             <ArrowUpDown size={13} />
             <span>{t.sortByLabel}</span>
           </span>
-          <div className="flex items-center bg-surface-elevated rounded-xl border border-border p-0.5">
+          <div className="flex flex-wrap items-center max-w-full bg-surface-elevated rounded-xl border border-border p-0.5">
             <button
               onClick={() => setSortBy('date')}
               className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors ${
@@ -1129,7 +1129,7 @@ export const VideosView: React.FC = () => {
 
       {/* Origin Filter Bar: Todos vs Do Meu PC vs Da Web vs Hugging Face */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-        <div className="flex items-center p-1 rounded-xl bg-surface-elevated border border-border text-xs">
+        <div className="flex flex-wrap items-center max-w-full p-1 rounded-xl bg-surface-elevated border border-border text-xs">
           <button
             type="button"
             onClick={() => setVideoOriginFilter('all')}
