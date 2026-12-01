@@ -1,4 +1,4 @@
-# ⚡ IMAGEX v5.10.4
+# ⚡ IMAGEX v5.10.5
 
 Autonomous platform for intelligent extraction, organization, and inspection of web albums and videos in their original maximum resolution. 🚀🔍
 
@@ -12,10 +12,10 @@ The desktop Timeline in v5.9.0 with a sample video, saved creators, and integrat
 
 ---
 
-## What's new in v5.10.4
+## What's new in v5.10.5
 
 - **Windows:** Bundled FFprobe for video metadata without a separate install.
-- **Mobile:** Fixed horizontal overflow in the video library. [Read the bilingual release notes](docs/release-notes-v5.10.4.md).
+- **Mobile:** Fixed horizontal overflow in the video library. [Read the bilingual release notes](docs/release-notes-v5.10.5.md).
 
 ## What's new in v5.10.3
 

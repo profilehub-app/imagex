@@ -30,4 +30,4 @@ cp COPYING.LGPLv2.1 "$out/runtime/LICENSE"
     printf 'Corresponding source and build script: FFprobe-Source.zip, in the same ImageX release.\n'
     ./ffprobe.exe -buildconf 2>&1
 } > "$out/runtime/NOTICE.txt"
-cp "$archive" "$recipe" "$out/runtime/LICENSE" "$out/runtime/NOTICE.txt" "$out/source-distribution/"
+cp "$out/$archive" "$recipe" "$out/runtime/LICENSE" "$out/runtime/NOTICE.txt" "$out/source-distribution/"
