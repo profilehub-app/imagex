@@ -2153,7 +2153,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
                   }
                 }
               }}><RefreshCw aria-hidden className={refreshIconClass} /></button>}
-            <SafeModeToggleButton variant="toolbar" />
+            <SafeModeToggleButton variant="toolbar" className="min-h-11" />
             {toolbarAction}
           </div>
         </header>

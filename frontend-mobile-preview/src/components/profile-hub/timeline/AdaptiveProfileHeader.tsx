@@ -270,7 +270,7 @@ export const AdaptiveProfileHeader: React.FC<AdaptiveProfileHeaderProps> = ({
           )}
 
           {/* Botões de Ação em Linha Dedicada */}
-          <div className="flex items-center gap-2 mt-3">
+          <div className="tl-creator-primary-actions flex flex-wrap items-center gap-2 mt-3">
             <button
               type="button"
               onClick={handleFollow}
@@ -334,6 +334,7 @@ export const AdaptiveProfileHeader: React.FC<AdaptiveProfileHeaderProps> = ({
               variant="pill"
             />
             <button
+              data-creator-share
               onClick={handleShare}
               className="cute-press p-2 rounded-xl bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)] transition-colors"
               title={isEn ? 'Share Profile' : 'Compartilhar Perfil'}

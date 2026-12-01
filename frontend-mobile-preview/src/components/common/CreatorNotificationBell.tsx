@@ -68,6 +68,7 @@ export const CreatorNotificationBell: React.FC<CreatorNotificationBellProps> = (
         : 'p-2 rounded-xl bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] text-[var(--tl-text-muted)] opacity-70 cursor-help';
     return (
       <span
+        data-creator-bell
         title={t.creatorBellBrowserOnly}
         aria-label={t.creatorBellBrowserOnly}
         className={`inline-flex items-center justify-center ${baseStyle}`}
@@ -113,6 +114,7 @@ export const CreatorNotificationBell: React.FC<CreatorNotificationBellProps> = (
       disabled={busy}
       title={title}
       aria-label={title}
+      data-creator-bell
       aria-pressed={!muted}
       className={cls}
     >

@@ -181,6 +181,12 @@
   white-space: nowrap;
 }
 .tl-workspace-actions { display: flex; align-items: center; gap: 8px; }
+.tl-creator-primary-actions :is([data-safety-override-trigger="pill"], [data-creator-bell], [data-creator-share]) {
+  min-block-size: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
 .tl-workspace-refresh {
   min-width: 44px;
   min-height: 44px;
