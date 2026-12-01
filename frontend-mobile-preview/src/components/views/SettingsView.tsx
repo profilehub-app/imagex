@@ -25,7 +25,6 @@ import {
   VolumeX,
   Headphones,
   Sparkles,
-  HelpCircle,
   CheckCircle2,
   Zap,
   Bot,
@@ -49,7 +48,6 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { ThemeMode, Language } from '../../types';
-import { AiEngineSelector } from '../common/AiEngineSelector';
 import { soundEffects } from '../../services/soundEffects';
 import { backendApi } from '../../services/realApi';
 import { translations } from '../../i18n/translations';
@@ -1062,110 +1060,6 @@ export const SettingsView: React.FC = () => {
                     <Copy size={13} />
                   )}
                 </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Section 1: AI Strategy Engine & Dual AI Brain Configuration */}
-      <div className="glass-panel p-4 sm:p-6 rounded-3xl border border-border space-y-5">
-        <h3 className="font-bold text-sm text-slate-100 flex items-center gap-2">
-          <IconBadge icon={<Cpu size={14} />} variant="sapphire" size="sm" />
-          <span>{t.aiStrategySection}</span>
-        </h3>
-
-        {/* Global Default Engine Selector (2 Modes: Surgical Scout & AI ReAct) */}
-        <AiEngineSelector variant="cards" />
-
-        {/* Gemini Cloud Vision & Scout Model */}
-        <div className="pt-3 border-t border-border">
-          <div className="p-4 rounded-2xl bg-surface-elevated/70 border border-amber-500/20 space-y-2">
-            <div className="flex items-center justify-between">
-              <label className="text-amber-300 font-bold flex items-center gap-1.5 text-xs">
-                <Zap size={14} className="text-amber-400" />
-                <span>{t.geminiModelLabel}</span>
-              </label>
-              <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                {isEn ? 'Vision & Selector Scout' : 'Visão & Descoberta de Seletores'}
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-400">
-              {t.geminiModelDesc}
-            </p>
-            <select
-              value={settings.geminiModel || 'gemini-3.6-flash'}
-              onChange={e => updateSettings({ geminiModel: e.target.value })}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-surface border border-border text-slate-100 text-xs font-semibold outline-none focus:border-amber-400 transition-colors"
-            >
-              <option value="gemini-3.6-flash">{isEn ? 'Gemini 3.6 Flash (Recommended — Ultra-fast & Most Stable)' : 'Gemini 3.6 Flash (Recomendado — Ultrarrápido & Mais Estável)'}</option>
-              <option value="gemini-3.7-flash">{isEn ? 'Gemini 3.7 Flash (Recent Multimodal)' : 'Gemini 3.7 Flash (Multimodal Recente)'}</option>
-              <option value="gemini-3.5-flash">{isEn ? 'Gemini 3.5 Flash (Balanced & Low Latency)' : 'Gemini 3.5 Flash (Equilibrado & Baixa Latência)'}</option>
-              <option value="gemini-3.5-pro">{isEn ? 'Gemini 3.5 Pro (High Cognitive Capacity)' : 'Gemini 3.5 Pro (Alta Capacidade Cognitiva)'}</option>
-              <option value="gemini-3.1-pro-preview">{isEn ? 'Gemini 3.1 Pro (Deep Reasoning for Hard Cases)' : 'Gemini 3.1 Pro (Raciocínio Profundo para Casos Difíceis)'}</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Educational Guide: Como Funciona a Combinação de Motor e Modelo */}
-        <div className="p-4 rounded-2xl bg-surface-elevated/50 border border-border/80 space-y-3 mt-3">
-          <div className="flex items-center gap-2 text-brand-300 font-bold text-xs">
-            <HelpCircle size={15} />
-            <span>{isEn ? 'Quick Guide: AI Engines & Operations' : 'Guia Rápido: Motores de IA & Operação'}</span>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-slate-300">
-            <div className="p-3 rounded-xl bg-surface/80 border border-white/5 space-y-1">
-              <div className="font-bold text-slate-100 flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-cyan-400"></span>
-                <span>{isEn ? 'AI Engine = Navigation Strategy' : 'Motor de IA = Estratégia de Navegação'}</span>
-              </div>
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                {isEn ? (
-                  <>Defines <strong>how</strong> the extractor operates: ultra-fast binary X-ray requests without opening browser, or graphical Playwright browser.</>
-                ) : (
-                  <>Define <strong>como</strong> o extrator opera: se faz requisições diretas com validação física de Raio-X ou se usa o navegador gráfico Playwright.</>
-                )}
-              </p>
-            </div>
-
-            <div className="p-3 rounded-xl bg-surface/80 border border-white/5 space-y-1">
-              <div className="font-bold text-slate-100 flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-amber-400"></span>
-                <span>{isEn ? 'Gemini Cloud = Visual & DOM Scout' : 'Gemini Cloud = Scout Visual & Estrutural'}</span>
-              </div>
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                {isEn ? (
-                  <>Audits unfamiliar website HTML structures and deduces original image selectors with zero manual configuration.</>
-                ) : (
-                  <>Analisa estruturas HTML de sites desconhecidos e deduz os seletores das imagens originais com zero configuração manual.</>
-                )}
-              </p>
-            </div>
-          </div>
-
-          <div className="pt-2 border-t border-white/5">
-            <div className="text-[11px] font-bold text-slate-300 mb-2 flex items-center gap-1.5">
-              <Sparkles size={13} className="text-amber-400" />
-              <span>{isEn ? 'Recommended Modes:' : 'Modos Recomendados:'}</span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px]">
-              <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20">
-                <div className="font-bold text-amber-300 flex items-center gap-1">
-                  <Zap size={12} className="text-amber-300" />
-                  <span>{isEn ? '1. Fast / Surgical Mode (Scout):' : '1. Modo Rápido / Cirúrgico (Scout):'}</span>
-                </div>
-                <div className="text-slate-200 text-[10px] mt-0.5 font-medium">{isEn ? 'Recommended (90% of sites)' : 'Recomendado (90% dos sites)'}</div>
-                <div className="text-slate-400 text-[9px] mt-0.5">{isEn ? 'Direct HTTP requests with physical byte X-ray (1-3s), no browser overhead.' : 'Extração cirúrgica direta por HTTP com Raio-X físico de bytes (1 a 3s), sem abrir navegador.'}</div>
-              </div>
-
-              <div className="p-2.5 rounded-xl bg-brand-500/10 border border-brand-500/20">
-                <div className="font-bold text-brand-300 flex items-center gap-1">
-                  <Bot size={12} className="text-brand-300" />
-                  <span>{isEn ? '2. Real Browser (IA ReAct):' : '2. Navegador Real (IA ReAct):'}</span>
-                </div>
-                <div className="text-slate-200 text-[10px] mt-0.5 font-medium">{isEn ? 'Complex / Dynamic Sites & JS' : 'Sites Complexos, JS & Cloudflare'}</div>
-                <div className="text-slate-400 text-[9px] mt-0.5">{isEn ? 'Headless Chromium browser with Set-of-Marks and multimodal vision.' : 'Navegador Chromium com Set-of-Marks, visão multimodal e reflexão adaptativa.'}</div>
               </div>
             </div>
           </div>

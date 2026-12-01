@@ -7,7 +7,6 @@ intermediate gateway form resolution, and Google Gemini AI host-rule deduction.
 import os
 import re
 import time
-import json
 import struct
 import logging
 import asyncio
@@ -20,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 import httpx
 from bs4 import BeautifulSoup
+from soupsieve import SelectorSyntaxError
 from dotenv import load_dotenv
 
 try:
@@ -37,6 +37,8 @@ from ..server.original_image_resolver import (
     extract_targeted_gateway_form,
     is_placeholder_media_url,
 )
+from .gemini_model_selection import select_generation_models
+from .ollama_rule_fallback import OllamaRuleFallback, parse_image_rule
 from .knowledge_bridge import ScoutKnowledgeBridge, extract_base_domain
 
 logger = logging.getLogger("gemini_surgical_scout")
@@ -350,6 +352,9 @@ class GeminiSurgicalScout:
         self.domain_rule_cache: Dict[str, Dict[str, str]] = {}
         self.learning_lock = threading.Lock()
         self.is_cancelled = False
+        self._generation_models = None
+        self._generation_model_used = None
+        self._ollama_rule_fallback = OllamaRuleFallback()
 
     def cancel(self):
         self.is_cancelled = True
@@ -481,11 +486,8 @@ class GeminiSurgicalScout:
         model_name: str = "gemini-3.7-flash"
     ) -> Optional[Dict[str, str]]:
         """
-        Uses Gemini to audit external host subpage and deduce the exact CSS selector.
+        Try Gemini, then local Ollama, to infer an image selector for the subpage.
         """
-        if not self.client:
-            return None
-
         soup = BeautifulSoup(viewer_html, "html.parser")
         candidates = []
         for tag in soup.find_all(["img", "a"])[:20]:
@@ -493,7 +495,9 @@ class GeminiSurgicalScout:
             if not any(j in tag_str.lower() for j in JUNK_PATTERNS):
                 candidates.append(tag_str)
 
-        sample_html = "\n".join(candidates)
+        if not candidates:
+            return None
+        sample_html = "\n".join(candidates)[:12000]
 
         prompt = f"""
 Analise o HTML do visualizador de imagem em '{viewer_url}'.
@@ -511,22 +515,50 @@ Retorne ESTRITAMENTE um JSON no formato:
 HTML DA AMOSTRA:
 {sample_html}
 """
-        try:
-            response = self.client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config=types.GenerateContentConfig(response_mime_type="application/json") if genai else None
-            )
-            raw_text = response.text or "{}"
-            data = json.loads(raw_text)
-            if data.get("css_selector"):
-                return {
-                    "css_selector": data["css_selector"],
-                    "target_attr": data.get("target_attr", "src")
-                }
-        except Exception as e:
-            logger.error(f"Gemini host rule learning failed for {viewer_url}: {e}")
+        if self.client and self._generation_models is None:
+            try:
+                self._generation_models = select_generation_models(self.client.models.list())
+            except Exception:
+                logger.warning("Gemini model discovery unavailable; continuing without cloud assistance")
+                self._generation_models = []
 
+        cloud_candidates = (self._generation_models or [])[:2] if self.client else ()
+        for candidate in cloud_candidates:
+            try:
+                response = self.client.models.generate_content(
+                    model=candidate,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(response_mime_type="application/json") if genai else None,
+                )
+                rule = parse_image_rule(response.text)
+                if rule:
+                    self._generation_model_used = f"Gemini: {candidate}"
+                    self._generation_models.remove(candidate)
+                    self._generation_models.insert(0, candidate)
+                    return rule
+                break
+            except Exception as error:
+                code = getattr(error, "code", None)
+                # Try the next advertised model only for model/request incompatibility.
+                if code in (400, 403, 404):
+                    self._generation_models.remove(candidate)
+                else:
+                    if code in (401, 429):
+                        self._generation_models = []
+                    logger.warning("Gemini assistance unavailable; trying local fallback")
+                    break
+
+        if not self.is_cancelled:
+            local = self._ollama_rule_fallback.infer(prompt)
+            if local:
+                name, rule = local
+                try:
+                    match = soup.select_one(rule["css_selector"])
+                except (SelectorSyntaxError, ValueError):
+                    match = None
+                if match and match.name == "img" and match.get(rule["target_attr"]):
+                    self._generation_model_used = f"Ollama: {name}"
+                    return rule
         return None
 
     def resolve_single_item(
@@ -688,7 +720,7 @@ HTML DA AMOSTRA:
                         if candidate:
                             direct_binary = candidate
 
-                    # 5. Universal Gemini AI Fallback (último recurso se tudo falhar)
+                    # 5. Optional AI selector fallback (Gemini, then Ollama) (último recurso se tudo falhar)
                     if not direct_binary:
                         with self.learning_lock:
                             if domain not in self.domain_rule_cache:
@@ -769,12 +801,14 @@ HTML DA AMOSTRA:
         current_key = os.getenv("GEMINI_API_KEY", "").strip()
         if current_key and (not self.client or self.api_key != current_key):
             self.api_key = current_key
+            self._generation_models = None
             if genai:
                 try:
                     self.client = genai.Client(api_key=self.api_key)
                 except Exception:
                     pass
 
+        self._generation_model_used = None
         has_gemini = bool(self.client and self.api_key)
 
         await emit({
@@ -785,13 +819,13 @@ HTML DA AMOSTRA:
             await emit({
                 "type": "ai_thought",
                 "stage": "OBSERVATION",
-                "thought": f" [Gemini Surgical Scout] Connected to Gemini Cloud ({gemini_model}) + Physical Binary Analysis on {domain}",
+                "thought": f" [Gemini Surgical Scout] Gemini Cloud configured (automatic model selection when needed) + Physical Binary Analysis on {domain}",
             })
         else:
             await emit({
                 "type": "ai_thought",
                 "stage": "OBSERVATION",
-                "thought": f"️ [Surgical Scout] Gemini Cloud not configured. Operating with Deterministic Heuristic Engine + Physical Analysis (100% local) on {domain}",
+                "thought": f"️ [Surgical Scout] Gemini Cloud not configured. Using local rules and physical analysis; Ollama may assist if needed on {domain}",
             })
 
         main_session = create_worker_session()
@@ -936,7 +970,7 @@ HTML DA AMOSTRA:
                 source_type="gallery",
                 images=[],
                 telemetry=telemetry,
-                metadata={"model_used": f"Gemini ({gemini_model}) + Qwen ({local_model})", "duration": dur}
+                metadata={"model_used": "Surgical Scout (local rules)", "duration": dur}
             )
 
         # Stage 2: Parallel Resolution with Physical X-Ray
@@ -1077,12 +1111,12 @@ HTML DA AMOSTRA:
         await loop.run_in_executor(None, run_parallel_extraction)
 
         # Save to knowledge ledger
-        model_label = f"Gemini Surgical Scout ({gemini_model}) + Qwen ({local_model})" if has_gemini else "Surgical Scout (Heurística Determinística + Raio-X Físico)"
+        model_label = (f"Surgical Scout + {self._generation_model_used}" if self._generation_model_used else "Surgical Scout (Heurística Determinística + Raio-X Físico)")
         self.bridge.save_knowledge_ledger(url, page_title, all_records, model_name=model_label)
         await emit({
             "type": "ai_thought",
             "stage": "PROVEN_VECTOR",
-            "thought": f" [Knowledge Base] {len(all_records)} photos saved successfully ({'Gemini AI active' if has_gemini else 'Deterministic/Physical Mode'}) em data/image_knowledge_base.json e data/albums/!",
+            "thought": f" [Knowledge Base] {len(all_records)} photos saved successfully ({self._generation_model_used if self._generation_model_used else 'Deterministic/Physical Mode'}) em data/image_knowledge_base.json e data/albums/!",
         })
 
         duration_val = round(time.time() - start_time, 2)
@@ -1135,7 +1169,7 @@ HTML DA AMOSTRA:
             images=resolved_images,
             telemetry=telemetry,
             metadata={
-                "model_used": f"Gemini Surgical Scout ({gemini_model}) + Qwen Closer ({local_model})",
+                "model_used": model_label,
                 "engine_type": "gemini_surgical_scout",
                 "saved_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
                 "duration": duration_saved,

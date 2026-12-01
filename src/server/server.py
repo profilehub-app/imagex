@@ -5673,12 +5673,6 @@ async def _run_gemini_surgical_task(session_id: str, req: AnalyzeRequest, semaph
             elif selected_urls is not None and len(selected_urls) > 0:
                 album = _filter_album_by_selected_urls(album, selected_urls)
 
-            has_gemini = bool(scout.client and scout.api_key)
-            album.metadata["model_used"] = (
-                f"Gemini Surgical Scout ({gemini_model}) + Qwen Closer ({local_model})"
-                if has_gemini
-                else "Surgical Scout (Heurística Determinística + Raio-X Físico)"
-            )
             album.metadata["engine_type"] = "gemini_surgical_scout"
             album = await _finalize_extracted_media(album, req.media_type_filter or "all")
             target_f = getattr(req, "folder", "Geral") or "Geral"
@@ -11495,14 +11489,14 @@ async def get_keys_status():
     if raw_gemini:
         try:
             async with httpx.AsyncClient(timeout=6.0) as client:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models?key={raw_gemini}"
-                res = await client.get(url)
+                url = "https://generativelanguage.googleapis.com/v1beta/models"
+                res = await client.get(url, headers={"x-goog-api-key": raw_gemini})
                 if res.status_code == 200:
                     gemini_connected = True
                 else:
-                    gemini_error = f"Código HTTP {res.status_code}: {res.text[:100]}"
-        except Exception as e:
-            gemini_error = str(e)
+                    gemini_error = f"HTTP {res.status_code}"
+        except httpx.HTTPError:
+            gemini_error = "Gemini API unavailable"
 
     # Test Hugging Face live
     from src.server.video_service import cloud_storage
