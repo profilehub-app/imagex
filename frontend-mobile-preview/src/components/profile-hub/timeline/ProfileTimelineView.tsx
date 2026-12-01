@@ -1671,6 +1671,17 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
       setDesktopOptInUrl('');
       setDesktopOptInInvalid(false);
       if (res.targetProfileUrl) {
+        if (res.profileFollowed === false) {
+          const app = useAppStore.getState();
+          const english = app.settings?.language === 'en-US';
+          app.addNotification({
+            type: 'error',
+            title: english ? 'Profile not followed' : 'Perfil não seguido',
+            message: english
+              ? 'The source was integrated, but the profile could not be saved to your Timeline favorites.'
+              : 'A fonte foi integrada, mas não foi possível salvar o perfil nos favoritos da Timeline.',
+          });
+        }
         openWatchCreator(res.targetProfileUrl, {
           name: res.integration.suggestedHandle || res.integration.displayName,
         });

@@ -67,6 +67,7 @@ interface LibraryState {
   favoritesSyncStatus: 'idle' | 'pending' | 'ready' | 'unavailable';
   visit: (item: Omit<ProfileShortcut, 'key' | 'visitedAt'>, route?: HubRoute) => void;
   toggleFavorite: (item: Omit<ProfileShortcut, 'key' | 'visitedAt'>) => boolean;
+  setFavorite: (item: Omit<ProfileShortcut, 'key' | 'visitedAt'>, favorited: boolean) => boolean;
   updateFavoriteMetadata: (item: Omit<ProfileShortcut, 'key' | 'visitedAt'>) => void;
   removeHistory: (key: string) => void;
   clearHistory: () => void;
@@ -145,16 +146,23 @@ export const useProfileDirectoryLibraryStore = create<LibraryState>((set, get) =
       persist(HISTORY_KEY, next);
     },
     toggleFavorite: input => {
+      const key = shortcutKey(input.kind, input.url);
+      const exists = get().favorites.some(item => shortcutKey('profile', item.url) === key);
+      return get().setFavorite(input, !exists);
+    },
+    setFavorite: (input, favorited) => {
       const url = profileShortcutIdentity(input.url);
       if (!url || input.kind !== 'profile') return false;
       const key = shortcutKey(input.kind, url);
       const previous = get().favorites;
       const exists = previous.some(item => shortcutKey('profile', item.url) === key);
-      if (!exists && previous.length >= MAX_PROFILE_FAVORITES) return false;
-      const next = exists ? previous.filter(item => shortcutKey('profile', item.url) !== key) : [{ ...input, name: input.name?.slice(0, 300) ?? null, imageUrl: safeUrl(input.imageUrl), url, key, visitedAt: Date.now() }, ...previous];
+      if (exists === favorited) return true;
+      if (favorited && previous.length >= MAX_PROFILE_FAVORITES) return false;
+      const item = { ...input, name: input.name?.slice(0, 300) ?? null, imageUrl: safeUrl(input.imageUrl), url, key, visitedAt: Date.now() };
+      const next = favorited ? [item, ...previous] : previous.filter(entry => shortcutKey('profile', entry.url) !== key);
       set({ favorites: next, favoritesSyncStatus:'pending' }); persist(FAVORITES_KEY, next);
       flushStorageWrite(FAVORITES_KEY);
-      durable.enqueue({ ...input, url, key, visitedAt: Date.now() }, exists);
+      durable.enqueue(item, !favorited);
       return true;
     },
     removeHistory: key => {

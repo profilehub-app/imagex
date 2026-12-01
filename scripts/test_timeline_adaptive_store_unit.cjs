@@ -31,6 +31,7 @@ const bundle = esbuild.buildSync({
     loader: 'tsx',
     contents: `
       export { useProfileTimelineStore } from './src/store/useProfileTimelineStore';
+      export { useProfileDirectoryLibraryStore } from './src/store/useProfileDirectoryLibraryStore';
       export {
         fetchBrowseSources,
         fetchTimelineDirectory,
@@ -310,4 +311,60 @@ test('pt-BR and en-US timelineBrowse translations maintain exact key parity', ()
   const ptKeys = Object.keys(fx.translations['pt-BR'].timelineBrowse).sort();
   const enKeys = Object.keys(fx.translations['en-US'].timelineBrowse).sort();
   assert.deepEqual(ptKeys, enKeys);
+});
+
+
+test('integrating a profile follows it durably without toggling it on repeat', async () => {
+  const timeline = fx.useProfileTimelineStore;
+  const library = fx.useProfileDirectoryLibraryStore;
+  const profile = 'https://www.youtube.com/@example';
+  const site = 'https://www.youtube.com';
+  const video = site + '/watch?v=example';
+  const saved = new Map();
+  const writes = [];
+  const response = (data) => ({ ok: true, status: 200, json: async () => data });
+  global.fetch = async (url, opts = {}) => {
+    if (String(url).endsWith('/integrate-url')) {
+      const {url: targetUrl} = JSON.parse(opts.body);
+      if (targetUrl === 'https://unsupported.example') return response({ok: false, supported: false});
+      const level = targetUrl.startsWith(profile) ? 'profile' : targetUrl === video ? 'item' : 'network';
+      return response({ok: true, supported: true, sources: [], integration: {
+        sourceId: 'youtube', level, targetUrl, suggestedHandle: level === 'profile' ? '@example' : null,
+      }});
+    }
+    if (String(url).endsWith('/favorites')) {
+      if (opts.method === 'PUT') {
+        const row = JSON.parse(opts.body);
+        writes.push(row);
+        if (row.favorited) saved.set(row.url, row);
+        else saved.delete(row.url);
+      }
+      return response({favorites: [...saved.values()]});
+    }
+    if (String(url).endsWith('/browse-sources')) return response({ok: true, sources: []});
+    throw new Error('Unexpected request: ' + url);
+  };
+  assert.equal((await timeline.getState().integrateSourceUrl(site)).profileFollowed, undefined);
+  assert.equal((await timeline.getState().integrateSourceUrl(video)).profileFollowed, undefined);
+  assert.equal((await timeline.getState().integrateSourceUrl('https://unsupported.example')).ok, false);
+  assert.equal(writes.length, 0);
+  assert.equal((await timeline.getState().integrateSourceUrl(profile)).profileFollowed, true);
+  await library.getState().initSync();
+  assert.equal(saved.has(profile), true);
+  assert.equal(timeline.getState().creators.filter(creator => creator.profileUrl === profile).length, 1);
+  assert.equal(JSON.parse(localStorage.getItem('imagex_profile_favorites_v1')).some(entry => entry.url === profile), true);
+  assert.equal((await timeline.getState().integrateSourceUrl(profile + '/')).profileFollowed, true);
+  await library.getState().initSync();
+  assert.deepEqual(writes.filter(row => row.url === profile).map(row => row.favorited), [true]);
+
+  // Simulate a client rebuilding its state from disk/server rather than an open profile.
+  library.setState({favorites: []});
+  await library.getState().initSync();
+  assert.equal(timeline.getState().creators.some(creator => creator.profileUrl === profile), true);
+  assert.equal(timeline.getState().toggleFollowCreator(
+    timeline.getState().creators.find(creator => creator.profileUrl === profile)
+  ), true);
+  await library.getState().initSync();
+  assert.equal(saved.has(profile), false);
+  assert.equal(timeline.getState().creators.some(creator => creator.profileUrl === profile), false);
 });

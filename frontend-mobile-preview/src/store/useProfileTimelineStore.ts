@@ -1483,6 +1483,19 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
             ? String(data.integration.targetUrl || rawUrl)
             : null,
       };
+      if (result.targetProfileUrl) {
+        subscribeToSavedCreators();
+        result.profileFollowed = Boolean(engagementSourceUrl(result.targetProfileUrl)) &&
+          useProfileDirectoryLibraryStore.getState().setFavorite({
+            kind: 'profile',
+            url: result.targetProfileUrl,
+            name: result.integration?.suggestedHandle || null,
+            imageUrl: null,
+            source: result.integration?.sourceId,
+          }, true);
+        // A favorite already on disk is a no-op; reconcile that case as well.
+        if (result.profileFollowed) reconcileSavedCreators();
+      }
       set({
         integratedSources: sources,
         integratedSourcesStatus: 'loaded',

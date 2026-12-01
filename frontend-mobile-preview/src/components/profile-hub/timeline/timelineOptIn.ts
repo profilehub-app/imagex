@@ -42,6 +42,8 @@ export interface IntegrateUrlResult {
   sources: IntegratedSourceRecord[];
   /** Present when level === 'profile' and the app can immediately open or scan the target URL. */
   targetProfileUrl?: string | null;
+  /** Local follow was accepted by the persisted profile collection. */
+  profileFollowed?: boolean;
 }
 
 export interface DeriveActiveSourcesInput {
