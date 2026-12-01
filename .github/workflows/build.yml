@@ -26,6 +26,24 @@ jobs:
         with:
           node-version: '20'
 
+      - name: Set up Windows FFprobe compiler
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-nasm make curl tar xz
+
+      - name: Build FFprobe and prepare corresponding source
+        shell: msys2 {0}
+        run: bash scripts/build_release_ffprobe.sh "$(cygpath -u "$RUNNER_TEMP")/imagex-ffprobe"
+
+      - name: Stage FFprobe and source for release
+        shell: pwsh
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP 'imagex-ffprobe'
+          $runtime = Join-Path $base 'runtime'
+          "IMAGEX_RELEASE_FFPROBE_DIR=$runtime" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Compress-Archive -Path (Join-Path $base 'source-distribution/*') -DestinationPath FFprobe-Source.zip
+
       - name: Compilar Frontend (Vite)
         env:
           VITE_SENTRY_DSN: ${{ vars.VITE_SENTRY_DSN }}
@@ -177,5 +195,6 @@ jobs:
             dist/IMAGEX.exe
             IMAGEX-Windows.zip
             IMAGEX-Windows-Offline.zip
+            FFprobe-Source.zip
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -15,6 +15,7 @@ ARCHIVE_NAME = f"{ARCHIVE_ROOT}.zip"
 ARCHIVE_SHA256 = "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba"
 DOWNLOAD_URL = f"https://github.com/GyanD/codexffmpeg/releases/download/{VERSION}/{ARCHIVE_NAME}"
 SOURCE_URL = "https://github.com/FFmpeg/FFmpeg/tree/n9.0.2"
+STAGED_FILES = ("ffprobe.exe", "LICENSE", "NOTICE.txt")
 
 
 def archive_is_valid(path: Path) -> bool:
@@ -25,6 +26,15 @@ def archive_is_valid(path: Path) -> bool:
 
 
 def stage(destination: Path) -> None:
+    release_runtime = os.environ.get("IMAGEX_RELEASE_FFPROBE_DIR")
+    if release_runtime:
+        for name in STAGED_FILES:
+            shutil.copyfile(Path(release_runtime) / name, destination / name)
+        return
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        raise RuntimeError("Public Windows builds require the release FFprobe and its source archive.")
+    # Local-only convenience build. The public workflow must use its own
+    # reproducible, separately licensed FFprobe above.
     local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
     cache = local / "IMAGEX" / "build-tools"
     cache.mkdir(parents=True, exist_ok=True)
