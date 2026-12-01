@@ -4,6 +4,9 @@ from PyInstaller.utils.hooks import collect_all, get_package_paths
 import os
 import importlib
 from pathlib import Path
+import runpy
+import sys
+from tempfile import TemporaryDirectory
 
 # Fail the build rather than ship an executable missing the optional scanner runtime.
 for _module in ('numpy', 'onnxruntime', 'PIL.Image'):
@@ -23,6 +26,15 @@ if os.path.basename(_DEFAULT_CONNECTORS) != 'connectors.defaults.json':
     raise SystemExit('The prepared distribution defaults have an unexpected filename.')
 datas.append((_DEFAULT_CONNECTORS, 'config'))
 binaries = []
+runtime_hooks = []
+if sys.platform == "win32":
+    _probe_stage = TemporaryDirectory(prefix="imagex-ffprobe-build-")
+    _probe_dir = Path(_probe_stage.name)
+    _scripts = Path(SPECPATH) / "scripts"
+    runpy.run_path(str(_scripts / "stage_windows_ffprobe.py"))["stage"](_probe_dir)
+    # Keep the verified standalone tool byte-for-byte; it is not a linked DLL.
+    datas.extend((str(_probe_dir / name), "media-tools") for name in ("ffprobe.exe", "LICENSE", "NOTICE.txt"))
+    runtime_hooks.append(str(_scripts / "pyinstaller_ffprobe_hook.py"))
 hiddenimports = ['uvicorn.logging', 'uvicorn.loops.auto', 'uvicorn.protocols.http.auto', 'uvicorn.lifespan.on', 'numpy', 'onnxruntime', 'PIL.Image']
 tmp_ret = collect_all('src')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
@@ -62,7 +74,7 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
+    runtime_hooks=runtime_hooks,
     excludes=['torch', 'torchvision', 'torchaudio', 'scipy', 'matplotlib', 'sympy', 'numba', 'llvmlite', 'tensorboard'],
     noarchive=False,
     optimize=0,

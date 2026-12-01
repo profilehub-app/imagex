@@ -134,6 +134,10 @@ jobs:
         shell: pwsh
         run: ./scripts/check_packaged_visual_runtime.ps1 -Executable dist/IMAGEX.exe
 
+      - name: Verify packaged FFprobe (standard)
+        shell: pwsh
+        run: ./scripts/check_packaged_video_probe.ps1 -Executable dist/IMAGEX.exe
+
       - name: Montar pacote offline opcional
         env:
           IMAGEX_OFFLINE_BUILD: "1"
@@ -157,6 +161,7 @@ jobs:
             throw "Offline Chromium check failed: $($result.error)"
           }
           ./scripts/check_packaged_visual_runtime.ps1 -Executable dist-offline/IMAGEX.exe
+          ./scripts/check_packaged_video_probe.ps1 -Executable dist-offline/IMAGEX.exe
           Compress-Archive -Path "dist-offline/IMAGEX.exe" -DestinationPath IMAGEX-Windows-Offline.zip
 
       - name: Compactar para ZIP

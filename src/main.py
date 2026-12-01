@@ -108,7 +108,33 @@ def main():
     parser.add_argument("--llm-base", type=str, default="http://localhost:11434/v1", help="Local LLM API base URL")
 
     parser.add_argument("--check-chromium", metavar="RESULT_FILE", help=argparse.SUPPRESS)
+    parser.add_argument("--check-video-probe", nargs=2, metavar=("VIDEO", "RESULT_FILE"), help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.check_video_probe:
+        import json
+        from pathlib import Path
+        import shutil
+        import subprocess
+        from src.server.video_service import probe_video_file
+
+        video, output = args.check_video_probe
+        tool = shutil.which("ffprobe")
+        bundled = bool(tool and getattr(sys, "frozen", False)
+                       and Path(tool).resolve() == (Path(sys._MEIPASS) / "media-tools" / "ffprobe.exe").resolve())
+        result = {"bundled": bundled}
+        try:
+            if not bundled:
+                raise RuntimeError("FFprobe did not resolve to the bundled tool.")
+            subprocess.run(
+                [tool, "-v", "error", "-show_streams", video], check=True, capture_output=True,
+                timeout=8, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            result.update(probe_video_file(video))
+        except Exception as exc:
+            result["error"] = str(exc)
+        Path(output).write_text(json.dumps(result), encoding="utf-8")
+        raise SystemExit(0 if result.get("duration_seconds", 0) > 0 and result.get("width", 0) > 0 else 1)
+
     if args.check_chromium:
         from pathlib import Path
         import json
