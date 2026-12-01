@@ -7,6 +7,8 @@
 - **Vídeos sem resolução informada:** a Timeline consegue usar um vídeo progressivo identificado na página mesmo quando a origem não informa sua altura. A reprodução não cria uma opção de qualidade fictícia.
 - **Renovação de reprodução:** o player pode recuperar um endereço de vídeo expirado e apresenta falha quando não há um novo endereço disponível.
 - **Descoberta por URL:** instalações limpas podem adicionar uma fonte pelo fluxo de integração. Uma capacidade que precisa de uma origem configurada deixa de ser apresentada quando ela não está disponível.
+- **Fechamento no Windows:** o pedido de confirmação de fechamento é encaminhado sem bloquear a janela durante a comunicação com a interface.
+- **Exibição no celular:** ajustes na área visível e na barra de status melhoram a apresentação em dispositivos móveis.
 
 ### Modo Seguro e distribuição
 
@@ -23,6 +25,8 @@
 - **Videos without a reported resolution:** the Timeline can play a progressive video found on a page even when its height is unavailable, without creating a fictitious quality option.
 - **Playback renewal:** the player can recover an expired video address and reports failure when no replacement is available.
 - **URL discovery:** clean installations can add a source through the integration flow. A capability that needs a configured origin is no longer offered when that origin is unavailable.
+- **Closing on Windows:** the close confirmation request no longer blocks the window while communicating with the interface.
+- **Mobile display:** viewport and status bar adjustments improve presentation on mobile devices.
 
 ### Safe Mode and distribution
 

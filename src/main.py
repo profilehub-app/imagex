@@ -464,6 +464,12 @@ def main():
             if sys.platform == "win32":
                 tray_manager.start()
 
+            def _request_desktop_close_choice():
+                try:
+                    win.evaluate_js("window.dispatchEvent(new CustomEvent('imagex:desktop-close-requested'))")
+                except Exception:
+                    _quit_desktop_app()
+
             def _on_window_closing():
                 if force_quit["value"] or sys.platform != "win32":
                     tray_manager.stop()
@@ -475,12 +481,10 @@ def main():
                 if behavior == "minimize_to_tray":
                     threading.Thread(target=_hide_desktop_to_tray, daemon=True).start()
                     return False
-                try:
-                    win.evaluate_js("window.dispatchEvent(new CustomEvent('imagex:desktop-close-requested'))")
-                    return False
-                except Exception:
-                    tray_manager.stop()
-                    return True
+                # WebView2 completes JavaScript calls on the Windows UI thread.
+                # Return from the native close event before waiting for that result.
+                threading.Thread(target=_request_desktop_close_choice, daemon=True).start()
+                return False
 
             win.events.closing += _on_window_closing
 
