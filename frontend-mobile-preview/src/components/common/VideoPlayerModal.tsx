@@ -404,6 +404,9 @@ export const VideoPlayerModal: React.FC = () => {
                 setCustomStreamUrl(renewedUrl);
                 setEffectiveQuality(top.height);
               }
+            } else if (typeof data.progressive_stream_url === 'string' && data.progressive_stream_url) {
+              renewedUrl = data.progressive_stream_url;
+              setCustomStreamUrl(renewedUrl);
             }
           }
         } catch (e) {
@@ -424,7 +427,7 @@ export const VideoPlayerModal: React.FC = () => {
       }
 
       setUseProxy(true);
-      return effectiveStreamUrl || null;
+      return null;
     } catch (err) {
       console.warn('Error renewing stream in modal:', err);
       addNotification({

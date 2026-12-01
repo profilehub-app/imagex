@@ -87,7 +87,12 @@ def _normalize_heuristic_text(raw: str) -> str:
     stripped = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
     split = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", stripped)
     split = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", split)
-    return re.sub(r"[/_\-.+|()\[\]{}:;,!?@#$%^&*=~]+", " ", split).strip()
+    # Preserve only complete age markers; other plus signs remain separators.
+    parts = re.split(r"((?<![a-zA-Z0-9])(?:18\+|\+18)(?![a-zA-Z0-9]))", split)
+    return "".join(
+        part if index % 2 else re.sub(r"[/_\-.+|()\[\]{}:;,!?@#$%^&*=~]+", " ", part)
+        for index, part in enumerate(parts)
+    ).strip()
 
 
 def _is_site_root(url: str) -> bool:

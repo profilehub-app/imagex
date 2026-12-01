@@ -252,6 +252,7 @@ async def test_discovery_does_not_follow_redirects_to_another_site(tmp_path: Pat
 async def test_timeline_pasted_link_registers_clean_install_source(tmp_path: Path, monkeypatch):
     from fastapi import FastAPI
     from src.server import timeline_omni_service
+    from src.server.video_portal_engine import browse_video_portal
 
     monkeypatch.setenv("IMAGEX_CONNECTORS_FILE", str(tmp_path / "connectors.local.json"))
     monkeypatch.setenv("IMAGEX_INTEGRATED_SOURCES_FILE", str(tmp_path / "sources.json"))
@@ -262,7 +263,7 @@ async def test_timeline_pasted_link_registers_clean_install_source(tmp_path: Pat
 
     def fetch(request):
         if request.url.path == "/":
-            return httpx.Response(404)
+            return httpx.Response(200, text=VIDEO_PORTAL_ROOT_HTML)
         return httpx.Response(200, text=VIDEO_WATCH_HTML)
 
     async def discover(url):
@@ -286,6 +287,21 @@ async def test_timeline_pasted_link_registers_clean_install_source(tmp_path: Pat
         sources = (await client.get("/api/profile-hub/timeline/integrated-sources")).json()["sources"]
         assert [row["id"] for row in sources] == [row["id"] for row in before] + [data["integration"]["sourceId"]]
 
+    connector_registry.clear_connector_cache()
+    descriptor = connector_registry.get_connector_descriptor(data["integration"]["sourceId"])
+    assert descriptor is not None
+    visited = []
+
+    def browse_fetch(request):
+        visited.append(str(request.url))
+        return httpx.Response(200, text=VIDEO_PORTAL_ROOT_HTML, request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(browse_fetch)) as browser:
+        result = await browse_video_portal(browser, descriptor, "recent")
+    assert visited and all(httpx.URL(url).host == "portal.example" for url in visited)
+    assert result.items
+    assert any("portal.example/video/abc1" in json.dumps(item) for item in result.items)
+
 
 def test_repeated_thumbnail_links_identify_video_without_duration_labels():
     html = "".join(
@@ -298,6 +314,41 @@ def test_repeated_thumbnail_links_identify_video_without_duration_labels():
     assert result is not None
     assert result[0] == "videoPortals"
     assert result[1]["videoCards"]["cardSelector"] == "article.media-card"
+
+
+@pytest.mark.asyncio
+async def test_unconfigured_provider_is_not_advertised_or_queried(tmp_path: Path, monkeypatch):
+    from fastapi import FastAPI
+    from src.server import timeline_omni_service, timeline_search_providers as providers
+
+    class Provider:
+        capabilities = providers.SearchProviderCapabilities(
+            source_id="sample_adapter", display_name="Sample", categories=("videos",), requires_configured_origin=True
+        )
+        async def search(self, *args, **kwargs):
+            pytest.fail("An unconfigured provider must not be queried")
+
+    monkeypatch.setenv("IMAGEX_CONNECTORS_FILE", str(tmp_path / "connectors.local.json"))
+    monkeypatch.setenv("IMAGEX_BUNDLED_CONNECTORS_FILE", str(tmp_path / "missing.json"))
+    connector_registry.clear_connector_cache()
+    providers.register_search_provider(Provider())
+    app = FastAPI()
+    app.include_router(timeline_omni_service.router)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/api/profile-hub/timeline/search-sources")
+            assert "sample_adapter" not in [row["id"] for row in response.json()["sources"]]
+            response = await client.post("/api/profile-hub/timeline/omni-search", json={"query": "sample", "source": "sample_adapter", "category": "videos", "cursors": {"sample_adapter:videos": "next"}})
+            assert response.status_code == 200
+            assert response.json()["posts"] == []
+            config = tmp_path / "connectors.local.json"
+            config.write_text(json.dumps({"videoPortals": [{"id": "sample_adapter", "canonicalOrigin": "https://portal.example", "domains": ["portal.example"]}]}), encoding="utf-8")
+            connector_registry.clear_connector_cache()
+            resolved = next(p for p in timeline_omni_service._available_timeline_search_providers() if p.capabilities.source_id == "sample_adapter")
+            assert isinstance(resolved, providers.VideoPortalSearchProvider)
+            assert providers.search_provider_available(resolved)
+    finally:
+        providers.unregister_search_provider("sample_adapter")
 
 
 def test_video_links_on_another_site_do_not_classify_local_images_as_video():

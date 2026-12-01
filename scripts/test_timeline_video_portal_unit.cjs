@@ -30,6 +30,16 @@ function loadCombinedModules() {
   return mod.exports;
 }
 
+test('generic page requires resolution without adding a zero-height quality', () => {
+  const { model } = loadCombinedModules();
+  const page = 'https://portal.example/watch';
+  const proxiedPage = `/api/proxy-video-stream?url=${encodeURIComponent(page)}`;
+  assert.equal(model.isUnresolvedPageUrl(proxiedPage, page), true);
+  assert.equal(model.isUnresolvedPageUrl('https://portal.example/clip.mp4', page), false);
+  assert.equal(model.isUnresolvedPageUrl('https://portal.example/clip.mp4', 'https://portal.example/clip.mp4'), false);
+  assert.deepEqual(model.normalizeTimelineQualities([{ height: 0, streamUrl: '/clip.mp4' }], page), []);
+});
+
 test('video_portal archetype registers urlHints, accentColor, and video_wall layout', () => {
   const { caps: capsMod } = loadCombinedModules();
 

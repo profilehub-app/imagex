@@ -16,9 +16,12 @@ datas = [
 
 # Only explicitly staged distributable defaults can go into the executable.
 # The editable workstation configuration must never be picked up by a build.
-_DEFAULT_CONNECTORS = os.path.join('config', 'connectors.defaults.json')
-if os.path.isfile(_DEFAULT_CONNECTORS):
-    datas.append((_DEFAULT_CONNECTORS, 'config'))
+_DEFAULT_CONNECTORS = os.environ.get('IMAGEX_PREPARED_CONNECTORS_FILE', '')
+if not _DEFAULT_CONNECTORS or not os.path.isfile(_DEFAULT_CONNECTORS):
+    raise SystemExit('Prepare distribution defaults before running the executable build.')
+if os.path.basename(_DEFAULT_CONNECTORS) != 'connectors.defaults.json':
+    raise SystemExit('The prepared distribution defaults have an unexpected filename.')
+datas.append((_DEFAULT_CONNECTORS, 'config'))
 binaries = []
 hiddenimports = ['uvicorn.logging', 'uvicorn.loops.auto', 'uvicorn.protocols.http.auto', 'uvicorn.lifespan.on', 'numpy', 'onnxruntime', 'PIL.Image']
 tmp_ret = collect_all('src')

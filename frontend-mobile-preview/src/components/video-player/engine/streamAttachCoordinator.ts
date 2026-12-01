@@ -26,6 +26,7 @@ import {
 import {
   buildTimelineStreamUrl,
   isWatchPageOnlyUrl,
+  isUnresolvedPageUrl,
   normalizeTimelineQualities,
 } from '../../profile-hub/timeline/timelineModel';
 
@@ -905,6 +906,7 @@ export interface PlaybackIntentState {
 export interface StreamQualitiesResolution {
   qualities: StreamQualityCandidate[];
   masterHls?: string;
+  progressiveStream?: string;
   diagnostic?: PlaybackDiagnostic | null;
 }
 
@@ -1367,6 +1369,7 @@ function createFailureHandler(
           if (fresh) {
             if (fresh.diagnostic && (fresh.diagnostic.code !== 'unknown' || !sessionState.diagnostic)) sessionState.diagnostic = fresh.diagnostic;
             renewedCandidate = applyRenewalResolution({
+              streamUrl: fresh.progressiveStream,
               masterHls: fresh.masterHls,
               qualities: fresh.qualities,
               sessionState,
@@ -1534,7 +1537,7 @@ async function resolveInitialWatchStream(
   }
 
   const needsInitialWatchResolution =
-    (sourceType === 'youtube' || isWatchPageOnlyUrl(effectiveStream || sourceUrl)) &&
+    (isWatchPageOnlyUrl(sourceUrl) || isUnresolvedPageUrl(effectiveStream || sourceUrl, sourceUrl)) &&
     !effectiveMasterHls &&
     sessionState.qualities.length === 0;
 
@@ -1572,6 +1575,8 @@ async function resolveInitialWatchStream(
         if (pref?.streamUrl) {
           effectiveStream = pref.streamUrl;
         }
+      } else if (fresh.progressiveStream && !isUrlInFailedSet(fresh.progressiveStream, postFetchFailed)) {
+        effectiveStream = fresh.progressiveStream;
       }
       if (fresh.qualities.length > 0 || fresh.masterHls) {
         onQualitiesUpdated?.(sessionState.qualities, effectiveMasterHls);
@@ -1580,7 +1585,7 @@ async function resolveInitialWatchStream(
     if (
       !effectiveMasterHls &&
       sessionState.qualities.length === 0 &&
-      isWatchPageOnlyUrl(effectiveStream)
+      isUnresolvedPageUrl(effectiveStream, sourceUrl)
     ) {
       markPlaybackFailed('stream_unavailable');
       return {

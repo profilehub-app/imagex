@@ -39,6 +39,7 @@ import {
   buildTimelineStreamUrl,
   isHlsStreamUrl,
   isWatchPageOnlyUrl,
+  isUnresolvedPageUrl,
   normalizeTimelineQualities,
   resolveCreatorHandle,
   resolveTimelinePlatform,
@@ -76,7 +77,7 @@ const useIsomorphicLayoutEffect =
 // A stalled origin must expose recovery instead of leaving an endless spinner.
 const PLAYBACK_STARTUP_TIMEOUT_MS = 20_000;
 const SAVE_CONFIRM_ANIMATION_TIMEOUT_MS = 600;
-type FreshTimelineStreams = { qualities: TimelineVideoQuality[]; masterHls?: string; diagnostic?: PlaybackDiagnostic | null };
+type FreshTimelineStreams = { qualities: TimelineVideoQuality[]; masterHls?: string; progressiveStream?: string; diagnostic?: PlaybackDiagnostic | null };
 
 export interface TimelinePlaybackHandoff {
   currentTime: number;
@@ -478,7 +479,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
   const renewalInFlightRef = useRef(false);
   const qualitiesFetchedRef = useRef(false);
   const failedUrlsRef = useRef<Set<string>>(new Set());
-  const qualitiesRequestRef = useRef<{ controller: AbortController; promise: Promise<FreshTimelineStreams | null> } | null>(null);
+  const qualitiesRequestRef = useRef<{ controller: AbortController; generation: number; promise: Promise<FreshTimelineStreams | null> } | null>(null);
   const pendingMetadataCleanupRef = useRef<(() => void) | null>(null);
   const renewalHandlerRef = useRef<(diagnostic?: PlaybackDiagnostic | null) => void>(() => {});
   const playbackDiagnosticRef = useRef<PlaybackDiagnostic | null>(null);
@@ -583,11 +584,14 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
 
   const fetchFreshQualities = useCallback(
     (force = false): Promise<FreshTimelineStreams | null> => {
-      if (qualitiesRequestRef.current) return qualitiesRequestRef.current.promise;
+      if (qualitiesRequestRef.current?.generation === playbackGenerationRef.current) return qualitiesRequestRef.current.promise;
+      qualitiesRequestRef.current?.controller.abort();
+      qualitiesRequestRef.current = null;
       if (qualitiesFetchedRef.current && !force) return Promise.resolve(null);
       const targetUrl = canonicalReferer || post.videoUrl;
       if (!targetUrl) return Promise.resolve(null);
       const controller = new AbortController();
+      const requestGeneration = playbackGenerationRef.current;
       const promise = (async (): Promise<FreshTimelineStreams | null> => { try {
         const res = await fetch(
           `/api/video-stream-qualities?url=${encodeURIComponent(targetUrl)}&referer=${encodeURIComponent(
@@ -601,7 +605,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
         } catch {
           return controller.signal.aborted ? null : { qualities: [], diagnostic: { stage: 'resolution', code: 'unknown' } };
         }
-        if (!mountedRef.current || controller.signal.aborted) return null;
+        if (!mountedRef.current || controller.signal.aborted || requestGeneration !== playbackGenerationRef.current) return null;
         const norm = normalizeTimelineQualities(
           data?.qualities,
           data?.target_page || canonicalReferer
@@ -610,8 +614,10 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
           typeof data?.master_hls_url === 'string' && data.master_hls_url
             ? data.master_hls_url
             : undefined;
+        const progressiveStream = typeof data?.progressive_stream_url === 'string' && data.progressive_stream_url
+          ? data.progressive_stream_url : undefined;
 
-        if (norm.length > 0 || mHls) {
+        if (norm.length > 0 || mHls || progressiveStream) {
           qualitiesFetchedRef.current = true;
           setHasFetchedQualities(true);
         }
@@ -624,15 +630,15 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
         if (!watchPresentation) updatePostStream(post.id, {
           qualities: norm.length > 0 ? norm : undefined,
           masterHlsUrl: mHls,
-          videoUrl: norm[0]?.streamUrl || mHls || post.videoUrl,
+          videoUrl: norm[0]?.streamUrl || mHls || progressiveStream || post.videoUrl,
         });
-        return { qualities: norm, masterHls: mHls, diagnostic: parsePlaybackDiagnostic(data?.diagnostic) || (!norm.length && !mHls ? { stage: 'resolution', code: data?.error || data?.is_hls ? 'unknown' : 'no_formats' } : null) };
+        return { qualities: norm, masterHls: mHls, progressiveStream, diagnostic: parsePlaybackDiagnostic(data?.diagnostic) || (!norm.length && !mHls && !progressiveStream ? { stage: 'resolution', code: data?.error || data?.is_hls ? 'unknown' : 'no_formats' } : null) };
       } catch {
         return controller.signal.aborted ? null : { qualities: [], diagnostic: { stage: 'resolution', code: 'network_error' } };
       } finally {
         if (qualitiesRequestRef.current?.controller === controller) qualitiesRequestRef.current = null;
       } })();
-      qualitiesRequestRef.current = { controller, promise };
+      qualitiesRequestRef.current = { controller, generation: requestGeneration, promise };
       return promise;
     },
     [canonicalReferer, post.videoUrl, post.id, updatePostStream, watchPresentation]
@@ -654,7 +660,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
       let effectiveMasterHls = hlsMaster;
 
       if (
-        (post.source === 'youtube' || isWatchPageOnlyUrl(post.videoUrl)) &&
+        (isWatchPageOnlyUrl(canonicalReferer) || isUnresolvedPageUrl(post.videoUrl || streamToLoad, canonicalReferer)) &&
         !effectiveMasterHls &&
         qualities.length === 0
       ) {
@@ -669,9 +675,11 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
             const pref =
               fresh.qualities.find((q) => q.height === 720) || fresh.qualities[0];
             effectiveStream = pref.streamUrl;
+          } else if (fresh.progressiveStream) {
+            effectiveStream = fresh.progressiveStream;
           }
         }
-        if (!fresh?.masterHls && !fresh?.qualities.length) { markPlaybackFailed(fresh?.diagnostic); return; }
+        if (!fresh?.masterHls && !fresh?.qualities.length && !fresh?.progressiveStream) { markPlaybackFailed(fresh?.diagnostic); return; }
       } else if (!restorePaused && !qualitiesFetchedRef.current) {
         // Background fetch of full quality options without blocking playback
         void fetchFreshQualities(false);
@@ -877,7 +885,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
     const isHls = isHlsStreamUrl(activeStreamUrl) && Hls.isSupported();
     if (isHls) return;
 
-    const shouldPreload = !isPlaying && !playbackError && (isNextInQueue || isCardHovered) && !isWatchPageOnlyUrl(post.videoUrl);
+    const shouldPreload = !isPlaying && !playbackError && (isNextInQueue || isCardHovered) && !isUnresolvedPageUrl(activeStreamUrl, canonicalReferer);
 
     if (shouldPreload) {
       if (!v.getAttribute('src') && !hlsRef.current) {
@@ -889,7 +897,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
         loadedMasterHlsRef.current = undefined;
       }
     }
-  }, [suspended, post.type, post.videoUrl, activeStreamUrl, isPlaying, playbackError, isNextInQueue, isCardHovered, masterHlsUrl]);
+  }, [suspended, post.type, post.videoUrl, activeStreamUrl, canonicalReferer, isPlaying, playbackError, isNextInQueue, isCardHovered, masterHlsUrl]);
 
   useEffect(() => {
     if (suspended) {
@@ -1223,7 +1231,8 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
             masterHlsUrl: freshMaster,
             selectedQuality,
             failedUrls: failedUrlsRef.current,
-          });
+          }) || (fresh?.progressiveStream && !failedUrlsRef.current.has(fresh.progressiveStream)
+            ? { streamUrl: fresh.progressiveStream, masterHls: undefined } : null);
         if (freshCandidate) {
           void attachStreamRef.current(freshCandidate.streamUrl, freshCandidate.masterHls, true);
         } else {

@@ -1337,7 +1337,7 @@ def _infer_extension_from_magic_or_mime(raw_bytes: bytes = b"", content_type: st
     return ".jpg" 
 
 
-APP_VERSION = "5.10.2"
+APP_VERSION = "5.10.3"
 
 
 @app.get("/api/health")
@@ -4021,6 +4021,29 @@ async def get_video_stream_qualities(
             mapped_current_height = qualities_list[0]["height"]
 
         proxied_master_hls = f"/api/proxy-video-stream?url={urllib.parse.quote(master_hls_url)}{ref_param}" if master_hls_url else None
+        progressive_stream_url = None
+        if not qualities_list and not proxied_master_hls:
+            from .progressive_probe import probe_progressive_mp4
+            for fmt in formats:
+                candidate = str(fmt.get("url") or "")
+                parts = urllib.parse.urlsplit(candidate)
+                protocol = str(fmt.get("protocol") or "").lower()
+                if (parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password
+                        or str(fmt.get("ext") or "").lower() != "mp4"
+                        or fmt.get("vcodec") == "none"
+                        or fmt.get("_is_dash_mux") or fmt.get("manifest_url")
+                        or protocol not in ("", "http", "https")):
+                    continue
+                safety.assert_url_allowed(candidate, allow_safe_asset_rescue=True)
+                codec = str(fmt.get("vcodec") or "").lower()
+                if codec in ("", "unknown") and not await probe_progressive_mp4(candidate, target_page):
+                    continue
+                # Re-evaluate after the await so a newly enabled policy can veto the result.
+                safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
+                safety.assert_url_allowed(candidate, allow_safe_asset_rescue=True)
+                safety.assert_ytdlp_info_allowed(info or {}, url=target_page)
+                progressive_stream_url = f"/api/proxy-video-stream?url={urllib.parse.quote(candidate)}{ref_param}"
+                break
         result = {
             "is_hls": bool(master_hls_url),
             "master_hls_url": proxied_master_hls,
@@ -4028,7 +4051,9 @@ async def get_video_stream_qualities(
             "qualities": qualities_list,
             "current_height": mapped_current_height or (qualities_list[0]["height"] if qualities_list else None)
         }
-        if not qualities_list and not proxied_master_hls:
+        if progressive_stream_url:
+            result["progressive_stream_url"] = progressive_stream_url
+        if not qualities_list and not proxied_master_hls and not progressive_stream_url:
             portal_fallback = await _resolve_video_portal_stream_fallback(target_page)
             if portal_fallback is not None:
                 _qualities_cache[cache_key] = (now, portal_fallback)
@@ -4036,6 +4061,9 @@ async def get_video_stream_qualities(
             result["diagnostic"] = {"stage": "resolution", "code": "no_formats"}
         _qualities_cache[cache_key] = (now, result)
         return Response(content=json.dumps(result), media_type="application/json", headers=cors_headers)
+    except SafeModeBlockedError:
+        # An explicit policy veto must never be treated as an extraction failure.
+        raise
     except Exception as exc:
         if target_page:
             try:

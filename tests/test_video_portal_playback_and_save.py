@@ -108,3 +108,181 @@ def test_server_qualities_endpoint_uses_generic_stream_fallback(tmp_path, monkey
     assert body["is_hls"] is True
     assert "master.m3u8" in (body["master_hls_url"] or "")
     assert [q["height"] for q in body["qualities"]] == [720, 360]
+
+
+def test_quality_metadata_veto_does_not_fall_back(monkeypatch):
+    from src.server import server
+
+    class Safety:
+        def assert_url_allowed(self, *args, **kwargs):
+            pass
+
+        def is_enabled(self):
+            return True
+
+        def get_revision(self):
+            return 0
+
+        def assert_ytdlp_info_allowed(self, *args, **kwargs):
+            raise server.SafeModeBlockedError("test_veto")
+
+    async def extract(*args):
+        return {"id": "test", "formats": []}
+
+    async def fallback(_):
+        pytest.fail("A safety veto must not invoke the fallback")
+
+    monkeypatch.setattr(server, "get_content_safety_service", lambda: Safety())
+    monkeypatch.setattr(server, "_get_video_download_headers", lambda *args: {})
+    monkeypatch.setattr(server, "_resolve_video_portal_stream_fallback", fallback)
+    monkeypatch.setattr(server.asyncio, "to_thread", extract)
+    server._qualities_cache.clear()
+    response = TestClient(server.app).get(
+        "/api/video-stream-qualities", params={"url": "https://portal.example/watch"}
+    )
+    assert response.status_code == 403
+    assert response.json()["detail"]["reason"] == "test_veto"
+
+
+@pytest.mark.parametrize("fmt,accepted", [
+    ({"url": "https://portal.example/clip.mp4", "ext": "mp4"}, True),
+    ({"url": "https://portal.example/clip.mp4", "ext": "mp4", "vcodec": "none"}, False),
+    ({"url": "https://portal.example/clip.mp4", "ext": "mp4", "protocol": "http_dash_segments"}, False),
+    ({"url": "https://portal.example/clip.jpg", "ext": "jpg"}, False),
+    ({"url": "file:///clip.mp4", "ext": "mp4"}, False),
+])
+def test_unknown_height_progressive_contract(monkeypatch, fmt, accepted):
+    from src.server import progressive_probe, server
+
+    class Safety:
+        def assert_url_allowed(self, *args, **kwargs): pass
+        def assert_ytdlp_info_allowed(self, *args, **kwargs): pass
+        def is_enabled(self): return False
+        def get_revision(self): return 0
+
+    async def extract(*args): return {"id": "test", "formats": [fmt]}
+
+    async def probe(*args): return True
+    async def no_fallback(*args): return None
+    monkeypatch.setattr(server, "get_content_safety_service", lambda: Safety())
+    monkeypatch.setattr(server, "_get_video_download_headers", lambda *args: {})
+    monkeypatch.setattr(server, "_resolve_video_portal_stream_fallback", no_fallback)
+    monkeypatch.setattr(progressive_probe, "probe_progressive_mp4", probe)
+    monkeypatch.setattr(server.asyncio, "to_thread", extract)
+    server._qualities_cache.clear()
+    response = TestClient(server.app).get("/api/video-stream-qualities", params={"url": "https://portal.example/watch"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["qualities"] == []
+    assert bool(body.get("progressive_stream_url")) is accepted
+    if accepted:
+        assert "clip.mp4" in body["progressive_stream_url"]
+
+
+def test_probe_requires_video_track_in_mp4():
+    from src.server.progressive_probe import _has_mp4_video
+    def box(kind, body):
+        return (len(body) + 8).to_bytes(4, "big") + kind + body
+    def fixture(handler):
+        return box(b"ftyp", b"isom" + b"\x00" * 8) + box(b"moov", box(b"trak", box(b"mdia", box(b"hdlr", b"\x00" * 8 + handler))))
+    assert _has_mp4_video(fixture(b"vide"))
+    assert not _has_mp4_video(fixture(b"soun"))
+    assert not _has_mp4_video(b"<html>not media</html>")
+
+
+def test_unknown_height_mp4_proxy_range_and_decode(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from src.server import progressive_probe, server
+    from src.server.content_safety_service import ContentSafetyService
+
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("ffmpeg is not available")
+    clip = tmp_path / "clip.mp4"
+    subprocess.run([ffmpeg, "-loglevel", "error", "-f", "lavfi", "-i", "color=size=320x180:rate=10", "-t", "1", "-c:v", "libx264", "-movflags", "+faststart", str(clip)], check=True)
+    payload = clip.read_bytes()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args): pass
+        def do_GET(self):
+            if self.path == "/watch":
+                body = b'<video controls src="/clip.mp4"></video>'
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+            else:
+                body = payload
+                requested = self.headers.get("Range", "")
+                if requested.startswith("bytes=0-"):
+                    end = min(int(requested[8:]), len(body) - 1)
+                    body = body[:end + 1]
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes 0-{end}/{len(payload)}")
+                else:
+                    self.send_response(200)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try: self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError): pass
+
+    origin = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=origin.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{origin.server_port}"
+
+    safety = ContentSafetyService(tmp_path / "safety.json")
+    monkeypatch.setenv("IMAGEX_TEST_ALLOW_LOCALHOST", "1")
+    monkeypatch.setattr(server, "get_content_safety_service", lambda: safety)
+    monkeypatch.setattr(progressive_probe, "get_content_safety_service", lambda: safety)
+    monkeypatch.setattr(server, "_get_video_download_headers", lambda *args: {})
+    server._qualities_cache.clear()
+    try:
+        client = TestClient(server.app)
+        page = base + "/watch"
+        response = client.get("/api/video-stream-qualities", params={"url": page, "referer": page})
+        assert response.status_code == 200
+        stream = response.json()["progressive_stream_url"]
+        partial = client.get(stream, headers={"Range": "bytes=0-127"})
+        assert partial.status_code == 206 and partial.content == payload[:128]
+        complete = client.get(stream)
+        assert complete.status_code == 200 and complete.content == payload
+        received = tmp_path / "received.mp4"
+        received.write_bytes(complete.content)
+        subprocess.run([ffmpeg, "-loglevel", "error", "-i", str(received), "-frames:v", "1", "-f", "null", "-"], check=True)
+    finally:
+        origin.shutdown()
+        origin.server_close()
+        thread.join(timeout=5)
+
+
+def test_progressive_resolution_rechecks_safety_after_probe(monkeypatch):
+    from src.server import progressive_probe, server
+
+    class Safety:
+        enabled = False
+        def assert_url_allowed(self, *args, **kwargs): pass
+        def is_enabled(self): return self.enabled
+        def get_revision(self): return int(self.enabled)
+        def assert_ytdlp_info_allowed(self, *args, **kwargs):
+            if self.enabled:
+                raise server.SafeModeBlockedError("test_veto")
+
+    async def extract(*args):
+        return {"id": "test", "formats": [{"url": "https://portal.example/clip.mp4", "ext": "mp4"}]}
+
+    safety = Safety()
+    async def probe(*args):
+        safety.enabled = True
+        return True
+    monkeypatch.setattr(server, "get_content_safety_service", lambda: safety)
+    monkeypatch.setattr(server, "_get_video_download_headers", lambda *args: {})
+    monkeypatch.setattr(progressive_probe, "probe_progressive_mp4", probe)
+    monkeypatch.setattr(server.asyncio, "to_thread", extract)
+    server._qualities_cache.clear()
+    response = TestClient(server.app).get("/api/video-stream-qualities", params={"url": "https://portal.example/watch"})
+    assert response.status_code == 403
+    assert response.json()["detail"]["reason"] == "test_veto"

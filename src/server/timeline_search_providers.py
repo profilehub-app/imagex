@@ -61,6 +61,7 @@ class SearchProviderCapabilities:
     display_name: str
     categories: tuple[SearchCategory, ...]
     supports_live_connector: bool = False
+    requires_configured_origin: bool = False
 
 
 @dataclass
@@ -136,6 +137,10 @@ def _dynamic_search_providers() -> dict[str, SearchProvider]:
 def list_search_providers() -> tuple[SearchProvider, ...]:
     """Return all currently registered search providers in registration order."""
     return tuple(_dynamic_search_providers().values())
+
+
+def search_provider_available(provider: SearchProvider) -> bool:
+    return not provider.capabilities.requires_configured_origin or get_native_adapter(provider.capabilities.source_id) is not None
 
 
 def get_search_provider(source_id: str) -> SearchProvider | None:
@@ -840,6 +845,7 @@ class PortalGridSearchProvider:
         display_name="PortalGrid",
         categories=("videos", "profiles", "playlists", "albums"),
         supports_live_connector=False,
+        requires_configured_origin=True,
     )
 
     async def search(
@@ -1063,6 +1069,7 @@ class PortalTubeSearchProvider:
         display_name="PortalTube",
         categories=("videos", "profiles", "albums", "gifs"),
         supports_live_connector=False,
+        requires_configured_origin=True,
     )
 
     async def _get_ph(self, client: httpx.AsyncClient, url: str) -> httpx.Response:
@@ -1514,6 +1521,7 @@ class PortalStateSearchProvider:
         display_name="PortalState",
         categories=("videos", "profiles", "albums"),
         supports_live_connector=False,
+        requires_configured_origin=True,
     )
 
     async def search(

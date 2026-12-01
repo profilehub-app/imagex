@@ -59,6 +59,28 @@ def test_platform_flags_and_heuristics_false_positive_discipline():
     assert score_metadata_heuristics(title="Explicit NSFW 18+ gallery")[0] is True
 
 
+@pytest.mark.parametrize("title", ["18+", "+18", "Galeria 18+", "Galeria +18 especial"])
+def test_age_markers_are_explicit_without_visual_scanner(title):
+    assert score_metadata_heuristics(title=title) == (True, "heuristic_explicit")
+
+
+@pytest.mark.parametrize("title", ["18", "Natureza + paisagem", "118+", "+180"])
+def test_age_marker_boundaries_and_neutral_plus(title):
+    assert score_metadata_heuristics(title=title) == (False, "safe")
+
+
+def test_age_marker_video_classification_without_scanner_and_override(tmp_path):
+    svc = ContentSafetyService(tmp_path / "content_safety.json")
+    svc.update_config(policies={"visualClassifierEnabled": False})
+    for title in ("18+", "+18", "Natureza 18+"):
+        verdict = svc.classify_video({"id": "sample", "title": title})
+        assert verdict.is_nsfw is True
+        assert verdict.reason == "heuristic_explicit"
+    assert svc.classify_video({"title": "Paisagem"}).is_nsfw is False
+    svc.set_override("videos", "sample", "sfw")
+    assert svc.classify_video({"id": "sample", "title": "18+"}).is_nsfw is False
+
+
 def test_precedence_and_remote_asset_rescue_and_mixed_non_escalation(tmp_path, monkeypatch):
     svc = ContentSafetyService(tmp_path / "content_safety.json")
     svc.record_learned_domain("portal.example", verdict="nsfw", reason="html_rta_meta")

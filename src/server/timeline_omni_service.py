@@ -65,8 +65,11 @@ from .timeline_search_providers import (
     _parse_vxtwitter_tweet,
     _upgrade_x_avatar,
     clear_search_caches,
-    get_search_provider,
     list_search_providers,
+    search_provider_available,
+    CatalogSearchProvider,
+    ForumSearchProvider,
+    VideoPortalSearchProvider,
 )
 from .profile_hub_workers import (
     _best_yt_thumbnail,
@@ -91,6 +94,22 @@ _RECOMMENDATION_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedD
 
 _CACHE_TTL_SECONDS = 600.0  # 10 minutes
 _MAX_CACHE_ENTRIES = 128
+
+
+def _available_timeline_search_providers():
+    available = []
+    for provider in list_search_providers():
+        if search_provider_available(provider):
+            available.append(provider)
+            continue
+        conn = get_connector_descriptor(provider.capabilities.source_id)
+        if isinstance(conn, CatalogDescriptor):
+            available.append(CatalogSearchProvider(conn))
+        elif isinstance(conn, ForumDescriptor):
+            available.append(ForumSearchProvider(conn))
+        elif isinstance(conn, VideoPortalDescriptor):
+            available.append(VideoPortalSearchProvider(conn))
+    return available
 
 
 def _cache_get(cache: OrderedDict[str, tuple[float, dict[str, Any]]], key: str, ttl: float) -> dict[str, Any] | None:
@@ -562,7 +581,7 @@ async def get_search_sources(integrated_only: bool = Query(default=False)):
     safety = get_content_safety_service()
     safe_locked = safety.is_enabled()
     sources_out = []
-    for provider in list_search_providers():
+    for provider in _available_timeline_search_providers():
         sid = provider.capabilities.source_id.lower()
         if allowed_ids is not None and sid not in allowed_ids:
             continue
@@ -623,7 +642,7 @@ async def omni_search_timeline(req: OmniSearchRequest):
     if target_source != "all":
         safety.assert_source_allowed(target_source)
     target_category = (req.category or "all").strip().lower()
-    providers = list_search_providers()
+    providers = _available_timeline_search_providers()
     if safe_locked:
         providers = [p for p in providers if not safety.classify_source(p.capabilities.source_id.lower()).is_nsfw]
     allowed_ids = get_integrated_source_ids() if req.integrated_only else None
@@ -669,7 +688,7 @@ async def omni_search_timeline(req: OmniSearchRequest):
                 continue
             if target_category != "all" and cat_id != target_category:
                 continue
-            provider = get_search_provider(src_id)
+            provider = next((p for p in providers if p.capabilities.source_id.lower() == src_id), None)
             if provider and cat_id in provider.capabilities.categories:
                 work_items.append((provider, cat_id, str(cur_token)))  # type: ignore[arg-type]
     else:

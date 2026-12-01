@@ -90,6 +90,9 @@ if "%CHOICE%"=="2" (
 
 echo.
 echo [5/5] Building standalone executable with PyInstaller...
+set "IMAGEX_PREPARED_CONNECTORS_FILE=%TEMP%\imagex-build-%RANDOM%-%RANDOM%\connectors.defaults.json"
+python -m scripts.prepare_distribution_connectors --output "%IMAGEX_PREPARED_CONNECTORS_FILE%"
+if errorlevel 1 exit /b 1
 python -m PyInstaller imagex-build.spec --noconfirm
 
 if %errorlevel% neq 0 (

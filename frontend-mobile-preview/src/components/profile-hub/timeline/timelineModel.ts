@@ -527,6 +527,21 @@ export function isWatchPageOnlyUrl(url?: string): boolean {
   );
 }
 
+export function isUnresolvedPageUrl(stream?: string, page?: string): boolean {
+  if (isWatchPageOnlyUrl(stream)) return true;
+  if (!stream || !page) return false;
+  const target = unwrapProxiedVideoUrl(stream).innerUrl || stream;
+  try {
+    const media = new URL(target);
+    const source = new URL(page);
+    media.hash = '';
+    source.hash = '';
+    return media.href === source.href && !/\.(?:mp4|webm|m3u8|mov|m4v)(?:$|[?#])/i.test(media.pathname);
+  } catch {
+    return false;
+  }
+}
+
 export function normalizeTimelineQualities(
   qualities?: TimelineVideoQuality[],
   referer?: string

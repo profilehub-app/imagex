@@ -16,7 +16,7 @@ import {
   type UniversalVideoSource,
   type PlaybackHandoffSnapshot,
 } from './videoPlayerCore';
-import { isWatchPageOnlyUrl } from '../../profile-hub/timeline/timelineModel';
+import { isWatchPageOnlyUrl, isUnresolvedPageUrl } from '../../profile-hub/timeline/timelineModel';
 import { parsePlaybackDiagnostic, type PlaybackDiagnostic } from './playbackDiagnostics';
 import {
   DefaultHlsClass,
@@ -99,6 +99,7 @@ export interface UseUniversalVideoEngineOptions {
   ) => Promise<{
     qualities?: StreamQualityCandidate[];
     master_hls_url?: string;
+    progressive_stream_url?: string;
     masterHlsUrl?: string;
     masterHls?: string;
     target_page?: string;
@@ -889,10 +890,12 @@ export function useUniversalVideoEngine(
           );
           const rawMaster = data.master_hls_url || data.masterHlsUrl || data.masterHls;
           const mHls = typeof rawMaster === 'string' && rawMaster ? rawMaster : undefined;
-          return { qualities: norm, masterHls: mHls, diagnostic: parsePlaybackDiagnostic(data.diagnostic) };
+          const progressiveStream = typeof data.progressive_stream_url === 'string' && data.progressive_stream_url
+            ? data.progressive_stream_url : undefined;
+          return { qualities: norm, masterHls: mHls, progressiveStream, diagnostic: parsePlaybackDiagnostic(data.diagnostic) };
         },
         onApply: (resolved) => {
-          if (resolved.qualities.length > 0 || resolved.masterHls) {
+          if (resolved.qualities.length > 0 || resolved.masterHls || resolved.progressiveStream) {
             qualitiesFetchedRef.current = true;
             updateSourceState((prev) => {
               const nextQualities =
@@ -953,7 +956,7 @@ export function useUniversalVideoEngine(
             if (!fresh) return null;
             const top = fresh.qualities.find((q) => q.height === 720) || fresh.qualities[0];
             return {
-              streamUrl: fresh.masterHls || top?.streamUrl,
+              streamUrl: fresh.masterHls || top?.streamUrl || fresh.progressiveStream,
               masterHls: fresh.masterHls,
               qualities: fresh.qualities,
               diagnostic: fresh.diagnostic,
@@ -1226,8 +1229,8 @@ export function useUniversalVideoEngine(
     if (!video) return;
 
     if (
-      isWatchPageOnlyUrl(activeStreamUrl) ||
-      Boolean(source?.streamUrl && isWatchPageOnlyUrl(source.streamUrl))
+      isUnresolvedPageUrl(activeStreamUrl, canonicalReferer) ||
+      Boolean(source?.streamUrl && isUnresolvedPageUrl(source.streamUrl, canonicalReferer))
     ) {
       return;
     }

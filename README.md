@@ -1,4 +1,4 @@
-# ⚡ IMAGEX v5.10.2
+# ⚡ IMAGEX v5.10.3
 
 Autonomous platform for intelligent extraction, organization, and inspection of web albums and videos in their original maximum resolution. 🚀🔍
 
@@ -11,6 +11,12 @@ Autonomous platform for intelligent extraction, organization, and inspection of 
 The desktop Timeline in v5.9.0 with a sample video, saved creators, and integrated sources.
 
 ---
+
+## What's new in v5.10.3
+
+- **Timeline playback:** play supported progressive video even when its resolution is unavailable, with stream renewal for expired links.
+- **Clean installations:** add a source by URL, with consistent connector preparation for executable builds.
+- **Safe Mode:** restore detection of age markers in the basic filter. [Read the release notes in English and Portuguese](docs/release-notes-v5.10.3.md).
 
 ## What's new in v5.10.2
 

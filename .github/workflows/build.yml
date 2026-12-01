@@ -49,14 +49,22 @@ jobs:
         shell: pwsh
         env:
           IMAGEX_DEFAULT_CONNECTORS_JSON: ${{ secrets.IMAGEX_DEFAULT_CONNECTORS_JSON }}
+          IMAGEX_DEFAULT_CONNECTORS_EXPECTATIONS_JSON: ${{ secrets.IMAGEX_DEFAULT_CONNECTORS_EXPECTATIONS_JSON }}
+          IMAGEX_DISTRIBUTION_DEFAULTS_MODE: ${{ vars.IMAGEX_DISTRIBUTION_DEFAULTS_MODE }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:IMAGEX_DEFAULT_CONNECTORS_JSON)) {
-            Write-Host "No distributable default connectors configured; runtime discovery remains available."
-            exit 0
+          if ([string]::IsNullOrWhiteSpace($env:IMAGEX_DISTRIBUTION_DEFAULTS_MODE)) {
+            $env:IMAGEX_DEFAULT_CONNECTORS_JSON = ''
+            $env:IMAGEX_DEFAULT_CONNECTORS_EXPECTATIONS_JSON = ''
+            Write-Host 'Building with URL discovery and no preconfigured sources.'
+          } elseif ($env:IMAGEX_DISTRIBUTION_DEFAULTS_MODE -ne 'approved') {
+            throw 'Invalid distribution defaults mode.'
+          } elseif ([string]::IsNullOrWhiteSpace($env:IMAGEX_DEFAULT_CONNECTORS_JSON) -or [string]::IsNullOrWhiteSpace($env:IMAGEX_DEFAULT_CONNECTORS_EXPECTATIONS_JSON)) {
+            throw 'Approved distribution defaults and expectations are both required.'
           }
-          $null = $env:IMAGEX_DEFAULT_CONNECTORS_JSON | ConvertFrom-Json
-          New-Item -ItemType Directory -Force -Path config | Out-Null
-          [System.IO.File]::WriteAllText("config/connectors.defaults.json", $env:IMAGEX_DEFAULT_CONNECTORS_JSON, (New-Object System.Text.UTF8Encoding $false))
+          $prepared = Join-Path $env:RUNNER_TEMP 'imagex-distribution/connectors.defaults.json'
+          python -m scripts.prepare_distribution_connectors --output $prepared
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "IMAGEX_PREPARED_CONNECTORS_FILE=$prepared" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Gerar Executável com PyInstaller
         run: |

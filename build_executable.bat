@@ -27,6 +27,9 @@ if errorlevel 1 goto :error
 
 echo.
 echo [3/3] Generating executable with PyInstaller...
+set "IMAGEX_PREPARED_CONNECTORS_FILE=%TEMP%\imagex-build-%RANDOM%-%RANDOM%\connectors.defaults.json"
+python -m scripts.prepare_distribution_connectors --output "%IMAGEX_PREPARED_CONNECTORS_FILE%"
+if errorlevel 1 goto :error
 python -m PyInstaller imagex-build.spec --noconfirm
 if errorlevel 1 goto :error
 
