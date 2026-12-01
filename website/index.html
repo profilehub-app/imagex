@@ -7,7 +7,7 @@
   <meta name="description" content="IMAGEX — Private local media timeline, Smart Shorts climax detection, and 0 MB Web Stream for Windows and mobile Wi-Fi.">
   <title>IMAGEX — Private Local Media Timeline, Smart Shorts &amp; Web Stream</title>
   <link rel="icon" href="./assets/app-icon.png" type="image/png">
-  <link rel="stylesheet" href="./styles.css?v=first-launch-tips">
+  <link rel="stylesheet" href="./styles.css?v=release-guides-1">
 </head>
 <body>
   <header class="site-header">
@@ -53,6 +53,10 @@
             <a id="hero-source-btn" class="btn btn-secondary" href="https://github.com/profilehub-app/imagex" target="_blank" rel="noopener noreferrer" data-i18n="ctaSource">View Source on GitHub</a>
           </div>
           <p id="download-meta-text" class="download-meta" data-i18n="ctaDownloadMetaFallback">Latest GitHub Release • Portable ZIP</p>
+          <div class="hero-guide-links">
+            <a class="inline-link" href="#whats-new" data-i18n="navRelease">What’s new</a>
+            <a class="inline-link" href="#quick-guides" data-i18n="navGuides">Quick guides</a>
+          </div>
         </div>
 
         <aside class="preview-shell" aria-label="Interactive product preview">
@@ -192,6 +196,82 @@
       </div>
     </section>
 
+    <section id="whats-new" class="section" aria-labelledby="release-highlights-title">
+      <div class="container">
+        <div class="release-feature">
+          <header class="section-header">
+            <span class="eyebrow" data-i18n="releaseKicker">Release notes</span>
+            <h2 id="release-highlights-title" data-i18n="releaseHeading">What’s new in ImageX v5.10.5</h2>
+            <p data-i18n="releaseIntro">Two everyday fixes: a video library that fits your phone and Windows packages that can read video details out of the box.</p>
+          </header>
+          <div class="release-cards">
+            <article class="card">
+              <h3 data-i18n="releaseMobileTitle">Video library fits the phone</h3>
+              <p data-i18n="releaseMobileBody">Fixed unintended sideways scrolling in the mobile video library so you can browse without dragging the page back into place.</p>
+            </article>
+            <article class="card">
+              <h3 data-i18n="releaseProbeTitle">Video details without extra setup</h3>
+              <p data-i18n="releaseProbeBody">FFprobe is now bundled with the Windows builds. ImageX can read video duration, resolution, and frame rate without a separate installation.</p>
+            </article>
+          </div>
+          <p><a class="inline-link" href="https://github.com/profilehub-app/imagex/releases/tag/v5.10.5" data-i18n="releaseLink">Read the v5.10.5 release notes</a></p>
+        </div>
+      </div>
+    </section>
+
+    <section id="quick-guides" class="section" aria-labelledby="quick-guides-title">
+      <div class="container">
+        <header class="section-header">
+          <h2 id="quick-guides-title" data-i18n="guidesHeading">Quick guides</h2>
+          <p data-i18n="guidesIntro">Start on your PC, open the same library on your phone, or get straight to the Timeline.</p>
+        </header>
+        <div class="guide-cards">
+          <article class="card" id="guide-windows">
+            <h3 data-i18n="guideWindowsTitle">Start on Windows</h3>
+            <ol>
+              <li data-i18n="guideWindowsOne">Download the Windows ZIP, extract it, and open IMAGEX.exe.</li>
+              <li data-i18n="guideWindowsTwo">If Chromium needs to be set up, let the first download finish. The offline ZIP already includes it.</li>
+            </ol>
+            <a class="inline-link" href="#install" data-i18n="guideWindowsLink">Download and first-launch tips</a>
+          </article>
+          <article class="card" id="guide-phone">
+            <h3 data-i18n="guidePhoneTitle">Open on iPhone or Android</h3>
+            <ol>
+              <li data-i18n="guidePhoneOne">Keep ImageX running on your PC and connect your phone to the same trusted Wi-Fi network.</li>
+              <li data-i18n="guidePhoneTwo">Open your PC’s local ImageX address in Safari on iPhone or Chrome on Android. To find it, run ipconfig on Windows and find the IPv4 address for the active connection. Do not use localhost on your phone.</li>
+            </ol>
+            <p><span data-i18n="guidePhoneExample">Example format (use your PC’s actual address):</span> <code>http://192.168.1.20:8100</code></p>
+            <p data-i18n="guidePhoneShortcut">For faster access, use Add to Home Screen in Safari’s Share menu. On Chrome for Android, open the menu and look for the shortcut option.</p>
+          </article>
+          <article class="card" id="guide-background">
+            <h3 data-i18n="guideTrayTitle">Keep it running on Windows</h3>
+            <ol>
+              <li data-i18n="guideTrayOne">When you close the window, select Keep running in background if prompted, or choose that behavior in Settings.</li>
+              <li data-i18n="guideTrayTwo">Use the ImageX icon in the Windows notification area to reopen the window. Leave the PC awake while you browse from your phone.</li>
+            </ol>
+          </article>
+          <article class="card" id="guide-timeline">
+            <h3 data-i18n="guideTimelineTitle">Build your Timeline</h3>
+            <ol>
+              <li data-i18n="guideTimelineOne">Open Timeline, then add a supported link from Sources or use Add first source by link if the feed is empty.</li>
+              <li data-i18n="guideTimelineTwo">Use the source and media filters to narrow the feed. Start with one source so it’s easy to see what was added.</li>
+            </ol>
+            <a class="inline-link" href="#timeline-preview" data-i18n="guideTimelineLink">See the real desktop Timeline</a>
+          </article>
+        </div>
+        <figure class="card guide-capture">
+          <figcaption>
+            <h3 data-i18n="guideCaptureTitle">Your first source on mobile</h3>
+            <p data-i18n="guideCaptureBody">A close-up from the real v5.10.5 app on a fresh setup. Tap Add first source by link to start filling your Timeline.</p>
+          </figcaption>
+          <a class="timeline-screenshot-link" href="./assets/timeline-mobile-first-source.webp" aria-labelledby="mobile-capture-link">
+            <img class="timeline-screenshot" src="./assets/timeline-mobile-first-source.webp" width="780" height="604" alt="" loading="lazy" decoding="async">
+            <span id="mobile-capture-link" class="inline-link" data-i18n="guideCaptureLink">Open the mobile screenshot</span>
+          </a>
+        </figure>
+      </div>
+    </section>
+
     <section id="community" class="section">
       <div class="container">
         <div class="community-box">
@@ -229,6 +309,6 @@
   </footer>
 
   <script src="./config.js"></script>
-  <script type="module" src="./app.js?v=first-launch-tips"></script>
+  <script type="module" src="./app.js?v=release-guides-1"></script>
 </body>
 </html>
