@@ -285,3 +285,65 @@ async def download_video_resilient(
             except Exception:
                 pass
         raise RuntimeError("Downloaded video file is invalid or empty.")
+
+
+def download_public_youtube_audio(video_id, staging, *, cancelled):
+    """Use the existing media engine, in public audio-only mode, in private staging."""
+    from pathlib import Path
+    import yt_dlp
+
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        raise ValueError("Invalid YouTube video ID")
+    if cancelled():
+        raise RuntimeError("Audio download cancelled")
+    started = time.monotonic()
+    size_limit = 100 * 1024 * 1024
+
+    def progress(status):
+        if (cancelled() or time.monotonic() - started > 120
+                or (status.get("downloaded_bytes") or 0) > size_limit):
+            raise RuntimeError("Audio download stopped")
+
+    with yt_dlp.YoutubeDL({
+        "quiet": True, "no_warnings": True, "noplaylist": True, "cachedir": False,
+        "format": "bestaudio[ext=m4a]/bestaudio[ext=webm]",
+        "outtmpl": str(Path(staging) / "source.%(ext)s"),
+        "progress_hooks": [progress], "socket_timeout": 8, "retries": 0,
+        "fragment_retries": 0, "extractor_retries": 0, "max_filesize": size_limit,
+        "skip_unavailable_fragments": False,
+    }) as downloader:
+        info = downloader.extract_info("https://www.youtube.com/watch?v=" + video_id, download=True)
+        if cancelled() or not isinstance(info, dict) or info.get("id") != video_id:
+            raise RuntimeError("Audio download stopped or did not match")
+        path = Path(downloader.prepare_filename(info))
+        if (path.parent.resolve() != Path(staging).resolve() or path.is_symlink() or not path.is_file()
+                or not 0 < path.stat().st_size <= size_limit):
+            raise RuntimeError("No complete local audio")
+    return path, _youtube_music_tags(info), str(info.get("title") or video_id)
+
+
+def _youtube_music_tags(info: dict) -> dict:
+    """Only music-specific fields; upload dates and playlist positions are not tags."""
+    from datetime import date
+    tags = {}
+    for key, source in (("title", "track"), ("artist", "artist"), ("album", "album"),
+                        ("album_artist", "album_artist"), ("isrc", "isrc")):
+        value = info.get(source)
+        if isinstance(value, str) and value.strip():
+            tags[key] = "".join(c for c in value if c.isprintable()).strip()[:300]
+    raw_date = info.get("release_date")
+    if isinstance(raw_date, str) and re.fullmatch(r"[0-9]{8}", raw_date):
+        try:
+            tags["release_date"] = date(
+                int(raw_date[:4]), int(raw_date[4:6]), int(raw_date[6:])).isoformat()
+        except ValueError:
+            pass
+    if "release_date" not in tags:
+        year = info.get("release_year")
+        if type(year) is int and 1000 <= year <= 9999:
+            tags["release_date"] = str(year)
+    for field in ("track_number", "disc_number"):
+        number = info.get(field)
+        if type(number) is int and 1 <= number <= 9999:
+            tags[field] = number
+    return tags

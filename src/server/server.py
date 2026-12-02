@@ -12417,6 +12417,36 @@ from .profile_directory_service import router as profile_directory_router
 app.include_router(profile_directory_router)
 from .profile_hub_library import router as profile_hub_library_router
 app.include_router(profile_hub_library_router)
+
+# Off by default; the music router additionally denies non-loopback access.
+if os.getenv("IMAGEX_MUSIC_LAB") == "1":
+    from .music_router import create_music_router
+    from .content_safety_service import get_content_safety_service as _music_safety
+    from src.core.runtime_paths import get_app_base_dir as _music_base_dir
+    from shutil import which as _music_which
+
+    from .resilient_downloader import download_public_youtube_audio, get_ffmpeg_path as _music_ffmpeg_path
+    from .music_sources.youtube import public_playlist_preview
+
+    def _music_downloaded_video(video_id: str) -> tuple[Path, str] | None:
+        video = _assert_video_safe_or_block(video_id, check_trash=True)
+        if not video or not video.get("full_path") or video.get("storage_location") == "stream_url":
+            return None
+        path = Path(video["full_path"])
+        if path.is_symlink() or not path.resolve().is_relative_to(Path(video_service.base_dir).resolve()) or not path.is_file():
+            return None
+        return path, str(video.get("title") or path.stem)
+
+    _music_ffprobe = _music_which("ffprobe")
+    app.include_router(create_music_router(
+        _music_base_dir() / "data" / "music",
+        Path(_music_ffprobe) if _music_ffprobe else None,
+        lambda: _music_safety().is_enabled(),
+        ffmpeg_path=_music_ffmpeg_path,
+        downloaded_video=_music_downloaded_video,
+        youtube_audio=download_public_youtube_audio,
+        youtube_preview_public=public_playlist_preview,
+    ))
 from .social_timeline import SocialTimeline, social_timeline_router
 _social_timeline = SocialTimeline()
 app.include_router(social_timeline_router(_social_timeline))
