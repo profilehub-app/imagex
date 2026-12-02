@@ -124,4 +124,5 @@ def test_v1_catalogue_migrates_without_losing_playlist_or_edits(tmp_path):
     assert current.catalogue()["entries"] == [entry]
     assert current.add_track("local", "1" * 64, title="Metadata from disk") == track
     with sqlite3.connect(path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+        from src.server.music_library import CURRENT_SCHEMA_VERSION
+        assert db.execute("PRAGMA user_version").fetchone()[0] == CURRENT_SCHEMA_VERSION

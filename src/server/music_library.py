@@ -30,6 +30,7 @@ _SOURCE_IDS = {
     "youtube": re.compile(r"[A-Za-z0-9_-]{11}"),
 }
 _APPLICATION_ID = 0x49584D55  # IXMU
+CURRENT_SCHEMA_VERSION = 3
 _TEXT_FIELDS = ("title", "artist", "album", "album_artist", "genre", "release_date")
 _V2_FIELDS = ("album_artist", "genre", "release_date", "lyrics")
 _METADATA = ("title", "artist", "album", "disc_number", "track_number", "duration_ms", *_V2_FIELDS)
@@ -87,6 +88,58 @@ CREATE TABLE IF NOT EXISTS release_tracks (
   disc_number INTEGER NOT NULL DEFAULT 1,
   track_number INTEGER NOT NULL,
   PRIMARY KEY (release_id, disc_number, track_number)
+);
+"""
+_V3_SCHEMA = """
+CREATE TABLE IF NOT EXISTS catalog_aliases (
+  provider TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  external_id TEXT NOT NULL,
+  local_id TEXT NOT NULL,
+  updated_at REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (provider, kind, external_id)
+);
+CREATE INDEX IF NOT EXISTS idx_catalog_aliases_local ON catalog_aliases(local_id);
+CREATE TABLE IF NOT EXISTS import_jobs (
+  job_id TEXT PRIMARY KEY,
+  import_id TEXT NOT NULL,
+  owner_scope TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  source_url TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'queued',
+  revision INTEGER NOT NULL DEFAULT 1,
+  total_hint INTEGER,
+  seen INTEGER NOT NULL DEFAULT 0,
+  enumeration_complete INTEGER NOT NULL DEFAULT 0,
+  next_source_cursor TEXT,
+  retry_after_ts REAL,
+  error_code TEXT,
+  created_at REAL NOT NULL DEFAULT 0,
+  updated_at REAL NOT NULL DEFAULT 0,
+  UNIQUE(owner_scope, request_id)
+);
+CREATE TABLE IF NOT EXISTS import_entries (
+  job_id TEXT NOT NULL REFERENCES import_jobs(job_id) ON DELETE CASCADE,
+  entry_id TEXT NOT NULL,
+  origin_entry_id TEXT,
+  position INTEGER NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'song',
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  match_status TEXT NOT NULL DEFAULT 'pending_match',
+  candidates_json TEXT NOT NULL DEFAULT '[]',
+  selected_ref_json TEXT,
+  updated_at REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (job_id, entry_id)
+);
+CREATE INDEX IF NOT EXISTS idx_import_entries_pos ON import_entries(job_id, position);
+CREATE TABLE IF NOT EXISTS local_music_folders (
+  folder_id TEXT PRIMARY KEY,
+  path TEXT NOT NULL UNIQUE,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  last_scan_at REAL,
+  track_count INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -168,15 +221,24 @@ class MusicLibrary:
                 db.execute("PRAGMA user_version = 1")
             elif owner != _APPLICATION_ID:
                 raise ValueError("Not an ImageX music catalogue")
+            if version > CURRENT_SCHEMA_VERSION:
+                raise ValueError(f"Unsupported music library schema: {version}")
             if version == 1:
                 for field in _V2_FIELDS:
                     db.execute(f"ALTER TABLE tracks ADD COLUMN {field} TEXT NOT NULL DEFAULT ''")
+                version = 2
                 db.execute("PRAGMA user_version = 2")
-            elif version != 2:
-                raise ValueError(f"Unsupported music library schema: {version}")
             for statement in _METADATA_SCHEMA.strip().split(";"):
                 if statement.strip():
                     db.execute(statement)
+            if version == 2:
+                for statement in _V3_SCHEMA.strip().split(";"):
+                    if statement.strip():
+                        db.execute(statement)
+                version = 3
+                db.execute("PRAGMA user_version = 3")
+            elif version != CURRENT_SCHEMA_VERSION:
+                raise ValueError(f"Unsupported music library schema: {version}")
 
     @contextmanager
     def _transaction(self, *, write: bool = True):
@@ -580,3 +642,136 @@ class MusicLibrary:
             ).fetchone()
             release_id = rel_row["release_id"] if rel_row is not None else None
             return recording_id, release_id
+
+    # ---- Schema v3: Catalog Aliases & Local Music Folders ----
+
+    def set_catalog_alias(self, provider: str, kind: str, external_id: str, local_id: str) -> dict:
+        now = time()
+        with self._transaction() as db:
+            db.execute(
+                """INSERT INTO catalog_aliases (provider, kind, external_id, local_id, updated_at)
+                   VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(provider, kind, external_id)
+                   DO UPDATE SET local_id = excluded.local_id, updated_at = excluded.updated_at""",
+                (provider, kind, external_id, local_id, now),
+            )
+            return {
+                "provider": provider,
+                "kind": kind,
+                "external_id": external_id,
+                "local_id": local_id,
+                "updated_at": now,
+            }
+
+    def get_catalog_alias(self, provider: str, kind: str, external_id: str) -> str | None:
+        with self._transaction(write=False) as db:
+            row = db.execute(
+                "SELECT local_id FROM catalog_aliases WHERE provider = ? AND kind = ? AND external_id = ?",
+                (provider, kind, external_id),
+            ).fetchone()
+            return str(row["local_id"]) if row is not None else None
+
+    def find_aliases_for_local_id(self, local_id: str) -> list[dict]:
+        with self._transaction(write=False) as db:
+            rows = db.execute(
+                "SELECT provider, kind, external_id, local_id, updated_at FROM catalog_aliases WHERE local_id = ?",
+                (local_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def list_local_folders(self) -> list[dict]:
+        with self._transaction(write=False) as db:
+            rows = db.execute(
+                "SELECT folder_id, path, enabled, last_scan_at, track_count FROM local_music_folders ORDER BY path ASC"
+            ).fetchall()
+            return [
+                {
+                    "folder_id": r["folder_id"],
+                    "path": r["path"],
+                    "enabled": bool(r["enabled"]),
+                    "last_scan_at": r["last_scan_at"],
+                    "track_count": int(r["track_count"] or 0),
+                }
+                for r in rows
+            ]
+
+    def get_local_folder(self, folder_id: str) -> dict | None:
+        with self._transaction(write=False) as db:
+            r = db.execute(
+                "SELECT folder_id, path, enabled, last_scan_at, track_count FROM local_music_folders WHERE folder_id = ?",
+                (folder_id,),
+            ).fetchone()
+            if r is None:
+                return None
+            return {
+                "folder_id": r["folder_id"],
+                "path": r["path"],
+                "enabled": bool(r["enabled"]),
+                "last_scan_at": r["last_scan_at"],
+                "track_count": int(r["track_count"] or 0),
+            }
+
+    def add_local_folder(self, folder_path: str) -> dict:
+        norm = str(folder_path).strip()
+        if not norm:
+            raise ValueError("folder_path_required")
+        with self._transaction() as db:
+            existing = db.execute(
+                "SELECT folder_id, path, enabled, last_scan_at, track_count FROM local_music_folders WHERE path = ?",
+                (norm,),
+            ).fetchone()
+            if existing is not None:
+                return {
+                    "folder_id": existing["folder_id"],
+                    "path": existing["path"],
+                    "enabled": bool(existing["enabled"]),
+                    "last_scan_at": existing["last_scan_at"],
+                    "track_count": int(existing["track_count"] or 0),
+                }
+            fid = uuid4().hex
+            db.execute(
+                "INSERT INTO local_music_folders (folder_id, path, enabled, last_scan_at, track_count) VALUES (?, ?, 1, NULL, 0)",
+                (fid, norm),
+            )
+            return {
+                "folder_id": fid,
+                "path": norm,
+                "enabled": True,
+                "last_scan_at": None,
+                "track_count": 0,
+            }
+
+    def update_local_folder(
+        self,
+        folder_id: str,
+        *,
+        enabled: bool | None = None,
+        last_scan_at: float | None = None,
+        track_count: int | None = None,
+    ) -> dict:
+        with self._transaction() as db:
+            row = db.execute(
+                "SELECT folder_id, path, enabled, last_scan_at, track_count FROM local_music_folders WHERE folder_id = ?",
+                (folder_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(folder_id)
+            new_enabled = int(enabled) if enabled is not None else int(row["enabled"])
+            new_scan = last_scan_at if last_scan_at is not None else row["last_scan_at"]
+            new_count = int(track_count) if track_count is not None else int(row["track_count"] or 0)
+            db.execute(
+                "UPDATE local_music_folders SET enabled = ?, last_scan_at = ?, track_count = ? WHERE folder_id = ?",
+                (new_enabled, new_scan, new_count, folder_id),
+            )
+            return {
+                "folder_id": folder_id,
+                "path": row["path"],
+                "enabled": bool(new_enabled),
+                "last_scan_at": new_scan,
+                "track_count": new_count,
+            }
+
+    def delete_local_folder(self, folder_id: str) -> bool:
+        with self._transaction() as db:
+            cur = db.execute("DELETE FROM local_music_folders WHERE folder_id = ?", (folder_id,))
+            return cur.rowcount > 0

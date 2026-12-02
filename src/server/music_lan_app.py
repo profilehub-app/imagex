@@ -30,6 +30,10 @@ _ALLOWED_ROOT_FILES = frozenset({
     "favicon.ico",
     "favicon.svg",
     "favicon.png",
+    "favicon-16x16.png",
+    "favicon-32x32.png",
+    "app-icon.png",
+    "apple-touch-icon.png",
 })
 _ICON_FILE_RE = re.compile(r"^icon-\d+\.png$", re.IGNORECASE)
 _HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}

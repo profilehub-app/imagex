@@ -1,0 +1,144 @@
+"""HTTP router tests for /api/music/catalog/v1/* on main router and LAN app (Phase 2 / C3)."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+import pytest
+
+from src.server.music_catalog_engine import (
+    CatalogProviderUnavailableError,
+    CatalogRateLimitedError,
+    MusicCatalogRegistry,
+)
+from src.server.music_lan_app import create_music_lan_app
+from src.server.music_library import MusicLibrary
+from src.server.music_router import create_music_router
+from src.server.music_sources.youtube_music_catalog import YoutubeMusicCatalogProvider
+
+
+def _make_app(
+    tmp_path: Path,
+    *,
+    safe_mode: dict[str, bool],
+    registry: MusicCatalogRegistry | None = None,
+) -> FastAPI:
+    app = FastAPI()
+    app.include_router(
+        create_music_router(
+            tmp_path / "music_data",
+            None,
+            lambda: safe_mode["locked"],
+            catalog_registry=registry,
+        )
+    )
+    return app
+
+
+def test_catalog_v1_providers_home_explore_and_zero_disk_writes(tmp_path: Path) -> None:
+    safe_mode = {"locked": False}
+    app = _make_app(tmp_path, safe_mode=safe_mode)
+    client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
+
+    res = client.get("/api/music/catalog/v1/providers")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["schema_version"] == 1
+    assert any(p["provider"] == "youtube_music" for p in body["data"]["providers"])
+
+    # Explore works anonymously without API key and returns 12 canonical moods
+    exp = client.get("/api/music/catalog/v1/youtube_music/explore?locale=pt-BR&market=BR")
+    assert exp.status_code == 200
+    exp_body = exp.json()
+    assert exp_body["partial"] is True
+    assert any(s["id"] == "canonical_moods" for s in exp_body["data"]["items"])
+
+    # Song actions for remote track does not write audio blobs to disk
+    act = client.get("/api/music/catalog/v1/youtube_music/songs/dQw4w9WgXcQ/actions")
+    assert act.status_code == 200
+    assert act.json()["data"]["stream_path"] == "/api/music/stream/dQw4w9WgXcQ"
+    assert act.json()["data"]["export_path"] is None
+    assert not (tmp_path / "music_data" / "blobs").exists()
+
+    # Remote song export without local track_id returns 409 catalog_capability_unavailable (§9.4)
+    exp_post = client.post(
+        "/api/music/catalog/v1/youtube_music/songs/dQw4w9WgXcQ/export",
+        json={"quality": "source_original"},
+        headers={"Origin": "http://127.0.0.1"},
+    )
+    assert exp_post.status_code == 409
+    assert exp_post.json()["detail"] == "catalog_capability_unavailable"
+
+
+def test_catalog_v1_safe_mode_origin_and_error_codes(tmp_path: Path) -> None:
+    safe_mode = {"locked": False}
+    reg = MusicCatalogRegistry()
+    lib_path = tmp_path / "music_data" / "catalogue.sqlite3"
+    prov = YoutubeMusicCatalogProvider(lambda: MusicLibrary(lib_path))
+    reg.register(prov)
+
+    app = _make_app(tmp_path, safe_mode=safe_mode, registry=reg)
+    client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
+
+    # Missing Origin on mutating POST -> 403 local_origin_required
+    no_origin = client.post(
+        "/api/music/catalog/v1/youtube_music/songs/dQw4w9WgXcQ/export",
+        json={"quality": "source_original"},
+    )
+    assert no_origin.status_code == 403
+    assert no_origin.json()["detail"] == "local_origin_required"
+
+    # Unknown art ID -> 404 catalog_not_found
+    bad_art = client.get("/api/music/catalog/v1/youtube_music/art/nonexistent_art_id")
+    assert bad_art.status_code == 404
+    assert bad_art.json()["detail"] == "catalog_not_found"
+
+    # Invalid cursor on search -> 410 catalog_cursor_expired
+    bad_cur = client.get("/api/music/catalog/v1/youtube_music/search?q=XSCAPE&cursor=expired_token_xyz")
+    assert bad_cur.status_code == 410
+    assert bad_cur.json()["detail"] == "catalog_cursor_expired"
+
+    # Invalid limit -> 422 catalog_invalid_argument
+    bad_lim = client.get("/api/music/catalog/v1/youtube_music/home?limit=999")
+    assert bad_lim.status_code == 422
+    assert bad_lim.json()["detail"] == "catalog_invalid_argument"
+
+    # Safe Mode blocks catalog immediately with 403
+    safe_mode["locked"] = True
+    locked = client.get("/api/music/catalog/v1/youtube_music/home")
+    assert locked.status_code == 403
+    assert locked.json()["detail"] == "music_unclassified_in_safe_mode"
+
+
+def test_catalog_v1_rate_limit_header_and_lan_app_parity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    token = "A" * 32
+    monkeypatch.setenv("IMAGEX_MUSIC_LAN_TOKEN", token)
+    dist_dir = tmp_path / "dist"
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    (dist_dir / "index.html").write_text("<html></html>", encoding="utf-8")
+    (dist_dir / "app-icon.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (dist_dir / "apple-touch-icon.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    safe_mode = {"locked": False}
+    lan_app = create_music_lan_app(
+        data_dir=tmp_path / "lan_music",
+        dist_dir=dist_dir,
+        ffprobe=None,
+        safe_mode_enabled=lambda: safe_mode["locked"],
+    )
+
+    # LAN client without token -> 401 lan_token_required
+    lan_client = TestClient(lan_app, base_url="https://192.168.1.50", client=("192.168.1.99", 54321))
+    unauth = lan_client.get("/api/music/catalog/v1/providers")
+    assert unauth.status_code == 401
+    assert unauth.json()["detail"] == "lan_token_required"
+
+    # LAN client with token -> 200
+    auth = lan_client.get("/api/music/catalog/v1/providers", headers={"X-ImageX-Music-Token": token})
+    assert auth.status_code == 200
+    assert auth.json()["schema_version"] == 1
+
+    # New allowed root icon files in music_lan_app.py
+    assert lan_client.get("/app-icon.png").status_code == 200
+    assert lan_client.get("/apple-touch-icon.png").status_code == 200

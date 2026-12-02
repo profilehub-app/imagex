@@ -18,7 +18,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
+from .music_catalog_engine import MusicCatalogEngine, MusicCatalogRegistry
+from .music_catalog_router import MusicRouterDeps, create_music_catalog_router
 from .music_library import MusicLibrary
+from .music_local_folders import create_music_local_folders_router
 from .music_metadata_models import (
     CoverUrlInput,
     EditionSearchInput,
@@ -45,10 +48,12 @@ from .music_sources.stream_proxy import (
 from .music_sources.tagger import detect_audio_format, embed_tags_and_cover
 from .music_sources.telemetry import QualityProfile
 from .music_sources.youtube import PlaylistLinkError, YouTubePreviewError, playlist_id_from_link, preview_playlist, video_id_from_link
+from .music_sources.youtube_music_catalog import YoutubeMusicCatalogProvider
 
 _LOCAL = {"localhost", "127.0.0.1", "::1"}
 _LAN_COOKIE = "imagex_music_lan"
 _MIN_LAN_TOKEN_LEN = 24
+_DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
 
 def _configured_lan_token() -> str:
@@ -164,6 +169,7 @@ def create_music_router(
     metadata_search_editions: Callable[..., tuple[str, list]] | None = None,
     stream_resolver: Callable[[str], ResolvedAudioStream] | None = None,
     stream_client_factory: Callable[[], httpx.AsyncClient] | None = None,
+    catalog_registry: MusicCatalogRegistry | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/music", include_in_schema=False)
 
@@ -199,6 +205,25 @@ def create_music_router(
             raise HTTPException(403, "local_origin_required")
         if safe_mode_enabled():
             raise HTTPException(403, "music_unclassified_in_safe_mode", headers=_HEADERS)
+
+    def _is_loopback_request(request: Request) -> bool:
+        if not request.client:
+            return False
+        return request.client.host in _LOCAL and request.url.hostname in _LOCAL
+
+    def _owner_scope_for_request(request: Request) -> str:
+        raw_dev = (request.headers.get("x-imagex-device-id") or "").strip()
+        device_id = raw_dev if _DEVICE_ID_RE.fullmatch(raw_dev) else "default"
+        if _is_loopback_request(request):
+            return f"loopback:{device_id}"
+        lan_token = (
+            request.headers.get("x-imagex-music-token")
+            or request.cookies.get(_LAN_COOKIE)
+            or _configured_lan_token()
+            or ""
+        ).strip()
+        digest = sha256(f"{lan_token}:{device_id}".encode("utf-8")).hexdigest()[:16]
+        return f"lan:{digest}"
 
     def guard(request: Request) -> None:
         _check_network_and_origin(request, require_lan_auth=True)
@@ -358,16 +383,18 @@ def create_music_router(
         guard(request)
         return JSONResponse(result, headers=_HEADERS)
 
-    @router.post("/youtube/offline")
-    def youtube_offline(payload: YouTubeOfflineInput, request: Request):
+    def _save_youtube_offline_by_id(
+        video_id: str,
+        quality: QualityProfile,
+        supported_audio_codecs: list[str] | None,
+        request: Request,
+    ) -> JSONResponse:
         guard(request)
         ffmpeg = ffmpeg_path() if ffmpeg_path else None
         if not ffmpeg or not ffprobe or not youtube_audio:
             raise HTTPException(503, "audio_tools_unavailable")
-        try:
-            video_id = video_id_from_link(payload.url)
-        except PlaylistLinkError:
-            raise HTTPException(422, "invalid_youtube_video_link") from None
+        if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+            raise HTTPException(422, "invalid_youtube_video_link")
         if not export_slot.acquire(blocking=False):
             raise HTTPException(429, "audio_export_busy")
         try:
@@ -389,8 +416,8 @@ def create_music_router(
                     ffprobe=ffprobe,
                     metadata=tags,
                     fallback_title="".join(c for c in title if c.isprintable())[:300] or video_id,
-                    quality=payload.quality,
-                    supported_audio_codecs=payload.supported_audio_codecs,
+                    quality=quality,
+                    supported_audio_codecs=supported_audio_codecs,
                     musicbrainz_user_agent=os.getenv("IMAGEX_MUSICBRAINZ_USER_AGENT", "").strip(),
                 )
                 guard(request)
@@ -407,6 +434,15 @@ def create_music_router(
             raise HTTPException(503, "audio_tools_unavailable") from None
         finally:
             export_slot.release()
+
+    @router.post("/youtube/offline")
+    def youtube_offline(payload: YouTubeOfflineInput, request: Request):
+        guard(request)
+        try:
+            video_id = video_id_from_link(payload.url)
+        except PlaylistLinkError:
+            raise HTTPException(422, "invalid_youtube_video_link") from None
+        return _save_youtube_offline_by_id(video_id, payload.quality, payload.supported_audio_codecs, request)
 
     @router.post("/offline/videos/{video_id}")
     def offline_video(video_id: str, request: Request):
@@ -579,12 +615,17 @@ def create_music_router(
             return Response(status_code=status_code, headers=resp_headers)
         return StreamingResponse(iterator, status_code=status_code, headers=resp_headers)
 
-    @router.post("/export")
-    def export_external_file(payload: MusicExportInput, request: Request):
-        """Export a tagged file with embedded cover for external players; cleans up all staging files."""
+    def _export_local_track_by_id(
+        track_id: str,
+        quality: QualityProfile,
+        supported_audio_codecs: list[str] | None,
+        recording_id: str | None,
+        release_id: str | None,
+        request: Request,
+    ) -> Response:
         guard(request)
         lib = library()
-        track = lib.find_track(payload.track_id)
+        track = lib.find_track(track_id)
         if not track or track["source"] != "local":
             raise HTTPException(404, "track_not_found")
         digest = track["source_id"]
@@ -602,7 +643,7 @@ def create_music_router(
         try:
             guard(request)
             tag_data, _, cover_bytes, cover_mime = _collect_track_tags_and_cover(
-                lib, track, payload.recording_id, payload.release_id
+                lib, track, recording_id, release_id
             )
             try:
                 src_fmt = detect_audio_format(blob)
@@ -623,8 +664,8 @@ def create_music_router(
                 ffprobe=ffprobe,
                 metadata=tag_data,
                 fallback_title=str(tag_data.get("title") or track["title"] or "Audio"),
-                quality=payload.quality,
-                supported_audio_codecs=payload.supported_audio_codecs,
+                quality=quality,
+                supported_audio_codecs=supported_audio_codecs,
                 cover_bytes=cover_bytes,
                 cover_mime=cover_mime,
                 musicbrainz_user_agent=os.getenv("IMAGEX_MUSICBRAINZ_USER_AGENT", "").strip(),
@@ -660,6 +701,18 @@ def create_music_router(
             export_slot.release()
             if staging and not keep_for_delivery:
                 staging.cleanup()
+
+    @router.post("/export")
+    def export_external_file(payload: MusicExportInput, request: Request):
+        """Export a tagged file with embedded cover for external players; cleans up all staging files."""
+        return _export_local_track_by_id(
+            payload.track_id,
+            payload.quality,
+            payload.supported_audio_codecs,
+            payload.recording_id,
+            payload.release_id,
+            request,
+        )
 
     # ---- Stage S1 & S2: Metadata Editions, Manual Correction, Covers & In-Place Retagging ----
 
@@ -948,5 +1001,31 @@ def create_music_router(
             },
             headers=_HEADERS,
         )
+
+    # ---- Phase 2 (C2-C3): Catalog v1 & Local Folders Sub-Routers ----
+    active_registry = catalog_registry
+    if active_registry is None:
+        active_registry = MusicCatalogRegistry()
+        active_registry.register(
+            YoutubeMusicCatalogProvider(
+                library,
+                playlist_preview_fn=youtube_preview_public,
+            )
+        )
+    catalog_engine = MusicCatalogEngine(active_registry, safe_mode_check=safe_mode_enabled)
+    router_deps = MusicRouterDeps(
+        data=data,
+        ffprobe=ffprobe,
+        safe_mode_enabled=safe_mode_enabled,
+        guard=guard,
+        is_loopback_request=_is_loopback_request,
+        owner_scope_for_request=_owner_scope_for_request,
+        library=library,
+        engine=catalog_engine,
+        save_youtube_offline_by_id=_save_youtube_offline_by_id,
+        export_local_track_by_id=_export_local_track_by_id,
+    )
+    router.include_router(create_music_catalog_router(router_deps))
+    router.include_router(create_music_local_folders_router(router_deps))
 
     return router
