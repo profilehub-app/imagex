@@ -338,7 +338,7 @@ export const useProfileAvatarStore = create<ProfileAvatarStoreState>((set, get) 
 export function useResolvedAvatar(
   profileUrl: string | null | undefined,
   inlineAvatar: string | null | undefined,
-  options?: { hydrate?: boolean }
+  options?: { hydrate?: boolean; preferCached?: boolean }
 ): {
   src: string | null;
   status: AvatarResolutionStatus | 'pending' | 'idle';
@@ -350,12 +350,13 @@ export function useResolvedAvatar(
   const seedAvatar = useProfileAvatarStore((state) => state.seedAvatar);
   const requestAvatar = useProfileAvatarStore((state) => state.requestAvatar);
   const shouldHydrate = Boolean(options?.hydrate);
+  const preferCached = Boolean(options?.preferCached);
 
   useEffect(() => {
-    if (profileUrl && safeInline) {
+    if (profileUrl && safeInline && !preferCached) {
       seedAvatar(profileUrl, safeInline);
     }
-  }, [profileUrl, safeInline, seedAvatar]);
+  }, [profileUrl, safeInline, seedAvatar, preferCached]);
 
   useEffect(() => {
     if (!shouldHydrate || safeInline || !profileUrl) return;
@@ -364,12 +365,12 @@ export function useResolvedAvatar(
     void requestAvatar(profileUrl);
   }, [shouldHydrate, safeInline, profileUrl, entry, requestAvatar]);
 
+  const now = Date.now();
+  if ((preferCached || !safeInline) && entry?.status === 'found' && entry.avatarUrl && now < entry.expiresAt) {
+    return { src: entry.avatarUrl, status: 'found', confirmedEmpty: false };
+  }
   if (safeInline) {
     return { src: safeInline, status: 'found', confirmedEmpty: false };
-  }
-  const now = Date.now();
-  if (entry && entry.status === 'found' && entry.avatarUrl && now < entry.expiresAt) {
-    return { src: entry.avatarUrl, status: 'found', confirmedEmpty: false };
   }
   if (entry && entry.status === 'not_found' && now < entry.expiresAt) {
     return { src: null, status: 'not_found', confirmedEmpty: true };

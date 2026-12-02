@@ -884,6 +884,7 @@ async def read_catalog_entity_profile(
     *,
     page: int = 1,
     name_hint: str = "",
+    page_url: str | None = None,
 ) -> dict[str, Any]:
     safety = get_content_safety_service()
     safety.assert_source_allowed(descriptor.id, domains=tuple(descriptor.domains))
@@ -892,7 +893,9 @@ async def read_catalog_entity_profile(
     clean_path = parsed_in.path.rstrip("/") + "/"
     if page > 1 and not re.search(rf"/{page}/?$", clean_path):
         clean_path = f"{clean_path}{page}/"
-    target_url = urlunsplit((parsed_in.scheme, parsed_in.netloc, clean_path, parsed_in.query, ""))
+    target_url = page_url or urlunsplit((parsed_in.scheme, parsed_in.netloc, clean_path, parsed_in.query, ""))
+    if page_url:
+        safety.assert_url_allowed(target_url, source_id=descriptor.id, allow_safe_asset_rescue=True)
     base_url = descriptor.effective_base_url()
     headers = resolve_anti_hotlink_headers(target_url, referer=base_url)
     resp = await client.get(target_url, headers=headers)

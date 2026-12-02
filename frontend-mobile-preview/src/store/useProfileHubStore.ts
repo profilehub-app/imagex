@@ -361,6 +361,10 @@ export const useProfileHubStore = create<ProfileHubStore>((set, get) => ({
   }),
   clearSelections: profileKey => set(state => ({
     selectionClearVersion: state.selectionClearVersion + 1,
+    reviewEntries: profileKey ? Object.fromEntries(Object.entries(state.reviewEntries)
+      .filter(([, entry]) => entry.profileKey !== profileKey)) : {},
+    reviewDisplayLimits: profileKey ? Object.fromEntries(Object.entries(state.reviewDisplayLimits)
+      .filter(([key]) => key !== JSON.stringify([profileKey, 'video']) && key !== JSON.stringify([profileKey, 'gallery']))) : {},
     profiles: Object.fromEntries(Object.entries(state.profiles).map(([key, session]) => [key,
       !profileKey || key === profileKey ? { ...session, selectedVideos: {}, selectedAlbumPhotos: {}, selectedAlbums: {}, selectedPlaylists: {} } : session])),
   })),

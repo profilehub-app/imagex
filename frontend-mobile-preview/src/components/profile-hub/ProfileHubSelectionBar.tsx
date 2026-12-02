@@ -12,6 +12,23 @@ import { scrollRestorationManager } from '../../services/scrollRestoration';
 import { useProfileHubExecutionStore } from '../../store/useProfileHubExecutionStore';
 import { profileHubExecutionCopy } from '../../services/profileHubExecutionCopy';
 
+export function ProfileHubClearSelectionDialog({ profileOnly = false, onClose, onConfirm }: {
+  profileOnly?: boolean;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  const copy = profileHubReviewCopy[useAppStore(state => state.settings.language)];
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  return <AppDialog className="pd-dialog phr-clear-dialog" titleId="phr-clear-title" descriptionId="phr-clear-hint"
+    onClose={onClose} initialFocusRef={cancelRef}>
+    <header><h2 id="phr-clear-title">{profileOnly ? copy.clearProfileTitle : copy.clearTitle}</h2>
+      <button type="button" className="pd-icon-button" onClick={onClose} aria-label={copy.close}><X size={17} /></button></header>
+    <div className="pd-dialog-body"><p id="phr-clear-hint">{copy.clearHint}</p></div>
+    <footer><button ref={cancelRef} type="button" className="pd-button" onClick={onClose}>{copy.keep}</button>
+      <button type="button" className="pd-button" onClick={onConfirm}>{profileOnly ? copy.clearProfile : copy.clear}</button></footer>
+  </AppDialog>;
+}
+
 export function ProfileHubSelectionBar({ active }: { active: boolean }) {
   const profiles = useProfileHubStore(state => state.profiles);
   const routeToken = useProfileHubStore(state => state.routeToken);
@@ -37,7 +54,6 @@ export function ProfileHubSelectionBar({ active }: { active: boolean }) {
     sessionBatchId.current = executionId;
   }
 
-  const cancelRef = useRef<HTMLButtonElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => { setClearing(false); }, [active, routeToken]);
@@ -94,41 +110,11 @@ export function ProfileHubSelectionBar({ active }: { active: boolean }) {
           onDownloadZip={openReview}
           onClearSelection={() => setClearing(true)}
         />
-        {clearing && active && (
-          <AppDialog
-            className="pd-dialog phr-clear-dialog"
-            titleId="phr-clear-title"
-            descriptionId="phr-clear-hint"
-            onClose={() => setClearing(false)}
-            initialFocusRef={cancelRef}
-          >
-            <header>
-              <h2 id="phr-clear-title">{copy.clearTitle}</h2>
-              <button type="button" className="pd-icon-button" onClick={() => setClearing(false)} aria-label={copy.close}>
-                <X size={17} />
-              </button>
-            </header>
-            <div className="pd-dialog-body">
-              <p id="phr-clear-hint">{copy.clearHint}</p>
-            </div>
-            <footer>
-              <button ref={cancelRef} type="button" className="pd-button" onClick={() => setClearing(false)}>
-                {copy.keep}
-              </button>
-              <button
-                type="button"
-                className="pd-button"
-                onClick={() => {
-                  useProfileHubStore.getState().clearSelections();
-                  setClearing(false);
-                  requestAnimationFrame(() => document.getElementById('profile-hub-review-title')?.focus());
-                }}
-              >
-                {copy.clear}
-              </button>
-            </footer>
-          </AppDialog>
-        )}
+        {clearing && <ProfileHubClearSelectionDialog onClose={() => setClearing(false)} onConfirm={() => {
+          useProfileHubStore.getState().clearSelections();
+          setClearing(false);
+          requestAnimationFrame(() => document.getElementById('profile-hub-review-title')?.focus());
+        }} />}
       </div>
     );
   }

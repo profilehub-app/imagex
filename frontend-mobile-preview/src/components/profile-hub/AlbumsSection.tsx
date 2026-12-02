@@ -1,4 +1,5 @@
 import { useProfileHubPresentation } from '../../services/profileHubPresentation';
+import { handleProxiedImageError } from '../../services/profileHubImageFallback';
 import React, { useRef } from 'react';
 import { Images, ChevronRight } from 'lucide-react';
 import { AlbumItem } from './profileHubTypes';
@@ -65,8 +66,9 @@ export const AlbumsSection: React.FC<AlbumsSectionProps> = ({
               >
                 {/* Thumbnail */}
                 <div className="relative aspect-[4/3] w-full overflow-hidden bg-slate-900">
-                  <img loading="lazy" decoding="async" src={album.thumbnailUrl}
+                  <img key={album.thumbnailUrl} loading="lazy" decoding="async" src={album.thumbnailUrl || undefined}
                     alt={album.title || copy.unnamedMedia}
+                    onError={event => handleProxiedImageError(event, { rawUrl: album.thumbnailUrl, referer: album.url, hideOnExhausted: true })}
                     className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-500"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />

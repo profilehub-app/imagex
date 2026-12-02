@@ -1117,13 +1117,17 @@ class VideoService:
             # SAFETY CHECK: Anti-truncation guard
             if not allow_shrink and os.path.exists(self.metadata_file):
                 try:
-                    file_size = os.path.getsize(self.metadata_file)
-                    # If file on disk is substantial (>10KB) and incoming data is drastically smaller
-                    if file_size > 10000 and len(data) < 100:
-                        logger.error(f"[VideoService] BLOCKED ATTEMPT TO TRUNCATE METADATA! Current size: {file_size} bytes, new data count: {len(data)}")
-                        return False
-                except Exception:
-                    pass
+                    if os.path.getsize(self.metadata_file) > 10000 and len(data) < 100:
+                        # A few large records can exceed the size threshold. Check for
+                        # actual missing records before rejecting the write.
+                        with open(self.metadata_file, "r", encoding="utf-8") as existing_file:
+                            existing = json.load(existing_file)
+                        if not isinstance(existing, dict) or not existing.keys() <= data.keys():
+                            logger.error("[VideoService] Refusing to drop existing video metadata records.")
+                            return False
+                except (OSError, ValueError) as exc:
+                    logger.error("[VideoService] Could not verify existing video metadata: %s", exc)
+                    return False
 
             try:
                 # Keep rolling backup before overwriting

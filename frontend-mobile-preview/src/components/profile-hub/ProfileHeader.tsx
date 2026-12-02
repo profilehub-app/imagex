@@ -1,4 +1,5 @@
 import { formatProfileBioValue, profileBioEntries, useProfileHubPresentation } from '../../services/profileHubPresentation';
+import { handleProxiedImageError } from '../../services/profileHubImageFallback';
 import { soundEffects } from '../../services/soundEffects';
 import React, { useState, useRef, useEffect } from 'react';
 import {
@@ -153,14 +154,16 @@ export const ProfileHeader: React.FC<ProfileHeaderProps> = ({
       {/* Cover Banner with Vignette Gradient & Floating Top-Right Actions */}
       <div className="relative h-48 sm:h-56 md:h-64 w-full bg-slate-950 rounded-t-2xl md:rounded-t-3xl">
         <div className="absolute inset-0 overflow-hidden rounded-t-2xl md:rounded-t-3xl">
-          <img
-            src={profile.coverUrl || undefined}
+          {profile.coverUrl && <img
+            key={profile.coverUrl}
+            src={profile.coverUrl}
             alt={profile.name}
             referrerPolicy="no-referrer"
+            onError={event => handleProxiedImageError(event, { rawUrl: profile.coverUrl, referer: effectiveUrl, hideOnExhausted: true })}
             className="w-full h-full object-cover object-center filter brightness-90"
             loading="eager"
             fetchPriority="high"
-          />
+          />}
           {/* Soft vignette gradients */}
           <div className="absolute inset-0 bg-gradient-to-t from-[#12111B] via-[#12111B]/30 to-transparent" />
           <div className="absolute inset-0 bg-gradient-to-r from-[#12111B]/50 via-transparent to-[#12111B]/50" />

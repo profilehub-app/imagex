@@ -1,4 +1,5 @@
 import { useProfileHubPresentation } from '../../services/profileHubPresentation';
+import { buildProxyImageUrl, handleProxiedImageError } from '../../services/profileHubImageFallback';
 import { useAppStore } from '../../store/useAppStore';
 import React, { useState } from 'react';
 import {
@@ -70,7 +71,6 @@ export const CollectionDetailPanel: React.FC<CollectionDetailPanelProps> = ({
   const isPlaylist = kind === 'playlist';
   const isGif = kind === 'gif-collection';
   const isGifCollection = isGif || (collection as AlbumItem)?.category === 'GIFs' || collection?.id?.includes('gif') || (items.length > 0 && items.every(it => it.type === 'gif'));
-  const [brokenImgIds, setBrokenImgIds] = useState<Set<string>>(new Set());
   const sentinelRef = React.useRef<HTMLDivElement>(null);
 
   React.useEffect(() => {
@@ -97,7 +97,7 @@ export const CollectionDetailPanel: React.FC<CollectionDetailPanelProps> = ({
     ? Math.min(100, Math.floor(loadedCount / totalCount * 100)) : null;
   const countLabel = formatCount(totalCount, isGifCollection ? 'GIFs' : (isPlaylist ? copy.videos : copy.photos));
 
-  const visibleItems = isGifCollection ? items.filter(item => !brokenImgIds.has(item.id)) : items;
+  const visibleItems = items;
   const allSelected = visibleItems.length > 0 && visibleItems.every(item => selectedItemIds.has(item.id));
 
   return (
@@ -130,8 +130,9 @@ export const CollectionDetailPanel: React.FC<CollectionDetailPanelProps> = ({
         {/* Collection Hero Banner Card */}
         <div className="relative rounded-2xl overflow-hidden bg-slate-900 border border-white/10 shadow-lg group">
           <div className="relative aspect-[21/9] sm:aspect-[21/8] w-full overflow-hidden">
-            <img loading="lazy" decoding="async" src={collection.thumbnailUrl}
+            <img key={collection.thumbnailUrl} loading="lazy" decoding="async" src={collection.thumbnailUrl || undefined}
               alt={collection.title}
+              onError={event => handleProxiedImageError(event, { rawUrl: collection.thumbnailUrl, referer: collection.url, hideOnExhausted: true })}
               className="w-full h-full object-cover filter brightness-90 group-hover:scale-102 transition-transform duration-500"
             />
             <div className="absolute inset-0 bg-gradient-to-t from-[#100F1A] via-black/40 to-transparent" />
@@ -303,6 +304,7 @@ export const CollectionDetailPanel: React.FC<CollectionDetailPanelProps> = ({
               : 'grid-cols-2 sm:grid-cols-3 xl:grid-cols-4'
           }`}>
             {visibleItems.map(item => {
+              const preview = item.thumbnailUrl || (item.type !== 'video' ? item.originalUrl : undefined);
               const isSelected = selectedItemIds.has(item.id);
               return (
                 <div
@@ -320,13 +322,20 @@ export const CollectionDetailPanel: React.FC<CollectionDetailPanelProps> = ({
                   <div className={`relative w-full overflow-hidden bg-slate-900 ${
                     isPlaylist ? 'aspect-video' : 'aspect-square'
                   }`}>
-                    <img loading="lazy" decoding="async" src={item.thumbnailUrl}
+                    {preview && <img key={`${preview}:${item.originalUrl || ''}`} loading="lazy" decoding="async" src={preview}
                       alt={item.title || copy.unnamedMedia}
-                      onError={() => {
-                        setBrokenImgIds(prev => new Set(prev).add(item.id));
+                      onError={event => {
+                        const referer = item.sourcePage || item.pageUrl || collection.url;
+                        const original = item.type !== 'video' && item.originalUrl !== item.thumbnailUrl && item.originalUrl;
+                        handleProxiedImageError(event, {
+                          rawUrl: preview,
+                          referer,
+                          fallbackSrc: original && /^https?:\/\//i.test(original) ? buildProxyImageUrl(original, referer) : undefined,
+                          hideOnExhausted: true,
+                        });
                       }}
                       className="w-full h-full object-cover group-hover/item:scale-105 transition-transform duration-500"
-                    />
+                    />}
 
                     {/* Gradient Overlay */}
                     <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
@@ -447,8 +456,9 @@ export const CollectionDetailPanel: React.FC<CollectionDetailPanelProps> = ({
                       }`}
                     >
                       <div className="relative aspect-square w-full overflow-hidden bg-slate-900">
-                        <img loading="lazy" decoding="async" src={album.thumbnailUrl}
+                        <img key={album.thumbnailUrl} loading="lazy" decoding="async" src={album.thumbnailUrl || undefined}
                           alt={album.title || copy.unnamedMedia}
+                          onError={event => handleProxiedImageError(event, { rawUrl: album.thumbnailUrl, referer: album.url, hideOnExhausted: true })}
                           className="w-full h-full object-cover group-hover/album:scale-105 transition-transform duration-500"
                         />
                         <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />

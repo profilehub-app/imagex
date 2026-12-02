@@ -229,8 +229,7 @@ class PortalGridDirectoryAdapter:
                     return int(digits)
         return None
 
-    @staticmethod
-    def _image(base: str, card) -> str | None:
+    def _image(self, base: str, card) -> str | None:
         img = card.find("img")
         if img is None:
             return None

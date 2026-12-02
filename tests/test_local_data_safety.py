@@ -46,7 +46,7 @@ def trash(tmp_path, monkeypatch):
 
 @pytest.fixture
 def videos(tmp_path):
-    service_class = load_unit("src/server/video_service.py", "VideoService", dict(globals()),
+    service_class = load_unit("src/server/video_service.py", "VideoService", dict(globals(), logger=logging.getLogger(__name__)),
                               {"delete_folder", "_load_metadata", "_save_metadata"})
     service = service_class()
     service.base_dir = str(tmp_path)
@@ -55,6 +55,22 @@ def videos(tmp_path):
     service._last_hf_meta_sync = time.time()  # Cloud sync is irrelevant to local file moves.
     service.is_auto_sync_enabled = lambda: False
     return service
+
+
+def test_video_metadata_allows_growing_a_small_library_with_large_records(videos):
+    originals = {f"video-{i}": {"custom_stream_url": "https://media.example/clip?token=" + "a" * 1900}
+                 for i in range(6)}
+    assert videos._save_metadata(originals)
+    assert Path(videos.metadata_file).stat().st_size > 10_000
+
+    updated = {**originals, "new-video": {"title": "New video"}}
+    assert videos._save_metadata(updated)
+    assert videos._load_metadata() == updated
+
+    truncated = {**updated}
+    del truncated["video-0"]
+    assert videos._save_metadata(truncated) is False
+    assert videos._load_metadata() == updated
 
 
 def put_album(trash, images=None):

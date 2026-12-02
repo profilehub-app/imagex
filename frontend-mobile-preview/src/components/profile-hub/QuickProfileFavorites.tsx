@@ -5,6 +5,7 @@ import { useProfileDirectoryLibraryStore } from '../../store/useProfileDirectory
 import { profileDirectoryCopy } from '../../services/profileDirectoryCopy';
 import type { Language } from '../../types';
 import { ProfileSourceLabel } from './ProfileSourceLabel';
+import { SourceAvatar } from './common/SourceAvatar';
 import { ContentSafetyBadge, ContentSafetyMenuItem } from '../common/ContentSafetyMenuItem';
 
 interface Props {
@@ -54,9 +55,7 @@ export function QuickProfileFavorites({ favorites, currentUrl, language, active,
           {favorites.map(favorite => (
             <div key={favorite.key} className={`pd-quick-favorite ${favorite.url.replace(/\/+$/, '') === currentUrl.replace(/\/+$/, '') ? 'is-active' : ''}`}>
               <button type="button" className="pd-quick-favorite-open" onClick={() => onOpen(favorite)} title={`${favorite.name || favorite.url} • ${favorite.url}`}>
-                {favorite.imageUrl
-                  ? <img src={favorite.imageUrl} alt="" referrerPolicy="no-referrer" />
-                  : <span className="pd-quick-favorite-avatar">{(favorite.name || favorite.url).charAt(0).toUpperCase()}</span>}
+                <SourceAvatar name={favorite.name || favorite.url} src={favorite.imageUrl} profileUrl={favorite.url} lazyHydrate refreshOnError disableMotion />
                 <ProfileSourceLabel name={favorite.name || favorite.url} sourceUrl={favorite.url} active={active} nameClassName="font-medium truncate max-w-[160px]" />
               </button>
               <ContentSafetyBadge entityType="creators" entityId={favorite.url} safetyMeta={(favorite as any).contentSafety} />

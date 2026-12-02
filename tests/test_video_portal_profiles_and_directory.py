@@ -32,8 +32,8 @@ def _add_directory_config(cfg_path: Path) -> None:
     cfg_path.write_text(json.dumps(payload), encoding="utf-8")
 
 
-@pytest.mark.asyncio
-async def test_video_portal_discover_scan_and_playlists(tmp_path, monkeypatch):
+@pytest.mark.parametrize("missing_video_page", [False, True])
+async def test_video_portal_discover_scan_and_playlists(tmp_path, monkeypatch, missing_video_page):
     cfg_path = _write_synthetic_portal_config(tmp_path)
     _add_directory_config(cfg_path)
     monkeypatch.setenv("IMAGEX_CONNECTORS_FILE", str(cfg_path))
@@ -158,7 +158,13 @@ async def test_video_portal_discover_scan_and_playlists(tmp_path, monkeypatch):
         if path == "/profiles/alice-studio/videos/best/0":
             return httpx.Response(200, json=videos_p0)
         if path == "/profiles/alice-studio/videos/best/1":
+            if missing_video_page:
+                return httpx.Response(200, json={**videos_p1, "videos": ["?"]})
             return httpx.Response(200, json=videos_p1)
+        if path == "/profiles/alice-studio/videos/new/0":
+            return httpx.Response(200, json=videos_p1)
+        if path == "/profiles/alice-studio/videos/new/1":
+            return httpx.Response(200, json=videos_p0)
         if path == "/profiles/alice-studio/shorts/best/0":
             return httpx.Response(200, json=shorts_p0)
         if path == "/profiles/alice-studio/photos":
@@ -173,10 +179,22 @@ async def test_video_portal_discover_scan_and_playlists(tmp_path, monkeypatch):
     real_async_client = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_async_client(transport=transport, **{k: v for k, v in kw.items() if k != "transport"}))
 
-    res = await _scan_profile(ProfileScanRequest(url="https://m.portal.example/profiles/alice-studio/videos/best"))
+    snapshots = []
+
+    async def capture_profile(profile):
+        snapshots.append(profile)
+
+    res = await _scan_profile(
+        ProfileScanRequest(url="https://m.portal.example/profiles/alice-studio/videos/best"),
+        on_profile=capture_profile,
+    )
+    assert snapshots[0]["profile_key"] == res["profile_key"]
+    assert snapshots[0]["discovery_pending"] is True
+    assert snapshots[-1]["discovery_pending"] is False
     assert res["success"] is True
     assert res["profile_data"]["name"] == "Alice Studio"
     assert res["profile_data"]["entityKind"] == "creator"
+    assert res["discovery_errors"] == []
     assert len(res["canonical_videos"]) == 3
     assert res["canonical_videos"][0]["previewVideoUrl"] == "https://cdn.portal.example/p/101.mp4"
     assert len(res["canonical_shorts"]) == 1
@@ -188,6 +206,28 @@ async def test_video_portal_discover_scan_and_playlists(tmp_path, monkeypatch):
     assert pl_res["success"] is True
     assert pl_res["count"] == 1
     assert pl_res["videos"][0]["title"] == "Clip One Full"
+
+
+@pytest.mark.parametrize("url", ["portal.example/models", "  //portal.example/models  ", "https://portal.example/models"])
+async def test_explore_resolves_directory_links_with_or_without_scheme(tmp_path, monkeypatch, url):
+    cfg_path = _write_synthetic_portal_config(tmp_path)
+    _add_directory_config(cfg_path)
+    monkeypatch.setenv("IMAGEX_CONNECTORS_FILE", str(cfg_path))
+    from src.server.profile_directory_service import ProfileHubInputRequest, resolve_profile_hub_input
+
+    result = await resolve_profile_hub_input(ProfileHubInputRequest(url=url))
+
+    assert result.kind == "directory"
+    assert result.url == "https://portal.example/models"
+
+
+def test_directory_card_resolves_relative_image_url():
+    from bs4 import BeautifulSoup
+    from src.server.profile_directory_manifest import PortalGridDirectoryAdapter
+
+    card = BeautifulSoup('<article><img data-src="/media/cover.jpg"></article>', "html.parser").article
+
+    assert PortalGridDirectoryAdapter()._image("https://portal-grid.example/", card) == "https://portal-grid.example/media/cover.jpg"
 
 
 @pytest.mark.asyncio

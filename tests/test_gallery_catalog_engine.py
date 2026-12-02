@@ -81,6 +81,40 @@ def _write_test_connectors(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("IMAGEX_CONNECTORS_FILE", str(p))
     clear_connector_cache()
 
+@pytest.mark.parametrize("later_page_status", [200, 503])
+async def test_explore_catalog_keeps_albums_while_following_pagination(tmp_path: Path, monkeypatch, later_page_status):
+    from src.server import profile_hub_execution_runtime
+    from src.server.profile_hub_service import ProfileScanRequest, _scan_profile
+
+    _write_test_connectors(tmp_path, monkeypatch)
+    root = "https://beta.example/artists/ada/"
+    first_album = "https://beta.example/pics/first/"
+    second_album = "https://beta.example/pics/second/"
+    calls = []
+    snapshots = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        first = '<a href="/pics/first/"><img src="/media/first.jpg" alt="First album"></a>'
+        if not request.url.query:
+            return httpx.Response(200, text=f'<h1>Ada</h1>{first}<a rel="next" href="?page=2">Next</a>')
+        return httpx.Response(later_page_status, text=f'{first}<a href="/pics/second/"><img src="/media/second.jpg" alt="Second album"></a>')
+
+    async def capture(snapshot):
+        snapshots.append(snapshot)
+
+    monkeypatch.setattr(profile_hub_execution_runtime, "PublicHTTPSHttpxTransport", lambda: httpx.MockTransport(handler))
+    final = await _scan_profile(ProfileScanRequest(url=root), on_profile=capture)
+
+    assert calls == [root, f"{root}?page=2"]
+    assert snapshots[0]["profile_key"] == final["profile_key"]
+    assert snapshots[0]["discovery_pending"] is True
+    expected = [first_album, second_album] if later_page_status == 200 else [first_album]
+    assert [album["url"] for album in final["canonical_albums"]] == expected
+    assert final["profile_data"]["stats"]["albums"] == len(expected)
+    assert final["discovery_pending"] is False
+    assert final["discovery_errors"] == ([] if later_page_status == 200 else ["albums"])
+
 
 @pytest.mark.asyncio
 async def test_catalog_api_rows_reject_numeric_height_and_humanize_slug(tmp_path: Path, monkeypatch):

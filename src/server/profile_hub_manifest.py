@@ -4,13 +4,14 @@ Uses native Selectolax/Lexbor extraction and supports pre-extracted worker pool
 batches as well as direct HTML strings, Lexbor trees, and BeautifulSoup trees.
 """
 from datetime import datetime, timezone
+import hashlib
 from urllib.parse import urljoin, urlsplit, urlunsplit
 from src.server.connector_registry import native_adapter_url, native_adapter_matches
 from bs4 import BeautifulSoup
 from selectolax.lexbor import LexborHTMLParser
 
 if __package__:
-    from .connector_registry import VideoPortalDescriptor, find_connector_for_url
+    from .connector_registry import CatalogDescriptor, VideoPortalDescriptor, find_connector_for_url
     from .video_portal_engine import (
         extract_portal_max_page,
         parse_portal_albums,
@@ -52,7 +53,7 @@ if __package__:
         worker_execute,
     )
 else:
-    from src.server.connector_registry import VideoPortalDescriptor, find_connector_for_url
+    from src.server.connector_registry import CatalogDescriptor, VideoPortalDescriptor, find_connector_for_url
     from src.server.video_portal_engine import (
         extract_portal_max_page,
         parse_portal_albums,
@@ -436,7 +437,7 @@ def assemble_portal_grid_profile(
 
 def assemble_video_portal_profile(
     source_url: str,
-    desc: VideoPortalDescriptor,
+    desc: VideoPortalDescriptor | CatalogDescriptor,
     root_meta: dict,
     *,
     videos: list[dict] | None = None,
@@ -576,6 +577,28 @@ def assemble_video_portal_profile(
         "gifs": _section(canon_shorts),
         "search_gifs": _section([]),
     }
+
+
+def assemble_catalog_profile(
+    descriptor: CatalogDescriptor, profile: dict, collections: list[dict], *, pending: bool, incomplete: bool = False,
+) -> dict:
+    albums = []
+    for entry in collections:
+        url = entry["url"]
+        albums.append({
+            **entry,
+            "id": f"album-{hashlib.sha256(url.encode()).hexdigest()[:24]}",
+            "updatedAt": entry.get("updatedAt") or "",
+            "photoCount": entry.get("photoCount"),
+        })
+    manifest = assemble_video_portal_profile(profile["source_url"], descriptor, profile, albums=albums)
+    manifest["discovery_pending"] = pending
+    manifest["discovery_errors"] = ["albums"] if incomplete else []
+    manifest["canonical_highlights"] = [
+        {"id": album["id"], "title": album["title"], "thumbnailUrl": album["thumbnailUrl"], "type": "album"}
+        for album in albums[:2]
+    ]
+    return manifest
 
 
 def parse_profile_page(

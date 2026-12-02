@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Literal, Optional
 from src.server.connector_registry import native_adapter_url, native_adapter_matches, get_native_adapter
 from urllib.parse import quote, quote_plus, urljoin, urlsplit
 
+import httpcore
 import httpx
 from bs4 import BeautifulSoup
 from fastapi import APIRouter, HTTPException
@@ -20,15 +21,16 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from selectolax.lexbor import LexborHTMLParser
 
-from .connector_registry import VideoPortalDescriptor, find_connector_for_url
+from .connector_registry import CatalogDescriptor, VideoPortalDescriptor, find_connector_for_url
 from .content_safety_service import SafeModeBlockedError, get_content_safety_service
+from .gallery_catalog_engine import read_catalog_entity_profile
 from .original_image_resolver import is_forum_host
 
-from .profile_directory_transport import solve_js_challenge
+from .profile_directory_transport import DirectoryFetchError, solve_js_challenge
 from .profile_hub_collection_parser import parse_album_page, parse_playlist_page
 from .profile_hub_album_paging import ALBUM_HTML_CONCURRENCY, album_batch_bounds, album_query_page_url, album_link_page_url
 from .profile_hub_lookup import cached_metadata, lookup_metadata, prefetch_metadata, start_catalog_prefetch
-from .profile_hub_manifest import _http_url, _image_url, assemble_video_portal_profile, parse_profile_page
+from .profile_hub_manifest import _http_url, _image_url, assemble_catalog_profile, assemble_video_portal_profile, parse_profile_page
 from .video_portal_engine import (
     build_portal_entity_page_url,
     canonicalize_portal_url,
@@ -393,6 +395,72 @@ async def enrich_video_metadata(client, videos):
     await asyncio.gather(*(enrich(url, items) for url, items in grouped.items()))
 
 
+_CATALOG_FETCH_ERRORS = (httpx.HTTPError, httpcore.NetworkError, httpcore.ProtocolError, httpcore.TimeoutException, DirectoryFetchError)
+
+
+async def _scan_catalog_profile(source_url: str, descriptor: CatalogDescriptor, on_profile=None) -> dict:
+    from .profile_hub_execution import https_url
+    from .profile_hub_execution_runtime import PublicHTTPSHttpxTransport
+
+    try:
+        parts = urlsplit(source_url)
+        if parts.scheme == "http" and parts.port in (None, 80):
+            parts = parts._replace(scheme="https", netloc=parts.netloc.removesuffix(":80"))
+        source_url = parts._replace(fragment="").geturl()
+        source_url = https_url(source_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="A valid HTTPS profile URL is required") from exc
+    collections = {}
+    visited_pages = set()
+    incomplete = False
+    async with httpx.AsyncClient(
+        timeout=25, follow_redirects=True, max_redirects=5, transport=PublicHTTPSHttpxTransport(),
+    ) as client:
+        try:
+            root = await read_catalog_entity_profile(client, descriptor, source_url)
+        except _CATALOG_FETCH_ERRORS as exc:
+            raise _profile_page_error(exc) from exc
+
+        page = root
+        while True:
+            key = page["source_url"].rstrip("/")
+            if key in visited_pages:
+                incomplete = True
+                break
+            visited_pages.add(key)
+            for entry in (*page["albums"], *page["gifs"]):
+                collections.setdefault(entry["url"].rstrip("/"), entry)
+            if not page["hasMore"]:
+                break
+            if page is root and on_profile is not None:
+                await on_profile(assemble_catalog_profile(descriptor, root, list(collections.values()), pending=True))
+
+            next_url = page["nextPageUrl"]
+            next_page = page["nextPage"]
+            if not next_page or next_page <= page["page"] or (
+                next_url and (next_url.rstrip("/") in visited_pages or find_connector_for_url(next_url) != descriptor)
+            ):
+                incomplete = True
+                break
+            try:
+                if next_url:
+                    https_url(next_url)
+                page = await read_catalog_entity_profile(
+                    client, descriptor, root["source_url"], page=next_page, page_url=next_url,
+                )
+            except (*_CATALOG_FETCH_ERRORS, ValueError):
+                incomplete = True
+                break
+
+    return assemble_catalog_profile(descriptor, root, list(collections.values()), pending=False, incomplete=incomplete)
+
+
+def _profile_page_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (404, 410):
+        return HTTPException(status_code=404, detail="The source could not find this profile. Check the link or open the profile from Favorites.")
+    return HTTPException(status_code=502, detail="Could not load the profile page")
+
+
 async def _scan_profile(request: ProfileScanRequest, on_profile=None):
     """Deep multi-page crawl of performer profile: overlapped network and multiprocess Lexbor extraction."""
     source_url = request.url.strip()
@@ -407,6 +475,8 @@ async def _scan_profile(request: ProfileScanRequest, on_profile=None):
     parsed = urlsplit(source_url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.username or parsed.password:
         raise HTTPException(status_code=400, detail="A valid HTTP or HTTPS profile URL is required")
+    if isinstance(vp_early_conn, CatalogDescriptor):
+        return await _scan_catalog_profile(source_url, vp_early_conn, on_profile=on_profile)
 
     extra_video_soups = []
     photos_html = None
@@ -490,6 +560,7 @@ async def _scan_profile(request: ProfileScanRequest, on_profile=None):
             )
             is_video_portal = isinstance(vp_conn, VideoPortalDescriptor)
             vp_root_meta = None
+            vp_entity_base = final_url
             if is_youtube:
                 root_parsed = extract_youtube_root_lexbor(final_url, html)
             elif is_portal_tube:
@@ -501,9 +572,9 @@ async def _scan_profile(request: ProfileScanRequest, on_profile=None):
                 # so initial profile delivery never waits for cold worker process creation.
                 root_parsed = extract_portal_grid_root_lexbor(final_url, html)
             elif is_video_portal:
+                vp_entity_base = normalize_portal_entity_base_url(final_url, vp_conn) or final_url
                 vp_root_meta = parse_portal_profile_root(html, final_url, vp_conn)
                 root_parsed = {
-                    "metadata": vp_root_meta,
                     "videos": parse_portal_video_cards(html, final_url, vp_conn),
                 }
             else:
@@ -532,7 +603,12 @@ async def _scan_profile(request: ProfileScanRequest, on_profile=None):
                 await on_profile(partial)
 
             if on_profile:
-                initial = parse_profile_page(final_url, root_parsed)
+                if is_video_portal and vp_root_meta is not None:
+                    initial = assemble_video_portal_profile(
+                        vp_entity_base, vp_conn, vp_root_meta, videos=root_parsed["videos"],
+                    )
+                else:
+                    initial = parse_profile_page(final_url, root_parsed)
                 initial["discovery_pending"] = True
                 if "profile_data" in initial:
                     # The first page is useful immediately but does not establish
@@ -961,7 +1037,7 @@ async def _scan_profile(request: ProfileScanRequest, on_profile=None):
                     gifs_html = xh_shorts_res
 
             elif is_video_portal and vp_conn is not None and vp_root_meta is not None:
-                entity_base = normalize_portal_entity_base_url(final_url, vp_conn) or final_url
+                entity_base = vp_entity_base
                 ajax_base = vp_root_meta.get("ajaxBaseUrl") or entity_base
                 entity_kind = vp_root_meta.get("entityKind") or detect_portal_entity_kind(entity_base, vp_conn)
                 prof_cfg = vp_conn.profile or {}
@@ -972,8 +1048,28 @@ async def _scan_profile(request: ProfileScanRequest, on_profile=None):
                 collected_shorts: list[dict] = []
                 collected_albums: list[dict] = []
                 collected_playlists: list[dict] = []
-                total_videos_reported: int | None = None
+                portal_info = vp_root_meta.get("portalInfo") or {}
+                public_count = portal_info.get("totalPublicVideos", portal_info.get("totalFreeVideos"))
+                total_videos_reported = public_count if type(public_count) is int and public_count >= 0 else None
                 vp_sem = asyncio.Semaphore(6)
+                videos_key = prof_cfg.get("videosJsonKey", "videos")
+
+                def _video_payload(response):
+                    if response is None or response.status_code != 200:
+                        return None
+                    try:
+                        data = response.json()
+                    except ValueError:
+                        return None
+                    return data if isinstance(data, dict) and isinstance(data.get(videos_key), list) else None
+
+                def _add_video_page(data, target):
+                    if data is None:
+                        return
+                    for video in parse_portal_video_json_items(
+                        data, ajax_base, vp_conn, creator_name=c_name, creator_url=entity_base, creator_avatar=c_avatar,
+                    ):
+                        target.setdefault(video["originalUrl"], video)
 
                 async def _get_optional(u: str):
                     async with vp_sem:
@@ -982,75 +1078,57 @@ async def _scan_profile(request: ProfileScanRequest, on_profile=None):
                         except Exception:
                             return None
 
+                video_template = prof_cfg.get("videosJsonPathTemplate") or ""
                 has_json_videos = bool(
-                    prof_cfg.get("videosJsonPathTemplate")
+                    video_template
                     and entity_kind in ("creator", "channel")
                 )
-                first_json_resp = None
-                if has_json_videos:
-                    p0_url = build_portal_entity_page_url(ajax_base, vp_conn, sort="best", page=1, section="videos")
-                    first_json_resp = await _get_optional(p0_url)
-
+                videos_by_url = {}
+                sort_modes = ("best", "new", "rating") if "{sort}" in video_template else ("best",)
                 json_loaded = False
-                if first_json_resp is not None and first_json_resp.status_code == 200:
-                    try:
-                        p0_data = first_json_resp.json()
-                    except Exception:
-                        p0_data = None
-                    if isinstance(p0_data, dict):
-                        p0_items = parse_portal_video_json_items(
-                            p0_data,
-                            ajax_base,
-                            vp_conn,
-                            creator_name=c_name,
-                            creator_url=entity_base,
-                            creator_avatar=c_avatar,
-                        )
-                        if p0_items or prof_cfg.get("videosJsonKey", "videos") in p0_data:
-                            json_loaded = True
-                            collected_videos.extend(p0_items)
-                            nb_tot = p0_data.get(prof_cfg.get("totalVideosKey", "nb_videos"))
-                            nb_per = p0_data.get(prof_cfg.get("perPageKey", "nb_per_page")) or len(p0_items) or 36
-                            if isinstance(nb_tot, (int, float)) and nb_tot >= 0:
-                                total_videos_reported = int(nb_tot)
-                                max_p = min(30, max(1, math.ceil(total_videos_reported / max(1, int(nb_per)))))
-                            else:
-                                max_p = 1
-                            if max_p > 1:
-                                extra_urls = [
-                                    build_portal_entity_page_url(ajax_base, vp_conn, sort="best", page=p, section="videos")
-                                    for p in range(2, max_p + 1)
-                                ]
-                                extra_resps = await asyncio.gather(*(_get_optional(u) for u in extra_urls))
-                                for er in extra_resps:
-                                    if er is not None and er.status_code == 200:
-                                        try:
-                                            ed = er.json()
-                                            collected_videos.extend(
-                                                parse_portal_video_json_items(
-                                                    ed,
-                                                    ajax_base,
-                                                    vp_conn,
-                                                    creator_name=c_name,
-                                                    creator_url=entity_base,
-                                                    creator_avatar=c_avatar,
-                                                )
-                                            )
-                                        except Exception:
-                                            continue
+                for sort in sort_modes if has_json_videos else ():
+                    if sort != "best" and json_loaded and (total_videos_reported is None or len(videos_by_url) >= total_videos_reported):
+                        break
+                    first_url = build_portal_entity_page_url(ajax_base, vp_conn, sort=sort, page=1, section="videos")
+                    first_page = _video_payload(await _get_optional(first_url))
+                    if first_page is None:
+                        continue
+                    json_loaded = True
+                    _add_video_page(first_page, videos_by_url)
+                    count = first_page.get(prof_cfg.get("totalVideosKey", "nb_videos"))
+                    if type(count) is int and count >= 0:
+                        total_videos_reported = max(total_videos_reported or 0, count)
+                    page_size = first_page.get(prof_cfg.get("perPageKey", "nb_per_page"))
+                    if not isinstance(page_size, int) or isinstance(page_size, bool) or page_size < 1:
+                        page_size = len(first_page[videos_key])
+                    last_page = math.ceil(total_videos_reported / page_size) if total_videos_reported and page_size else 1
+                    for batch in range(2, last_page + 1, 6):
+                        urls = [build_portal_entity_page_url(ajax_base, vp_conn, sort=sort, page=p, section="videos")
+                                for p in range(batch, min(batch + 6, last_page + 1))]
+                        for response in await asyncio.gather(*(_get_optional(url) for url in urls)):
+                            _add_video_page(_video_payload(response), videos_by_url)
+                        if sort != "best" and total_videos_reported is not None and len(videos_by_url) >= total_videos_reported:
+                            break
+
+                if json_loaded:
+                    collected_videos.extend(videos_by_url.values())
+                    if total_videos_reported is not None and len(videos_by_url) < total_videos_reported:
+                        discovery_errors.append("videos")
 
                 if not json_loaded:
                     collected_videos.extend(root_parsed.get("videos") or [])
-                    max_html_p = min(15, extract_portal_max_page(html, vp_conn))
-                    if max_html_p > 1:
+                    max_html_p = extract_portal_max_page(html, vp_conn)
+                    for batch in range(2, max_html_p + 1, 6):
                         html_urls = [
                             build_portal_entity_page_url(entity_base, vp_conn, page=p, section="html_grid")
-                            for p in range(2, max_html_p + 1)
+                            for p in range(batch, min(batch + 6, max_html_p + 1))
                         ]
                         html_resps = await asyncio.gather(*(_get_optional(u) for u in html_urls))
                         for hr in html_resps:
                             if hr is not None and hr.status_code == 200:
                                 collected_videos.extend(parse_portal_video_cards(hr.text, str(hr.url), vp_conn))
+                            elif "videos" not in discovery_errors:
+                                discovery_errors.append("videos")
 
                 async def _fetch_vp_shorts():
                     if entity_kind not in ("creator", "channel") or not prof_cfg.get("shortsJsonPathTemplate"):
@@ -1094,6 +1172,9 @@ async def _scan_profile(request: ProfileScanRequest, on_profile=None):
                     _fetch_vp_albums(),
                     _fetch_vp_playlists(),
                 )
+                reported_shorts = portal_info.get("totalShorts")
+                if type(reported_shorts) is int and reported_shorts > len(collected_shorts):
+                    discovery_errors.append("gifs")
 
                 manifest = assemble_video_portal_profile(
                     entity_base,
@@ -1376,7 +1457,7 @@ async def _scan_profile(request: ProfileScanRequest, on_profile=None):
                 playlists_html = playlists_html_list if playlists_html_list else None
 
     except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail="Could not load the profile page") from exc
+        raise _profile_page_error(exc) from exc
 
     parse_options = dict(
         extra_video_soups=extra_video_soups,

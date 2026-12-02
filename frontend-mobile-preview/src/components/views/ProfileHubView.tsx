@@ -1,4 +1,5 @@
 import { QuickProfileFavorites } from '../profile-hub/QuickProfileFavorites';
+import { handleProxiedImageError } from '../../services/profileHubImageFallback';
 import { SavedDirectories } from '../profile-hub/SavedDirectories';
 import { useProfileHubPresentation } from '../../services/profileHubPresentation';
 import React, { useState, useRef, useEffect } from 'react';
@@ -888,13 +889,32 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
       }
       const acceptProfile = (snapshot: ProfileRoot) => {
         if (controller.signal.aborted || generation !== profileGeneration.current) return;
+        const state = useProfileHubStore.getState();
+        const priorRoot = state.profiles[snapshot.profile_key]?.root;
+        const existingAlbums = priorRoot?.canonical_albums;
+        const existingVideos = priorRoot?.canonical_videos;
+        if (existingAlbums?.length && (snapshot.discovery_pending || snapshot.discovery_errors?.includes('albums'))) {
+          const albums = new Map(existingAlbums.map(album => [album.id, album]));
+          for (const album of snapshot.canonical_albums ?? []) albums.set(album.id, album);
+          const profileData = snapshot.profile_data;
+          snapshot = { ...snapshot, canonical_albums: [...albums.values()], profile_data: profileData && {
+            ...profileData, stats: { ...profileData.stats, albums: albums.size },
+          } };
+        }
+        if (existingVideos?.length && (snapshot.discovery_pending || snapshot.discovery_errors?.includes('videos'))) {
+          const videos = new Map(existingVideos.map(video => [video.originalUrl || video.id, video]));
+          for (const video of snapshot.canonical_videos ?? []) videos.set(video.originalUrl || video.id, video);
+          const profileData = snapshot.profile_data;
+          snapshot = { ...snapshot, canonical_videos: [...videos.values()], profile_data: profileData && {
+            ...profileData, stats: { ...profileData.stats, videos: Math.max(profileData.stats.videos ?? 0, videos.size) },
+          } };
+        }
         const nextProfile = snapshot.profile_data ? { ...snapshot.profile_data, availableFolders } : {
           ...emptyProfile, id: snapshot.profile_key, name: snapshot.name || copy.unnamedProfile,
           tagline: snapshot.description || '', avatarUrl: snapshot.cover_url || '', coverUrl: snapshot.cover_url || '',
           stats: snapshot.discovery_pending ? { videos: null, playlists: null, albums: null }
             : { videos: snapshot.videos?.loaded_count ?? null, playlists: snapshot.playlists?.loaded_count ?? null, albums: snapshot.albums?.loaded_count ?? null },
         };
-        const state = useProfileHubStore.getState();
         if (openedKey === snapshot.profile_key) {
           state.applyProfileRoot(snapshot.profile_key, snapshot, nextProfile);
           return;
@@ -917,16 +937,23 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
       if (controller.signal.aborted || generation !== profileGeneration.current) return;
       acceptProfile(res);
       if (res.discovery_errors?.length) {
-        setScanError(copy.discoveryIncomplete.replace('{sections}', res.discovery_errors.map(section => copy[section]).join(', ')));
+        setScanMessage('');
+        const sections = res.discovery_errors.map(section => section === 'gifs' ? 'GIFs' : copy[section]);
+        setScanError(copy.discoveryIncomplete.replace('{sections}', sections.join(', ')));
       }
       enrichMetadata([
         ...(res.canonical_playlists ?? []).map(item => ({ url: item.url || '', kind: 'playlist' as const })),
         ...(res.canonical_albums ?? []).filter(item => item.id !== 'alb-gifs' && item.category !== 'GIFs').map(item => ({ url: item.url || '', kind: 'album' as const })),
         ...(res.canonical_videos ?? []).map(item => ({ url: item.originalUrl || '', kind: 'video' as const })),
       ], generation, controller.signal, res.profile_key);
-      setScanMessage(`${copy.scanComplete} ${formatCount(res.canonical_videos?.length ?? 0, copy.videos)}, ${formatCount(res.canonical_playlists?.length ?? 0, copy.playlists)}, ${formatCount(res.canonical_albums?.length ?? 0, copy.albums)}.`);
+      if (!res.discovery_errors?.length) {
+        setScanMessage(`${copy.scanComplete} ${formatCount(res.canonical_videos?.length ?? 0, copy.videos)}, ${formatCount(res.canonical_playlists?.length ?? 0, copy.playlists)}, ${formatCount(res.canonical_albums?.length ?? 0, copy.albums)}.`);
+      }
     } catch (err) {
-      if (!controller.signal.aborted) setScanError(err instanceof Error ? err.message : copy.scanError);
+      if (!controller.signal.aborted) {
+        setScanMessage('');
+        setScanError(err instanceof Error ? err.message : copy.scanError);
+      }
     } finally {
       if (!controller.signal.aborted) { scanPending.current = false; setIsScanning(false); }
     }
@@ -1338,18 +1365,19 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
             <>
               <HighlightsSection
                 highlights={highlights}
+                referer={currentProfileRawUrl}
                 onSelectHighlight={(item) => {
                   if (item.type === 'playlist') {
                     const targetPlaylist = playlists.find(pl => pl.title.includes(item.title)) || playlists[0];
                     if (targetPlaylist) void handleOpenPlaylist(targetPlaylist);
                   } else if (item.type === 'album') {
-                    const targetAlbum = albums[0];
+                    const targetAlbum = albums.find(album => album.id === item.id) || albums[0];
                     if (targetAlbum) void handleOpenAlbum(targetAlbum);
                   } else {
                     handlePlayVideo(videos[0]);
                   }
                 }}
-                onSeeAll={() => setActiveCategoryTab('playlists')}
+                onSeeAll={() => setActiveCategoryTab(highlights[0]?.type === 'album' ? 'albuns' : 'playlists')}
               />
 
               <PlaylistsSection
@@ -1526,8 +1554,9 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
                         }`}
                       >
                         <div className="relative aspect-square w-full overflow-hidden bg-slate-900">
-                          <img loading="lazy" decoding="async" src={alb.thumbnailUrl}
+                          <img key={alb.thumbnailUrl} loading="lazy" decoding="async" src={alb.thumbnailUrl || undefined}
                             alt={alb.title || copy.unnamedMedia}
+                            onError={event => handleProxiedImageError(event, { rawUrl: alb.thumbnailUrl, referer: alb.url, hideOnExhausted: true })}
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                           />
                           <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />

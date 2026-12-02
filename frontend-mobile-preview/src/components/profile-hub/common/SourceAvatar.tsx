@@ -11,6 +11,7 @@ export interface SourceAvatarProps extends Omit<React.ImgHTMLAttributes<HTMLImag
   referer?: string | null;
   hydrate?: boolean;
   lazyHydrate?: boolean;
+  refreshOnError?: boolean;
   fallbackSrc?: string;
   disableMotion?: boolean;
 }
@@ -22,6 +23,7 @@ export const SourceAvatar: React.FC<SourceAvatarProps> = ({
   referer,
   hydrate = false,
   lazyHydrate = false,
+  refreshOnError = false,
   fallbackSrc,
   disableMotion = false,
   className = '',
@@ -34,9 +36,12 @@ export const SourceAvatar: React.FC<SourceAvatarProps> = ({
   const imgRef = useRef<HTMLImageElement | null>(null);
   const rehydratedRef = useRef<string | null>(null);
   const [inView, setInView] = useState(hydrate);
+  const [failedSources, setFailedSources] = useState<{ profile: string | null; urls: Set<string> }>();
   const requestAvatar = useProfileAvatarStore((state) => state.requestAvatar);
-  const safeInline = safeAvatarSourceUrl(src);
   const safeProfile = safeAvatarSourceUrl(profileUrl);
+  const inlineSrc = safeAvatarSourceUrl(src);
+  const rejected = failedSources?.profile === safeProfile ? failedSources?.urls : undefined;
+  const safeInline = inlineSrc && !rejected?.has(inlineSrc) ? inlineSrc : null;
 
   useEffect(() => {
     if (hydrate) {
@@ -68,9 +73,12 @@ export const SourceAvatar: React.FC<SourceAvatarProps> = ({
     void requestAvatar(safeProfile);
   }, [inView, lazyHydrate, hydrate, safeInline, safeProfile, requestAvatar]);
 
-  const resolved = useResolvedAvatar(safeProfile, safeInline, { hydrate: Boolean(hydrate || (lazyHydrate && inView)) });
+  const resolved = useResolvedAvatar(safeProfile, safeInline, {
+    hydrate: Boolean(hydrate || (lazyHydrate && inView)),
+    preferCached: refreshOnError,
+  });
   const initialsAvatar = fallbackSrc || getInitialsAvatar(name || '');
-  const activeRemoteSrc = resolved.src;
+  const activeRemoteSrc = resolved.src && !rejected?.has(resolved.src) ? resolved.src : null;
   const effectiveSrc = activeRemoteSrc || initialsAvatar;
   const identity = avatarIdentityKey(safeProfile) || '';
 
@@ -87,13 +95,23 @@ export const SourceAvatar: React.FC<SourceAvatarProps> = ({
       data-avatar-status={resolved.status}
       className={`${className}${disableMotion ? '' : ' transition-opacity duration-200'}`}
       onError={(event) => {
-        if (safeProfile && rehydratedRef.current !== safeProfile) {
+        const imageReferer = referer || safeProfile || activeRemoteSrc;
+        if (refreshOnError && activeRemoteSrc && event.currentTarget.dataset.proxiedFor === `${activeRemoteSrc}|${imageReferer || ''}`) {
+          setFailedSources(previous => ({
+            profile: safeProfile,
+            urls: new Set([...(previous?.profile === safeProfile ? previous.urls : []), activeRemoteSrc]),
+          }));
+          if (safeProfile && rehydratedRef.current !== safeProfile) {
+            rehydratedRef.current = safeProfile;
+            void requestAvatar(safeProfile, { force: true });
+          }
+        } else if (!refreshOnError && safeProfile && rehydratedRef.current !== safeProfile) {
           rehydratedRef.current = safeProfile;
           void requestAvatar(safeProfile);
         }
         handleProxiedImageError(event, {
           rawUrl: activeRemoteSrc,
-          referer: referer || safeProfile || activeRemoteSrc,
+          referer: imageReferer,
           fallbackSrc: initialsAvatar,
         });
         onError?.(event);

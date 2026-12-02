@@ -1,16 +1,19 @@
 import { useProfileHubPresentation } from '../../services/profileHubPresentation';
+import { handleProxiedImageError } from '../../services/profileHubImageFallback';
 import React, { useRef, useState } from 'react';
 import { Sparkles, ChevronRight, Play } from 'lucide-react';
 import { HighlightItem } from './profileHubTypes';
 
 interface HighlightsSectionProps {
   highlights: HighlightItem[];
+  referer?: string;
   onSelectHighlight: (item: HighlightItem) => void;
   onSeeAll?: () => void;
 }
 
 export const HighlightsSection: React.FC<HighlightsSectionProps> = ({
   highlights,
+  referer,
   onSelectHighlight,
   onSeeAll
 }) => {
@@ -19,7 +22,7 @@ export const HighlightsSection: React.FC<HighlightsSectionProps> = ({
   const [activeIndex, setActiveIndex] = useState(0);
 
   const heroItem = highlights.find(h => h.isHero) || highlights[0];
-  const secondaryItems = highlights.filter(h => !h.isHero);
+  const secondaryItems = highlights.filter(h => h !== heroItem && !h.isHero);
 
   const scrollNext = () => {
     if (scrollRef.current) {
@@ -68,8 +71,9 @@ export const HighlightsSection: React.FC<HighlightsSectionProps> = ({
               onClick={() => onSelectHighlight(heroItem)}
               className="relative shrink-0 w-[300px] sm:w-[380px] md:w-[420px] aspect-[16/10] rounded-2xl overflow-hidden bg-slate-900 border border-white/10 shadow-lg cursor-pointer group/card hover:border-purple-500/50 transition-all snap-start"
             >
-              <img loading="lazy" decoding="async" src={heroItem.thumbnailUrl}
+              <img key={heroItem.thumbnailUrl} loading="lazy" decoding="async" src={heroItem.thumbnailUrl || undefined}
                 alt={heroItem.title || copy.unnamedMedia}
+                onError={event => handleProxiedImageError(event, { rawUrl: heroItem.thumbnailUrl, referer, hideOnExhausted: true })}
                 className="w-full h-full object-cover object-center group-hover/card:scale-105 transition-transform duration-500"
               />
               <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/35 to-transparent" />
@@ -109,8 +113,9 @@ export const HighlightsSection: React.FC<HighlightsSectionProps> = ({
               onClick={() => onSelectHighlight(item)}
               className="relative shrink-0 w-[160px] sm:w-[190px] md:w-[200px] aspect-[16/10] rounded-2xl overflow-hidden bg-slate-900 border border-white/10 shadow-lg cursor-pointer group/card hover:border-purple-500/50 transition-all snap-start flex flex-col justify-end"
             >
-              <img loading="lazy" decoding="async" src={item.thumbnailUrl}
+              <img key={item.thumbnailUrl} loading="lazy" decoding="async" src={item.thumbnailUrl || undefined}
                 alt={item.title || copy.unnamedMedia}
+                onError={event => handleProxiedImageError(event, { rawUrl: item.thumbnailUrl, referer, hideOnExhausted: true })}
                 className="absolute inset-0 w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-500"
               />
               <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent" />

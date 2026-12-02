@@ -16,8 +16,14 @@ export function ProfileExecutionPanel({ eligible }: { eligible: boolean }) {
   const number = (value: number) => new Intl.NumberFormat(language).format(value);
   const modeLabel = (mode: string) => mode === 'web_stream' ? copy.modeStream : mode === 'download' ? copy.modeDownload : copy.modeGallery;
   const error = state.error && <p role="alert" className="phr-error">{executionErrorText(state.error, copy)}</p>;
+  const history = state.history.length > 0 && <><label className="phr-field-label" htmlFor="phr-batch-history">{copy.batchHistory}</label>
+    <select id="phr-batch-history" className="phr-select" disabled={state.busy || state.uncertain}
+      value={state.lastId && state.history.includes(state.lastId) ? state.lastId : ''} onChange={event => state.openBatch(event.target.value)}>
+      <option value="" disabled>{copy.chooseBatch}</option>{state.history.map(id => <option key={id} value={id}>{copy.confirmed} · {id.slice(0, 8)}</option>)}
+    </select></>;
   const refresh = <button type="button" className="pd-button phr-back" onClick={() => void state.refresh()} disabled={state.busy || state.checking} aria-busy={state.checking}><RefreshCw size={15} className={state.checking ? 'animate-spin' : undefined} aria-hidden="true" />{copy.refresh}</button>;
   if (!state.batch) return <section className="phr-execution" aria-label={state.uncertain ? copy.uncertain : state.draft ? copy.confirming : copy.confirm}>
+    {history}
     {!state.draft && state.lastId && <><h3>{copy.tracking}</h3><p className="phr-mode-help">{copy.recoverHint}</p>{refresh}<button type="button" className="pd-button phr-back" disabled={state.busy || state.checking} onClick={() => state.newReview()}>{copy.newReview}</button></>}
     {state.draft && <><h3>{state.uncertain ? copy.uncertain : copy.confirming}</h3><p className="phr-mode-help">{state.uncertain ? copy.uncertainHint : copy.snapshotHint}</p>
       {state.draft.profiles.map(profile => <div className="phr-operation" key={profile.profile_key}><strong>{profile.profile_name || reviewCopy.unnamed}</strong>
@@ -37,6 +43,9 @@ export function ProfileExecutionPanel({ eligible }: { eligible: boolean }) {
   return <section className="phr-execution" aria-labelledby="phr-execution-title">
     <h3 id="phr-execution-title"><Layers size={17} />{copy.confirmed}</h3>
     <p className="phr-mode-help">{copy.snapshotHint}</p>
+    {history}
+    <button type="button" className="pd-button phr-back" disabled={state.busy || state.uncertain} onClick={() => { setLimit(12); state.newReview(); }} aria-describedby="phr-new-review-hint">{copy.newReview}</button>
+    <p id="phr-new-review-hint" className="phr-mode-help">{copy.newReviewHint} {copy.preserved}</p>
     <dl className="phr-execution-totals"><div><dt>{copy.confirmedProfiles}</dt><dd>{number(profileCount)}</dd></div><div><dt>{copy.selectedItems}</dt><dd>{number(itemCount)}</dd></div>
       <div><dt>{copy.saved}</dt><dd>{number(succeeded)} / {number(batch.operations.length)}</dd></div><div><dt>{copy.failures}</dt><dd>{number(failed.length)}</dd></div></dl>
     <div className="phr-execution-list">{batch.operations.slice(0, limit).map(operation => {
@@ -62,8 +71,6 @@ export function ProfileExecutionPanel({ eligible }: { eligible: boolean }) {
     {batch.operations.length > limit && <button type="button" className="pd-button phr-more" onClick={() => setLimit(value => value + 12)}>{copy.showMore}</button>}
     {error}{refresh}
     {failed.length > 0 && <><button type="button" className="pd-button pd-primary phr-primary phr-confirm" disabled={state.busy} aria-busy={state.busy} onClick={() => void state.retry()}><RefreshCw size={15} />{copy.retry} ({number(failed.length)})</button><p className="phr-mode-help">{copy.retryHint}</p></>}
-    <button type="button" className="pd-button phr-back" disabled={state.busy || batch.active} onClick={() => state.newReview()} aria-describedby="phr-new-review-hint">{copy.newReview}</button>
-    <p id="phr-new-review-hint" className="phr-mode-help">{copy.newReviewHint} {copy.preserved}</p>
     {!state.storageAvailable && <p role="status" className="phr-mode-help">{copy.recoveryHint}</p>}
   </section>;
 }

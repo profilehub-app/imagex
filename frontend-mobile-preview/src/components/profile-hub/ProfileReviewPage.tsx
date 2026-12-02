@@ -6,7 +6,7 @@ import { getReviewGroups, reviewDestinationIssues, type ReviewEntry, type Review
 import { profileHubReviewCopy, reviewText, type ProfileHubReviewCopy } from '../../services/profileHubReviewCopy';
 import { hubNavigation } from '../../services/profileHubRuntime';
 import { FolderSelectModal } from '../common/FolderSelectModal';
-import { ProfileHubSelectionBar } from './ProfileHubSelectionBar';
+import { ProfileHubClearSelectionDialog, ProfileHubSelectionBar } from './ProfileHubSelectionBar';
 import { ProfileExecutionPanel } from './ProfileExecutionPanel';
 import { profileHubExecutionCopy } from '../../services/profileHubExecutionCopy';
 import { useProfileHubExecutionStore } from '../../store/useProfileHubExecutionStore';
@@ -54,11 +54,15 @@ export function ProfileReviewPage({ active, onDownloadZip, zipAvailable, zipBusy
   const groups = useMemo(() => getReviewGroups(profiles, entries), [profiles, entries]);
   const selection = useMemo(() => getGlobalProfileSelection(profiles, false), [profiles]);
   const [picker, setPicker] = useState<{ profileKey: string; domain: 'video' | 'gallery' } | null>(null);
+  const [clearTarget, setClearTarget] = useState<{ profileKey?: string } | null>(null);
   const [undo, setUndo] = useState<{ entry: ReviewEntry; selected: boolean; clearVersion: number } | null>(null);
   const [message, setMessage] = useState<'removed' | 'restored' | ''>('');
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { setUndo(null); setMessage(''); }, [selectionClearVersion]);
-  useEffect(() => { if (active) heading.current?.focus({ preventScroll: true }); else setPicker(null); }, [active, routeToken]);
+  useEffect(() => {
+    if (active) heading.current?.focus({ preventScroll: true });
+    else { setPicker(null); setClearTarget(null); }
+  }, [active, routeToken]);
   useEffect(() => {
     if (!active) return;
     const previous = document.title; document.title = `${copy.title} · IMAGEX`;
@@ -139,14 +143,19 @@ export function ProfileReviewPage({ active, onDownloadZip, zipAvailable, zipBusy
   const pickerSession = picker ? profiles[picker.profileKey] : null;
   return <div className="pd-page phr-page"><div className="phr-content">
     <nav className="phr-breadcrumb" aria-label={copy.hub}><Home size={15} aria-hidden="true" /><button type="button" onClick={back}>{copy.hub}</button><span>/</span><strong>{copy.title}</strong></nav>
-    <header className="phr-heading"><div><h1 id="profile-hub-review-title" ref={heading} tabIndex={-1}>{copy.title}</h1><p>{copy.subtitle}</p></div><div className="phr-total" aria-live="polite"><Layers size={21} />{reviewText(copy.total, { profiles: number(selection.groups.length), items: number(selection.count) })}</div></header>
+    <header className="phr-heading"><div><h1 id="profile-hub-review-title" ref={heading} tabIndex={-1}>{copy.title}</h1><p>{copy.subtitle}</p></div>
+      <div className="phr-profile-actions"><div className="phr-total" aria-live="polite"><Layers size={21} />{reviewText(copy.total, { profiles: number(selection.groups.length), items: number(selection.count) })}</div>
+        {groups.length > 0 && <button type="button" className="pd-button" onClick={() => setClearTarget({})}><X size={15} />{copy.clear}</button>}
+      </div>
+    </header>
     <div className="phr-layout"><div className="phr-groups">
       {!selection.count && <section className="phr-empty" role="status"><Layers size={26} /><h2>{copy.empty}</h2><p>{copy.emptyHint}</p><button type="button" className="pd-button" onClick={back}><ArrowLeft size={16} />{copy.back}</button></section>}
       {groups.map(group => <article className="phr-profile" key={group.profileKey}><header className="phr-profile-head"><div className="phr-identity">
         <ReviewImage className="phr-avatar" src={group.session.profile.avatarUrl} fallback={<UserRound size={24} aria-hidden="true" />} />
         <div><h2>{profileName(group)}</h2><p>{reviewText(copy.selected, { count: number(group.selected.length) })}</p></div></div>
         <div className="phr-profile-actions"><button type="button" className="pd-button" onClick={() => hubNavigation.navigate({ mode: 'profile', profileKey: group.profileKey, panel: useProfileHubStore.getState().profiles[group.profileKey].activeSidePanel })}><ExternalLink size={14} />{copy.viewProfile}</button>
-          <button type="button" className="pd-button" onClick={() => useProfileHubStore.getState().selectReviewGroup(group.profileKey)}>{copy.markGroup}</button></div></header>
+          <button type="button" className="pd-button" onClick={() => useProfileHubStore.getState().selectReviewGroup(group.profileKey)}>{copy.markGroup}</button>
+          <button type="button" className="pd-button" onClick={() => setClearTarget({ profileKey: group.profileKey })}><X size={14} />{copy.clearProfile}</button></div></header>
         <div className="phr-row">{media(group, true)}{target(group, 'video')}</div><div className="phr-row">{media(group, false)}{target(group, 'gallery')}</div>
       </article>)}
       <div className="phr-notice" role="status" aria-live="polite">{message && copy[message]}{undo && <button type="button" className="pd-button" onClick={() => {
@@ -167,6 +176,12 @@ export function ProfileReviewPage({ active, onDownloadZip, zipAvailable, zipBusy
       {actionMessage && <p role="status" className="phr-mode-help">{actionMessage}</p>}
     </aside></div>
   </div><ProfileHubSelectionBar active={active} />
+  {active && clearTarget && <ProfileHubClearSelectionDialog profileOnly={Boolean(clearTarget.profileKey)}
+    onClose={() => setClearTarget(null)} onConfirm={() => {
+      useProfileHubStore.getState().clearSelections(clearTarget.profileKey);
+      setClearTarget(null);
+      requestAnimationFrame(() => heading.current?.focus());
+    }} />}
   {active && picker && pickerSession && <FolderSelectModal key={JSON.stringify([picker.profileKey, picker.domain])} purpose="destination" isOpen
     onClose={() => setPicker(null)} title={picker.domain === 'video' ? copy.chooseVideoFolder : copy.chooseGalleryFolder} itemTitle={pickerSession.profile.name?.trim() || copy.unnamed}
     mediaType={picker.domain === 'video' ? 'video' : 'album'} existingFolders={(picker.domain === 'video' ? videoFolders : albumFolders).map(folder => folder.name)}

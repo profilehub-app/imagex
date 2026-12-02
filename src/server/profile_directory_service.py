@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from .profile_directory_manifest import (
     ContractModel, DirectoryInputError, DirectoryPage, DirectoryStructureError,
@@ -154,6 +154,18 @@ class DirectoryDiscoveryRequest(ContractModel):
     page_url: str | None = Field(default=None, max_length=4096)
 
 
+class ProfileHubInputRequest(DirectoryDiscoveryRequest):
+    @field_validator("url", mode="before")
+    @classmethod
+    def default_to_https(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        url = value.strip()
+        if re.match(r"^(?://)?(?:[^\W_][\w-]*\.)+[^\W_][\w-]*\.?(?::[0-9]+)?(?=[/?#]|\Z)", url):
+            return f"https:{url}" if url.startswith("//") else f"https://{url}"
+        return url
+
+
 class ProfileHubInputResolution(ContractModel):
     kind: Literal["directory", "profile", "existing_profile_scan"]
     url: str
@@ -161,7 +173,7 @@ class ProfileHubInputResolution(ContractModel):
 
 
 @router.post("/resolve", response_model=ProfileHubInputResolution)
-async def resolve_profile_hub_input(request: DirectoryDiscoveryRequest):
+async def resolve_profile_hub_input(request: ProfileHubInputRequest):
     """Recognize installed adapters; leave older profile scanning behavior intact.
 
     existing_profile_scan does not claim that an unknown site is supported. It
