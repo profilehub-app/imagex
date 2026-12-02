@@ -15,11 +15,26 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from .music_library import MusicLibrary
+from .music_metadata_models import (
+    CoverUrlInput,
+    EditionSearchInput,
+    MusicCoverArt,
+    ReleasePatchInput,
+    TrackMetadataPatchInput,
+)
+from .music_sources.cover_guard import (
+    MAX_INPUT_BYTES,
+    CoverRejectedError,
+    validate_cover_bytes,
+    validate_cover_url,
+)
 from .music_sources.local import AudioProbeUnavailable, InvalidAudio, LocalMusicImport
+from .music_sources.musicbrainz import search_release_editions
 from .music_sources.offline import MP3Quality, export_mp3
 from .music_sources.youtube import PlaylistLinkError, YouTubePreviewError, playlist_id_from_link, preview_playlist, video_id_from_link
 
 _LOCAL = {"localhost", "127.0.0.1", "::1"}
+_MUTATING_METHODS = {"POST", "PATCH", "PUT", "DELETE"}
 _HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 
 
@@ -51,6 +66,7 @@ def create_music_router(
     downloaded_video: Callable[[str], tuple[Path, str] | None] | None = None,
     youtube_audio: Callable[..., tuple[Path, dict, str]] | None = None,
     youtube_preview_public: Callable[[str], dict] | None = None,
+    metadata_search_editions: Callable[..., tuple[str, list]] | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/music", include_in_schema=False)
 
@@ -63,7 +79,7 @@ def create_music_router(
             raise HTTPException(404)
         origin = request.headers.get("origin")
         if (origin and origin != str(request.base_url).rstrip("/")) or (
-            request.method == "POST" and not origin
+            request.method in _MUTATING_METHODS and not origin
         ):
             raise HTTPException(403, "local_origin_required")
         if safe_mode_enabled():
@@ -261,5 +277,161 @@ def create_music_router(
             extension = {"audio/flac": ".flac", "audio/wav": ".wav", "audio/mpeg": ".mp3"}[mime]
             return FileResponse(blob, media_type=mime, filename=title + extension, headers=_HEADERS)
         return FileResponse(blob, media_type=mime, headers=_HEADERS)
+
+    # ---- Stage S1: Metadata Editions, Manual Correction & Validated Covers ----
+
+    @router.post("/metadata/search-editions")
+    def metadata_search_editions_route(payload: EditionSearchInput, request: Request):
+        guard(request)
+        user_agent = os.getenv("IMAGEX_MUSICBRAINZ_USER_AGENT", "").strip()
+        search_fn = metadata_search_editions or search_release_editions
+        if metadata_search_editions is None and not user_agent:
+            raise HTTPException(503, "musicbrainz_user_agent_not_configured")
+        status, candidates = search_fn(
+            album_title=payload.album_title,
+            album_artist=payload.album_artist,
+            user_agent=user_agent,
+            track_count=payload.track_count,
+            observed_tracks=payload.observed_tracks,
+            limit=payload.limit,
+            cache_dir=data / "metadata_cache",
+        )
+        guard(request)
+        return JSONResponse(
+            {
+                "verification_status": status,
+                "candidates": [c.model_dump() for c in candidates],
+            },
+            headers=_HEADERS,
+        )
+
+    @router.get("/metadata/releases")
+    def list_releases(request: Request):
+        guard(request)
+        editions = library().list_release_editions()
+        return JSONResponse({"releases": [ed.model_dump() for ed in editions]}, headers=_HEADERS)
+
+    @router.get("/metadata/releases/{release_id:path}")
+    def get_release(release_id: str, request: Request):
+        guard(request)
+        edition = library().get_release_edition(release_id)
+        if edition is None:
+            raise HTTPException(404, "release_not_found")
+        return JSONResponse(edition.model_dump(), headers=_HEADERS)
+
+    @router.patch("/metadata/release/{release_id:path}")
+    def patch_release(release_id: str, payload: ReleasePatchInput, request: Request):
+        guard(request)
+        try:
+            updated = library().patch_release_edition(release_id, payload)
+        except KeyError:
+            raise HTTPException(404, "release_not_found") from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        guard(request)
+        return JSONResponse(updated.model_dump(), headers=_HEADERS)
+
+    @router.patch("/metadata/track/{recording_id:path}")
+    def patch_track_metadata(recording_id: str, payload: TrackMetadataPatchInput, request: Request):
+        guard(request)
+        try:
+            updated = library().patch_recording(recording_id, payload)
+        except KeyError:
+            raise HTTPException(404, "recording_not_found") from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        guard(request)
+        return JSONResponse(updated.model_dump(), headers=_HEADERS)
+
+    @router.post("/metadata/release/{release_id:path}/cover")
+    async def upload_release_cover(release_id: str, request: Request):
+        guard(request)
+        if library().get_release_edition(release_id) is None:
+            raise HTTPException(404, "release_not_found")
+
+        content_type = (request.headers.get("content-type") or "").lower()
+        source_label = "manual_upload"
+        source_url = None
+        allow_manual_crop = False
+
+        if content_type.startswith("application/json"):
+            try:
+                body = CoverUrlInput.model_validate(await request.json())
+            except Exception:
+                raise HTTPException(422, "invalid_cover_request") from None
+            allow_manual_crop = body.allow_manual_crop
+            try:
+                safe_url = validate_cover_url(
+                    body.url,
+                    require_trusted_host=True,
+                    allow_manual_crop=allow_manual_crop,
+                )
+            except CoverRejectedError as exc:
+                raise HTTPException(422, exc.reason) from None
+            try:
+                async with httpx.AsyncClient(timeout=8, follow_redirects=True, trust_env=False) as client:
+                    res = await client.get(safe_url)
+                    res.raise_for_status()
+                    raw_bytes = res.content
+                    source_url = str(res.url)
+                    validate_cover_url(source_url, require_trusted_host=True, allow_manual_crop=allow_manual_crop)
+            except CoverRejectedError as exc:
+                raise HTTPException(422, exc.reason) from None
+            except httpx.HTTPError:
+                raise HTTPException(502, "cover_download_failed") from None
+            source_label = "manual_url"
+        elif content_type.startswith("multipart/form-data"):
+            form = await request.form()
+            file_obj = form.get("file")
+            if file_obj is None or not hasattr(file_obj, "read"):
+                raise HTTPException(422, "cover_file_required")
+            allow_manual_crop = str(form.get("allow_manual_crop", "")).lower() in {"1", "true", "yes"}
+            raw_bytes = await file_obj.read(MAX_INPUT_BYTES + 1)
+            if len(raw_bytes) > MAX_INPUT_BYTES:
+                raise HTTPException(413, "cover_too_large")
+        else:
+            raise HTTPException(415, "unsupported_cover_content_type")
+
+        try:
+            validated = validate_cover_bytes(
+                raw_bytes,
+                source_url=source_url,
+                allow_manual_crop=allow_manual_crop,
+            )
+        except CoverRejectedError as exc:
+            raise HTTPException(422, exc.reason) from None
+
+        covers_dir = data / "covers"
+        covers_dir.mkdir(parents=True, exist_ok=True)
+        ext = ".png" if validated.mime_type == "image/png" else ".jpg"
+        cover_id = f"{validated.sha256}{ext}"
+        target = covers_dir / cover_id
+        target.write_bytes(validated.image_bytes)
+
+        cover_model = MusicCoverArt(
+            cover_id=cover_id,
+            source=source_label,  # type: ignore[arg-type]
+            mime_type=validated.mime_type,  # type: ignore[arg-type]
+            width=validated.width,
+            height=validated.height,
+            byte_size=len(validated.image_bytes),
+            sha256=validated.sha256,
+            source_url=source_url,
+            approved_manual_crop=validated.approved_manual_crop,
+        )
+        updated = library().set_release_cover(release_id, cover_model)
+        guard(request)
+        return JSONResponse(updated.model_dump(), headers=_HEADERS)
+
+    @router.get("/metadata/covers/{cover_id}")
+    def get_cover(cover_id: str, request: Request):
+        guard(request)
+        if not re.fullmatch(r"[a-f0-9]{64}\.(?:jpg|png)", cover_id):
+            raise HTTPException(404)
+        cover_path = data / "covers" / cover_id
+        if cover_path.is_symlink() or not cover_path.is_file():
+            raise HTTPException(404)
+        mime = "image/png" if cover_id.endswith(".png") else "image/jpeg"
+        return FileResponse(cover_path, media_type=mime, headers=_HEADERS)
 
     return router
