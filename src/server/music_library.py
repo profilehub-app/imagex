@@ -531,3 +531,35 @@ class MusicLibrary:
                     (rel_id, recording_id, disc_num or 1, track_num),
                 )
             return updated
+
+    def replace_local_blob(self, track_id: str, new_source_id: str, **changes) -> tuple[dict, str, bool]:
+        """Atomically update a local track's content hash after in-place re-tagging.
+
+        Returns (updated_track, old_source_id, old_blob_still_referenced).
+        """
+        if not isinstance(new_source_id, str) or not _SOURCE_IDS["local"].fullmatch(new_source_id):
+            raise ValueError("Invalid local audio digest")
+        data = _metadata(changes, partial=True) if changes else {}
+        with self._transaction() as db:
+            row = db.execute("SELECT * FROM tracks WHERE id = ? AND source = 'local'", (track_id,)).fetchone()
+            if row is None:
+                raise KeyError(track_id)
+            old_source_id = row["source_id"]
+            if new_source_id != old_source_id:
+                collision = db.execute(
+                    "SELECT id FROM tracks WHERE source = 'local' AND source_id = ? AND id != ?",
+                    (new_source_id, track_id),
+                ).fetchone()
+                if collision is not None:
+                    raise ValueError("Retagged audio matches an existing track digest")
+            updates = {"source_id": new_source_id, **data}
+            fields = ", ".join(f"{field} = ?" for field in updates)
+            db.execute(f"UPDATE tracks SET {fields} WHERE id = ?", (*updates.values(), track_id))
+            still_used = bool(
+                db.execute(
+                    "SELECT 1 FROM tracks WHERE source = 'local' AND source_id = ?",
+                    (old_source_id,),
+                ).fetchone()
+            )
+            updated = dict(db.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone())
+            return updated, old_source_id, still_used

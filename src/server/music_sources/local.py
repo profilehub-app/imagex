@@ -12,7 +12,20 @@ from typing import BinaryIO
 
 from ..music_library import MusicLibrary
 
-_FORMATS = {".mp3": "mp3", ".flac": "flac", ".wav": "wav"}
+_FORMATS = {
+    ".mp3": "mp3",
+    ".flac": "flac",
+    ".wav": "wav",
+    ".m4a": "mov",
+    ".opus": "ogg",
+}
+_CODEC_MATCHERS = {
+    "mp3": lambda c: c == "mp3",
+    "flac": lambda c: c == "flac",
+    "wav": lambda c: c.startswith("pcm_"),
+    "mov": lambda c: c in {"aac", "alac"},
+    "ogg": lambda c: c in {"opus", "vorbis"},
+}
 _MAX_BYTES = 100 * 1024 * 1024
 _CHUNK_BYTES = 256 * 1024
 
@@ -57,7 +70,7 @@ def _probe(ffprobe: Path, staged: Path, demuxer: str) -> dict:
                 str(ffprobe), "-hide_banner", "-v", "error", "-protocol_whitelist", "file",
                 "-probesize", "4194304", "-analyzeduration", "4000000", "-f", demuxer,
                 "-show_entries", "format=duration:format_tags:"
-                "stream=codec_type,codec_name:stream_disposition=attached_pic",
+                "stream=codec_type,codec_name:stream_tags:stream_disposition=attached_pic",
                 "-of", "json", str(staged),
             ],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -78,13 +91,18 @@ def _probe(ffprobe: Path, staged: Path, demuxer: str) -> dict:
         ):
             raise InvalidAudio("Expected one audio stream and no video")
         codec = audio[0].get("codec_name", "")
-        if not (codec == demuxer or (demuxer == "wav" and codec.startswith("pcm_"))):
+        matcher = _CODEC_MATCHERS.get(demuxer)
+        if not matcher or not matcher(codec):
             raise InvalidAudio("Unsupported audio codec")
         fmt = parsed["format"]
         duration = float(fmt["duration"])
         if not math.isfinite(duration) or not 0.001 <= duration <= 86_400:
             raise InvalidAudio("Invalid audio duration")
-        tags = {k.lower(): v for k, v in fmt.get("tags", {}).items()}
+        tags = {
+            k.lower(): v
+            for container in (audio[0].get("tags") or {}, fmt.get("tags") or {})
+            for k, v in container.items()
+        }
         return {
             "title": _tag(tags.get("title")),
             "artist": _tag(tags.get("artist")),
@@ -94,8 +112,8 @@ def _probe(ffprobe: Path, staged: Path, demuxer: str) -> dict:
             "release_date": _tag(tags.get("date") or tags.get("year")),
             "lyrics": _lyrics(tags.get("lyrics") or tags.get("unsyncedlyrics")
                               or next((v for k, v in tags.items() if k.startswith("lyrics-")), "")),
-            "track_number": _number(tags.get("track")),
-            "disc_number": _number(tags.get("disc")),
+            "track_number": _number(tags.get("track") or tags.get("tracknumber")),
+            "disc_number": _number(tags.get("disc") or tags.get("discnumber")),
             "duration_ms": round(duration * 1000),
         }
     except InvalidAudio:
@@ -119,7 +137,7 @@ class LocalMusicImport:
         name = _filename(filename)
         demuxer = _FORMATS.get(name.suffix.lower())
         if not demuxer:
-            raise InvalidAudio("Supported formats: MP3, FLAC and PCM WAV")
+            raise InvalidAudio("Supported formats: MP3, FLAC, PCM WAV, M4A and Opus")
         self.blob_dir.mkdir(parents=True, exist_ok=True)
         digest = sha256()
         size = 0
