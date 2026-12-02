@@ -1,0 +1,440 @@
+/**
+ * Typed HTTP client for /api/music/catalog/v1/* (Phase 3 / C4).
+ *
+ * Features:
+ * - Session RAM cache + in-flight Promise deduplication
+ * - AbortController cancellation + generation guard
+ * - Transient IDB discovery snapshot fallback (never for search/radio/cursors)
+ * - FastAPI error decoding (401 LAN pairing, 403 Safe Mode, 410 cursor expired, 429 Retry-After)
+ */
+
+import type {
+  AlbumDetail,
+  ArtistDetail,
+  ArtistSection,
+  Feed,
+  Filter,
+  Item,
+  MediaAccess,
+  Page,
+  Playlist,
+  PlaylistDetail,
+  ProvidersData,
+  Radio,
+  Result,
+  Search,
+} from '../types/musicCatalog';
+import type { AudioTelemetry, QualityProfile } from '../types/musicLab';
+import { detectSupportedAudioCodecs } from './musicApi';
+import {
+  clearMusicCatalogCache,
+  isMusicCatalogCacheSafeModeLocked,
+  readCatalogSnapshot,
+  setMusicCatalogCacheSafeModeLocked,
+  writeCatalogSnapshot,
+} from './musicCatalogCache';
+
+const CATALOG_BASE = '/api/music/catalog/v1';
+const DEVICE_ID_STORAGE_KEY = 'imagex_music_device_id_v1';
+
+export interface CatalogQueryOptions {
+  locale?: 'pt-BR' | 'en-US';
+  market?: string;
+  limit?: number;
+  cursor?: string | null;
+  signal?: AbortSignal;
+  bypassCache?: boolean;
+  allowPersistentSnapshot?: boolean;
+}
+
+export class MusicCatalogApiError extends Error {
+  status: number;
+  detail: string;
+  retryAfterSec: number | null;
+
+  constructor(status: number, detail: string, retryAfterSec: number | null = null) {
+    super(detail || `catalog_http_${status}`);
+    this.name = 'MusicCatalogApiError';
+    this.status = status;
+    this.detail = detail;
+    this.retryAfterSec = retryAfterSec;
+  }
+
+  get requiresLanPairing(): boolean {
+    return this.status === 401 && this.detail === 'lan_token_required';
+  }
+
+  get isSafeModeBlocked(): boolean {
+    return this.status === 403 && this.detail === 'music_unclassified_in_safe_mode';
+  }
+
+  get isCursorExpired(): boolean {
+    return this.status === 410;
+  }
+
+  get isRateLimited(): boolean {
+    return this.status === 429;
+  }
+}
+
+let sessionGeneration = 0;
+const sessionRamCache = new Map<string, { value: unknown; expiresAt: number }>();
+const inflightRequests = new Map<string, Promise<unknown>>();
+let cachedDeviceId: string | null = null;
+
+export function getOrCreateMusicDeviceId(): string {
+  if (cachedDeviceId) return cachedDeviceId;
+  try {
+    const existing = typeof localStorage !== 'undefined' ? localStorage.getItem(DEVICE_ID_STORAGE_KEY) : null;
+    if (existing && /^[A-Za-z0-9_-]{8,64}$/.test(existing)) {
+      cachedDeviceId = existing;
+      return existing;
+    }
+  } catch {
+    // Safari private mode / restricted storage
+  }
+  const generated =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? `dev_${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`
+      : `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+  cachedDeviceId = generated;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(DEVICE_ID_STORAGE_KEY, generated);
+    }
+  } catch {
+    // Ignore storage write errors
+  }
+  return generated;
+}
+
+export function resetMusicCatalogClientSession(lockSafeMode = false): void {
+  sessionGeneration += 1;
+  sessionRamCache.clear();
+  inflightRequests.clear();
+  setMusicCatalogCacheSafeModeLocked(lockSafeMode);
+  if (lockSafeMode) {
+    void clearMusicCatalogCache();
+  }
+}
+
+export function decodeCatalogErrorDetail(body: unknown, status: number): string {
+  if (body && typeof body === 'object' && 'detail' in body) {
+    const raw = (body as { detail?: unknown }).detail;
+    if (typeof raw === 'string' && raw.trim()) return raw.trim();
+    if (Array.isArray(raw) && raw.length > 0) return 'catalog_invalid_argument';
+  }
+  return `catalog_http_${status}`;
+}
+
+function buildQuery(opts?: CatalogQueryOptions, extra?: Record<string, string | undefined>): string {
+  const params = new URLSearchParams();
+  if (opts?.locale) params.set('locale', opts.locale);
+  if (opts?.market) params.set('market', opts.market);
+  if (typeof opts?.limit === 'number') params.set('limit', String(opts.limit));
+  if (opts?.cursor) params.set('cursor', opts.cursor);
+  if (extra) {
+    for (const [k, v] of Object.entries(extra)) {
+      if (v !== undefined && v !== '') params.set(k, v);
+    }
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}
+
+function sessionTtlMs(op: string): number {
+  if (op === 'radio') return 60_000;
+  if (op === 'search') return 120_000;
+  return 300_000;
+}
+
+async function catalogGet<T>(
+  op: string,
+  path: string,
+  opts?: CatalogQueryOptions,
+): Promise<Result<T>> {
+  if (isMusicCatalogCacheSafeModeLocked()) {
+    throw new MusicCatalogApiError(403, 'music_unclassified_in_safe_mode');
+  }
+  const startGen = sessionGeneration;
+  const cacheKey = `${op}|${path}`;
+  const hasCursor = Boolean(opts?.cursor);
+
+  if (!opts?.bypassCache) {
+    const cached = sessionRamCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value as Result<T>;
+    }
+  }
+
+  const existing = inflightRequests.get(cacheKey);
+  if (existing && !opts?.bypassCache) {
+    return existing as Promise<Result<T>>;
+  }
+
+  let promise!: Promise<Result<T>>;
+  promise = (async (): Promise<Result<T>> => {
+    try {
+      const res = await fetch(`${CATALOG_BASE}${path}`, {
+        method: 'GET',
+        credentials: 'same-origin',
+        signal: opts?.signal,
+        headers: {
+          Accept: 'application/json',
+          'X-ImageX-Device-Id': getOrCreateMusicDeviceId(),
+        },
+      });
+      if (!res.ok) {
+        let body: unknown = null;
+        try {
+          body = await res.json();
+        } catch {
+          body = null;
+        }
+        const retryHeader = res.headers.get('retry-after');
+        const retryAfter = retryHeader && /^\d+$/.test(retryHeader) ? Number(retryHeader) : null;
+        const detail = decodeCatalogErrorDetail(body, res.status);
+        throw new MusicCatalogApiError(res.status, detail, retryAfter);
+      }
+      const data = (await res.json()) as Result<T>;
+      if (sessionGeneration !== startGen || isMusicCatalogCacheSafeModeLocked()) {
+        throw new MusicCatalogApiError(403, 'music_unclassified_in_safe_mode');
+      }
+      sessionRamCache.set(cacheKey, { value: data, expiresAt: Date.now() + sessionTtlMs(op) });
+      if (opts?.allowPersistentSnapshot !== false) {
+        void writeCatalogSnapshot(cacheKey, op, data, hasCursor);
+      }
+      return data;
+    } catch (err) {
+      // Fall back to transient IDB snapshot only for network failures on cacheable first pages
+      if (
+        !(err instanceof MusicCatalogApiError) &&
+        !(err instanceof DOMException && err.name === 'AbortError') &&
+        !hasCursor &&
+        opts?.allowPersistentSnapshot !== false &&
+        !isMusicCatalogCacheSafeModeLocked()
+      ) {
+        const snap = await readCatalogSnapshot<Result<T>>(cacheKey);
+        if (snap) {
+          return { ...snap, freshness: 'stale' as const, partial: true };
+        }
+      }
+      throw err;
+    } finally {
+      if (inflightRequests.get(cacheKey) === promise) {
+        inflightRequests.delete(cacheKey);
+      }
+    }
+  })();
+
+  inflightRequests.set(cacheKey, promise);
+  return promise;
+}
+
+export function getCatalogProviders(opts?: CatalogQueryOptions): Promise<Result<ProvidersData>> {
+  return catalogGet<ProvidersData>('providers', '/providers', opts);
+}
+
+export function getCatalogHome(provider: string, opts?: CatalogQueryOptions): Promise<Result<Feed>> {
+  return catalogGet<Feed>('home', `/${encodeURIComponent(provider)}/home${buildQuery(opts)}`, opts);
+}
+
+export function getCatalogExplore(provider: string, opts?: CatalogQueryOptions): Promise<Result<Feed>> {
+  return catalogGet<Feed>('explore', `/${encodeURIComponent(provider)}/explore${buildQuery(opts)}`, opts);
+}
+
+export function getCatalogCollection(
+  provider: string,
+  collectionId: string,
+  opts?: CatalogQueryOptions,
+): Promise<Result<Page<Item>>> {
+  return catalogGet<Page<Item>>(
+    'collection',
+    `/${encodeURIComponent(provider)}/collections/${encodeURIComponent(collectionId)}${buildQuery(opts)}`,
+    opts,
+  );
+}
+
+export function getCatalogMood(
+  provider: string,
+  moodId: string,
+  opts?: CatalogQueryOptions,
+): Promise<Result<Page<Playlist>>> {
+  return catalogGet<Page<Playlist>>(
+    'mood',
+    `/${encodeURIComponent(provider)}/moods/${encodeURIComponent(moodId)}${buildQuery(opts)}`,
+    opts,
+  );
+}
+
+export function searchCatalog(
+  provider: string,
+  query: string,
+  filter: Filter = 'all',
+  opts?: CatalogQueryOptions,
+): Promise<Result<Search>> {
+  return catalogGet<Search>(
+    'search',
+    `/${encodeURIComponent(provider)}/search${buildQuery(opts, { q: query, filter })}`,
+    { ...opts, allowPersistentSnapshot: false },
+  );
+}
+
+export function getCatalogArtist(
+  provider: string,
+  artistId: string,
+  opts?: CatalogQueryOptions,
+): Promise<Result<ArtistDetail>> {
+  return catalogGet<ArtistDetail>(
+    'artist',
+    `/${encodeURIComponent(provider)}/artists/${encodeURIComponent(artistId)}${buildQuery(opts)}`,
+    opts,
+  );
+}
+
+export function getCatalogArtistSection(
+  provider: string,
+  artistId: string,
+  section: ArtistSection,
+  opts?: CatalogQueryOptions,
+): Promise<Result<Page<Item>>> {
+  return catalogGet<Page<Item>>(
+    'artist',
+    `/${encodeURIComponent(provider)}/artists/${encodeURIComponent(artistId)}/${encodeURIComponent(section)}${buildQuery(opts)}`,
+    opts,
+  );
+}
+
+export function getCatalogAlbum(
+  provider: string,
+  albumId: string,
+  opts?: CatalogQueryOptions,
+): Promise<Result<AlbumDetail>> {
+  return catalogGet<AlbumDetail>(
+    'album',
+    `/${encodeURIComponent(provider)}/albums/${encodeURIComponent(albumId)}${buildQuery(opts)}`,
+    opts,
+  );
+}
+
+export function getCatalogPlaylist(
+  provider: string,
+  playlistId: string,
+  opts?: CatalogQueryOptions,
+): Promise<Result<PlaylistDetail>> {
+  return catalogGet<PlaylistDetail>(
+    'playlist',
+    `/${encodeURIComponent(provider)}/playlists/${encodeURIComponent(playlistId)}${buildQuery(opts)}`,
+    opts,
+  );
+}
+
+export function getCatalogRadio(
+  provider: string,
+  songId: string,
+  opts?: CatalogQueryOptions,
+): Promise<Result<Radio>> {
+  return catalogGet<Radio>(
+    'radio',
+    `/${encodeURIComponent(provider)}/radio/${encodeURIComponent(songId)}${buildQuery(opts)}`,
+    { ...opts, allowPersistentSnapshot: false },
+  );
+}
+
+export function getCatalogSongActions(
+  provider: string,
+  songId: string,
+  opts?: CatalogQueryOptions,
+): Promise<Result<MediaAccess>> {
+  return catalogGet<MediaAccess>(
+    'actions',
+    `/${encodeURIComponent(provider)}/songs/${encodeURIComponent(songId)}/actions`,
+    { ...opts, allowPersistentSnapshot: false },
+  );
+}
+
+export async function saveCatalogSongOffline(
+  provider: string,
+  songId: string,
+  payload: {
+    quality?: QualityProfile;
+    supported_audio_codecs?: string[];
+    recording_id?: string | null;
+    release_id?: string | null;
+  } = {},
+): Promise<{ id: string; source_id: string; title: string; telemetry: AudioTelemetry }> {
+  const res = await fetch(
+    `${CATALOG_BASE}/${encodeURIComponent(provider)}/songs/${encodeURIComponent(songId)}/offline`,
+    {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-ImageX-Device-Id': getOrCreateMusicDeviceId(),
+      },
+      body: JSON.stringify({
+        quality: payload.quality ?? 'source_original',
+        supported_audio_codecs: payload.supported_audio_codecs ?? detectSupportedAudioCodecs(),
+        recording_id: payload.recording_id ?? null,
+        release_id: payload.release_id ?? null,
+      }),
+    },
+  );
+  if (!res.ok) {
+    let body: unknown = null;
+    try {
+      body = await res.json();
+    } catch {
+      body = null;
+    }
+    throw new MusicCatalogApiError(res.status, decodeCatalogErrorDetail(body, res.status));
+  }
+  return res.json();
+}
+
+export async function exportCatalogSong(
+  provider: string,
+  songId: string,
+  payload: {
+    quality?: QualityProfile;
+    supported_audio_codecs?: string[];
+    recording_id?: string | null;
+    release_id?: string | null;
+  } = {},
+): Promise<{ blob: Blob; filename: string }> {
+  const res = await fetch(
+    `${CATALOG_BASE}/${encodeURIComponent(provider)}/songs/${encodeURIComponent(songId)}/export`,
+    {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-ImageX-Device-Id': getOrCreateMusicDeviceId(),
+      },
+      body: JSON.stringify({
+        quality: payload.quality ?? 'source_original',
+        supported_audio_codecs: payload.supported_audio_codecs ?? detectSupportedAudioCodecs(),
+        recording_id: payload.recording_id ?? null,
+        release_id: payload.release_id ?? null,
+      }),
+    },
+  );
+  if (!res.ok) {
+    let body: unknown = null;
+    try {
+      body = await res.json();
+    } catch {
+      body = null;
+    }
+    throw new MusicCatalogApiError(res.status, decodeCatalogErrorDetail(body, res.status));
+  }
+  const cd = res.headers.get('content-disposition') || '';
+  const utf8Match = cd.match(/filename\*=utf-8''([^;]+)/i);
+  const plainMatch = cd.match(/filename="([^"]+)"/i);
+  const filename = utf8Match
+    ? decodeURIComponent(utf8Match[1])
+    : plainMatch
+      ? plainMatch[1]
+      : `${songId}.m4a`;
+  return { blob: await res.blob(), filename };
+}

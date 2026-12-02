@@ -262,6 +262,8 @@ export function unpairLanDevice(): Promise<{ paired: boolean }> {
   return apiJson('/lan/unpair', { method: 'POST' });
 }
 
+import type { LocalMusicFolder } from '../types/musicHub';
+
 export function autoResolveReleaseCoverApi(
   releaseId: string,
   payload: {
@@ -274,5 +276,44 @@ export function autoResolveReleaseCoverApi(
   return apiJson(`/metadata/release/${encodeURIComponent(releaseId)}/auto-cover`, {
     method: 'POST',
     body: JSON.stringify(payload),
+  });
+}
+
+// ── Local Music Folders ("Mostrar músicas de...") ─────────────────────────────
+
+export function listLocalFoldersApi(): Promise<{ folders: LocalMusicFolder[] }> {
+  return apiJson('/local-folders');
+}
+
+export function addLocalFolderApi(folderPath: string): Promise<LocalMusicFolder> {
+  return apiJson('/local-folders', {
+    method: 'POST',
+    body: JSON.stringify({ path: folderPath }),
+  });
+}
+
+export function updateLocalFolderApi(
+  folderId: string,
+  enabled: boolean,
+): Promise<LocalMusicFolder> {
+  return apiJson(`/local-folders/${encodeURIComponent(folderId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+export function scanLocalFolderApi(
+  folderId: string,
+): Promise<{ folder: LocalMusicFolder; imported: number; skipped: number }> {
+  return apiJson(`/local-folders/${encodeURIComponent(folderId)}/scan`, {
+    method: 'POST',
+  });
+}
+
+export function deleteLocalFolderApi(
+  folderId: string,
+): Promise<{ deleted: boolean; folder_id: string }> {
+  return apiJson(`/local-folders/${encodeURIComponent(folderId)}`, {
+    method: 'DELETE',
   });
 }

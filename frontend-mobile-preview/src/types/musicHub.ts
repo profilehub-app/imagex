@@ -1,0 +1,326 @@
+/**
+ * Canonical TypeScript contracts for Music Hub Shell, Player, Preferences, and IDB v2–v5 records.
+ * Strictly aligned with docs/music-plan-3-uiux.md §4.4 & §10.1.
+ */
+import type { Art, Ref } from './musicCatalog';
+import type { AudioTelemetry, QualityProfile } from './musicLab';
+
+export type MusicScreenId =
+  | 'home'
+  | 'explore'
+  | 'mood'
+  | 'search'
+  | 'collection'
+  | 'artist'
+  | 'album'
+  | 'playlist'
+  | 'library'
+  | 'imports'
+  | 'podcast'
+  | 'episode'
+  | 'audiobook'
+  | 'presave'
+  | 'profile'
+  | 'history'
+  | 'recap'
+  | 'preferences'
+  | 'jam';
+
+export type MusicOverlayPanel =
+  | 'queue'
+  | 'history'
+  | 'lyrics'
+  | 'related'
+  | 'devices'
+  | 'eq'
+  | 'context';
+
+export type MusicOverlayDialog =
+  | 'collaborators'
+  | 'share'
+  | 'storage'
+  | 'shortcuts'
+  | 'folders'
+  | 'drive';
+
+export interface MusicRouteState {
+  screen: MusicScreenId;
+  provider?: string;
+  id?: string;
+  scope?: 'remote' | 'device';
+  q?: string;
+  filter?: 'all' | 'songs' | 'albums' | 'artists' | 'playlists' | 'podcasts' | 'episodes';
+  tab?: 'liked' | 'playlists' | 'albums' | 'artists' | 'podcasts' | 'audiobooks' | 'offline';
+  origin?: 'all' | 'created' | 'collab' | 'imported' | 'offline';
+  folder?: string;
+  sort?: 'recent' | 'custom' | 'title' | 'artist' | 'album' | 'duration' | 'most_played';
+  panel?: MusicOverlayPanel;
+  dialog?: MusicOverlayDialog;
+}
+
+export interface MusicQueueContextSource {
+  kind:
+    | 'album'
+    | 'playlist'
+    | 'artist'
+    | 'liked'
+    | 'search'
+    | 'radio'
+    | 'offline'
+    | 'mix'
+    | 'podcast'
+    | 'audiobook';
+  id: string;
+  title: string;
+  ref?: Ref | null;
+  scope: 'remote' | 'device';
+}
+
+export interface MusicQueueEntry {
+  entry_id: string;
+  kind: 'song' | 'episode' | 'chapter';
+  ref: Ref | null;
+  recording_id: string | null;
+  release_id: string | null;
+  title: string;
+  version_tag: string | null;
+  artist_display: string;
+  album_title: string | null;
+  art: Art | null;
+  cover_blob_key?: string | null;
+  duration_ms: number | null;
+  explicit: boolean | null;
+  added_by_name?: string | null;
+}
+
+export type MusicTransportStatus =
+  | 'idle'
+  | 'resolving'
+  | 'buffering'
+  | 'playing'
+  | 'paused'
+  | 'ended'
+  | 'error';
+
+export type MusicConnectMode = 'local' | 'transferring' | 'remote_controlling' | 'unavailable';
+
+export interface MusicPlayerStoreState {
+  generation: number;
+  status: MusicTransportStatus;
+  playbackSource: 'offline_blob' | 'remote_stream' | null;
+  activeTelemetry: AudioTelemetry | null;
+  errorCode: string | null;
+  stalledSince: number | null;
+
+  contextSource: MusicQueueContextSource | null;
+  currentEntry: MusicQueueEntry | null;
+  userQueue: MusicQueueEntry[];
+  contextQueue: MusicQueueEntry[];
+  contextBaseOrder: MusicQueueEntry[];
+  autoplayQueue: MusicQueueEntry[];
+  sessionHistory: MusicQueueEntry[];
+
+  shuffle: boolean;
+  repeat: 'off' | 'all' | 'one';
+  volume: number;
+  muted: boolean;
+  durationSec: number | null;
+  seekable: boolean;
+  sleepTimerEndsAt: number | null;
+  sleepTimerMode: 'off' | 'duration' | 'end_of_item';
+
+  connectMode: MusicConnectMode;
+  remoteDeviceId: string | null;
+  remoteDeviceName: string | null;
+  activeJamId: string | null;
+}
+
+export interface CustomEqPreset {
+  id: string;
+  name: string;
+  bands: [number, number, number, number, number];
+}
+
+export interface MusicPreferencesState {
+  preferredQuality: QualityProfile;
+  wifiOnlyDownloads: boolean;
+  explicitFilter: 'allow' | 'hide_strict';
+  autoplayEnabled: boolean;
+  crossfadeSeconds: number;
+  gaplessEnabled: boolean;
+  loudnessMode: 'off' | 'quiet' | 'normal' | 'loud';
+  monoAudio: boolean;
+  balance: number;
+  eqEnabled: boolean;
+  eqPresetId: string;
+  eqBands: [number, number, number, number, number];
+  customEqPresets: CustomEqPreset[];
+  musicPlaybackRate: number;
+  spokenSpeedByEntity: Record<string, number>;
+  railMode: 'expanded' | 'compact';
+  tracklistDensity: 'comfortable' | 'compact';
+  libraryViewMode: 'list' | 'grid';
+  openContextOnPlay: boolean;
+  trackChangeToast: boolean;
+  immersiveSpectrum: boolean;
+  privateSessionUntil: number | null;
+  offlineModeManual: boolean;
+  deviceLabel: string;
+  preferredSinkId: string | null;
+  onboardingGenres: string[];
+  onboardingDismissed: boolean;
+}
+
+export type MusicPlaylistEntryState = 'resolved' | 'pending_match' | 'unavailable';
+
+/** Retrocompatible with v1 MusicPlaylistEntry (`playlist_position` & Unix ms `added_at`). */
+export interface MusicPlaylistEntryV2 {
+  entry_id: string;
+  playlist_position: number;
+  state?: MusicPlaylistEntryState;
+  recording_id: string | null;
+  release_id: string | null;
+  ref?: Ref<'song'> | null;
+  snapshot_title?: string;
+  snapshot_artist?: string;
+  duration_ms?: number | null;
+  origin_entry_id?: string | null;
+  added_at: number;
+  added_by_id?: string | null;
+  added_by_name?: string | null;
+}
+
+// ── IDB v2 Record Contracts (§4.4) ────────────────────────────────────────────
+
+export interface ListeningHistoryRecord {
+  entity_key: string;
+  kind: 'song' | 'episode' | 'chapter';
+  ref: Ref | null;
+  recording_id: string | null;
+  release_id: string | null;
+  title: string;
+  artist_display: string;
+  art: Art | null;
+  cover_blob_key: string | null;
+  position_ms: number;
+  duration_ms: number | null;
+  completed: boolean;
+  last_played_at: number;
+}
+
+export type ListeningEventType =
+  | 'complete_listen'
+  | 'early_skip'
+  | 'like'
+  | 'unlike'
+  | 'save_album'
+  | 'follow_artist'
+  | 'add_to_playlist';
+
+export interface ListeningEventRecord {
+  event_id: string;
+  session_id: string;
+  local_entity_id: string;
+  artist_names: string[];
+  genres: string[];
+  kind: ListeningEventType;
+  occurred_at: number;
+  played_ms: number;
+  duration_ms: number | null;
+  context: string;
+}
+
+export interface LastPlayerSessionRecord {
+  session_key: 'active';
+  contextSource: MusicQueueContextSource | null;
+  currentEntry: MusicQueueEntry | null;
+  positionSec: number;
+  userQueue: MusicQueueEntry[];
+  contextQueue: MusicQueueEntry[];
+  shuffle: boolean;
+  repeat: 'off' | 'all' | 'one';
+  updated_at: number;
+}
+
+export interface SavedAlbumRecord {
+  album_key: string;
+  ref: Ref<'album'> | null;
+  release_id: string | null;
+  title: string;
+  artist_display: string;
+  year: number | null;
+  art: Art | null;
+  cover_blob_key: string | null;
+  saved_at: number;
+}
+
+export interface SavedArtistRecord {
+  artist_key: string;
+  ref: Ref<'artist'> | null;
+  name: string;
+  art: Art | null;
+  notify_releases: boolean;
+  followed_at: number;
+}
+
+export interface PlaylistFolderRecord {
+  folder_id: string;
+  name: string;
+  position: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface PinnedItemRecord {
+  pin_key: string;
+  kind: 'playlist' | 'album' | 'artist' | 'folder' | 'podcast';
+  entity_id: string;
+  title: string;
+  subtitle: string | null;
+  art: Art | null;
+  cover_blob_key: string | null;
+  position: number;
+  pinned_at: number;
+}
+
+export interface RecentSearchRecord {
+  query_norm: string;
+  query_raw: string;
+  filter: 'all' | 'songs' | 'albums' | 'artists' | 'playlists' | 'podcasts' | 'episodes';
+  searched_at: number;
+}
+
+export interface ImportLinkRecord {
+  import_id: string;
+  job_id: string;
+  playlist_id: string;
+  provider: string;
+  source_url: string;
+  last_cursor: string | null;
+  revision: number;
+  state: string;
+  updated_at: number;
+}
+
+export interface EntityAliasRecord {
+  ref_key: string;
+  provider: string;
+  kind: string;
+  external_id: string;
+  local_id: string;
+  updated_at: number;
+}
+
+export interface RecommendationFeedbackRecord {
+  entity_key: string;
+  action: 'show_less' | 'hide';
+  updated_at: number;
+}
+
+export interface LocalMusicFolder {
+  folder_id: string;
+  path: string;
+  enabled: boolean;
+  last_scan_at: number | null;
+  track_count: number;
+}

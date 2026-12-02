@@ -17,9 +17,22 @@ import type {
   StoredAudioBlob,
   StoredCoverBlob,
 } from '../types/musicLab';
+import type {
+  EntityAliasRecord,
+  ImportLinkRecord,
+  LastPlayerSessionRecord,
+  ListeningEventRecord,
+  ListeningHistoryRecord,
+  PinnedItemRecord,
+  PlaylistFolderRecord,
+  RecentSearchRecord,
+  RecommendationFeedbackRecord,
+  SavedAlbumRecord,
+  SavedArtistRecord,
+} from '../types/musicHub';
 
 export const MUSIC_OFFLINE_DB_NAME = 'imagex_music_offline_v1';
-export const MUSIC_OFFLINE_DB_VERSION = 1;
+export const MUSIC_OFFLINE_DB_VERSION = 2;
 
 export const STORE_NAMES = {
   recordings: 'recordings',
@@ -29,6 +42,18 @@ export const STORE_NAMES = {
   offline_index: 'offline_index',
   audio_blobs: 'audio_blobs',
   cover_blobs: 'cover_blobs',
+  // Schema v2 stores (Phase 3 / C4)
+  listening_history: 'listening_history',
+  listening_events: 'listening_events',
+  last_player_session: 'last_player_session',
+  saved_albums: 'saved_albums',
+  saved_artists: 'saved_artists',
+  playlist_folders: 'playlist_folders',
+  pinned_items: 'pinned_items',
+  recent_searches: 'recent_searches',
+  import_links: 'import_links',
+  entity_aliases: 'entity_aliases',
+  recommendation_feedback: 'recommendation_feedback',
 } as const;
 
 export type MusicStoreName = (typeof STORE_NAMES)[keyof typeof STORE_NAMES];
@@ -204,6 +229,53 @@ export function openMusicOfflineDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_NAMES.cover_blobs)) {
         db.createObjectStore(STORE_NAMES.cover_blobs, { keyPath: 'cover_key' });
+      }
+      // Additive v2 stores (C4 / U3)
+      if (!db.objectStoreNames.contains(STORE_NAMES.listening_history)) {
+        const s = db.createObjectStore(STORE_NAMES.listening_history, { keyPath: 'entity_key' });
+        s.createIndex('by_last_played_at', 'last_played_at', { unique: false });
+        s.createIndex('by_completed', 'completed', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_NAMES.listening_events)) {
+        const s = db.createObjectStore(STORE_NAMES.listening_events, { keyPath: 'event_id' });
+        s.createIndex('by_occurred_at', 'occurred_at', { unique: false });
+        s.createIndex('by_entity', 'local_entity_id', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_NAMES.last_player_session)) {
+        db.createObjectStore(STORE_NAMES.last_player_session, { keyPath: 'session_key' });
+      }
+      if (!db.objectStoreNames.contains(STORE_NAMES.saved_albums)) {
+        const s = db.createObjectStore(STORE_NAMES.saved_albums, { keyPath: 'album_key' });
+        s.createIndex('by_saved_at', 'saved_at', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_NAMES.saved_artists)) {
+        const s = db.createObjectStore(STORE_NAMES.saved_artists, { keyPath: 'artist_key' });
+        s.createIndex('by_followed_at', 'followed_at', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_NAMES.playlist_folders)) {
+        const s = db.createObjectStore(STORE_NAMES.playlist_folders, { keyPath: 'folder_id' });
+        s.createIndex('by_position', 'position', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_NAMES.pinned_items)) {
+        const s = db.createObjectStore(STORE_NAMES.pinned_items, { keyPath: 'pin_key' });
+        s.createIndex('by_position', 'position', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_NAMES.recent_searches)) {
+        const s = db.createObjectStore(STORE_NAMES.recent_searches, { keyPath: 'query_norm' });
+        s.createIndex('by_searched_at', 'searched_at', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_NAMES.import_links)) {
+        const s = db.createObjectStore(STORE_NAMES.import_links, { keyPath: 'import_id' });
+        s.createIndex('by_playlist_id', 'playlist_id', { unique: false });
+        s.createIndex('by_updated_at', 'updated_at', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_NAMES.entity_aliases)) {
+        const s = db.createObjectStore(STORE_NAMES.entity_aliases, { keyPath: 'ref_key' });
+        s.createIndex('by_local_id', 'local_id', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_NAMES.recommendation_feedback)) {
+        const s = db.createObjectStore(STORE_NAMES.recommendation_feedback, { keyPath: 'entity_key' });
+        s.createIndex('by_updated_at', 'updated_at', { unique: false });
       }
     };
 
@@ -409,6 +481,284 @@ export async function deleteUserPlaylist(playlistId: string): Promise<void> {
   const tx = db.transaction(STORE_NAMES.user_playlists, 'readwrite');
   tx.objectStore(STORE_NAMES.user_playlists).delete(playlistId);
   await txDone(tx);
+}
+
+// ── Schema v2 CRUD Helpers (inserted ABOVE removeOfflineTrack per §0.2) ───────
+
+const MAX_LISTENING_HISTORY = 100;
+const MAX_LISTENING_EVENTS = 1000;
+const MAX_PINNED_ITEMS = 4;
+const MAX_RECENT_SEARCHES = 12;
+
+export async function upsertListeningHistory(record: ListeningHistoryRecord): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.listening_history, 'readwrite');
+  const store = tx.objectStore(STORE_NAMES.listening_history);
+  store.put(record);
+  const all: ListeningHistoryRecord[] = await reqToPromise(store.getAll());
+  if (all.length > MAX_LISTENING_HISTORY) {
+    const sorted = all.sort((a, b) => b.last_played_at - a.last_played_at);
+    for (const stale of sorted.slice(MAX_LISTENING_HISTORY)) {
+      store.delete(stale.entity_key);
+    }
+  }
+  await txDone(tx);
+}
+
+export async function listListeningHistory(): Promise<ListeningHistoryRecord[]> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.listening_history, 'readonly');
+  const rows: ListeningHistoryRecord[] = await reqToPromise(
+    tx.objectStore(STORE_NAMES.listening_history).getAll(),
+  );
+  return rows.sort((a, b) => b.last_played_at - a.last_played_at);
+}
+
+export async function clearListeningHistoryAndEvents(): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(
+    [STORE_NAMES.listening_history, STORE_NAMES.listening_events, STORE_NAMES.last_player_session],
+    'readwrite',
+  );
+  tx.objectStore(STORE_NAMES.listening_history).clear();
+  tx.objectStore(STORE_NAMES.listening_events).clear();
+  tx.objectStore(STORE_NAMES.last_player_session).clear();
+  await txDone(tx);
+}
+
+export async function appendListeningEvent(record: ListeningEventRecord): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.listening_events, 'readwrite');
+  const store = tx.objectStore(STORE_NAMES.listening_events);
+  store.put(record);
+  const all: ListeningEventRecord[] = await reqToPromise(store.getAll());
+  const cutoff = Date.now() - 90 * 24 * 60 * 60 * 1000;
+  const valid = all.filter((e) => e.occurred_at >= cutoff).sort((a, b) => b.occurred_at - a.occurred_at);
+  for (const e of all) {
+    if (e.occurred_at < cutoff) store.delete(e.event_id);
+  }
+  if (valid.length > MAX_LISTENING_EVENTS) {
+    for (const extra of valid.slice(MAX_LISTENING_EVENTS)) {
+      store.delete(extra.event_id);
+    }
+  }
+  await txDone(tx);
+}
+
+export async function listListeningEvents(): Promise<ListeningEventRecord[]> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.listening_events, 'readonly');
+  const rows: ListeningEventRecord[] = await reqToPromise(
+    tx.objectStore(STORE_NAMES.listening_events).getAll(),
+  );
+  return rows.sort((a, b) => b.occurred_at - a.occurred_at);
+}
+
+export async function saveLastPlayerSession(session: LastPlayerSessionRecord): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.last_player_session, 'readwrite');
+  tx.objectStore(STORE_NAMES.last_player_session).put({
+    ...session,
+    session_key: 'active',
+    userQueue: session.userQueue.slice(0, 200),
+    contextQueue: session.contextQueue.slice(0, 200),
+    updated_at: Date.now(),
+  });
+  await txDone(tx);
+}
+
+export async function getLastPlayerSession(): Promise<LastPlayerSessionRecord | undefined> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.last_player_session, 'readonly');
+  return reqToPromise(tx.objectStore(STORE_NAMES.last_player_session).get('active'));
+}
+
+export async function toggleSavedAlbum(record: SavedAlbumRecord): Promise<boolean> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.saved_albums, 'readwrite');
+  const store = tx.objectStore(STORE_NAMES.saved_albums);
+  const existing = await reqToPromise(store.get(record.album_key));
+  let saved = false;
+  if (existing) {
+    store.delete(record.album_key);
+    saved = false;
+  } else {
+    store.put(record);
+    saved = true;
+  }
+  await txDone(tx);
+  return saved;
+}
+
+export async function listSavedAlbums(): Promise<SavedAlbumRecord[]> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.saved_albums, 'readonly');
+  const rows: SavedAlbumRecord[] = await reqToPromise(tx.objectStore(STORE_NAMES.saved_albums).getAll());
+  return rows.sort((a, b) => b.saved_at - a.saved_at);
+}
+
+export async function toggleSavedArtist(record: SavedArtistRecord): Promise<boolean> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.saved_artists, 'readwrite');
+  const store = tx.objectStore(STORE_NAMES.saved_artists);
+  const existing = await reqToPromise(store.get(record.artist_key));
+  let followed = false;
+  if (existing) {
+    store.delete(record.artist_key);
+    followed = false;
+  } else {
+    store.put(record);
+    followed = true;
+  }
+  await txDone(tx);
+  return followed;
+}
+
+export async function listSavedArtists(): Promise<SavedArtistRecord[]> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.saved_artists, 'readonly');
+  const rows: SavedArtistRecord[] = await reqToPromise(tx.objectStore(STORE_NAMES.saved_artists).getAll());
+  return rows.sort((a, b) => b.followed_at - a.followed_at);
+}
+
+export async function putPlaylistFolder(folder: PlaylistFolderRecord): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.playlist_folders, 'readwrite');
+  tx.objectStore(STORE_NAMES.playlist_folders).put(folder);
+  await txDone(tx);
+}
+
+export async function deletePlaylistFolder(folderId: string): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.playlist_folders, 'readwrite');
+  tx.objectStore(STORE_NAMES.playlist_folders).delete(folderId);
+  await txDone(tx);
+}
+
+export async function listPlaylistFolders(): Promise<PlaylistFolderRecord[]> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.playlist_folders, 'readonly');
+  const rows: PlaylistFolderRecord[] = await reqToPromise(
+    tx.objectStore(STORE_NAMES.playlist_folders).getAll(),
+  );
+  return rows.sort((a, b) => a.position - b.position);
+}
+
+export async function togglePinnedItem(record: PinnedItemRecord): Promise<PinnedItemRecord[]> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.pinned_items, 'readwrite');
+  const store = tx.objectStore(STORE_NAMES.pinned_items);
+  const existing: PinnedItemRecord[] = await reqToPromise(store.getAll());
+  const already = existing.find((p) => p.pin_key === record.pin_key);
+  let next: PinnedItemRecord[];
+  if (already) {
+    store.delete(record.pin_key);
+    next = existing.filter((p) => p.pin_key !== record.pin_key);
+  } else {
+    if (existing.length >= MAX_PINNED_ITEMS) {
+      throw new Error('max_pinned_items_reached');
+    }
+    const toPut = { ...record, position: existing.length };
+    store.put(toPut);
+    next = [...existing, toPut];
+  }
+  const normalized = next
+    .sort((a, b) => a.position - b.position)
+    .map((item, idx) => ({ ...item, position: idx }));
+  for (const item of normalized) store.put(item);
+  await txDone(tx);
+  return normalized;
+}
+
+export async function listPinnedItems(): Promise<PinnedItemRecord[]> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.pinned_items, 'readonly');
+  const rows: PinnedItemRecord[] = await reqToPromise(tx.objectStore(STORE_NAMES.pinned_items).getAll());
+  return rows.sort((a, b) => a.position - b.position);
+}
+
+export async function putRecentSearch(record: RecentSearchRecord): Promise<RecentSearchRecord[]> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.recent_searches, 'readwrite');
+  const store = tx.objectStore(STORE_NAMES.recent_searches);
+  store.put(record);
+  const all: RecentSearchRecord[] = await reqToPromise(store.getAll());
+  const sorted = all.sort((a, b) => b.searched_at - a.searched_at);
+  for (const stale of sorted.slice(MAX_RECENT_SEARCHES)) {
+    store.delete(stale.query_norm);
+  }
+  await txDone(tx);
+  return sorted.slice(0, MAX_RECENT_SEARCHES);
+}
+
+export async function deleteRecentSearch(queryNorm: string): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.recent_searches, 'readwrite');
+  tx.objectStore(STORE_NAMES.recent_searches).delete(queryNorm);
+  await txDone(tx);
+}
+
+export async function clearRecentSearches(): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.recent_searches, 'readwrite');
+  tx.objectStore(STORE_NAMES.recent_searches).clear();
+  await txDone(tx);
+}
+
+export async function listRecentSearches(): Promise<RecentSearchRecord[]> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.recent_searches, 'readonly');
+  const rows: RecentSearchRecord[] = await reqToPromise(
+    tx.objectStore(STORE_NAMES.recent_searches).getAll(),
+  );
+  return rows.sort((a, b) => b.searched_at - a.searched_at);
+}
+
+export async function putImportLink(record: ImportLinkRecord): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.import_links, 'readwrite');
+  tx.objectStore(STORE_NAMES.import_links).put(record);
+  await txDone(tx);
+}
+
+export async function listImportLinks(): Promise<ImportLinkRecord[]> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.import_links, 'readonly');
+  const rows: ImportLinkRecord[] = await reqToPromise(tx.objectStore(STORE_NAMES.import_links).getAll());
+  return rows.sort((a, b) => b.updated_at - a.updated_at);
+}
+
+export async function putEntityAlias(record: EntityAliasRecord): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.entity_aliases, 'readwrite');
+  tx.objectStore(STORE_NAMES.entity_aliases).put(record);
+  await txDone(tx);
+}
+
+export async function listEntityAliases(): Promise<EntityAliasRecord[]> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.entity_aliases, 'readonly');
+  return reqToPromise(tx.objectStore(STORE_NAMES.entity_aliases).getAll());
+}
+
+export async function putRecommendationFeedback(record: RecommendationFeedbackRecord): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.recommendation_feedback, 'readwrite');
+  tx.objectStore(STORE_NAMES.recommendation_feedback).put(record);
+  await txDone(tx);
+}
+
+export async function deleteRecommendationFeedback(entityKey: string): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.recommendation_feedback, 'readwrite');
+  tx.objectStore(STORE_NAMES.recommendation_feedback).delete(entityKey);
+  await txDone(tx);
+}
+
+export async function listRecommendationFeedback(): Promise<RecommendationFeedbackRecord[]> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.recommendation_feedback, 'readonly');
+  return reqToPromise(tx.objectStore(STORE_NAMES.recommendation_feedback).getAll());
 }
 
 /**

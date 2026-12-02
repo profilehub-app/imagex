@@ -1,0 +1,297 @@
+/**
+ * Local-first Home composer combining hydrated device library + optional remote editorial shelves.
+ * Order (Plano 2 §4): Continue Listening -> Saved Offline -> Your Playlists -> Remote Editorial.
+ * Never makes any remote POST to personalize Home.
+ */
+
+import type { Album, Playlist, Shelf, Song } from '../types/musicCatalog';
+import type {
+  ListeningHistoryRecord,
+  PinnedItemRecord,
+  SavedAlbumRecord,
+} from '../types/musicHub';
+import type {
+  LikedTrackRecord,
+  MusicRecording,
+  MusicReleaseEdition,
+  MusicUserPlaylist,
+  OfflineIndexRecord,
+} from '../types/musicLab';
+import { getCoverUrl } from './musicApi';
+
+export interface MusicHomeInput {
+  locale: 'pt-BR' | 'en-US';
+  listeningHistory: ListeningHistoryRecord[];
+  recordings: Record<string, MusicRecording>;
+  releases: Record<string, MusicReleaseEdition>;
+  likedTracks: Record<string, LikedTrackRecord>;
+  playlists: MusicUserPlaylist[];
+  offlineIndex: Record<string, OfflineIndexRecord>;
+  savedAlbums: SavedAlbumRecord[];
+  pinnedItems: PinnedItemRecord[];
+  remoteShelves?: Shelf[];
+}
+
+export interface HomeShortcutCard {
+  id: string;
+  kind: 'liked' | 'playlist' | 'album' | 'offline';
+  title: string;
+  subtitle: string | null;
+  coverUrl: string | null;
+  coverBlobKey: string | null;
+  entityId: string;
+  scope: 'device' | 'remote';
+  provider?: string;
+}
+
+export interface ComposedMusicHome {
+  shortcuts: HomeShortcutCard[];
+  shelves: Shelf[];
+  isColdStart: boolean;
+}
+
+function localSongFromHistory(rec: ListeningHistoryRecord, offlineIndex: Record<string, OfflineIndexRecord>): Song {
+  const recId = rec.recording_id || rec.entity_key;
+  const isOffline = Boolean(rec.recording_id && offlineIndex[rec.recording_id]);
+  return {
+    ref: rec.ref?.kind === 'song' ? (rec.ref as Song['ref']) : { provider: 'device', kind: 'song', id: recId },
+    title: rec.title,
+    art: rec.art,
+    artists: [{ name: rec.artist_display || 'Unknown Artist', artist: null }],
+    featuring: [],
+    version_tag: null,
+    album: rec.release_id ? { provider: 'device', kind: 'album', id: rec.release_id } : null,
+    duration_ms: rec.duration_ms,
+    explicit: null,
+    available: true,
+    can_stream: true,
+    can_save_offline: !isOffline,
+    can_export: false,
+  };
+}
+
+function localSongFromRecording(
+  rec: MusicRecording,
+  releases: Record<string, MusicReleaseEdition>,
+  offline: OfflineIndexRecord | undefined,
+): Song {
+  const rel = offline?.release_id ? releases[offline.release_id] : undefined;
+  const coverArt = rel?.cover_art
+    ? {
+        path: getCoverUrl(rel.cover_art.cover_id),
+        role: 'cover' as const,
+        width: rel.cover_art.width,
+        height: rel.cover_art.height,
+      }
+    : null;
+  return {
+    ref: { provider: 'device', kind: 'song', id: rec.recording_id },
+    title: rec.title,
+    art: coverArt,
+    artists: (rec.track_artists.length ? rec.track_artists : ['Unknown Artist']).map((name) => ({
+      name,
+      artist: null,
+    })),
+    featuring: rec.featuring_artists.map((name) => ({ name, artist: null })),
+    version_tag: rec.version_tag,
+    album: rel ? { provider: 'device', kind: 'album', id: rel.release_id } : null,
+    duration_ms: rec.duration_ms,
+    explicit: null,
+    available: true,
+    can_stream: true,
+    can_save_offline: !offline,
+    can_export: Boolean(rec.track_id),
+  };
+}
+
+export function buildQuickAccessShortcuts(input: MusicHomeInput): HomeShortcutCard[] {
+  const shortcuts: HomeShortcutCard[] = [];
+  const seen = new Set<string>();
+  const isPt = input.locale === 'pt-BR';
+
+  const likedCount = Object.keys(input.likedTracks).length;
+  if (likedCount > 0) {
+    shortcuts.push({
+      id: 'shortcut:liked',
+      kind: 'liked',
+      title: isPt ? 'Músicas curtidas' : 'Liked Songs',
+      subtitle: `${likedCount}`,
+      coverUrl: null,
+      coverBlobKey: null,
+      entityId: 'liked',
+      scope: 'device',
+    });
+    seen.add('liked');
+  }
+
+  for (const pin of input.pinnedItems) {
+    if (shortcuts.length >= 8) break;
+    if (pin.kind === 'playlist' || pin.kind === 'album') {
+      const k = `${pin.kind}:${pin.entity_id}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      shortcuts.push({
+        id: `shortcut:${k}`,
+        kind: pin.kind,
+        title: pin.title,
+        subtitle: pin.subtitle,
+        coverUrl: pin.art?.path ?? null,
+        coverBlobKey: pin.cover_blob_key,
+        entityId: pin.entity_id,
+        scope: 'device',
+      });
+    }
+  }
+
+  for (const pl of input.playlists) {
+    if (shortcuts.length >= 8) break;
+    const k = `playlist:${pl.playlist_id}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    shortcuts.push({
+      id: `shortcut:${k}`,
+      kind: 'playlist',
+      title: pl.name,
+      subtitle: `${pl.entries.length}`,
+      coverUrl: null,
+      coverBlobKey: pl.cover_blob_key,
+      entityId: pl.playlist_id,
+      scope: 'device',
+    });
+  }
+
+  for (const rel of Object.values(input.releases)) {
+    if (shortcuts.length >= 8) break;
+    const k = `album:${rel.release_id}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    shortcuts.push({
+      id: `shortcut:${k}`,
+      kind: 'album',
+      title: rel.album_title,
+      subtitle: rel.album_artist,
+      coverUrl: rel.cover_art ? getCoverUrl(rel.cover_art.cover_id) : null,
+      coverBlobKey: null,
+      entityId: rel.release_id,
+      scope: 'device',
+    });
+  }
+
+  for (const alb of input.savedAlbums) {
+    if (shortcuts.length >= 8) break;
+    const k = `album:${alb.album_key}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    shortcuts.push({
+      id: `shortcut:${k}`,
+      kind: 'album',
+      title: alb.title,
+      subtitle: alb.artist_display,
+      coverUrl: alb.art?.path ?? null,
+      coverBlobKey: alb.cover_blob_key,
+      entityId: alb.ref?.id || alb.release_id || alb.album_key,
+      scope: alb.ref ? 'remote' : 'device',
+      provider: alb.ref?.provider,
+    });
+  }
+
+  return shortcuts.slice(0, 8);
+}
+
+export function composeMusicHome(input: MusicHomeInput): ComposedMusicHome {
+  const isPt = input.locale === 'pt-BR';
+  const shelves: Shelf[] = [];
+
+  // 1. Continue Listening (up to 12 most recent incomplete items; hide when empty)
+  const incomplete = input.listeningHistory
+    .filter((h) => !h.completed && h.position_ms >= 10_000)
+    .sort((a, b) => b.last_played_at - a.last_played_at)
+    .slice(0, 12);
+
+  if (incomplete.length > 0) {
+    shelves.push({
+      id: 'local_continue_listening',
+      title: isPt ? 'Continuar ouvindo' : 'Continue listening',
+      eyebrow: isPt ? 'RETOMAR' : 'RESUME',
+      items: incomplete.map((h) => localSongFromHistory(h, input.offlineIndex)),
+      has_more: false,
+    });
+  }
+
+  // 2. Saved Offline (releases + recordings committed to IDB)
+  const offlineRecords = Object.values(input.offlineIndex).sort((a, b) => b.saved_at - a.saved_at);
+  if (offlineRecords.length > 0) {
+    const offlineItems: Array<Song | Album> = [];
+    const addedReleases = new Set<string>();
+    for (const off of offlineRecords) {
+      if (off.release_id && input.releases[off.release_id] && !addedReleases.has(off.release_id)) {
+        const rel = input.releases[off.release_id];
+        addedReleases.add(off.release_id);
+        offlineItems.push({
+          ref: { provider: 'device', kind: 'album', id: rel.release_id },
+          title: rel.album_title,
+          art: rel.cover_art
+            ? {
+                path: getCoverUrl(rel.cover_art.cover_id),
+                role: 'cover',
+                width: rel.cover_art.width,
+                height: rel.cover_art.height,
+              }
+            : null,
+          artists: [{ name: rel.album_artist, artist: null }],
+          release_type: 'album',
+          edition_label: rel.edition_label,
+          year: rel.release_year,
+          track_count: rel.total_tracks ?? rel.tracks.length,
+          explicit: null,
+        });
+      } else if (input.recordings[off.recording_id]) {
+        offlineItems.push(localSongFromRecording(input.recordings[off.recording_id], input.releases, off));
+      }
+      if (offlineItems.length >= 20) break;
+    }
+    if (offlineItems.length > 0) {
+      shelves.push({
+        id: 'local_saved_offline',
+        title: isPt ? 'Salvos offline' : 'Saved offline',
+        eyebrow: isPt ? 'NESTE APARELHO' : 'ON THIS DEVICE',
+        items: offlineItems,
+        has_more: offlineRecords.length > 20,
+      });
+    }
+  }
+
+  // 3. Your Playlists
+  if (input.playlists.length > 0) {
+    const plItems: Playlist[] = input.playlists.slice(0, 20).map((pl) => ({
+      ref: { provider: 'device', kind: 'playlist', id: pl.playlist_id },
+      title: pl.name,
+      art: null,
+      owner_name: isPt ? 'Você' : 'You',
+      track_count: pl.entries.length,
+    }));
+    shelves.push({
+      id: 'local_your_playlists',
+      title: isPt ? 'Suas playlists' : 'Your playlists',
+      eyebrow: isPt ? 'SUA BIBLIOTECA' : 'YOUR LIBRARY',
+      items: plItems,
+      has_more: input.playlists.length > 20,
+    });
+  }
+
+  // 4. Remote editorial shelves (deduplicated by shelf.id)
+  const localIds = new Set(shelves.map((s) => s.id));
+  for (const remote of input.remoteShelves ?? []) {
+    if (!remote.items.length || localIds.has(remote.id)) continue;
+    shelves.push(remote);
+  }
+
+  const shortcuts = buildQuickAccessShortcuts(input);
+  const isColdStart =
+    input.listeningHistory.length === 0 &&
+    Object.keys(input.likedTracks).length === 0 &&
+    Object.keys(input.offlineIndex).length === 0 &&
+    input.playlists.length === 0;
+
+  return { shortcuts, shelves, isColdStart };
+}

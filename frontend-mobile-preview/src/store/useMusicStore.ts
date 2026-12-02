@@ -6,13 +6,31 @@
 import { create } from 'zustand';
 import {
   addTrackToPlaylist,
+  clearListeningHistoryAndEvents,
+  clearRecentSearches,
   createUserPlaylist,
+  deletePlaylistFolder,
+  deleteRecentSearch,
+  deleteRecommendationFeedback,
   deleteUserPlaylist,
+  listEntityAliases,
+  listImportLinks,
   listLikedTracks,
+  listListeningHistory,
   listOfflineIndex,
+  listPinnedItems,
+  listPlaylistFolders,
+  listRecentSearches,
+  listRecommendationFeedback,
   listRecordings,
   listReleases,
+  listSavedAlbums,
+  listSavedArtists,
   listUserPlaylists,
+  putEntityAlias,
+  putPlaylistFolder,
+  putRecentSearch,
+  putRecommendationFeedback,
   putRecording,
   putRelease,
   removeOfflineTrack,
@@ -21,10 +39,26 @@ import {
   saveCoverAndLinkReleaseOffline,
   saveOfflineTrack,
   toggleLikeTrack,
+  togglePinnedItem,
+  toggleSavedAlbum,
+  toggleSavedArtist,
   updateUserPlaylist,
+  upsertListeningHistory,
 } from '../services/musicOfflineDb';
 import { getCoverUrl } from '../services/musicApi';
 import { mergeReleaseEdition, recoverReleaseTracksFromOffline } from '../services/musicReleaseMerge';
+import { useMusicPreferencesStore } from './useMusicPreferencesStore';
+import type {
+  EntityAliasRecord,
+  ImportLinkRecord,
+  ListeningHistoryRecord,
+  PinnedItemRecord,
+  PlaylistFolderRecord,
+  RecentSearchRecord,
+  RecommendationFeedbackRecord,
+  SavedAlbumRecord,
+  SavedArtistRecord,
+} from '../types/musicHub';
 import type {
   AudioTelemetry,
   MusicCoverArt,
@@ -53,6 +87,17 @@ export interface MusicStoreState {
   playlists: MusicUserPlaylist[];
   offlineIndex: Record<string, OfflineIndexRecord>;
   offlineJobs: Record<string, OfflineTrackJob>;
+
+  // Schema v2 collections (Phase 3 / C4)
+  listeningHistory: ListeningHistoryRecord[];
+  savedAlbums: Record<string, SavedAlbumRecord>;
+  savedArtists: Record<string, SavedArtistRecord>;
+  playlistFolders: PlaylistFolderRecord[];
+  pinnedItems: PinnedItemRecord[];
+  recentSearches: RecentSearchRecord[];
+  importLinks: ImportLinkRecord[];
+  entityAliases: Record<string, EntityAliasRecord>;
+  recommendationFeedback: Record<string, RecommendationFeedbackRecord>;
 
   preferredQuality: QualityProfile;
   currentRecordingId: string | null;
@@ -101,6 +146,22 @@ export interface MusicStoreState {
   setPlaying: (playing: boolean) => void;
   playNext: () => void;
   playPrevious: () => void;
+
+  // Schema v2 actions & Safe Mode RAM teardown
+  recordListeningCheckpoint: (record: ListeningHistoryRecord) => Promise<void>;
+  toggleSaveAlbum: (record: SavedAlbumRecord) => Promise<boolean>;
+  toggleFollowArtist: (record: SavedArtistRecord) => Promise<boolean>;
+  createPlaylistFolder: (name: string) => Promise<PlaylistFolderRecord>;
+  removePlaylistFolder: (folderId: string) => Promise<void>;
+  togglePin: (record: PinnedItemRecord) => Promise<PinnedItemRecord[]>;
+  addRecentSearch: (queryRaw: string, filter?: RecentSearchRecord['filter']) => Promise<void>;
+  removeRecentSearch: (queryNorm: string) => Promise<void>;
+  clearAllRecentSearches: () => Promise<void>;
+  recordEntityAlias: (alias: EntityAliasRecord) => Promise<void>;
+  setRecommendationFeedback: (entityKey: string, action: 'show_less' | 'hide') => Promise<void>;
+  clearRecommendationFeedback: (entityKey: string) => Promise<void>;
+  clearHistoryAndEvents: () => Promise<void>;
+  resetSensitiveRamState: () => void;
 }
 
 export const useMusicStore = create<MusicStoreState>((set, get) => ({
@@ -116,7 +177,17 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
   offlineIndex: {},
   offlineJobs: {},
 
-  preferredQuality: 'source_original',
+  listeningHistory: [],
+  savedAlbums: {},
+  savedArtists: {},
+  playlistFolders: [],
+  pinnedItems: [],
+  recentSearches: [],
+  importLinks: [],
+  entityAliases: {},
+  recommendationFeedback: {},
+
+  preferredQuality: useMusicPreferencesStore.getState().preferredQuality,
   currentRecordingId: null,
   queue: [],
   isPlaying: false,
@@ -127,14 +198,51 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     if (get().hydrating) return;
     set({ hydrating: true, hydrationError: null });
     try {
-      const [recs, rels, likes, pls, offline, quota] = await Promise.all([
+      const [
+        recs,
+        rels,
+        likes,
+        pls,
+        offline,
+        quota,
+        history,
+        sAlbums,
+        sArtists,
+        folders,
+        pins,
+        searches,
+        imports,
+        aliases,
+        recFeedback,
+      ] = await Promise.all([
         listRecordings(),
         listReleases(),
         listLikedTracks(),
         listUserPlaylists(),
         listOfflineIndex(),
         requestPersistentStorageAndEstimate(),
+        listListeningHistory().catch(() => [] as ListeningHistoryRecord[]),
+        listSavedAlbums().catch(() => [] as SavedAlbumRecord[]),
+        listSavedArtists().catch(() => [] as SavedArtistRecord[]),
+        listPlaylistFolders().catch(() => [] as PlaylistFolderRecord[]),
+        listPinnedItems().catch(() => [] as PinnedItemRecord[]),
+        listRecentSearches().catch(() => [] as RecentSearchRecord[]),
+        listImportLinks().catch(() => [] as ImportLinkRecord[]),
+        listEntityAliases().catch(() => [] as EntityAliasRecord[]),
+        listRecommendationFeedback().catch(() => [] as RecommendationFeedbackRecord[]),
       ]);
+
+      const savedAlbums: Record<string, SavedAlbumRecord> = {};
+      for (const a of sAlbums) savedAlbums[a.album_key] = a;
+
+      const savedArtists: Record<string, SavedArtistRecord> = {};
+      for (const a of sArtists) savedArtists[a.artist_key] = a;
+
+      const entityAliases: Record<string, EntityAliasRecord> = {};
+      for (const al of aliases) entityAliases[al.ref_key] = al;
+
+      const recommendationFeedback: Record<string, RecommendationFeedbackRecord> = {};
+      for (const fb of recFeedback) recommendationFeedback[fb.entity_key] = fb;
 
       const recordings: Record<string, MusicRecording> = {};
       for (const r of recs) recordings[r.recording_id] = r;
@@ -188,6 +296,15 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         playlists: pls,
         offlineIndex,
         offlineJobs,
+        listeningHistory: history,
+        savedAlbums,
+        savedArtists,
+        playlistFolders: folders,
+        pinnedItems: pins,
+        recentSearches: searches,
+        importLinks: imports,
+        entityAliases,
+        recommendationFeedback,
         storageQuota: quota,
         hydrated: true,
         hydrating: false,
@@ -201,7 +318,12 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     }
   },
 
-  setPreferredQuality: (quality) => set({ preferredQuality: quality }),
+  setPreferredQuality: (quality) => {
+    set({ preferredQuality: quality });
+    if (useMusicPreferencesStore.getState().preferredQuality !== quality) {
+      useMusicPreferencesStore.getState().setPreferredQuality(quality);
+    }
+  },
 
   upsertRecordingLocal: async (recording) => {
     await putRecording(recording);
@@ -435,4 +557,153 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
       playRecording(queue[idx - 1]);
     }
   },
+
+  recordListeningCheckpoint: async (record) => {
+    if (useMusicPreferencesStore.getState().isPrivateSessionActive()) return;
+    await upsertListeningHistory(record);
+    set((s) => {
+      const next = [record, ...s.listeningHistory.filter((h) => h.entity_key !== record.entity_key)]
+        .sort((a, b) => b.last_played_at - a.last_played_at)
+        .slice(0, 100);
+      return { listeningHistory: next };
+    });
+  },
+
+  toggleSaveAlbum: async (record) => {
+    const saved = await toggleSavedAlbum(record);
+    set((s) => {
+      const next = { ...s.savedAlbums };
+      if (saved) next[record.album_key] = record;
+      else delete next[record.album_key];
+      return { savedAlbums: next };
+    });
+    return saved;
+  },
+
+  toggleFollowArtist: async (record) => {
+    const followed = await toggleSavedArtist(record);
+    set((s) => {
+      const next = { ...s.savedArtists };
+      if (followed) next[record.artist_key] = record;
+      else delete next[record.artist_key];
+      return { savedArtists: next };
+    });
+    return followed;
+  },
+
+  createPlaylistFolder: async (rawName) => {
+    const name = (rawName || '').trim().slice(0, 80);
+    if (!name) throw new Error('folder_name_required');
+    const now = Date.now();
+    const folder: PlaylistFolderRecord = {
+      folder_id: `fld_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+      name,
+      position: get().playlistFolders.length,
+      created_at: now,
+      updated_at: now,
+    };
+    await putPlaylistFolder(folder);
+    set((s) => ({ playlistFolders: [...s.playlistFolders, folder] }));
+    return folder;
+  },
+
+  removePlaylistFolder: async (folderId) => {
+    await deletePlaylistFolder(folderId);
+    set((s) => ({ playlistFolders: s.playlistFolders.filter((f) => f.folder_id !== folderId) }));
+  },
+
+  togglePin: async (record) => {
+    const pins = await togglePinnedItem(record);
+    set({ pinnedItems: pins });
+    return pins;
+  },
+
+  addRecentSearch: async (queryRaw, filter = 'all') => {
+    if (useMusicPreferencesStore.getState().isPrivateSessionActive()) return;
+    const cleaned = (queryRaw || '').trim().slice(0, 160);
+    if (!cleaned) return;
+    const rec: RecentSearchRecord = {
+      query_norm: cleaned.toLowerCase(),
+      query_raw: cleaned,
+      filter,
+      searched_at: Date.now(),
+    };
+    const next = await putRecentSearch(rec);
+    set({ recentSearches: next });
+  },
+
+  removeRecentSearch: async (queryNorm) => {
+    await deleteRecentSearch(queryNorm);
+    set((s) => ({ recentSearches: s.recentSearches.filter((r) => r.query_norm !== queryNorm) }));
+  },
+
+  clearAllRecentSearches: async () => {
+    await clearRecentSearches();
+    set({ recentSearches: [] });
+  },
+
+  recordEntityAlias: async (alias) => {
+    await putEntityAlias(alias);
+    set((s) => ({ entityAliases: { ...s.entityAliases, [alias.ref_key]: alias } }));
+  },
+
+  setRecommendationFeedback: async (entityKey, action) => {
+    const rec: RecommendationFeedbackRecord = {
+      entity_key: entityKey,
+      action,
+      updated_at: Date.now(),
+    };
+    await putRecommendationFeedback(rec);
+    set((s) => ({ recommendationFeedback: { ...s.recommendationFeedback, [entityKey]: rec } }));
+  },
+
+  clearRecommendationFeedback: async (entityKey) => {
+    await deleteRecommendationFeedback(entityKey);
+    set((s) => {
+      const next = { ...s.recommendationFeedback };
+      delete next[entityKey];
+      return { recommendationFeedback: next };
+    });
+  },
+
+  clearHistoryAndEvents: async () => {
+    await clearListeningHistoryAndEvents();
+    set({ listeningHistory: [] });
+  },
+
+  resetSensitiveRamState: () => {
+    useMusicPreferencesStore.getState().clearPrivateSession();
+    set({
+      hydrated: false,
+      hydrating: false,
+      hydrationError: null,
+      recordings: {},
+      releases: {},
+      likedTracks: {},
+      playlists: [],
+      offlineIndex: {},
+      offlineJobs: {},
+      listeningHistory: [],
+      savedAlbums: {},
+      savedArtists: {},
+      playlistFolders: [],
+      pinnedItems: [],
+      recentSearches: [],
+      importLinks: [],
+      entityAliases: {},
+      recommendationFeedback: {},
+      currentRecordingId: null,
+      queue: [],
+      isPlaying: false,
+      playbackSource: null,
+      activeTelemetry: null,
+    });
+  },
 }));
+
+// Keep preferredQuality synchronized when changed via useMusicPreferencesStore
+useMusicPreferencesStore.subscribe((state) => {
+  if (useMusicStore.getState().preferredQuality !== state.preferredQuality) {
+    useMusicStore.setState({ preferredQuality: state.preferredQuality });
+  }
+});
