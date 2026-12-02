@@ -18,12 +18,16 @@ import {
   removeOfflineTrack,
   reorderUserPlaylist,
   requestPersistentStorageAndEstimate,
+  saveCoverAndLinkReleaseOffline,
   saveOfflineTrack,
   toggleLikeTrack,
   updateUserPlaylist,
 } from '../services/musicOfflineDb';
+import { getCoverUrl } from '../services/musicApi';
+import { mergeReleaseEdition, recoverReleaseTracksFromOffline } from '../services/musicReleaseMerge';
 import type {
   AudioTelemetry,
+  MusicCoverArt,
   LikedTrackRecord,
   MusicRecording,
   MusicReleaseEdition,
@@ -40,6 +44,7 @@ import type {
 export interface MusicStoreState {
   hydrated: boolean;
   hydrating: boolean;
+  hydrationError: string | null;
   storageQuota: StorageQuotaStatus | null;
 
   recordings: Record<string, MusicRecording>;
@@ -89,6 +94,8 @@ export interface MusicStoreState {
   ) => Promise<void>;
   removeOffline: (recordingId: string) => Promise<void>;
   retryOfflineJob: (recordingId: string) => void;
+  clearOfflineJob: (recordingId: string) => void;
+  cacheReleaseCoverOffline: (releaseId: string, coverArt: MusicCoverArt) => Promise<void>;
 
   playRecording: (recordingId: string, queue?: string[], telemetry?: AudioTelemetry | null) => void;
   setPlaying: (playing: boolean) => void;
@@ -99,6 +106,7 @@ export interface MusicStoreState {
 export const useMusicStore = create<MusicStoreState>((set, get) => ({
   hydrated: false,
   hydrating: false,
+  hydrationError: null,
   storageQuota: null,
 
   recordings: {},
@@ -117,7 +125,7 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
 
   hydrateOfflineLibrary: async () => {
     if (get().hydrating) return;
-    set({ hydrating: true });
+    set({ hydrating: true, hydrationError: null });
     try {
       const [recs, rels, likes, pls, offline, quota] = await Promise.all([
         listRecordings(),
@@ -130,9 +138,6 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
 
       const recordings: Record<string, MusicRecording> = {};
       for (const r of recs) recordings[r.recording_id] = r;
-
-      const releases: Record<string, MusicReleaseEdition> = {};
-      for (const rel of rels) releases[rel.release_id] = rel;
 
       const likedTracks: Record<string, LikedTrackRecord> = {};
       for (const l of likes) likedTracks[l.recording_id] = l;
@@ -154,6 +159,28 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         };
       }
 
+      const releases: Record<string, MusicReleaseEdition> = {};
+      const recoveredToPersist: MusicReleaseEdition[] = [];
+      for (const rel of rels) {
+        if (!rel.tracks || rel.tracks.length === 0) {
+          const recovered = recoverReleaseTracksFromOffline(rel, offlineIndex, recordings);
+          if (recovered.length > 0) {
+            const fixed: MusicReleaseEdition = {
+              ...rel,
+              tracks: recovered,
+              total_tracks: rel.total_tracks ?? recovered.length,
+            };
+            releases[rel.release_id] = fixed;
+            recoveredToPersist.push(fixed);
+            continue;
+          }
+        }
+        releases[rel.release_id] = rel;
+      }
+      for (const fixed of recoveredToPersist) {
+        putRelease(fixed).catch(() => undefined);
+      }
+
       set({
         recordings,
         releases,
@@ -164,9 +191,13 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         storageQuota: quota,
         hydrated: true,
         hydrating: false,
+        hydrationError: null,
       });
-    } catch {
-      set({ hydrating: false });
+    } catch (err) {
+      set({
+        hydrating: false,
+        hydrationError: err instanceof Error ? err.message : 'indexeddb_load_failed',
+      });
     }
   },
 
@@ -178,14 +209,16 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
   },
 
   upsertReleaseLocal: async (release) => {
-    await putRelease(release);
+    const existing = get().releases[release.release_id];
+    const preMerged = mergeReleaseEdition(existing, release);
+    const persisted = await putRelease(preMerged);
     set((s) => {
       const nextRecs = { ...s.recordings };
-      for (const rt of release.tracks) {
+      for (const rt of persisted.tracks) {
         if (rt.recording) nextRecs[rt.recording.recording_id] = rt.recording;
       }
       return {
-        releases: { ...s.releases, [release.release_id]: release },
+        releases: { ...s.releases, [persisted.release_id]: persisted },
         recordings: nextRecs,
       };
     });
@@ -278,13 +311,11 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
 
   commitOfflineTrack: async (indexRecord, audioBlob, coverBlob = null, recording = null) => {
     await saveOfflineTrack(indexRecord, audioBlob, coverBlob, recording);
-    const quota = await requestPersistentStorageAndEstimate();
     set((s) => ({
       offlineIndex: { ...s.offlineIndex, [indexRecord.recording_id]: indexRecord },
       recordings: recording
         ? { ...s.recordings, [recording.recording_id]: recording }
         : s.recordings,
-      storageQuota: quota,
       offlineJobs: {
         ...s.offlineJobs,
         [indexRecord.recording_id]: {
@@ -300,6 +331,10 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         },
       },
     }));
+    // Refresh storage quota asynchronously so iOS WebKit never blocks on estimate()
+    requestPersistentStorageAndEstimate()
+      .then((quota) => set({ storageQuota: quota }))
+      .catch(() => undefined);
   },
 
   removeOffline: async (recordingId) => {
@@ -321,6 +356,42 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         updated_at: Date.now(),
       };
       return { offlineIndex: nextIdx, offlineJobs: nextJobs, storageQuota: quota };
+    });
+  },
+
+  cacheReleaseCoverOffline: async (releaseId, coverArt) => {
+    try {
+      const res = await fetch(getCoverUrl(coverArt.cover_id), { credentials: 'same-origin' });
+      if (!res.ok) return;
+      const blob = await res.blob();
+      const coverKey = `cover:${coverArt.cover_id}`;
+      const updatedOffline = await saveCoverAndLinkReleaseOffline(releaseId, {
+        cover_key: coverKey,
+        blob,
+        mime_type: coverArt.mime_type || blob.type || 'image/jpeg',
+        width: coverArt.width || 600,
+        height: coverArt.height || 600,
+      });
+      if (updatedOffline.length > 0) {
+        set((s) => {
+          const nextIdx = { ...s.offlineIndex };
+          for (const item of updatedOffline) {
+            nextIdx[item.recording_id] = item;
+          }
+          return { offlineIndex: nextIdx };
+        });
+      }
+    } catch {
+      // Best-effort offline cover caching
+    }
+  },
+
+  clearOfflineJob: (recordingId) => {
+    set((s) => {
+      if (!(recordingId in s.offlineJobs)) return s;
+      const nextJobs = { ...s.offlineJobs };
+      delete nextJobs[recordingId];
+      return { offlineJobs: nextJobs };
     });
   },
 

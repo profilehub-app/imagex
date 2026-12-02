@@ -26,6 +26,18 @@ function formatTime(sec: number): string {
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('data_url_failed'));
+    };
+    reader.onerror = () => reject(reader.error || new Error('data_url_failed'));
+    reader.readAsDataURL(blob);
+  });
+}
+
 export const MusicAudioEngine: React.FC = () => {
   const language = useAppStore((s) => s.settings.language || 'pt-BR');
   const currentView = useAppStore((s) => s.currentView);
@@ -47,6 +59,8 @@ export const MusicAudioEngine: React.FC = () => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [audioSrc, setAudioSrc] = useState<string | null>(null);
   const [coverSrc, setCoverSrc] = useState<string | null>(null);
+  const [lockscreenArtworkSrc, setLockscreenArtworkSrc] = useState<string | null>(null);
+  const [lockscreenArtworkMime, setLockscreenArtworkMime] = useState<string>('image/jpeg');
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(0.9);
@@ -55,9 +69,13 @@ export const MusicAudioEngine: React.FC = () => {
 
   const recording = currentRecordingId ? recordings[currentRecordingId] : null;
   const offlineEntry = currentRecordingId ? offlineIndex[currentRecordingId] : null;
-  const release = offlineEntry?.release_id ? releases[offlineEntry.release_id] : null;
+  const release =
+    (offlineEntry?.release_id ? releases[offlineEntry.release_id] : null) ||
+    Object.values(releases).find((rel) =>
+      rel.tracks.some((tr) => tr.recording_id === currentRecordingId),
+    ) ||
+    null;
 
-  // Resolve audio and cover sources (offline IndexedDB Blob first, remote stream fallback)
   useEffect(() => {
     let cancelled = false;
     let createdAudioUrl: string | null = null;
@@ -67,6 +85,7 @@ export const MusicAudioEngine: React.FC = () => {
       if (!currentRecordingId) {
         setAudioSrc(null);
         setCoverSrc(null);
+        setLockscreenArtworkSrc(null);
         return;
       }
 
@@ -81,11 +100,22 @@ export const MusicAudioEngine: React.FC = () => {
           if (!cancelled && storedCover?.blob) {
             createdCoverUrl = URL.createObjectURL(storedCover.blob);
             setCoverSrc(createdCoverUrl);
+            setLockscreenArtworkMime(storedCover.mime_type || 'image/jpeg');
+            // iOS lockscreen MediaSession requires a data: URL when offline (blob: URLs are ignored)
+            blobToDataUrl(storedCover.blob)
+              .then((dataUrl) => {
+                if (!cancelled) setLockscreenArtworkSrc(dataUrl);
+              })
+              .catch(() => undefined);
           }
         } else if (release?.cover_art?.cover_id) {
-          setCoverSrc(getCoverUrl(release.cover_art.cover_id));
+          const url = getCoverUrl(release.cover_art.cover_id);
+          setCoverSrc(url);
+          setLockscreenArtworkSrc(url);
+          setLockscreenArtworkMime(release.cover_art.mime_type || 'image/jpeg');
         } else {
           setCoverSrc(null);
+          setLockscreenArtworkSrc(null);
         }
         return;
       }
@@ -93,7 +123,15 @@ export const MusicAudioEngine: React.FC = () => {
       const streamKey = recording?.track_id || recording?.source_ref?.external_id || currentRecordingId;
       if (!cancelled) {
         setAudioSrc(getStreamAudioUrl(streamKey));
-        setCoverSrc(release?.cover_art?.cover_id ? getCoverUrl(release.cover_art.cover_id) : null);
+        if (release?.cover_art?.cover_id) {
+          const url = getCoverUrl(release.cover_art.cover_id);
+          setCoverSrc(url);
+          setLockscreenArtworkSrc(url);
+          setLockscreenArtworkMime(release.cover_art.mime_type || 'image/jpeg');
+        } else {
+          setCoverSrc(null);
+          setLockscreenArtworkSrc(null);
+        }
       }
     }
 
@@ -104,9 +142,8 @@ export const MusicAudioEngine: React.FC = () => {
       if (createdAudioUrl) URL.revokeObjectURL(createdAudioUrl);
       if (createdCoverUrl) URL.revokeObjectURL(createdCoverUrl);
     };
-  }, [currentRecordingId, offlineEntry?.blob_key, offlineEntry?.cover_blob_key, recording?.track_id, recording?.source_ref?.external_id, release?.cover_art?.cover_id]);
+  }, [currentRecordingId, offlineEntry?.blob_key, offlineEntry?.cover_blob_key, recording?.track_id, recording?.source_ref?.external_id, release?.cover_art?.cover_id, release?.cover_art?.mime_type]);
 
-  // Sync play/pause & volume with HTMLAudioElement
   useEffect(() => {
     const el = audioRef.current;
     if (!el || !audioSrc) return;
@@ -118,19 +155,29 @@ export const MusicAudioEngine: React.FC = () => {
     }
   }, [audioSrc, isPlaying, volume, muted, setPlaying]);
 
-  // Wire MediaSession API for lockscreen/mobile playback controls
+  // Wire MediaSession API for iOS/Android lockscreen with resolved artist, album, and offline-safe artwork
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || !recording) return;
     try {
+      const mainArtists =
+        recording.track_artists.length > 0
+          ? recording.track_artists
+          : release?.album_artist
+            ? [release.album_artist]
+            : [];
       const artistText = [
-        ...recording.track_artists,
-        ...(recording.featuring_artists.length ? [`feat. ${recording.featuring_artists.join(', ')}`] : []),
-      ].join(' ');
+        mainArtists.join(', '),
+        recording.featuring_artists.length ? `feat. ${recording.featuring_artists.join(', ')}` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
       navigator.mediaSession.metadata = new MediaMetadata({
         title: recording.version_tag ? `${recording.title} (${recording.version_tag})` : recording.title,
-        artist: artistText || 'Unknown Artist',
+        artist: artistText || release?.album_artist || '',
         album: release?.album_title || '',
-        artwork: coverSrc ? [{ src: coverSrc, sizes: '600x600', type: 'image/jpeg' }] : [],
+        artwork: lockscreenArtworkSrc
+          ? [{ src: lockscreenArtworkSrc, sizes: '512x512', type: lockscreenArtworkMime }]
+          : [],
       });
       navigator.mediaSession.setActionHandler('play', () => setPlaying(true));
       navigator.mediaSession.setActionHandler('pause', () => setPlaying(false));
@@ -139,7 +186,7 @@ export const MusicAudioEngine: React.FC = () => {
     } catch {
       // Ignore unsupported MediaSession handlers
     }
-  }, [recording, release?.album_title, coverSrc, setPlaying, playNext, playPrevious]);
+  }, [recording, release?.album_title, release?.album_artist, lockscreenArtworkSrc, lockscreenArtworkMime, setPlaying, playNext, playPrevious]);
 
   if (!currentRecordingId || currentView === 'shorts') {
     return (
@@ -161,7 +208,7 @@ export const MusicAudioEngine: React.FC = () => {
     : currentRecordingId;
   const displayArtist = recording
     ? [
-        recording.track_artists.join(', '),
+        (recording.track_artists.length ? recording.track_artists : release?.album_artist ? [release.album_artist] : []).join(', '),
         recording.featuring_artists.length ? `feat. ${recording.featuring_artists.join(', ')}` : '',
       ]
         .filter(Boolean)
@@ -190,7 +237,6 @@ export const MusicAudioEngine: React.FC = () => {
       )}
 
       <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center gap-3">
-        {/* Track Info + Square Cover */}
         <div className="flex items-center gap-3 w-full sm:w-1/3 min-w-0">
           <div className="w-11 h-11 rounded-xl overflow-hidden bg-slate-800 border border-white/10 shrink-0 flex items-center justify-center">
             {coverSrc ? (
@@ -220,7 +266,6 @@ export const MusicAudioEngine: React.FC = () => {
           </div>
         </div>
 
-        {/* Transport + Progress */}
         <div className="flex flex-col items-center gap-1.5 w-full sm:w-1/3">
           <div className="flex items-center gap-3">
             <button
@@ -273,7 +318,6 @@ export const MusicAudioEngine: React.FC = () => {
           </div>
         </div>
 
-        {/* Volume + Telemetry + Close */}
         <div className="hidden sm:flex items-center justify-end gap-2.5 w-1/3">
           {activeTelemetry && (
             <button

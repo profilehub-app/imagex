@@ -1,11 +1,11 @@
 /**
- * Zero-dependency IndexedDB persistence layer for Music Library Lab (Stage S4).
+ * Zero-dependency IndexedDB persistence layer for Music Library Lab (Stage S4 + iOS WebKit hardening).
  *
- * Database: imagex_music_offline_v1
- * Stores: recordings, releases, liked_tracks, user_playlists, offline_index, audio_blobs, cover_blobs
- * Works 100% offline with network and PC/backend turned off.
+ * Stores binary payloads as ArrayBuffer (converted back to Blob on read) to avoid
+ * iOS Safari / standalone PWA WebKit IndexedDB Blob-serialization hangs on consecutive writes.
  */
 
+import { mergeReleaseEdition, recoverReleaseTracksFromOffline } from './musicReleaseMerge';
 import type {
   LikedTrackRecord,
   MusicPlaylistEntry,
@@ -33,6 +33,24 @@ export const STORE_NAMES = {
 
 export type MusicStoreName = (typeof STORE_NAMES)[keyof typeof STORE_NAMES];
 
+interface RawStoredAudioRecord {
+  blob_key: string;
+  data?: ArrayBuffer;
+  blob?: Blob;
+  mime_type: string;
+  byte_size: number;
+  sha256: string;
+}
+
+interface RawStoredCoverRecord {
+  cover_key: string;
+  data?: ArrayBuffer;
+  blob?: Blob;
+  mime_type: string;
+  width: number;
+  height: number;
+}
+
 function generateId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -40,10 +58,6 @@ function generateId(): string {
   return `m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-/**
- * Pure helper: reorder entries (fromIndex -> toIndex) and renumber playlist_position 1..N.
- * Never mutates album track_number.
- */
 export function reorderPlaylistEntries(
   entries: readonly MusicPlaylistEntry[],
   fromIndex: number,
@@ -85,6 +99,21 @@ export function createPlaylistRecord(name: string, description = ''): MusicUserP
   };
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), ms);
+    promise
+      .then((val) => {
+        clearTimeout(timer);
+        resolve(val);
+      })
+      .catch(() => {
+        clearTimeout(timer);
+        resolve(fallback);
+      });
+  });
+}
+
 export async function requestPersistentStorageAndEstimate(): Promise<StorageQuotaStatus> {
   const storage = typeof navigator !== 'undefined' ? navigator.storage : undefined;
   let persisted = false;
@@ -95,20 +124,12 @@ export async function requestPersistentStorageAndEstimate(): Promise<StorageQuot
   if (storage) {
     if (typeof storage.persist === 'function') {
       persistSupported = true;
-      try {
-        persisted = await storage.persist();
-      } catch {
-        persisted = false;
-      }
+      persisted = await withTimeout(storage.persist(), 1200, false);
     }
     if (typeof storage.estimate === 'function') {
-      try {
-        const est = await storage.estimate();
-        usageBytes = typeof est.usage === 'number' ? est.usage : null;
-        quotaBytes = typeof est.quota === 'number' && est.quota > 0 ? est.quota : null;
-      } catch {
-        // Ignore quota estimation errors on restricted browsers (e.g. iOS Safari private mode)
-      }
+      const est = await withTimeout(storage.estimate(), 1200, {} as StorageEstimate);
+      usageBytes = typeof est.usage === 'number' ? est.usage : null;
+      quotaBytes = typeof est.quota === 'number' && est.quota > 0 ? est.quota : null;
     }
   }
 
@@ -209,16 +230,55 @@ export async function listRecordings(): Promise<MusicRecording[]> {
   return reqToPromise(tx.objectStore(STORE_NAMES.recordings).getAll());
 }
 
-export async function putRelease(release: MusicReleaseEdition): Promise<void> {
+/**
+ * Atomically merge incoming release metadata with any persisted release in IndexedDB
+ * (and recover tracks from offline_index + recordings if empty) inside a single readwrite
+ * transaction. Guarantees network responses with tracks: [] can NEVER overwrite persisted
+ * tracks even if they arrive before hydrateOfflineLibrary() completes.
+ */
+export async function putRelease(release: MusicReleaseEdition): Promise<MusicReleaseEdition> {
   const db = await openMusicOfflineDb();
-  const tx = db.transaction([STORE_NAMES.releases, STORE_NAMES.recordings], 'readwrite');
-  tx.objectStore(STORE_NAMES.releases).put(release);
-  for (const rt of release.tracks) {
+  const tx = db.transaction(
+    [STORE_NAMES.releases, STORE_NAMES.recordings, STORE_NAMES.offline_index],
+    'readwrite',
+  );
+  const relStore = tx.objectStore(STORE_NAMES.releases);
+  const recStore = tx.objectStore(STORE_NAMES.recordings);
+  const offStore = tx.objectStore(STORE_NAMES.offline_index);
+
+  const persistedExisting: MusicReleaseEdition | undefined = await reqToPromise(
+    relStore.get(release.release_id),
+  );
+  let merged = mergeReleaseEdition(persistedExisting, release);
+
+  if (!merged.tracks || merged.tracks.length === 0) {
+    const [allOffline, allRecs]: [OfflineIndexRecord[], MusicRecording[]] = await Promise.all([
+      reqToPromise(offStore.getAll()),
+      reqToPromise(recStore.getAll()),
+    ]);
+    const offlineMap: Record<string, OfflineIndexRecord> = {};
+    for (const item of allOffline) offlineMap[item.recording_id] = item;
+    const recMap: Record<string, MusicRecording> = {};
+    for (const rec of allRecs) recMap[rec.recording_id] = rec;
+
+    const recovered = recoverReleaseTracksFromOffline(merged, offlineMap, recMap);
+    if (recovered.length > 0) {
+      merged = {
+        ...merged,
+        tracks: recovered,
+        total_tracks: merged.total_tracks ?? recovered.length,
+      };
+    }
+  }
+
+  relStore.put(merged);
+  for (const rt of merged.tracks) {
     if (rt.recording) {
-      tx.objectStore(STORE_NAMES.recordings).put(rt.recording);
+      recStore.put(rt.recording);
     }
   }
   await txDone(tx);
+  return merged;
 }
 
 export async function listReleases(): Promise<MusicReleaseEdition[]> {
@@ -351,12 +411,37 @@ export async function deleteUserPlaylist(playlistId: string): Promise<void> {
   await txDone(tx);
 }
 
+/**
+ * Convert Blob to ArrayBuffer BEFORE opening the IDB transaction so iOS WebKit
+ * never hangs on Blob serialization or auto-commits the transaction prematurely.
+ */
 export async function saveOfflineTrack(
   indexRecord: OfflineIndexRecord,
   audioBlob: StoredAudioBlob,
   coverBlob?: StoredCoverBlob | null,
   recording?: MusicRecording | null,
 ): Promise<void> {
+  const audioBuffer = await audioBlob.blob.arrayBuffer();
+  const coverBuffer = coverBlob ? await coverBlob.blob.arrayBuffer() : null;
+
+  const rawAudio: RawStoredAudioRecord = {
+    blob_key: audioBlob.blob_key,
+    data: audioBuffer,
+    mime_type: audioBlob.mime_type,
+    byte_size: audioBlob.byte_size,
+    sha256: audioBlob.sha256,
+  };
+  const rawCover: RawStoredCoverRecord | null =
+    coverBlob && coverBuffer
+      ? {
+          cover_key: coverBlob.cover_key,
+          data: coverBuffer,
+          mime_type: coverBlob.mime_type,
+          width: coverBlob.width,
+          height: coverBlob.height,
+        }
+      : null;
+
   const db = await openMusicOfflineDb();
   const stores: MusicStoreName[] = [
     STORE_NAMES.offline_index,
@@ -365,9 +450,9 @@ export async function saveOfflineTrack(
     STORE_NAMES.recordings,
   ];
   const tx = db.transaction(stores, 'readwrite');
-  tx.objectStore(STORE_NAMES.audio_blobs).put(audioBlob);
-  if (coverBlob) {
-    tx.objectStore(STORE_NAMES.cover_blobs).put(coverBlob);
+  tx.objectStore(STORE_NAMES.audio_blobs).put(rawAudio);
+  if (rawCover) {
+    tx.objectStore(STORE_NAMES.cover_blobs).put(rawCover);
   }
   if (recording) {
     tx.objectStore(STORE_NAMES.recordings).put(recording);
@@ -385,18 +470,49 @@ export async function listOfflineIndex(): Promise<OfflineIndexRecord[]> {
 export async function getAudioBlob(blobKey: string): Promise<StoredAudioBlob | undefined> {
   const db = await openMusicOfflineDb();
   const tx = db.transaction(STORE_NAMES.audio_blobs, 'readonly');
-  return reqToPromise(tx.objectStore(STORE_NAMES.audio_blobs).get(blobKey));
+  const raw: RawStoredAudioRecord | undefined = await reqToPromise(
+    tx.objectStore(STORE_NAMES.audio_blobs).get(blobKey),
+  );
+  if (!raw) return undefined;
+  const blob =
+    raw.blob instanceof Blob
+      ? raw.blob
+      : raw.data instanceof ArrayBuffer
+        ? new Blob([raw.data], { type: raw.mime_type || 'audio/mpeg' })
+        : undefined;
+  if (!blob) return undefined;
+  return {
+    blob_key: raw.blob_key,
+    blob,
+    mime_type: raw.mime_type,
+    byte_size: raw.byte_size,
+    sha256: raw.sha256,
+  };
 }
 
 export async function getCoverBlob(coverKey: string): Promise<StoredCoverBlob | undefined> {
   const db = await openMusicOfflineDb();
   const tx = db.transaction(STORE_NAMES.cover_blobs, 'readonly');
-  return reqToPromise(tx.objectStore(STORE_NAMES.cover_blobs).get(coverKey));
+  const raw: RawStoredCoverRecord | undefined = await reqToPromise(
+    tx.objectStore(STORE_NAMES.cover_blobs).get(coverKey),
+  );
+  if (!raw) return undefined;
+  const blob =
+    raw.blob instanceof Blob
+      ? raw.blob
+      : raw.data instanceof ArrayBuffer
+        ? new Blob([raw.data], { type: raw.mime_type || 'image/jpeg' })
+        : undefined;
+  if (!blob) return undefined;
+  return {
+    cover_key: raw.cover_key,
+    blob,
+    mime_type: raw.mime_type,
+    width: raw.width,
+    height: raw.height,
+  };
 }
 
-/**
- * Remove offline binary data for a track while preserving liked_tracks and user_playlists!
- */
 export async function removeOfflineTrack(recordingId: string): Promise<void> {
   const db = await openMusicOfflineDb();
   const tx = db.transaction([STORE_NAMES.offline_index, STORE_NAMES.audio_blobs], 'readwrite');
@@ -407,4 +523,37 @@ export async function removeOfflineTrack(recordingId: string): Promise<void> {
     idxStore.delete(recordingId);
   }
   await txDone(tx);
+}
+
+/**
+ * Save a validated cover ArrayBuffer in IndexedDB and link cover_blob_key onto all
+ * already-saved offline_index entries belonging to releaseId (without re-downloading audio).
+ */
+export async function saveCoverAndLinkReleaseOffline(
+  releaseId: string,
+  coverBlob: StoredCoverBlob,
+): Promise<OfflineIndexRecord[]> {
+  const coverBuffer = await coverBlob.blob.arrayBuffer();
+  const rawCover: RawStoredCoverRecord = {
+    cover_key: coverBlob.cover_key,
+    data: coverBuffer,
+    mime_type: coverBlob.mime_type,
+    width: coverBlob.width,
+    height: coverBlob.height,
+  };
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction([STORE_NAMES.cover_blobs, STORE_NAMES.offline_index], 'readwrite');
+  tx.objectStore(STORE_NAMES.cover_blobs).put(rawCover);
+  const idxStore = tx.objectStore(STORE_NAMES.offline_index);
+  const allOffline: OfflineIndexRecord[] = await reqToPromise(idxStore.getAll());
+  const updated: OfflineIndexRecord[] = [];
+  for (const item of allOffline) {
+    if (item.release_id === releaseId) {
+      const next = { ...item, cover_blob_key: coverBlob.cover_key };
+      idxStore.put(next);
+      updated.push(next);
+    }
+  }
+  await txDone(tx);
+  return updated;
 }

@@ -563,3 +563,20 @@ class MusicLibrary:
             )
             updated = dict(db.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone())
             return updated, old_source_id, still_used
+
+    def find_track_release_context(self, track_id: str) -> tuple[str | None, str | None]:
+        """Resolve linked (recording_id, release_id) for a local track when already associated."""
+        with self._transaction(write=False) as db:
+            rec_row = db.execute(
+                "SELECT recording_id FROM recordings WHERE track_id = ? LIMIT 1",
+                (track_id,),
+            ).fetchone()
+            if rec_row is None:
+                return None, None
+            recording_id = rec_row["recording_id"]
+            rel_row = db.execute(
+                "SELECT release_id FROM release_tracks WHERE recording_id = ? LIMIT 1",
+                (recording_id,),
+            ).fetchone()
+            release_id = rel_row["release_id"] if rel_row is not None else None
+            return recording_id, release_id

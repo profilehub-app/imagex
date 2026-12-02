@@ -25,7 +25,7 @@ export const MusicMetadataFixModal: React.FC<MusicMetadataFixModalProps> = ({
   recording = null,
   labels,
 }) => {
-  const { upsertReleaseLocal, upsertRecordingLocal } = useMusicStore();
+  const { upsertReleaseLocal, upsertRecordingLocal, cacheReleaseCoverOffline } = useMusicStore();
 
   const [tab, setTab] = useState<'search' | 'edition' | 'track'>('search');
   const [queryAlbum, setQueryAlbum] = useState(release?.album_title || '');
@@ -78,6 +78,7 @@ export const MusicMetadataFixModal: React.FC<MusicMetadataFixModalProps> = ({
     try {
       const updated = await patchReleaseApi(release.release_id, { apply_candidate: candidate });
       await upsertReleaseLocal(updated);
+      if (updated.cover_art) await cacheReleaseCoverOffline(updated.release_id, updated.cover_art);
       setStatusMsg(labels.editionApplied || 'Edition updated and locked.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'apply_failed');
@@ -112,6 +113,7 @@ export const MusicMetadataFixModal: React.FC<MusicMetadataFixModalProps> = ({
     try {
       const updated = await uploadReleaseCoverFile(release.release_id, file, allowManualCrop);
       await upsertReleaseLocal(updated);
+      if (updated.cover_art) await cacheReleaseCoverOffline(updated.release_id, updated.cover_art);
       setStatusMsg(labels.coverUpdated || 'Front cover validated and saved.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'cover_rejected');

@@ -1,5 +1,7 @@
 """Opt-in loopback music experiment. Never mounted by default."""
 from hashlib import sha256
+import hmac
+import ipaddress
 import os
 from pathlib import Path
 import re
@@ -32,7 +34,7 @@ from .music_sources.cover_guard import (
     validate_cover_url,
 )
 from .music_sources.local import AudioProbeUnavailable, InvalidAudio, LocalMusicImport, _probe
-from .music_sources.musicbrainz import search_release_editions
+from .music_sources.musicbrainz import fetch_release_cover, search_release_editions
 from .music_sources.offline import export_audio, export_mp3
 from .music_sources.stream_proxy import (
     ResolvedAudioStream,
@@ -45,6 +47,23 @@ from .music_sources.telemetry import QualityProfile
 from .music_sources.youtube import PlaylistLinkError, YouTubePreviewError, playlist_id_from_link, preview_playlist, video_id_from_link
 
 _LOCAL = {"localhost", "127.0.0.1", "::1"}
+_LAN_COOKIE = "imagex_music_lan"
+_MIN_LAN_TOKEN_LEN = 24
+
+
+def _configured_lan_token() -> str:
+    token = os.getenv("IMAGEX_MUSIC_LAN_TOKEN", "").strip()
+    return token if len(token) >= _MIN_LAN_TOKEN_LEN else ""
+
+
+def _is_private_ip(host: str | None) -> bool:
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host.strip("[]"))
+        return ip.is_private or ip.is_loopback
+    except ValueError:
+        return False
 _MUTATING_METHODS = {"POST", "PATCH", "PUT", "DELETE"}
 _HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 
@@ -114,6 +133,19 @@ class RetagInput(BaseModel):
     release_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
+class LanPairInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    token: str = Field(min_length=_MIN_LAN_TOKEN_LEN, max_length=256)
+
+
+class AutoCoverInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    album_title: str = Field(min_length=1, max_length=300)
+    album_artist: str = Field(min_length=1, max_length=300)
+    track_count: int | None = Field(default=None, ge=1, le=9999)
+    allow_itunes_fallback: bool = True
+
+
 class MusicExportInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     track_id: str = Field(pattern=r"^[a-f0-9]{32}$")
@@ -137,11 +169,29 @@ def create_music_router(
 
     export_slot = BoundedSemaphore(1)
 
-    def guard(request: Request) -> None:
-        if (not request.client or request.client.host not in _LOCAL
-                or request.url.hostname not in _LOCAL
-                or any(k in request.headers for k in ("cf-connecting-ip", "x-forwarded-for", "forwarded"))):
+    def _check_network_and_origin(request: Request, *, require_lan_auth: bool = True) -> None:
+        if not request.client or any(
+            k in request.headers for k in ("cf-connecting-ip", "x-forwarded-for", "forwarded")
+        ):
             raise HTTPException(404)
+
+        client_host = request.client.host
+        url_host = request.url.hostname
+        is_loopback = client_host in _LOCAL and url_host in _LOCAL
+
+        if not is_loopback:
+            lan_token = _configured_lan_token()
+            if not lan_token or not (_is_private_ip(client_host) and (_is_private_ip(url_host) or url_host in _LOCAL)):
+                raise HTTPException(404)
+            if require_lan_auth:
+                provided = (
+                    request.headers.get("x-imagex-music-token")
+                    or request.cookies.get(_LAN_COOKIE)
+                    or ""
+                ).strip()
+                if not provided or not hmac.compare_digest(provided, lan_token):
+                    raise HTTPException(401, "lan_token_required", headers=_HEADERS)
+
         origin = request.headers.get("origin")
         if (origin and origin != str(request.base_url).rstrip("/")) or (
             request.method in _MUTATING_METHODS and not origin
@@ -150,6 +200,9 @@ def create_music_router(
         if safe_mode_enabled():
             raise HTTPException(403, "music_unclassified_in_safe_mode", headers=_HEADERS)
 
+    def guard(request: Request) -> None:
+        _check_network_and_origin(request, require_lan_auth=True)
+
     def library() -> MusicLibrary:
         return MusicLibrary(data / "catalogue.sqlite3")
 
@@ -157,12 +210,35 @@ def create_music_router(
         return {**{key: value for key, value in track.items() if key != "lyrics"},
                 "has_lyrics": bool(track["lyrics"])}
 
+    def _save_validated_cover(self_validated, source_label: str, source_url: str | None) -> MusicCoverArt:
+        covers_dir = data / "covers"
+        covers_dir.mkdir(parents=True, exist_ok=True)
+        ext = ".png" if self_validated.mime_type == "image/png" else ".jpg"
+        cover_id = f"{self_validated.sha256}{ext}"
+        (covers_dir / cover_id).write_bytes(self_validated.image_bytes)
+        return MusicCoverArt(
+            cover_id=cover_id,
+            source=source_label,  # type: ignore[arg-type]
+            mime_type=self_validated.mime_type,  # type: ignore[arg-type]
+            width=self_validated.width,
+            height=self_validated.height,
+            byte_size=len(self_validated.image_bytes),
+            sha256=self_validated.sha256,
+            source_url=source_url,
+            approved_manual_crop=self_validated.approved_manual_crop,
+        )
+
     def _collect_track_tags_and_cover(
         lib: MusicLibrary,
         track: dict,
         recording_id: str | None,
         release_id: str | None,
     ) -> tuple[dict, dict, bytes | None, str | None]:
+        if not recording_id or not release_id:
+            auto_rec_id, auto_rel_id = lib.find_track_release_context(track["id"])
+            recording_id = recording_id or auto_rec_id
+            release_id = release_id or auto_rel_id
+
         tag_data: dict = {
             "title": track["title"],
             "artist": track["artist"],
@@ -225,6 +301,34 @@ def create_music_router(
                     cover_mime = rel.cover_art.mime_type
 
         return tag_data, track_updates, cover_bytes, cover_mime
+
+    @router.post("/lan/pair")
+    def lan_pair(payload: LanPairInput, request: Request):
+        """Opt-in private-LAN pairing: sets an HttpOnly SameSite=Strict cookie for mobile PWA audio."""
+        _check_network_and_origin(request, require_lan_auth=False)
+        lan_token = _configured_lan_token()
+        if not lan_token:
+            raise HTTPException(404)
+        if not hmac.compare_digest(payload.token.strip(), lan_token):
+            raise HTTPException(401, "invalid_lan_token", headers=_HEADERS)
+        res = JSONResponse({"paired": True}, headers=_HEADERS)
+        res.set_cookie(
+            key=_LAN_COOKIE,
+            value=lan_token,
+            httponly=True,
+            secure=(request.url.scheme == "https"),
+            samesite="strict",
+            path="/api/music",
+            max_age=8 * 3600,
+        )
+        return res
+
+    @router.post("/lan/unpair")
+    def lan_unpair(request: Request):
+        _check_network_and_origin(request, require_lan_auth=False)
+        res = JSONResponse({"paired": False}, headers=_HEADERS)
+        res.delete_cookie(key=_LAN_COOKIE, path="/api/music")
+        return res
 
     @router.get("/catalog")
     def catalogue(request: Request):
@@ -607,6 +711,78 @@ def create_music_router(
             raise HTTPException(404, "release_not_found") from None
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
+        if updated.cover_art is None and payload.apply_candidate is not None:
+            cand_id = payload.apply_candidate.release_id or ""
+            mbid = cand_id.removeprefix("mb-release:") if cand_id.startswith("mb-release:") else ""
+            ua = os.getenv("IMAGEX_MUSICBRAINZ_USER_AGENT", "").strip()
+            if mbid and ua:
+                fetched = fetch_release_cover(
+                    mbid,
+                    user_agent=ua,
+                    album_title=updated.album_title,
+                    album_artist=updated.album_artist,
+                    track_count=updated.total_tracks,
+                    allow_itunes_fallback=True,
+                )
+                if fetched is not None:
+                    validated_cov, src_lbl, src_url = fetched
+                    cover_model = _save_validated_cover(validated_cov, src_lbl, src_url)
+                    updated = library().set_release_cover(release_id, cover_model)
+        guard(request)
+        return JSONResponse(updated.model_dump(), headers=_HEADERS)
+
+    @router.post("/metadata/release/{release_id:path}/auto-cover")
+    def auto_resolve_release_cover(release_id: str, payload: AutoCoverInput, request: Request):
+        """Resolve official edition cover via MusicBrainz + Cover Art Archive (validated by cover_guard)."""
+        guard(request)
+        ua = os.getenv("IMAGEX_MUSICBRAINZ_USER_AGENT", "").strip()
+        if not ua:
+            raise HTTPException(503, "musicbrainz_user_agent_not_configured")
+        search_fn = metadata_search_editions or search_release_editions
+        _, candidates = search_fn(
+            album_title=payload.album_title,
+            album_artist=payload.album_artist,
+            user_agent=ua,
+            track_count=payload.track_count,
+            limit=5,
+            cache_dir=data / "metadata_cache",
+        )
+        cover_model: MusicCoverArt | None = None
+        for cand in candidates:
+            cid = cand.release_id or ""
+            if not cid.startswith("mb-release:"):
+                continue
+            mbid = cid.removeprefix("mb-release:")
+            fetched = fetch_release_cover(
+                mbid,
+                user_agent=ua,
+                album_title=payload.album_title,
+                album_artist=payload.album_artist,
+                track_count=payload.track_count,
+                allow_itunes_fallback=payload.allow_itunes_fallback,
+            )
+            if fetched is not None:
+                validated_cov, src_lbl, src_url = fetched
+                cover_model = _save_validated_cover(validated_cov, src_lbl, src_url)
+                break
+        if cover_model is None:
+            raise HTTPException(404, "official_cover_not_found")
+        lib = library()
+        if lib.get_release_edition(release_id) is None:
+            from .music_metadata_models import MusicReleaseEdition
+            lib.upsert_release_edition(
+                MusicReleaseEdition(
+                    release_id=release_id,
+                    album_title=payload.album_title,
+                    album_artist=payload.album_artist,
+                    total_tracks=payload.track_count,
+                    cover_art=cover_model,
+                    verification_status="verified",
+                )
+            )
+            updated = lib.get_release_edition(release_id)
+        else:
+            updated = lib.set_release_cover(release_id, cover_model)
         guard(request)
         return JSONResponse(updated.model_dump(), headers=_HEADERS)
 

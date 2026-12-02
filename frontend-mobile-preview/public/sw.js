@@ -1,13 +1,14 @@
-/* ImageX Service Worker: Web Push notifications + strict static App Shell cache for offline Music Lab.
+/* ImageX Service Worker: Web Push notifications + atomic App Shell cache for offline Music Lab.
  *
  * Security & Isolation Rules:
  * - NEVER cache /api/*, /ws/*, cross-origin requests, Range requests, or audio/video streams.
- * - Cache ONLY static build assets (/, /index.html, /assets/*, manifest, icons, fonts) so the PWA
- *   can reopen and play IndexedDB offline tracks even when the PC/backend is powered off.
+ * - /index.html is swapped ONLY after EVERY referenced /assets/* JS/CSS is confirmed 200 OK
+ *   and cached; if any asset fails (e.g. 404 or timeout), the previous working shell is preserved
+ *   and a broken install is rejected rather than replacing the active Service Worker.
  */
 
-const APP_SHELL_CACHE = 'imagex-app-shell-v1';
-const APP_SHELL_PRECACHE = ['/', '/index.html', '/manifest.webmanifest', '/icon-192.png'];
+const APP_SHELL_CACHE = 'imagex-app-shell-v2';
+const AUXILIARY_PRECACHE = ['/manifest.webmanifest', '/icon-192.png'];
 
 function shouldBypassCache(request, url) {
   if (!request || request.method !== 'GET') return true;
@@ -29,23 +30,79 @@ function isStaticShellAsset(url) {
   );
 }
 
+function extractShellAssetUrls(htmlText) {
+  const urls = new Set();
+  const re = /(?:src|href)=["'](\/assets\/[^"']+)["']/gi;
+  let match;
+  while ((match = re.exec(htmlText)) !== null) {
+    if (match[1]) urls.add(match[1]);
+  }
+  return Array.from(urls);
+}
+
+async function fetchWithTimeout(request, timeoutMs) {
+  if (typeof AbortController === 'undefined') {
+    return fetch(request);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(request, { signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function refreshShellFromNetwork(cache) {
+  const networkRes = await fetchWithTimeout(new Request('/index.html', { cache: 'no-cache' }), 3500);
+  if (!networkRes || !networkRes.ok) {
+    throw new Error(`shell_html_status_${networkRes ? networkRes.status : 'error'}`);
+  }
+  const htmlText = await networkRes.clone().text();
+  const assetPaths = extractShellAssetUrls(htmlText);
+
+  // Fetch and validate EVERY referenced /assets/* file BEFORE writing /index.html to cache
+  const fetchedAssets = await Promise.all(
+    assetPaths.map(async (assetPath) => {
+      const existing = await cache.match(assetPath);
+      if (existing) {
+        return { assetPath, response: null };
+      }
+      const assetRes = await fetchWithTimeout(new Request(assetPath), 5000);
+      if (!assetRes || !assetRes.ok) {
+        throw new Error(`shell_asset_failed:${assetPath}:${assetRes ? assetRes.status : 'error'}`);
+      }
+      return { assetPath, response: assetRes };
+    }),
+  );
+
+  for (const item of fetchedAssets) {
+    if (item.response) {
+      await cache.put(item.assetPath, item.response.clone());
+    }
+  }
+
+  await cache.put('/index.html', networkRes.clone());
+  await cache.put('/', networkRes.clone());
+  return networkRes;
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches
-      .open(APP_SHELL_CACHE)
-      .then((cache) =>
-        Promise.allSettled(
-          APP_SHELL_PRECACHE.map((path) =>
-            fetch(path, { cache: 'no-cache' }).then((res) => {
-              if (res && res.ok) return cache.put(path, res);
-              return undefined;
-            }),
-          ),
+    caches.open(APP_SHELL_CACHE).then(async (cache) => {
+      // Auxiliary icons/manifest are best-effort; core HTML + /assets/* MUST succeed atomically
+      await Promise.allSettled(
+        AUXILIARY_PRECACHE.map((path) =>
+          fetchWithTimeout(new Request(path, { cache: 'no-cache' }), 3500).then((res) => {
+            if (res && res.ok) return cache.put(path, res);
+            return undefined;
+          }),
         ),
-      )
-      .catch(() => undefined),
+      );
+      await refreshShellFromNetwork(cache);
+      await self.skipWaiting();
+    }),
   );
-  self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
@@ -76,40 +133,49 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigation HTML: network-first, falling back to cached /index.html when offline/PC off
+  // Navigation HTML: instant cache-first (stale-while-revalidate) so Wi-Fi ON + PC OFF
+  // never stalls on a TCP timeout white screen in iOS standalone PWA.
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
-        .then((networkRes) => {
-          if (networkRes && networkRes.ok) {
-            const copy = networkRes.clone();
-            caches.open(APP_SHELL_CACHE).then((cache) => cache.put('/index.html', copy)).catch(() => undefined);
-          }
-          return networkRes;
-        })
-        .catch(async () => {
-          const cache = await caches.open(APP_SHELL_CACHE);
-          return (await cache.match('/index.html')) || (await cache.match('/')) || Response.error();
-        }),
+      caches.open(APP_SHELL_CACHE).then(async (cache) => {
+        const cached = (await cache.match('/index.html')) || (await cache.match('/'));
+        if (cached) {
+          event.waitUntil(refreshShellFromNetwork(cache).catch(() => undefined));
+          return cached;
+        }
+        try {
+          const fresh = await refreshShellFromNetwork(cache);
+          if (fresh) return fresh;
+        } catch {
+          // fall through to direct fetch
+        }
+        return fetch(request);
+      }),
     );
     return;
   }
 
-  // Static build assets (/assets/*, manifest, icons, fonts): cache-first with background refresh
+  // Static build assets (/assets/*, manifest, icons, fonts): cache-first with bounded background refresh
   if (isStaticShellAsset(url)) {
     event.respondWith(
       caches.open(APP_SHELL_CACHE).then(async (cache) => {
         const cached = await cache.match(request);
-        const networkPromise = fetch(request)
-          .then((res) => {
-            if (res && res.ok) {
-              cache.put(request, res.clone()).catch(() => undefined);
-            }
-            return res;
-          })
-          .catch(() => cached || Response.error());
-
-        return cached || networkPromise;
+        if (cached) {
+          event.waitUntil(
+            fetchWithTimeout(request, 3500)
+              .then((res) => {
+                if (res && res.ok) return cache.put(request, res.clone());
+                return undefined;
+              })
+              .catch(() => undefined),
+          );
+          return cached;
+        }
+        const res = await fetch(request);
+        if (res && res.ok) {
+          cache.put(request, res.clone()).catch(() => undefined);
+        }
+        return res;
       }),
     );
   }

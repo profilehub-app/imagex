@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { X, RotateCcw, CheckCircle2, AlertTriangle, Loader2, HardDrive } from 'lucide-react';
 import { useMusicStore } from '../../store/useMusicStore';
 import type { OfflineTrackState } from '../../types/musicLab';
@@ -21,6 +21,15 @@ export const MusicOfflineQueueDrawer: React.FC<MusicOfflineQueueDrawerProps> = (
 }) => {
   const { offlineJobs, recordings, storageQuota, retryOfflineJob } = useMusicStore();
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const jobs = Object.values(offlineJobs).sort((a, b) => b.updated_at - a.updated_at);
@@ -41,8 +50,14 @@ export const MusicOfflineQueueDrawer: React.FC<MusicOfflineQueueDrawerProps> = (
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-sm">
-      <div className="w-full max-w-md bg-slate-950 border-l border-white/10 h-full flex flex-col shadow-2xl">
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md bg-slate-950 border-l border-white/10 h-full flex flex-col shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-center justify-between px-5 py-4 border-b border-white/10">
           <div className="flex items-center gap-2">
             <HardDrive size={18} className="text-brand-400" />
@@ -58,7 +73,6 @@ export const MusicOfflineQueueDrawer: React.FC<MusicOfflineQueueDrawerProps> = (
           </button>
         </div>
 
-        {/* Storage Quota Status */}
         {storageQuota && (
           <div className="px-5 py-3 bg-slate-900/70 border-b border-white/10 text-xs space-y-1.5">
             <div className="flex items-center justify-between text-slate-300">

@@ -4889,6 +4889,12 @@ rawTranslations['pt-BR'].musicLab = {
   stateAvailableOffline: 'Disponível offline',
   stateError: 'Erro',
   retry: 'Tentar novamente',
+  lanPairTitle: 'Pareamento seguro na rede local (LAN)',
+  lanPairPlaceholder: 'Cole o token IMAGEX_MUSIC_LAN_TOKEN do PC...',
+  lanPairBtn: 'Parear dispositivo',
+  lanPairError: 'Token inválido ou pareamento indisponível.',
+  insecureContextNotice: 'Para reabrir o PWA offline no celular, acesse via HTTPS confiável na LAN (use scripts/start_music_lan_https.py no PC).',
+  localDbError: 'Não foi possível abrir a biblioteca musical local neste dispositivo.',
 };
 
 rawTranslations['en-US'].musicLab = {
@@ -4987,4 +4993,10 @@ rawTranslations['en-US'].musicLab = {
   stateAvailableOffline: 'Available offline',
   stateError: 'Error',
   retry: 'Retry',
+  lanPairTitle: 'Secure Local Network (LAN) Pairing',
+  lanPairPlaceholder: 'Paste IMAGEX_MUSIC_LAN_TOKEN from your PC...',
+  lanPairBtn: 'Pair device',
+  lanPairError: 'Invalid token or pairing unavailable.',
+  insecureContextNotice: 'To reopen the PWA offline on mobile, open via trusted LAN HTTPS (run scripts/start_music_lan_https.py on your PC).',
+  localDbError: 'Could not open the local music library on this device.',
 };

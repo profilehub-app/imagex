@@ -61,6 +61,7 @@ import { TimelinePreviewView } from './components/views/TimelinePreviewView';
 import { ProfileHubLibraryView } from './components/profile-hub/library/ProfileHubLibraryView';
 import { MusicLabView } from './components/music/MusicLabView';
 import { MusicAudioEngine } from './components/music/MusicAudioEngine';
+import { SAFETY_HYDRATION_OFFLINE_GRACE_MS, shouldEnterOfflineMusicOnlyShell } from './services/offlineBootPolicy';
 import { AddToPlaylistModal } from './components/profile-hub/library/AddToPlaylistModal';
 import { claimDiagnosticsNotice, initializeFeedback } from './services/feedbackService';
 
@@ -85,6 +86,28 @@ export const App: React.FC = () => {
   })));
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const safetyHydrated = useContentSafetyStore(state => state.hydrated);
+  const [isOnline, setIsOnline] = useState<boolean>(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
+  const [safetyTimeoutElapsed, setSafetyTimeoutElapsed] = useState<boolean>(false);
+
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (safetyHydrated) {
+      setSafetyTimeoutElapsed(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setSafetyTimeoutElapsed(true), SAFETY_HYDRATION_OFFLINE_GRACE_MS);
+    return () => window.clearTimeout(timer);
+  }, [safetyHydrated]);
   const safetyHydrate = useContentSafetyStore(state => state.hydrate);
   const connectSafetyRealtime = useContentSafetyStore(state => state.connectRealtimeSync);
   const profileHubVisited = useRef(false);
@@ -396,6 +419,18 @@ export const App: React.FC = () => {
     currentView === 'timeline-liked';
 
   if (!safetyHydrated) {
+    if (shouldEnterOfflineMusicOnlyShell({ safetyHydrated, isOnline, safetyTimeoutElapsed })) {
+      return (
+        <div className="flex flex-col h-[100dvh] w-full max-w-full bg-background text-slate-100 overflow-hidden select-none">
+          <main className="flex-1 overflow-y-auto touch-scroll pb-6">
+            <ErrorBoundary>
+              <MusicLabView />
+            </ErrorBoundary>
+          </main>
+          <MusicAudioEngine />
+        </div>
+      );
+    }
     return (
       <div className="flex h-[100dvh] w-full max-w-full bg-background text-slate-100 items-center justify-center overflow-hidden select-none">
         <div className="w-8 h-8 rounded-full border-2 border-brand-500/30 border-t-brand-500 animate-spin" />

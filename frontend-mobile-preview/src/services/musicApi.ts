@@ -1,5 +1,5 @@
 /**
- * Typed same-origin API client for the isolated /api/music/* backend (Stage S4).
+ * Typed same-origin API client for the isolated /api/music/* backend (Stage S4 + S6).
  */
 
 import type {
@@ -19,6 +19,54 @@ const CANDIDATE_MIME_PROBES = [
   'audio/flac',
   'audio/mpeg',
 ];
+
+export interface YoutubePlaylistPreviewItem {
+  playlist_item_id: string;
+  position: number;
+  video_id: string;
+  video_title: string;
+  channel_name: string;
+  video_thumbnail_url: string | null;
+}
+
+export interface YoutubePlaylistPreviewResponse {
+  playlist_id: string;
+  title: string;
+  items: YoutubePlaylistPreviewItem[];
+  complete: boolean;
+}
+
+export interface YoutubeOfflineTrackResponse {
+  id: string;
+  source: string;
+  source_id: string;
+  title: string;
+  artist: string;
+  album: string;
+  album_artist: string;
+  genre: string;
+  release_date: string;
+  track_number: number | null;
+  disc_number: number | null;
+  duration_ms: number | null;
+  has_lyrics: boolean;
+  telemetry: AudioTelemetry;
+}
+
+export function isYoutubePlaylistUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.toLowerCase();
+    if (!['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'].includes(host)) {
+      return false;
+    }
+    const listId = parsed.searchParams.get('list');
+    if (!listId) return false;
+    return parsed.pathname === '/playlist' || !parsed.searchParams.get('v');
+  } catch {
+    return false;
+  }
+}
 
 export function detectSupportedAudioCodecs(): string[] {
   if (typeof document === 'undefined') return [];
@@ -69,12 +117,19 @@ export function fetchStreamTelemetry(videoId: string): Promise<AudioTelemetry> {
   return apiJson<AudioTelemetry>(`/stream/${encodeURIComponent(videoId)}/telemetry`);
 }
 
+export function previewYoutubePlaylist(url: string): Promise<YoutubePlaylistPreviewResponse> {
+  return apiJson<YoutubePlaylistPreviewResponse>('/youtube/preview', {
+    method: 'POST',
+    body: JSON.stringify({ url }),
+  });
+}
+
 export function saveYoutubeOffline(
   url: string,
   quality: QualityProfile = 'balanced',
   supportedAudioCodecs: string[] = detectSupportedAudioCodecs(),
-): Promise<{ id: string; title: string; source_id: string; telemetry: AudioTelemetry }> {
-  return apiJson('/youtube/offline', {
+): Promise<YoutubeOfflineTrackResponse> {
+  return apiJson<YoutubeOfflineTrackResponse>('/youtube/offline', {
     method: 'POST',
     body: JSON.stringify({
       url,
@@ -194,4 +249,30 @@ export async function exportTrackBlob(payload: {
     filename,
     processingMode: res.headers.get('x-imagex-processing-mode'),
   };
+}
+
+export function pairLanDevice(token: string): Promise<{ paired: boolean }> {
+  return apiJson('/lan/pair', {
+    method: 'POST',
+    body: JSON.stringify({ token }),
+  });
+}
+
+export function unpairLanDevice(): Promise<{ paired: boolean }> {
+  return apiJson('/lan/unpair', { method: 'POST' });
+}
+
+export function autoResolveReleaseCoverApi(
+  releaseId: string,
+  payload: {
+    album_title: string;
+    album_artist: string;
+    track_count?: number | null;
+    allow_itunes_fallback?: boolean;
+  },
+): Promise<MusicReleaseEdition> {
+  return apiJson(`/metadata/release/${encodeURIComponent(releaseId)}/auto-cover`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }
