@@ -1,0 +1,581 @@
+"""Public Music Catalog v1 contract DTOs (Pydantic v2).
+
+Single snake_case JSON serialization shared with
+``frontend-mobile-preview/src/types/musicCatalog.ts``.
+Strict isolation from video/Timeline models.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import re
+from typing import Annotated, Any, Generic, Literal, TypeVar, Union
+
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, PositiveInt, Tag, field_validator, model_validator
+
+Filter = Literal["all", "songs", "albums", "artists", "playlists", "podcasts", "episodes"]
+Kind = Literal["song", "album", "artist", "playlist", "mood", "podcast", "episode"]
+ArtistSection = Literal["top_songs", "albums", "singles_eps", "related_artists"]
+Op = Literal[
+    "home",
+    "explore",
+    "mood",
+    "collection",
+    "search",
+    "artist",
+    "album",
+    "playlist",
+    "radio",
+    "podcast",
+    "episode",
+]
+ArtRole = Literal["cover", "portrait", "banner"]
+ReleaseType = Literal["album", "single", "ep"]
+Freshness = Literal["fresh", "stale"]
+
+_PROVIDER_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_OPAQUE_ID_RE = re.compile(r"^[A-Za-z0-9._~:@!$&'()*+,;=-]{1,256}$")
+_SAFE_ART_PREFIX = "/api/music/"
+
+T = TypeVar("T")
+
+
+def utc_rfc3339_now() -> str:
+    """Return current UTC timestamp formatted as RFC 3339 with Z suffix."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def validate_provider_id(value: str) -> str:
+    val = (value or "").strip()
+    if not _PROVIDER_RE.match(val):
+        raise ValueError(f"invalid provider id: {value!r}")
+    return val
+
+
+def validate_opaque_id(value: str) -> str:
+    val = (value or "").strip()
+    if not val or ".." in val or "/" in val or "\\" in val or not _OPAQUE_ID_RE.match(val):
+        raise ValueError(f"invalid opaque entity id: {value!r}")
+    return val
+
+
+class _CatalogBaseModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+
+class Ref(_CatalogBaseModel):
+    provider: str
+    kind: Kind
+    id: str
+
+    @field_validator("provider")
+    @classmethod
+    def _check_provider(cls, value: str) -> str:
+        return validate_provider_id(value)
+
+    @field_validator("id")
+    @classmethod
+    def _check_id(cls, value: str) -> str:
+        return validate_opaque_id(value)
+
+    def key(self) -> tuple[str, str, str]:
+        return (self.provider, self.kind, self.id)
+
+
+class SongRef(Ref):
+    kind: Literal["song"] = "song"
+
+
+class AlbumRef(Ref):
+    kind: Literal["album"] = "album"
+
+
+class ArtistRef(Ref):
+    kind: Literal["artist"] = "artist"
+
+
+class PlaylistRef(Ref):
+    kind: Literal["playlist"] = "playlist"
+
+
+class MoodRef(Ref):
+    kind: Literal["mood"] = "mood"
+
+
+class PodcastRef(Ref):
+    kind: Literal["podcast"] = "podcast"
+
+
+class EpisodeRef(Ref):
+    kind: Literal["episode"] = "episode"
+
+
+class Art(_CatalogBaseModel):
+    path: str
+    role: ArtRole
+    width: PositiveInt
+    height: PositiveInt
+
+    @field_validator("path")
+    @classmethod
+    def _check_path(cls, value: str) -> str:
+        val = (value or "").strip()
+        if not val.startswith(_SAFE_ART_PREFIX) or ".." in val or "://" in val:
+            raise ValueError("Art.path must be a same-origin path under /api/music/")
+        return val
+
+
+class Credit(_CatalogBaseModel):
+    name: str
+    artist: ArtistRef | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _check_name(cls, value: str) -> str:
+        val = (value or "").strip()
+        if not val:
+            raise ValueError("Credit.name cannot be empty")
+        return val
+
+
+class Song(_CatalogBaseModel):
+    ref: SongRef
+    title: str
+    art: Art | None = None
+    artists: list[Credit] = Field(default_factory=list)
+    featuring: list[Credit] = Field(default_factory=list)
+    version_tag: str | None = None
+    album: AlbumRef | None = None
+    duration_ms: int | None = None
+    explicit: bool | None = None
+    available: bool = True
+    can_stream: bool = False
+    can_save_offline: bool = False
+    can_export: bool = False
+
+    @field_validator("title")
+    @classmethod
+    def _check_title(cls, value: str) -> str:
+        val = (value or "").strip()
+        if not val:
+            raise ValueError("Song.title cannot be empty")
+        return val
+
+    @field_validator("duration_ms")
+    @classmethod
+    def _check_duration(cls, value: int | None) -> int | None:
+        if value is not None and value < 0:
+            raise ValueError("duration_ms must be >= 0")
+        return value
+
+    @model_validator(mode="after")
+    def _enforce_availability_invariant(self) -> "Song":
+        if not self.available:
+            self.can_stream = False
+            self.can_save_offline = False
+            self.can_export = False
+        return self
+
+
+class Album(_CatalogBaseModel):
+    ref: AlbumRef
+    title: str
+    art: Art | None = None
+    artists: list[Credit] = Field(default_factory=list)
+    release_type: ReleaseType = "album"
+    edition_label: str | None = None
+    year: int | None = None
+    track_count: int | None = None
+    explicit: bool | None = None
+
+    @field_validator("title")
+    @classmethod
+    def _check_title(cls, value: str) -> str:
+        val = (value or "").strip()
+        if not val:
+            raise ValueError("Album.title cannot be empty")
+        return val
+
+    @field_validator("track_count")
+    @classmethod
+    def _check_track_count(cls, value: int | None) -> int | None:
+        if value is not None and value < 0:
+            raise ValueError("track_count must be >= 0")
+        return value
+
+
+class Artist(_CatalogBaseModel):
+    ref: ArtistRef
+    title: str
+    art: Art | None = None
+
+    @field_validator("title")
+    @classmethod
+    def _check_title(cls, value: str) -> str:
+        val = (value or "").strip()
+        if not val:
+            raise ValueError("Artist.title cannot be empty")
+        return val
+
+
+class Playlist(_CatalogBaseModel):
+    ref: PlaylistRef
+    title: str
+    art: Art | None = None
+    owner_name: str | None = None
+    track_count: int | None = None
+
+    @field_validator("title")
+    @classmethod
+    def _check_title(cls, value: str) -> str:
+        val = (value or "").strip()
+        if not val:
+            raise ValueError("Playlist.title cannot be empty")
+        return val
+
+    @field_validator("track_count")
+    @classmethod
+    def _check_track_count(cls, value: int | None) -> int | None:
+        if value is not None and value < 0:
+            raise ValueError("track_count must be >= 0")
+        return value
+
+
+class Mood(_CatalogBaseModel):
+    ref: MoodRef
+    title: str
+    art: Art | None = None
+
+    @field_validator("title")
+    @classmethod
+    def _check_title(cls, value: str) -> str:
+        val = (value or "").strip()
+        if not val:
+            raise ValueError("Mood.title cannot be empty")
+        return val
+
+
+class Podcast(_CatalogBaseModel):
+    ref: PodcastRef
+    title: str
+    art: Art | None = None
+    publisher: str | None = None
+    description: str | None = None
+    category: str | None = None
+    language: str | None = None
+
+    @field_validator("title")
+    @classmethod
+    def _check_title(cls, value: str) -> str:
+        val = (value or "").strip()
+        if not val:
+            raise ValueError("Podcast.title cannot be empty")
+        return val
+
+
+class EpisodeChapter(_CatalogBaseModel):
+    start_ms: int
+    title: str
+
+    @field_validator("start_ms")
+    @classmethod
+    def _check_start_ms(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("start_ms must be >= 0")
+        return value
+
+    @field_validator("title")
+    @classmethod
+    def _check_title(cls, value: str) -> str:
+        val = (value or "").strip()
+        if not val:
+            raise ValueError("EpisodeChapter.title cannot be empty")
+        return val
+
+
+class Episode(_CatalogBaseModel):
+    ref: EpisodeRef
+    title: str
+    art: Art | None = None
+    podcast: PodcastRef
+    published_at: str | None = None
+    duration_ms: int | None = None
+    description: str | None = None
+    explicit: bool | None = None
+    chapters: list[EpisodeChapter] = Field(default_factory=list)
+    can_stream: bool = False
+    can_save_offline: bool = False
+
+    @field_validator("title")
+    @classmethod
+    def _check_title(cls, value: str) -> str:
+        val = (value or "").strip()
+        if not val:
+            raise ValueError("Episode.title cannot be empty")
+        return val
+
+    @field_validator("duration_ms")
+    @classmethod
+    def _check_duration(cls, value: int | None) -> int | None:
+        if value is not None and value < 0:
+            raise ValueError("duration_ms must be >= 0")
+        return value
+
+
+def _item_kind_discriminator(value: Any) -> str | None:
+    if isinstance(value, dict):
+        ref = value.get("ref")
+        if isinstance(ref, dict):
+            kind = ref.get("kind")
+            return kind if isinstance(kind, str) else None
+        if isinstance(ref, Ref):
+            return ref.kind
+        return None
+    ref = getattr(value, "ref", None)
+    kind = getattr(ref, "kind", None)
+    return kind if isinstance(kind, str) else None
+
+
+Item = Annotated[
+    Union[
+        Annotated[Song, Tag("song")],
+        Annotated[Album, Tag("album")],
+        Annotated[Artist, Tag("artist")],
+        Annotated[Playlist, Tag("playlist")],
+        Annotated[Mood, Tag("mood")],
+        Annotated[Podcast, Tag("podcast")],
+        Annotated[Episode, Tag("episode")],
+    ],
+    Discriminator(_item_kind_discriminator),
+]
+
+SearchItem = Annotated[
+    Union[
+        Annotated[Song, Tag("song")],
+        Annotated[Album, Tag("album")],
+        Annotated[Artist, Tag("artist")],
+        Annotated[Playlist, Tag("playlist")],
+        Annotated[Podcast, Tag("podcast")],
+        Annotated[Episode, Tag("episode")],
+    ],
+    Discriminator(_item_kind_discriminator),
+]
+
+
+class Page(_CatalogBaseModel, Generic[T]):
+    items: list[T] = Field(default_factory=list)
+    next_cursor: str | None = None
+
+
+class Shelf(_CatalogBaseModel):
+    id: str
+    title: str
+    eyebrow: str | None = None
+    items: list[Item] = Field(default_factory=list)
+    has_more: bool = False
+
+    @field_validator("id")
+    @classmethod
+    def _check_id(cls, value: str) -> str:
+        return validate_opaque_id(value)
+
+    @field_validator("title")
+    @classmethod
+    def _check_title(cls, value: str) -> str:
+        val = (value or "").strip()
+        if not val:
+            raise ValueError("Shelf.title cannot be empty")
+        return val
+
+
+Feed = Page[Shelf]
+Search = Page[SearchItem]
+Radio = Page[Song]
+
+
+class ArtistDetail(_CatalogBaseModel):
+    artist: Artist
+    banner: Art | None = None
+    top_songs: Page[Song] = Field(default_factory=lambda: Page[Song](items=[], next_cursor=None))
+    albums: Page[Album] = Field(default_factory=lambda: Page[Album](items=[], next_cursor=None))
+    singles_eps: Page[Album] = Field(default_factory=lambda: Page[Album](items=[], next_cursor=None))
+    related_artists: Page[Artist] = Field(default_factory=lambda: Page[Artist](items=[], next_cursor=None))
+
+    @model_validator(mode="after")
+    def _check_discography_partition(self) -> "ArtistDetail":
+        for alb in self.albums.items:
+            if alb.release_type != "album":
+                raise ValueError(
+                    f"ArtistDetail.albums only accepts release_type='album', got {alb.release_type!r}"
+                )
+        for rel in self.singles_eps.items:
+            if rel.release_type not in ("single", "ep"):
+                raise ValueError(
+                    f"ArtistDetail.singles_eps only accepts 'single' or 'ep', got {rel.release_type!r}"
+                )
+        return self
+
+
+class AlbumRow(_CatalogBaseModel):
+    song: Song
+    disc_number: PositiveInt | None = None
+    track_number: PositiveInt | None = None
+
+
+class Entry(_CatalogBaseModel):
+    entry_id: str
+    position: PositiveInt
+    song: Song
+
+    @field_validator("entry_id")
+    @classmethod
+    def _check_entry_id(cls, value: str) -> str:
+        val = (value or "").strip()
+        if not val:
+            raise ValueError("Entry.entry_id cannot be empty")
+        return val
+
+
+class AlbumDetail(_CatalogBaseModel):
+    album: Album
+    release_date: str | None = None
+    total_discs: PositiveInt | None = None
+    alternate_editions: list[Album] = Field(default_factory=list)
+    tracks: Page[AlbumRow] = Field(default_factory=lambda: Page[AlbumRow](items=[], next_cursor=None))
+
+
+class PlaylistDetail(_CatalogBaseModel):
+    playlist: Playlist
+    description: str | None = None
+    entries: Page[Entry] = Field(default_factory=lambda: Page[Entry](items=[], next_cursor=None))
+
+
+class PodcastDetail(_CatalogBaseModel):
+    show: Podcast
+    episodes: Page[Episode] = Field(default_factory=lambda: Page[Episode](items=[], next_cursor=None))
+
+
+class Descriptor(_CatalogBaseModel):
+    provider: str
+    label: str
+    operations: list[Op] = Field(default_factory=list)
+    filters: list[Filter] = Field(default_factory=list)
+
+    @field_validator("provider")
+    @classmethod
+    def _check_provider(cls, value: str) -> str:
+        return validate_provider_id(value)
+
+    @field_validator("label")
+    @classmethod
+    def _check_label(cls, value: str) -> str:
+        val = (value or "").strip()
+        if not val:
+            raise ValueError("Descriptor.label cannot be empty")
+        return val
+
+
+class ProvidersData(_CatalogBaseModel):
+    providers: list[Descriptor] = Field(default_factory=list)
+
+
+class MediaAccess(_CatalogBaseModel):
+    stream_path: str | None = None
+    offline_path: str | None = None
+    export_path: str | None = None
+    telemetry_path: str | None = None
+    open_at_source: str | None = None
+    playback_provider: str | None = None
+    reason: str | None = None
+
+    @field_validator("stream_path", "offline_path", "export_path", "telemetry_path")
+    @classmethod
+    def _check_internal_path(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        val = value.strip()
+        if not val.startswith("/api/music/") or ".." in val or "://" in val:
+            raise ValueError("Internal MediaAccess paths must be same-origin under /api/music/")
+        return val
+
+    @field_validator("open_at_source")
+    @classmethod
+    def _check_external_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        val = value.strip()
+        if not val.startswith("https://"):
+            raise ValueError("open_at_source must be an https:// URL")
+        return val
+
+
+class Issue(_CatalogBaseModel):
+    section: str
+    code: str
+    retryable: bool
+
+    @field_validator("section", "code")
+    @classmethod
+    def _check_non_empty(cls, value: str) -> str:
+        val = (value or "").strip()
+        if not val:
+            raise ValueError("Issue section/code cannot be empty")
+        return val
+
+
+class Result(_CatalogBaseModel, Generic[T]):
+    schema_version: Literal[1] = 1
+    data: T
+    partial: bool = False
+    issues: list[Issue] = Field(default_factory=list)
+    fetched_at: str = Field(default_factory=utc_rfc3339_now)
+    freshness: Freshness = "fresh"
+
+
+__all__ = [
+    "Album",
+    "AlbumDetail",
+    "AlbumRef",
+    "AlbumRow",
+    "Art",
+    "ArtRole",
+    "Artist",
+    "ArtistDetail",
+    "ArtistRef",
+    "ArtistSection",
+    "Credit",
+    "Descriptor",
+    "Entry",
+    "Episode",
+    "EpisodeChapter",
+    "EpisodeRef",
+    "Feed",
+    "Filter",
+    "Freshness",
+    "Issue",
+    "Item",
+    "Kind",
+    "MediaAccess",
+    "Mood",
+    "MoodRef",
+    "Op",
+    "Page",
+    "Playlist",
+    "PlaylistDetail",
+    "PlaylistRef",
+    "Podcast",
+    "PodcastDetail",
+    "PodcastRef",
+    "ProvidersData",
+    "Radio",
+    "Ref",
+    "ReleaseType",
+    "Result",
+    "Search",
+    "SearchItem",
+    "Shelf",
+    "Song",
+    "SongRef",
+    "utc_rfc3339_now",
+    "validate_opaque_id",
+    "validate_provider_id",
+]
