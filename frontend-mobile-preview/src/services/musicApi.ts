@@ -1,0 +1,197 @@
+/**
+ * Typed same-origin API client for the isolated /api/music/* backend (Stage S4).
+ */
+
+import type {
+  AudioTelemetry,
+  MusicRecording,
+  MusicReleaseEdition,
+  QualityProfile,
+  VerificationStatus,
+} from '../types/musicLab';
+
+const API_BASE = '/api/music';
+
+const CANDIDATE_MIME_PROBES = [
+  'audio/mp4; codecs="mp4a.40.2"',
+  'audio/ogg; codecs="opus"',
+  'audio/webm; codecs="opus"',
+  'audio/flac',
+  'audio/mpeg',
+];
+
+export function detectSupportedAudioCodecs(): string[] {
+  if (typeof document === 'undefined') return [];
+  const audio = document.createElement('audio');
+  if (!audio || typeof audio.canPlayType !== 'function') return [];
+  return CANDIDATE_MIME_PROBES.filter((mime) => {
+    const res = audio.canPlayType(mime);
+    return res === 'probably' || res === 'maybe';
+  });
+}
+
+async function apiJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(`${API_BASE}${path}`, {
+    credentials: 'same-origin',
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init.headers || {}),
+    },
+  });
+  if (!response.ok) {
+    let detail = `http_${response.status}`;
+    try {
+      const body = await response.json();
+      if (body && typeof body.detail === 'string') detail = body.detail;
+    } catch {
+      // keep status code detail
+    }
+    throw new Error(detail);
+  }
+  return response.json() as Promise<T>;
+}
+
+export function getStreamAudioUrl(itemId: string): string {
+  return `${API_BASE}/stream/${encodeURIComponent(itemId)}`;
+}
+
+export function getTrackAudioUrl(trackId: string, attachment = false): string {
+  const suffix = attachment ? '?attachment=true' : '';
+  return `${API_BASE}/tracks/${encodeURIComponent(trackId)}/audio${suffix}`;
+}
+
+export function getCoverUrl(coverId: string): string {
+  return `${API_BASE}/metadata/covers/${encodeURIComponent(coverId)}`;
+}
+
+export function fetchStreamTelemetry(videoId: string): Promise<AudioTelemetry> {
+  return apiJson<AudioTelemetry>(`/stream/${encodeURIComponent(videoId)}/telemetry`);
+}
+
+export function saveYoutubeOffline(
+  url: string,
+  quality: QualityProfile = 'balanced',
+  supportedAudioCodecs: string[] = detectSupportedAudioCodecs(),
+): Promise<{ id: string; title: string; source_id: string; telemetry: AudioTelemetry }> {
+  return apiJson('/youtube/offline', {
+    method: 'POST',
+    body: JSON.stringify({
+      url,
+      quality,
+      supported_audio_codecs: supportedAudioCodecs,
+    }),
+  });
+}
+
+export function searchMetadataEditions(payload: {
+  album_title: string;
+  album_artist: string;
+  track_count?: number | null;
+  observed_tracks?: Array<{
+    title: string;
+    version_tag?: string | null;
+    duration_ms?: number | null;
+    track_number?: number | null;
+  }>;
+  limit?: number;
+}): Promise<{ verification_status: VerificationStatus; candidates: MusicReleaseEdition[] }> {
+  return apiJson('/metadata/search-editions', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function listReleasesApi(): Promise<{ releases: MusicReleaseEdition[] }> {
+  return apiJson('/metadata/releases');
+}
+
+export function patchReleaseApi(
+  releaseId: string,
+  patch: Partial<Pick<MusicReleaseEdition, 'album_title' | 'edition_label' | 'album_artist' | 'release_year' | 'release_date' | 'total_tracks' | 'total_discs'>> & {
+    apply_candidate?: MusicReleaseEdition;
+  },
+): Promise<MusicReleaseEdition> {
+  return apiJson(`/metadata/release/${encodeURIComponent(releaseId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+}
+
+export function patchTrackMetadataApi(
+  recordingId: string,
+  patch: Partial<Pick<MusicRecording, 'title' | 'version_tag' | 'recording_type' | 'track_artists' | 'featuring_artists' | 'duration_ms' | 'recording_year' | 'isrc'>> & {
+    release_id?: string;
+    disc_number?: number;
+    track_number?: number;
+  },
+): Promise<MusicRecording> {
+  return apiJson(`/metadata/track/${encodeURIComponent(recordingId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function uploadReleaseCoverFile(
+  releaseId: string,
+  file: File,
+  allowManualCrop = false,
+): Promise<MusicReleaseEdition> {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('allow_manual_crop', allowManualCrop ? 'true' : 'false');
+  const res = await fetch(`${API_BASE}/metadata/release/${encodeURIComponent(releaseId)}/cover`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    body: form,
+  });
+  if (!res.ok) {
+    throw new Error(`cover_upload_${res.status}`);
+  }
+  return res.json() as Promise<MusicReleaseEdition>;
+}
+
+export function retagTrackInPlaceApi(payload: {
+  track_id: string;
+  recording_id?: string | null;
+  release_id?: string | null;
+}): Promise<{ track: Record<string, unknown>; format: string; has_cover: boolean; reencoded: boolean }> {
+  return apiJson('/metadata/retag', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function exportTrackBlob(payload: {
+  track_id: string;
+  quality?: QualityProfile;
+  supported_audio_codecs?: string[];
+  recording_id?: string | null;
+  release_id?: string | null;
+}): Promise<{ blob: Blob; filename: string; processingMode: string | null }> {
+  const res = await fetch(`${API_BASE}/export`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ...payload,
+      supported_audio_codecs: payload.supported_audio_codecs ?? detectSupportedAudioCodecs(),
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`export_failed_${res.status}`);
+  }
+  const cd = res.headers.get('content-disposition') || '';
+  const utf8Match = cd.match(/filename\*=utf-8''([^;]+)/i);
+  const plainMatch = cd.match(/filename="([^"]+)"/i);
+  const filename = utf8Match
+    ? decodeURIComponent(utf8Match[1])
+    : plainMatch
+      ? plainMatch[1]
+      : 'exported-track.m4a';
+  return {
+    blob: await res.blob(),
+    filename,
+    processingMode: res.headers.get('x-imagex-processing-mode'),
+  };
+}
