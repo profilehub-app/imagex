@@ -1,0 +1,269 @@
+"""Zero-disk in-memory audio streaming resolver and Range-aware HTTP proxy (Stage S3).
+
+Resolves direct audio URLs strictly in memory (download=False), validates every
+initial URL and redirect hop BEFORE connecting (preventing SSRF via 30x redirects),
+streams chunks with HTTP Range (206 Partial Content) passthrough, and retries once
+in memory if an ephemeral upstream URL expires (403/410).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import ipaddress
+from typing import AsyncIterator, Callable
+from urllib.parse import urljoin, urlsplit
+
+import httpx
+
+from .telemetry import AudioStreamMetrics, AudioTelemetry, build_telemetry, is_codec_lossless
+
+_CHUNK_SIZE = 64 * 1024
+_MAX_REDIRECTS = 5
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+
+
+class StreamUnavailableError(RuntimeError):
+    """Raised when an isolated audio stream cannot be resolved or proxied."""
+
+
+@dataclass(frozen=True)
+class ResolvedAudioStream:
+    url: str
+    mime_type: str
+    headers: dict[str, str]
+    telemetry: AudioTelemetry
+
+
+def validate_stream_url(url: str) -> str:
+    """Reject non-HTTPS, credentialed, loopback, or private-IP upstream URLs (anti-SSRF)."""
+    cleaned = (url or "").strip()
+    try:
+        parts = urlsplit(cleaned)
+    except ValueError:
+        raise StreamUnavailableError("invalid_stream_url") from None
+    if (
+        parts.scheme != "https"
+        or not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+        or parts.port not in (None, 443)
+    ):
+        raise StreamUnavailableError("unsafe_stream_url")
+    host = parts.hostname.lower()
+    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
+        raise StreamUnavailableError("unsafe_stream_url")
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            raise StreamUnavailableError("unsafe_stream_url")
+    except ValueError:
+        pass
+    return cleaned
+
+
+def _mime_for_format(ext: str | None, acodec: str | None) -> str:
+    e = (ext or "").lower().lstrip(".")
+    c = (acodec or "").lower()
+    if e in {"m4a", "mp4"} or c.startswith("mp4a") or c == "aac":
+        return "audio/mp4"
+    if e == "webm":
+        return "audio/webm"
+    if e in {"opus", "ogg"} or "opus" in c:
+        return "audio/ogg"
+    if e == "flac" or c == "flac":
+        return "audio/flac"
+    return "audio/mpeg"
+
+
+def _normalize_codec(acodec: str | None) -> str | None:
+    if not acodec or acodec == "none":
+        return None
+    low = acodec.strip().lower()
+    if low.startswith("mp4a"):
+        return "aac"
+    return low
+
+
+def _select_best_audio_format(formats: list[dict], prefer_aac: bool = False) -> dict | None:
+    audio_only = [
+        f for f in formats
+        if isinstance(f, dict)
+        and f.get("url")
+        and f.get("acodec") not in (None, "none")
+        and f.get("vcodec") in (None, "none")
+    ]
+    if not audio_only:
+        return None
+
+    def rank(fmt: dict) -> tuple[int, float]:
+        codec = _normalize_codec(fmt.get("acodec")) or ""
+        pref = 1 if (prefer_aac and codec == "aac") else (1 if (not prefer_aac and codec in {"aac", "opus"}) else 0)
+        abr = float(fmt.get("abr") or fmt.get("tbr") or 0.0)
+        return (pref, abr)
+
+    return max(audio_only, key=rank)
+
+
+def resolve_public_youtube_audio_stream(video_id: str, *, prefer_aac: bool = False) -> ResolvedAudioStream:
+    """Resolve a public YouTube audio stream strictly in memory (zero disk writes)."""
+    import yt_dlp
+
+    try:
+        with yt_dlp.YoutubeDL({
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "cachedir": False,
+            "socket_timeout": 8,
+            "extractor_retries": 0,
+            "skip_download": True,
+        }) as ydl:
+            info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+    except Exception:
+        raise StreamUnavailableError("stream_audio_unavailable") from None
+
+    if not isinstance(info, dict):
+        raise StreamUnavailableError("stream_audio_unavailable")
+
+    best = _select_best_audio_format(info.get("formats") or [], prefer_aac=prefer_aac)
+    if not best or not isinstance(best.get("url"), str):
+        raise StreamUnavailableError("stream_audio_unavailable")
+
+    stream_url = validate_stream_url(best["url"])
+    codec = _normalize_codec(best.get("acodec"))
+    container = (str(best.get("ext") or "").strip().lower() or None)
+    raw_abr = best.get("abr") or best.get("tbr")
+    bitrate_kbps = int(round(float(raw_abr))) if isinstance(raw_abr, (int, float)) and raw_abr > 0 else None
+    raw_asr = best.get("asr")
+    sample_rate_hz = int(raw_asr) if isinstance(raw_asr, (int, float)) and raw_asr > 0 else None
+    raw_ch = best.get("audio_channels")
+    channels = int(raw_ch) if isinstance(raw_ch, (int, float)) and raw_ch > 0 else None
+    raw_size = best.get("filesize") or best.get("filesize_approx")
+    size_bytes = int(raw_size) if isinstance(raw_size, (int, float)) and raw_size > 0 else None
+
+    source_metrics = AudioStreamMetrics(
+        codec=codec,
+        container=container,
+        bitrate_kbps=bitrate_kbps,
+        bitrate_mode="unknown",
+        sample_rate_hz=sample_rate_hz,
+        channels=channels,
+        size_bytes=size_bytes,
+        is_lossless=is_codec_lossless(codec),
+    )
+    telemetry = build_telemetry(
+        quality_profile="source_original",
+        processing_mode="stream_only",
+        source=source_metrics,
+        saved_file=None,
+    )
+    http_headers = {}
+    if isinstance(best.get("http_headers"), dict):
+        ua = best["http_headers"].get("User-Agent")
+        if isinstance(ua, str) and ua.strip():
+            http_headers["User-Agent"] = ua.strip()[:300]
+    http_headers.setdefault("User-Agent", _DEFAULT_USER_AGENT)
+
+    return ResolvedAudioStream(
+        url=stream_url,
+        mime_type=_mime_for_format(container, codec),
+        headers=http_headers,
+        telemetry=telemetry,
+    )
+
+
+async def _send_with_validated_redirects(
+    client: httpx.AsyncClient,
+    method: str,
+    initial_url: str,
+    headers: dict[str, str],
+) -> httpx.Response:
+    """Follow up to _MAX_REDIRECTS hops, validating EVERY destination URL BEFORE connecting."""
+    current_url = validate_stream_url(initial_url)
+    for _ in range(_MAX_REDIRECTS + 1):
+        req = client.build_request(method, current_url, headers=headers)
+        response = await client.send(req, stream=True, follow_redirects=False)
+        if response.status_code not in _REDIRECT_STATUSES:
+            return response
+        location = response.headers.get("location")
+        await response.aclose()
+        if not location:
+            raise StreamUnavailableError("stream_redirect_missing_location")
+        next_url = urljoin(current_url, location.strip())
+        # Validate target URL BEFORE making any network connection to the redirect hop
+        current_url = validate_stream_url(next_url)
+    raise StreamUnavailableError("stream_too_many_redirects")
+
+
+async def open_proxied_audio_stream(
+    resolver: Callable[[], ResolvedAudioStream],
+    *,
+    range_header: str | None = None,
+    method: str = "GET",
+    client_factory: Callable[[], httpx.AsyncClient] | None = None,
+) -> tuple[int, dict[str, str], AsyncIterator[bytes] | None, ResolvedAudioStream]:
+    """Open an upstream audio stream with hop-validated redirects, Range passthrough, and 1 retry on 403/410."""
+    last_error: str = "stream_upstream_failed"
+    for attempt in range(2):
+        resolved = resolver()
+        safe_url = validate_stream_url(resolved.url)
+        req_headers = dict(resolved.headers)
+        if range_header:
+            req_headers["Range"] = range_header
+
+        client = client_factory() if client_factory else httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=8.0, read=25.0, write=8.0, pool=8.0),
+            follow_redirects=False,
+            trust_env=False,
+        )
+        try:
+            response = await _send_with_validated_redirects(client, method, safe_url, req_headers)
+        except StreamUnavailableError:
+            await client.aclose()
+            raise
+        except httpx.HTTPError:
+            await client.aclose()
+            last_error = "stream_upstream_failed"
+            if attempt == 0:
+                continue
+            raise StreamUnavailableError(last_error) from None
+
+        if response.status_code in (403, 410) and attempt == 0:
+            await response.aclose()
+            await client.aclose()
+            last_error = "stream_url_expired"
+            continue
+
+        if response.status_code not in (200, 206):
+            await response.aclose()
+            await client.aclose()
+            raise StreamUnavailableError(f"stream_upstream_status_{response.status_code}")
+
+        out_headers: dict[str, str] = {
+            "Accept-Ranges": response.headers.get("accept-ranges", "bytes"),
+            "Content-Type": response.headers.get("content-type") or resolved.mime_type,
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-ImageX-Processing-Mode": "stream_only",
+        }
+        for passthrough in ("content-length", "content-range"):
+            if val := response.headers.get(passthrough):
+                out_headers[passthrough.title()] = val
+
+        if method == "HEAD":
+            await response.aclose()
+            await client.aclose()
+            return response.status_code, out_headers, None, resolved
+
+        async def _chunk_iterator() -> AsyncIterator[bytes]:
+            try:
+                async for chunk in response.aiter_bytes(_CHUNK_SIZE):
+                    if chunk:
+                        yield chunk
+            finally:
+                await response.aclose()
+                await client.aclose()
+
+        return response.status_code, out_headers, _chunk_iterator(), resolved
+
+    raise StreamUnavailableError(last_error)

@@ -11,7 +11,7 @@ from urllib.parse import unquote
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
@@ -34,6 +34,12 @@ from .music_sources.cover_guard import (
 from .music_sources.local import AudioProbeUnavailable, InvalidAudio, LocalMusicImport, _probe
 from .music_sources.musicbrainz import search_release_editions
 from .music_sources.offline import export_audio, export_mp3
+from .music_sources.stream_proxy import (
+    ResolvedAudioStream,
+    StreamUnavailableError,
+    open_proxied_audio_stream,
+    resolve_public_youtube_audio_stream,
+)
 from .music_sources.tagger import detect_audio_format, embed_tags_and_cover
 from .music_sources.telemetry import QualityProfile
 from .music_sources.youtube import PlaylistLinkError, YouTubePreviewError, playlist_id_from_link, preview_playlist, video_id_from_link
@@ -48,6 +54,14 @@ _MIME_EXTENSIONS = {
     "audio/mp4": ".m4a",
     "audio/ogg": ".opus",
     "audio/mpeg": ".mp3",
+}
+_EXT_TO_MIME = {
+    ".flac": "audio/flac",
+    ".wav": "audio/wav",
+    ".m4a": "audio/mp4",
+    ".opus": "audio/ogg",
+    ".ogg": "audio/ogg",
+    ".mp3": "audio/mpeg",
 }
 _DEMUXER_BY_FORMAT = {
     "mp3": "mp3",
@@ -100,6 +114,15 @@ class RetagInput(BaseModel):
     release_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
+class MusicExportInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    track_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    quality: QualityProfile = "source_original"
+    supported_audio_codecs: list[str] | None = Field(default=None, max_length=32)
+    recording_id: str | None = Field(default=None, min_length=1, max_length=128)
+    release_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
 def create_music_router(
     data: Path, ffprobe: Path | None, safe_mode_enabled, *,
     ffmpeg_path: Callable[[], str | None] | None = None,
@@ -107,6 +130,8 @@ def create_music_router(
     youtube_audio: Callable[..., tuple[Path, dict, str]] | None = None,
     youtube_preview_public: Callable[[str], dict] | None = None,
     metadata_search_editions: Callable[..., tuple[str, list]] | None = None,
+    stream_resolver: Callable[[str], ResolvedAudioStream] | None = None,
+    stream_client_factory: Callable[[], httpx.AsyncClient] | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/music", include_in_schema=False)
 
@@ -131,6 +156,75 @@ def create_music_router(
     def track_summary(track: dict) -> dict:
         return {**{key: value for key, value in track.items() if key != "lyrics"},
                 "has_lyrics": bool(track["lyrics"])}
+
+    def _collect_track_tags_and_cover(
+        lib: MusicLibrary,
+        track: dict,
+        recording_id: str | None,
+        release_id: str | None,
+    ) -> tuple[dict, dict, bytes | None, str | None]:
+        tag_data: dict = {
+            "title": track["title"],
+            "artist": track["artist"],
+            "album": track["album"],
+            "album_artist": track["album_artist"],
+            "genre": track["genre"],
+            "release_date": track["release_date"],
+            "track_number": track["track_number"],
+            "disc_number": track["disc_number"],
+            "lyrics": track["lyrics"],
+        }
+        track_updates: dict = {}
+        cover_bytes: bytes | None = None
+        cover_mime: str | None = None
+
+        if recording_id:
+            rec = lib.get_recording(recording_id)
+            if rec is None:
+                raise HTTPException(404, "recording_not_found")
+            formatted_artist = format_artist_credit(rec.track_artists, rec.featuring_artists)
+            tag_data["title"] = f"{rec.title} ({rec.version_tag})" if rec.version_tag else rec.title
+            if formatted_artist:
+                tag_data["artist"] = formatted_artist
+            if rec.isrc:
+                tag_data["isrc"] = rec.isrc
+            track_updates["title"] = tag_data["title"]
+            if formatted_artist:
+                track_updates["artist"] = formatted_artist
+
+        if release_id:
+            rel = lib.get_release_edition(release_id)
+            if rel is None:
+                raise HTTPException(404, "release_not_found")
+            tag_data["album"] = rel.album_title
+            tag_data["album_artist"] = rel.album_artist
+            if rel.release_date:
+                tag_data["release_date"] = rel.release_date
+            elif rel.release_year:
+                tag_data["release_date"] = str(rel.release_year)
+            if rel.total_tracks:
+                tag_data["total_tracks"] = rel.total_tracks
+            if rel.total_discs:
+                tag_data["total_discs"] = rel.total_discs
+            track_updates["album"] = rel.album_title
+            track_updates["album_artist"] = rel.album_artist
+            if tag_data.get("release_date"):
+                track_updates["release_date"] = tag_data["release_date"]
+            if recording_id:
+                for rel_track in rel.tracks:
+                    if rel_track.recording_id == recording_id:
+                        tag_data["track_number"] = rel_track.track_number
+                        tag_data["disc_number"] = rel_track.disc_number
+                        track_updates["track_number"] = rel_track.track_number
+                        track_updates["disc_number"] = rel_track.disc_number
+                        break
+            if rel.cover_art is not None:
+                cpath = data / "covers" / rel.cover_art.cover_id
+                if cpath.is_file() and not cpath.is_symlink():
+                    cover_bytes = cpath.read_bytes()
+                    cover_mime = rel.cover_art.mime_type
+
+        return tag_data, track_updates, cover_bytes, cover_mime
 
     @router.get("/catalog")
     def catalogue(request: Request):
@@ -326,6 +420,143 @@ def create_music_router(
             return FileResponse(blob, media_type=mime, filename=title + extension, headers=_HEADERS)
         return FileResponse(blob, media_type=mime, headers=_HEADERS)
 
+    # ---- Stage S3: Zero-Disk Streaming & Isolated Export ----
+
+    @router.get("/stream/{item_id}/telemetry")
+    async def stream_telemetry(item_id: str, request: Request):
+        guard(request)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{11}", item_id):
+            raise HTTPException(422, "invalid_stream_id")
+        resolver = stream_resolver or resolve_public_youtube_audio_stream
+        try:
+            resolved = await run_in_threadpool(resolver, item_id)
+        except StreamUnavailableError as exc:
+            raise HTTPException(502, str(exc), headers=_HEADERS) from None
+        guard(request)
+        return JSONResponse(resolved.telemetry.model_dump(), headers=_HEADERS)
+
+    @router.api_route("/stream/{item_id}", methods=["GET", "HEAD"])
+    async def stream_audio(item_id: str, request: Request):
+        """Stream audio strictly in memory (zero disk writes) or serve local blob if already offline."""
+        guard(request)
+        # Offline priority: if item_id is an existing 32-hex local track ID, serve directly from local blob
+        if re.fullmatch(r"[a-f0-9]{32}", item_id):
+            track = library().find_track(item_id)
+            if track and track["source"] == "local":
+                digest = track["source_id"]
+                blob = data / "blobs" / digest
+                if re.fullmatch(r"[a-f0-9]{64}", digest) and not blob.is_symlink() and blob.is_file():
+                    with blob.open("rb") as f:
+                        mime = _detect_blob_mime(f.read(16))
+                    guard(request)
+                    return FileResponse(
+                        blob,
+                        media_type=mime,
+                        headers={**_HEADERS, "X-ImageX-Playback-Source": "local_offline"},
+                    )
+            raise HTTPException(404, "track_not_found")
+
+        if not re.fullmatch(r"[A-Za-z0-9_-]{11}", item_id):
+            raise HTTPException(422, "invalid_stream_id")
+
+        resolver = stream_resolver or resolve_public_youtube_audio_stream
+        try:
+            status_code, resp_headers, iterator, _ = await open_proxied_audio_stream(
+                lambda: resolver(item_id),
+                range_header=request.headers.get("range"),
+                method=request.method,
+                client_factory=stream_client_factory,
+            )
+        except StreamUnavailableError as exc:
+            raise HTTPException(502, str(exc), headers=_HEADERS) from None
+
+        guard(request)
+        if request.method == "HEAD" or iterator is None:
+            return Response(status_code=status_code, headers=resp_headers)
+        return StreamingResponse(iterator, status_code=status_code, headers=resp_headers)
+
+    @router.post("/export")
+    def export_external_file(payload: MusicExportInput, request: Request):
+        """Export a tagged file with embedded cover for external players; cleans up all staging files."""
+        guard(request)
+        lib = library()
+        track = lib.find_track(payload.track_id)
+        if not track or track["source"] != "local":
+            raise HTTPException(404, "track_not_found")
+        digest = track["source_id"]
+        blob = data / "blobs" / digest
+        if not re.fullmatch(r"[a-f0-9]{64}", digest) or blob.is_symlink() or not blob.is_file():
+            raise HTTPException(404, "track_blob_not_found")
+        ffmpeg = ffmpeg_path() if ffmpeg_path else None
+        if not ffmpeg or not ffprobe:
+            raise HTTPException(503, "audio_tools_unavailable")
+        if not export_slot.acquire(blocking=False):
+            raise HTTPException(429, "audio_export_busy")
+
+        staging = None
+        keep_for_delivery = False
+        try:
+            guard(request)
+            tag_data, _, cover_bytes, cover_mime = _collect_track_tags_and_cover(
+                lib, track, payload.recording_id, payload.release_id
+            )
+            try:
+                src_fmt = detect_audio_format(blob)
+            except ValueError:
+                raise HTTPException(422, "unsupported_audio_format_for_export") from None
+
+            data.mkdir(parents=True, exist_ok=True)
+            staging = TemporaryDirectory(prefix=".export-", dir=data)
+            staging_dir = Path(staging.name)
+            staged_input = staging_dir / f"source.{src_fmt}"
+            shutil.copy2(blob, staged_input)
+
+            exported = export_audio(
+                staged_input,
+                staging_dir / "out",
+                stem="exported",
+                ffmpeg=Path(ffmpeg),
+                ffprobe=ffprobe,
+                metadata=tag_data,
+                fallback_title=str(tag_data.get("title") or track["title"] or "Audio"),
+                quality=payload.quality,
+                supported_audio_codecs=payload.supported_audio_codecs,
+                cover_bytes=cover_bytes,
+                cover_mime=cover_mime,
+                musicbrainz_user_agent=os.getenv("IMAGEX_MUSICBRAINZ_USER_AGENT", "").strip(),
+            )
+            guard(request)
+
+            safe_title = re.sub(r'[^\w .-]', "_", str(tag_data.get("title") or track["title"])[:140]).strip(". ") or "Audio"
+            tr_num = tag_data.get("track_number")
+            prefix = f"{int(tr_num):02d} - " if isinstance(tr_num, int) and tr_num >= 1 else ""
+            ext = exported.output_path.suffix.lower()
+            mime = _EXT_TO_MIME.get(ext, "application/octet-stream")
+            export_headers = {
+                **_HEADERS,
+                "X-ImageX-Processing-Mode": exported.telemetry.processing_mode,
+                "X-ImageX-Source-Codec": str(exported.telemetry.source.codec or "unknown"),
+                "X-ImageX-Saved-Codec": str((exported.telemetry.saved_file.codec if exported.telemetry.saved_file else None) or "unknown"),
+                "X-ImageX-Saved-Lossless": "true" if (exported.telemetry.saved_file and exported.telemetry.saved_file.is_lossless) else "false",
+            }
+            response = FileResponse(
+                exported.output_path,
+                media_type=mime,
+                filename=f"{prefix}{safe_title}{ext}",
+                headers=export_headers,
+                background=BackgroundTask(staging.cleanup),
+            )
+            keep_for_delivery = True
+            return response
+        except InvalidAudio:
+            raise HTTPException(422, "invalid_audio_for_export") from None
+        except AudioProbeUnavailable:
+            raise HTTPException(503, "audio_tools_unavailable") from None
+        finally:
+            export_slot.release()
+            if staging and not keep_for_delivery:
+                staging.cleanup()
+
     # ---- Stage S1 & S2: Metadata Editions, Manual Correction, Covers & In-Place Retagging ----
 
     @router.post("/metadata/search-editions")
@@ -496,66 +727,9 @@ def create_music_router(
         if blob.is_symlink() or not blob.is_file():
             raise HTTPException(404, "track_blob_not_found")
 
-        tag_data: dict = {
-            "title": track["title"],
-            "artist": track["artist"],
-            "album": track["album"],
-            "album_artist": track["album_artist"],
-            "genre": track["genre"],
-            "release_date": track["release_date"],
-            "track_number": track["track_number"],
-            "disc_number": track["disc_number"],
-            "lyrics": track["lyrics"],
-        }
-        track_updates: dict = {}
-        cover_bytes: bytes | None = None
-        cover_mime: str | None = None
-
-        if payload.recording_id:
-            rec = lib.get_recording(payload.recording_id)
-            if rec is None:
-                raise HTTPException(404, "recording_not_found")
-            formatted_artist = format_artist_credit(rec.track_artists, rec.featuring_artists)
-            tag_data["title"] = f"{rec.title} ({rec.version_tag})" if rec.version_tag else rec.title
-            if formatted_artist:
-                tag_data["artist"] = formatted_artist
-            if rec.isrc:
-                tag_data["isrc"] = rec.isrc
-            track_updates["title"] = tag_data["title"]
-            if formatted_artist:
-                track_updates["artist"] = formatted_artist
-
-        if payload.release_id:
-            rel = lib.get_release_edition(payload.release_id)
-            if rel is None:
-                raise HTTPException(404, "release_not_found")
-            tag_data["album"] = rel.album_title
-            tag_data["album_artist"] = rel.album_artist
-            if rel.release_date:
-                tag_data["release_date"] = rel.release_date
-            elif rel.release_year:
-                tag_data["release_date"] = str(rel.release_year)
-            if rel.total_tracks:
-                tag_data["total_tracks"] = rel.total_tracks
-            if rel.total_discs:
-                tag_data["total_discs"] = rel.total_discs
-            track_updates["album"] = rel.album_title
-            track_updates["album_artist"] = rel.album_artist
-            if tag_data.get("release_date"):
-                track_updates["release_date"] = tag_data["release_date"]
-            if payload.recording_id:
-                for rel_track in rel.tracks:
-                    if rel_track.recording_id == payload.recording_id:
-                        tag_data["track_number"] = rel_track.track_number
-                        tag_data["disc_number"] = rel_track.disc_number
-                        track_updates["track_number"] = rel_track.track_number
-                        track_updates["disc_number"] = rel_track.disc_number
-                        break
-            if rel.cover_art is not None:
-                cpath = data / "covers" / rel.cover_art.cover_id
-                if cpath.is_file() and not cpath.is_symlink():
-                    cover_bytes = cpath.read_bytes()
-                    cover_mime = rel.cover_art.mime_type
+        tag_data, track_updates, cover_bytes, cover_mime = _collect_track_tags_and_cover(
+            lib, track, payload.recording_id, payload.release_id
+        )
 
         try:
             fmt = detect_audio_format(blob)
