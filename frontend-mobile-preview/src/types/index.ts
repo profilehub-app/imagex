@@ -11,6 +11,7 @@ export type ViewId =
   | 'batch-queue'
   | 'gallery'
   | 'videos'
+  | 'music-lab'
   | 'shorts'
   | 'trash'
   | 'duplicates'

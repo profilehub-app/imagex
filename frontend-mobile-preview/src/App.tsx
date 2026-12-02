@@ -59,6 +59,8 @@ import { PerformanceMetricsView } from './components/views/PerformanceMetricsVie
 import { SettingsView } from './components/views/SettingsView';
 import { TimelinePreviewView } from './components/views/TimelinePreviewView';
 import { ProfileHubLibraryView } from './components/profile-hub/library/ProfileHubLibraryView';
+import { MusicLabView } from './components/music/MusicLabView';
+import { MusicAudioEngine } from './components/music/MusicAudioEngine';
 import { AddToPlaylistModal } from './components/profile-hub/library/AddToPlaylistModal';
 import { claimDiagnosticsNotice, initializeFeedback } from './services/feedbackService';
 
@@ -239,7 +241,7 @@ export const App: React.FC = () => {
 
       const validViews = [
         'home', 'extractor', 'profile-hub', 'multi-album', 'web-video-scraper', 'batch-queue', 'gallery',
-        'videos', 'shorts', 'trash', 'duplicates', 'domain-patterns', 'job-history',
+        'videos', 'music-lab', 'shorts', 'trash', 'duplicates', 'domain-patterns', 'job-history',
         'realtime-logs', 'performance-metrics', 'settings', 'timeline-preview',
         'timeline-history', 'timeline-playlists', 'timeline-favorites', 'timeline-liked'
       ];
@@ -352,6 +354,8 @@ export const App: React.FC = () => {
         return <GalleryView />;
       case 'videos':
         return <VideosView />;
+      case 'music-lab':
+        return <MusicLabView />;
       case 'shorts':
         return <ShortsView />;
       case 'trash':
@@ -469,6 +473,7 @@ export const App: React.FC = () => {
       <UpdateModal />
       <PersistentPlayerHost />
       <FloatingMiniPlayer />
+      <MusicAudioEngine />
       <ErrorBoundary
         fallback={(_error, reset) => (
           <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">

@@ -14,7 +14,7 @@ import {
   Settings,
   ChevronLeft,
   ChevronRight,
-  Film,
+  Film, Music,
   Trash2,
   X,
   Home,
@@ -96,6 +96,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseM
       items: [
         { id: 'gallery' as ViewId, label: t.albumLibrary, icon: FolderHeart, badge: albums.length.toString() },
         { id: 'videos' as ViewId, label: t.videoGallery, icon: Film, badge: videos.length > 0 ? videos.length.toString() : null },
+        { id: 'music-lab' as ViewId, label: t.musicLab || 'Music Lab', icon: Music, badge: 'LAB', badgeColor: 'bg-brand-500/20 text-brand-300 border border-brand-500/30' },
         { id: 'shorts' as ViewId, label: t.shortsFeed || 'Shorts', icon: Flame, badge: 'HOT', badgeColor: 'bg-purple-500/20 text-purple-300 border border-purple-500/30' },
         { id: 'duplicates' as ViewId, label: t.duplicatesFinder, icon: Copy, badge: null },
         { id: 'trash' as ViewId, label: t.trash || 'Trash', icon: Trash2, badge: trashItems.length > 0 ? trashItems.length.toString() : null },
