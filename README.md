@@ -1,4 +1,4 @@
-# ⚡ IMAGEX v5.10.5
+# ⚡ IMAGEX v5.10.6
 
 Autonomous platform for intelligent extraction, organization, and inspection of web albums and videos in their original maximum resolution. 🚀🔍
 
@@ -11,6 +11,12 @@ Autonomous platform for intelligent extraction, organization, and inspection of 
 The desktop Timeline in v5.9.0 with a sample video, saved creators, and integrated sources.
 
 ---
+
+## What's new in v5.10.6
+
+- **Profile Hub:** Open profile and directory links without typing `https://`. Profile scans follow catalog pages and keep previously loaded items when a page fails.
+- **Batch review:** Clear one profile or the whole selection, and track confirmed batches while preparing another one.
+- **Media saves:** Fixed rejected saves in small libraries with large metadata records and incomplete downloads being marked complete. [Read the bilingual release notes](docs/release-notes-v5.10.6.md).
 
 ## What's new in v5.10.5
 
