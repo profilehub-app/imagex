@@ -117,22 +117,22 @@ export const MusicStorageBar: React.FC = () => {
       </div>
 
       {/* Legend */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs font-mono tabular-nums">
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs font-mono tabular-nums">
         <div className="flex items-center gap-2">
           <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0" />
-          <span className="text-[var(--tl-text-secondary,#94a3b8)] truncate">
+          <span className="text-[var(--tl-text-secondary,#94a3b8)] whitespace-nowrap">
             {st.segmentOfflineAudio}: <strong className="text-[var(--tl-text-primary,#f1f5f9)]">{formatBytes(stats.audioBytes)}</strong>
           </span>
         </div>
         <div className="flex items-center gap-2">
           <span className="w-2.5 h-2.5 rounded-full bg-sky-400 shrink-0" />
-          <span className="text-[var(--tl-text-secondary,#94a3b8)] truncate">
+          <span className="text-[var(--tl-text-secondary,#94a3b8)] whitespace-nowrap">
             {st.segmentCacheMeta}: <strong className="text-[var(--tl-text-primary,#f1f5f9)]">{formatBytes(stats.otherBytes)}</strong>
           </span>
         </div>
         <div className="flex items-center gap-2">
           <span className="w-2.5 h-2.5 rounded-full bg-slate-600 shrink-0" />
-          <span className="text-[var(--tl-text-secondary,#94a3b8)] truncate">
+          <span className="text-[var(--tl-text-secondary,#94a3b8)] whitespace-nowrap">
             {st.segmentFree}: <strong className="text-[var(--tl-text-primary,#f1f5f9)]">{formatBytes(stats.freeBytes)}</strong>
           </span>
         </div>

@@ -18,6 +18,8 @@ import {
   Gauge,
   Heart,
   Laptop2,
+  ListPlus,
+  Loader2,
   Pause,
   Play,
   SlidersHorizontal,
@@ -25,11 +27,13 @@ import {
   X,
 } from 'lucide-react';
 import type { MusicRouteState } from '../../../types/musicHub';
+import type { Song } from '../../../types/musicCatalog';
 import { useAppStore } from '../../../store/useAppStore';
-import { useMusicPlayerStore } from '../../../store/useMusicPlayerStore';
+import { useMusicPlayerStore, withFreshEntryId } from '../../../store/useMusicPlayerStore';
 import { useMusicStore } from '../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
 import { translations } from '../../../i18n/translations';
+import { getCatalogRadio } from '../../../services/musicCatalogApi';
 import { MusicTransport } from './MusicTransport';
 import { MusicQueue } from './MusicQueue';
 import { MusicSleepTimerMenu } from './MusicSleepTimerMenu';
@@ -80,6 +84,38 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
   const [activeTab, setActiveTab] = useState<'queue' | 'lyrics' | 'related'>('queue');
   const [mobileState2, setMobileState2] = useState(false);
   const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
+  const [relatedSongs, setRelatedSongs] = useState<Song[]>([]);
+  const [relatedLoading, setRelatedLoading] = useState(false);
+  const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
+  const playEntries = useMusicPlayerStore((s) => s.playEntries);
+  const addToUserQueue = useMusicPlayerStore((s) => s.addToUserQueue);
+
+  const radioSongId =
+    currentEntry?.kind === 'song' && currentEntry.ref?.provider === 'youtube_music' && currentEntry.ref.id
+      ? currentEntry.ref.id
+      : null;
+
+  useEffect(() => {
+    if (!open || activeTab !== 'related' || !radioSongId || offlineModeManual) return;
+    const ctrl = new AbortController();
+    setRelatedLoading(true);
+    void getCatalogRadio('youtube_music', radioSongId, {
+      locale: language,
+      market: language === 'pt-BR' ? 'BR' : 'US',
+      limit: 15,
+      signal: ctrl.signal,
+    })
+      .then((res) => {
+        if (!ctrl.signal.aborted) setRelatedSongs(res.data.items || []);
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setRelatedSongs([]);
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setRelatedLoading(false);
+      });
+    return () => ctrl.abort();
+  }, [open, activeTab, radioSongId, language, offlineModeManual]);
 
   useEffect(() => subscribePlaybackTime(setCurrentTimeSec), []);
 
@@ -158,8 +194,23 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
         />
       );
     }
+    const songToEntry = (s: Song) =>
+      withFreshEntryId({
+        kind: 'song',
+        ref: s.ref,
+        recording_id: `rec:${s.ref.provider}:${s.ref.id}`,
+        release_id: s.album?.id ?? null,
+        title: s.title,
+        version_tag: s.version_tag,
+        artist_display: s.artists.map((a) => a.name).join(', '),
+        album_title: null,
+        art: s.art ?? null,
+        duration_ms: s.duration_ms,
+        explicit: s.explicit,
+      });
+
     return (
-      <div className="space-y-3 p-2">
+      <div className="space-y-4 p-2">
         <div className="rounded-xl p-3.5 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.6))] border border-[var(--tl-border,rgba(148,163,184,0.14))] space-y-1.5">
           <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--tl-text-secondary,#94a3b8)]">
             {pt.aboutArtistCard}
@@ -171,6 +222,64 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
             <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)]">{currentEntry.album_title}</p>
           )}
         </div>
+
+        {relatedLoading ? (
+          <div className="py-6 flex items-center justify-center gap-2 text-xs text-[var(--tl-text-secondary,#94a3b8)]">
+            <Loader2 size={15} className="animate-spin" />
+            <span>{t.loading}</span>
+          </div>
+        ) : relatedSongs.length > 0 ? (
+          <div className="space-y-1.5">
+            <h4 className="px-1 text-xs font-bold uppercase tracking-wider text-[var(--tl-text-secondary,#94a3b8)]">
+              {pt.tabRelated}
+            </h4>
+            {relatedSongs.map((song, idx) => (
+              <div
+                key={`${song.ref.provider}:${song.ref.id}`}
+                className="flex items-center gap-2.5 px-2 py-1.5 rounded-xl hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] group transition-colors"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    const entries = relatedSongs.map(songToEntry);
+                    playEntries(entries, idx, {
+                      kind: 'radio',
+                      scope: 'remote',
+                      id: radioSongId || currentEntry.entry_id,
+                      title: `${displayTitle} · Radio`,
+                    });
+                  }}
+                  className="flex-1 min-w-0 flex items-center gap-2.5 text-left"
+                >
+                  <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
+                    {song.art?.path ? (
+                      <img src={song.art.path} alt={song.title} className="w-full h-full object-cover" />
+                    ) : (
+                      <Disc3 size={16} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                      {song.title}
+                    </p>
+                    <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                      {song.artists.map((a) => a.name).join(', ')}
+                    </p>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => addToUserQueue(songToEntry(song))}
+                  aria-label={t.discovery.menu.addToQueue}
+                  title={t.discovery.menu.addToQueue}
+                  className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] shrink-0"
+                >
+                  <ListPlus size={15} />
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : null}
       </div>
     );
   };
@@ -214,17 +323,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
           >
             <X size={18} />
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setNowPlayingOpen(false);
-              setDriveModeOpen(true);
-            }}
-            aria-label={pt.driveMode}
-            className="sm:hidden min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)]"
-          >
-            <Car size={20} />
-          </button>
+          <div className="sm:hidden w-11 shrink-0" aria-hidden="true" />
         </header>
 
         {/* Mobile State 2 Mini-Header (64px) when Queue/Lyrics/Related pulled up */}

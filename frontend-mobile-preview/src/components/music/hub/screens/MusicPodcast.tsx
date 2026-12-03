@@ -276,7 +276,7 @@ export const MusicPodcast: React.FC<MusicPodcastProps> = ({
 
         <div className="flex-1 min-w-0 text-center sm:text-left space-y-2">
           <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--music-accent-strong)]">
-            {show.category || t.discovery.typeLabels.podcast}
+            {show.category || t.discovery.kindLabels.podcast}
           </p>
           <h1 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-[var(--tl-text-primary,#f1f5f9)] leading-tight">
             {show.title}

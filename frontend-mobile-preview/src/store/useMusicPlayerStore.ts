@@ -18,7 +18,11 @@ import type {
   MusicTransportStatus,
 } from '../types/musicHub';
 import type { AudioTelemetry } from '../types/musicLab';
-import { getLastPlayerSession, saveLastPlayerSession } from '../services/musicOfflineDb';
+import {
+  clearLastPlayerSession,
+  getLastPlayerSession,
+  saveLastPlayerSession,
+} from '../services/musicOfflineDb';
 import { useMusicPreferencesStore } from './useMusicPreferencesStore';
 
 function genEntryId(): string {
@@ -100,6 +104,7 @@ export interface MusicPlayerStore extends MusicPlayerStoreState {
 
   persistSessionSnapshot: (positionSec: number) => Promise<void>;
   rehydrateLastSession: (safeModeLocked?: boolean) => Promise<boolean>;
+  dismissPlayer: () => void;
   resetForSafeMode: () => void;
 }
 
@@ -545,6 +550,19 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
     } catch {
       return false;
     }
+  },
+
+  dismissPlayer: () => {
+    const prev = get();
+    set({
+      ...INITIAL_STATE,
+      generation: prev.generation + 1,
+      volume: prev.volume,
+      muted: prev.muted,
+      shuffle: prev.shuffle,
+      repeat: prev.repeat,
+    });
+    void clearLastPlayerSession().catch(() => undefined);
   },
 
   resetForSafeMode: () => {

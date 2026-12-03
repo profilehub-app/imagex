@@ -186,8 +186,9 @@ export const MusicTransport: React.FC<MusicTransportProps> = ({
           <button
             type="button"
             onClick={onCycleRepeat}
-            aria-label={labels.repeat}
-            title={labels.repeat}
+            aria-pressed={repeat !== 'off'}
+            aria-label={`${labels.repeat} (${repeat})`}
+            title={`${labels.repeat} (${repeat})`}
             className={`min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center transition-colors cute-icon-btn ${
               repeat !== 'off'
                 ? 'text-[var(--music-accent-strong)]'

@@ -7,7 +7,7 @@
  *   and a broken install is rejected rather than replacing the active Service Worker.
  */
 
-const APP_SHELL_CACHE = 'imagex-app-shell-v2';
+const APP_SHELL_CACHE = 'imagex-app-shell-v3';
 const AUXILIARY_PRECACHE = ['/manifest.webmanifest', '/icon-192.png'];
 
 function shouldBypassCache(request, url) {
@@ -133,21 +133,24 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigation HTML: instant cache-first (stale-while-revalidate) so Wi-Fi ON + PC OFF
-  // never stalls on a TCP timeout white screen in iOS standalone PWA.
+  // Navigation HTML: network-first with bounded 1.5s timeout so fresh builds load immediately
+  // online, while Wi-Fi ON + PC OFF falls back quickly to the cached App Shell.
   if (request.mode === 'navigate') {
     event.respondWith(
       caches.open(APP_SHELL_CACHE).then(async (cache) => {
+        try {
+          const fresh = await Promise.race([
+            refreshShellFromNetwork(cache),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('nav_timeout')), 1500)),
+          ]);
+          if (fresh) return fresh;
+        } catch {
+          // Offline or slow local server -> fall back immediately to cached App Shell
+        }
         const cached = (await cache.match('/index.html')) || (await cache.match('/'));
         if (cached) {
           event.waitUntil(refreshShellFromNetwork(cache).catch(() => undefined));
           return cached;
-        }
-        try {
-          const fresh = await refreshShellFromNetwork(cache);
-          if (fresh) return fresh;
-        } catch {
-          // fall through to direct fetch
         }
         return fetch(request);
       }),

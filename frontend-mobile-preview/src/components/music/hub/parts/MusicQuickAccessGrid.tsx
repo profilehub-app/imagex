@@ -43,7 +43,7 @@ export const MusicQuickAccessGrid: React.FC<MusicQuickAccessGridProps> = ({
           <button
             type="button"
             onClick={() => onOpen(card)}
-            className="flex-1 min-w-0 h-full flex items-center gap-2.5 pr-11 text-left focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-[var(--border-focus,#38bdf8)]"
+            className="flex-1 min-w-0 h-full flex items-center gap-2.5 pr-12 md:pr-3 md:group-hover:pr-12 text-left transition-all focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-[var(--border-focus,#38bdf8)]"
           >
             {card.kind === 'liked' ? (
               <div className="w-[52px] sm:w-14 h-full shrink-0 bg-gradient-to-br from-brand-500 to-purple-600 flex items-center justify-center text-white">
@@ -73,7 +73,7 @@ export const MusicQuickAccessGrid: React.FC<MusicQuickAccessGridProps> = ({
                 onPlay(card);
               }}
               aria-label={`${playLabel}: ${card.title}`}
-              className="absolute right-2 w-9 h-9 rounded-full flex items-center justify-center bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] shadow-md opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 transition-opacity active:scale-95"
+              className="absolute right-2 w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] shadow-md opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 transition-opacity active:scale-95"
             >
               <Play size={15} fill="currentColor" className="ml-0.5" />
             </button>

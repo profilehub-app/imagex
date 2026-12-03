@@ -30,6 +30,7 @@ import { translations } from '../../../i18n/translations';
 import {
   fetchStructuredLyricsApi,
   findActiveLyricIndex,
+  lookupRemoteLyricsApi,
 } from '../../../services/musicLyricsService';
 import {
   getMusicAnalyserNode,
@@ -86,12 +87,27 @@ export const MusicLyricsView: React.FC<MusicLyricsViewProps> = ({
   const rec = recId ? recordings[recId] : undefined;
   const trackId = rec?.track_id || (recId && /^[a-f0-9]{32}$/.test(recId) ? recId : null);
   const cached = recId ? lyricsCache[recId] : undefined;
+  const entryTitle = currentEntry?.title || '';
+  const entryArtist = currentEntry?.artist_display || '';
+  const entryDurationSec = currentEntry?.duration_ms ? currentEntry.duration_ms / 1000 : null;
+  const isSongEntry = currentEntry?.kind === 'song';
+  const lookupAttemptedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    if (!open || !recId || !trackId || cached) return;
+    if (!open || !recId || cached) return;
+    if (!trackId && (!isSongEntry || !entryTitle)) return;
+    if (!trackId && lookupAttemptedRef.current.has(recId)) return;
     let cancelled = false;
     setLoading(true);
-    void fetchStructuredLyricsApi(trackId, recId)
+    const promise = trackId
+      ? fetchStructuredLyricsApi(trackId, recId).then((res) =>
+          res ?? (isSongEntry && entryTitle ? lookupRemoteLyricsApi(entryTitle, entryArtist, entryDurationSec, recId) : null),
+        )
+      : (() => {
+          lookupAttemptedRef.current.add(recId);
+          return lookupRemoteLyricsApi(entryTitle, entryArtist, entryDurationSec, recId);
+        })();
+    void promise
       .then((res) => {
         if (!cancelled && res) void cacheLyrics(res);
       })
@@ -101,7 +117,7 @@ export const MusicLyricsView: React.FC<MusicLyricsViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, recId, trackId, cached, cacheLyrics]);
+  }, [open, recId, trackId, cached, isSongEntry, entryTitle, entryArtist, entryDurationSec, cacheLyrics]);
 
   useEffect(() => {
     setManualScroll(false);

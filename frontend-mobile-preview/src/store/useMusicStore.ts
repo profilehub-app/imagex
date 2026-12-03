@@ -6,6 +6,7 @@
 import { create } from 'zustand';
 import {
   addTrackToPlaylist,
+  bulkImportPlaylistTracks as bulkImportPlaylistTracksDb,
   clearListeningHistoryAndEvents,
   clearRecentSearches,
   createUserPlaylist,
@@ -162,9 +163,14 @@ export interface MusicStoreState {
   upsertReleaseLocal: (release: MusicReleaseEdition) => Promise<void>;
 
   toggleLike: (recording: MusicRecording, releaseId?: string | null) => Promise<boolean>;
-  createPlaylist: (name: string, description?: string) => Promise<MusicUserPlaylist>;
+  createPlaylist: (name: string, description?: string, coverUrl?: string | null) => Promise<MusicUserPlaylist>;
   renamePlaylist: (playlistId: string, name: string, description?: string) => Promise<void>;
   addToPlaylist: (playlistId: string, recordingId: string, releaseId?: string | null) => Promise<void>;
+  bulkImportPlaylistTracks: (
+    playlistId: string,
+    recordingsToUpsert: MusicRecording[],
+    orderedRefs: Array<{ recording_id: string; release_id: string | null }>,
+  ) => Promise<MusicUserPlaylist>;
   removeFromPlaylist: (playlistId: string, entryId: string) => Promise<void>;
   reorderPlaylist: (playlistId: string, fromIndex: number, toIndex: number) => Promise<void>;
   deletePlaylist: (playlistId: string) => Promise<void>;
@@ -504,8 +510,8 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     return liked;
   },
 
-  createPlaylist: async (name, description = '') => {
-    const created = await createUserPlaylist(name, description);
+  createPlaylist: async (name, description = '', coverUrl = null) => {
+    const created = await createUserPlaylist(name, description, coverUrl);
     set((s) => ({ playlists: [created, ...s.playlists] }));
     return created;
   },
@@ -522,6 +528,21 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     set((s) => ({
       playlists: s.playlists.map((p) => (p.playlist_id === playlistId ? updated : p)),
     }));
+  },
+
+  bulkImportPlaylistTracks: async (playlistId, recordingsToUpsert, orderedRefs) => {
+    const updated = await bulkImportPlaylistTracksDb(playlistId, recordingsToUpsert, orderedRefs);
+    set((s) => {
+      const nextRecs = { ...s.recordings };
+      for (const rec of recordingsToUpsert) {
+        nextRecs[rec.recording_id] = rec;
+      }
+      return {
+        recordings: nextRecs,
+        playlists: s.playlists.map((p) => (p.playlist_id === playlistId ? updated : p)),
+      };
+    });
+    return updated;
   },
 
   removeFromPlaylist: async (playlistId, entryId) => {

@@ -5,7 +5,7 @@
  * - 0 covers -> clean musical monogram gradient
  */
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Music } from 'lucide-react';
 
 export interface MusicCoverMosaicProps {
@@ -23,7 +23,24 @@ export const MusicCoverMosaic: React.FC<MusicCoverMosaicProps> = ({
   roundedClass = 'rounded-xl',
   iconSize = 28,
 }) => {
-  const unique = Array.from(new Set(covers.filter((u) => Boolean(u && u.trim()))));
+  const [failed, setFailed] = useState<Set<string>>(() => new Set());
+  const coversKey = covers.join('|');
+  useEffect(() => {
+    setFailed(new Set());
+  }, [coversKey]);
+
+  const markFailed = (src: string) => {
+    setFailed((prev) => {
+      if (prev.has(src)) return prev;
+      const next = new Set(prev);
+      next.add(src);
+      return next;
+    });
+  };
+
+  const unique = Array.from(
+    new Set(covers.filter((u) => Boolean(u && u.trim()) && !failed.has(u))),
+  );
 
   if (unique.length >= 4) {
     return (
@@ -37,6 +54,7 @@ export const MusicCoverMosaic: React.FC<MusicCoverMosaicProps> = ({
             src={src}
             alt=""
             loading="lazy"
+            onError={() => markFailed(src)}
             className="w-full h-full object-cover"
           />
         ))}
@@ -49,7 +67,13 @@ export const MusicCoverMosaic: React.FC<MusicCoverMosaicProps> = ({
       <div
         className={`${sizeClass} ${roundedClass} overflow-hidden bg-[var(--tl-surface-elevated,#1e293b)] shrink-0`}
       >
-        <img src={unique[0]} alt={alt} loading="lazy" className="w-full h-full object-cover" />
+        <img
+          src={unique[0]}
+          alt={alt}
+          loading="lazy"
+          onError={() => markFailed(unique[0])}
+          className="w-full h-full object-cover"
+        />
       </div>
     );
   }

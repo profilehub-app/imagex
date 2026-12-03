@@ -250,8 +250,31 @@ class MusicConnectClient {
     if (!this.safetyUnregister) {
       this.safetyUnregister = registerMusicSafetyCleanup(() => this.stopForSafeMode());
     }
+    if (typeof document !== 'undefined' && !this.visibilityBound) {
+      this.visibilityBound = true;
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    }
     void this.registerAndConnect();
   }
+
+  private visibilityBound = false;
+
+  private handleVisibilityChange = (): void => {
+    if (!this.running) return;
+    if (typeof document !== 'undefined' && document.hidden) {
+      // Release HTTP/1.1 SSE socket while tab is backgrounded so multi-tab never exhausts 6-socket pool
+      if (this.sseAbort) {
+        this.sseAbort.abort();
+        this.sseAbort = null;
+      }
+      if (this.reconnectTimer !== null) {
+        window.clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+    } else if (!this.sseAbort) {
+      void this.openSseLoop();
+    }
+  };
 
   public stop(): void {
     this.running = false;

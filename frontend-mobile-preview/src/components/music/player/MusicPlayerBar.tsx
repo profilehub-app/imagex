@@ -16,13 +16,13 @@ import {
   AlertTriangle,
   Car,
   ChevronUp,
-  Disc3,
   Heart,
   Info,
   Laptop2,
   ListMusic,
   Maximize2,
   Mic2,
+  MoreHorizontal,
   Pause,
   PictureInPicture2,
   Play,
@@ -33,6 +33,7 @@ import {
   Volume2,
   VolumeX,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { useAppStore } from '../../../store/useAppStore';
 import { useContentSafetyStore } from '../../../store/useContentSafetyStore';
@@ -41,6 +42,7 @@ import { useMusicStore } from '../../../store/useMusicStore';
 import { translations } from '../../../i18n/translations';
 import { navigateMusicRoute } from '../../../services/musicNavigation';
 import { MusicTelemetryBadge } from '../MusicTelemetryBadge';
+import { MusicCoverMosaic } from '../hub/parts/MusicCoverMosaic';
 import { MusicTransport } from './MusicTransport';
 import { MusicSleepTimerMenu } from './MusicSleepTimerMenu';
 import { getPlaybackTimeSec, subscribePlaybackTime } from './MusicAudioEngine';
@@ -89,6 +91,7 @@ export const MusicPlayerBar: React.FC = () => {
   const setPopoutOpen = useMusicPlayerStore((s) => s.setPopoutOpen);
   const setDriveModeOpen = useMusicPlayerStore((s) => s.setDriveModeOpen);
   const setStalledSince = useMusicPlayerStore((s) => s.setStalledSince);
+  const dismissPlayer = useMusicPlayerStore((s) => s.dismissPlayer);
 
   const likedTracks = useMusicStore((s) => s.likedTracks);
   const recordings = useMusicStore((s) => s.recordings);
@@ -97,13 +100,32 @@ export const MusicPlayerBar: React.FC = () => {
 
   const [currentTimeSec, setCurrentTimeSec] = useState(() => getPlaybackTimeSec());
   const [showTelemetry, setShowTelemetry] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
   const [connectUi, setConnectUi] = useState<ConnectUiState>(() => musicConnectClient.getState());
 
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => subscribePlaybackTime(setCurrentTimeSec), []);
   useEffect(() => musicConnectClient.subscribe(setConnectUi), []);
+  useEffect(() => {
+    if (!showMoreMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setShowMoreMenu(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowMoreMenu(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showMoreMenu]);
 
   const activeRemoteDevice = findActiveRemotePlaybackDevice(
     connectUi.devices,
@@ -125,7 +147,7 @@ export const MusicPlayerBar: React.FC = () => {
     const root = document.documentElement;
     if (visible) {
       const isMobile = typeof window !== 'undefined' && window.innerWidth < 640;
-      root.style.setProperty('--music-dock-height', isMobile ? '68px' : '80px');
+      root.style.setProperty('--music-dock-height', isMobile ? '72px' : '92px');
     } else {
       root.style.setProperty('--music-dock-height', '0px');
     }
@@ -378,24 +400,24 @@ export const MusicPlayerBar: React.FC = () => {
         </div>
       )}
 
-      {/* MOBILE FLOATING MINI-PLAYER (< 640px, 60px tall, `[♡ 44px]` in >= 360px) */}
+      {/* MOBILE FLOATING MINI-PLAYER (< 640px, 60px tall, `[♡ 44px]` in >= 360px + Close ×) */}
       <div
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
-        className="pointer-events-auto sm:hidden mx-2 mb-1.5 h-[60px] rounded-xl bg-[var(--tl-surface-elevated,#151e30)]/95 backdrop-blur-xl border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] shadow-card-elevated overflow-hidden flex flex-col justify-between"
+        className="pointer-events-auto sm:hidden mx-2 mb-1.5 h-[60px] rounded-2xl bg-[var(--tl-surface-elevated,#151e30)]/95 backdrop-blur-xl border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] shadow-card-elevated overflow-hidden flex flex-col justify-between"
       >
-        <div className="flex-1 px-2 flex items-center gap-2.5 min-w-0">
+        <div className="flex-1 px-2 flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={() => setNowPlayingOpen(true)}
             className="flex-1 min-w-0 flex items-center gap-2.5 text-left"
           >
-            <div className="w-10 h-10 min-[360px]:w-11 min-[360px]:h-11 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
-              {currentEntry.art?.path ? (
-                <img src={currentEntry.art.path} alt={displayTitle} className="w-full h-full object-cover" />
-              ) : (
-                <Disc3 size={18} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-              )}
+            <div className="w-10 h-10 min-[360px]:w-11 min-[360px]:h-11 rounded-lg overflow-hidden shrink-0">
+              <MusicCoverMosaic
+                covers={currentEntry.art?.path ? [currentEntry.art.path] : []}
+                alt={displayTitle}
+                roundedClass="rounded-lg"
+              />
             </div>
             <div className="min-w-0 flex-1">
               <p className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate">
@@ -414,11 +436,11 @@ export const MusicPlayerBar: React.FC = () => {
               onClick={handleToggleLike}
               aria-pressed={isLiked}
               aria-label={isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}
-              className={`hidden min-[360px]:flex min-w-[44px] min-h-[44px] rounded-full items-center justify-center shrink-0 ${
-                isLiked ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)]'
+              className={`hidden min-[360px]:flex min-w-[44px] min-h-[44px] rounded-full items-center justify-center shrink-0 transition-colors ${
+                isLiked ? 'text-rose-400 heart-pop' : 'text-[var(--tl-text-secondary,#94a3b8)]'
               }`}
             >
-              <Heart size={19} fill={isLiked ? 'currentColor' : 'none'} />
+              <Heart size={18} fill={isLiked ? 'currentColor' : 'none'} />
             </button>
           )}
 
@@ -426,42 +448,56 @@ export const MusicPlayerBar: React.FC = () => {
             type="button"
             onClick={() => setPlaying(!isPlaying)}
             aria-label={isPlaying ? pt.pause : pt.play}
-            className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] shrink-0 cute-press"
+            className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] shrink-0 cute-press"
           >
-            {isPlaying ? <Pause size={22} fill="currentColor" /> : <Play size={22} fill="currentColor" />}
+            {isPlaying ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowMoreMenu(false);
+              setShowTelemetry(false);
+              dismissPlayer();
+            }}
+            aria-label={labT.closePlayer}
+            title={labT.closePlayer}
+            className="min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-rose-400 shrink-0 transition-colors"
+          >
+            <X size={16} />
           </button>
         </div>
 
         {/* 2px progress hairline */}
         <div className="h-[2px] w-full bg-[var(--tl-surface-hover,rgba(148,163,184,0.2))]">
           <div
-            className="h-full bg-[var(--tl-accent,#38bdf8)]"
+            className="h-full bg-[var(--tl-accent,#38bdf8)] transition-[width] duration-150"
             style={{ width: `${progressPct}%` }}
           />
         </div>
       </div>
 
-      {/* DESKTOP PERSISTENT DOCK (>= 640px, 80px) */}
-      <div className="pointer-events-auto hidden sm:grid grid-cols-[minmax(200px,1fr)_minmax(280px,1.5fr)_minmax(200px,1fr)] items-center gap-3 h-[80px] px-4 bg-[var(--tl-surface-elevated,#111827)]/95 backdrop-blur-xl border-t border-[var(--tl-border-strong,rgba(148,163,184,0.22))] shadow-2xl">
-        {/* Left: Cover + Title/Artist + Source Badge + Like */}
+      {/* DESKTOP FLOATING DOCK (>= 640px, 78px, balanced 3-zone Spotify layout + Dismiss ×) */}
+      <div className="pointer-events-auto hidden sm:grid grid-cols-[minmax(220px,1fr)_minmax(300px,1.5fr)_minmax(220px,1fr)] items-center gap-4 h-[78px] mx-3 mb-2 px-4 rounded-2xl bg-[var(--tl-surface-elevated,#111827)]/95 backdrop-blur-2xl border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] shadow-[0_14px_38px_rgba(0,0,0,0.55)]">
+        {/* Left: Cover + Title/Artist + adjacent Like heart */}
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={() => setNowPlayingOpen(true)}
-            className="w-14 h-14 rounded-xl overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border,rgba(148,163,184,0.16))] flex items-center justify-center relative group"
+            className="w-[52px] h-[52px] rounded-xl overflow-hidden shrink-0 border border-[var(--tl-border,rgba(148,163,184,0.16))] relative group transition-transform duration-200 hover:scale-[1.03]"
             aria-label={pt.expandNowPlaying}
           >
-            {currentEntry.art?.path ? (
-              <img src={currentEntry.art.path} alt={displayTitle} className="w-full h-full object-cover" />
-            ) : (
-              <Disc3 size={22} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-            )}
-            <span className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+            <MusicCoverMosaic
+              covers={currentEntry.art?.path ? [currentEntry.art.path] : []}
+              alt={displayTitle}
+              roundedClass="rounded-xl"
+            />
+            <span className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
               <ChevronUp size={18} />
             </span>
           </button>
 
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 max-w-[210px] lg:max-w-[250px]">
             <button
               type="button"
               onClick={handleOpenOrigin}
@@ -469,9 +505,9 @@ export const MusicPlayerBar: React.FC = () => {
             >
               {displayTitle}
             </button>
-            <div className="flex items-center gap-1.5 text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+            <div className="flex items-center gap-1.5 text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate mt-0.5">
               <span className="truncate">{currentEntry.artist_display}</span>
-              <span className="inline-flex items-center gap-1 shrink-0 rounded-full px-1.5 py-0.5 text-[10px] bg-[var(--tl-surface-hover,rgba(148,163,184,0.16))] text-[var(--tl-text-primary,#f1f5f9)]">
+              <span className="inline-flex items-center gap-1 shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium bg-[var(--tl-surface-hover,rgba(148,163,184,0.16))] text-[var(--tl-text-primary,#f1f5f9)]">
                 {playbackSource === 'offline_blob' ? (
                   <>
                     <WifiOff size={10} className="text-emerald-400" />
@@ -493,78 +529,53 @@ export const MusicPlayerBar: React.FC = () => {
               onClick={handleToggleLike}
               aria-pressed={isLiked}
               aria-label={isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}
-              className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+              className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-all hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] ${
                 isLiked
                   ? 'text-rose-400 heart-pop'
                   : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
               }`}
             >
-              <Heart size={18} fill={isLiked ? 'currentColor' : 'none'} />
+              <Heart size={17} fill={isLiked ? 'currentColor' : 'none'} />
             </button>
           )}
         </div>
 
         {/* Center: Transport + Magnetic Scrubber */}
-        <MusicTransport
-          status={status}
-          isSpoken={isSpoken}
-          currentTimeSec={currentTimeSec}
-          durationSec={durationSec}
-          shuffle={shuffle}
-          repeat={repeat}
-          labels={{
-            play: pt.play,
-            pause: pt.pause,
-            previous: pt.previous,
-            next: pt.next,
-            shuffle: pt.shuffle,
-            repeat: pt.repeat,
-            mute: pt.mute,
-            unmute: pt.unmute,
-            toggleRemaining: pt.toggleRemaining,
-            rewind15: t.podcasts.rewind15,
-            forward30: t.podcasts.forward30,
-          }}
-          onTogglePlay={() => setPlaying(!isPlaying)}
-          onPrevious={() => previousTrack(currentTimeSec)}
-          onNext={() => nextTrack(false)}
-          onSeek={(sec) => requestSeek(sec)}
-          onSkipOffset={(delta) =>
-            requestSeek(Math.max(0, Math.min(durationSec || currentTimeSec + 30, currentTimeSec + delta)))
-          }
-          onToggleShuffle={toggleShuffle}
-          onCycleRepeat={cycleRepeat}
-        />
+        <div className="w-full max-w-[540px] mx-auto">
+          <MusicTransport
+            status={status}
+            isSpoken={isSpoken}
+            currentTimeSec={currentTimeSec}
+            durationSec={durationSec}
+            shuffle={shuffle}
+            repeat={repeat}
+            labels={{
+              play: pt.play,
+              pause: pt.pause,
+              previous: pt.previous,
+              next: pt.next,
+              shuffle: pt.shuffle,
+              repeat: pt.repeat,
+              mute: pt.mute,
+              unmute: pt.unmute,
+              toggleRemaining: pt.toggleRemaining,
+              rewind15: t.podcasts.rewind15,
+              forward30: t.podcasts.forward30,
+            }}
+            onTogglePlay={() => setPlaying(!isPlaying)}
+            onPrevious={() => previousTrack(currentTimeSec)}
+            onNext={() => nextTrack(false)}
+            onSeek={(sec) => requestSeek(sec)}
+            onSkipOffset={(delta) =>
+              requestSeek(Math.max(0, Math.min(durationSec || currentTimeSec + 30, currentTimeSec + delta)))
+            }
+            onToggleShuffle={toggleShuffle}
+            onCycleRepeat={cycleRepeat}
+          />
+        </div>
 
-        {/* Right: Context Panel, Queue, Telemetry, Volume, Drive/PiP, Expand */}
+        {/* Right: Decluttered primary controls + More popover + Expand + Close × */}
         <div className="flex items-center justify-end gap-1">
-          {currentView === 'music-lab' && (
-            <button
-              type="button"
-              onClick={() => setContextPanelOpen(!contextPanelOpen)}
-              aria-pressed={contextPanelOpen}
-              aria-label={pt.toggleContextPanel}
-              title={pt.toggleContextPanel}
-              className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
-                contextPanelOpen
-                  ? 'text-[var(--music-accent-strong)] bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
-                  : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
-              }`}
-            >
-              <Info size={16} />
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setNowPlayingOpen(true)}
-            aria-label={pt.tabQueue}
-            title={pt.tabQueue}
-            className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
-          >
-            <ListMusic size={16} />
-          </button>
-
           {!isSpoken && (
             <button
               type="button"
@@ -575,7 +586,7 @@ export const MusicPlayerBar: React.FC = () => {
               }
               aria-label={pt.tabLyrics}
               title={pt.tabLyrics}
-              className="hidden lg:flex w-9 h-9 rounded-full items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+              className="hidden md:flex w-8 h-8 rounded-full items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors"
             >
               <Mic2 size={15} />
             </button>
@@ -583,63 +594,34 @@ export const MusicPlayerBar: React.FC = () => {
 
           <button
             type="button"
+            onClick={() => setNowPlayingOpen(true)}
+            aria-label={pt.tabQueue}
+            title={pt.tabQueue}
+            className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors"
+          >
+            <ListMusic size={16} />
+          </button>
+
+          <button
+            type="button"
             onClick={() => window.dispatchEvent(new CustomEvent('imagex:music-toggle-devices'))}
             aria-label={t.connect.title}
             title={t.connect.title}
-            className={`hidden md:flex w-9 h-9 rounded-full items-center justify-center transition-colors ${
+            className={`hidden lg:flex w-8 h-8 rounded-full items-center justify-center transition-colors ${
               connectMode === 'remote_controlling'
                 ? 'text-[var(--music-accent-strong)] bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
-                : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
+                : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]'
             }`}
           >
             <Laptop2 size={16} />
           </button>
 
-          <button
-            type="button"
-            onClick={() => setSleepMenuOpen(true)}
-            aria-label={pt.sleepTimer}
-            title={pt.sleepTimer}
-            className={`hidden xl:flex w-9 h-9 rounded-full items-center justify-center transition-colors ${
-              sleepTimerMode !== 'off'
-                ? 'text-[var(--music-accent-strong)] bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
-                : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
-            }`}
-          >
-            <Timer size={16} />
-          </button>
-
-          {!isSpoken && (
-            <button
-              type="button"
-              onClick={() => window.dispatchEvent(new CustomEvent('imagex:music-open-eq'))}
-              aria-label={t.equalizer.title}
-              title={t.equalizer.title}
-              className="hidden xl:flex w-9 h-9 rounded-full items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
-            >
-              <SlidersHorizontal size={15} />
-            </button>
-          )}
-
-          {activeTelemetry && (
-            <button
-              type="button"
-              onClick={() => setShowTelemetry((v) => !v)}
-              aria-pressed={showTelemetry}
-              aria-label={t.discovery.menu.creditsTelemetry}
-              title={t.discovery.menu.creditsTelemetry}
-              className="hidden lg:flex px-2 py-1 rounded-full text-[10px] font-mono font-bold border border-[var(--tl-border,rgba(148,163,184,0.22))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
-            >
-              {activeTelemetry.saved_file?.is_lossless ? 'Lossless' : 'Info'}
-            </button>
-          )}
-
-          <div className="hidden md:flex items-center gap-1.5 px-1">
+          <div className="hidden md:flex items-center gap-1 px-1">
             <button
               type="button"
               onClick={toggleMute}
               aria-label={muted ? pt.unmute : pt.mute}
-              className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+              className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors"
             >
               {muted || volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
             </button>
@@ -655,36 +637,141 @@ export const MusicPlayerBar: React.FC = () => {
             />
           </div>
 
-          {supportsDocPip && (
+          {/* Compact More Controls Popover (Context, EQ, Sleep Timer, PiP, Telemetry) */}
+          <div ref={moreMenuRef} className="relative">
             <button
               type="button"
-              onClick={() => setPopoutOpen(true)}
-              aria-label={pt.popoutMiniPlayer}
-              title={pt.popoutMiniPlayer}
-              className="hidden lg:flex w-9 h-9 rounded-full items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+              onClick={() => setShowMoreMenu((v) => !v)}
+              aria-expanded={showMoreMenu}
+              aria-label={t.moreOptions}
+              title={t.moreOptions}
+              className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
+                showMoreMenu || contextPanelOpen || sleepTimerMode !== 'off'
+                  ? 'text-[var(--music-accent-strong)] bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
+                  : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]'
+              }`}
             >
-              <PictureInPicture2 size={16} />
+              <MoreHorizontal size={16} />
             </button>
-          )}
 
-          <button
-            type="button"
-            onClick={() => setDriveModeOpen(true)}
-            aria-label={pt.driveMode}
-            title={pt.driveMode}
-            className="md:hidden w-9 h-9 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
-          >
-            <Car size={16} />
-          </button>
+            {showMoreMenu && (
+              <div className="absolute right-0 bottom-11 w-52 rounded-xl bg-[var(--tl-surface-elevated,#151e30)] border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] shadow-2xl p-1.5 z-50 text-xs">
+                {currentView === 'music-lab' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextPanelOpen(!contextPanelOpen);
+                      setShowMoreMenu(false);
+                    }}
+                    className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                  >
+                    <Info size={14} className={contextPanelOpen ? 'text-[var(--music-accent-strong)]' : ''} />
+                    <span>{pt.toggleContextPanel}</span>
+                  </button>
+                )}
+                {!isSpoken && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      window.dispatchEvent(new CustomEvent('imagex:music-open-eq'));
+                      setShowMoreMenu(false);
+                    }}
+                    className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                  >
+                    <SlidersHorizontal size={14} />
+                    <span>{t.equalizer.title}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSleepMenuOpen(true);
+                    setShowMoreMenu(false);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                >
+                  <Timer size={14} className={sleepTimerMode !== 'off' ? 'text-[var(--music-accent-strong)]' : ''} />
+                  <span>{pt.sleepTimer}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.dispatchEvent(new CustomEvent('imagex:music-toggle-devices'));
+                    setShowMoreMenu(false);
+                  }}
+                  className="lg:hidden w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                >
+                  <Laptop2 size={14} />
+                  <span>{t.connect.title}</span>
+                </button>
+                {supportsDocPip && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPopoutOpen(true);
+                      setShowMoreMenu(false);
+                    }}
+                    className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                  >
+                    <PictureInPicture2 size={14} />
+                    <span>{pt.popoutMiniPlayer}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDriveModeOpen(true);
+                    setShowMoreMenu(false);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                >
+                  <Car size={14} />
+                  <span>{pt.driveMode}</span>
+                </button>
+                {activeTelemetry && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowTelemetry((v) => !v);
+                      setShowMoreMenu(false);
+                    }}
+                    className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                  >
+                    <Info size={14} />
+                    <span>
+                      {t.discovery.menu.creditsTelemetry}
+                      {activeTelemetry.saved_file?.is_lossless ? ' (Lossless)' : ''}
+                    </span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
 
           <button
             type="button"
             onClick={() => setNowPlayingOpen(true)}
             aria-label={pt.expandNowPlaying}
             title={pt.expandNowPlaying}
-            className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+            className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors"
           >
-            <Maximize2 size={16} />
+            <Maximize2 size={15} />
+          </button>
+
+          <span className="w-px h-5 bg-[var(--tl-border,rgba(148,163,184,0.22))] mx-0.5" aria-hidden="true" />
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowMoreMenu(false);
+              setShowTelemetry(false);
+              dismissPlayer();
+            }}
+            aria-label={labT.closePlayer}
+            title={labT.closePlayer}
+            className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+          >
+            <X size={16} />
           </button>
         </div>
       </div>

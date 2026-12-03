@@ -51,6 +51,7 @@ export const MusicImports: React.FC<MusicImportsProps> = ({
   const createPlaylist = useMusicStore((s) => s.createPlaylist);
   const upsertRecordingLocal = useMusicStore((s) => s.upsertRecordingLocal);
   const addToPlaylist = useMusicStore((s) => s.addToPlaylist);
+  const bulkImportPlaylistTracks = useMusicStore((s) => s.bulkImportPlaylistTracks);
   const upsertPodcastShowLocal = useMusicStore((s) => s.upsertPodcastShowLocal);
   const upsertPodcastEpisodesLocal = useMusicStore((s) => s.upsertPodcastEpisodesLocal);
   const togglePodcastSubscription = useMusicStore((s) => s.togglePodcastSubscription);
@@ -61,6 +62,7 @@ export const MusicImports: React.FC<MusicImportsProps> = ({
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [startingJob, setStartingJob] = useState(false);
   const [activeJob, setActiveJob] = useState<MusicImportJobResponse | null>(null);
+  const [createdPlaylistId, setCreatedPlaylistId] = useState<string | null>(null);
   const [reviewEntry, setReviewEntry] = useState<MusicImportJobEntry | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [localSuccessMsg, setLocalSuccessMsg] = useState<string | null>(null);
@@ -139,52 +141,96 @@ export const MusicImports: React.FC<MusicImportsProps> = ({
     if (!preview || startingJob) return;
     setStartingJob(true);
     setErrorMsg(null);
+    setCreatedPlaylistId(null);
     try {
       const requestId = `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
       const started = await startMusicImportApi(preview.preview_id, requestId);
-      const job = await getMusicImportJobApi(started.job_id);
-      setActiveJob(job);
 
-      // Immediately create ONE personal playlist in IDB & persist import_link
-      const pl = await createPlaylist(job.title || preview.title, `Imported from ${job.provider}`);
+      // Fetch ALL paginated batches from the import job (supports 100+, 300+, 1000+ tracks!)
+      const firstPage = await getMusicImportJobApi(started.job_id, null, 200);
+      const allEntries: MusicImportJobEntry[] = [...firstPage.items];
+      let nextCursor = firstPage.next_cursor;
+      let pageGuard = 0;
+      while (nextCursor && pageGuard < 30) {
+        pageGuard += 1;
+        const nextPage = await getMusicImportJobApi(started.job_id, nextCursor, 200);
+        if (!nextPage.items.length) break;
+        allEntries.push(...nextPage.items);
+        nextCursor = nextPage.next_cursor;
+      }
+      allEntries.sort((a, b) => a.position - b.position);
+
+      const fullJob: MusicImportJobResponse = {
+        ...firstPage,
+        items: allEntries,
+        next_cursor: null,
+      };
+      setActiveJob(fullJob);
+
+      const playlistDescription =
+        (fullJob.description || preview.description || '').trim();
+      const playlistCoverUrl =
+        fullJob.cover_url ||
+        preview.cover_url ||
+        allEntries.find((e) => typeof e.metadata?.cover_url === 'string' && e.metadata.cover_url)?.metadata?.cover_url ||
+        null;
+
+      // Create ONE personal playlist with exact title, description, and cover_url
+      const pl = await createPlaylist(
+        fullJob.title || preview.title,
+        playlistDescription,
+        typeof playlistCoverUrl === 'string' ? playlistCoverUrl : null,
+      );
+      setCreatedPlaylistId(pl.playlist_id);
+
       await putImportLink({
         import_id: started.import_id,
         job_id: started.job_id,
         playlist_id: pl.playlist_id,
-        provider: job.provider,
+        provider: fullJob.provider,
         source_url: lastPreviewUrl,
-        last_cursor: job.next_cursor,
-        revision: job.revision,
-        state: job.state,
+        last_cursor: null,
+        revision: fullJob.revision,
+        state: fullJob.state,
         updated_at: Date.now(),
       });
 
-      for (const entry of job.items) {
-        if (entry.match_status === 'matched' && entry.selected_ref) {
-          const recId =
-            entry.selected_ref.provider === 'device'
-              ? entry.selected_ref.id
-              : `rec:${entry.selected_ref.provider}:${entry.selected_ref.id}`;
-          await upsertRecordingLocal({
-            recording_id: recId,
-            track_id: null,
-            title: String(entry.metadata.title || recId),
-            version_tag: (entry.metadata.version_tag as string | null) ?? null,
-            recording_type: 'unknown',
-            track_artists: Array.isArray(entry.metadata.artists) ? entry.metadata.artists : [],
-            featuring_artists: [],
-            duration_ms: typeof entry.metadata.duration_ms === 'number' ? entry.metadata.duration_ms : null,
-            recording_year: null,
-            isrc: null,
-            source_ref:
-              entry.selected_ref.provider === 'youtube_music'
-                ? { provider: 'youtube', external_id: entry.selected_ref.id, source_url: null }
-                : null,
-            manual_override_fields: [],
-          });
-          await addToPlaylist(pl.playlist_id, recId, null);
-        }
+      // Persist EVERY track in exact sequential order (1..N) with its cover_url & playable source_ref
+      const recordingsToUpsert = [];
+      const orderedRefs: Array<{ recording_id: string; release_id: string | null }> = [];
+      for (const entry of allEntries) {
+        if (entry.kind === 'unavailable') continue;
+        const selected = entry.selected_ref;
+        const recId = selected
+          ? selected.provider === 'device'
+            ? selected.id
+            : `rec:${selected.provider}:${selected.id}`
+          : `rec:import:${pl.playlist_id}:${entry.position}`;
+        const metaCover =
+          typeof entry.metadata.cover_url === 'string' && entry.metadata.cover_url
+            ? entry.metadata.cover_url
+            : null;
+        recordingsToUpsert.push({
+          recording_id: recId,
+          track_id: null,
+          title: String(entry.metadata.title || recId),
+          version_tag: (entry.metadata.version_tag as string | null) ?? null,
+          recording_type: 'unknown' as const,
+          track_artists: Array.isArray(entry.metadata.artists) ? entry.metadata.artists : [],
+          featuring_artists: [],
+          duration_ms: typeof entry.metadata.duration_ms === 'number' ? entry.metadata.duration_ms : null,
+          recording_year: null,
+          isrc: null,
+          source_ref:
+            selected?.provider === 'youtube_music'
+              ? { provider: 'youtube', external_id: selected.id, source_url: null }
+              : null,
+          cover_url: metaCover,
+          manual_override_fields: [],
+        });
+        orderedRefs.push({ recording_id: recId, release_id: null });
       }
+      await bulkImportPlaylistTracks(pl.playlist_id, recordingsToUpsert, orderedRefs);
       setPreview(null);
     } catch {
       setErrorMsg(t.states.errorDesc);
@@ -327,6 +373,24 @@ export const MusicImports: React.FC<MusicImportsProps> = ({
         <div className="flex items-center gap-2.5 p-3.5 rounded-xl bg-emerald-500/12 border border-emerald-400/30 text-xs font-semibold text-emerald-200">
           <CheckCircle2 size={16} className="shrink-0" />
           <span>{localSuccessMsg}</span>
+        </div>
+      )}
+
+      {createdPlaylistId && activeJob && (
+        <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-emerald-500/12 border border-emerald-400/35">
+          <div className="flex items-center gap-2.5 text-sm font-bold text-emerald-200 min-w-0">
+            <CheckCircle2 size={18} className="shrink-0" />
+            <span className="truncate">
+              {activeJob.title} ({activeJob.items.length})
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate({ screen: 'playlist', scope: 'device', id: createdPlaylistId })}
+            className="min-h-[40px] px-4 rounded-full text-xs font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] shrink-0"
+          >
+            {language === 'pt-BR' ? 'Abrir playlist na biblioteca' : 'Open playlist in library'}
+          </button>
         </div>
       )}
 

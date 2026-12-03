@@ -327,14 +327,18 @@ export interface MusicImportPreviewItem {
   title: string;
   version_tag?: string | null;
   artists?: string[];
+  album?: string | null;
   duration_ms?: number | null;
   video_id?: string | null;
+  cover_url?: string | null;
 }
 
 export interface MusicImportPreviewResponse {
   preview_id: string;
   provider: 'spotify' | 'youtube_music';
   title: string;
+  description?: string | null;
+  cover_url?: string | null;
   total_hint: number | null;
   items: MusicImportPreviewItem[];
   access: 'public' | 'partial' | 'unavailable';
@@ -375,6 +379,8 @@ export interface MusicImportJobResponse {
   import_id: string;
   provider: string;
   title: string;
+  description?: string | null;
+  cover_url?: string | null;
   state: string;
   revision: number;
   seen: number;
@@ -407,8 +413,12 @@ export function startMusicImportApi(
 export function getMusicImportJobApi(
   jobId: string,
   cursor?: string | null,
+  limit?: number,
 ): Promise<MusicImportJobResponse> {
-  const qs = cursor ? `?cursor=${encodeURIComponent(cursor)}` : '';
+  const params = new URLSearchParams();
+  if (cursor) params.set('cursor', cursor);
+  if (limit) params.set('limit', String(limit));
+  const qs = params.toString() ? `?${params.toString()}` : '';
   return apiJson(`/imports/${encodeURIComponent(jobId)}${qs}`);
 }
 

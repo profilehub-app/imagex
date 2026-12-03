@@ -67,6 +67,7 @@ export const MusicCollaboratorsDialog: React.FC<MusicCollaboratorsDialogProps> =
   const ct = t.collab;
 
   const deviceLabel = useMusicPreferencesStore((s) => s.deviceLabel) || 'IMAGEX Owner';
+  const collaborationMeta = useMusicStore((s) => s.collaborationMeta);
   const saveCollaborationMeta = useMusicStore((s) => s.saveCollaborationMeta);
 
   const [state, setState] = useState<CollabPlaylistState | null>(null);
@@ -75,15 +76,24 @@ export const MusicCollaboratorsDialog: React.FC<MusicCollaboratorsDialogProps> =
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const isLocalCollabEnabled = Boolean(
+    playlist && collaborationMeta[playlist.playlist_id]?.enabled,
+  );
+
   useEffect(() => {
     if (!open || !playlist) return;
-    setLoading(true);
     setErrorMsg(null);
+    if (!isLocalCollabEnabled) {
+      setState(null);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
     void getCollabPlaylistApi(playlist.playlist_id)
       .then((res) => setState(res))
       .catch(() => setState(null))
       .finally(() => setLoading(false));
-  }, [open, playlist]);
+  }, [open, playlist, isLocalCollabEnabled]);
 
   if (!playlist) return null;
 

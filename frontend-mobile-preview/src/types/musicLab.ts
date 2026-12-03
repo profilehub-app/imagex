@@ -55,6 +55,7 @@ export interface MusicRecording {
   recording_year: number | null;
   isrc: string | null;
   source_ref: MusicSourceRef | null;
+  cover_url?: string | null;
   manual_override_fields: string[];
 }
 
@@ -147,6 +148,7 @@ export interface MusicUserPlaylist {
   name: string;
   description: string;
   cover_blob_key: string | null;
+  cover_url?: string | null;
   created_at: number;
   updated_at: number;
   entries: MusicPlaylistEntry[];

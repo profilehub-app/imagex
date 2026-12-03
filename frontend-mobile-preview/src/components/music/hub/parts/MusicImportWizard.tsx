@@ -4,9 +4,10 @@
  */
 
 import React, { useRef, useState } from 'react';
-import { AlertTriangle, FileAudio, Link2, Music, Upload } from 'lucide-react';
+import { AlertTriangle, FileAudio, Link2, Upload } from 'lucide-react';
 import type { MusicImportPreviewResponse } from '../../../../services/musicApi';
 import { isRssFeedUrl } from '../../../../services/musicCatalogApi';
+import { MusicCoverMosaic } from './MusicCoverMosaic';
 
 export interface MusicImportWizardProps {
   initialUrl?: string;
@@ -108,7 +109,7 @@ export const MusicImportWizard: React.FC<MusicImportWizardProps> = ({
                 value={urlInput}
                 onChange={(e) => setUrlInput(e.target.value)}
                 placeholder={labels.linkPlaceholder}
-                className="w-full h-12 px-4 rounded-xl bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] text-base text-[var(--tl-text-primary,#f1f5f9)] focus:outline-none focus:border-[var(--tl-accent,#38bdf8)]"
+                className={`w-full h-12 pl-4 ${detectedBadge ? 'pr-44' : 'pr-4'} rounded-xl bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] text-base text-[var(--tl-text-primary,#f1f5f9)] focus:outline-none focus:border-[var(--tl-accent,#38bdf8)]`}
               />
               {detectedBadge && (
                 <span className="absolute right-2.5 top-1/2 -translate-y-1/2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-[var(--tl-accent-soft,rgba(56,189,248,0.18))] text-[var(--music-accent-strong)]">
@@ -135,18 +136,41 @@ export const MusicImportWizard: React.FC<MusicImportWizardProps> = ({
           {preview && (
             <div className="rounded-2xl p-4 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.75))] border border-[var(--tl-border,rgba(148,163,184,0.18))] space-y-4">
               <div className="flex items-start justify-between gap-3">
-                <div>
-                  <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-[var(--tl-accent-soft,rgba(56,189,248,0.18))] text-[var(--music-accent-strong)] mb-1">
-                    {preview.provider === 'spotify' ? labels.providerSpotify : labels.providerYoutube}
-                  </span>
-                  <h3 className="text-base font-extrabold text-[var(--tl-text-primary,#f1f5f9)]">
-                    {preview.title}
-                  </h3>
-                  <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)]">
-                    {labels.destinationLabel}
-                  </p>
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="w-16 h-16 rounded-xl overflow-hidden shrink-0">
+                    <MusicCoverMosaic
+                      covers={
+                        preview.cover_url
+                          ? [preview.cover_url]
+                          : preview.items
+                              .map((it) => it.cover_url)
+                              .filter((u): u is string => Boolean(u))
+                              .slice(0, 4)
+                      }
+                      alt={preview.title}
+                      sizeClass="w-16 h-16"
+                      roundedClass="rounded-xl"
+                      iconSize={22}
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-[var(--tl-accent-soft,rgba(56,189,248,0.18))] text-[var(--music-accent-strong)] mb-1">
+                      {preview.provider === 'spotify' ? labels.providerSpotify : labels.providerYoutube}
+                    </span>
+                    <h3 className="text-base font-extrabold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                      {preview.title}
+                    </h3>
+                    {preview.description && (
+                      <p className="text-xs text-[var(--tl-text-secondary,#cbd5e1)] line-clamp-2 mt-0.5">
+                        {preview.description}
+                      </p>
+                    )}
+                    <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] mt-0.5">
+                      {labels.destinationLabel}
+                    </p>
+                  </div>
                 </div>
-                <span className="text-xs font-mono font-bold text-[var(--tl-text-secondary,#cbd5e1)]">
+                <span className="text-xs font-mono font-bold text-[var(--tl-text-secondary,#cbd5e1)] shrink-0">
                   {preview.items.length}
                   {preview.total_hint && preview.total_hint > preview.items.length
                     ? ` / ${preview.total_hint}`
@@ -162,14 +186,22 @@ export const MusicImportWizard: React.FC<MusicImportWizardProps> = ({
                 </div>
               )}
 
-              {/* Ordered preview rows (first 8) */}
-              <div className="max-h-52 overflow-y-auto space-y-1 border-y border-[var(--tl-border,rgba(148,163,184,0.12))] py-2">
-                {preview.items.slice(0, 10).map((item) => (
+              {/* Ordered preview rows (first 12 with track cover art) */}
+              <div className="max-h-60 overflow-y-auto space-y-1 border-y border-[var(--tl-border,rgba(148,163,184,0.12))] py-2">
+                {preview.items.slice(0, 12).map((item) => (
                   <div key={`${item.origin_entry_id}-${item.position}`} className="flex items-center gap-2.5 text-xs py-1">
-                    <span className="w-6 text-right font-mono text-[var(--tl-text-secondary,#94a3b8)]">
+                    <span className="w-6 text-right font-mono text-[var(--tl-text-secondary,#94a3b8)] shrink-0">
                       {item.position}
                     </span>
-                    <Music size={12} className="text-[var(--tl-text-secondary,#94a3b8)] shrink-0" />
+                    <div className="w-7 h-7 rounded overflow-hidden shrink-0">
+                      <MusicCoverMosaic
+                        covers={item.cover_url ? [item.cover_url] : []}
+                        alt={item.title}
+                        sizeClass="w-7 h-7"
+                        roundedClass="rounded"
+                        iconSize={12}
+                      />
+                    </div>
                     <span className="font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
                       {item.title}
                     </span>

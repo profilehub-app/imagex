@@ -25,6 +25,27 @@ export interface MusicCollectionProps {
   onLanAuthRequired?: () => void;
 }
 
+function humanizeCollectionId(collectionId: string, locale: 'pt-BR' | 'en-US'): string {
+  const known: Record<string, [string, string]> = {
+    new_releases: ['Novos lançamentos', 'New releases'],
+    charts: ['Paradas e em alta', 'Charts & trending'],
+    local_releases: ['Álbuns na sua biblioteca', 'Albums in your library'],
+    local_tracks: ['Em alta na sua biblioteca', 'Trending in your library'],
+    local_playlists: ['Suas playlists', 'Your playlists'],
+    canonical_moods: ['Momentos e gêneros', 'Moods & genres'],
+  };
+  if (known[collectionId]) {
+    return locale === 'pt-BR' ? known[collectionId][0] : known[collectionId][1];
+  }
+  const stripped = collectionId
+    .replace(/^ytm_/, '')
+    .replace(/_[a-f0-9]{8}$/i, '')
+    .replace(/_/g, ' ')
+    .trim();
+  if (!stripped) return collectionId;
+  return stripped.charAt(0).toUpperCase() + stripped.slice(1);
+}
+
 export const MusicCollection: React.FC<MusicCollectionProps> = ({
   provider = 'youtube_music',
   scope = 'remote',
@@ -41,12 +62,13 @@ export const MusicCollection: React.FC<MusicCollectionProps> = ({
   const store = useMusicStore();
   const [items, setItems] = useState<Item[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [title, setTitle] = useState(collectionId);
+  const [title, setTitle] = useState(() => humanizeCollectionId(collectionId, language));
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (scope === 'device' || collectionId.startsWith('local_')) {
+    setTitle(humanizeCollectionId(collectionId, language));
+    if (scope === 'device' && !collectionId.startsWith('local_')) {
       const home = composeMusicHome({
         locale: language,
         listeningHistory: store.listeningHistory,
@@ -60,7 +82,7 @@ export const MusicCollection: React.FC<MusicCollectionProps> = ({
       });
       const match = home.shelves.find((s) => s.id === collectionId);
       setItems(match?.items || []);
-      setTitle(match?.title || collectionId);
+      setTitle(match?.title || humanizeCollectionId(collectionId, language));
       setNextCursor(null);
       return;
     }
@@ -131,6 +153,8 @@ export const MusicCollection: React.FC<MusicCollectionProps> = ({
       onNavigate({ screen: 'artist', scope: isDev ? 'device' : 'remote', provider: isDev ? undefined : item.ref.provider, id: item.ref.id });
     } else if (item.ref.kind === 'playlist') {
       onNavigate({ screen: 'playlist', scope: isDev ? 'device' : 'remote', provider: isDev ? undefined : item.ref.provider, id: item.ref.id });
+    } else if (item.ref.kind === 'podcast') {
+      onNavigate({ screen: 'podcast', provider: item.ref.provider, id: item.ref.id });
     }
   };
 

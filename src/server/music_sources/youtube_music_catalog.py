@@ -10,6 +10,7 @@ from collections import OrderedDict
 import hashlib
 import io
 import ipaddress
+import os
 import re
 import socket
 from typing import Any, Callable
@@ -65,6 +66,18 @@ from ..music_catalog_models import (
 )
 from ..music_library import MusicLibrary
 from .youtube import PlaylistLinkError, YouTubePreviewError, public_playlist_preview
+from .ytmusic_innertube import (
+    fetch_innertube_album,
+    fetch_innertube_artist,
+    fetch_innertube_charts,
+    fetch_innertube_explore,
+    fetch_innertube_home,
+    fetch_innertube_mood_playlists,
+    fetch_innertube_new_releases,
+    fetch_innertube_playlist,
+    fetch_innertube_radio,
+    fetch_innertube_search,
+)
 
 PROVIDER_ID = "youtube_music"
 PROVIDER_LABEL = "YouTube Music"
@@ -85,9 +98,27 @@ CANONICAL_MOODS: tuple[tuple[str, str, str], ...] = (
 )
 CANONICAL_MOOD_SLUGS = frozenset(slug for slug, _, _ in CANONICAL_MOODS)
 
+EXTENDED_GENRE_MOODS: tuple[tuple[str, str, str], ...] = (
+    ("sertanejo", "Sertanejo", "Sertanejo"),
+    ("funk_brasil", "Funk Brasil", "Brazilian Funk"),
+    ("electronic", "Eletrônica", "Electronic"),
+    ("indie", "Indie", "Indie"),
+    ("rnb_soul", "R&B & Soul", "R&B & Soul"),
+    ("jazz", "Jazz", "Jazz"),
+    ("classical", "Clássica", "Classical"),
+    ("lofi", "Lo-Fi", "Lo-Fi"),
+    ("metal", "Metal", "Metal"),
+    ("kpop", "K-Pop", "K-Pop"),
+    ("latin", "Latina", "Latin"),
+    ("acoustic", "Acústico", "Acoustic"),
+)
+ALL_MOOD_SLUGS = CANONICAL_MOOD_SLUGS | frozenset(slug for slug, _, _ in EXTENDED_GENRE_MOODS)
+
 MAX_EDITORIAL_ART_BYTES = 2 * 1024 * 1024  # 2 MiB (§5)
 MAX_EDITORIAL_ART_PIXELS = 8_000_000  # 8 MP (§5)
-_MAX_ART_REGISTRY = 512
+_MAX_ART_REGISTRY = 2048
+_MAX_SHELF_REGISTRY = 128
+_MAX_ARTIST_NAME_CACHE = 512
 _MAX_REDIRECT_HOPS = 5
 
 _ALLOWED_ART_HOSTS = frozenset({
@@ -95,6 +126,7 @@ _ALLOWED_ART_HOSTS = frozenset({
     "yt3.ggpht.com",
     "yt3.googleusercontent.com",
     "music.youtube.com",
+    "i.ytimg.com",
 })
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _HEX32_RE = re.compile(r"^[a-f0-9]{32}$")
@@ -221,13 +253,21 @@ class YoutubeMusicCatalogProvider:
         search_extractor: Callable[[str, int], list[dict[str, Any]]] | None = None,
         remote_editorial_fetcher: Callable[[str, Ctx], list[Shelf] | None] | None = None,
         art_http_client_factory: Callable[[], httpx.AsyncClient] | None = None,
+        enable_live_remote: bool | None = None,
     ) -> None:
         self._library_factory = library_factory
+        self._custom_playlist_preview = (
+            playlist_preview_fn is not None and playlist_preview_fn is not public_playlist_preview
+        )
         self._playlist_preview_fn = playlist_preview_fn or public_playlist_preview
+        self._custom_search_extractor = search_extractor is not None
         self._search_extractor = search_extractor or _default_ytdlp_search
         self._remote_editorial_fetcher = remote_editorial_fetcher
         self._art_http_client_factory = art_http_client_factory
+        self._enable_live_remote = enable_live_remote
         self._art_registry: OrderedDict[str, tuple[str, str]] = OrderedDict()  # art_id -> (url, role)
+        self._remote_shelves: OrderedDict[str, Shelf] = OrderedDict()
+        self._artist_name_by_id: OrderedDict[str, str] = OrderedDict()
 
         self.descriptor = Descriptor(
             provider=PROVIDER_ID,
@@ -246,10 +286,30 @@ class YoutubeMusicCatalogProvider:
             filters=["all", "songs", "albums", "artists", "playlists"],
         )
 
+    def _live_remote_enabled(self) -> bool:
+        if self._enable_live_remote is not None:
+            return self._enable_live_remote
+        return os.getenv("IMAGEX_MUSIC_DISABLE_LIVE_CATALOG") != "1"
+
+    def _remember_shelves(self, shelves: list[Shelf]) -> None:
+        for shelf in shelves:
+            self._remote_shelves[shelf.id] = shelf
+            self._remote_shelves.move_to_end(shelf.id)
+        while len(self._remote_shelves) > _MAX_SHELF_REGISTRY:
+            self._remote_shelves.popitem(last=False)
+
+    def _remember_artist(self, artist_id: str, name: str) -> None:
+        if not artist_id or not name:
+            return
+        self._artist_name_by_id[artist_id] = name.strip()
+        self._artist_name_by_id.move_to_end(artist_id)
+        while len(self._artist_name_by_id) > _MAX_ARTIST_NAME_CACHE:
+            self._artist_name_by_id.popitem(last=False)
+
     # ── Editorial Art Registry & Safe Proxy ──────────────────────────────────
 
     def register_editorial_art(self, url: str, role: str = "portrait") -> str | None:
-        if role not in ("portrait", "banner"):
+        if role not in ("cover", "portrait", "banner"):
             return None
         try:
             parts = urlsplit((url or "").strip())
@@ -258,14 +318,44 @@ class YoutubeMusicCatalogProvider:
         except Exception:
             return None
         art_id = f"ea_{hashlib.sha256(f'{role}|{url}'.encode('utf-8')).hexdigest()[:20]}"
+        is_new = art_id not in self._art_registry
         self._art_registry[art_id] = (url, role)
         self._art_registry.move_to_end(art_id)
         while len(self._art_registry) > _MAX_ART_REGISTRY:
             self._art_registry.popitem(last=False)
+        if is_new:
+            try:
+                self._library_factory().set_catalog_alias("youtube_music_art", "art", art_id, f"{role}|{url}")
+            except Exception:
+                pass
         return art_id
+
+    def _register_art_obj(self, url: str, role: str, width: int, height: int) -> Art | None:
+        art_id = self.register_editorial_art(url, role=role)
+        if not art_id:
+            return None
+        return Art(
+            path=f"/api/music/catalog/v1/{PROVIDER_ID}/art/{art_id}",
+            role=role,  # type: ignore[arg-type]
+            width=max(1, width),
+            height=max(1, height),
+        )
 
     async def fetch_editorial_art(self, art_id: str) -> tuple[bytes, str]:
         entry = self._art_registry.get(art_id)
+        if entry is None:
+            try:
+                persisted = await run_in_threadpool(
+                    self._library_factory().get_catalog_alias, "youtube_music_art", "art", art_id
+                )
+                if persisted and "|" in persisted:
+                    p_role, p_url = persisted.split("|", 1)
+                    if p_role in ("cover", "portrait", "banner") and p_url.startswith("https://"):
+                        entry = (p_url, p_role)
+                        self._art_registry[art_id] = entry
+                        self._art_registry.move_to_end(art_id)
+            except Exception:
+                entry = None
         if entry is None:
             raise CatalogNotFoundError("catalog_not_found")
         current_url, _ = entry
@@ -347,6 +437,22 @@ class YoutubeMusicCatalogProvider:
             explicit=None,
         )
 
+    def _build_local_cover_maps(self, releases: list[Any]) -> tuple[dict[str, Art], dict[str, Art]]:
+        by_track_id: dict[str, Art] = {}
+        by_album_title: dict[str, Art] = {}
+        for rel in releases:
+            art = self._cover_to_art(rel.cover_art)
+            if art is None:
+                continue
+            alb_key = (rel.album_title or "").strip().casefold()
+            if alb_key and alb_key not in by_album_title:
+                by_album_title[alb_key] = art
+            for rt in rel.tracks or []:
+                rec = getattr(rt, "recording", None)
+                if rec and getattr(rec, "track_id", None):
+                    by_track_id[str(rec.track_id)] = art
+        return by_track_id, by_album_title
+
     def _local_library_shelves(self, ctx: Ctx) -> list[Shelf]:
         lib = self._library_factory()
         cat = lib.catalogue()
@@ -354,6 +460,7 @@ class YoutubeMusicCatalogProvider:
 
         # Verified releases
         releases = lib.list_release_editions()
+        by_track_id, by_album_title = self._build_local_cover_maps(releases)
         if releases:
             album_items: list[Item] = [self._release_to_album(rel) for rel in releases[:20]]
             shelves.append(
@@ -368,11 +475,16 @@ class YoutubeMusicCatalogProvider:
 
         tracks = cat.get("tracks") or []
         if tracks:
-            song_items: list[Item] = [self._local_track_to_song(t) for t in tracks[:20]]
+            song_items: list[Item] = []
+            for t in tracks[:20]:
+                tid = str(t.get("id") or "")
+                alb_key = str(t.get("album") or "").strip().casefold()
+                cover = by_track_id.get(tid) or (by_album_title.get(alb_key) if alb_key else None)
+                song_items.append(self._local_track_to_song(t, cover_art=cover))
             shelves.append(
                 Shelf(
                     id="local_tracks",
-                    title="Em alta na sua biblioteca" if ctx.locale == "pt-BR" else "Trending in your library",
+                    title="Na sua biblioteca" if ctx.locale == "pt-BR" else "In your library",
                     eyebrow="LOCAL",
                     items=song_items,
                     has_more=len(tracks) > 20,
@@ -438,6 +550,18 @@ class YoutubeMusicCatalogProvider:
             except Exception:
                 partial = True
                 issues.append(Issue(section="editorial_remote", code="catalog_provider_unavailable", retryable=True))
+        elif self._live_remote_enabled():
+            try:
+                fetched = await fetch_innertube_home(ctx, self._register_art_obj, self._remember_artist)
+                if fetched:
+                    remote_shelves = list(fetched)
+                    self._remember_shelves(remote_shelves)
+                else:
+                    partial = True
+                    issues.append(Issue(section="editorial_remote", code="catalog_provider_unavailable", retryable=True))
+            except Exception:
+                partial = True
+                issues.append(Issue(section="editorial_remote", code="catalog_provider_unavailable", retryable=True))
         else:
             # Anonymous editorial fallback (§9.4)
             partial = True
@@ -445,7 +569,7 @@ class YoutubeMusicCatalogProvider:
 
         return Result[Feed](
             schema_version=1,
-            data=Feed(items=[*local_shelves, *remote_shelves], next_cursor=None),
+            data=Feed(items=[*remote_shelves, *local_shelves] if remote_shelves else local_shelves, next_cursor=None),
             partial=partial,
             issues=issues,
             fetched_at=utc_rfc3339_now(),
@@ -470,13 +594,28 @@ class YoutubeMusicCatalogProvider:
             except Exception:
                 partial = True
                 issues.append(Issue(section="editorial_remote", code="catalog_provider_unavailable", retryable=True))
+        elif self._live_remote_enabled():
+            try:
+                fetched = await fetch_innertube_explore(ctx, self._register_art_obj, self._remember_artist)
+                if fetched:
+                    remote_shelves = list(fetched)
+                    self._remember_shelves(remote_shelves)
+                else:
+                    partial = True
+                    issues.append(Issue(section="editorial_remote", code="catalog_provider_unavailable", retryable=True))
+            except Exception:
+                partial = True
+                issues.append(Issue(section="editorial_remote", code="catalog_provider_unavailable", retryable=True))
         else:
             partial = True
             issues.append(Issue(section="editorial_remote", code="catalog_provider_unavailable", retryable=True))
 
         return Result[Feed](
             schema_version=1,
-            data=Feed(items=[*local_shelves, moods_shelf, *remote_shelves], next_cursor=None),
+            data=Feed(
+                items=[moods_shelf, *remote_shelves] if remote_shelves else [*local_shelves, moods_shelf],
+                next_cursor=None,
+            ),
             partial=partial,
             issues=issues,
             fetched_at=utc_rfc3339_now(),
@@ -484,6 +623,24 @@ class YoutubeMusicCatalogProvider:
         )
 
     async def collection(self, ctx: Ctx, id: str, page: PageSpec) -> Result[Page[Item]]:
+        if id == "new_releases" and self._live_remote_enabled():
+            try:
+                live_releases = await fetch_innertube_new_releases(
+                    ctx, page.limit, self._register_art_obj, self._remember_artist
+                )
+                if live_releases:
+                    return Result[Page[Item]](data=Page[Item](items=live_releases, next_cursor=None))
+            except Exception:
+                pass
+        if id == "charts" and self._live_remote_enabled():
+            try:
+                live_charts = await fetch_innertube_charts(
+                    ctx, page.limit, self._register_art_obj, self._remember_artist
+                )
+                if live_charts:
+                    return Result[Page[Item]](data=Page[Item](items=live_charts, next_cursor=None))
+            except Exception:
+                pass
         shelves = await run_in_threadpool(self._local_library_shelves, ctx)
         for shelf in shelves:
             if shelf.id == id:
@@ -493,30 +650,54 @@ class YoutubeMusicCatalogProvider:
         if id == "canonical_moods":
             shelf = self._canonical_moods_shelf(ctx)
             return Result[Page[Item]](data=Page[Item](items=shelf.items[: page.limit], next_cursor=None))
+        cached_remote = self._remote_shelves.get(id)
+        if cached_remote is not None:
+            return Result[Page[Item]](
+                data=Page[Item](items=cached_remote.items[: page.limit], next_cursor=None),
+            )
         raise CatalogNotFoundError("catalog_not_found")
 
     async def mood(self, ctx: Ctx, id: str, page: PageSpec) -> Result[Page[Playlist]]:
         slug = id.strip().lower()
-        if slug not in CANONICAL_MOOD_SLUGS:
+        if slug not in ALL_MOOD_SLUGS:
             raise CatalogNotFoundError("catalog_not_found")
         lib = self._library_factory()
         cat = await run_in_threadpool(lib.catalogue)
         matched_playlists: list[Playlist] = []
+        seen_ids: set[str] = set()
         for pl in cat.get("playlists") or []:
             if slug in str(pl.get("name", "")).lower():
+                pid = str(pl["id"])
+                seen_ids.add(pid)
                 matched_playlists.append(
                     Playlist(
-                        ref=PlaylistRef(provider=PROVIDER_ID, id=str(pl["id"])),
+                        ref=PlaylistRef(provider=PROVIDER_ID, id=pid),
                         title=str(pl["name"]),
                         owner_name="IMAGEX",
                     )
                 )
+        issues: list[Issue] = []
+        partial = False
+        if self._live_remote_enabled():
+            try:
+                remote_pls = await fetch_innertube_mood_playlists(
+                    ctx, slug, page.limit, self._register_art_obj, self._remember_artist
+                )
+                for rpl in remote_pls:
+                    if rpl.ref.id not in seen_ids:
+                        seen_ids.add(rpl.ref.id)
+                        matched_playlists.append(rpl)
+            except Exception:
+                partial = True
+                issues.append(Issue(section="editorial_remote", code="catalog_provider_unavailable", retryable=True))
+        if not matched_playlists:
+            partial = True
+            if not issues:
+                issues.append(Issue(section="editorial_remote", code="catalog_provider_unavailable", retryable=True))
         return Result[Page[Playlist]](
             data=Page[Playlist](items=matched_playlists[: page.limit], next_cursor=None),
-            partial=True if not matched_playlists else False,
-            issues=[Issue(section="editorial_remote", code="catalog_provider_unavailable", retryable=True)]
-            if not matched_playlists
-            else [],
+            partial=partial,
+            issues=issues,
         )
 
     async def search(self, ctx: Ctx, q: str, filter: Filter, page: PageSpec) -> Result[Search]:
@@ -574,62 +755,75 @@ class YoutubeMusicCatalogProvider:
                         seen_keys.add(pe.ref.key())
                         items.append(pe)
 
-        # 2. Anonymous remote YouTube Music search (when songs/all requested)
-        if filter in ("all", "songs"):
+        # 2. Anonymous remote YouTube Music search
+        if self._custom_search_extractor:
+            if filter in ("all", "songs"):
+                try:
+                    raw_candidates = await run_in_threadpool(self._search_extractor, q, min(page.limit, 20))
+                    for raw in raw_candidates:
+                        vid = str(raw.get("id") or "").strip()
+                        title = str(raw.get("title") or "").strip()
+                        artist_name = str(raw.get("artist") or raw.get("channel") or raw.get("uploader") or "").strip()
+                        vtype = raw.get("video_type") or (
+                            "MUSIC_VIDEO_TYPE_ATV" if raw.get("is_audio_track") else None
+                        )
+                        ev = TrackEvidence(
+                            item_id=vid,
+                            has_artist_credit=bool(artist_name),
+                            video_type=vtype,
+                            from_official_release=bool(raw.get("from_official_release")),
+                            is_audio_live=bool(raw.get("is_audio_live")),
+                            is_music_video=bool(raw.get("is_music_video")),
+                            is_user_video=bool(raw.get("is_user_video")),
+                            is_short=bool(raw.get("is_short")) or (raw.get("duration") is not None and int(raw.get("duration") or 0) <= 60 and "short" in title.lower()),
+                            is_video_live=bool(raw.get("is_live")),
+                            is_topic_channel_only=bool(raw.get("is_topic_channel_only")),
+                            is_data_api_snippet_only=bool(raw.get("is_data_api_snippet_only")),
+                            is_title_match_only=bool(raw.get("is_title_match_only")),
+                            counterpart_audio_id=raw.get("counterpart_audio_id"),
+                            counterpart_verified=bool(raw.get("counterpart_verified")),
+                        )
+                        verdict = classify_track_evidence(ev)
+                        if not verdict.publish or not verdict.resolved_id or not title:
+                            continue
+                        dur_s = raw.get("duration")
+                        dur_ms = int(dur_s * 1000) if isinstance(dur_s, (int, float)) and dur_s > 0 else None
+                        song = Song(
+                            ref=SongRef(provider=PROVIDER_ID, id=verdict.resolved_id),
+                            title=title,
+                            art=None,
+                            artists=[Credit(name=artist_name, artist=ArtistRef(provider=PROVIDER_ID, id=_artist_slug(artist_name)))],
+                            featuring=[],
+                            version_tag=raw.get("version_tag"),
+                            album=None,
+                            duration_ms=dur_ms,
+                            explicit=raw.get("explicit") if isinstance(raw.get("explicit"), bool) else None,
+                            available=True,
+                            can_stream=bool(_VIDEO_ID_RE.fullmatch(verdict.resolved_id)),
+                            can_save_offline=bool(_VIDEO_ID_RE.fullmatch(verdict.resolved_id)),
+                            can_export=False,
+                        )
+                        if song.ref.key() not in seen_keys:
+                            seen_keys.add(song.ref.key())
+                            items.append(song)
+                except Exception:
+                    partial = True
+                    issues.append(Issue(section="search_remote", code="catalog_provider_unavailable", retryable=True))
+        elif self._live_remote_enabled() and filter in ("all", "songs", "albums", "artists", "playlists"):
             try:
-                raw_candidates = await run_in_threadpool(self._search_extractor, q, min(page.limit, 20))
-                for raw in raw_candidates:
-                    vid = str(raw.get("id") or "").strip()
-                    title = str(raw.get("title") or "").strip()
-                    artist_name = str(raw.get("artist") or raw.get("channel") or raw.get("uploader") or "").strip()
-                    vtype = raw.get("video_type") or (
-                        "MUSIC_VIDEO_TYPE_ATV" if raw.get("is_audio_track") else None
-                    )
-                    ev = TrackEvidence(
-                        item_id=vid,
-                        has_artist_credit=bool(artist_name),
-                        video_type=vtype,
-                        from_official_release=bool(raw.get("from_official_release")),
-                        is_audio_live=bool(raw.get("is_audio_live")),
-                        is_music_video=bool(raw.get("is_music_video")),
-                        is_user_video=bool(raw.get("is_user_video")),
-                        is_short=bool(raw.get("is_short")) or (raw.get("duration") is not None and int(raw.get("duration") or 0) <= 60 and "short" in title.lower()),
-                        is_video_live=bool(raw.get("is_live")),
-                        is_topic_channel_only=bool(raw.get("is_topic_channel_only")),
-                        is_data_api_snippet_only=bool(raw.get("is_data_api_snippet_only")),
-                        is_title_match_only=bool(raw.get("is_title_match_only")),
-                        counterpart_audio_id=raw.get("counterpart_audio_id"),
-                        counterpart_verified=bool(raw.get("counterpart_verified")),
-                    )
-                    verdict = classify_track_evidence(ev)
-                    if not verdict.publish or not verdict.resolved_id or not title:
-                        continue
-                    dur_s = raw.get("duration")
-                    dur_ms = int(dur_s * 1000) if isinstance(dur_s, (int, float)) and dur_s > 0 else None
-                    song = Song(
-                        ref=SongRef(provider=PROVIDER_ID, id=verdict.resolved_id),
-                        title=title,
-                        art=None,
-                        artists=[Credit(name=artist_name, artist=ArtistRef(provider=PROVIDER_ID, id=_artist_slug(artist_name)))],
-                        featuring=[],
-                        version_tag=raw.get("version_tag"),
-                        album=None,
-                        duration_ms=dur_ms,
-                        explicit=raw.get("explicit") if isinstance(raw.get("explicit"), bool) else None,
-                        available=True,
-                        can_stream=bool(_VIDEO_ID_RE.fullmatch(verdict.resolved_id)),
-                        can_save_offline=bool(_VIDEO_ID_RE.fullmatch(verdict.resolved_id)),
-                        can_export=False,
-                    )
-                    if song.ref.key() not in seen_keys:
-                        seen_keys.add(song.ref.key())
-                        items.append(song)
+                remote_items = await fetch_innertube_search(
+                    ctx, q, filter, min(page.limit, 25), self._register_art_obj, self._remember_artist
+                )
+                for item in remote_items:
+                    if item.ref.key() not in seen_keys:
+                        seen_keys.add(item.ref.key())
+                        items.append(item)
             except Exception:
                 partial = True
                 issues.append(Issue(section="search_remote", code="catalog_provider_unavailable", retryable=True))
 
         return Result[Search](
-            data=Search(items=items, next_cursor=None),
+            data=Search(items=items[: page.limit], next_cursor=None),
             partial=partial,
             issues=issues,
         )
@@ -658,6 +852,32 @@ class YoutubeMusicCatalogProvider:
             if art_name and (_artist_slug(art_name) == id or art_name.casefold() == id.casefold()):
                 matched_name = matched_name or art_name
                 top_songs.append(self._local_track_to_song(tr))
+
+        # Remote YouTube Music artist lookup (UC... browseId or remembered artist slug)
+        if self._live_remote_enabled():
+            remote_browse_id = id if id.startswith("UC") else None
+            if remote_browse_id is None:
+                lookup_name = matched_name or self._artist_name_by_id.get(id)
+                if lookup_name:
+                    try:
+                        cand_artists = await fetch_innertube_search(
+                            ctx, lookup_name, "artists", 3, self._register_art_obj, self._remember_artist
+                        )
+                        for ca in cand_artists:
+                            if isinstance(ca, Artist) and ca.ref.id.startswith("UC"):
+                                remote_browse_id = ca.ref.id
+                                break
+                    except Exception:
+                        pass
+            if remote_browse_id:
+                try:
+                    remote_detail = await fetch_innertube_artist(
+                        ctx, remote_browse_id, page.limit, self._register_art_obj, self._remember_artist
+                    )
+                    if remote_detail is not None:
+                        return Result[ArtistDetail](data=remote_detail)
+                except Exception:
+                    pass
 
         if not matched_name:
             raise CatalogNotFoundError("catalog_not_found")
@@ -705,6 +925,15 @@ class YoutubeMusicCatalogProvider:
             if local_rel_id:
                 rel = await run_in_threadpool(lib.get_release_edition, local_rel_id)
         if rel is None:
+            if self._live_remote_enabled() and (id.startswith("MPREb_") or id.startswith("OLAK5uy_")):
+                try:
+                    remote_alb = await fetch_innertube_album(
+                        ctx, id, page.limit, self._register_art_obj, self._remember_artist
+                    )
+                    if remote_alb is not None:
+                        return Result[AlbumDetail](data=remote_alb)
+                except Exception as exc:
+                    raise CatalogProviderUnavailableError("catalog_provider_unavailable") from exc
             raise CatalogNotFoundError("catalog_not_found")
 
         cover = self._cover_to_art(rel.cover_art)
@@ -790,7 +1019,23 @@ class YoutubeMusicCatalogProvider:
                     )
                 )
 
-        # 2. Fallback to public YouTube playlist preview (anonymous, no API key)
+        # 2. Live YouTube Music InnerTube playlist browse (unless custom preview injected by tests)
+        if not self._custom_playlist_preview and self._live_remote_enabled():
+            try:
+                remote_pl = await fetch_innertube_playlist(
+                    ctx, id, page.limit, self._register_art_obj, self._remember_artist
+                )
+                if remote_pl is not None:
+                    pl_detail, pl_issues, pl_partial = remote_pl
+                    return Result[PlaylistDetail](
+                        data=pl_detail,
+                        partial=pl_partial,
+                        issues=pl_issues,
+                    )
+            except Exception:
+                pass
+
+        # 3. Fallback to public YouTube playlist preview (anonymous, no API key)
         try:
             preview = await run_in_threadpool(self._playlist_preview_fn, id)
         except PlaylistLinkError as exc:
@@ -878,17 +1123,42 @@ class YoutubeMusicCatalogProvider:
         seed_artist = (seed_track.get("artist") or "").casefold() if seed_track else ""
 
         ranked: list[Song] = []
+        seen_ids: set[str] = {song_id}
+        issues: list[Issue] = []
+        partial = False
+
+        if self._live_remote_enabled() and _VIDEO_ID_RE.fullmatch(song_id):
+            try:
+                remote_radio = await fetch_innertube_radio(
+                    ctx, song_id, page.limit, self._register_art_obj, self._remember_artist
+                )
+                for s in remote_radio:
+                    if s.ref.id not in seen_ids:
+                        seen_ids.add(s.ref.id)
+                        ranked.append(s)
+            except Exception:
+                partial = True
+                issues.append(Issue(section="radio_remote", code="catalog_provider_unavailable", retryable=True))
+
         same_artist = [t for t in tracks if seed_artist and (t.get("artist") or "").casefold() == seed_artist and t["id"] != song_id]
         others = [t for t in tracks if t not in same_artist and t["id"] != song_id]
-        for tr in [*same_artist, *others][: page.limit]:
-            ranked.append(self._local_track_to_song(tr))
+        for tr in [*same_artist, *others]:
+            if len(ranked) >= page.limit:
+                break
+            s = self._local_track_to_song(tr)
+            if s.ref.id not in seen_ids:
+                seen_ids.add(s.ref.id)
+                ranked.append(s)
+
+        if not ranked:
+            partial = True
+            if not issues:
+                issues.append(Issue(section="radio_remote", code="catalog_provider_unavailable", retryable=True))
 
         return Result[Radio](
-            data=Radio(items=ranked, next_cursor=None),
-            partial=not bool(ranked),
-            issues=[Issue(section="radio_remote", code="catalog_provider_unavailable", retryable=True)]
-            if not ranked
-            else [],
+            data=Radio(items=ranked[: page.limit], next_cursor=None),
+            partial=partial,
+            issues=issues,
         )
 
     # ── Song Action Resolution (§2, §5, §9.4) ────────────────────────────────

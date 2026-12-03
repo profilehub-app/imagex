@@ -751,7 +751,7 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
                           {ep.title}
                         </p>
                         <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
-                          {parentShow?.title || t.discovery.typeLabels.podcast}
+                          {parentShow?.title || t.discovery.kindLabels.podcast}
                           {ep.offline_blob_key ? ` · ${t.podcasts.savedOffline}` : ''}
                         </p>
                       </div>

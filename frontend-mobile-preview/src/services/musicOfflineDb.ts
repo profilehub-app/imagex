@@ -132,13 +132,18 @@ export function sanitizePlaylistName(rawName: string): string {
   return cleaned;
 }
 
-export function createPlaylistRecord(name: string, description = ''): MusicUserPlaylist {
+export function createPlaylistRecord(
+  name: string,
+  description = '',
+  coverUrl: string | null = null,
+): MusicUserPlaylist {
   const now = Date.now();
   return {
     playlist_id: generateId(),
     name: sanitizePlaylistName(name),
     description: (description || '').trim().slice(0, 500),
     cover_blob_key: null,
+    cover_url: coverUrl || null,
     created_at: now,
     updated_at: now,
     entries: [],
@@ -444,8 +449,12 @@ export async function listLikedTracks(): Promise<LikedTrackRecord[]> {
   return rows.sort((a, b) => b.liked_at - a.liked_at);
 }
 
-export async function createUserPlaylist(name: string, description = ''): Promise<MusicUserPlaylist> {
-  const playlist = createPlaylistRecord(name, description);
+export async function createUserPlaylist(
+  name: string,
+  description = '',
+  coverUrl: string | null = null,
+): Promise<MusicUserPlaylist> {
+  const playlist = createPlaylistRecord(name, description, coverUrl);
   const db = await openMusicOfflineDb();
   const tx = db.transaction(STORE_NAMES.user_playlists, 'readwrite');
   tx.objectStore(STORE_NAMES.user_playlists).put(playlist);
@@ -462,7 +471,7 @@ export async function listUserPlaylists(): Promise<MusicUserPlaylist[]> {
 
 export async function updateUserPlaylist(
   playlistId: string,
-  changes: { name?: string; description?: string; entries?: MusicPlaylistEntry[] },
+  changes: { name?: string; description?: string; cover_url?: string | null; entries?: MusicPlaylistEntry[] },
 ): Promise<MusicUserPlaylist> {
   const db = await openMusicOfflineDb();
   const tx = db.transaction(STORE_NAMES.user_playlists, 'readwrite');
@@ -475,6 +484,7 @@ export async function updateUserPlaylist(
     ...existing,
     name: changes.name !== undefined ? sanitizePlaylistName(changes.name) : existing.name,
     description: changes.description !== undefined ? changes.description.trim().slice(0, 500) : existing.description,
+    cover_url: changes.cover_url !== undefined ? changes.cover_url : (existing.cover_url ?? null),
     entries:
       changes.entries !== undefined
         ? changes.entries.map((entry, idx) => ({ ...entry, playlist_position: idx + 1 }))
@@ -482,6 +492,43 @@ export async function updateUserPlaylist(
     updated_at: Date.now(),
   };
   store.put(updated);
+  await txDone(tx);
+  return updated;
+}
+
+export async function bulkImportPlaylistTracks(
+  playlistId: string,
+  recordingsToUpsert: MusicRecording[],
+  orderedRefs: Array<{ recording_id: string; release_id: string | null }>,
+): Promise<MusicUserPlaylist> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction([STORE_NAMES.recordings, STORE_NAMES.user_playlists], 'readwrite');
+  const recStore = tx.objectStore(STORE_NAMES.recordings);
+  const plStore = tx.objectStore(STORE_NAMES.user_playlists);
+  const existing: MusicUserPlaylist | undefined = await reqToPromise(plStore.get(playlistId));
+  if (!existing) {
+    throw new Error('playlist_not_found');
+  }
+  for (const rec of recordingsToUpsert) {
+    recStore.put(rec);
+  }
+  const now = Date.now();
+  const nextEntries: MusicPlaylistEntry[] = [
+    ...existing.entries,
+    ...orderedRefs.map((ref, i) => ({
+      entry_id: generateId(),
+      recording_id: ref.recording_id,
+      release_id: ref.release_id,
+      playlist_position: existing.entries.length + i + 1,
+      added_at: now + i,
+    })),
+  ].map((entry, idx) => ({ ...entry, playlist_position: idx + 1 }));
+  const updated: MusicUserPlaylist = {
+    ...existing,
+    entries: nextEntries,
+    updated_at: Date.now(),
+  };
+  plStore.put(updated);
   await txDone(tx);
   return updated;
 }
@@ -632,6 +679,13 @@ export async function getLastPlayerSession(): Promise<LastPlayerSessionRecord | 
   const db = await openMusicOfflineDb();
   const tx = db.transaction(STORE_NAMES.last_player_session, 'readonly');
   return reqToPromise(tx.objectStore(STORE_NAMES.last_player_session).get('active'));
+}
+
+export async function clearLastPlayerSession(): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.last_player_session, 'readwrite');
+  tx.objectStore(STORE_NAMES.last_player_session).delete('active');
+  await txDone(tx);
 }
 
 export async function toggleSavedAlbum(record: SavedAlbumRecord): Promise<boolean> {

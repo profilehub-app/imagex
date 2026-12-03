@@ -416,8 +416,9 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
 
   return (
     <div className="space-y-5 pb-4">
-      {/* Search Bar (mobile 3 stages + link detector) */}
-      <MusicSearchBar
+      {/* Search Bar (Mobile-only 3-stage bar; Desktop uses unified Top Bar search) */}
+      <div className="sm:hidden">
+        <MusicSearchBar
         query={localQuery}
         stage={stage}
         locale={language}
@@ -438,7 +439,8 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
           onNavigate({ screen: 'search', q, filter: activeFilter }, { replace: true });
         }}
         onOpenImportWithLink={onOpenImportWithLink}
-      />
+        />
+      </div>
 
       {/* Empty Search State (Zero remote requests): Recent Searches + Category Cards */}
       {!hasQuery && stage !== 'typing' && (

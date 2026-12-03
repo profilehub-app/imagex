@@ -25,6 +25,8 @@ import { useAppStore } from '../../../store/useAppStore';
 import { useMusicStore } from '../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
 import { translations } from '../../../i18n/translations';
+import { getCoverUrl } from '../../../services/musicApi';
+import { MusicCoverMosaic } from './parts/MusicCoverMosaic';
 
 export interface MusicLibraryRailProps {
   route: MusicRouteState;
@@ -49,6 +51,7 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
   const likedCount = useMusicStore((s) => Object.keys(s.likedTracks).length);
   const playlists = useMusicStore((s) => s.playlists);
   const releases = useMusicStore((s) => s.releases);
+  const recordings = useMusicStore((s) => s.recordings);
   const pinnedItems = useMusicStore((s) => s.pinnedItems);
   const playlistFolders = useMusicStore((s) => s.playlistFolders);
   const offlineCount = useMusicStore((s) => Object.keys(s.offlineIndex).length);
@@ -332,33 +335,64 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
         ))}
 
         {/* User Playlists */}
-        {filteredPlaylists.map((pl) => (
-          <button
-            key={pl.playlist_id}
-            type="button"
-            onClick={() => onNavigate({ screen: 'playlist', scope: 'device', id: pl.playlist_id })}
-            title={pl.name}
-            className={`w-full flex items-center gap-2.5 p-1.5 rounded-xl transition-colors text-left ${
-              route.screen === 'playlist' && route.id === pl.playlist_id
-                ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
-                : 'hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
-            }`}
-          >
-            <div className="w-11 h-11 rounded-lg shrink-0 bg-[var(--tl-surface-elevated,#1e293b)] flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)]">
-              <ListMusic size={17} />
-            </div>
-            {!isCompact && (
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium text-[var(--tl-text-primary,#f1f5f9)] truncate">
-                  {pl.name}
-                </p>
-                <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
-                  {t.rail.tracksCount.replace('{count}', String(pl.entries.length))}
-                </p>
-              </div>
-            )}
-          </button>
-        ))}
+        {filteredPlaylists.map((pl) => {
+          const plCovers: string[] = [];
+          if (pl.cover_url) {
+            plCovers.push(pl.cover_url);
+          } else {
+            for (const ent of pl.entries) {
+              const rec = recordings[ent.recording_id];
+              if (rec?.cover_url) {
+                plCovers.push(rec.cover_url);
+              } else {
+                const rel =
+                  (ent.release_id ? releases[ent.release_id] : undefined) ||
+                  Object.values(releases).find((r) =>
+                    r.tracks.some((tr) => tr.recording_id === ent.recording_id),
+                  );
+                if (rel?.cover_art?.cover_id) plCovers.push(getCoverUrl(rel.cover_art.cover_id));
+              }
+              if (plCovers.length >= 4) break;
+            }
+          }
+          return (
+            <button
+              key={pl.playlist_id}
+              type="button"
+              onClick={() => onNavigate({ screen: 'playlist', scope: 'device', id: pl.playlist_id })}
+              title={pl.name}
+              className={`w-full flex items-center gap-2.5 p-1.5 rounded-xl transition-colors text-left ${
+                route.screen === 'playlist' && route.id === pl.playlist_id
+                  ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
+                  : 'hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
+              }`}
+            >
+              {plCovers.length > 0 ? (
+                <MusicCoverMosaic
+                  covers={plCovers}
+                  alt={pl.name}
+                  sizeClass="w-11 h-11"
+                  roundedClass="rounded-lg"
+                  iconSize={16}
+                />
+              ) : (
+                <div className="w-11 h-11 rounded-lg shrink-0 bg-[var(--tl-surface-elevated,#1e293b)] flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)]">
+                  <ListMusic size={17} />
+                </div>
+              )}
+              {!isCompact && (
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                    {pl.name}
+                  </p>
+                  <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                    {t.rail.tracksCount.replace('{count}', String(pl.entries.length))}
+                  </p>
+                </div>
+              )}
+            </button>
+          );
+        })}
 
         {/* Local Releases */}
         {filteredReleases.map((rel) => (
@@ -373,9 +407,19 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
                 : 'hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
             }`}
           >
-            <div className="w-11 h-11 rounded-lg shrink-0 bg-[var(--tl-surface-elevated,#1e293b)] flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)]">
-              <Disc3 size={17} />
-            </div>
+            {rel.cover_art?.cover_id ? (
+              <MusicCoverMosaic
+                covers={[getCoverUrl(rel.cover_art.cover_id)]}
+                alt={rel.album_title}
+                sizeClass="w-11 h-11"
+                roundedClass="rounded-lg"
+                iconSize={16}
+              />
+            ) : (
+              <div className="w-11 h-11 rounded-lg shrink-0 bg-[var(--tl-surface-elevated,#1e293b)] flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)]">
+                <Disc3 size={17} />
+              </div>
+            )}
             {!isCompact && (
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-medium text-[var(--tl-text-primary,#f1f5f9)] truncate">
@@ -391,7 +435,10 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
       </div>
 
       {/* Footer: Import & Preferences */}
-      <div className="p-2 border-t border-[var(--tl-border,rgba(148,163,184,0.14))] flex items-center justify-between gap-1 shrink-0">
+      <div
+        className="p-2 border-t border-[var(--tl-border,rgba(148,163,184,0.14))] flex items-center justify-between gap-1 shrink-0"
+        style={{ paddingBottom: 'calc(0.5rem + var(--music-dock-height, 0px))' }}
+      >
         <button
           type="button"
           onClick={() => onNavigate({ screen: 'imports' })}

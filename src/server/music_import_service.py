@@ -11,7 +11,10 @@ Implements:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 import re
 import time
 from typing import Any, Callable
@@ -92,12 +95,159 @@ class _PreviewRecord:
     source_url: str
     source_id: str
     title: str
+    description: str
+    cover_url: str | None
     total_hint: int | None
     items: list[dict[str, Any]]
     access: str
     has_more: bool
     next_offset: int | None
     expires_at: float
+
+
+_VERSION_KEYWORDS = ("slowed", "sped", "remix", "live", "acoustic", "original", "instrumental", "demo", "remaster")
+
+
+def _score_ytm_candidate(row: dict[str, Any], song: Any) -> float:
+    """Rank a YouTube Music search result against a Spotify/M3U track row."""
+    raw_title = str(row.get("raw_title") or row.get("title") or "")
+    row_title_norm = _norm_text(raw_title)
+    cand_title_norm = _norm_text(getattr(song, "title", "") or "")
+    row_tokens = set(row_title_norm.split())
+    cand_tokens = set(cand_title_norm.split())
+
+    score = 0.0
+    if row_title_norm and cand_title_norm:
+        if row_title_norm == cand_title_norm:
+            score += 0.55
+        elif row_title_norm in cand_title_norm or cand_title_norm in row_title_norm:
+            score += 0.42
+        elif row_tokens and cand_tokens:
+            overlap = len(row_tokens & cand_tokens) / max(1, len(row_tokens | cand_tokens))
+            score += 0.38 * overlap
+
+    row_artists = {_norm_text(a) for a in (row.get("artists") or []) if _norm_text(a)}
+    cand_artists = {_norm_text(getattr(c, "name", "")) for c in (getattr(song, "artists", None) or []) if _norm_text(getattr(c, "name", ""))}
+    if row_artists and cand_artists:
+        if row_artists & cand_artists:
+            score += 0.30
+        else:
+            row_a_toks = set(" ".join(row_artists).split())
+            cand_a_toks = set(" ".join(cand_artists).split())
+            if row_a_toks & cand_a_toks:
+                score += 0.18
+            elif any(a in cand_title_norm for a in row_artists):
+                score += 0.15
+
+    # Version keyword fidelity ("Slowed", "Remix", "Live", etc.)
+    for kw in _VERSION_KEYWORDS:
+        in_row = kw in row_title_norm
+        in_cand = kw in cand_title_norm
+        if in_row and in_cand:
+            score += 0.12
+        elif in_row != in_cand:
+            score -= 0.06
+
+    # Duration proximity
+    row_dur = row.get("duration_ms")
+    cand_dur = getattr(song, "duration_ms", None)
+    if isinstance(row_dur, int) and isinstance(cand_dur, int) and row_dur > 0 and cand_dur > 0:
+        diff_ms = abs(row_dur - cand_dur)
+        if diff_ms <= 5000:
+            score += 0.12
+        elif diff_ms <= 15000:
+            score += 0.05
+        elif diff_ms > 60000:
+            score -= 0.10
+
+    return round(max(0.05, min(0.99, score)), 3)
+
+
+async def _resolve_rows_via_ytmusic_async(rows: list[dict[str, Any]]) -> dict[int, tuple[list[dict[str, Any]], dict[str, Any] | None, str | None]]:
+    """Resolve unmatched rows in bounded parallel against live YouTube Music InnerTube."""
+    from .music_catalog_engine import Ctx
+    from .music_catalog_models import Song
+    from .music_sources.ytmusic_innertube import fetch_innertube_search
+
+    ctx = Ctx(locale="pt-BR", market="BR")
+    sem = asyncio.Semaphore(14)
+
+    def _noop_artist(_aid: str, _name: str) -> None:
+        return None
+
+    async def resolve_one(idx: int, row: dict[str, Any]) -> tuple[int, list[dict[str, Any]], dict[str, Any] | None, str | None]:
+        raw_title = str(row.get("raw_title") or row.get("title") or "").strip()
+        artists = [str(a).strip() for a in (row.get("artists") or []) if str(a).strip()]
+        primary_artist = artists[0] if artists else ""
+        if not raw_title:
+            return idx, [], None, None
+
+        captured_thumbs: list[str] = []
+
+        def _capture_art(url: str | None, _role: str, _w: int, _h: int) -> None:
+            if url and str(url).startswith("https://"):
+                captured_thumbs.append(str(url))
+            return None
+
+        query = f"{raw_title} {primary_artist}".strip()
+        async with sem:
+            songs: list[Song] = []
+            try:
+                items = await fetch_innertube_search(ctx, query, "songs", 6, _capture_art, _noop_artist)
+                songs = [it for it in items if isinstance(it, Song) and _YT_VIDEO_ID_RE.fullmatch(it.ref.id)]
+            except Exception:
+                songs = []
+
+            if not songs:
+                try:
+                    items = await fetch_innertube_search(ctx, query, "all", 6, _capture_art, _noop_artist)
+                    songs = [it for it in items if isinstance(it, Song) and _YT_VIDEO_ID_RE.fullmatch(it.ref.id)]
+                except Exception:
+                    songs = []
+
+            if not songs and primary_artist:
+                try:
+                    items = await fetch_innertube_search(ctx, raw_title, "all", 5, _capture_art, _noop_artist)
+                    songs = [it for it in items if isinstance(it, Song) and _YT_VIDEO_ID_RE.fullmatch(it.ref.id)]
+                except Exception:
+                    songs = []
+
+        if not songs:
+            return idx, [], None, None
+
+        scored = sorted(
+            ((_score_ytm_candidate(row, s), s) for s in songs),
+            key=lambda pair: pair[0],
+            reverse=True,
+        )
+        fallback_art = captured_thumbs[0] if captured_thumbs else None
+        cands: list[dict[str, Any]] = []
+        for sc, s in scored[:4]:
+            cands.append({
+                "ref": {"provider": "youtube_music", "kind": "song", "id": s.ref.id},
+                "title": s.title,
+                "version_tag": s.version_tag,
+                "artists": [c.name for c in s.artists],
+                "duration_ms": s.duration_ms,
+                "cover_url": row.get("cover_url") or fallback_art,
+                "reason": "ytmusic_auto_match",
+                "score": sc,
+            })
+        _best_sc, best_song = scored[0]
+        best_ref = {"provider": "youtube_music", "kind": "song", "id": best_song.ref.id}
+        return idx, cands, best_ref, fallback_art
+
+    results = await asyncio.gather(*(resolve_one(i, r) for i, r in enumerate(rows)))
+    return {idx: (cands, ref, art) for idx, cands, ref, art in results}
+
+
+def _run_async_helper(coro: Any) -> Any:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
 
 
 def match_import_row(
@@ -256,6 +406,8 @@ class MusicImportService:
         provider: str
         source_id: str
         title: str
+        description: str = ""
+        cover_url: str | None = None
         total_hint: int | None
         items: list[dict[str, Any]]
         access: str
@@ -283,6 +435,8 @@ class MusicImportService:
             provider = "spotify"
             source_id = str(sp.get("entity_id") or "")
             title = str(sp.get("title") or source_id)
+            description = str(sp.get("description") or "").strip()
+            cover_url = str(sp.get("cover_url") or "").strip() or None
             total_hint = sp.get("total_hint")
             items = list(sp.get("items") or [])
             access = str(sp.get("access") or "public")
@@ -293,13 +447,70 @@ class MusicImportService:
                 list_id = playlist_id_from_link(url)
             except PlaylistLinkError:
                 raise ImportServiceError("invalid_import_url", status_code=422) from None
-            try:
-                yt = self._youtube_page_fn(list_id, offset=0, batch_size=50)
-            except YouTubePreviewError:
-                raise ImportServiceError("youtube_playlist_unavailable", status_code=503) from None
+            yt: dict[str, Any] | None = None
+            if (
+                self._youtube_page_fn is public_playlist_page
+                and (list_id.startswith("RDCLAK") or list_id.startswith("VL") or list_id.startswith("OLAK"))
+            ):
+                try:
+                    import asyncio
+                    from .music_catalog_engine import Ctx
+                    from .music_sources.ytmusic_innertube import fetch_innertube_playlist
+
+                    yt_thumbs: list[str] = []
+
+                    def _capture_yt_art(u: str | None, _r: str, _w: int, _h: int) -> None:
+                        if u and str(u).startswith("https://"):
+                            yt_thumbs.append(str(u))
+                        return None
+
+                    inner = _run_async_helper(
+                        fetch_innertube_playlist(
+                            Ctx(locale="pt-BR", market="BR"),
+                            list_id,
+                            100,
+                            _capture_yt_art,
+                        )
+                    )
+                    if inner is not None:
+                        pl_detail, _issues, _partial = inner
+                        yt_items = []
+                        for idx, ent in enumerate(pl_detail.entries.items, start=1):
+                            s = ent.song
+                            yt_items.append(
+                                {
+                                    "position": idx,
+                                    "origin_entry_id": ent.entry_id,
+                                    "video_id": s.ref.id,
+                                    "title": s.title,
+                                    "raw_title": s.title,
+                                    "artists": [c.name for c in s.artists],
+                                    "duration_ms": s.duration_ms,
+                                    "cover_url": f"https://i.ytimg.com/vi/{s.ref.id}/hqdefault.jpg" if _YT_VIDEO_ID_RE.fullmatch(s.ref.id) else None,
+                                    "kind": "song",
+                                }
+                            )
+                        yt = {
+                            "title": pl_detail.playlist.title,
+                            "description": pl_detail.description or "",
+                            "cover_url": yt_thumbs[0] if yt_thumbs else (yt_items[0]["cover_url"] if yt_items else None),
+                            "total_hint": pl_detail.playlist.track_count or len(yt_items),
+                            "items": yt_items,
+                            "has_more": False,
+                            "next_offset": None,
+                        }
+                except Exception:
+                    yt = None
+            if yt is None:
+                try:
+                    yt = self._youtube_page_fn(list_id, offset=0, batch_size=50)
+                except YouTubePreviewError:
+                    raise ImportServiceError("youtube_playlist_unavailable", status_code=503) from None
             provider = "youtube_music"
             source_id = list_id
             title = str(yt.get("title") or list_id)
+            description = str(yt.get("description") or "").strip()
+            cover_url = str(yt.get("cover_url") or "").strip() or None
             total_hint = yt.get("total_hint")
             items = list(yt.get("items") or [])
             has_more = bool(yt.get("has_more"))
@@ -315,6 +526,8 @@ class MusicImportService:
             source_url=url,
             source_id=source_id,
             title=title,
+            description=description,
+            cover_url=cover_url,
             total_hint=total_hint,
             items=items,
             access=access,
@@ -327,6 +540,8 @@ class MusicImportService:
             "preview_id": preview_id,
             "provider": provider,
             "title": title,
+            "description": description,
+            "cover_url": cover_url,
             "total_hint": total_hint,
             "items": items,
             "access": access,
@@ -394,6 +609,43 @@ class MusicImportService:
         if state == "running":
             state = "completed" if enum_complete else "partial"
 
+        # Pre-compute local matches first
+        matched_rows: list[tuple[int, dict[str, Any], str, list[dict[str, Any]], dict[str, Any] | None]] = []
+        unmatched_indices: list[int] = []
+        for idx, row in enumerate(all_rows):
+            status, candidates, selected_ref = match_import_row(
+                lib,
+                row,
+                provider=preview.provider,
+                local_recordings=local_recordings,
+                local_tracks=local_tracks,
+            )
+            matched_rows.append((idx, dict(row), status, candidates, selected_ref))
+            if status == "pending_match" and str(row.get("kind") or "song") == "song":
+                unmatched_indices.append(idx)
+
+        # Live YouTube Music auto-resolution for unmatched Spotify tracks (zero "0 playable" walls!)
+        if (
+            unmatched_indices
+            and self._spotify_fetch_fn is fetch_spotify_public_embed
+            and os.getenv("IMAGEX_MUSIC_DISABLE_LIVE_CATALOG") != "1"
+        ):
+            try:
+                to_resolve = [matched_rows[i][1] for i in unmatched_indices]
+                resolved_map = _run_async_helper(_resolve_rows_via_ytmusic_async(to_resolve))
+                for local_pos, orig_idx in enumerate(unmatched_indices):
+                    cands, best_ref, best_art = resolved_map.get(local_pos, ([], None, None))
+                    if best_ref is not None:
+                        idx_val, row_dict, _old_status, _old_cands, _old_ref = matched_rows[orig_idx]
+                        if best_art and not row_dict.get("cover_url"):
+                            row_dict["cover_url"] = best_art
+                        matched_rows[orig_idx] = (idx_val, row_dict, "matched", cands, best_ref)
+                    elif cands:
+                        idx_val, row_dict, _old_status, _old_cands, _old_ref = matched_rows[orig_idx]
+                        matched_rows[orig_idx] = (idx_val, row_dict, "review", cands, None)
+            except Exception:
+                pass
+
         with lib._transaction() as db:
             db.execute(
                 """INSERT INTO import_jobs
@@ -418,17 +670,23 @@ class MusicImportService:
                     now,
                 ),
             )
-            for idx, row in enumerate(all_rows, start=1):
+            # Persist playlist description & cover_url cleanly without changing SQLite schema v5
+            if preview.description or preview.cover_url:
+                db.execute(
+                    """INSERT INTO catalog_aliases (provider, kind, external_id, local_id, updated_at)
+                       VALUES ('import_job_meta', 'playlist', ?, ?, ?)
+                       ON CONFLICT(provider, kind, external_id)
+                       DO UPDATE SET local_id = excluded.local_id, updated_at = excluded.updated_at""",
+                    (
+                        job_id,
+                        json.dumps({"description": preview.description, "cover_url": preview.cover_url}),
+                        now,
+                    ),
+                )
+            for idx, (_orig_i, row, status, candidates, selected_ref) in enumerate(matched_rows, start=1):
                 pos = int(row.get("position") or idx)
                 origin_eid = str(row.get("origin_entry_id") or f"{preview.provider}_{pos}")
                 entry_id = f"ie_{pos}_{uuid4().hex[:10]}"
-                status, candidates, selected_ref = match_import_row(
-                    lib,
-                    row,
-                    provider=preview.provider,
-                    local_recordings=local_recordings,
-                    local_tracks=local_tracks,
-                )
                 db.execute(
                     """INSERT INTO import_entries
                        (job_id, entry_id, origin_entry_id, position, kind, metadata_json,
@@ -469,7 +727,7 @@ class MusicImportService:
             if not cursor.isdigit():
                 raise ImportServiceError("invalid_cursor", status_code=422)
             offset = int(cursor)
-        page_size = max(1, min(int(limit), 100))
+        page_size = max(1, min(int(limit), 250))
 
         with lib._transaction(write=False) as db:
             job = db.execute(
@@ -478,6 +736,12 @@ class MusicImportService:
             ).fetchone()
             if job is None:
                 raise ImportServiceError("import_job_not_found", status_code=404)
+
+            meta_row = db.execute(
+                "SELECT local_id FROM catalog_aliases WHERE provider = 'import_job_meta' AND kind = 'playlist' AND external_id = ?",
+                (job_id,),
+            ).fetchone()
+            job_meta = json.loads(meta_row["local_id"]) if meta_row and meta_row["local_id"] else {}
 
             counts = db.execute(
                 """SELECT match_status, COUNT(*) AS cnt
@@ -521,6 +785,8 @@ class MusicImportService:
             "import_id": job["import_id"],
             "provider": job["provider"],
             "title": job["title"],
+            "description": str(job_meta.get("description") or ""),
+            "cover_url": job_meta.get("cover_url") or None,
             "state": job["state"],
             "revision": int(job["revision"]),
             "seen": int(job["seen"]),

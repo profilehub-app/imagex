@@ -12,8 +12,12 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  BookmarkPlus,
+  Check,
   CopyCheck,
   GripVertical,
+  Heart,
+  MoreHorizontal,
   Pencil,
   Play,
   Search,
@@ -32,11 +36,16 @@ import { translations } from '../../../../i18n/translations';
 import { getCatalogPlaylist, MusicCatalogApiError } from '../../../../services/musicCatalogApi';
 import { getCoverUrl } from '../../../../services/musicApi';
 import { MusicHero } from '../parts/MusicHero';
+import { MusicCoverMosaic } from '../parts/MusicCoverMosaic';
 import { MusicTrackList, type TrackListRow } from '../parts/MusicTrackList';
 import { MusicScreenState } from '../parts/MusicScreenState';
 import { MusicPlaylistDialog } from '../parts/MusicPlaylistDialog';
 import { MusicCollaboratorsDialog } from '../parts/MusicCollaboratorsDialog';
 import { MusicShareDialog } from '../parts/MusicShareDialog';
+import {
+  MusicPlaylistSortMenu,
+  type PlaylistSortMode,
+} from '../parts/MusicPlaylistSortMenu';
 
 export interface MusicPlaylistProps {
   provider?: string;
@@ -79,11 +88,15 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
   const playlistFolders = useMusicStore((s) => s.playlistFolders);
   const currentRecordingId = useMusicStore((s) => s.currentRecordingId);
   const isPlaying = useMusicStore((s) => s.isPlaying);
+  const createPlaylist = useMusicStore((s) => s.createPlaylist);
+  const upsertRecordingLocal = useMusicStore((s) => s.upsertRecordingLocal);
   const renamePlaylist = useMusicStore((s) => s.renamePlaylist);
   const reorderPlaylist = useMusicStore((s) => s.reorderPlaylist);
   const removeFromPlaylist = useMusicStore((s) => s.removeFromPlaylist);
   const addToPlaylist = useMusicStore((s) => s.addToPlaylist);
   const deletePlaylist = useMusicStore((s) => s.deletePlaylist);
+  const [savingRemotePlaylist, setSavingRemotePlaylist] = useState(false);
+  const [savedRemotePlaylistId, setSavedRemotePlaylistId] = useState<string | null>(null);
 
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
   const density = useMusicPreferencesStore((s) => s.tracklistDensity);
@@ -99,7 +112,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
   const [loading, setLoading] = useState(false);
   const [filterText, setFilterText] = useState('');
   const [onlyDownloaded, setOnlyDownloaded] = useState(false);
-  const [sortMode, setSortMode] = useState<'custom' | 'title' | 'artist'>('custom');
+  const [sortMode, setSortMode] = useState<PlaylistSortMode>('custom');
   const [editOpen, setEditOpen] = useState(false);
   const [collabOpen, setCollabOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
@@ -139,7 +152,11 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
     if (localPlaylist) {
       return localPlaylist.entries.map((ent, idx) => {
         const rec = recordings[ent.recording_id];
-        const rel = ent.release_id ? releases[ent.release_id] : undefined;
+        const rel =
+          (ent.release_id ? releases[ent.release_id] : undefined) ||
+          Object.values(releases).find((r) =>
+            r.tracks.some((tr) => tr.recording_id === ent.recording_id),
+          );
         const cover = rel?.cover_art
           ? {
               path: getCoverUrl(rel.cover_art.cover_id),
@@ -147,9 +164,22 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
               width: rel.cover_art.width,
               height: rel.cover_art.height,
             }
-          : null;
+          : rec?.cover_url
+            ? {
+                path: rec.cover_url,
+                role: 'cover' as const,
+                width: 544,
+                height: 544,
+              }
+            : null;
+        const ytId =
+          rec?.source_ref?.provider === 'youtube' && rec.source_ref.external_id
+            ? rec.source_ref.external_id
+            : null;
         const song: Song = {
-          ref: { provider: 'device', kind: 'song', id: ent.recording_id },
+          ref: ytId
+            ? { provider: 'youtube_music', kind: 'song', id: ytId }
+            : { provider: 'device', kind: 'song', id: ent.recording_id },
           title: rec?.title || ent.recording_id,
           art: cover,
           artists: (rec?.track_artists?.length ? rec.track_artists : ['Unknown Artist']).map((name) => ({
@@ -163,7 +193,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
           explicit: null,
           available: Boolean(rec),
           can_stream: Boolean(rec),
-          can_save_offline: Boolean(rec && !offlineIndex[ent.recording_id]),
+          can_save_offline: Boolean(rec && ytId && !offlineIndex[ent.recording_id]),
           can_export: Boolean(rec?.track_id),
         };
         return {
@@ -171,6 +201,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
           position: idx + 1,
           song,
           albumTitle: rel?.album_title ?? null,
+          addedAt: ent.added_at ?? null,
         };
       });
     }
@@ -179,6 +210,8 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
         entryId: ent.entry_id,
         position: ent.position,
         song: ent.song,
+        albumTitle: null,
+        addedAt: null,
       }));
     }
     return [];
@@ -189,7 +222,9 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
     let list = baseRows.filter((row) => {
       if (onlyDownloaded && !offlineIds.has(row.song.ref.id)) return false;
       if (!q) return true;
-      return `${row.song.title} ${row.song.artists.map((a) => a.name).join(' ')}`.toLowerCase().includes(q);
+      return `${row.song.title} ${row.song.artists.map((a) => a.name).join(' ')} ${row.albumTitle || ''}`
+        .toLowerCase()
+        .includes(q);
     });
     if (sortMode === 'title') {
       list = [...list].sort((a, b) => a.song.title.localeCompare(b.song.title));
@@ -197,14 +232,31 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
       list = [...list].sort((a, b) =>
         (a.song.artists[0]?.name || '').localeCompare(b.song.artists[0]?.name || ''),
       );
+    } else if (sortMode === 'album') {
+      list = [...list].sort((a, b) => {
+        const albumA = (a.albumTitle || '').trim();
+        const albumB = (b.albumTitle || '').trim();
+        if (!albumA && !albumB) return a.position - b.position;
+        if (!albumA) return 1;
+        if (!albumB) return -1;
+        return albumA.localeCompare(albumB) || a.song.title.localeCompare(b.song.title);
+      });
+    } else if (sortMode === 'recent') {
+      list = [...list].sort((a, b) => {
+        const tsA = a.addedAt ?? 0;
+        const tsB = b.addedAt ?? 0;
+        if (tsA !== tsB) return tsB - tsA;
+        return b.position - a.position;
+      });
     }
     return list;
   }, [baseRows, filterText, onlyDownloaded, offlineIds, sortMode]);
 
-  const covers = useMemo(
-    () => baseRows.map((r) => r.song.art?.path).filter((u): u is string => Boolean(u)).slice(0, 4),
-    [baseRows],
-  );
+  const covers = useMemo(() => {
+    if (localPlaylist?.cover_url) return [localPlaylist.cover_url];
+    if (!localPlaylist && remoteDetail?.playlist.art?.path) return [remoteDetail.playlist.art.path];
+    return baseRows.map((r) => r.song.art?.path).filter((u): u is string => Boolean(u)).slice(0, 4);
+  }, [localPlaylist, remoteDetail, baseRows]);
 
   if (loading && !localPlaylist && !remoteDetail) {
     return <MusicScreenState variant="loading" title={t.loading} />;
@@ -291,6 +343,65 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
               >
                 <Shuffle size={18} />
               </button>
+              {!isPersonal && remoteDetail && (
+                <button
+                  type="button"
+                  disabled={savingRemotePlaylist}
+                  onClick={() => {
+                    if (savedRemotePlaylistId) {
+                      onNavigate({ screen: 'playlist', scope: 'device', id: savedRemotePlaylistId });
+                      return;
+                    }
+                    void (async () => {
+                      setSavingRemotePlaylist(true);
+                      try {
+                        const created = await createPlaylist(
+                          remoteDetail.playlist.title,
+                          remoteDetail.description || '',
+                          remoteDetail.playlist.art?.path ?? null,
+                        );
+                        for (const row of playableSongs) {
+                          const recId = `rec:${row.ref.provider}:${row.ref.id}`;
+                          if (!useMusicStore.getState().recordings[recId]) {
+                            await upsertRecordingLocal({
+                              recording_id: recId,
+                              track_id: null,
+                              title: row.title,
+                              version_tag: row.version_tag,
+                              recording_type: 'unknown',
+                              track_artists: row.artists.map((a) => a.name),
+                              featuring_artists: row.featuring.map((a) => a.name),
+                              duration_ms: row.duration_ms,
+                              recording_year: null,
+                              isrc: null,
+                              source_ref:
+                                row.ref.provider === 'youtube_music'
+                                  ? { provider: 'youtube', external_id: row.ref.id, source_url: null }
+                                  : null,
+                              cover_url: row.art?.path ?? null,
+                              manual_override_fields: [],
+                            });
+                          }
+                          await addToPlaylist(created.playlist_id, recId, row.album?.id ?? null);
+                        }
+                        setSavedRemotePlaylistId(created.playlist_id);
+                      } finally {
+                        setSavingRemotePlaylist(false);
+                      }
+                    })();
+                  }}
+                  className="min-h-[40px] px-4 rounded-full text-xs font-bold border border-[var(--tl-accent-border,rgba(56,189,248,0.45))] bg-[var(--tl-accent-soft,rgba(56,189,248,0.14))] text-[var(--music-accent-strong)] inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {savedRemotePlaylistId ? <Check size={14} /> : <BookmarkPlus size={14} />}
+                  {savedRemotePlaylistId
+                    ? language === 'pt-BR'
+                      ? 'Salva na biblioteca'
+                      : 'Saved to library'
+                    : language === 'pt-BR'
+                      ? 'Salvar na biblioteca'
+                      : 'Save to library'}
+                </button>
+              )}
               {isPersonal && (
                 <>
                   <button
@@ -355,15 +466,14 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                 {dt.onlyDownloaded}
               </button>
 
-              <select
+              <MusicPlaylistSortMenu
                 value={sortMode}
-                onChange={(e) => setSortMode(e.target.value as 'custom' | 'title' | 'artist')}
-                className="h-9 px-3 rounded-full text-xs font-semibold bg-[var(--tl-surface-elevated,#1e293b)] border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] text-[var(--tl-text-primary,#f1f5f9)]"
-              >
-                <option value="custom">{t.rail.sortRecent}</option>
-                <option value="title">{dt.tableHeaders.title}</option>
-                <option value="artist">{dt.kindLabels.artist}</option>
-              </select>
+                onChange={setSortMode}
+                labels={{
+                  ...lt.playlistSort,
+                  close: dt.close,
+                }}
+              />
             </div>
           </>
         }
@@ -404,16 +514,54 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                 type="button"
                 disabled={!row.song.available}
                 onClick={() => onPlaySong(row.song, playableSongs)}
-                className="flex-1 min-w-0 text-left disabled:opacity-50"
+                className="flex-1 min-w-0 flex items-center gap-3 text-left disabled:opacity-50"
               >
-                <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
-                  {row.song.version_tag ? `${row.song.title} (${row.song.version_tag})` : row.song.title}
-                </p>
-                <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
-                  {row.song.artists.map((a) => a.name).join(', ')}
-                </p>
+                <MusicCoverMosaic
+                  covers={row.song.art?.path ? [row.song.art.path] : []}
+                  alt={row.song.title}
+                  sizeClass="w-10 h-10"
+                  roundedClass="rounded-lg"
+                  iconSize={15}
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                    {row.song.version_tag ? `${row.song.title} (${row.song.version_tag})` : row.song.title}
+                  </p>
+                  <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                    {row.song.artists.map((a) => a.name).join(', ')}
+                  </p>
+                </div>
               </button>
               <div className="flex items-center gap-1 shrink-0">
+                {row.song.duration_ms && row.song.duration_ms > 0 ? (
+                  <span className="hidden sm:inline text-xs font-mono tabular-nums text-[var(--tl-text-secondary,#94a3b8)] mr-1">
+                    {`${Math.floor(row.song.duration_ms / 60000)}:${String(Math.floor((row.song.duration_ms % 60000) / 1000)).padStart(2, '0')}`}
+                  </span>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => onToggleLikeSong(row.song)}
+                  aria-label={likedIds.has(localPlaylist!.entries[idx]?.recording_id || row.song.ref.id) ? dt.menu.unlike : dt.menu.like}
+                  className={`w-8 h-8 rounded-full flex items-center justify-center ${
+                    likedIds.has(localPlaylist!.entries[idx]?.recording_id || row.song.ref.id)
+                      ? 'text-rose-400'
+                      : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
+                  }`}
+                >
+                  <Heart
+                    size={14}
+                    fill={likedIds.has(localPlaylist!.entries[idx]?.recording_id || row.song.ref.id) ? 'currentColor' : 'none'}
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenSongMenu(row.song)}
+                  aria-label={t.moreOptions}
+                  title={t.moreOptions}
+                  className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                >
+                  <MoreHorizontal size={15} />
+                </button>
                 <button
                   type="button"
                   disabled={idx === 0}

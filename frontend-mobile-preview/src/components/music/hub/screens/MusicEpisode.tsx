@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import type { MusicRouteState, PodcastEpisodeRecord } from '../../../../types/musicHub';
 import { useAppStore } from '../../../../store/useAppStore';
+import { useMusicPlayerStore, withFreshEntryId } from '../../../../store/useMusicPlayerStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
 import { translations } from '../../../../i18n/translations';
@@ -220,23 +221,45 @@ export const MusicEpisode: React.FC<MusicEpisodeProps> = ({
   }, [episode?.episode_id]);
 
   const handleTogglePlay = async () => {
-    const el = audioRef.current;
-    if (!el || !audioSrc) return;
-    if (el.paused) {
-      if (prog && !prog.played && prog.position_ms > 0 && el.currentTime < 1) {
-        el.currentTime = prog.position_ms / 1000;
-      }
-      el.playbackRate = speed;
-      try {
-        await el.play();
-        setPlaying(true);
-      } catch {
-        setPlaying(false);
-      }
-    } else {
-      el.pause();
-      setPlaying(false);
+    if (!episode) return;
+    const ps = useMusicPlayerStore.getState();
+    const isThisInDock = ps.currentEntry?.kind === 'episode' && ps.currentEntry.ref?.id === episode.episode_id;
+    if (isThisInDock) {
+      const nextPlaying = ps.status !== 'playing';
+      ps.setPlaying(nextPlaying);
+      setPlaying(nextPlaying);
+      return;
     }
+    const el = audioRef.current;
+    if (el && !el.paused) el.pause();
+    ps.playEntries(
+      [
+        withFreshEntryId({
+          kind: 'episode',
+          ref: { provider: episode.provider, kind: 'episode', id: episode.episode_id },
+          recording_id: null,
+          release_id: episode.podcast_id,
+          title: episode.title,
+          version_tag: null,
+          artist_display: show?.title || show?.publisher || 'Podcast',
+          album_title: show?.title ?? null,
+          art: episode.art ?? show?.art ?? null,
+          duration_ms: episode.duration_ms,
+          explicit: episode.explicit,
+        }),
+      ],
+      0,
+      {
+        kind: 'podcast',
+        scope: 'remote',
+        id: episode.podcast_id,
+        title: show?.title || episode.title,
+      },
+    );
+    if (prog && !prog.played && prog.position_ms > 0) {
+      ps.requestSeek(prog.position_ms / 1000);
+    }
+    setPlaying(true);
   };
 
   const handleSkip = (deltaSec: number) => {

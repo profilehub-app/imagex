@@ -611,6 +611,47 @@ class MusicLibrary:
                 )
                 for tr in track_rows
             ]
+            if not tracks and row["album_title"]:
+                fallback_rows = db.execute(
+                    """SELECT id, source, source_id, title, artist, album,
+                              disc_number, track_number, duration_ms, release_date
+                       FROM tracks
+                       WHERE LOWER(TRIM(album)) = LOWER(TRIM(?))
+                       ORDER BY COALESCE(disc_number, 1), COALESCE(track_number, 9999), title COLLATE NOCASE""",
+                    (row["album_title"],),
+                ).fetchall()
+                for idx, ft in enumerate(fallback_rows, start=1):
+                    artist_str = (ft["artist"] or row["album_artist"] or "").strip()
+                    artists = [a.strip() for a in artist_str.split(",") if a.strip()] or ([row["album_artist"]] if row["album_artist"] else [])
+                    rec_year = None
+                    if ft["release_date"] and len(str(ft["release_date"])) >= 4 and str(ft["release_date"])[:4].isdigit():
+                        rec_year = int(str(ft["release_date"])[:4])
+                    tracks.append(
+                        MusicReleaseTrack(
+                            release_id=release_id,
+                            recording_id=ft["id"],
+                            disc_number=ft["disc_number"] or 1,
+                            track_number=ft["track_number"] or idx,
+                            recording=MusicRecording(
+                                recording_id=ft["id"],
+                                track_id=ft["id"],
+                                title=ft["title"],
+                                version_tag=None,
+                                recording_type="studio",
+                                track_artists=artists,
+                                featuring_artists=[],
+                                duration_ms=ft["duration_ms"],
+                                recording_year=rec_year,
+                                isrc=None,
+                                source_ref=MusicSourceRef(
+                                    provider=ft["source"],
+                                    external_id=ft["source_id"],
+                                    source_url=None,
+                                ),
+                                manual_override_fields=[],
+                            ),
+                        )
+                    )
             return _row_to_release(row, tracks)
 
     def list_release_editions(self) -> list[MusicReleaseEdition]:

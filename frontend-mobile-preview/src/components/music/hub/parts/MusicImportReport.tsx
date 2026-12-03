@@ -5,6 +5,7 @@
 import React, { useMemo, useState } from 'react';
 import { AlertCircle, CheckCircle2, HelpCircle, Play, RefreshCw, XCircle } from 'lucide-react';
 import type { MusicImportJobEntry, MusicImportJobResponse } from '../../../../services/musicApi';
+import { MusicCoverMosaic } from './MusicCoverMosaic';
 
 export interface MusicImportReportProps {
   job: MusicImportJobResponse;
@@ -121,9 +122,22 @@ export const MusicImportReport: React.FC<MusicImportReportProps> = ({
               key={entry.entry_id}
               className="flex items-center gap-3 p-2.5 rounded-xl bg-[var(--tl-surface,#111827)] border border-[var(--tl-border,rgba(148,163,184,0.12))]"
             >
-              <span className="w-7 text-right text-xs font-mono text-[var(--tl-text-secondary,#94a3b8)]">
+              <span className="w-7 text-right text-xs font-mono text-[var(--tl-text-secondary,#94a3b8)] shrink-0">
                 {entry.position}
               </span>
+              <div className="w-9 h-9 rounded-lg overflow-hidden shrink-0">
+                <MusicCoverMosaic
+                  covers={
+                    typeof entry.metadata.cover_url === 'string' && entry.metadata.cover_url
+                      ? [entry.metadata.cover_url]
+                      : []
+                  }
+                  alt={title}
+                  sizeClass="w-9 h-9"
+                  roundedClass="rounded-lg"
+                  iconSize={14}
+                />
+              </div>
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
                   {title}

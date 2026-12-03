@@ -174,7 +174,7 @@ export const MusicHero: React.FC<MusicHeroProps> = ({
               {title}
             </h1>
             {subtitle && (
-              <div className="text-sm font-medium text-[var(--tl-text-secondary,#cbd5e1)]">
+              <div className="text-sm font-medium text-[var(--tl-text-secondary,#cbd5e1)] line-clamp-3 max-w-2xl">
                 {subtitle}
               </div>
             )}

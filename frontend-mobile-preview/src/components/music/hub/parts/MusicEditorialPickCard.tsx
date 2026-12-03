@@ -4,7 +4,7 @@
  * Strictly uses real artwork & honest real labels (zero fabricated counts).
  */
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Disc3, Play } from 'lucide-react';
 
 export interface MusicEditorialPickCardProps {
@@ -24,12 +24,16 @@ export const MusicEditorialPickCard: React.FC<MusicEditorialPickCardProps> = ({
   playLabel,
   onPlay,
 }) => {
+  const [imgFailed, setImgFailed] = useState(false);
+  useEffect(() => setImgFailed(false), [coverUrl]);
+
   return (
-    <div className="snap-start shrink-0 w-[min(74vw,240px)] sm:w-[210px] aspect-[3/4] rounded-2xl overflow-hidden relative bg-[var(--tl-surface-elevated,#151e30)] border border-[var(--tl-border,rgba(148,163,184,0.18))] group cute-card-lift">
-      {coverUrl ? (
+    <div className="snap-start shrink-0 w-[min(74vw,240px)] sm:w-[210px] aspect-[3/4] rounded-2xl overflow-hidden relative bg-[var(--tl-surface-elevated,#151e30)] border border-[var(--tl-border,rgba(148,163,184,0.18))] group music-card-lift">
+      {coverUrl && !imgFailed ? (
         <img
           src={coverUrl}
           alt={title}
+          onError={() => setImgFailed(true)}
           className="absolute inset-0 w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
         />
       ) : (

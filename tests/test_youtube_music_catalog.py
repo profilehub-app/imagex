@@ -78,7 +78,7 @@ def _seed_library(tmp_path: Path) -> MusicLibrary:
 def test_home_and_explore_fallback_without_api_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("IMAGEX_YOUTUBE_DATA_API_KEY", raising=False)
     lib = _seed_library(tmp_path)
-    prov = YoutubeMusicCatalogProvider(lambda: lib)
+    prov = YoutubeMusicCatalogProvider(lambda: lib, enable_live_remote=False)
     ctx = Ctx(locale="pt-BR", market="BR")
 
     async def _run() -> None:

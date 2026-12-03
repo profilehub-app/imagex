@@ -6,9 +6,10 @@
  */
 
 import React from 'react';
-import { Disc3, EyeOff, Play, ThumbsDown } from 'lucide-react';
+import { EyeOff, Play, ThumbsDown } from 'lucide-react';
 import type { Song } from '../../../../types/musicCatalog';
 import type { R1ReasonKey, R1ScoredItem } from '../../../../services/musicRecommendations';
+import { MusicCoverMosaic } from './MusicCoverMosaic';
 
 export interface MusicRecommendationShelfProps {
   title: string;
@@ -58,23 +59,21 @@ export const MusicRecommendationShelf: React.FC<MusicRecommendationShelfProps> =
           return (
             <div
               key={candidate.refKey}
-              className="snap-start shrink-0 w-[164px] sm:w-[184px] rounded-2xl p-2.5 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.14))] hover:border-[var(--tl-border-strong,rgba(148,163,184,0.3))] flex flex-col gap-2 group transition-colors"
+              className="music-card-lift snap-start shrink-0 w-[164px] sm:w-[184px] rounded-2xl p-2.5 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.14))] hover:border-[var(--tl-border-strong,rgba(148,163,184,0.3))] flex flex-col gap-2 group transition-all duration-200"
             >
               <div className="relative w-full aspect-square rounded-xl overflow-hidden bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
-                {candidate.song.art?.path ? (
-                  <img
-                    src={candidate.song.art.path}
-                    alt={candidate.song.title}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <Disc3 size={34} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-                )}
+                <MusicCoverMosaic
+                  covers={candidate.song.art?.path ? [candidate.song.art.path] : []}
+                  alt={candidate.song.title}
+                  sizeClass="w-full h-full"
+                  roundedClass="rounded-xl"
+                  iconSize={34}
+                />
                 <button
                   type="button"
                   onClick={() => onPlaySong(candidate.song, songs)}
                   aria-label={labels.play}
-                  className="absolute right-2 bottom-2 w-10 h-10 rounded-full bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] flex items-center justify-center shadow-glow-brand cute-press"
+                  className="music-play-fab absolute right-2 bottom-2 w-10 h-10 rounded-full bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] flex items-center justify-center shadow-glow-brand cute-press"
                 >
                   <Play size={16} fill="currentColor" className="translate-x-[1px]" />
                 </button>

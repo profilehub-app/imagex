@@ -97,6 +97,7 @@ function songToRecording(song: Song): MusicRecording {
             external_id: song.ref.id,
             source_url: null,
           },
+    cover_url: song.art?.path ?? null,
     manual_override_fields: [],
   };
 }
@@ -206,6 +207,15 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   }, []);
 
   // Boot IMAGEX Connect LAN presence when online & Safe Mode is unlocked (Phase 12 / U8)
+  const prevSafeModeRef = useRef(safeModeLocked);
+  useEffect(() => {
+    if (prevSafeModeRef.current && !safeModeLocked) {
+      // Safe Mode just unlocked: re-hydrate IDB library into RAM immediately (no reload needed)
+      void useMusicStore.getState().hydrateOfflineLibrary();
+    }
+    prevSafeModeRef.current = safeModeLocked;
+  }, [safeModeLocked]);
+
   useEffect(() => {
     if (safeModeLocked || isOfflineShell) {
       musicConnectClient.stop();
@@ -221,7 +231,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     undoTimerRef.current = window.setTimeout(() => {
       setUndoToast(null);
       undoTimerRef.current = null;
-    }, 5000);
+    }, 7000);
   }, []);
 
   const viewport = useMobileViewport({
@@ -408,7 +418,13 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const ensureRecordingId = useCallback(
     async (song: Song): Promise<string> => {
       const existing = findLocalRecordingIdForSong(song, recordings, entityAliases);
-      if (existing) return existing;
+      if (existing) {
+        const cur = recordings[existing];
+        if (cur && !cur.cover_url && song.art?.path) {
+          await upsertRecordingLocal({ ...cur, cover_url: song.art.path });
+        }
+        return existing;
+      }
       const rec = songToRecording(song);
       await upsertRecordingLocal(rec);
       return rec.recording_id;
@@ -419,19 +435,53 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const handlePlaySong = useCallback(
     async (song: Song, queueSongs?: Song[]) => {
       if (!song.available) return;
-      const recId = await ensureRecordingId(song);
-      let queueIds: string[] = [recId];
-      if (queueSongs && queueSongs.length > 1) {
-        queueIds = [];
-        for (const qSong of queueSongs) {
-          if (!qSong.available) continue;
-          const id = await ensureRecordingId(qSong);
-          queueIds.push(id);
+      const sourceList = queueSongs && queueSongs.length > 0 ? queueSongs.filter((q) => q.available) : [song];
+      const activeList = sourceList.some((q) => q.ref.id === song.ref.id) ? sourceList : [song, ...sourceList];
+
+      const entries = [];
+      const queueIds: string[] = [];
+      let startIndex = 0;
+
+      for (let i = 0; i < activeList.length; i += 1) {
+        const s = activeList[i];
+        const recId = await ensureRecordingId(s);
+        if (s.ref.id === song.ref.id && s.ref.provider === song.ref.provider) {
+          startIndex = entries.length;
         }
+        queueIds.push(recId);
+        const artistDisplay = [
+          s.artists.map((a) => a.name).join(', '),
+          s.featuring.length > 0 ? `feat. ${s.featuring.map((a) => a.name).join(', ')}` : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        entries.push(
+          withFreshEntryId({
+            kind: 'song',
+            ref: s.ref,
+            recording_id: recId,
+            release_id: s.album?.id ?? null,
+            title: s.title,
+            version_tag: s.version_tag,
+            artist_display: artistDisplay,
+            album_title: null,
+            art: s.art ?? null,
+            duration_ms: s.duration_ms,
+            explicit: s.explicit,
+          }),
+        );
       }
-      playRecording(recId, queueIds);
+
+      if (entries.length === 0) return;
+      const activeRecId = queueIds[startIndex] || queueIds[0];
+      useMusicStore.setState({
+        currentRecordingId: activeRecId,
+        queue: queueIds,
+        isPlaying: true,
+      });
+      useMusicPlayerStore.getState().playEntries(entries, startIndex);
     },
-    [ensureRecordingId, playRecording],
+    [ensureRecordingId],
   );
 
   const handleToggleLikeSong = useCallback(
@@ -537,6 +587,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
             isOfflineShell={isOfflineShell}
             onNavigate={handleNavigate}
             onBack={handleBack}
+            onPlaySong={handlePlaySong}
             onLanAuthRequired={() => setLocalLanPrompt(true)}
           />
         );
@@ -633,7 +684,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         return (
           <MusicPlaylist
             provider={route.provider || 'youtube_music'}
-            scope={route.scope || 'device'}
+            scope={route.scope || (route.provider && route.provider !== 'device' ? 'remote' : 'device')}
             playlistId={route.id || ''}
             isOfflineShell={isOfflineShell}
             onNavigate={handleNavigate}

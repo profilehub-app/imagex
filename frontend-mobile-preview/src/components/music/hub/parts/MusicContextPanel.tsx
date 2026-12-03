@@ -210,7 +210,7 @@ export const MusicContextPanel: React.FC<MusicContextPanelProps> = ({
                 <p className="text-[11px] text-[var(--tl-text-secondary,#94a3b8)]">
                   {artistReleases.length > 0
                     ? pt.confirmedReleasesCount.replace('{count}', String(artistReleases.length))
-                    : t.discovery.typeLabels.artist}
+                    : t.discovery.kindLabels.artist}
                 </p>
               </div>
             </div>

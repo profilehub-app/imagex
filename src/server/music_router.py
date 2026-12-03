@@ -578,6 +578,89 @@ def create_music_router(
         guard(request)
         return JSONResponse({"text": text}, headers=_HEADERS)
 
+    @router.get("/lyrics/lookup")
+    async def lookup_remote_lyrics(
+        request: Request,
+        title: str = "",
+        artist: str = "",
+        duration_sec: int | None = None,
+    ):
+        guard(request)
+        clean_title = " ".join((title or "").strip().split())
+        clean_artist = " ".join((artist or "").strip().split())
+        if not clean_title:
+            raise HTTPException(422, "title_required", headers=_HEADERS)
+
+        from .music_sources.lyrics_parser import parse_lrc
+
+        timeout = httpx.Timeout(connect=2.5, read=4.5, write=2.5, pool=2.5)
+        candidate: dict | None = None
+        try:
+            async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+                params: dict[str, str | int] = {"track_name": clean_title}
+                if clean_artist:
+                    params["artist_name"] = clean_artist
+                if duration_sec and duration_sec > 0:
+                    params["duration"] = int(duration_sec)
+                resp = await client.get(
+                    "https://lrclib.net/api/get",
+                    params=params,
+                    headers={"User-Agent": "IMAGEX-MusicHub/1.0"},
+                )
+                if resp.status_code == 200:
+                    data_obj = resp.json()
+                    if isinstance(data_obj, dict) and (data_obj.get("syncedLyrics") or data_obj.get("plainLyrics")):
+                        candidate = data_obj
+                if candidate is None:
+                    q_text = f"{clean_title} {clean_artist}".strip()
+                    sresp = await client.get(
+                        "https://lrclib.net/api/search",
+                        params={"q": q_text},
+                        headers={"User-Agent": "IMAGEX-MusicHub/1.0"},
+                    )
+                    if sresp.status_code == 200:
+                        rows = sresp.json()
+                        if isinstance(rows, list):
+                            for row in rows:
+                                if isinstance(row, dict) and (row.get("syncedLyrics") or row.get("plainLyrics")):
+                                    candidate = row
+                                    break
+        except httpx.HTTPError:
+            candidate = None
+
+        guard(request)
+        if not candidate:
+            raise HTTPException(404, "lyrics_not_available", headers=_HEADERS)
+
+        synced_raw = str(candidate.get("syncedLyrics") or "").strip()
+        plain_raw = str(candidate.get("plainLyrics") or "").strip()
+        if synced_raw:
+            parsed = parse_lrc(synced_raw)
+            if parsed["lines"]:
+                return JSONResponse(
+                    {
+                        "synced": parsed["synced"],
+                        "lines": parsed["lines"],
+                        "plain_text": parsed["plain_text"] or plain_raw,
+                        "source": "lrclib",
+                        "text": plain_raw or parsed["plain_text"],
+                    },
+                    headers=_HEADERS,
+                )
+        if plain_raw:
+            plain_lines = [{"time_ms": None, "text": ln.strip()} for ln in plain_raw.splitlines() if ln.strip()]
+            return JSONResponse(
+                {
+                    "synced": False,
+                    "lines": plain_lines,
+                    "plain_text": plain_raw,
+                    "source": "lrclib",
+                    "text": plain_raw,
+                },
+                headers=_HEADERS,
+            )
+        raise HTTPException(404, "lyrics_not_available", headers=_HEADERS)
+
     @router.get("/tracks/{track_id}/chapters")
     def track_chapters(track_id: str, request: Request):
         guard(request)

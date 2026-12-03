@@ -99,11 +99,13 @@ export const MusicListeningProfile: React.FC<MusicListeningProfileProps> = ({
 
     const topTracks = Array.from(trackCounts.entries())
       .sort((a, b) => b[1] - a[1])
-      .slice(0, 10)
       .map(([id, plays]) => {
         const rec = recordings[id];
-        const hist = periodHistory.find((h) => h.entity_key === id);
-        const title = rec?.title || hist?.title || id;
+        const hist =
+          periodHistory.find((h) => h.entity_key === id) ||
+          listeningHistory.find((h) => h.entity_key === id || h.recording_id === id);
+        const title = rec?.title || hist?.title || '';
+        if (!title || title.startsWith('rec:')) return null;
         const artist = rec?.track_artists.join(', ') || hist?.artist_display || '';
         const song: Song = {
           ref:
@@ -124,7 +126,9 @@ export const MusicListeningProfile: React.FC<MusicListeningProfileProps> = ({
           can_export: Boolean(rec?.track_id),
         };
         return { id, plays, song };
-      });
+      })
+      .filter((x): x is { id: string; plays: number; song: Song } => x !== null)
+      .slice(0, 10);
 
     const recentArtists = Array.from(
       new Set(

@@ -36,7 +36,10 @@ def _make_app(
     return app
 
 
-def test_catalog_v1_providers_home_explore_and_zero_disk_writes(tmp_path: Path) -> None:
+def test_catalog_v1_providers_home_explore_and_zero_disk_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("IMAGEX_MUSIC_DISABLE_LIVE_CATALOG", "1")
     safe_mode = {"locked": False}
     app = _make_app(tmp_path, safe_mode=safe_mode)
     client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000))

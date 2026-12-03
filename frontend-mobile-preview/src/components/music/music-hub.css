@@ -300,6 +300,67 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
   animation-delay: 0.44s;
 }
 
+/* Prevent duplicate native browser clear ("x") alongside custom clear button */
+.music-hub input[type='search']::-webkit-search-cancel-button,
+.music-hub input[type='search']::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
+
+/* Keep pill <select> labels centered vertically across Desktop and Mobile */
+.music-hub select {
+  line-height: 1.25;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+/* Anchored playlist sort popover (CSS Anchor Positioning + viewport-aware fallback) */
+.music-sort-popover[popover] {
+  margin: 0;
+  inset: auto;
+  overflow: visible;
+}
+
+@supports (position-area: block-end) {
+  .music-sort-popover[popover] {
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    margin-top: 6px;
+  }
+}
+
+@supports not (position-area: block-end) {
+  .music-sort-popover[popover] {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .music-sort-popover[popover] {
+    opacity: 0;
+    transition: opacity, translate, display, overlay;
+    transition-duration: 0.14s;
+    transition-behavior: allow-discrete;
+  }
+  @supports selector(:popover-open) {
+    .music-sort-popover[popover] {
+      translate: 0 -0.25rem;
+    }
+  }
+  .music-sort-popover[popover]:is(:popover-open, .\:popover-open) {
+    opacity: 1;
+    translate: 0 0;
+    transition-duration: 0.1s;
+    @starting-style {
+      opacity: 0;
+      translate: 0 -0.25rem;
+    }
+  }
+}
+
 .music-eq-bars[data-paused='true'] .music-eq-bar {
   animation-play-state: paused;
   transform: scaleY(0.28);
@@ -308,9 +369,16 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
 @media (prefers-reduced-motion: reduce) {
   .music-eq-bar,
   .music-sheet-panel,
-  .music-category-tilt-art {
+  .music-category-tilt-art,
+  .music-card-lift,
+  .music-entity-card,
+  .music-play-fab,
+  .music-card-play-btn,
+  .music-screen-enter,
+  .heart-pop {
     animation: none !important;
     transition: none !important;
+    transform: none !important;
   }
 }
 
@@ -383,11 +451,80 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
 
 /* Tilted cover hover hop on category cards */
 .music-category-tilt-art {
-  transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  transition: transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* Smooth Spotify-grade micro-animations (GPU transform/opacity only) */
+@keyframes music-screen-fade-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes music-heart-pop {
+  0% {
+    transform: scale(1);
+  }
+  38% {
+    transform: scale(1.32);
+  }
+  70% {
+    transform: scale(0.92);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.music-screen-enter {
+  animation: music-screen-fade-up 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.music-player .heart-pop,
+.music-hub .heart-pop {
+  animation: music-heart-pop 340ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.music-card-lift,
+.music-entity-card {
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 180ms ease,
+    border-color 180ms ease,
+    box-shadow 220ms ease;
+}
+
+.music-play-fab,
+.music-card-play-btn {
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease,
+    box-shadow 200ms ease;
 }
 
 @media (hover: hover) {
   .music-category-card:hover .music-category-tilt-art {
-    transform: rotate(18deg) translateY(-3px) scale(1.05) !important;
+    transform: rotate(10deg) translateY(-3px) scale(1.08) !important;
+  }
+
+  .music-card-lift:hover,
+  .music-entity-card:hover {
+    transform: translate3d(0, -3px, 0);
+    box-shadow: 0 12px 26px rgba(2, 6, 23, 0.35);
+  }
+
+  .music-card-lift:hover .music-play-fab,
+  .music-entity-card:hover .music-card-play-btn {
+    box-shadow: 0 8px 20px rgba(56, 189, 248, 0.38);
+  }
+
+  .music-play-fab:hover,
+  .music-card-play-btn:hover {
+    transform: scale(1.07);
   }
 }

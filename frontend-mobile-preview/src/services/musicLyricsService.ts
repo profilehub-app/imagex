@@ -149,6 +149,44 @@ export async function fetchStructuredLyricsApi(
   }
 }
 
+export async function lookupRemoteLyricsApi(
+  title: string,
+  artist: string,
+  durationSec: number | null,
+  recordingId: string,
+): Promise<LyricsCacheRecord | null> {
+  const cleanTitle = (title || '').trim();
+  if (!cleanTitle) return null;
+  try {
+    const params = new URLSearchParams({ title: cleanTitle });
+    if (artist?.trim()) params.set('artist', artist.trim());
+    if (durationSec && durationSec > 0) params.set('duration_sec', String(Math.round(durationSec)));
+    const res = await fetch(`/api/music/lyrics/lookup?${params.toString()}`, {
+      credentials: 'same-origin',
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!Array.isArray(data?.lines) || data.lines.length === 0) return null;
+    const normalizedLines: LyricsLine[] = data.lines.map(
+      (ln: { start_ms?: number | null; time_ms?: number | null; text?: string }) => ({
+        start_ms: typeof ln.start_ms === 'number' ? ln.start_ms : typeof ln.time_ms === 'number' ? ln.time_ms : null,
+        text: String(ln.text || ''),
+      }),
+    );
+    return {
+      recording_id: recordingId,
+      track_id: null,
+      synced: Boolean(data.synced),
+      format: data.synced ? 'lrc' : 'plain',
+      lines: normalizedLines,
+      plain_text: String(data.plain_text || data.text || ''),
+      updated_at: Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchTrackChaptersApi(trackId: string): Promise<AudiobookChapter[]> {
   try {
     const res = await fetch(`/api/music/tracks/${encodeURIComponent(trackId)}/chapters`, {

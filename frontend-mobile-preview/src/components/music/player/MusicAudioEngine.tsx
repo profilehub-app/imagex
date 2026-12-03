@@ -182,6 +182,7 @@ export const MusicAudioEngine: React.FC = () => {
   const completedEntryRef = useRef<string | null>(null);
   const bufferingTimerRef = useRef<number | null>(null);
   const stallTimerRef = useRef<number | null>(null);
+  const offlineSkipCountRef = useRef<number>(0);
 
   const getDeckEl = (id: DeckId): HTMLAudioElement | null =>
     id === 'A' ? deckARef.current : deckBRef.current;
@@ -297,11 +298,14 @@ export const MusicAudioEngine: React.FC = () => {
 
     const cachedAccess = getCachedPreResolvedAccess(entry);
     const rec = recId ? useMusicStore.getState().recordings[recId] : undefined;
-    const streamKey =
+    const rawStreamKey =
       rec?.track_id ||
       rec?.source_ref?.external_id ||
       (entry.ref && entry.ref.provider !== 'device' ? entry.ref.id : recId) ||
       entry.entry_id;
+    const streamKey = rawStreamKey.startsWith('rec:youtube_music:')
+      ? rawStreamKey.slice('rec:youtube_music:'.length)
+      : rawStreamKey;
     return {
       url: cachedAccess?.stream_path || getStreamAudioUrl(streamKey),
       isObjectUrl: false,
@@ -461,7 +465,19 @@ export const MusicAudioEngine: React.FC = () => {
 
     async function load() {
       if (!currentEntry || safeModeEnabled) {
+        cancelCrossfade();
         clearStandby();
+        for (const el of [deckARef.current, deckBRef.current]) {
+          if (el) {
+            el.pause();
+            el.removeAttribute('src');
+            el.load();
+          }
+        }
+        if (activeObjectUrlRef.current) {
+          URL.revokeObjectURL(activeObjectUrlRef.current);
+          activeObjectUrlRef.current = null;
+        }
         setDeckASrc(null);
         setDeckBSrc(null);
         setLockscreenArtSrc(null);
@@ -483,6 +499,10 @@ export const MusicAudioEngine: React.FC = () => {
       clearStandby();
       const prevObjUrl = activeObjectUrlRef.current;
       activeObjectUrlRef.current = null;
+      publishPlaybackTime(0);
+      setPlaybackMeta({
+        durationSec: currentEntry.duration_ms ? currentEntry.duration_ms / 1000 : null,
+      });
 
       const resolved = await resolveEntryAudioSource(currentEntry);
       if (cancelled) {
@@ -491,12 +511,20 @@ export const MusicAudioEngine: React.FC = () => {
       }
 
       if (!resolved) {
-        // Offline manual mode: skip unavailable tracks automatically (§7.2)
-        const next = nextTrack(false);
-        if (!next) setStatus('paused', 'offline_unavailable');
+        // Offline manual mode: skip unavailable tracks with hard cycle guard (prevents repeat=all freeze!)
+        offlineSkipCountRef.current += 1;
+        const ps = useMusicPlayerStore.getState();
+        const maxSkips = Math.min(12, ps.userQueue.length + ps.contextQueue.length + 1);
+        const next = offlineSkipCountRef.current <= maxSkips ? nextTrack(false) : null;
+        if (!next || offlineSkipCountRef.current > maxSkips) {
+          offlineSkipCountRef.current = 0;
+          setStatus('paused', 'offline_unavailable');
+        }
         if (prevObjUrl) URL.revokeObjectURL(prevObjUrl);
         return;
       }
+
+      offlineSkipCountRef.current = 0;
 
       if (resolved.isObjectUrl) {
         activeObjectUrlRef.current = resolved.url;
@@ -510,6 +538,7 @@ export const MusicAudioEngine: React.FC = () => {
       setPlaybackMeta({
         playbackSource: resolved.playbackSource,
         activeTelemetry: resolved.playbackSource === 'offline_blob' ? (offEntry?.telemetry ?? null) : null,
+        durationSec: currentEntry.duration_ms ? currentEntry.duration_ms / 1000 : null,
       });
 
       const graph = graphRef.current;
@@ -568,7 +597,11 @@ export const MusicAudioEngine: React.FC = () => {
               setStatus('playing', null);
             }
           })
-          .catch(() => {
+          .catch((err) => {
+            // Ignore AbortError caused by rapid track switch / src reload; onCanPlay will start playback
+            if (err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError') {
+              return;
+            }
             if (useMusicPlayerStore.getState().generation === generation) {
               setStatus('paused', null);
             }
@@ -785,9 +818,21 @@ export const MusicAudioEngine: React.FC = () => {
       src={src || undefined}
       preload="metadata"
       className="hidden"
-      onCanPlay={() => {
-        if (deckId !== activeDeckRef.current && standbyStateRef.current) {
-          standbyStateRef.current.ready = true;
+      onCanPlay={(e) => {
+        if (deckId !== activeDeckRef.current) {
+          if (standbyStateRef.current) standbyStateRef.current.ready = true;
+          return;
+        }
+        const ps = useMusicPlayerStore.getState();
+        const el = e.currentTarget;
+        if ((ps.status === 'resolving' || ps.status === 'playing') && el.paused && !safeModeEnabled) {
+          el.play()
+            .then(() => {
+              if (useMusicPlayerStore.getState().generation === ps.generation) {
+                setStatus('playing', null);
+              }
+            })
+            .catch(() => undefined);
         }
       }}
       onLoadedMetadata={(e) => {

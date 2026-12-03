@@ -12,6 +12,7 @@ import hashlib
 from io import BytesIO
 import ipaddress
 import json
+import os
 import re
 import socket
 import time
@@ -22,6 +23,7 @@ import xml.etree.ElementTree as ET
 import httpx
 from PIL import Image, ImageOps
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
+from starlette.concurrency import run_in_threadpool
 
 from ..music_catalog_engine import (
     CatalogError,
@@ -37,6 +39,7 @@ from ..music_catalog_models import (
     Descriptor,
     Episode,
     EpisodeChapter,
+    Feed,
     Filter,
     MediaAccess,
     Page,
@@ -46,16 +49,17 @@ from ..music_catalog_models import (
     EpisodeRef,
     Result,
     Search,
+    Shelf,
     utc_rfc3339_now,
 )
 from ..music_library import MusicLibrary
 
 # ── Security & Size Limits (Master Plan Phase 7 / Plano 2 §8 P1) ─────────────
 
-MAX_FEED_BYTES = 2 * 1024 * 1024  # 2 MiB
+MAX_FEED_BYTES = 10 * 1024 * 1024  # 10 MiB (handles long-running public RSS archives safely)
 MAX_CHAPTERS_BYTES = 256 * 1024  # 256 KiB
-MAX_ART_BYTES = 2 * 1024 * 1024  # 2 MiB
-MAX_ART_PIXELS = 8_000_000  # 8 megapixels
+MAX_ART_BYTES = 5 * 1024 * 1024  # 5 MiB (covers standard 3000x3000 Apple Podcasts covers)
+MAX_ART_PIXELS = 16_000_000  # 16 megapixels (standard 3000x3000 = 9 MP)
 MAX_REDIRECT_HOPS = 5
 MAX_EPISODES_PER_FEED = 500
 CONNECT_TIMEOUT_S = 3.0
@@ -493,6 +497,34 @@ def parse_rss_feed(
 
     episodes: list[dict[str, Any]] = []
     seen_guids: set[str] = set()
+    validated_hosts: dict[str, bool] = {}
+    chapters_fetched = 0
+    _MAX_INITIAL_CHAPTER_FETCHES = 3
+
+    def _validate_cached_url(raw_candidate: str) -> str | None:
+        parts = urlsplit((raw_candidate or "").strip())
+        host = (parts.hostname or "").lower().rstrip(".")
+        if (
+            parts.scheme != "https"
+            or not host
+            or parts.username is not None
+            or parts.password is not None
+            or parts.port not in (None, 443)
+        ):
+            return None
+        cached_ok = validated_hosts.get(host)
+        if cached_ok is True:
+            return parts.geturl()
+        if cached_ok is False:
+            return None
+        try:
+            safe = validate_public_https_url(raw_candidate, dns_resolver=dns_resolver)
+            validated_hosts[host] = True
+            return safe
+        except CatalogError:
+            validated_hosts[host] = False
+            return None
+
     for idx, item in enumerate(channel.findall("item")):
         if len(episodes) >= MAX_EPISODES_PER_FEED:
             break
@@ -536,20 +568,16 @@ def parse_rss_feed(
         ep_art_url: str | None = None
         ep_itunes_img = item.find(f"{{{_ITUNES_NS}}}image")
         if ep_itunes_img is not None and ep_itunes_img.attrib.get("href"):
-            try:
-                ep_art_url = validate_public_https_url(
-                    ep_itunes_img.attrib["href"].strip(), dns_resolver=dns_resolver
-                )
-            except CatalogError:
-                ep_art_url = None
+            ep_art_url = _validate_cached_url(ep_itunes_img.attrib["href"].strip())
         ep_art_id = derive_art_id(ep_art_url) if ep_art_url else art_id
 
         chapters: list[dict[str, Any]] = []
         chapters_el = item.find(f"{{{_PODCAST_NS}}}chapters")
-        if chapters_el is not None and fetch_chapters_fn is not None:
+        if chapters_el is not None and fetch_chapters_fn is not None and chapters_fetched < _MAX_INITIAL_CHAPTER_FETCHES:
             ch_url = (chapters_el.attrib.get("url") or "").strip()
             ch_type = (chapters_el.attrib.get("type") or "").strip().lower()
             if ch_url and ("json" in ch_type or not ch_type):
+                chapters_fetched += 1
                 try:
                     chapters = fetch_chapters_fn(ch_url)
                 except Exception:
@@ -585,7 +613,7 @@ class PodcastRssCatalogProvider:
     descriptor = Descriptor(
         provider="podcast_rss",
         label="Podcasts RSS",
-        operations=["search", "podcast", "episode"],
+        operations=["explore", "search", "podcast", "episode"],
         filters=["all", "podcasts", "episodes"],
     )
 
@@ -761,6 +789,116 @@ class PodcastRssCatalogProvider:
         )
         return detail, False
 
+    async def _discover_itunes_podcasts(self, lib: MusicLibrary, ctx: Ctx, term: str, limit: int = 12) -> list[dict[str, Any]]:
+        if not self._seed_defaults or os.getenv("IMAGEX_MUSIC_DISABLE_LIVE_CATALOG") == "1" or self._http_client_factory is not None:
+            return []
+        found: list[dict[str, Any]] = []
+        try:
+            country = ctx.market if ctx.market != "ZZ" else ("BR" if ctx.locale == "pt-BR" else "US")
+            timeout = httpx.Timeout(connect=2.5, read=4.5, write=2.5, pool=2.5)
+            async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+                resp = await client.get(
+                    "https://itunes.apple.com/search",
+                    params={"media": "podcast", "entity": "podcast", "term": term, "country": country, "limit": limit},
+                )
+                if resp.status_code != 200:
+                    return []
+                payload = resp.json()
+                for row in (payload.get("results") or [])[:limit]:
+                    feed_url = str(row.get("feedUrl") or "").strip()
+                    title = str(row.get("collectionName") or row.get("trackName") or "").strip()
+                    if not feed_url.startswith("https://") or not title:
+                        continue
+                    publisher = str(row.get("artistName") or "").strip() or None
+                    category = str(row.get("primaryGenreName") or "").strip() or None
+                    art_url = str(row.get("artworkUrl600") or row.get("artworkUrl100") or "").strip() or None
+                    if art_url and not art_url.startswith("https://"):
+                        art_url = None
+                    fid = derive_feed_id(feed_url)
+                    art_id = derive_art_id(art_url) if art_url else None
+                    existing_feed = lib.get_podcast_feed(fid)
+                    if existing_feed is None:
+                        saved = lib.upsert_podcast_feed(
+                            feed_id=fid,
+                            feed_url=feed_url,
+                            title=title,
+                            publisher=publisher,
+                            description=None,
+                            category=category,
+                            language=ctx.locale,
+                            art_url=art_url,
+                            art_id=art_id,
+                            is_seed=False,
+                        )
+                    elif art_url and art_id and not existing_feed.get("art_url"):
+                        saved = lib.upsert_podcast_feed(
+                            feed_id=fid,
+                            feed_url=existing_feed["feed_url"],
+                            title=existing_feed["title"],
+                            publisher=existing_feed.get("publisher") or publisher,
+                            description=existing_feed.get("description"),
+                            category=existing_feed.get("category") or category,
+                            language=existing_feed.get("language") or ctx.locale,
+                            art_url=art_url,
+                            art_id=art_id,
+                            etag=existing_feed.get("etag"),
+                            last_modified=existing_feed.get("last_modified"),
+                            last_fetched_at=existing_feed.get("last_fetched_at"),
+                            is_seed=bool(existing_feed.get("is_seed")),
+                        )
+                    else:
+                        saved = existing_feed
+                    found.append(saved)
+        except Exception:
+            return []
+        return found
+
+    async def explore(self, ctx: Ctx, page: PageSpec) -> Result[Feed]:
+        """Return real Podcast Discovery shelves (Top Podcasts, Tech & Culture, News & Business)."""
+        lib = self._library_factory()
+        self._ensure_seeded(lib)
+        is_pt = ctx.locale == "pt-BR"
+        queries = (
+            [
+                ("podcasts_top", "Podcasts em alta" if is_pt else "Top podcasts", "podcast brasil" if is_pt else "top podcasts"),
+                ("podcasts_tech", "Tecnologia & Cultura" if is_pt else "Tech & Culture", "tecnologia cultura nerd" if is_pt else "technology science"),
+                ("podcasts_news", "Notícias & Negócios" if is_pt else "News & Business", "notícias economia negócios" if is_pt else "news business"),
+            ]
+        )
+        shelves: list[Shelf] = []
+        for shelf_id, shelf_title, term in queries:
+            rows = await self._discover_itunes_podcasts(lib, ctx, term, limit=12)
+            if rows:
+                shelves.append(
+                    Shelf(
+                        id=shelf_id,
+                        title=shelf_title,
+                        eyebrow="PODCASTS",
+                        items=[self._row_to_podcast(r) for r in rows],
+                        has_more=False,
+                    )
+                )
+        if not shelves:
+            local_feeds = lib.list_podcast_feeds()[:12]
+            if local_feeds:
+                shelves.append(
+                    Shelf(
+                        id="podcasts_featured",
+                        title="Podcasts em destaque" if is_pt else "Featured podcasts",
+                        eyebrow="PODCASTS",
+                        items=[self._row_to_podcast(r) for r in local_feeds],
+                        has_more=False,
+                    )
+                )
+        return Result[Feed](
+            schema_version=1,
+            data=Feed(items=shelves, next_cursor=None),
+            partial=not bool(shelves),
+            issues=[],
+            fetched_at=utc_rfc3339_now(),
+            freshness="fresh",
+        )
+
     async def search(self, ctx: Ctx, q: str, filter: Filter, page: PageSpec) -> Result[Search]:
         lib = self._library_factory()
         self._ensure_seeded(lib)
@@ -775,6 +913,69 @@ class PodcastRssCatalogProvider:
                 fetched_at=utc_rfc3339_now(),
                 freshness="fresh",
             )
+
+        # Live public podcast directory lookup (iTunes Search API — public, zero API key)
+        if (
+            inc_pods
+            and self._seed_defaults
+            and os.getenv("IMAGEX_MUSIC_DISABLE_LIVE_CATALOG") != "1"
+            and self._http_client_factory is None
+        ):
+            try:
+                country = ctx.market if ctx.market != "ZZ" else ("BR" if ctx.locale == "pt-BR" else "US")
+                timeout = httpx.Timeout(connect=2.5, read=4.0, write=2.5, pool=2.5)
+                async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+                    resp = await client.get(
+                        "https://itunes.apple.com/search",
+                        params={"media": "podcast", "entity": "podcast", "term": q, "country": country, "limit": 10},
+                    )
+                    if resp.status_code == 200:
+                        payload = resp.json()
+                        for row in (payload.get("results") or [])[:10]:
+                            feed_url = str(row.get("feedUrl") or "").strip()
+                            title = str(row.get("collectionName") or row.get("trackName") or "").strip()
+                            if not feed_url.startswith("https://") or not title:
+                                continue
+                            publisher = str(row.get("artistName") or "").strip() or None
+                            category = str(row.get("primaryGenreName") or "").strip() or None
+                            art_url = str(row.get("artworkUrl600") or row.get("artworkUrl100") or "").strip() or None
+                            if art_url and not art_url.startswith("https://"):
+                                art_url = None
+                            fid = derive_feed_id(feed_url)
+                            art_id = derive_art_id(art_url) if art_url else None
+                            existing_feed = lib.get_podcast_feed(fid)
+                            if existing_feed is None:
+                                lib.upsert_podcast_feed(
+                                    feed_id=fid,
+                                    feed_url=feed_url,
+                                    title=title,
+                                    publisher=publisher,
+                                    description=None,
+                                    category=category,
+                                    language=ctx.locale,
+                                    art_url=art_url,
+                                    art_id=art_id,
+                                    is_seed=False,
+                                )
+                            elif art_url and art_id and not existing_feed.get("art_url"):
+                                lib.upsert_podcast_feed(
+                                    feed_id=fid,
+                                    feed_url=existing_feed["feed_url"],
+                                    title=existing_feed["title"],
+                                    publisher=existing_feed.get("publisher") or publisher,
+                                    description=existing_feed.get("description"),
+                                    category=existing_feed.get("category") or category,
+                                    language=existing_feed.get("language") or ctx.locale,
+                                    art_url=art_url,
+                                    art_id=art_id,
+                                    etag=existing_feed.get("etag"),
+                                    last_modified=existing_feed.get("last_modified"),
+                                    last_fetched_at=existing_feed.get("last_fetched_at"),
+                                    is_seed=bool(existing_feed.get("is_seed")),
+                                )
+            except Exception:
+                pass
+
         pod_rows, ep_rows = lib.search_podcasts_and_episodes(
             q,
             include_podcasts=inc_pods,
@@ -807,6 +1008,21 @@ class PodcastRssCatalogProvider:
         if page.cursor and page.cursor.isdigit():
             offset = int(page.cursor)
         ep_rows = lib.list_podcast_episodes(id, limit=page.limit + 1, offset=offset)
+        # Auto-ingest live episodes on demand when opening a seed or newly discovered feed with 0 episodes
+        if (
+            not ep_rows
+            and offset == 0
+            and self._seed_defaults
+            and os.getenv("IMAGEX_MUSIC_DISABLE_LIVE_CATALOG") != "1"
+            and self._http_client_factory is None
+            and row.get("feed_url")
+        ):
+            try:
+                await run_in_threadpool(self.add_or_refresh_feed, str(row["feed_url"]))
+                row = lib.get_podcast_feed(id) or row
+                ep_rows = lib.list_podcast_episodes(id, limit=page.limit + 1, offset=offset)
+            except Exception:
+                pass
         has_more = len(ep_rows) > page.limit
         page_rows = ep_rows[: page.limit]
         next_cur = str(offset + page.limit) if has_more else None
@@ -883,6 +1099,18 @@ class PodcastRssCatalogProvider:
                     art_url = feed["art_url"]
                     self._art_registry[art_id] = art_url
                     break
+            if not art_url:
+                try:
+                    with lib._connect() as conn:
+                        row = conn.execute(
+                            "SELECT art_url FROM podcast_episodes WHERE art_id = ? AND art_url IS NOT NULL LIMIT 1",
+                            (art_id,),
+                        ).fetchone()
+                        if row and row["art_url"]:
+                            art_url = str(row["art_url"])
+                            self._art_registry[art_id] = art_url
+                except Exception:
+                    pass
         if not art_url:
             raise CatalogNotFoundError("catalog_not_found")
         fetched = safe_https_get(
@@ -901,6 +1129,8 @@ class PodcastRssCatalogProvider:
                 if fmt not in ("JPEG", "PNG", "WEBP"):
                     raise PodcastSecurityError("invalid_art_format", status_code=422)
                 normalized = ImageOps.exif_transpose(img).convert("RGB")
+                if max(normalized.size) > 800:
+                    normalized.thumbnail((800, 800))
                 out = BytesIO()
                 normalized.save(out, format="JPEG", quality=88, optimize=True)
                 return out.getvalue(), "image/jpeg"

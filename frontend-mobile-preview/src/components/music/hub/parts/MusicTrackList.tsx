@@ -31,6 +31,7 @@ export interface TrackListRow {
   song: Song;
   albumTitle?: string | null;
   addedByName?: string | null;
+  addedAt?: number | null;
 }
 
 export interface MusicTrackListProps {
@@ -61,7 +62,7 @@ export interface MusicTrackListProps {
 }
 
 function formatDurationMs(ms: number | null): string {
-  if (!ms || ms <= 0) return '--:--';
+  if (!ms || ms <= 0) return '—';
   const sec = Math.round(ms / 1000);
   const m = Math.floor(sec / 60);
   const s = sec % 60;

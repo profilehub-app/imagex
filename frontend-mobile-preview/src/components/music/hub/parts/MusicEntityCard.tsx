@@ -72,7 +72,7 @@ export const MusicEntityCard: React.FC<MusicEntityCardProps> = ({
   const canPlayCard = Boolean(onPlay) && !isMood(item) && (!isSong(item) || item.available);
 
   return (
-    <article className="music-entity-card group relative flex flex-col rounded-2xl p-2.5 bg-[var(--tl-surface,#111827)]/70 hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] border border-transparent hover:border-[var(--tl-border,rgba(148,163,184,0.16))] transition-colors">
+    <article className="music-entity-card music-card-lift group relative flex flex-col rounded-2xl p-2.5 bg-[var(--tl-surface,#111827)]/70 hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] border border-transparent hover:border-[var(--tl-border,rgba(148,163,184,0.16))]">
       <div className="relative mb-2.5">
         <button
           type="button"
