@@ -4,7 +4,7 @@
  * Notifications bell, Recent History, and Profile/Avatar button.
  */
 
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Bell,
   ChevronLeft,
@@ -13,7 +13,11 @@ import {
   Compass,
   EyeOff,
   Home,
+  Keyboard,
   Search,
+  Settings,
+  SlidersHorizontal,
+  Sparkles,
   UserRound,
   WifiOff,
   X,
@@ -32,6 +36,8 @@ export interface MusicTopBarProps {
   onNavigate: (next: MusicRouteState) => void;
   onBack: () => void;
   onForward: () => void;
+  onOpenEqualizer?: () => void;
+  onOpenShortcuts?: () => void;
   isOfflineShell?: boolean;
 }
 
@@ -43,16 +49,52 @@ export const MusicTopBar: React.FC<MusicTopBarProps> = ({
   onNavigate,
   onBack,
   onForward,
+  onOpenEqualizer,
+  onOpenShortcuts,
   isOfflineShell = false,
 }) => {
   const language = useAppStore((s) => s.settings.language);
   const setNotificationDrawerOpen = useAppStore((s) => s.setNotificationDrawerOpen);
   const unreadCount = useAppStore((s) => s.notifications.filter((n) => !n.isRead).length);
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
+  const am = t.avatarMenu;
 
   const privateSessionActive = useMusicPreferencesStore((s) => s.isPrivateSessionActive());
+  const togglePrivateSession = useMusicPreferencesStore((s) => s.togglePrivateSession);
   const clearPrivateSession = useMusicPreferencesStore((s) => s.clearPrivateSession);
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
+  const setOfflineModeManual = useMusicPreferencesStore((s) => s.setOfflineModeManual);
+
+  const [avatarMenuOpen, setAvatarMenuOpen] = useState(false);
+  const avatarMenuRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!avatarMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (avatarMenuRef.current && !avatarMenuRef.current.contains(e.target as Node)) {
+        setAvatarMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAvatarMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [avatarMenuOpen]);
+
+  useEffect(() => {
+    const onFocusSearch = () => {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    };
+    window.addEventListener('imagex:music-focus-search', onFocusSearch);
+    return () => window.removeEventListener('imagex:music-focus-search', onFocusSearch);
+  }, []);
 
   return (
     <header className="music-hub-desktop-topbar" role="banner">
@@ -102,6 +144,7 @@ export const MusicTopBar: React.FC<MusicTopBarProps> = ({
       >
         <Search size={16} className="text-[var(--tl-text-secondary,#94a3b8)] shrink-0" />
         <input
+          ref={searchInputRef}
           type="search"
           value={searchQuery}
           onChange={(e) => onSearchQueryChange(e.target.value)}
@@ -190,19 +233,171 @@ export const MusicTopBar: React.FC<MusicTopBarProps> = ({
           <Clock size={17} />
         </button>
 
-        <button
-          type="button"
-          onClick={() => onNavigate({ screen: 'profile' })}
-          aria-label={t.topBar.profileMenu}
-          title={t.topBar.profileMenu}
-          className={`w-9 h-9 rounded-full flex items-center justify-center border transition-colors ${
-            route.screen === 'profile'
-              ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))] border-[var(--tl-accent-border,rgba(56,189,248,0.45))] text-[var(--music-accent-strong)]'
-              : 'bg-[var(--tl-surface,#111827)] border-[var(--tl-border,rgba(148,163,184,0.16))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
-          }`}
-        >
-          <UserRound size={17} />
-        </button>
+        <div ref={avatarMenuRef} className="relative">
+          <button
+            type="button"
+            onClick={() => setAvatarMenuOpen((v) => !v)}
+            aria-label={t.topBar.profileMenu}
+            aria-expanded={avatarMenuOpen}
+            aria-haspopup="menu"
+            title={t.topBar.profileMenu}
+            className={`w-9 h-9 rounded-full flex items-center justify-center border transition-colors ${
+              avatarMenuOpen || route.screen === 'profile' || route.screen === 'preferences'
+                ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))] border-[var(--tl-accent-border,rgba(56,189,248,0.45))] text-[var(--music-accent-strong)]'
+                : 'bg-[var(--tl-surface,#111827)] border-[var(--tl-border,rgba(148,163,184,0.16))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
+            }`}
+          >
+            <UserRound size={17} />
+          </button>
+
+          {avatarMenuOpen && (
+            <div
+              role="menu"
+              aria-label={t.topBar.profileMenu}
+              className="absolute right-0 mt-2 w-64 rounded-2xl bg-[var(--tl-surface-elevated,#151e30)] border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] shadow-2xl p-1.5 z-50 space-y-0.5"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setAvatarMenuOpen(false);
+                  onNavigate({ screen: 'profile' });
+                }}
+                className="w-full px-3 py-2 rounded-xl text-left text-xs font-semibold text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] flex items-center gap-2.5"
+              >
+                <UserRound size={14} className="text-[var(--music-accent-strong)]" />
+                {am.profile}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setAvatarMenuOpen(false);
+                  onNavigate({ screen: 'history' });
+                }}
+                className="w-full px-3 py-2 rounded-xl text-left text-xs font-semibold text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] flex items-center gap-2.5"
+              >
+                <Clock size={14} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                {am.history}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setAvatarMenuOpen(false);
+                  onNavigate({ screen: 'recap' });
+                }}
+                className="w-full px-3 py-2 rounded-xl text-left text-xs font-semibold text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] flex items-center gap-2.5"
+              >
+                <Sparkles size={14} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                {am.recap}
+              </button>
+
+              <div className="my-1 border-t border-[var(--tl-border,rgba(148,163,184,0.14))]" />
+
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={offlineModeManual}
+                onClick={() => setOfflineModeManual(!offlineModeManual)}
+                className="w-full px-3 py-2 rounded-xl text-left hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] flex items-center justify-between gap-2"
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <WifiOff
+                    size={14}
+                    className={offlineModeManual ? 'text-amber-300' : 'text-[var(--tl-text-secondary,#94a3b8)]'}
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-xs font-semibold text-[var(--tl-text-primary,#f1f5f9)]">
+                      {am.offlineMode}
+                    </span>
+                    <span className="block text-[10px] text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                      {am.offlineModeHint}
+                    </span>
+                  </span>
+                </span>
+                <span
+                  className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                    offlineModeManual ? 'bg-amber-400' : 'bg-slate-600'
+                  }`}
+                />
+              </button>
+
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={privateSessionActive}
+                onClick={() => togglePrivateSession(6)}
+                className="w-full px-3 py-2 rounded-xl text-left hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] flex items-center justify-between gap-2"
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <EyeOff
+                    size={14}
+                    className={privateSessionActive ? 'text-purple-300' : 'text-[var(--tl-text-secondary,#94a3b8)]'}
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-xs font-semibold text-[var(--tl-text-primary,#f1f5f9)]">
+                      {am.privateSession}
+                    </span>
+                    <span className="block text-[10px] text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                      {am.privateSessionHint}
+                    </span>
+                  </span>
+                </span>
+                <span
+                  className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                    privateSessionActive ? 'bg-purple-400' : 'bg-slate-600'
+                  }`}
+                />
+              </button>
+
+              <div className="my-1 border-t border-[var(--tl-border,rgba(148,163,184,0.14))]" />
+
+              {onOpenEqualizer && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAvatarMenuOpen(false);
+                    onOpenEqualizer();
+                  }}
+                  className="w-full px-3 py-2 rounded-xl text-left text-xs font-semibold text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] flex items-center gap-2.5"
+                >
+                  <SlidersHorizontal size={14} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                  {am.equalizer}
+                </button>
+              )}
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setAvatarMenuOpen(false);
+                  onNavigate({ screen: 'preferences' });
+                }}
+                className="w-full px-3 py-2 rounded-xl text-left text-xs font-semibold text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] flex items-center gap-2.5"
+              >
+                <Settings size={14} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                {am.preferences}
+              </button>
+
+              {onOpenShortcuts && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAvatarMenuOpen(false);
+                    onOpenShortcuts();
+                  }}
+                  className="w-full px-3 py-2 rounded-xl text-left text-xs font-semibold text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] flex items-center gap-2.5"
+                >
+                  <Keyboard size={14} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                  {am.shortcuts}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </header>
   );

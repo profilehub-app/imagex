@@ -53,6 +53,14 @@ import { MusicPlaylist } from './screens/MusicPlaylist';
 import { MusicImports } from './screens/MusicImports';
 import { MusicPodcast } from './screens/MusicPodcast';
 import { MusicEpisode } from './screens/MusicEpisode';
+import { MusicListeningProfile } from './screens/MusicListeningProfile';
+import { MusicHistory } from './screens/MusicHistory';
+import { MusicRecap } from './screens/MusicRecap';
+import { MusicPreferences } from './screens/MusicPreferences';
+import { MusicEqualizer } from '../player/MusicEqualizer';
+import { MusicShortcutsDialog } from './parts/MusicShortcutsDialog';
+import { attachMusicKeyboardShortcuts } from '../../../services/musicKeyboardShortcuts';
+import { getPlaybackTimeSec } from '../player/MusicAudioEngine';
 
 export interface MusicHubShellProps {
   onOpenMobileMenu?: () => void;
@@ -167,6 +175,8 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const [lanToken, setLanToken] = useState('');
   const [lanPairErr, setLanPairErr] = useState<string | null>(null);
   const [lanPairingBusy, setLanPairingBusy] = useState(false);
+  const [eqOpen, setEqOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   const showUndoToast = useCallback((message: string, onUndo: () => void) => {
     if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
@@ -282,6 +292,80 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     },
     [route.filter, handleNavigate],
   );
+
+  // WCAG-safe Keyboard Shortcuts (Phase 9 / U5 — Plan 3 §7.4)
+  useEffect(() => {
+    if (safeModeLocked) return;
+    return attachMusicKeyboardShortcuts({
+      onTogglePlay: () => {
+        const ps = useMusicPlayerStore.getState();
+        if (!ps.currentEntry) return;
+        ps.setPlaying(ps.status !== 'playing');
+      },
+      onSeekDelta: (deltaSec) => {
+        const ps = useMusicPlayerStore.getState();
+        if (!ps.currentEntry) return;
+        const next = Math.max(0, Math.min(ps.durationSec || 99999, getPlaybackTimeSec() + deltaSec));
+        ps.requestSeek(next);
+      },
+      onPreviousTrack: () => {
+        useMusicPlayerStore.getState().previousTrack(getPlaybackTimeSec());
+      },
+      onNextTrack: () => {
+        useMusicPlayerStore.getState().nextTrack(false);
+      },
+      onVolumeDelta: (delta) => {
+        const ps = useMusicPlayerStore.getState();
+        ps.setVolume(Math.max(0, Math.min(1, ps.volume + delta)));
+      },
+      onToggleMute: () => useMusicPlayerStore.getState().toggleMute(),
+      onToggleShuffle: () => useMusicPlayerStore.getState().toggleShuffle(),
+      onCycleRepeat: () => useMusicPlayerStore.getState().cycleRepeat(),
+      onToggleQueue: () => {
+        const ps = useMusicPlayerStore.getState();
+        ps.setNowPlayingOpen(!ps.nowPlayingOpen);
+      },
+      onToggleLyrics: (immersive) => {
+        if (immersive) {
+          window.dispatchEvent(new CustomEvent('imagex:music-open-lyrics', { detail: { immersive: true } }));
+        } else {
+          useMusicPlayerStore.getState().setNowPlayingOpen(true);
+          window.dispatchEvent(new CustomEvent('imagex:music-open-lyrics', { detail: { immersive: false } }));
+        }
+      },
+      onToggleEqualizer: () => setEqOpen((v) => !v),
+      onToggleDevices: () => {
+        window.dispatchEvent(new CustomEvent('imagex:music-toggle-devices'));
+      },
+      onToggleContextPanel: () => {
+        const ps = useMusicPlayerStore.getState();
+        ps.setContextPanelOpen(!ps.contextPanelOpen);
+      },
+      onToggleLikeCurrent: () => {
+        const ps = useMusicPlayerStore.getState();
+        const cur = ps.currentEntry;
+        if (!cur) return;
+        const ms = useMusicStore.getState();
+        const recId = cur.recording_id || `rec:${cur.ref?.provider || 'device'}:${cur.ref?.id || cur.entry_id}`;
+        const existing = ms.recordings[recId];
+        if (existing) {
+          void ms.toggleLike(existing, cur.release_id ?? null);
+        }
+      },
+      onFocusSearch: () => {
+        handleNavigate({ screen: 'search', q: searchQuery || undefined });
+        requestAnimationFrame(() => window.dispatchEvent(new CustomEvent('imagex:music-focus-search')));
+      },
+      onFocusLibraryRail: () => {
+        window.dispatchEvent(new CustomEvent('imagex:music-focus-rail'));
+      },
+      onOpenShortcutsHelp: () => setShortcutsOpen((v) => !v),
+      isSpokenActive: () => {
+        const k = useMusicPlayerStore.getState().currentEntry?.kind;
+        return k === 'episode' || k === 'chapter';
+      },
+    });
+  }, [safeModeLocked, handleNavigate, searchQuery]);
 
   // Unified Song actions bridge (Catalog v1 -> Plan 1 Store & Engine)
   const ensureRecordingId = useCallback(
@@ -550,6 +634,29 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
             onLanAuthRequired={() => setLocalLanPrompt(true)}
           />
         );
+      case 'profile':
+        return (
+          <MusicListeningProfile
+            onNavigate={handleNavigate}
+            onPlaySong={(s, q) => void handlePlaySong(s, q)}
+          />
+        );
+      case 'history':
+        return (
+          <MusicHistory
+            onNavigate={handleNavigate}
+            onPlaySong={(s, q) => void handlePlaySong(s, q)}
+          />
+        );
+      case 'recap':
+        return <MusicRecap onNavigate={handleNavigate} />;
+      case 'preferences':
+        return (
+          <MusicPreferences
+            onNavigate={handleNavigate}
+            onOpenShortcuts={() => setShortcutsOpen(true)}
+          />
+        );
       default:
         return legacyContent ? (
           legacyContent
@@ -573,6 +680,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         onNavigate={handleNavigate}
         onBack={handleBack}
         onOpenMobileMenu={onOpenMobileMenu}
+        onOpenEqualizer={() => setEqOpen(true)}
       />
 
       <MusicTopBar
@@ -583,6 +691,8 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         onNavigate={handleNavigate}
         onBack={handleBack}
         onForward={handleForward}
+        onOpenEqualizer={() => setEqOpen(true)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
         isOfflineShell={isOfflineShell}
       />
 
@@ -835,6 +945,15 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
           </div>
         </form>
       </MusicBottomSheet>
+
+      {/* Equalizer Modal (`E` shortcut & Avatar Menu — Phase 9 / U5) */}
+      <MusicEqualizer open={eqOpen && !safeModeLocked} onClose={() => setEqOpen(false)} />
+
+      {/* Keyboard Shortcuts Reference Dialog (`?` — Phase 9 / U5) */}
+      <MusicShortcutsDialog
+        open={shortcutsOpen && !safeModeLocked}
+        onClose={() => setShortcutsOpen(false)}
+      />
     </div>
   );
 };

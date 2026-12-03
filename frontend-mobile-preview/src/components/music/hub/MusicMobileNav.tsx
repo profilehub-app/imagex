@@ -7,14 +7,19 @@
  * - Touch targets >= 44x44px; labels scale down cleanly at 320px.
  */
 
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ArrowLeft,
   Bell,
+  Clock,
   Compass,
+  EyeOff,
   Home,
   Library,
   Search,
+  Settings,
+  SlidersHorizontal,
+  Sparkles,
   UserRound,
   WifiOff,
   type LucideIcon,
@@ -23,7 +28,9 @@ import { SafeModeToggleButton } from '../../common/SafeModeToggleButton';
 import { ImagexAppMark } from '../../profile-hub/timeline/ImagexAppMark';
 import type { MusicRouteState, MusicScreenId } from '../../../types/musicHub';
 import { useAppStore } from '../../../store/useAppStore';
+import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
 import { translations } from '../../../i18n/translations';
+import { MusicBottomSheet } from './parts/MusicBottomSheet';
 
 const ROOT_SCREENS = new Set<MusicScreenId>(['home', 'explore', 'search', 'library']);
 
@@ -32,6 +39,7 @@ export interface MusicMobileNavProps {
   onNavigate: (next: MusicRouteState) => void;
   onBack: () => void;
   onOpenMobileMenu?: () => void;
+  onOpenEqualizer?: () => void;
 }
 
 export const MusicMobileHeader: React.FC<MusicMobileNavProps> = ({
@@ -39,11 +47,21 @@ export const MusicMobileHeader: React.FC<MusicMobileNavProps> = ({
   onNavigate,
   onBack,
   onOpenMobileMenu,
+  onOpenEqualizer,
 }) => {
   const language = useAppStore((s) => s.settings.language);
   const setNotificationDrawerOpen = useAppStore((s) => s.setNotificationDrawerOpen);
   const unreadCount = useAppStore((s) => s.notifications.filter((n) => !n.isRead).length);
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
+  const am = t.avatarMenu;
+
+  const privateSessionActive = useMusicPreferencesStore((s) => s.isPrivateSessionActive());
+  const togglePrivateSession = useMusicPreferencesStore((s) => s.togglePrivateSession);
+  const clearPrivateSession = useMusicPreferencesStore((s) => s.clearPrivateSession);
+  const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
+  const setOfflineModeManual = useMusicPreferencesStore((s) => s.setOfflineModeManual);
+
+  const [avatarSheetOpen, setAvatarSheetOpen] = useState(false);
 
   const isRoot = ROOT_SCREENS.has(route.screen);
   const isOfflineShell = !onOpenMobileMenu;
@@ -59,7 +77,13 @@ export const MusicMobileHeader: React.FC<MusicMobileNavProps> = ({
             ? t.nav.imports
             : route.screen === 'preferences'
               ? t.nav.preferences
-              : t.appName;
+              : route.screen === 'profile'
+                ? t.nav.profile
+                : route.screen === 'history'
+                  ? t.nav.history
+                  : route.screen === 'recap'
+                    ? t.screens.recapTitle
+                    : t.appName;
 
   return (
     <header className="music-hub-mobile-header" role="banner">
@@ -101,6 +125,28 @@ export const MusicMobileHeader: React.FC<MusicMobileNavProps> = ({
       </div>
 
       <div className="flex items-center gap-1 shrink-0">
+        {offlineModeManual && !isOfflineShell && (
+          <button
+            type="button"
+            onClick={() => setOfflineModeManual(false)}
+            aria-label={t.topBar.offlineModeBadge}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-400/30"
+          >
+            <WifiOff size={11} />
+          </button>
+        )}
+        {privateSessionActive && (
+          <button
+            type="button"
+            onClick={clearPrivateSession}
+            aria-label={t.topBar.privateSessionBadge}
+            title={t.topBar.privateSessionBadge}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-semibold bg-purple-500/20 text-purple-200 border border-purple-400/35"
+          >
+            <EyeOff size={12} />
+            <span className="hidden xs:inline">{am.privateSession}</span>
+          </button>
+        )}
         {!isOfflineShell && (
           <SafeModeToggleButton variant="mobile" className="min-w-[44px] min-h-[44px]" />
         )}
@@ -119,13 +165,116 @@ export const MusicMobileHeader: React.FC<MusicMobileNavProps> = ({
         )}
         <button
           type="button"
-          onClick={() => onNavigate({ screen: 'profile' })}
+          onClick={() => setAvatarSheetOpen(true)}
           aria-label={t.topBar.profileMenu}
           className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)]"
         >
           <UserRound size={19} />
         </button>
       </div>
+
+      <MusicBottomSheet
+        open={avatarSheetOpen}
+        onClose={() => setAvatarSheetOpen(false)}
+        title={t.topBar.profileMenu}
+        closeLabel={t.close}
+        dragHandleLabel={t.sheet.dragHandle}
+      >
+        <div className="p-3 space-y-1">
+          <button
+            type="button"
+            onClick={() => {
+              setAvatarSheetOpen(false);
+              onNavigate({ screen: 'profile' });
+            }}
+            className="w-full min-h-[44px] px-3 rounded-xl text-left text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] flex items-center gap-3 hover:bg-white/5"
+          >
+            <UserRound size={17} className="text-[var(--music-accent-strong)]" />
+            {am.profile}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAvatarSheetOpen(false);
+              onNavigate({ screen: 'history' });
+            }}
+            className="w-full min-h-[44px] px-3 rounded-xl text-left text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] flex items-center gap-3 hover:bg-white/5"
+          >
+            <Clock size={17} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+            {am.history}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAvatarSheetOpen(false);
+              onNavigate({ screen: 'recap' });
+            }}
+            className="w-full min-h-[44px] px-3 rounded-xl text-left text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] flex items-center gap-3 hover:bg-white/5"
+          >
+            <Sparkles size={17} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+            {am.recap}
+          </button>
+
+          <div className="my-1.5 border-t border-[var(--tl-border,rgba(148,163,184,0.14))]" />
+
+          <button
+            type="button"
+            onClick={() => setOfflineModeManual(!offlineModeManual)}
+            className="w-full min-h-[48px] px-3 rounded-xl text-left flex items-center justify-between gap-3 hover:bg-white/5"
+          >
+            <span className="flex items-center gap-3 min-w-0">
+              <WifiOff size={17} className={offlineModeManual ? 'text-amber-300' : 'text-[var(--tl-text-secondary,#94a3b8)]'} />
+              <span className="min-w-0">
+                <span className="block text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{am.offlineMode}</span>
+                <span className="block text-xs text-[var(--tl-text-secondary,#94a3b8)]">{am.offlineModeHint}</span>
+              </span>
+            </span>
+            <span className={`w-3 h-3 rounded-full shrink-0 ${offlineModeManual ? 'bg-amber-400' : 'bg-slate-600'}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => togglePrivateSession(6)}
+            className="w-full min-h-[48px] px-3 rounded-xl text-left flex items-center justify-between gap-3 hover:bg-white/5"
+          >
+            <span className="flex items-center gap-3 min-w-0">
+              <EyeOff size={17} className={privateSessionActive ? 'text-purple-300' : 'text-[var(--tl-text-secondary,#94a3b8)]'} />
+              <span className="min-w-0">
+                <span className="block text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{am.privateSession}</span>
+                <span className="block text-xs text-[var(--tl-text-secondary,#94a3b8)]">{am.privateSessionHint}</span>
+              </span>
+            </span>
+            <span className={`w-3 h-3 rounded-full shrink-0 ${privateSessionActive ? 'bg-purple-400' : 'bg-slate-600'}`} />
+          </button>
+
+          <div className="my-1.5 border-t border-[var(--tl-border,rgba(148,163,184,0.14))]" />
+
+          {onOpenEqualizer && (
+            <button
+              type="button"
+              onClick={() => {
+                setAvatarSheetOpen(false);
+                onOpenEqualizer();
+              }}
+              className="w-full min-h-[44px] px-3 rounded-xl text-left text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] flex items-center gap-3 hover:bg-white/5"
+            >
+              <SlidersHorizontal size={17} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+              {am.equalizer}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setAvatarSheetOpen(false);
+              onNavigate({ screen: 'preferences' });
+            }}
+            className="w-full min-h-[44px] px-3 rounded-xl text-left text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] flex items-center gap-3 hover:bg-white/5"
+          >
+            <Settings size={17} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+            {am.preferences}
+          </button>
+        </div>
+      </MusicBottomSheet>
     </header>
   );
 };

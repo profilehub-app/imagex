@@ -4,7 +4,7 @@
  * quick filter chips, internal filter, and a discrete Preferences footer link.
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Disc3,
   Folder,
@@ -58,6 +58,21 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
   const [filter, setFilter] = useState<RailFilter>('all');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const onFocusRail = () => {
+      if (railMode === 'compact' && !forceCompact) {
+        setRailMode('expanded');
+      }
+      setSearchOpen(true);
+      requestAnimationFrame(() => {
+        searchInputRef.current?.focus();
+      });
+    };
+    window.addEventListener('imagex:music-focus-rail', onFocusRail);
+    return () => window.removeEventListener('imagex:music-focus-rail', onFocusRail);
+  }, [railMode, forceCompact, setRailMode]);
 
   const releaseList = useMemo(() => Object.values(releases), [releases]);
   const q = searchTerm.trim().toLowerCase();
@@ -147,6 +162,7 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
           <div className="flex items-center gap-1.5">
             {searchOpen ? (
               <input
+                ref={searchInputRef}
                 type="search"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}

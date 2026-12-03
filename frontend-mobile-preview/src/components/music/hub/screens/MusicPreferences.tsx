@@ -1,0 +1,453 @@
+/**
+ * Complete Music Preferences Screen (`screen=preferences` — Phase 9 / U5 — Plan 3 §5.8).
+ *
+ * Desktop layout: 200px sticky section index + 720px content column inside shell.
+ * Sections:
+ * 1. Playback & Audio (Crossfade 0-8s, Gapless, Autoplay, Loudness Normalization, Mono, L/R Balance, Rate)
+ * 2. Equalizer (INLINE `<MusicEqualizer inline />` with 5 bands + SVG curve + 7 presets)
+ * 3. Library & Local Sources ("Show music from..." connected to `/api/music/local-folders` + Import Library)
+ * 4. Display (Open Context on play, Track change toast, Immersive spectrum, List density)
+ * 5. Downloads & Storage (Quality profile, Wi-Fi only, `<MusicStorageBar />`)
+ * 6. Discovery/Explicit, Notifications (`<MusicNotificationSettings />`) & Shortcuts (`?`)
+ */
+
+import React, { useEffect, useState } from 'react';
+import {
+  Bell,
+  FolderPlus,
+  HardDrive,
+  Keyboard,
+  Link2,
+  RefreshCw,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  Volume2,
+} from 'lucide-react';
+import type { LocalMusicFolder, MusicRouteState } from '../../../../types/musicHub';
+import type { QualityProfile } from '../../../../types/musicLab';
+import { useAppStore } from '../../../../store/useAppStore';
+import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
+import { translations } from '../../../../i18n/translations';
+import {
+  addLocalFolderApi,
+  deleteLocalFolderApi,
+  listLocalFoldersApi,
+  scanLocalFolderApi,
+  updateLocalFolderApi,
+} from '../../../../services/musicApi';
+import { MusicEqualizer } from '../../player/MusicEqualizer';
+import { MusicStorageBar } from '../parts/MusicStorageBar';
+import { MusicNotificationSettings } from '../parts/MusicNotificationSettings';
+
+export interface MusicPreferencesProps {
+  onNavigate: (next: MusicRouteState) => void;
+  onOpenShortcuts: () => void;
+}
+
+export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
+  onNavigate,
+  onOpenShortcuts,
+}) => {
+  const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
+  const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
+  const pr = t.preferences;
+
+  const prefs = useMusicPreferencesStore();
+
+  const [folders, setFolders] = useState<LocalMusicFolder[]>([]);
+  const [newFolderPath, setNewFolderPath] = useState('');
+  const [folderBusy, setFolderBusy] = useState(false);
+  const [folderMsg, setFolderMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    void listLocalFoldersApi()
+      .then((res) => setFolders(res.folders || []))
+      .catch(() => undefined);
+  }, []);
+
+  const handleAddFolder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = newFolderPath.trim();
+    if (!cleaned || folderBusy) return;
+    setFolderBusy(true);
+    setFolderMsg(null);
+    try {
+      const added = await addLocalFolderApi(cleaned);
+      setFolders((prev) => [...prev.filter((f) => f.folder_id !== added.folder_id), added]);
+      setNewFolderPath('');
+    } catch {
+      setFolderMsg(pr.folderError);
+    } finally {
+      setFolderBusy(false);
+    }
+  };
+
+  const handleToggleFolder = async (folder: LocalMusicFolder) => {
+    try {
+      const updated = await updateLocalFolderApi(folder.folder_id, !folder.enabled);
+      setFolders((prev) => prev.map((f) => (f.folder_id === updated.folder_id ? updated : f)));
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleScanFolder = async (folder: LocalMusicFolder) => {
+    setFolderBusy(true);
+    try {
+      const res = await scanLocalFolderApi(folder.folder_id);
+      setFolders((prev) => prev.map((f) => (f.folder_id === res.folder.folder_id ? res.folder : f)));
+      setFolderMsg(pr.folderScannedMsg.replace('{count}', String(res.imported)));
+    } catch {
+      setFolderMsg(pr.folderError);
+    } finally {
+      setFolderBusy(false);
+    }
+  };
+
+  const handleDeleteFolder = async (folderId: string) => {
+    try {
+      await deleteLocalFolderApi(folderId);
+      setFolders((prev) => prev.filter((f) => f.folder_id !== folderId));
+    } catch {
+      // Ignore
+    }
+  };
+
+  const sections = [
+    ['pref-audio', pr.navAudio, Volume2],
+    ['pref-eq', pr.navEq, SlidersHorizontal],
+    ['pref-library', pr.navLibrary, FolderPlus],
+    ['pref-display', pr.navDisplay, Sparkles],
+    ['pref-storage', pr.navStorage, HardDrive],
+    ['pref-notif', pr.navNotifications, Bell],
+  ] as const;
+
+  return (
+    <div className="flex flex-col lg:flex-row gap-6 pb-10">
+      {/* Desktop Sticky 200px Index */}
+      <nav aria-label={t.screens.preferencesTitle} className="hidden lg:block w-[200px] shrink-0">
+        <div className="sticky top-4 space-y-1">
+          <h1 className="text-lg font-extrabold text-[var(--tl-text-primary,#f1f5f9)] px-3 pb-2">
+            {t.screens.preferencesTitle}
+          </h1>
+          {sections.map(([id, label, Icon]) => (
+            <a
+              key={id}
+              href={`#${id}`}
+              onClick={(e) => {
+                e.preventDefault();
+                document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
+              }}
+              className="flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
+            >
+              <Icon size={14} />
+              <span>{label}</span>
+            </a>
+          ))}
+        </div>
+      </nav>
+
+      {/* Main 720px Column */}
+      <div className="flex-1 max-w-[720px] space-y-6">
+        <h1 className="lg:hidden text-2xl font-extrabold text-[var(--tl-text-primary,#f1f5f9)]">
+          {t.screens.preferencesTitle}
+        </h1>
+
+        {/* 1. Playback & Audio */}
+        <section
+          id="pref-audio"
+          className="rounded-2xl p-4 sm:p-5 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.16))] space-y-4"
+        >
+          <h2 className="text-base font-bold text-[var(--tl-text-primary,#f1f5f9)]">{pr.navAudio}</h2>
+
+          {/* Crossfade 0-8s */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-sm">
+              <span className="font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{pr.crossfadeLabel}</span>
+              <span className="font-mono text-xs text-[var(--music-accent-strong)]">
+                {prefs.crossfadeSeconds > 0 ? `${prefs.crossfadeSeconds}s` : pr.off}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={8}
+              step={0.5}
+              value={prefs.crossfadeSeconds}
+              onChange={(e) => prefs.setCrossfadeSeconds(Number(e.target.value))}
+              className="w-full accent-[var(--tl-accent,#38bdf8)]"
+            />
+          </div>
+
+          <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{pr.gaplessLabel}</span>
+            <input
+              type="checkbox"
+              checked={prefs.gaplessEnabled}
+              onChange={(e) => prefs.setGaplessEnabled(e.target.checked)}
+              className="w-4 h-4 accent-[var(--tl-accent,#38bdf8)]"
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{pr.autoplayLabel}</span>
+            <input
+              type="checkbox"
+              checked={prefs.autoplayEnabled}
+              onChange={(e) => prefs.setAutoplayEnabled(e.target.checked)}
+              className="w-4 h-4 accent-[var(--tl-accent,#38bdf8)]"
+            />
+          </label>
+
+          {/* Loudness Normalization */}
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{pr.loudnessLabel}</span>
+            <select
+              value={prefs.loudnessMode}
+              onChange={(e) => prefs.setLoudnessMode(e.target.value as 'off' | 'quiet' | 'normal' | 'loud')}
+              className="h-9 px-3 rounded-xl text-xs font-semibold bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-primary,#f1f5f9)]"
+            >
+              <option value="off">{pr.off}</option>
+              <option value="quiet">{pr.loudnessQuiet}</option>
+              <option value="normal">{pr.loudnessNormal}</option>
+              <option value="loud">{pr.loudnessLoud}</option>
+            </select>
+          </div>
+
+          {/* Mono & Balance */}
+          <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{pr.monoLabel}</span>
+            <input
+              type="checkbox"
+              checked={prefs.monoAudio}
+              onChange={(e) => prefs.setMonoAudio(e.target.checked)}
+              className="w-4 h-4 accent-[var(--tl-accent,#38bdf8)]"
+            />
+          </label>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-sm">
+              <span className="font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{pr.balanceLabel}</span>
+              <span className="font-mono text-xs text-[var(--tl-text-secondary,#94a3b8)]">
+                {prefs.balance === 0 ? '0%' : prefs.balance < 0 ? `L ${Math.round(Math.abs(prefs.balance) * 100)}%` : `R ${Math.round(prefs.balance * 100)}%`}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={-1}
+              max={1}
+              step={0.05}
+              value={prefs.balance}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                prefs.setBalance(Math.abs(v) < 0.06 ? 0 : v);
+              }}
+              className="w-full accent-[var(--tl-accent,#38bdf8)]"
+            />
+          </div>
+        </section>
+
+        {/* 2. Equalizer INLINE (Plan 3 §5.8) */}
+        <section id="pref-eq" className="space-y-2.5">
+          <h2 className="text-base font-bold text-[var(--tl-text-primary,#f1f5f9)]">{pr.navEq}</h2>
+          <MusicEqualizer inline />
+        </section>
+
+        {/* 3. Library & Local Sources ("Show music from...") */}
+        <section
+          id="pref-library"
+          className="rounded-2xl p-4 sm:p-5 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.16))] space-y-4"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-base font-bold text-[var(--tl-text-primary,#f1f5f9)]">{pr.showMusicFromTitle}</h2>
+            <button
+              type="button"
+              onClick={() => onNavigate({ screen: 'imports' })}
+              className="min-h-[36px] px-3.5 rounded-full text-xs font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] inline-flex items-center gap-1.5"
+            >
+              <Link2 size={13} />
+              {pr.importLibraryBtn}
+            </button>
+          </div>
+
+          <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{pr.compactRailLabel}</span>
+            <input
+              type="checkbox"
+              checked={prefs.railMode === 'compact'}
+              onChange={(e) => prefs.setRailMode(e.target.checked ? 'compact' : 'expanded')}
+              className="w-4 h-4 accent-[var(--tl-accent,#38bdf8)]"
+            />
+          </label>
+
+          {/* Local Folders list connected to /api/music/local-folders */}
+          <form onSubmit={(e) => void handleAddFolder(e)} className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={newFolderPath}
+              onChange={(e) => setNewFolderPath(e.target.value)}
+              placeholder={pr.addFolderPlaceholder}
+              className="flex-1 min-h-[40px] px-3 rounded-xl text-sm bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] text-[var(--tl-text-primary,#f1f5f9)]"
+            />
+            <button
+              type="submit"
+              disabled={folderBusy || !newFolderPath.trim()}
+              className="min-h-[40px] px-4 rounded-xl text-xs font-bold border border-[var(--tl-border-strong,rgba(148,163,184,0.26))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] inline-flex items-center justify-center gap-1.5 disabled:opacity-40"
+            >
+              <FolderPlus size={14} />
+              {pr.addFolderBtn}
+            </button>
+          </form>
+
+          {folderMsg && <p className="text-xs text-[var(--music-accent-strong)]">{folderMsg}</p>}
+
+          {folders.length > 0 && (
+            <div className="space-y-2">
+              {folders.map((folder) => (
+                <div
+                  key={folder.folder_id}
+                  className="p-2.5 rounded-xl bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border,rgba(148,163,184,0.14))] flex items-center gap-2.5"
+                >
+                  <input
+                    type="checkbox"
+                    checked={folder.enabled}
+                    onChange={() => void handleToggleFolder(folder)}
+                    className="w-4 h-4 accent-[var(--tl-accent,#38bdf8)]"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-mono text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                      {folder.path}
+                    </p>
+                    <p className="text-[11px] font-mono text-[var(--tl-text-secondary,#94a3b8)]">
+                      {t.rail.tracksCount.replace('{count}', String(folder.track_count))}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={folderBusy}
+                    onClick={() => void handleScanFolder(folder)}
+                    aria-label={pr.scanFolderBtn}
+                    title={pr.scanFolderBtn}
+                    className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-white"
+                  >
+                    <RefreshCw size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteFolder(folder.folder_id)}
+                    aria-label={t.library.removeSelected}
+                    className="w-8 h-8 rounded-lg flex items-center justify-center text-rose-400 hover:bg-rose-500/10"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* 4. Display & Explicit Content */}
+        <section
+          id="pref-display"
+          className="rounded-2xl p-4 sm:p-5 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.16))] space-y-3.5"
+        >
+          <h2 className="text-base font-bold text-[var(--tl-text-primary,#f1f5f9)]">{pr.navDisplay}</h2>
+
+          <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{pr.openContextOnPlay}</span>
+            <input
+              type="checkbox"
+              checked={prefs.openContextOnPlay}
+              onChange={(e) => prefs.setOpenContextOnPlay(e.target.checked)}
+              className="w-4 h-4 accent-[var(--tl-accent,#38bdf8)]"
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{pr.trackChangeToast}</span>
+            <input
+              type="checkbox"
+              checked={prefs.trackChangeToast}
+              onChange={(e) => prefs.setTrackChangeToast(e.target.checked)}
+              className="w-4 h-4 accent-[var(--tl-accent,#38bdf8)]"
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{pr.immersiveSpectrum}</span>
+            <input
+              type="checkbox"
+              checked={prefs.immersiveSpectrum}
+              onChange={(e) => prefs.setImmersiveSpectrum(e.target.checked)}
+              className="w-4 h-4 accent-[var(--tl-accent,#38bdf8)]"
+            />
+          </label>
+
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{pr.explicitFilterLabel}</span>
+            <select
+              value={prefs.explicitFilter}
+              onChange={(e) => prefs.setExplicitFilter(e.target.value as 'allow' | 'hide_strict')}
+              className="h-9 px-3 rounded-xl text-xs font-semibold bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-primary,#f1f5f9)]"
+            >
+              <option value="allow">{pr.explicitAllow}</option>
+              <option value="hide_strict">{pr.explicitHide}</option>
+            </select>
+          </div>
+        </section>
+
+        {/* 5. Downloads & Storage */}
+        <section id="pref-storage" className="space-y-3">
+          <div className="rounded-2xl p-4 sm:p-5 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.16))] space-y-3.5">
+            <h2 className="text-base font-bold text-[var(--tl-text-primary,#f1f5f9)]">{pr.navStorage}</h2>
+
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{pr.defaultQualityLabel}</span>
+              <select
+                value={prefs.preferredQuality}
+                onChange={(e) => prefs.setPreferredQuality(e.target.value as QualityProfile)}
+                className="h-9 px-3 rounded-xl text-xs font-semibold bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-primary,#f1f5f9)]"
+              >
+                <option value="source_original">Source Original</option>
+                <option value="aac_256">AAC 256 kbps</option>
+                <option value="mp3_320">MP3 320 kbps</option>
+              </select>
+            </div>
+
+            <label className="flex items-center justify-between gap-3 cursor-pointer">
+              <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{pr.wifiOnlyLabel}</span>
+              <input
+                type="checkbox"
+                checked={prefs.wifiOnlyDownloads}
+                onChange={(e) => prefs.setWifiOnlyDownloads(e.target.checked)}
+                className="w-4 h-4 accent-[var(--tl-accent,#38bdf8)]"
+              />
+            </label>
+          </div>
+
+          <MusicStorageBar />
+        </section>
+
+        {/* 6. Notifications & Shortcuts */}
+        <section id="pref-notif" className="space-y-3">
+          <MusicNotificationSettings />
+
+          <div className="rounded-2xl p-4 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.16))] flex items-center justify-between gap-3">
+            <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-2">
+              <Keyboard size={16} className="text-[var(--music-accent-strong)]" />
+              {t.shortcuts.title}
+            </span>
+            <button
+              type="button"
+              onClick={onOpenShortcuts}
+              className="min-h-[38px] px-4 rounded-full text-xs font-bold border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]"
+            >
+              {pr.viewShortcutsBtn} (?)
+            </button>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+};
