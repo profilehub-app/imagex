@@ -15,6 +15,7 @@ import { useAppStore } from '../../../store/useAppStore';
 import { useContentSafetyStore } from '../../../store/useContentSafetyStore';
 import { useMusicStore } from '../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
+import { useMusicPlayerStore, withFreshEntryId } from '../../../store/useMusicPlayerStore';
 import { translations } from '../../../i18n/translations';
 import type { Song } from '../../../types/musicCatalog';
 import type { MusicRouteState } from '../../../types/musicHub';
@@ -40,6 +41,7 @@ import { MusicBottomSheet } from './parts/MusicBottomSheet';
 import { MusicScreenState } from './parts/MusicScreenState';
 import { MusicTrackMenu } from './parts/MusicTrackMenu';
 import { MusicAddToPlaylistModal } from './parts/MusicAddToPlaylistModal';
+import { MusicContextPanel } from './parts/MusicContextPanel';
 import { MusicHome } from './screens/MusicHome';
 import { MusicExplore } from './screens/MusicExplore';
 import { MusicSearch } from './screens/MusicSearch';
@@ -113,12 +115,34 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const recordEntityAlias = useMusicStore((s) => s.recordEntityAlias);
 
   const preferredQuality = useMusicPreferencesStore((s) => s.preferredQuality);
+  const contextPanelOpen = useMusicPlayerStore((s) => s.contextPanelOpen);
+  const setContextPanelOpen = useMusicPlayerStore((s) => s.setContextPanelOpen);
+  const setNowPlayingOpen = useMusicPlayerStore((s) => s.setNowPlayingOpen);
+  const playNextInQueue = useMusicPlayerStore((s) => s.playNextInQueue);
+  const addToUserQueue = useMusicPlayerStore((s) => s.addToUserQueue);
+
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
   const dt = t.discovery;
   const lt = t.library;
 
   const isOfflineShell = !onOpenMobileMenu;
+  const shellRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
+  const [shellWidth, setShellWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280,
+  );
+
+  // Measure real module width `W_mod` for Rail auto-compaction (1080-1259px -> 72px, Plan 3 §3.2)
+  useEffect(() => {
+    const el = shellRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect?.width;
+      if (typeof w === 'number' && w > 0) setShellWidth(w);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const [route, setRoute] = useState<MusicRouteState>(() => {
     if (typeof window === 'undefined') return { screen: 'home' };
@@ -370,7 +394,6 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     [menuSong, recordings, entityAliases],
   );
 
-  const contextOpen = route.panel === 'context' && Boolean(currentRecordingId);
   const showLanSheet = lanPairingRequired || localLanPrompt;
 
   const renderScreen = () => {
@@ -540,8 +563,11 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     }
   };
 
+  const contextOpen = Boolean(contextPanelOpen || route.panel === 'context') && !safeModeLocked;
+  const autoCompactRail = contextOpen && shellWidth >= 1080 && shellWidth < 1260;
+
   return (
-    <div className="music-hub" data-music-screen={route.screen}>
+    <div ref={shellRef} className="music-hub" data-music-screen={route.screen}>
       <MusicMobileHeader
         route={route}
         onNavigate={handleNavigate}
@@ -592,7 +618,11 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
 
       {/* Main 3-Panel Body */}
       <div className="music-hub-body" data-context-open={contextOpen ? 'true' : 'false'}>
-        <MusicLibraryRail route={route} onNavigate={handleNavigate} />
+        <MusicLibraryRail
+          route={route}
+          onNavigate={handleNavigate}
+          forceCompact={autoCompactRail}
+        />
 
         <div ref={canvasRef} className="music-hub-canvas">
           <div className="max-w-[1440px] mx-auto w-full">{renderScreen()}</div>
@@ -601,12 +631,13 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         <aside
           className="music-hub-context-panel"
           data-open={contextOpen ? 'true' : 'false'}
-          aria-label="Now Playing Context"
+          aria-label={t.player.nowPlayingHeading}
         >
-          <div className="p-4 flex items-center gap-2 text-xs text-[var(--tl-text-secondary,#94a3b8)]">
-            <Music size={15} />
-            <span>{t.appName}</span>
-          </div>
+          <MusicContextPanel
+            onNavigate={handleNavigate}
+            onClose={() => setContextPanelOpen(false)}
+            onOpenQueue={() => setNowPlayingOpen(true)}
+          />
         </aside>
       </div>
 
@@ -625,6 +656,44 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         }}
         onClose={() => setMenuSong(null)}
         onPlayNow={(s) => void handlePlaySong(s)}
+        onPlayNext={(s) => {
+          void ensureRecordingId(s).then((recId) => {
+            playNextInQueue(
+              withFreshEntryId({
+                kind: 'song',
+                ref: s.ref,
+                recording_id: recId,
+                release_id: s.album?.id ?? null,
+                title: s.title,
+                version_tag: s.version_tag,
+                artist_display: s.artists.map((a) => a.name).join(', '),
+                album_title: null,
+                art: s.art,
+                duration_ms: s.duration_ms,
+                explicit: s.explicit,
+              }),
+            );
+          });
+        }}
+        onAddToQueue={(s) => {
+          void ensureRecordingId(s).then((recId) => {
+            addToUserQueue(
+              withFreshEntryId({
+                kind: 'song',
+                ref: s.ref,
+                recording_id: recId,
+                release_id: s.album?.id ?? null,
+                title: s.title,
+                version_tag: s.version_tag,
+                artist_display: s.artists.map((a) => a.name).join(', '),
+                album_title: null,
+                art: s.art,
+                duration_ms: s.duration_ms,
+                explicit: s.explicit,
+              }),
+            );
+          });
+        }}
         onToggleLike={(s) => void handleToggleLikeSong(s)}
         onAddToPlaylist={(s) => {
           void ensureRecordingId(s).then((recId) => setAddToPlaylistRecIds([recId]));

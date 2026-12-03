@@ -59,10 +59,12 @@ import {
 import { getCoverUrl } from '../services/musicApi';
 import { mergeReleaseEdition, recoverReleaseTracksFromOffline } from '../services/musicReleaseMerge';
 import { useMusicPreferencesStore } from './useMusicPreferencesStore';
+import { useMusicPlayerStore, withFreshEntryId } from './useMusicPlayerStore';
 import type {
   EntityAliasRecord,
   ImportLinkRecord,
   ListeningHistoryRecord,
+  MusicQueueEntry,
   PinnedItemRecord,
   PlaylistFolderRecord,
   PodcastEpisodeRecord,
@@ -589,37 +591,74 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
 
   playRecording: (recordingId, queue, telemetry = null) => {
     const s = get();
+    const ids = queue && queue.length > 0 ? queue : s.queue.includes(recordingId) ? s.queue : [recordingId];
+    const startIdx = Math.max(0, ids.indexOf(recordingId));
+    const toEntry = (id: string): MusicQueueEntry => {
+      const rec = s.recordings[id];
+      const off = s.offlineIndex[id];
+      const rel =
+        (off?.release_id ? s.releases[off.release_id] : null) ||
+        Object.values(s.releases).find((r) => r.tracks.some((tr) => tr.recording_id === id)) ||
+        null;
+      const artists =
+        rec && rec.track_artists.length > 0
+          ? rec.track_artists
+          : rel?.album_artist
+            ? [rel.album_artist]
+            : [];
+      const artistDisp = [
+        artists.join(', '),
+        rec && rec.featuring_artists.length > 0 ? `feat. ${rec.featuring_artists.join(', ')}` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      return withFreshEntryId({
+        kind: 'song',
+        ref: rec?.source_ref?.provider === 'youtube' && rec.source_ref.external_id
+          ? { provider: 'youtube_music', kind: 'song', id: rec.source_ref.external_id }
+          : { provider: 'device', kind: 'song', id },
+        recording_id: id,
+        release_id: rel?.release_id ?? off?.release_id ?? null,
+        title: rec?.title || id,
+        version_tag: rec?.version_tag ?? null,
+        artist_display: artistDisp,
+        album_title: rel?.album_title ?? null,
+        art: rel?.cover_art
+          ? {
+              path: getCoverUrl(rel.cover_art.cover_id),
+              role: 'cover',
+              width: rel.cover_art.width,
+              height: rel.cover_art.height,
+            }
+          : null,
+        cover_blob_key: off?.cover_blob_key ?? null,
+        duration_ms: rec?.duration_ms ?? null,
+        explicit: null,
+      });
+    };
+
+    const entries = ids.map(toEntry);
     const isOffline = Boolean(s.offlineIndex[recordingId]);
-    const effectiveTelemetry = isOffline
-      ? s.offlineIndex[recordingId].telemetry
-      : telemetry;
-    set({
-      currentRecordingId: recordingId,
-      queue: queue && queue.length > 0 ? queue : s.queue.includes(recordingId) ? s.queue : [recordingId],
-      isPlaying: true,
+    const effectiveTelemetry = isOffline ? s.offlineIndex[recordingId].telemetry : telemetry;
+
+    useMusicPlayerStore.getState().playEntries(entries, startIdx);
+    useMusicPlayerStore.getState().setPlaybackMeta({
       playbackSource: isOffline ? 'offline_blob' : 'remote_stream',
       activeTelemetry: effectiveTelemetry,
     });
   },
 
-  setPlaying: (playing) => set({ isPlaying: playing }),
+  setPlaying: (playing) => {
+    useMusicPlayerStore.getState().setPlaying(playing);
+    set({ isPlaying: playing });
+  },
 
   playNext: () => {
-    const { queue, currentRecordingId, playRecording } = get();
-    if (!currentRecordingId || queue.length === 0) return;
-    const idx = queue.indexOf(currentRecordingId);
-    if (idx >= 0 && idx + 1 < queue.length) {
-      playRecording(queue[idx + 1]);
-    }
+    useMusicPlayerStore.getState().nextTrack(false);
   },
 
   playPrevious: () => {
-    const { queue, currentRecordingId, playRecording } = get();
-    if (!currentRecordingId || queue.length === 0) return;
-    const idx = queue.indexOf(currentRecordingId);
-    if (idx > 0) {
-      playRecording(queue[idx - 1]);
-    }
+    useMusicPlayerStore.getState().previousTrack(0);
   },
 
   recordListeningCheckpoint: async (record) => {
@@ -886,5 +925,35 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
 useMusicPreferencesStore.subscribe((state) => {
   if (useMusicStore.getState().preferredQuality !== state.preferredQuality) {
     useMusicStore.setState({ preferredQuality: state.preferredQuality });
+  }
+});
+
+// Single subscriber mirroring useMusicPlayerStore back onto legacy useMusicStore fields (§4.1)
+useMusicPlayerStore.subscribe((ps) => {
+  const curId = ps.currentEntry?.recording_id ?? ps.currentEntry?.ref?.id ?? null;
+  const playing = ps.status === 'playing' || ps.status === 'resolving' || ps.status === 'buffering';
+  const flatQueue = [
+    ...(ps.currentEntry ? [ps.currentEntry] : []),
+    ...ps.userQueue,
+    ...ps.contextQueue,
+    ...ps.autoplayQueue,
+  ]
+    .map((e) => e.recording_id ?? e.ref?.id ?? '')
+    .filter(Boolean);
+  const prev = useMusicStore.getState();
+  if (
+    prev.currentRecordingId !== curId ||
+    prev.isPlaying !== playing ||
+    prev.playbackSource !== ps.playbackSource ||
+    prev.activeTelemetry !== ps.activeTelemetry ||
+    prev.queue.length !== flatQueue.length
+  ) {
+    useMusicStore.setState({
+      currentRecordingId: curId,
+      isPlaying: playing,
+      playbackSource: ps.playbackSource,
+      activeTelemetry: ps.activeTelemetry,
+      queue: flatQueue,
+    });
   }
 });

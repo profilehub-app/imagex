@@ -8,7 +8,7 @@ const path = require('path');
 const ROOT = path.resolve(__dirname, '..');
 const TEARDOWN_PATH = path.join(ROOT, 'frontend-mobile-preview', 'src', 'services', 'safeModeTeardown.ts');
 const SAFETY_PATH = path.join(ROOT, 'frontend-mobile-preview', 'src', 'services', 'musicSafetySession.ts');
-const AUDIO_PATH = path.join(ROOT, 'frontend-mobile-preview', 'src', 'components', 'music', 'MusicAudioEngine.tsx');
+const AUDIO_PATH = path.join(ROOT, 'frontend-mobile-preview', 'src', 'components', 'music', 'player', 'MusicAudioEngine.tsx');
 
 const teardownSrc = fs.readFileSync(TEARDOWN_PATH, 'utf8');
 const safetySrc = fs.readFileSync(SAFETY_PATH, 'utf8');

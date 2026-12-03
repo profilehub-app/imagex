@@ -1,0 +1,513 @@
+/**
+ * Persistent Music Player Bar (Phase 8 / U4 — Plan 3 §3.3, §4.2, §6).
+ *
+ * - Mounted persistently in `App.tsx` (remains visible when navigating to Gallery/Videos/Timeline;
+ *   hidden only on `shorts` or when no active track / Safe Mode locked)
+ * - Desktop (>=640px): 80px Dock with Cover + Title/Artist + Like | Transport + Scrubber |
+ *   Context (`I`), Queue (`Q`), Telemetry, Volume, Pop-out PiP, Expand
+ * - Mobile (<640px): 60px floating Mini-player directly above Bottom Nav with `[♡ 44px]` in >=360px,
+ *   2px progress hairline, swipe up to open Now Playing, swipe left/right to skip track
+ *   (strictly ignoring `touchStartX < 24px` to preserve iOS Safari Swipe Back!)
+ * - Stall watchdog non-blocking banner (`>10s` stall) with Retry / Offline Copy / Skip
+ */
+
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Car,
+  ChevronUp,
+  Disc3,
+  Heart,
+  Info,
+  ListMusic,
+  Maximize2,
+  Pause,
+  PictureInPicture2,
+  Play,
+  Radio,
+  SkipForward,
+  Volume2,
+  VolumeX,
+  WifiOff,
+} from 'lucide-react';
+import { useAppStore } from '../../../store/useAppStore';
+import { useContentSafetyStore } from '../../../store/useContentSafetyStore';
+import { useMusicPlayerStore } from '../../../store/useMusicPlayerStore';
+import { useMusicStore } from '../../../store/useMusicStore';
+import { translations } from '../../../i18n/translations';
+import { navigateMusicRoute } from '../../../services/musicNavigation';
+import { MusicTelemetryBadge } from '../MusicTelemetryBadge';
+import { MusicTransport } from './MusicTransport';
+import { getPlaybackTimeSec, subscribePlaybackTime } from './MusicAudioEngine';
+
+export const MusicPlayerBar: React.FC = () => {
+  const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
+  const currentView = useAppStore((s) => s.currentView);
+  const navigateToView = useAppStore((s) => s.navigateToView);
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+  const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
+  const pt = t.player;
+  const labT = translations[language]?.musicLab || translations['pt-BR'].musicLab;
+
+  const status = useMusicPlayerStore((s) => s.status);
+  const currentEntry = useMusicPlayerStore((s) => s.currentEntry);
+  const playbackSource = useMusicPlayerStore((s) => s.playbackSource);
+  const activeTelemetry = useMusicPlayerStore((s) => s.activeTelemetry);
+  const stalledSince = useMusicPlayerStore((s) => s.stalledSince);
+  const shuffle = useMusicPlayerStore((s) => s.shuffle);
+  const repeat = useMusicPlayerStore((s) => s.repeat);
+  const volume = useMusicPlayerStore((s) => s.volume);
+  const muted = useMusicPlayerStore((s) => s.muted);
+  const durationSec = useMusicPlayerStore((s) => s.durationSec);
+  const contextPanelOpen = useMusicPlayerStore((s) => s.contextPanelOpen);
+  const connectMode = useMusicPlayerStore((s) => s.connectMode);
+  const remoteDeviceName = useMusicPlayerStore((s) => s.remoteDeviceName);
+
+  const setPlaying = useMusicPlayerStore((s) => s.setPlaying);
+  const nextTrack = useMusicPlayerStore((s) => s.nextTrack);
+  const previousTrack = useMusicPlayerStore((s) => s.previousTrack);
+  const requestSeek = useMusicPlayerStore((s) => s.requestSeek);
+  const toggleShuffle = useMusicPlayerStore((s) => s.toggleShuffle);
+  const cycleRepeat = useMusicPlayerStore((s) => s.cycleRepeat);
+  const setVolume = useMusicPlayerStore((s) => s.setVolume);
+  const toggleMute = useMusicPlayerStore((s) => s.toggleMute);
+  const setNowPlayingOpen = useMusicPlayerStore((s) => s.setNowPlayingOpen);
+  const setContextPanelOpen = useMusicPlayerStore((s) => s.setContextPanelOpen);
+  const setPopoutOpen = useMusicPlayerStore((s) => s.setPopoutOpen);
+  const setDriveModeOpen = useMusicPlayerStore((s) => s.setDriveModeOpen);
+  const setStalledSince = useMusicPlayerStore((s) => s.setStalledSince);
+
+  const likedTracks = useMusicStore((s) => s.likedTracks);
+  const recordings = useMusicStore((s) => s.recordings);
+  const offlineIndex = useMusicStore((s) => s.offlineIndex);
+  const toggleLike = useMusicStore((s) => s.toggleLike);
+
+  const [currentTimeSec, setCurrentTimeSec] = useState(() => getPlaybackTimeSec());
+  const [showTelemetry, setShowTelemetry] = useState(false);
+
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => subscribePlaybackTime(setCurrentTimeSec), []);
+
+  const visible = Boolean(currentEntry && !safeModeEnabled && currentView !== 'shorts');
+
+  // Publish --music-dock-height & --music-bottom-offset for MiniTaskDock coexistence (§1.1)
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    if (visible) {
+      const isMobile = typeof window !== 'undefined' && window.innerWidth < 640;
+      root.style.setProperty('--music-dock-height', isMobile ? '68px' : '80px');
+    } else {
+      root.style.setProperty('--music-dock-height', '0px');
+    }
+    root.style.setProperty(
+      '--music-bottom-offset',
+      'calc(var(--music-nav-height, 0px) + var(--music-dock-height, 0px))',
+    );
+    return () => {
+      root.style.setProperty('--music-dock-height', '0px');
+    };
+  }, [visible]);
+
+  if (!visible || !currentEntry) return null;
+
+  const isPlaying = status === 'playing';
+  const isSpoken = currentEntry.kind === 'episode' || currentEntry.kind === 'chapter';
+  const recId = currentEntry.recording_id;
+  const isLiked = Boolean(recId && likedTracks[recId]);
+  const hasOfflineCopy = Boolean(recId && offlineIndex[recId]);
+  const progressPct =
+    durationSec && durationSec > 0 ? Math.min(100, (currentTimeSec / durationSec) * 100) : 0;
+
+  const displayTitle = currentEntry.version_tag
+    ? `${currentEntry.title} (${currentEntry.version_tag})`
+    : currentEntry.title;
+
+  const handleToggleLike = () => {
+    if (!recId) return;
+    const rec = recordings[recId] || {
+      recording_id: recId,
+      track_id: null,
+      title: currentEntry.title,
+      version_tag: currentEntry.version_tag,
+      recording_type: 'unknown' as const,
+      track_artists: currentEntry.artist_display ? currentEntry.artist_display.split(/,\s*/) : [],
+      featuring_artists: [],
+      duration_ms: currentEntry.duration_ms,
+      recording_year: null,
+      isrc: null,
+      source_ref: null,
+      manual_override_fields: [],
+    };
+    void toggleLike(rec, currentEntry.release_id);
+  };
+
+  const handleOpenOrigin = () => {
+    navigateToView('music-lab');
+    if (currentEntry.release_id) {
+      navigateMusicRoute({ screen: 'album', scope: 'device', id: currentEntry.release_id });
+    } else {
+      setNowPlayingOpen(true);
+    }
+  };
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    const touch = e.touches[0];
+    if (!touch) return;
+    // Protect native iOS Safari Swipe Back (< 24px from left edge, Plan 3 §3.3)
+    if (touch.clientX < 24) {
+      touchStartRef.current = null;
+      return;
+    }
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    const touch = e.changedTouches[0];
+    if (!start || !touch) return;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (dy < -40 && Math.abs(dy) > Math.abs(dx)) {
+      setNowPlayingOpen(true);
+    } else if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy)) {
+      if (dx < 0) nextTrack(false);
+      else previousTrack(currentTimeSec);
+    }
+  };
+
+  const supportsDocPip =
+    typeof window !== 'undefined' &&
+    'documentPictureInPicture' in window;
+
+  return (
+    <div
+      role="region"
+      aria-label={pt.playerRegionLabel}
+      className="music-player fixed inset-x-0 z-30 pointer-events-none"
+      style={{
+        bottom:
+          currentView === 'music-lab'
+            ? 'var(--music-nav-height, 0px)'
+            : 'env(safe-area-inset-bottom, 0px)',
+      }}
+    >
+      {/* Remote Control Banner (U8 Connect) */}
+      {connectMode === 'remote_controlling' && remoteDeviceName && (
+        <div className="pointer-events-auto mx-2 sm:mx-0 mb-1 sm:mb-0 px-3 py-1.5 rounded-t-xl sm:rounded-none bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] text-xs font-bold flex items-center justify-center gap-2">
+          <span>{pt.listeningOnDevice.replace('{device}', remoteDeviceName)}</span>
+        </div>
+      )}
+
+      {/* Non-blocking Stall Watchdog Banner (> 10s stalled, Plan 3 §4.2) */}
+      {stalledSince && (
+        <div className="pointer-events-auto mx-2 sm:mx-4 mb-1.5 px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-400/40 backdrop-blur-md flex flex-wrap items-center justify-between gap-2 text-xs text-amber-100">
+          <span className="inline-flex items-center gap-1.5 font-semibold">
+            <AlertTriangle size={14} className="text-amber-300" />
+            {pt.stalledBanner}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setStalledSince(null);
+                requestSeek(currentTimeSec);
+                setPlaying(true);
+              }}
+              className="px-2.5 py-1 rounded-full bg-amber-400/20 hover:bg-amber-400/30 font-bold"
+            >
+              {t.retry}
+            </button>
+            {hasOfflineCopy && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStalledSince(null);
+                  useMusicPlayerStore.getState().playEntries([currentEntry], 0);
+                }}
+                className="px-2.5 py-1 rounded-full bg-emerald-500/25 font-bold text-emerald-200"
+              >
+                {pt.playOfflineCopy}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setStalledSince(null);
+                nextTrack(false);
+              }}
+              className="px-2.5 py-1 rounded-full bg-white/10 font-bold inline-flex items-center gap-1"
+            >
+              <SkipForward size={12} />
+              {pt.skipTrack}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Telemetry Popover */}
+      {showTelemetry && activeTelemetry && (
+        <div className="pointer-events-auto max-w-md ml-auto mr-4 mb-2">
+          <MusicTelemetryBadge telemetry={activeTelemetry} labels={labT} />
+        </div>
+      )}
+
+      {/* MOBILE FLOATING MINI-PLAYER (< 640px, 60px tall, `[♡ 44px]` in >= 360px) */}
+      <div
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+        className="pointer-events-auto sm:hidden mx-2 mb-1.5 h-[60px] rounded-xl bg-[var(--tl-surface-elevated,#151e30)]/95 backdrop-blur-xl border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] shadow-card-elevated overflow-hidden flex flex-col justify-between"
+      >
+        <div className="flex-1 px-2 flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => setNowPlayingOpen(true)}
+            className="flex-1 min-w-0 flex items-center gap-2.5 text-left"
+          >
+            <div className="w-10 h-10 min-[360px]:w-11 min-[360px]:h-11 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
+              {currentEntry.art?.path ? (
+                <img src={currentEntry.art.path} alt={displayTitle} className="w-full h-full object-cover" />
+              ) : (
+                <Disc3 size={18} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                {displayTitle}
+              </p>
+              <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                {currentEntry.artist_display}
+              </p>
+            </div>
+          </button>
+
+          {/* [♡ 44px] visible at >= 360px (hidden on 320-359px ultra-compact, Plan 3 §3.3) */}
+          {!isSpoken && (
+            <button
+              type="button"
+              onClick={handleToggleLike}
+              aria-pressed={isLiked}
+              aria-label={isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}
+              className={`hidden min-[360px]:flex min-w-[44px] min-h-[44px] rounded-full items-center justify-center shrink-0 ${
+                isLiked ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)]'
+              }`}
+            >
+              <Heart size={19} fill={isLiked ? 'currentColor' : 'none'} />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setPlaying(!isPlaying)}
+            aria-label={isPlaying ? pt.pause : pt.play}
+            className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] shrink-0 cute-press"
+          >
+            {isPlaying ? <Pause size={22} fill="currentColor" /> : <Play size={22} fill="currentColor" />}
+          </button>
+        </div>
+
+        {/* 2px progress hairline */}
+        <div className="h-[2px] w-full bg-[var(--tl-surface-hover,rgba(148,163,184,0.2))]">
+          <div
+            className="h-full bg-[var(--tl-accent,#38bdf8)]"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+      </div>
+
+      {/* DESKTOP PERSISTENT DOCK (>= 640px, 80px) */}
+      <div className="pointer-events-auto hidden sm:grid grid-cols-[minmax(200px,1fr)_minmax(280px,1.5fr)_minmax(200px,1fr)] items-center gap-3 h-[80px] px-4 bg-[var(--tl-surface-elevated,#111827)]/95 backdrop-blur-xl border-t border-[var(--tl-border-strong,rgba(148,163,184,0.22))] shadow-2xl">
+        {/* Left: Cover + Title/Artist + Source Badge + Like */}
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={() => setNowPlayingOpen(true)}
+            className="w-14 h-14 rounded-xl overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border,rgba(148,163,184,0.16))] flex items-center justify-center relative group"
+            aria-label={pt.expandNowPlaying}
+          >
+            {currentEntry.art?.path ? (
+              <img src={currentEntry.art.path} alt={displayTitle} className="w-full h-full object-cover" />
+            ) : (
+              <Disc3 size={22} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+            )}
+            <span className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+              <ChevronUp size={18} />
+            </span>
+          </button>
+
+          <div className="min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={handleOpenOrigin}
+              className="block text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] hover:underline truncate max-w-full text-left"
+            >
+              {displayTitle}
+            </button>
+            <div className="flex items-center gap-1.5 text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+              <span className="truncate">{currentEntry.artist_display}</span>
+              <span className="inline-flex items-center gap-1 shrink-0 rounded-full px-1.5 py-0.5 text-[10px] bg-[var(--tl-surface-hover,rgba(148,163,184,0.16))] text-[var(--tl-text-primary,#f1f5f9)]">
+                {playbackSource === 'offline_blob' ? (
+                  <>
+                    <WifiOff size={10} className="text-emerald-400" />
+                    {t.offlineBadge}
+                  </>
+                ) : (
+                  <>
+                    <Radio size={10} className="text-sky-400" />
+                    Stream
+                  </>
+                )}
+              </span>
+            </div>
+          </div>
+
+          {!isSpoken && (
+            <button
+              type="button"
+              onClick={handleToggleLike}
+              aria-pressed={isLiked}
+              aria-label={isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}
+              className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                isLiked
+                  ? 'text-rose-400 heart-pop'
+                  : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
+              }`}
+            >
+              <Heart size={18} fill={isLiked ? 'currentColor' : 'none'} />
+            </button>
+          )}
+        </div>
+
+        {/* Center: Transport + Magnetic Scrubber */}
+        <MusicTransport
+          status={status}
+          isSpoken={isSpoken}
+          currentTimeSec={currentTimeSec}
+          durationSec={durationSec}
+          shuffle={shuffle}
+          repeat={repeat}
+          labels={{
+            play: pt.play,
+            pause: pt.pause,
+            previous: pt.previous,
+            next: pt.next,
+            shuffle: pt.shuffle,
+            repeat: pt.repeat,
+            mute: pt.mute,
+            unmute: pt.unmute,
+            toggleRemaining: pt.toggleRemaining,
+            rewind15: t.podcasts.rewind15,
+            forward30: t.podcasts.forward30,
+          }}
+          onTogglePlay={() => setPlaying(!isPlaying)}
+          onPrevious={() => previousTrack(currentTimeSec)}
+          onNext={() => nextTrack(false)}
+          onSeek={(sec) => requestSeek(sec)}
+          onSkipOffset={(delta) =>
+            requestSeek(Math.max(0, Math.min(durationSec || currentTimeSec + 30, currentTimeSec + delta)))
+          }
+          onToggleShuffle={toggleShuffle}
+          onCycleRepeat={cycleRepeat}
+        />
+
+        {/* Right: Context Panel, Queue, Telemetry, Volume, Drive/PiP, Expand */}
+        <div className="flex items-center justify-end gap-1">
+          {currentView === 'music-lab' && (
+            <button
+              type="button"
+              onClick={() => setContextPanelOpen(!contextPanelOpen)}
+              aria-pressed={contextPanelOpen}
+              aria-label={pt.toggleContextPanel}
+              title={pt.toggleContextPanel}
+              className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
+                contextPanelOpen
+                  ? 'text-[var(--music-accent-strong)] bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
+                  : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
+              }`}
+            >
+              <Info size={16} />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setNowPlayingOpen(true)}
+            aria-label={pt.tabQueue}
+            title={pt.tabQueue}
+            className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+          >
+            <ListMusic size={16} />
+          </button>
+
+          {activeTelemetry && (
+            <button
+              type="button"
+              onClick={() => setShowTelemetry((v) => !v)}
+              aria-pressed={showTelemetry}
+              aria-label={t.discovery.menu.creditsTelemetry}
+              title={t.discovery.menu.creditsTelemetry}
+              className="hidden lg:flex px-2 py-1 rounded-full text-[10px] font-mono font-bold border border-[var(--tl-border,rgba(148,163,184,0.22))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+            >
+              {activeTelemetry.saved_file?.is_lossless ? 'Lossless' : 'Info'}
+            </button>
+          )}
+
+          <div className="hidden md:flex items-center gap-1.5 px-1">
+            <button
+              type="button"
+              onClick={toggleMute}
+              aria-label={muted ? pt.unmute : pt.mute}
+              className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+            >
+              {muted || volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.02}
+              value={muted ? 0 : volume}
+              onChange={(e) => setVolume(Number(e.target.value))}
+              aria-label="Volume"
+              className="w-20 accent-[var(--tl-accent,#38bdf8)] cursor-pointer"
+            />
+          </div>
+
+          {supportsDocPip && (
+            <button
+              type="button"
+              onClick={() => setPopoutOpen(true)}
+              aria-label={pt.popoutMiniPlayer}
+              title={pt.popoutMiniPlayer}
+              className="hidden lg:flex w-9 h-9 rounded-full items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+            >
+              <PictureInPicture2 size={16} />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setDriveModeOpen(true)}
+            aria-label={pt.driveMode}
+            title={pt.driveMode}
+            className="md:hidden w-9 h-9 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+          >
+            <Car size={16} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setNowPlayingOpen(true)}
+            aria-label={pt.expandNowPlaying}
+            title={pt.expandNowPlaying}
+            className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+          >
+            <Maximize2 size={16} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

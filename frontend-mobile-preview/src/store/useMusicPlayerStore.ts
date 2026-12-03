@@ -1,0 +1,558 @@
+/**
+ * Dedicated 3-Layer Music Player Store (Phase 8 / U4 — Plan 3 §4.1 & §10.1).
+ *
+ * - Layer 1 (`userQueue`): "Up Next" — absolute priority, immune to Shuffle, clearable with Undo
+ * - Layer 2 (`contextQueue` + `contextBaseOrder`): "Next from: [Origin]" — independently shuffleable
+ * - Layer 3 (`autoplayQueue`): populated by R1 when `autoplayEnabled === true` and L1+L2 <= 2
+ * - Rehydrates `last_player_session` from IDB ALWAYS paused (`status: 'paused'`) — never autoplays
+ * - Completely isolated from video/Timeline player stores (`usePersistentPlayerStore` / `useMiniPlayerStore`)
+ */
+
+import { create } from 'zustand';
+import type {
+  LastPlayerSessionRecord,
+  MusicConnectMode,
+  MusicPlayerStoreState,
+  MusicQueueContextSource,
+  MusicQueueEntry,
+  MusicTransportStatus,
+} from '../types/musicHub';
+import type { AudioTelemetry } from '../types/musicLab';
+import { getLastPlayerSession, saveLastPlayerSession } from '../services/musicOfflineDb';
+import { useMusicPreferencesStore } from './useMusicPreferencesStore';
+
+function genEntryId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `qe_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function withFreshEntryId(entry: Omit<MusicQueueEntry, 'entry_id'> & { entry_id?: string }): MusicQueueEntry {
+  return {
+    ...entry,
+    entry_id: entry.entry_id || genEntryId(),
+  };
+}
+
+function fisherYatesShuffle<T>(items: readonly T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
+export interface MusicPlayerStore extends MusicPlayerStoreState {
+  resumePositionSec: number;
+  seekRequestSec: number | null;
+  seekRequestNonce: number;
+  nowPlayingOpen: boolean;
+  driveModeOpen: boolean;
+  popoutOpen: boolean;
+  contextPanelOpen: boolean;
+
+  playEntries: (
+    entries: MusicQueueEntry[],
+    startIndex?: number,
+    contextSource?: MusicQueueContextSource | null,
+    opts?: { autoOpenContext?: boolean },
+  ) => void;
+  setPlaying: (playing: boolean) => void;
+  setStatus: (status: MusicTransportStatus, errorCode?: string | null) => void;
+  setPlaybackMeta: (meta: {
+    playbackSource?: 'offline_blob' | 'remote_stream' | null;
+    activeTelemetry?: AudioTelemetry | null;
+    durationSec?: number | null;
+    seekable?: boolean;
+  }) => void;
+  setStalledSince: (ts: number | null) => void;
+
+  playNextInQueue: (entry: MusicQueueEntry) => void;
+  addToUserQueue: (entry: MusicQueueEntry) => void;
+  removeQueueEntry: (layer: 'user' | 'context' | 'autoplay', entryId: string) => MusicQueueEntry | null;
+  reorderQueueEntry: (layer: 'user' | 'context', fromIndex: number, toIndex: number) => void;
+  clearUserQueue: () => MusicQueueEntry[];
+  restoreUserQueue: (entries: MusicQueueEntry[]) => void;
+  setAutoplayQueue: (entries: MusicQueueEntry[]) => void;
+  jumpToQueueEntry: (layer: 'user' | 'context' | 'autoplay', entryId: string) => void;
+
+  nextTrack: (naturalEnd?: boolean) => MusicQueueEntry | null;
+  previousTrack: (currentTimeSec?: number) => { restarted: boolean; entry: MusicQueueEntry | null };
+  toggleShuffle: () => void;
+  cycleRepeat: () => void;
+  setVolume: (vol: number) => void;
+  toggleMute: () => void;
+  requestSeek: (sec: number) => void;
+  clearSeekRequest: () => void;
+
+  setSleepTimer: (mode: 'off' | 'duration' | 'end_of_item', durationMinutes?: number) => void;
+  extendSleepTimer: (extraMinutes: number) => void;
+  setNowPlayingOpen: (open: boolean) => void;
+  setDriveModeOpen: (open: boolean) => void;
+  setPopoutOpen: (open: boolean) => void;
+  setContextPanelOpen: (open: boolean) => void;
+  setConnectState: (mode: MusicConnectMode, deviceId?: string | null, deviceName?: string | null) => void;
+  setActiveJamId: (jamId: string | null) => void;
+
+  persistSessionSnapshot: (positionSec: number) => Promise<void>;
+  rehydrateLastSession: (safeModeLocked?: boolean) => Promise<boolean>;
+  resetForSafeMode: () => void;
+}
+
+const INITIAL_STATE: MusicPlayerStoreState & {
+  resumePositionSec: number;
+  seekRequestSec: number | null;
+  seekRequestNonce: number;
+  nowPlayingOpen: boolean;
+  driveModeOpen: boolean;
+  popoutOpen: boolean;
+  contextPanelOpen: boolean;
+} = {
+  generation: 0,
+  status: 'idle',
+  playbackSource: null,
+  activeTelemetry: null,
+  errorCode: null,
+  stalledSince: null,
+
+  contextSource: null,
+  currentEntry: null,
+  userQueue: [],
+  contextQueue: [],
+  contextBaseOrder: [],
+  autoplayQueue: [],
+  sessionHistory: [],
+
+  shuffle: false,
+  repeat: 'off',
+  volume: 0.9,
+  muted: false,
+  durationSec: null,
+  seekable: true,
+  sleepTimerEndsAt: null,
+  sleepTimerMode: 'off',
+
+  connectMode: 'local',
+  remoteDeviceId: null,
+  remoteDeviceName: null,
+  activeJamId: null,
+
+  resumePositionSec: 0,
+  seekRequestSec: null,
+  seekRequestNonce: 0,
+  nowPlayingOpen: false,
+  driveModeOpen: false,
+  popoutOpen: false,
+  contextPanelOpen: false,
+};
+
+export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
+  ...INITIAL_STATE,
+
+  playEntries: (entries, startIndex = 0, contextSource = null, opts) => {
+    if (!entries || entries.length === 0) return;
+    const normalized = entries.map((e) => withFreshEntryId(e));
+    const clampedIdx = Math.max(0, Math.min(startIndex, normalized.length - 1));
+    const current = normalized[clampedIdx];
+    const remainingBase = normalized.slice(clampedIdx + 1);
+    const prev = get();
+    const history = prev.currentEntry
+      ? [prev.currentEntry, ...prev.sessionHistory].slice(0, 100)
+      : prev.sessionHistory;
+    const contextQueue = prev.shuffle ? fisherYatesShuffle(remainingBase) : remainingBase;
+    const shouldOpenContext =
+      opts?.autoOpenContext !== false && useMusicPreferencesStore.getState().openContextOnPlay;
+
+    set({
+      generation: prev.generation + 1,
+      status: 'resolving',
+      errorCode: null,
+      stalledSince: null,
+      contextSource: contextSource ?? prev.contextSource,
+      currentEntry: current,
+      contextBaseOrder: remainingBase,
+      contextQueue,
+      autoplayQueue: [],
+      sessionHistory: history,
+      resumePositionSec: 0,
+      durationSec: current.duration_ms ? current.duration_ms / 1000 : null,
+      contextPanelOpen: shouldOpenContext ? true : prev.contextPanelOpen,
+    });
+  },
+
+  setPlaying: (playing) => {
+    const s = get();
+    if (!s.currentEntry) return;
+    set({
+      status: playing ? 'playing' : 'paused',
+      errorCode: playing ? null : s.errorCode,
+    });
+  },
+
+  setStatus: (status, errorCode = null) => set({ status, errorCode }),
+
+  setPlaybackMeta: (meta) =>
+    set((s) => ({
+      playbackSource: meta.playbackSource !== undefined ? meta.playbackSource : s.playbackSource,
+      activeTelemetry: meta.activeTelemetry !== undefined ? meta.activeTelemetry : s.activeTelemetry,
+      durationSec: meta.durationSec !== undefined ? meta.durationSec : s.durationSec,
+      seekable: meta.seekable !== undefined ? meta.seekable : s.seekable,
+    })),
+
+  setStalledSince: (ts) => set({ stalledSince: ts }),
+
+  playNextInQueue: (entry) => {
+    const wrapped = withFreshEntryId({ ...entry, entry_id: undefined });
+    set((s) => ({ userQueue: [wrapped, ...s.userQueue] }));
+  },
+
+  addToUserQueue: (entry) => {
+    const wrapped = withFreshEntryId({ ...entry, entry_id: undefined });
+    set((s) => ({ userQueue: [...s.userQueue, wrapped] }));
+  },
+
+  removeQueueEntry: (layer, entryId) => {
+    const s = get();
+    if (layer === 'user') {
+      const removed = s.userQueue.find((e) => e.entry_id === entryId) || null;
+      if (!removed) return null;
+      set({ userQueue: s.userQueue.filter((e) => e.entry_id !== entryId) });
+      return removed;
+    }
+    if (layer === 'context') {
+      const removed = s.contextQueue.find((e) => e.entry_id === entryId) || null;
+      if (!removed) return null;
+      set({
+        contextQueue: s.contextQueue.filter((e) => e.entry_id !== entryId),
+        contextBaseOrder: s.contextBaseOrder.filter((e) => e.entry_id !== entryId),
+      });
+      return removed;
+    }
+    const removed = s.autoplayQueue.find((e) => e.entry_id === entryId) || null;
+    if (!removed) return null;
+    set({ autoplayQueue: s.autoplayQueue.filter((e) => e.entry_id !== entryId) });
+    return removed;
+  },
+
+  reorderQueueEntry: (layer, fromIndex, toIndex) => {
+    set((s) => {
+      const list = layer === 'user' ? [...s.userQueue] : [...s.contextQueue];
+      if (
+        fromIndex < 0 ||
+        toIndex < 0 ||
+        fromIndex >= list.length ||
+        toIndex >= list.length ||
+        fromIndex === toIndex
+      ) {
+        return s;
+      }
+      const [moved] = list.splice(fromIndex, 1);
+      list.splice(toIndex, 0, moved);
+      if (layer === 'user') return { userQueue: list };
+      return s.shuffle ? { contextQueue: list } : { contextQueue: list, contextBaseOrder: list };
+    });
+  },
+
+  clearUserQueue: () => {
+    const prev = get().userQueue;
+    set({ userQueue: [] });
+    return prev;
+  },
+
+  restoreUserQueue: (entries) => set({ userQueue: [...entries] }),
+
+  setAutoplayQueue: (entries) =>
+    set({ autoplayQueue: entries.map((e) => withFreshEntryId(e)) }),
+
+  jumpToQueueEntry: (layer, entryId) => {
+    const s = get();
+    const pushHistory = (cur: MusicQueueEntry | null) =>
+      cur ? [cur, ...s.sessionHistory].slice(0, 100) : s.sessionHistory;
+
+    if (layer === 'user') {
+      const idx = s.userQueue.findIndex((e) => e.entry_id === entryId);
+      if (idx < 0) return;
+      const target = s.userQueue[idx];
+      set({
+        generation: s.generation + 1,
+        status: 'resolving',
+        currentEntry: target,
+        userQueue: s.userQueue.slice(idx + 1),
+        sessionHistory: pushHistory(s.currentEntry),
+        resumePositionSec: 0,
+      });
+      return;
+    }
+    if (layer === 'context') {
+      const idx = s.contextQueue.findIndex((e) => e.entry_id === entryId);
+      if (idx < 0) return;
+      const target = s.contextQueue[idx];
+      const nextContext = s.contextQueue.slice(idx + 1);
+      set({
+        generation: s.generation + 1,
+        status: 'resolving',
+        currentEntry: target,
+        userQueue: [],
+        contextQueue: nextContext,
+        contextBaseOrder: s.contextBaseOrder.filter((e) => nextContext.some((n) => n.entry_id === e.entry_id)),
+        sessionHistory: pushHistory(s.currentEntry),
+        resumePositionSec: 0,
+      });
+      return;
+    }
+    const idx = s.autoplayQueue.findIndex((e) => e.entry_id === entryId);
+    if (idx < 0) return;
+    const target = s.autoplayQueue[idx];
+    set({
+      generation: s.generation + 1,
+      status: 'resolving',
+      currentEntry: target,
+      userQueue: [],
+      contextQueue: [],
+      contextBaseOrder: [],
+      autoplayQueue: s.autoplayQueue.slice(idx + 1),
+      sessionHistory: pushHistory(s.currentEntry),
+      resumePositionSec: 0,
+    });
+  },
+
+  nextTrack: (naturalEnd = false) => {
+    const s = get();
+    if (!s.currentEntry) return null;
+
+    // Sleep timer "end_of_item" pauses cleanly on natural end
+    if (naturalEnd && s.sleepTimerMode === 'end_of_item') {
+      set({ status: 'paused', sleepTimerMode: 'off', sleepTimerEndsAt: null });
+      return s.currentEntry;
+    }
+
+    // Repeat 'one' repeats ONLY on natural track end (§4.1)
+    if (naturalEnd && s.repeat === 'one') {
+      set((cur) => ({
+        seekRequestSec: 0,
+        seekRequestNonce: cur.seekRequestNonce + 1,
+        status: 'playing',
+      }));
+      return s.currentEntry;
+    }
+
+    const nextHistory = [s.currentEntry, ...s.sessionHistory].slice(0, 100);
+
+    // Layer 1: userQueue has absolute priority
+    if (s.userQueue.length > 0) {
+      const [next, ...rest] = s.userQueue;
+      set({
+        generation: s.generation + 1,
+        status: 'resolving',
+        errorCode: null,
+        currentEntry: next,
+        userQueue: rest,
+        sessionHistory: nextHistory,
+        resumePositionSec: 0,
+      });
+      return next;
+    }
+
+    // Layer 2: contextQueue
+    if (s.contextQueue.length > 0) {
+      const [next, ...rest] = s.contextQueue;
+      set({
+        generation: s.generation + 1,
+        status: 'resolving',
+        errorCode: null,
+        currentEntry: next,
+        contextQueue: rest,
+        contextBaseOrder: s.contextBaseOrder.filter((e) => e.entry_id !== next.entry_id),
+        sessionHistory: nextHistory,
+        resumePositionSec: 0,
+      });
+      return next;
+    }
+
+    // Repeat 'all': recycle sessionHistory + currentEntry
+    if (s.repeat === 'all') {
+      const cycle = [...s.sessionHistory].reverse().concat([s.currentEntry]);
+      const [first, ...rest] = cycle.map((e) => withFreshEntryId({ ...e, entry_id: undefined }));
+      set({
+        generation: s.generation + 1,
+        status: 'resolving',
+        errorCode: null,
+        currentEntry: first,
+        contextBaseOrder: rest,
+        contextQueue: s.shuffle ? fisherYatesShuffle(rest) : rest,
+        sessionHistory: [],
+        resumePositionSec: 0,
+      });
+      return first;
+    }
+
+    // Layer 3: autoplayQueue (only if enabled & non-empty)
+    if (useMusicPreferencesStore.getState().autoplayEnabled && s.autoplayQueue.length > 0) {
+      const [next, ...rest] = s.autoplayQueue;
+      set({
+        generation: s.generation + 1,
+        status: 'resolving',
+        errorCode: null,
+        currentEntry: next,
+        autoplayQueue: rest,
+        sessionHistory: nextHistory,
+        resumePositionSec: 0,
+      });
+      return next;
+    }
+
+    set({ status: 'ended' });
+    return null;
+  },
+
+  previousTrack: (currentTimeSec = 0) => {
+    const s = get();
+    if (!s.currentEntry) return { restarted: false, entry: null };
+
+    // Restart current track if > 3s elapsed (§4.1)
+    if (currentTimeSec > 3 || s.sessionHistory.length === 0) {
+      set((cur) => ({
+        seekRequestSec: 0,
+        seekRequestNonce: cur.seekRequestNonce + 1,
+      }));
+      return { restarted: true, entry: s.currentEntry };
+    }
+
+    const [prevEntry, ...restHistory] = s.sessionHistory;
+    const restoredContext = [s.currentEntry, ...s.contextQueue];
+    const restoredBase = [s.currentEntry, ...s.contextBaseOrder];
+    set({
+      generation: s.generation + 1,
+      status: 'resolving',
+      errorCode: null,
+      currentEntry: prevEntry,
+      contextQueue: restoredContext,
+      contextBaseOrder: restoredBase,
+      sessionHistory: restHistory,
+      resumePositionSec: 0,
+    });
+    return { restarted: false, entry: prevEntry };
+  },
+
+  toggleShuffle: () => {
+    set((s) => {
+      const nextShuffle = !s.shuffle;
+      // Only Layer 2 (`contextQueue`) is shuffled; Layer 1 (`userQueue`) is NEVER touched!
+      const nextContext = nextShuffle
+        ? fisherYatesShuffle(s.contextBaseOrder)
+        : [...s.contextBaseOrder];
+      return { shuffle: nextShuffle, contextQueue: nextContext };
+    });
+  },
+
+  cycleRepeat: () => {
+    set((s) => ({
+      repeat: s.repeat === 'off' ? 'all' : s.repeat === 'all' ? 'one' : 'off',
+    }));
+  },
+
+  setVolume: (vol) => {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(vol) ? vol : 0.9));
+    set({ volume: clamped, muted: clamped === 0 ? true : false });
+  },
+
+  toggleMute: () => set((s) => ({ muted: !s.muted })),
+
+  requestSeek: (sec) =>
+    set((s) => ({
+      seekRequestSec: Math.max(0, Number.isFinite(sec) ? sec : 0),
+      seekRequestNonce: s.seekRequestNonce + 1,
+    })),
+
+  clearSeekRequest: () => set({ seekRequestSec: null }),
+
+  setSleepTimer: (mode, durationMinutes = 15) => {
+    if (mode === 'off') {
+      set({ sleepTimerMode: 'off', sleepTimerEndsAt: null });
+      return;
+    }
+    if (mode === 'end_of_item') {
+      set({ sleepTimerMode: 'end_of_item', sleepTimerEndsAt: null });
+      return;
+    }
+    const mins = Math.max(1, Math.min(240, durationMinutes));
+    set({ sleepTimerMode: 'duration', sleepTimerEndsAt: Date.now() + mins * 60_000 });
+  },
+
+  extendSleepTimer: (extraMinutes) => {
+    set((s) => {
+      if (s.sleepTimerMode !== 'duration' || !s.sleepTimerEndsAt) return s;
+      return { sleepTimerEndsAt: s.sleepTimerEndsAt + extraMinutes * 60_000 };
+    });
+  },
+
+  setNowPlayingOpen: (open) => set({ nowPlayingOpen: open }),
+  setDriveModeOpen: (open) => set({ driveModeOpen: open }),
+  setPopoutOpen: (open) => set({ popoutOpen: open }),
+  setContextPanelOpen: (open) => set({ contextPanelOpen: open }),
+  setConnectState: (connectMode, remoteDeviceId = null, remoteDeviceName = null) =>
+    set({ connectMode, remoteDeviceId, remoteDeviceName }),
+  setActiveJamId: (activeJamId) => set({ activeJamId }),
+
+  persistSessionSnapshot: async (positionSec) => {
+    if (useMusicPreferencesStore.getState().isPrivateSessionActive()) return;
+    const s = get();
+    if (!s.currentEntry) return;
+    const snap: LastPlayerSessionRecord = {
+      session_key: 'active',
+      contextSource: s.contextSource,
+      currentEntry: s.currentEntry,
+      positionSec: Math.max(0, Number.isFinite(positionSec) ? positionSec : 0),
+      userQueue: s.userQueue.slice(0, 100),
+      contextQueue: s.contextQueue.slice(0, 200),
+      shuffle: s.shuffle,
+      repeat: s.repeat,
+      updated_at: Date.now(),
+    };
+    try {
+      await saveLastPlayerSession(snap);
+    } catch {
+      // Ignore IDB quota/private-mode errors
+    }
+  },
+
+  rehydrateLastSession: async (safeModeLocked = false) => {
+    if (safeModeLocked) return false;
+    if (get().currentEntry) return false;
+    try {
+      const snap = await getLastPlayerSession();
+      const restoredEntry = snap?.currentEntry;
+      if (!snap || !restoredEntry) return false;
+      set((s) => ({
+        generation: s.generation + 1,
+        // ALWAYS rehydrate paused — never autoplay after reload or iOS suspension (§4.1)
+        status: 'paused',
+        contextSource: snap.contextSource,
+        currentEntry: restoredEntry,
+        userQueue: Array.isArray(snap.userQueue) ? snap.userQueue.slice(0, 100) : [],
+        contextQueue: Array.isArray(snap.contextQueue) ? snap.contextQueue.slice(0, 200) : [],
+        contextBaseOrder: Array.isArray(snap.contextQueue) ? snap.contextQueue.slice(0, 200) : [],
+        shuffle: Boolean(snap.shuffle),
+        repeat: snap.repeat || 'off',
+        resumePositionSec: Math.max(0, Number(snap.positionSec) || 0),
+        durationSec: restoredEntry.duration_ms ? restoredEntry.duration_ms / 1000 : null,
+      }));
+      return true;
+    } catch {
+      return false;
+    }
+  },
+
+  resetForSafeMode: () => {
+    const prevGen = get().generation;
+    set({
+      ...INITIAL_STATE,
+      generation: prevGen + 1,
+      volume: get().volume,
+    });
+  },
+}));

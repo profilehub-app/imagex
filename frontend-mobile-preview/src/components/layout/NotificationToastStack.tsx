@@ -235,6 +235,11 @@ export const NotificationToastStack: React.FC = () => {
     if (toast.settingsSection) {
       setSettingsFocusSection(toast.settingsSection);
       navigateToView('settings');
+    } else if (toast.musicRoute) {
+      if (typeof window !== 'undefined' && toast.musicRoute.startsWith('#/music-lab')) {
+        window.location.hash = toast.musicRoute;
+      }
+      navigateToView('music-lab');
     } else if (toast.creatorUrl && toast.linkViewId === 'profile-hub') {
       useProfileHubStore.getState().requestProfileOpen(toast.creatorUrl);
       navigateToView('profile-hub');

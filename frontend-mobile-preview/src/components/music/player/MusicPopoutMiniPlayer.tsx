@@ -1,0 +1,290 @@
+/**
+ * Desktop Document Picture-in-Picture Pop-out Mini-Player (Phase 8 / U4 — Plan 3 §6).
+ *
+ * - Compact `340x140` / Expanded `340x380` modes
+ * - Copies `document.styleSheets` into the PiP window & attaches a `MutationObserver` on
+ *   `document.documentElement` so theme/attribute updates sync live
+ * - Zero audio interruption (audio remains driven by the main window's `MusicAudioEngine`)
+ * - Closes automatically on Safe Mode teardown (`registerMusicSafetyCleanup`)
+ */
+
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  ArrowUpRight,
+  ChevronDown,
+  ChevronUp,
+  Disc3,
+  Heart,
+  Pause,
+  Play,
+  SkipBack,
+  SkipForward,
+} from 'lucide-react';
+import { useAppStore } from '../../../store/useAppStore';
+import { useContentSafetyStore } from '../../../store/useContentSafetyStore';
+import { useMusicPlayerStore } from '../../../store/useMusicPlayerStore';
+import { useMusicStore } from '../../../store/useMusicStore';
+import { translations } from '../../../i18n/translations';
+import { registerMusicSafetyCleanup } from '../../../services/musicSafetySession';
+import { getPlaybackTimeSec, subscribePlaybackTime } from './MusicAudioEngine';
+
+interface DocumentPictureInPictureApi {
+  requestWindow: (opts?: { width?: number; height?: number }) => Promise<Window>;
+}
+
+function syncStylesToPipWindow(pipWin: Window): () => void {
+  const pipDoc = pipWin.document;
+  pipDoc.documentElement.className = document.documentElement.className;
+  for (const attr of Array.from(document.documentElement.attributes)) {
+    pipDoc.documentElement.setAttribute(attr.name, attr.value);
+  }
+  // Copy stylesheets (inline rules or link hrefs)
+  for (const sheet of Array.from(document.styleSheets)) {
+    try {
+      const rules = Array.from(sheet.cssRules)
+        .map((r) => r.cssText)
+        .join('\n');
+      const style = pipDoc.createElement('style');
+      style.textContent = rules;
+      pipDoc.head.appendChild(style);
+    } catch {
+      if (sheet.href) {
+        const link = pipDoc.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = sheet.href;
+        pipDoc.head.appendChild(link);
+      }
+    }
+  }
+  // Keep theme/class mutations live via MutationObserver
+  const observer = new MutationObserver(() => {
+    pipDoc.documentElement.className = document.documentElement.className;
+    for (const attr of Array.from(document.documentElement.attributes)) {
+      pipDoc.documentElement.setAttribute(attr.name, attr.value);
+    }
+  });
+  observer.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['class', 'data-theme', 'style'],
+  });
+  return () => observer.disconnect();
+}
+
+export const MusicPopoutMiniPlayer: React.FC = () => {
+  const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+  const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
+  const pt = t.player;
+
+  const popoutOpen = useMusicPlayerStore((s) => s.popoutOpen);
+  const setPopoutOpen = useMusicPlayerStore((s) => s.setPopoutOpen);
+  const status = useMusicPlayerStore((s) => s.status);
+  const currentEntry = useMusicPlayerStore((s) => s.currentEntry);
+  const userQueue = useMusicPlayerStore((s) => s.userQueue);
+  const contextQueue = useMusicPlayerStore((s) => s.contextQueue);
+  const durationSec = useMusicPlayerStore((s) => s.durationSec);
+  const setPlaying = useMusicPlayerStore((s) => s.setPlaying);
+  const nextTrack = useMusicPlayerStore((s) => s.nextTrack);
+  const previousTrack = useMusicPlayerStore((s) => s.previousTrack);
+  const requestSeek = useMusicPlayerStore((s) => s.requestSeek);
+
+  const likedTracks = useMusicStore((s) => s.likedTracks);
+  const recordings = useMusicStore((s) => s.recordings);
+  const toggleLike = useMusicStore((s) => s.toggleLike);
+
+  const [pipContainer, setPipContainer] = useState<HTMLElement | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [currentTimeSec, setCurrentTimeSec] = useState(() => getPlaybackTimeSec());
+  const pipWindowRef = useRef<Window | null>(null);
+
+  useEffect(() => subscribePlaybackTime(setCurrentTimeSec), []);
+
+  useEffect(() => {
+    return registerMusicSafetyCleanup(() => {
+      try {
+        pipWindowRef.current?.close();
+      } catch {
+        // Ignore
+      }
+      pipWindowRef.current = null;
+      setPipContainer(null);
+      setPopoutOpen(false);
+    });
+  }, [setPopoutOpen]);
+
+  useEffect(() => {
+    if (!popoutOpen || safeModeEnabled) {
+      if (pipWindowRef.current) {
+        try {
+          pipWindowRef.current.close();
+        } catch {
+          // Ignore
+        }
+        pipWindowRef.current = null;
+      }
+      setPipContainer(null);
+      return;
+    }
+
+    const docPip = (window as unknown as { documentPictureInPicture?: DocumentPictureInPictureApi })
+      .documentPictureInPicture;
+    if (!docPip || typeof docPip.requestWindow !== 'function') {
+      setPopoutOpen(false);
+      return;
+    }
+
+    let cancelled = false;
+    let disconnectObserver: (() => void) | null = null;
+
+    void docPip
+      .requestWindow({ width: 340, height: expanded ? 380 : 140 })
+      .then((pipWin) => {
+        if (cancelled) {
+          pipWin.close();
+          return;
+        }
+        pipWindowRef.current = pipWin;
+        disconnectObserver = syncStylesToPipWindow(pipWin);
+        pipWin.document.body.style.margin = '0';
+        pipWin.document.body.style.background = 'var(--tl-bg, #0b0f19)';
+        const root = pipWin.document.createElement('div');
+        root.className = 'music-player h-full w-full';
+        pipWin.document.body.appendChild(root);
+        setPipContainer(root);
+
+        pipWin.addEventListener('pagehide', () => {
+          disconnectObserver?.();
+          pipWindowRef.current = null;
+          setPipContainer(null);
+          setPopoutOpen(false);
+        });
+      })
+      .catch(() => {
+        setPopoutOpen(false);
+      });
+
+    return () => {
+      cancelled = true;
+      disconnectObserver?.();
+    };
+  }, [popoutOpen, safeModeEnabled]);
+
+  const handleToggleExpand = () => {
+    const next = !expanded;
+    setExpanded(next);
+    try {
+      pipWindowRef.current?.resizeTo(340, next ? 380 : 140);
+    } catch {
+      // Ignore browser resize restriction
+    }
+  };
+
+  if (!pipContainer || !currentEntry) return null;
+
+  const isPlaying = status === 'playing';
+  const recId = currentEntry.recording_id;
+  const isLiked = Boolean(recId && likedTracks[recId]);
+  const upcoming = [...userQueue, ...contextQueue].slice(0, 4);
+
+  return createPortal(
+    <div className="p-3 bg-[var(--tl-surface,#0f172a)] text-[var(--tl-text-primary,#f1f5f9)] min-h-full flex flex-col gap-2.5 select-none">
+      <div className="flex items-center gap-2.5">
+        <div className="w-14 h-14 rounded-xl overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
+          {currentEntry.art?.path ? (
+            <img src={currentEntry.art.path} alt={currentEntry.title} className="w-full h-full object-cover" />
+          ) : (
+            <Disc3 size={22} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+          )}
+        </div>
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-bold truncate">{currentEntry.title}</p>
+          <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+            {currentEntry.artist_display}
+          </p>
+          <div className="flex items-center gap-2 mt-1">
+            <button
+              type="button"
+              onClick={() => previousTrack(currentTimeSec)}
+              aria-label={pt.previous}
+              className="p-1 text-[var(--tl-text-secondary,#94a3b8)] hover:text-white"
+            >
+              <SkipBack size={16} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setPlaying(!isPlaying)}
+              aria-label={isPlaying ? pt.pause : pt.play}
+              className="w-8 h-8 rounded-full bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] flex items-center justify-center"
+            >
+              {isPlaying ? <Pause size={15} fill="currentColor" /> : <Play size={15} fill="currentColor" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => nextTrack(false)}
+              aria-label={pt.next}
+              className="p-1 text-[var(--tl-text-secondary,#94a3b8)] hover:text-white"
+            >
+              <SkipForward size={16} />
+            </button>
+            {recId && (
+              <button
+                type="button"
+                onClick={() => {
+                  const rec = recordings[recId];
+                  if (rec) void toggleLike(rec, currentEntry.release_id);
+                }}
+                className={`p-1 ${isLiked ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)]'}`}
+              >
+                <Heart size={15} fill={isLiked ? 'currentColor' : 'none'} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => window.focus()}
+            title={pt.returnToTab}
+            className="w-7 h-7 rounded-lg flex items-center justify-center bg-white/10 hover:bg-white/20"
+          >
+            <ArrowUpRight size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={handleToggleExpand}
+            title={expanded ? t.podcasts.showLess : t.podcasts.showMore}
+            className="w-7 h-7 rounded-lg flex items-center justify-center bg-white/10 hover:bg-white/20"
+          >
+            {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          </button>
+        </div>
+      </div>
+
+      {/* Clickable Scrubber */}
+      <input
+        type="range"
+        min={0}
+        max={Math.max(1, durationSec || 1)}
+        value={Math.min(currentTimeSec, Math.max(1, durationSec || 1))}
+        onChange={(e) => requestSeek(Number(e.target.value))}
+        className="w-full h-1 accent-[var(--tl-accent,#38bdf8)] cursor-pointer"
+      />
+
+      {expanded && (
+        <div className="pt-2 border-t border-white/10 space-y-1.5 overflow-y-auto flex-1">
+          <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--tl-text-secondary,#94a3b8)]">
+            {pt.upNextCard}
+          </p>
+          {upcoming.map((item) => (
+            <div key={item.entry_id} className="text-xs truncate text-[var(--tl-text-secondary,#cbd5e1)]">
+              <span className="font-semibold text-white">{item.title}</span> · {item.artist_display}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>,
+    pipContainer,
+  );
+};

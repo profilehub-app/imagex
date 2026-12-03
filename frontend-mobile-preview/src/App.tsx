@@ -61,6 +61,10 @@ import { TimelinePreviewView } from './components/views/TimelinePreviewView';
 import { ProfileHubLibraryView } from './components/profile-hub/library/ProfileHubLibraryView';
 import { MusicLabView } from './components/music/MusicLabView';
 import { MusicAudioEngine } from './components/music/MusicAudioEngine';
+import { MusicPlayerBar } from './components/music/player/MusicPlayerBar';
+import { MusicNowPlaying } from './components/music/player/MusicNowPlaying';
+import { MusicPopoutMiniPlayer } from './components/music/player/MusicPopoutMiniPlayer';
+import { MusicDriveMode } from './components/music/player/MusicDriveMode';
 import { SAFETY_HYDRATION_OFFLINE_GRACE_MS, shouldEnterOfflineMusicOnlyShell } from './services/offlineBootPolicy';
 import { AddToPlaylistModal } from './components/profile-hub/library/AddToPlaylistModal';
 import { claimDiagnosticsNotice, initializeFeedback } from './services/feedbackService';
@@ -428,6 +432,9 @@ export const App: React.FC = () => {
             </ErrorBoundary>
           </main>
           <MusicAudioEngine />
+          <MusicPlayerBar />
+          <MusicNowPlaying />
+          <MusicDriveMode />
         </div>
       );
     }
@@ -509,6 +516,10 @@ export const App: React.FC = () => {
       <PersistentPlayerHost />
       <FloatingMiniPlayer />
       <MusicAudioEngine />
+      <MusicPlayerBar />
+      <MusicNowPlaying />
+      <MusicPopoutMiniPlayer />
+      <MusicDriveMode />
       <ErrorBoundary
         fallback={(_error, reset) => (
           <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">

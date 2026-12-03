@@ -34,6 +34,7 @@ function getCategoryLabel(category: NotificationCategory | undefined, t: Record<
   if (category === 'creator') return t.categoryCreator || 'Timeline';
   if (category === 'announcement') return t.categoryAnnouncement || (isEn ? 'Notice' : 'Aviso');
   if (category === 'update') return t.categoryUpdate || (isEn ? 'Update' : 'Atualização');
+  if (category === 'music') return isEn ? 'Music' : 'Música';
   return null;
 }
 
@@ -60,7 +61,9 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
 
   const visibleNotifications = useMemo(() => {
     if (!safeModeEnabled) return notifications;
-    return notifications.filter((notif) => isNotificationVisibleInSafeMode(notif, albums));
+    return notifications.filter(
+      (notif) => notif.category !== 'music' && isNotificationVisibleInSafeMode(notif, albums),
+    );
   }, [notifications, albums, safeModeEnabled]);
 
   useEffect(() => {
@@ -128,6 +131,14 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
                   if (notif.creatorUrl && notif.linkViewId === 'profile-hub') {
                     onOpenCreatorUrl?.(notif.creatorUrl);
                     onNavigate('profile-hub');
+                    onClose();
+                    return;
+                  }
+                  if (notif.musicRoute && !safeModeEnabled) {
+                    if (typeof window !== 'undefined' && notif.musicRoute.startsWith('#/music-lab')) {
+                      window.location.hash = notif.musicRoute;
+                    }
+                    onNavigate('music-lab');
                     onClose();
                     return;
                   }

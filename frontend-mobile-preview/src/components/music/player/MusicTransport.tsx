@@ -1,0 +1,275 @@
+/**
+ * Shared Transport & Magnetic Scrubber component (Phase 8 / U4 — Plan 3 §2.3, §4.2, §6).
+ *
+ * - Clicking right-side timestamp toggles Total Duration <-> Remaining Time (`-1:42`)
+ * - `font-mono tabular-nums` timestamps
+ * - Shuffle, Previous, Play/Pause, Next, Repeat (off -> all -> one)
+ * - Optional Volume/Mute, Spoken Speed badge, and Sleep Timer countdown pill
+ */
+
+import React, { useState } from 'react';
+import {
+  Loader2,
+  Pause,
+  Play,
+  Repeat,
+  Repeat1,
+  RotateCcw,
+  RotateCw,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import type { MusicTransportStatus } from '../../../types/musicHub';
+
+export function formatMusicClock(sec: number | null | undefined): string {
+  if (typeof sec !== 'number' || !Number.isFinite(sec) || sec < 0) return '0:00';
+  const total = Math.floor(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+export interface MusicTransportProps {
+  status: MusicTransportStatus;
+  isSpoken?: boolean;
+  currentTimeSec: number;
+  durationSec: number | null;
+  shuffle: boolean;
+  repeat: 'off' | 'all' | 'one';
+  volume?: number;
+  muted?: boolean;
+  showVolume?: boolean;
+  compact?: boolean;
+  largePlayButton?: boolean;
+  labels: {
+    play: string;
+    pause: string;
+    previous: string;
+    next: string;
+    shuffle: string;
+    repeat: string;
+    mute: string;
+    unmute: string;
+    toggleRemaining: string;
+    rewind15?: string;
+    forward30?: string;
+  };
+  onTogglePlay: () => void;
+  onPrevious: () => void;
+  onNext: () => void;
+  onSeek: (sec: number) => void;
+  onSkipOffset?: (deltaSec: number) => void;
+  onToggleShuffle: () => void;
+  onCycleRepeat: () => void;
+  onVolumeChange?: (vol: number) => void;
+  onToggleMute?: () => void;
+}
+
+export const MusicTransport: React.FC<MusicTransportProps> = ({
+  status,
+  isSpoken = false,
+  currentTimeSec,
+  durationSec,
+  shuffle,
+  repeat,
+  volume = 0.9,
+  muted = false,
+  showVolume = false,
+  compact = false,
+  largePlayButton = false,
+  labels,
+  onTogglePlay,
+  onPrevious,
+  onNext,
+  onSeek,
+  onSkipOffset,
+  onToggleShuffle,
+  onCycleRepeat,
+  onVolumeChange,
+  onToggleMute,
+}) => {
+  const [showRemaining, setShowRemaining] = useState(false);
+  const [hoverSec, setHoverSec] = useState<number | null>(null);
+
+  const safeDur = durationSec && durationSec > 0 ? durationSec : 0;
+  const clampedCur = safeDur > 0 ? Math.min(currentTimeSec, safeDur) : currentTimeSec;
+  const remaining = safeDur > 0 ? Math.max(0, safeDur - clampedCur) : 0;
+  const isPlaying = status === 'playing';
+  const isBusy = status === 'resolving' || status === 'buffering';
+
+  return (
+    <div className="w-full space-y-1.5">
+      {/* Control Row */}
+      <div className={`flex items-center justify-center ${compact ? 'gap-2' : 'gap-3'}`}>
+        {!isSpoken && (
+          <button
+            type="button"
+            onClick={onToggleShuffle}
+            aria-pressed={shuffle}
+            aria-label={labels.shuffle}
+            title={labels.shuffle}
+            className={`min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center transition-colors cute-icon-btn ${
+              shuffle
+                ? 'text-[var(--music-accent-strong)]'
+                : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
+            }`}
+          >
+            <Shuffle size={16} />
+          </button>
+        )}
+
+        {isSpoken && onSkipOffset ? (
+          <button
+            type="button"
+            onClick={() => onSkipOffset(-15)}
+            aria-label={labels.rewind15 || '-15s'}
+            className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] cute-icon-btn"
+          >
+            <RotateCcw size={18} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onPrevious}
+            aria-label={labels.previous}
+            title={labels.previous}
+            className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] cute-icon-btn"
+          >
+            <SkipBack size={18} />
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={onTogglePlay}
+          aria-label={isPlaying ? labels.pause : labels.play}
+          className={`${
+            largePlayButton ? 'w-16 h-16' : 'w-10 h-10'
+          } rounded-full bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] flex items-center justify-center shadow-glow-brand cute-press shrink-0`}
+        >
+          {isBusy ? (
+            <Loader2 size={largePlayButton ? 26 : 18} className="animate-spin" />
+          ) : isPlaying ? (
+            <Pause size={largePlayButton ? 28 : 18} fill="currentColor" />
+          ) : (
+            <Play size={largePlayButton ? 28 : 18} fill="currentColor" className="translate-x-[1px]" />
+          )}
+        </button>
+
+        {isSpoken && onSkipOffset ? (
+          <button
+            type="button"
+            onClick={() => onSkipOffset(30)}
+            aria-label={labels.forward30 || '+30s'}
+            className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] cute-icon-btn"
+          >
+            <RotateCw size={18} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onNext}
+            aria-label={labels.next}
+            title={labels.next}
+            className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] cute-icon-btn"
+          >
+            <SkipForward size={18} />
+          </button>
+        )}
+
+        {!isSpoken && (
+          <button
+            type="button"
+            onClick={onCycleRepeat}
+            aria-label={labels.repeat}
+            title={labels.repeat}
+            className={`min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center transition-colors cute-icon-btn ${
+              repeat !== 'off'
+                ? 'text-[var(--music-accent-strong)]'
+                : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
+            }`}
+          >
+            {repeat === 'one' ? <Repeat1 size={16} /> : <Repeat size={16} />}
+          </button>
+        )}
+
+        {showVolume && onToggleMute && onVolumeChange && (
+          <div className="hidden md:flex items-center gap-1.5 ml-2">
+            <button
+              type="button"
+              onClick={onToggleMute}
+              aria-label={muted ? labels.unmute : labels.mute}
+              className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+            >
+              {muted || volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.02}
+              value={muted ? 0 : volume}
+              onChange={(e) => onVolumeChange(Number(e.target.value))}
+              aria-label="Volume"
+              className="w-20 accent-[var(--tl-accent,#38bdf8)] cursor-pointer"
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Magnetic Scrubber Row */}
+      <div className="flex items-center gap-2 relative">
+        <span className="text-[11px] font-mono tabular-nums text-[var(--tl-text-secondary,#94a3b8)] w-10 text-right shrink-0">
+          {formatMusicClock(clampedCur)}
+        </span>
+
+        <div
+          className="relative flex-1 flex items-center h-6 group"
+          onMouseLeave={() => setHoverSec(null)}
+          onMouseMove={(e) => {
+            if (safeDur <= 0) return;
+            const rect = e.currentTarget.getBoundingClientRect();
+            const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+            setHoverSec(ratio * safeDur);
+          }}
+        >
+          {hoverSec !== null && safeDur > 0 && (
+            <span
+              className="pointer-events-none absolute -top-6 px-1.5 py-0.5 rounded bg-[var(--tl-surface-elevated,#1e293b)] border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[10px] font-mono tabular-nums text-[var(--tl-text-primary,#f1f5f9)] shadow"
+              style={{ left: `clamp(0px, ${(hoverSec / safeDur) * 100}% - 18px, calc(100% - 36px))` }}
+            >
+              {formatMusicClock(hoverSec)}
+            </span>
+          )}
+          <input
+            type="range"
+            min={0}
+            max={Math.max(1, safeDur)}
+            step={0.5}
+            value={Math.min(clampedCur, Math.max(1, safeDur))}
+            disabled={safeDur <= 0}
+            onChange={(e) => onSeek(Number(e.target.value))}
+            aria-label="Seek"
+            className="w-full h-1 group-hover:scale-y-150 transition-transform accent-[var(--tl-accent,#38bdf8)] cursor-pointer"
+          />
+        </div>
+
+        {/* Clickable Right Timestamp toggling Total Duration <-> Remaining Time (§6) */}
+        <button
+          type="button"
+          onClick={() => setShowRemaining((v) => !v)}
+          title={labels.toggleRemaining}
+          aria-label={labels.toggleRemaining}
+          className="text-[11px] font-mono tabular-nums text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] w-11 text-left shrink-0"
+        >
+          {showRemaining && safeDur > 0 ? `-${formatMusicClock(remaining)}` : formatMusicClock(safeDur)}
+        </button>
+      </div>
+    </div>
+  );
+};

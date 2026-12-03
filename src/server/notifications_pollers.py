@@ -17,6 +17,7 @@ from .connector_registry import find_connector_for_url, native_adapter_for_url
 from .content_safety_service import get_content_safety_service
 from .integrated_sources_service import _BUILTIN_PLATFORMS
 from .notifications_service import NotificationsService
+from .music_notifications_poller import poll_music_watches
 from .profile_favorites_service import load_favorite_profiles
 from .profile_hub_recent import read_recent_profile, recent_source
 from .timeline_search_providers import list_search_providers
@@ -500,6 +501,10 @@ class NotificationsScheduler:
             asyncio.create_task(self._run_announcements_and_updates(), name="imagex-notif-meta"),
             asyncio.create_task(self._run_creator_watch(), name="imagex-notif-creators"),
         ]
+        if os.environ.get("IMAGEX_MUSIC_LAB", "").strip() == "1":
+            self._tasks.append(
+                asyncio.create_task(self._run_music_watch(), name="imagex-notif-music")
+            )
 
     async def stop(self) -> None:
         self._stop_event.set()
@@ -548,4 +553,17 @@ class NotificationsScheduler:
                 except Exception as exc:
                     logger.debug("Creator watch loop error: %s", exc)
             if await self._sleep_or_stop(interval_seconds):
+                return
+
+    async def _run_music_watch(self) -> None:
+        if await self._sleep_or_stop(_STARTUP_DELAY_SECONDS + 10.0):
+            return
+        while not self._stop_event.is_set():
+            cfg = self.service.get_config(safe_mode_enabled=False)
+            if cfg.get("musicPodcastsEnabled", False) or cfg.get("musicReleasesEnabled", False):
+                try:
+                    await poll_music_watches(self.service, refresh_feeds=True)
+                except Exception as exc:
+                    logger.debug("Music watch loop error: %s", exc)
+            if await self._sleep_or_stop(1800.0):
                 return

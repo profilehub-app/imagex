@@ -32,6 +32,7 @@ from .music_metadata_models import (
     TrackMetadataPatchInput,
     format_artist_credit,
 )
+from .notifications_service import NotificationsService, get_notifications_service
 from .music_sources.cover_guard import (
     MAX_INPUT_BYTES,
     CoverRejectedError,
@@ -139,6 +140,14 @@ class RetagInput(BaseModel):
     track_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     recording_id: str | None = Field(default=None, min_length=1, max_length=128)
     release_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class MusicNotificationsPrefsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    musicReleasesEnabled: bool | None = None
+    musicPodcastsEnabled: bool | None = None
+    musicImportsEnabled: bool | None = None
+    musicQuietUntil: str | None = Field(default=None, max_length=64)
 
 
 class LanPairInput(BaseModel):
@@ -1033,5 +1042,66 @@ def create_music_router(
     router.include_router(create_music_local_folders_router(router_deps))
     import_service = MusicImportService(library)
     router.include_router(create_music_import_router(router_deps, import_service))
+
+    # ---- Phase 8 (N1): Music Notifications Facade (active on both server.py & music_lan_app.py) ----
+    _notif_service_holder: dict[str, NotificationsService] = {}
+
+    def _music_notif_service() -> NotificationsService:
+        svc = _notif_service_holder.get("svc")
+        if svc is None:
+            # Use isolated data dir when running against a temp test directory, else global singleton
+            svc = NotificationsService(data_dir=data) if data.name != "music" else get_notifications_service()
+            _notif_service_holder["svc"] = svc
+        return svc
+
+    @router.get("/notifications/feed")
+    def get_music_notifications_feed(request: Request):
+        guard(request)
+        owner_scope = _owner_scope_for_request(request)
+        items = _music_notif_service().get_feed(safe_mode_enabled=safe_mode_enabled(), category="music")
+        filtered = [
+            it for it in items
+            if not it.get("ownerScope") or it.get("ownerScope") == owner_scope
+        ]
+        guard(request)
+        return JSONResponse({"items": filtered}, headers=_HEADERS)
+
+    @router.post("/notifications/mark-read")
+    def mark_music_notifications_read(request: Request):
+        guard(request)
+        updated = _music_notif_service().mark_all_read(
+            safe_mode_enabled=safe_mode_enabled(), category="music"
+        )
+        guard(request)
+        return JSONResponse({"updated": updated}, headers=_HEADERS)
+
+    @router.get("/notifications/preferences")
+    def get_music_notifications_preferences(request: Request):
+        guard(request)
+        cfg = _music_notif_service().get_config(safe_mode_enabled=safe_mode_enabled())
+        return JSONResponse(
+            {
+                "musicReleasesEnabled": bool(cfg.get("musicReleasesEnabled", False)),
+                "musicPodcastsEnabled": bool(cfg.get("musicPodcastsEnabled", False)),
+                "musicImportsEnabled": bool(cfg.get("musicImportsEnabled", True)),
+                "musicQuietUntil": cfg.get("musicQuietUntil"),
+            },
+            headers=_HEADERS,
+        )
+
+    @router.post("/notifications/preferences")
+    def update_music_notifications_preferences(payload: MusicNotificationsPrefsInput, request: Request):
+        guard(request)
+        updates = payload.model_dump(exclude_unset=True)
+        cfg = _music_notif_service().update_config(updates, safe_mode_enabled=safe_mode_enabled())
+        return JSONResponse(
+            {
+                "musicReleasesEnabled": bool(cfg.get("musicReleasesEnabled", False)),
+                "musicPodcastsEnabled": bool(cfg.get("musicPodcastsEnabled", False)),
+                "musicImportsEnabled": bool(cfg.get("musicImportsEnabled", True)),
+                "musicQuietUntil": cfg.get("musicQuietUntil"),
+            },
+            headers=_HEADERS,
+        )
 
     return router

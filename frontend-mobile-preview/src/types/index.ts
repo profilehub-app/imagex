@@ -388,7 +388,7 @@ export interface SessionTab {
   isClosable?: boolean;
 }
 
-export type NotificationCategory = 'creator' | 'announcement' | 'update' | 'local';
+export type NotificationCategory = 'creator' | 'announcement' | 'update' | 'local' | 'music';
 
 export interface NotificationItem {
   id: string;
@@ -399,6 +399,7 @@ export interface NotificationItem {
   isRead: boolean;
   linkViewId?: ViewId;
   linkAlbumId?: string;
+  musicRoute?: string;
   filePath?: string;
   actionLabel?: string;
   category?: NotificationCategory;

@@ -9,19 +9,24 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { FolderPlus, Link2, Sparkles, WifiOff, X } from 'lucide-react';
-import { isAlbum, isSong, type Item, type Shelf, type Song } from '../../../../types/musicCatalog';
-import type { MusicRouteState } from '../../../../types/musicHub';
+import { FolderPlus, Link2, Play, Radio, Sparkles, WifiOff, X } from 'lucide-react';
+import { isAlbum, isSong, refKey, type Item, type Shelf, type Song } from '../../../../types/musicCatalog';
+import type { ListeningEventRecord, MusicRouteState } from '../../../../types/musicHub';
 import { useAppStore } from '../../../../store/useAppStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
 import { translations } from '../../../../i18n/translations';
 import { composeMusicHome, type HomeShortcutCard } from '../../../../services/musicHome';
 import { getCatalogHome, MusicCatalogApiError } from '../../../../services/musicCatalogApi';
+import { getCoverUrl } from '../../../../services/musicApi';
 import { extractDominantColors } from '../../../../services/colorExtractor';
+import { loadRecentListeningEvents } from '../../../../services/musicListeningEvents';
+import { rankMusicRecommendations, type R1Candidate } from '../../../../services/musicRecommendations';
 import { MusicQuickAccessGrid } from '../parts/MusicQuickAccessGrid';
 import { MusicQuickPicksGrid } from '../parts/MusicQuickPicksGrid';
 import { MusicShelf } from '../parts/MusicShelf';
+import { MusicRecommendationShelf } from '../parts/MusicRecommendationShelf';
+import { MusicEditorialPickCard } from '../parts/MusicEditorialPickCard';
 import { CANONICAL_MOOD_CATALOG } from '../parts/MusicCategoryCardGrid';
 import { MusicScreenState } from '../parts/MusicScreenState';
 
@@ -52,8 +57,11 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
   const listeningHistory = useMusicStore((s) => s.listeningHistory);
   const savedAlbums = useMusicStore((s) => s.savedAlbums);
   const pinnedItems = useMusicStore((s) => s.pinnedItems);
+  const recommendationFeedback = useMusicStore((s) => s.recommendationFeedback);
+  const setRecommendationFeedback = useMusicStore((s) => s.setRecommendationFeedback);
 
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
+  const explicitFilter = useMusicPreferencesStore((s) => s.explicitFilter);
   const onboardingGenres = useMusicPreferencesStore((s) => s.onboardingGenres);
   const onboardingDismissed = useMusicPreferencesStore((s) => s.onboardingDismissed);
   const setOnboardingGenres = useMusicPreferencesStore((s) => s.setOnboardingGenres);
@@ -64,6 +72,11 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
   const [partialRemote, setPartialRemote] = useState(false);
   const [hoverTintHex, setHoverTintHex] = useState<string | null>(null);
   const [selectedColdGenres, setSelectedColdGenres] = useState<string[]>(onboardingGenres);
+  const [listeningEvents, setListeningEvents] = useState<ListeningEventRecord[]>([]);
+
+  useEffect(() => {
+    void loadRecentListeningEvents().then(setListeningEvents).catch(() => undefined);
+  }, [listeningHistory.length]);
 
   const offlineOnly = isOfflineShell || offlineModeManual;
 
@@ -137,6 +150,99 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
     }
     return out;
   }, [composed.shelves]);
+
+  // R1 Local Explainable Recommendations (Phase 8 / F4 — strictly music, zero podcasts/episodes)
+  const r1Recommendations = useMemo(() => {
+    const candidates: R1Candidate[] = [];
+    const listenedIds = new Set(listeningHistory.map((h) => h.entity_key));
+
+    // Local device recordings (always playable offline!)
+    const localRecs = Object.values(recordings);
+    localRecs.forEach((rec, idx) => {
+      if (offlineOnly && !offlineIndex[rec.recording_id]) return;
+      const off = offlineIndex[rec.recording_id];
+      const rel = off?.release_id ? releases[off.release_id] : undefined;
+      const song: Song = {
+        ref: { provider: 'device', kind: 'song', id: rec.recording_id },
+        title: rec.title,
+        art: rel?.cover_art
+          ? {
+              path: getCoverUrl(rel.cover_art.cover_id),
+              role: 'cover',
+              width: rel.cover_art.width,
+              height: rel.cover_art.height,
+            }
+          : null,
+        artists: (rec.track_artists.length ? rec.track_artists : ['Unknown Artist']).map((name) => ({
+          name,
+          artist: null,
+        })),
+        featuring: rec.featuring_artists.map((name) => ({ name, artist: null })),
+        version_tag: rec.version_tag,
+        album: rel ? { provider: 'device', kind: 'album', id: rel.release_id } : null,
+        duration_ms: rec.duration_ms,
+        explicit: null,
+        available: true,
+        can_stream: true,
+        can_save_offline: !off,
+        can_export: Boolean(rec.track_id),
+      };
+      candidates.push({
+        id: rec.recording_id,
+        refKey: refKey(song.ref),
+        kind: 'song',
+        song,
+        artistNames: rec.track_artists,
+        genres: [],
+        releaseId: rel?.release_id ?? null,
+        explicit: null,
+        editorialRankIndex: idx,
+        editorialTotal: Math.max(1, localRecs.length),
+      });
+    });
+
+    // Remote editorial song candidates when online
+    if (!offlineOnly) {
+      remoteShelves.forEach((shelf) => {
+        const songItems = shelf.items.filter(isSong);
+        songItems.forEach((song, idx) => {
+          candidates.push({
+            id: song.ref.id,
+            refKey: refKey(song.ref),
+            kind: 'song',
+            song,
+            artistNames: song.artists.map((a) => a.name),
+            genres: [],
+            releaseId: song.album?.id ?? null,
+            explicit: song.explicit,
+            editorialRankIndex: idx,
+            editorialTotal: Math.max(1, songItems.length),
+            seedLabel: shelf.title,
+          });
+        });
+      });
+    }
+
+    return rankMusicRecommendations(candidates, {
+      events: listeningEvents,
+      listenedEntityIds: listenedIds,
+      feedback: recommendationFeedback,
+      explicitFilter,
+      onboardingGenres,
+      limit: 12,
+    });
+  }, [
+    recordings,
+    releases,
+    offlineIndex,
+    offlineOnly,
+    remoteShelves,
+    listeningEvents,
+    listeningHistory,
+    recommendationFeedback,
+    explicitFilter,
+    onboardingGenres,
+  ]);
 
   const handleHoverCover = useCallback((coverUrl: string | null) => {
     if (!coverUrl) {
@@ -393,6 +499,81 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
             onOpenMenu={onOpenSongMenu}
           />
         </div>
+      )}
+
+      {/* Personal Station Banner (R1 — Plan 3 §3.4 & §5.1) */}
+      {r1Recommendations.length > 0 && contextChip !== 'podcasts' && (
+        <section className="relative z-10 rounded-2xl p-4 sm:p-5 bg-gradient-to-r from-[var(--tl-accent-soft,rgba(56,189,248,0.18))] via-[var(--tl-surface-elevated,rgba(30,41,59,0.75))] to-[var(--tl-surface,#111827)] border border-[var(--tl-accent-border,rgba(56,189,248,0.35))] flex items-center justify-between gap-4">
+          <div className="min-w-0 space-y-1">
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[var(--music-accent-strong)]">
+              <Radio size={12} />
+              {t.recommendations.stationBadge}
+            </span>
+            <h2 className="text-lg font-extrabold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+              {t.recommendations.personalStationTitle}
+            </h2>
+            <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] line-clamp-2">
+              {t.recommendations.personalStationSubtitle}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const queue = r1Recommendations.map((r) => r.candidate.song);
+              if (queue[0]) onPlaySong(queue[0], queue);
+            }}
+            aria-label={t.recommendations.personalStationCta}
+            className="w-12 h-12 rounded-full bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] flex items-center justify-center shrink-0 shadow-glow-brand cute-press"
+          >
+            <Play size={20} fill="currentColor" className="translate-x-[1px]" />
+          </button>
+        </section>
+      )}
+
+      {/* Made For You (Explainable R1 Recommendation Shelf) */}
+      {r1Recommendations.length > 0 && contextChip !== 'podcasts' && (
+        <div className="relative z-10">
+          <MusicRecommendationShelf
+            title={t.recommendations.madeForYouTitle}
+            eyebrow={t.recommendations.madeForYouEyebrow}
+            items={r1Recommendations}
+            labels={{
+              showLess: t.recommendations.showLess,
+              hide: t.recommendations.hide,
+              play: dt.menu.playNow,
+              reasons: t.recommendations.reasons,
+            }}
+            onPlaySong={(song, queue) => onPlaySong(song, queue)}
+            onFeedback={(entityKey, action) => void setRecommendationFeedback(entityKey, action)}
+          />
+        </div>
+      )}
+
+      {/* Throwback / Rediscover 3:4 Editorial Pick Cards */}
+      {r1Recommendations.length >= 2 && contextChip !== 'podcasts' && (
+        <section className="relative z-10 space-y-3">
+          <h2 className="text-xl font-bold text-[var(--tl-text-primary,#f1f5f9)]">
+            {t.recommendations.throwbackTitle}
+          </h2>
+          <div className="flex gap-3 overflow-x-auto pb-2 snap-x snap-mandatory no-scrollbar">
+            {r1Recommendations.slice(0, 6).map((item) => (
+              <MusicEditorialPickCard
+                key={`pick:${item.candidate.refKey}`}
+                badge={t.recommendations.mixBadge}
+                title={item.candidate.song.title}
+                subtitle={item.candidate.artistNames.join(', ')}
+                coverUrl={item.candidate.song.art?.path}
+                playLabel={dt.menu.playNow}
+                onPlay={() =>
+                  onPlaySong(
+                    item.candidate.song,
+                    r1Recommendations.map((r) => r.candidate.song),
+                  )
+                }
+              />
+            ))}
+          </div>
+        </section>
       )}
 
       {/* Composed Shelves */}

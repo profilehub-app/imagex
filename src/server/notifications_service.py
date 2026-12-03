@@ -26,7 +26,7 @@ _FEED_LIMIT = 100
 _VALID_INTERVALS = {15, 30, 60}
 _VALID_LANGUAGES = {"pt-BR", "en-US"}
 _VALID_TYPES = {"info", "success", "warning", "error"}
-_VALID_CATEGORIES = {"creator", "announcement", "update", "local"}
+_VALID_CATEGORIES = {"creator", "announcement", "update", "local", "music"}
 
 
 def _default_config() -> dict[str, Any]:
@@ -42,6 +42,11 @@ def _default_config() -> dict[str, Any]:
         "ntfyToken": "",
         "language": "en-US",
         "mutedCreators": [],
+        # Opt-in Music Hub N1 notification preferences (Phase 8 / F4)
+        "musicReleasesEnabled": False,
+        "musicPodcastsEnabled": False,
+        "musicImportsEnabled": True,
+        "musicQuietUntil": None,
     }
 
 
@@ -53,6 +58,7 @@ def _default_state() -> dict[str, Any]:
         "announcementsEtag": "",
         "lastNotifiedAppVersion": "",
         "creatorWatchBaselines": {},
+        "musicWatchBaselines": {},
         "welcomeAnnouncementNoticeShown": False,
     }
 
@@ -141,6 +147,11 @@ class NotificationsService:
         muted = raw.get("mutedCreators")
         if isinstance(muted, list):
             cfg["mutedCreators"] = list(dict.fromkeys(_normalize_url(str(u)) for u in muted if str(u).strip()))
+        cfg["musicReleasesEnabled"] = bool(raw.get("musicReleasesEnabled", False))
+        cfg["musicPodcastsEnabled"] = bool(raw.get("musicPodcastsEnabled", False))
+        cfg["musicImportsEnabled"] = bool(raw.get("musicImportsEnabled", True))
+        quiet_until = raw.get("musicQuietUntil")
+        cfg["musicQuietUntil"] = str(quiet_until).strip() if isinstance(quiet_until, str) and quiet_until.strip() else None
         return cfg
 
     @staticmethod
@@ -157,6 +168,10 @@ class NotificationsService:
         if isinstance(raw.get("creatorWatchBaselines"), dict):
             st["creatorWatchBaselines"] = {
                 str(k): str(v) for k, v in raw["creatorWatchBaselines"].items() if str(k).strip()
+            }
+        if isinstance(raw.get("musicWatchBaselines"), dict):
+            st["musicWatchBaselines"] = {
+                str(k): str(v) for k, v in raw["musicWatchBaselines"].items() if str(k).strip()
             }
         st["welcomeAnnouncementNoticeShown"] = bool(raw.get("welcomeAnnouncementNoticeShown", False))
         return st
@@ -209,14 +224,31 @@ class NotificationsService:
                 "ntfyTokenConfigured": bool(self._config.get("ntfyToken")),
                 "language": str(self._config["language"]),
                 "mutedCreators": muted,
+                "musicReleasesEnabled": bool(self._config.get("musicReleasesEnabled", False)),
+                "musicPodcastsEnabled": bool(self._config.get("musicPodcastsEnabled", False)),
+                "musicImportsEnabled": bool(self._config.get("musicImportsEnabled", True)),
+                "musicQuietUntil": self._config.get("musicQuietUntil"),
             }
 
     def update_config(self, updates: dict[str, Any], safe_mode_enabled: bool | None = None) -> dict[str, Any]:
         with self._lock:
             locked = self._is_safe_mode_locked(safe_mode_enabled)
-            for key in ("creatorWatchEnabled", "announcementsEnabled", "updateAlertsEnabled", "discreetLockScreen", "ntfyEnabled"):
+            for key in (
+                "creatorWatchEnabled",
+                "announcementsEnabled",
+                "updateAlertsEnabled",
+                "discreetLockScreen",
+                "ntfyEnabled",
+                "musicReleasesEnabled",
+                "musicPodcastsEnabled",
+                "musicImportsEnabled",
+            ):
                 if key in updates and updates[key] is not None:
                     self._config[key] = bool(updates[key])
+
+            if "musicQuietUntil" in updates:
+                qval = updates.get("musicQuietUntil")
+                self._config["musicQuietUntil"] = str(qval).strip() if isinstance(qval, str) and qval.strip() else None
 
             if "creatorWatchIntervalMinutes" in updates and updates["creatorWatchIntervalMinutes"] is not None:
                 val = int(updates["creatorWatchIntervalMinutes"])
@@ -318,10 +350,24 @@ class NotificationsService:
             "isNsfw": bool(item.get("isNsfw", False)),
             "serverManaged": True,
         }
-        for optional_key in ("linkViewId", "linkAlbumId", "filePath", "actionLabel", "actionUrl", "creatorUrl", "settingsSection", "version"):
+        for optional_key in (
+            "linkViewId",
+            "linkAlbumId",
+            "filePath",
+            "actionLabel",
+            "actionUrl",
+            "creatorUrl",
+            "settingsSection",
+            "version",
+            "musicRoute",
+            "i18nKey",
+            "ownerScope",
+        ):
             val = item.get(optional_key)
             if isinstance(val, str) and val.strip():
                 entry[optional_key] = val.strip()
+        if isinstance(item.get("i18nParams"), dict):
+            entry["i18nParams"] = dict(item["i18nParams"])
 
         feed = [existing for existing in self._state["feed"] if existing.get("id") != entry["id"]]
         feed.insert(0, entry)
@@ -345,20 +391,27 @@ class NotificationsService:
         dispatch_summary = await self.dispatch_to_channels(stored, channel=channel, client=client)
         return stored, dispatch_summary
 
-    def get_feed(self, safe_mode_enabled: bool | None = None) -> list[dict[str, Any]]:
+    def get_feed(self, safe_mode_enabled: bool | None = None, *, category: str | None = None) -> list[dict[str, Any]]:
         with self._lock:
             locked = self._is_safe_mode_locked(safe_mode_enabled)
             items = self._state.get("feed") or []
-            if locked:
-                return [dict(item) for item in items if not item.get("isNsfw")]
-            return [dict(item) for item in items]
+            out: list[dict[str, Any]] = []
+            for item in items:
+                if locked and (item.get("isNsfw") or item.get("category") == "music"):
+                    continue
+                if category and item.get("category") != category:
+                    continue
+                out.append(dict(item))
+            return out
 
-    def mark_all_read(self, safe_mode_enabled: bool | None = None) -> int:
+    def mark_all_read(self, safe_mode_enabled: bool | None = None, *, category: str | None = None) -> int:
         with self._lock:
             locked = self._is_safe_mode_locked(safe_mode_enabled)
             updated = 0
             for item in self._state.get("feed") or []:
-                if locked and item.get("isNsfw"):
+                if locked and (item.get("isNsfw") or item.get("category") == "music"):
+                    continue
+                if category and item.get("category") != category:
                     continue
                 if not item.get("isRead"):
                     item["isRead"] = True
@@ -438,11 +491,18 @@ class NotificationsService:
                 "announcementsEtag": str(self._state.get("announcementsEtag") or ""),
                 "lastNotifiedAppVersion": str(self._state.get("lastNotifiedAppVersion") or ""),
                 "creatorWatchBaselines": dict(self._state.get("creatorWatchBaselines") or {}),
+                "musicWatchBaselines": dict(self._state.get("musicWatchBaselines") or {}),
             }
 
     def update_poller_state(self, **updates: Any) -> None:
         with self._lock:
-            for key in ("seenAnnouncementIds", "announcementsEtag", "lastNotifiedAppVersion", "creatorWatchBaselines"):
+            for key in (
+                "seenAnnouncementIds",
+                "announcementsEtag",
+                "lastNotifiedAppVersion",
+                "creatorWatchBaselines",
+                "musicWatchBaselines",
+            ):
                 if key in updates and updates[key] is not None:
                     self._state[key] = updates[key]
             self._save_state()
@@ -456,9 +516,9 @@ class NotificationsService:
         """Dispatch external Web Push and/or ntfy alerts for an item, pruning expired subscriptions."""
         with self._lock:
             locked = self._is_safe_mode_locked()
-            if locked and item.get("isNsfw"):
+            if locked and (item.get("isNsfw") or item.get("category") == "music"):
                 return {"webPushSent": 0, "webPushPruned": 0, "ntfySent": False, "skipped": "safe_mode"}
-            discreet = bool(self._config.get("discreetLockScreen", False))
+            discreet = bool(self._config.get("discreetLockScreen", False)) or bool(locked)
             language = str(self._config.get("language") or "pt-BR")
             subscriptions = list(self._state.get("subscriptions") or [])
             ntfy_enabled = bool(self._config.get("ntfyEnabled", False))

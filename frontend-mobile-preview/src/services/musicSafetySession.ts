@@ -7,7 +7,10 @@
 
 import { resetMusicCatalogClientSession } from './musicCatalogApi';
 import { clearMusicNavigationMemory } from './musicNavigation';
+import { clearPreResolvedMediaCache } from './musicPlaybackResilience';
+import { resetListeningEventSession } from './musicListeningEvents';
 import { useMusicStore } from '../store/useMusicStore';
+import { useMusicPlayerStore } from '../store/useMusicPlayerStore';
 
 type CleanupFn = () => void;
 
@@ -49,7 +52,18 @@ export function runMusicSafetyTeardown(): number {
     }
   }
 
-  // 3. Wipe sensitive RAM state in useMusicStore (never touches IDB downloads)
+  // 3. Wipe sensitive RAM state in player & library stores (never touches IDB downloads)
+  try {
+    useMusicPlayerStore.getState().resetForSafeMode();
+  } catch {
+    // Best-effort
+  }
+  try {
+    clearPreResolvedMediaCache();
+    resetListeningEventSession();
+  } catch {
+    // Best-effort
+  }
   try {
     useMusicStore.getState().resetSensitiveRamState();
   } catch {
