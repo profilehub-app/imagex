@@ -246,7 +246,7 @@ export const MiniTaskDock: React.FC = () => {
         <div
           ref={mobilePillRef}
           className={`md:hidden fixed right-3.5 z-40 ${getTaskDockAnimationClass(settings.taskDockAnimation || 'slide-up', settings.disableAllAnimations)} ${getSpeedClass(settings.animationSpeed || 'normal')} ${getDistanceClass(settings.animationDistance || 'normal')}`}
-          style={{ bottom: 'max(0.75rem, env(safe-area-inset-bottom, 0.75rem))' }}
+          style={{ bottom: 'calc(var(--music-bottom-offset, env(safe-area-inset-bottom, 0px)) + 12px)' }}
         >
           <button
             onClick={() => setDockMinimized(false)}
@@ -277,7 +277,8 @@ export const MiniTaskDock: React.FC = () => {
         {/* DESKTOP: Sleek horizontal pill (>= 768px) */}
         <div
           ref={desktopPillRef}
-          className={`hidden md:flex fixed bottom-4 right-4 z-40 ${getTaskDockAnimationClass(settings.taskDockAnimation || 'slide-up', settings.disableAllAnimations)} ${getSpeedClass(settings.animationSpeed || 'normal')} ${getDistanceClass(settings.animationDistance || 'normal')}`}
+          className={`hidden md:flex fixed right-4 z-40 ${getTaskDockAnimationClass(settings.taskDockAnimation || 'slide-up', settings.disableAllAnimations)} ${getSpeedClass(settings.animationSpeed || 'normal')} ${getDistanceClass(settings.animationDistance || 'normal')}`}
+          style={{ bottom: 'calc(var(--music-bottom-offset, env(safe-area-inset-bottom, 0px)) + 12px)' }}
         >
           <button
             onClick={() => setDockMinimized(false)}
@@ -318,8 +319,8 @@ export const MiniTaskDock: React.FC = () => {
   return (
     <div
       ref={expandedDockRef}
-      className={`fixed left-3 right-3 md:left-68 md:right-4 md:bottom-4 z-40 ${getTaskDockAnimationClass(settings.taskDockAnimation || 'slide-up', settings.disableAllAnimations)} ${getSpeedClass(settings.animationSpeed || 'normal')} ${getDistanceClass(settings.animationDistance || 'normal')}`}
-      style={{ bottom: 'max(0.75rem, env(safe-area-inset-bottom, 0.75rem))' }}
+      className={`fixed left-3 right-3 md:left-68 md:right-4 z-40 ${getTaskDockAnimationClass(settings.taskDockAnimation || 'slide-up', settings.disableAllAnimations)} ${getSpeedClass(settings.animationSpeed || 'normal')} ${getDistanceClass(settings.animationDistance || 'normal')}`}
+      style={{ bottom: 'calc(var(--music-bottom-offset, env(safe-area-inset-bottom, 0px)) + 12px)' }}
     >
       <div className="glass-panel-elevated rounded-2xl p-2.5 sm:p-3 sm:px-4 flex flex-col gap-2 border border-brand-500/30 shadow-2xl bg-surface/95 backdrop-blur-xl">
         {/* Horizontal tabs/pills switcher bar */}

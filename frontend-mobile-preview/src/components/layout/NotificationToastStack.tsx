@@ -247,7 +247,8 @@ export const NotificationToastStack: React.FC = () => {
   return (
     <div
       aria-live="polite"
-      className="pointer-events-none fixed top-16 left-3 right-3 sm:left-auto sm:right-4 sm:w-[380px] z-[120] flex flex-col gap-2.5"
+      className="pointer-events-none fixed left-3 right-3 sm:left-auto sm:right-4 sm:w-[380px] z-[120] flex flex-col gap-2.5"
+      style={{ top: 'calc(env(safe-area-inset-top, 0px) + 64px)' }}
     >
       {activeToasts.map(toast => (
         <ToastCard

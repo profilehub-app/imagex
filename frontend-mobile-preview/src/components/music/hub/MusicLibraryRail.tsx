@@ -1,0 +1,370 @@
+/**
+ * Desktop Library Rail (`248px` expanded / `72px` compact) for Music Hub (Plan 3 §3.1).
+ * Shows Liked Songs, pinned items, folders, all playlists/albums (no artificial 5-item cap),
+ * quick filter chips, internal filter, and a discrete Preferences footer link.
+ */
+
+import React, { useMemo, useState } from 'react';
+import {
+  Disc3,
+  Folder,
+  Heart,
+  Library,
+  Link2,
+  ListMusic,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pin,
+  Plus,
+  Search,
+  Settings,
+} from 'lucide-react';
+import type { MusicRouteState } from '../../../types/musicHub';
+import { useAppStore } from '../../../store/useAppStore';
+import { useMusicStore } from '../../../store/useMusicStore';
+import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
+import { translations } from '../../../i18n/translations';
+
+export interface MusicLibraryRailProps {
+  route: MusicRouteState;
+  onNavigate: (next: MusicRouteState) => void;
+  forceCompact?: boolean;
+}
+
+type RailFilter = 'all' | 'playlists' | 'albums' | 'offline';
+
+export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
+  route,
+  onNavigate,
+  forceCompact = false,
+}) => {
+  const language = useAppStore((s) => s.settings.language);
+  const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
+
+  const railMode = useMusicPreferencesStore((s) => s.railMode);
+  const setRailMode = useMusicPreferencesStore((s) => s.setRailMode);
+  const isCompact = forceCompact || railMode === 'compact';
+
+  const likedCount = useMusicStore((s) => Object.keys(s.likedTracks).length);
+  const playlists = useMusicStore((s) => s.playlists);
+  const releases = useMusicStore((s) => s.releases);
+  const pinnedItems = useMusicStore((s) => s.pinnedItems);
+  const playlistFolders = useMusicStore((s) => s.playlistFolders);
+  const offlineCount = useMusicStore((s) => Object.keys(s.offlineIndex).length);
+
+  const [filter, setFilter] = useState<RailFilter>('all');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
+
+  const releaseList = useMemo(() => Object.values(releases), [releases]);
+  const q = searchTerm.trim().toLowerCase();
+
+  const filteredPlaylists = useMemo(() => {
+    if (filter !== 'all' && filter !== 'playlists') return [];
+    return q ? playlists.filter((p) => p.name.toLowerCase().includes(q)) : playlists;
+  }, [playlists, filter, q]);
+
+  const filteredReleases = useMemo(() => {
+    if (filter !== 'all' && filter !== 'albums') return [];
+    return q
+      ? releaseList.filter(
+          (r) =>
+            r.album_title.toLowerCase().includes(q) || r.album_artist.toLowerCase().includes(q),
+        )
+      : releaseList;
+  }, [releaseList, filter, q]);
+
+  return (
+    <aside
+      className="music-hub-rail"
+      data-rail-mode={isCompact ? 'compact' : 'expanded'}
+      aria-label={t.rail.yourLibrary}
+    >
+      {/* Sticky Header */}
+      <div className="p-3 flex items-center justify-between gap-2 border-b border-[var(--tl-border,rgba(148,163,184,0.14))] shrink-0">
+        <button
+          type="button"
+          onClick={() => setRailMode(isCompact ? 'expanded' : 'compact')}
+          aria-label={isCompact ? t.rail.expandRail : t.rail.collapseRail}
+          title={isCompact ? t.rail.expandRail : t.rail.collapseRail}
+          className="flex items-center gap-2 min-w-0 text-[var(--tl-text-primary,#f1f5f9)] hover:text-[var(--music-accent-strong)] transition-colors"
+        >
+          {isCompact ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
+          {!isCompact && (
+            <span className="text-sm font-bold truncate flex items-center gap-1.5">
+              <Library size={15} />
+              {t.rail.yourLibrary}
+            </span>
+          )}
+        </button>
+
+        {!isCompact && (
+          <button
+            type="button"
+            onClick={() => onNavigate({ screen: 'imports' })}
+            aria-label={t.rail.createNew}
+            title={t.rail.importByLink}
+            className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors"
+          >
+            <Plus size={16} />
+          </button>
+        )}
+      </div>
+
+      {/* Chips & Internal Filter (expanded only) */}
+      {!isCompact && (
+        <div className="px-3 py-2 space-y-2 border-b border-[var(--tl-border,rgba(148,163,184,0.1))] shrink-0">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {(
+              [
+                ['playlists', t.rail.filterPlaylists],
+                ['albums', t.rail.filterAlbums],
+                ['offline', t.rail.filterOffline],
+              ] as const
+            ).map(([key, label]) => {
+              const active = filter === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setFilter(active ? 'all' : key)}
+                  className={`px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap transition-colors ${
+                    active
+                      ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.18))] text-[var(--music-accent-strong)] border border-[var(--tl-accent-border,rgba(56,189,248,0.45))]'
+                      : 'bg-[var(--tl-surface-hover,rgba(148,163,184,0.1))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {searchOpen ? (
+              <input
+                type="search"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder={t.rail.searchLibraryPlaceholder}
+                autoFocus
+                onBlur={() => {
+                  if (!searchTerm) setSearchOpen(false);
+                }}
+                className="flex-1 min-w-0 h-8 px-2.5 rounded-lg text-xs bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] text-[var(--tl-text-primary,#f1f5f9)] focus:outline-none focus:border-[var(--tl-accent,#38bdf8)]"
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={() => setSearchOpen(true)}
+                aria-label={t.rail.searchLibraryPlaceholder}
+                className="w-7 h-7 rounded-lg flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
+              >
+                <Search size={14} />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onNavigate({ screen: 'library' })}
+              className="ml-auto text-xs font-medium text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+            >
+              {t.showAll}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Scrollable Library Items */}
+      <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1">
+        {/* Liked Songs (always pinned top) */}
+        <button
+          type="button"
+          onClick={() => onNavigate({ screen: 'library', tab: 'liked' })}
+          title={t.rail.likedSongs}
+          className={`w-full flex items-center gap-2.5 p-1.5 rounded-xl transition-colors text-left ${
+            route.screen === 'library' && route.tab === 'liked'
+              ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
+              : 'hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
+          }`}
+        >
+          <div className="w-11 h-11 rounded-lg shrink-0 bg-gradient-to-br from-brand-500/70 to-purple-600/70 flex items-center justify-center text-white">
+            <Heart size={18} />
+          </div>
+          {!isCompact && (
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                {t.rail.likedSongs}
+              </p>
+              <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                {t.rail.tracksCount.replace('{count}', String(likedCount))}
+              </p>
+            </div>
+          )}
+        </button>
+
+        {/* Offline shortcut when filter === 'offline' or count > 0 */}
+        {(offlineCount > 0 || filter === 'offline') && (
+          <button
+            type="button"
+            onClick={() => onNavigate({ screen: 'library', tab: 'offline' })}
+            title={t.rail.filterOffline}
+            className={`w-full flex items-center gap-2.5 p-1.5 rounded-xl transition-colors text-left ${
+              route.screen === 'library' && route.tab === 'offline'
+                ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
+                : 'hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
+            }`}
+          >
+            <div className="w-11 h-11 rounded-lg shrink-0 bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-300">
+              <Disc3 size={18} />
+            </div>
+            {!isCompact && (
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                  {t.rail.filterOffline}
+                </p>
+                <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                  {t.rail.tracksCount.replace('{count}', String(offlineCount))}
+                </p>
+              </div>
+            )}
+          </button>
+        )}
+
+        {/* User Pins (up to 4) */}
+        {pinnedItems.map((pin) => (
+          <button
+            key={pin.pin_key}
+            type="button"
+            onClick={() =>
+              onNavigate({
+                screen: pin.kind === 'album' ? 'album' : pin.kind === 'artist' ? 'artist' : 'playlist',
+                scope: 'device',
+                id: pin.entity_id,
+              })
+            }
+            title={pin.title}
+            className="w-full flex items-center gap-2.5 p-1.5 rounded-xl hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors text-left"
+          >
+            <div className="w-11 h-11 rounded-lg shrink-0 bg-[var(--tl-surface-elevated,#1e293b)] flex items-center justify-center text-[var(--music-accent-strong)]">
+              <Pin size={16} />
+            </div>
+            {!isCompact && (
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                  {pin.title}
+                </p>
+                {pin.subtitle && (
+                  <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                    {pin.subtitle}
+                  </p>
+                )}
+              </div>
+            )}
+          </button>
+        ))}
+
+        {/* Playlist Folders */}
+        {playlistFolders.map((folder) => (
+          <button
+            key={folder.folder_id}
+            type="button"
+            onClick={() => onNavigate({ screen: 'library', tab: 'playlists', folder: folder.folder_id })}
+            title={folder.name}
+            className="w-full flex items-center gap-2.5 p-1.5 rounded-xl hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors text-left"
+          >
+            <div className="w-11 h-11 rounded-lg shrink-0 bg-[var(--tl-surface-elevated,#1e293b)] flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)]">
+              <Folder size={17} />
+            </div>
+            {!isCompact && (
+              <p className="text-sm font-medium text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                {folder.name}
+              </p>
+            )}
+          </button>
+        ))}
+
+        {/* User Playlists */}
+        {filteredPlaylists.map((pl) => (
+          <button
+            key={pl.playlist_id}
+            type="button"
+            onClick={() => onNavigate({ screen: 'playlist', scope: 'device', id: pl.playlist_id })}
+            title={pl.name}
+            className={`w-full flex items-center gap-2.5 p-1.5 rounded-xl transition-colors text-left ${
+              route.screen === 'playlist' && route.id === pl.playlist_id
+                ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
+                : 'hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
+            }`}
+          >
+            <div className="w-11 h-11 rounded-lg shrink-0 bg-[var(--tl-surface-elevated,#1e293b)] flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)]">
+              <ListMusic size={17} />
+            </div>
+            {!isCompact && (
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                  {pl.name}
+                </p>
+                <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                  {t.rail.tracksCount.replace('{count}', String(pl.entries.length))}
+                </p>
+              </div>
+            )}
+          </button>
+        ))}
+
+        {/* Local Releases */}
+        {filteredReleases.map((rel) => (
+          <button
+            key={rel.release_id}
+            type="button"
+            onClick={() => onNavigate({ screen: 'album', scope: 'device', id: rel.release_id })}
+            title={`${rel.album_title} · ${rel.album_artist}`}
+            className={`w-full flex items-center gap-2.5 p-1.5 rounded-xl transition-colors text-left ${
+              route.screen === 'album' && route.id === rel.release_id
+                ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
+                : 'hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
+            }`}
+          >
+            <div className="w-11 h-11 rounded-lg shrink-0 bg-[var(--tl-surface-elevated,#1e293b)] flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)]">
+              <Disc3 size={17} />
+            </div>
+            {!isCompact && (
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                  {rel.album_title}
+                </p>
+                <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                  {rel.album_artist}
+                </p>
+              </div>
+            )}
+          </button>
+        ))}
+      </div>
+
+      {/* Footer: Import & Preferences */}
+      <div className="p-2 border-t border-[var(--tl-border,rgba(148,163,184,0.14))] flex items-center justify-between gap-1 shrink-0">
+        <button
+          type="button"
+          onClick={() => onNavigate({ screen: 'imports' })}
+          title={t.nav.imports}
+          className="flex-1 min-h-[36px] px-2 rounded-lg flex items-center justify-center gap-1.5 text-xs font-medium text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors"
+        >
+          <Link2 size={14} />
+          {!isCompact && <span>{t.nav.imports}</span>}
+        </button>
+        {!isCompact && (
+          <button
+            type="button"
+            onClick={() => onNavigate({ screen: 'preferences' })}
+            aria-label={t.nav.preferences}
+            title={t.nav.preferences}
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors"
+          >
+            <Settings size={15} />
+          </button>
+        )}
+      </div>
+    </aside>
+  );
+};

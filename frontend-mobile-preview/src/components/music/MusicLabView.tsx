@@ -37,6 +37,7 @@ import type {
 import { MusicLibraryPanels } from './MusicLibraryPanels';
 import { MusicOfflineQueueDrawer } from './MusicOfflineQueueDrawer';
 import { MusicMetadataFixModal } from './MusicMetadataFixModal';
+import { MusicHubShell } from './hub/MusicHubShell';
 import { getAppShellOfflineReadiness } from '../../services/appShellSw';
 import { getCoverBlob } from '../../services/musicOfflineDb';
 import { reconcileReleaseTracksWithPreview } from '../../services/musicReleaseMerge';
@@ -100,7 +101,11 @@ async function fetchReleaseCoverBlob(
   }
 }
 
-export const MusicLabView: React.FC = () => {
+export interface MusicLabViewProps {
+  onOpenMobileMenu?: () => void;
+}
+
+export const MusicLabView: React.FC<MusicLabViewProps> = ({ onOpenMobileMenu }) => {
   const language = useAppStore((s) => s.settings.language || 'pt-BR');
   const t = translations[language]?.musicLab || translations['pt-BR']?.musicLab || {};
 
@@ -541,8 +546,8 @@ export const MusicLabView: React.FC = () => {
     { id: 'compact', label: t.qualityCompact || 'Compact (128 kbps)' },
   ];
 
-  return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 pb-28 space-y-6">
+  const legacyLabContent = (
+    <div className="max-w-7xl mx-auto px-2 sm:px-4 py-4 pb-10 space-y-6">
       <header className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-brand-500/30 to-violet-500/30 border border-white/15 flex items-center justify-center text-brand-300 shadow-lg">
@@ -894,5 +899,23 @@ export const MusicLabView: React.FC = () => {
         labels={t}
       />
     </div>
+  );
+
+  return (
+    <MusicHubShell
+      onOpenMobileMenu={onOpenMobileMenu}
+      legacyContent={legacyLabContent}
+      lanPairingRequired={lanPairRequired}
+      onLanPaired={async () => {
+        setLanPairRequired(false);
+        try {
+          const res = await listReleasesApi();
+          for (const rel of res.releases || []) await upsertReleaseLocal(rel);
+        } catch {
+          // Best-effort refresh after LAN pairing
+        }
+      }}
+      onDismissLanPairing={() => setLanPairRequired(false)}
+    />
   );
 };

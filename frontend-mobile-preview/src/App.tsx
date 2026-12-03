@@ -290,9 +290,9 @@ export const App: React.FC = () => {
     if (useAppStore.getState().currentView !== currentView) return;
     if (currentView && currentView !== 'album-detail') {
       const expectedHash = `#/${currentView}`;
-      if (currentView === 'profile-hub' && window.location.hash.split('?')[0] === expectedHash) return;
+      if ((currentView === 'profile-hub' || currentView === 'music-lab') && window.location.hash.split('?')[0] === expectedHash) return;
       if (window.location.hash !== expectedHash) {
-        if (window.location.hash.startsWith('#/profile-hub?')) window.history.pushState(null, '', expectedHash);
+        if (window.location.hash.startsWith('#/profile-hub?') || window.location.hash.startsWith('#/music-lab?')) window.history.pushState(null, '', expectedHash);
         else window.history.replaceState(null, '', expectedHash);
       }
     }
@@ -378,7 +378,7 @@ export const App: React.FC = () => {
       case 'videos':
         return <VideosView />;
       case 'music-lab':
-        return <MusicLabView />;
+        return <MusicLabView onOpenMobileMenu={() => setMobileMenuOpen(true)} />;
       case 'shorts':
         return <ShortsView />;
       case 'trash':
@@ -422,7 +422,7 @@ export const App: React.FC = () => {
     if (shouldEnterOfflineMusicOnlyShell({ safetyHydrated, isOnline, safetyTimeoutElapsed })) {
       return (
         <div className="flex flex-col h-[100dvh] w-full max-w-full bg-background text-slate-100 overflow-hidden select-none">
-          <main className="flex-1 overflow-y-auto touch-scroll pb-6">
+          <main className="flex-1 overflow-hidden flex flex-col pb-0">
             <ErrorBoundary>
               <MusicLabView />
             </ErrorBoundary>
@@ -445,15 +445,15 @@ export const App: React.FC = () => {
 
       {/* Main Layout Area */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden relative">
-        {/* Top Header (Hidden in Shorts and Timeline Preview; desktop-only for Profile Hub Library views) */}
-        {currentView !== 'shorts' && currentView !== 'timeline-preview' && (
+        {/* Top Header (Hidden in Shorts, Timeline Preview, and Music Hub; desktop-only for Profile Hub Library views) */}
+        {currentView !== 'shorts' && currentView !== 'timeline-preview' && currentView !== 'music-lab' && (
           <div className={isTimelineLibraryView ? 'hidden md:block shrink-0' : 'shrink-0'}>
             <TopHeader onOpenMobileMenu={() => setMobileMenuOpen(true)} />
           </div>
         )}
 
         {/* Multi-Tab Session Bar with Smooth Touch Scroll */}
-        {currentView !== 'shorts' && currentView !== 'profile-hub' && currentView !== 'timeline-preview' && !isTimelineLibraryView && (
+        {currentView !== 'shorts' && currentView !== 'profile-hub' && currentView !== 'timeline-preview' && currentView !== 'music-lab' && !isTimelineLibraryView && (
           <div className="shrink-0">
             <TopTabBar />
           </div>
@@ -465,8 +465,8 @@ export const App: React.FC = () => {
         <main
           ref={mainContainerRef}
           className={`flex-1 relative ${
-            currentView === 'shorts'
-              ? 'overflow-hidden pb-0'
+            currentView === 'shorts' || currentView === 'music-lab'
+              ? 'overflow-hidden flex flex-col pb-0'
               : currentView === 'timeline-preview' || isTimelineLibraryView
                 ? 'profile-hub-scroll timeline-scroll-surface flex flex-col overflow-y-auto overflow-x-clip touch-scroll pb-0'
                 : currentView === 'profile-hub'
@@ -478,7 +478,7 @@ export const App: React.FC = () => {
             <div
               key={`${currentView}-${activeTabId}`}
               className={`${getViewTransitionClass(settings.viewTransitionAnimation || 'fade', settings.disableAllAnimations)} ${getSpeedClass(settings.animationSpeed || 'normal')} ${getDistanceClass(settings.animationDistance || 'normal')} ${
-                currentView === 'shorts'
+                currentView === 'shorts' || currentView === 'music-lab'
                   ? 'h-full'
                   : currentView === 'timeline-preview' || isTimelineLibraryView
                     ? 'flex-1 shrink-0 flex flex-col'

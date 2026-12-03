@@ -1,4 +1,5 @@
 import { Language } from '../types';
+import { musicHubTranslationsEnUS, musicHubTranslationsPtBR } from './musicHubTranslations';
 
 const rawTranslations: Record<Language, any> = {
   "pt-BR": {
@@ -5000,3 +5001,8 @@ rawTranslations['en-US'].musicLab = {
   insecureContextNotice: 'To reopen the PWA offline on mobile, open via trusted LAN HTTPS (run scripts/start_music_lan_https.py on your PC).',
   localDbError: 'Could not open the local music library on this device.',
 };
+
+rawTranslations['pt-BR'].sidebar.music = 'Música';
+rawTranslations['en-US'].sidebar.music = 'Music';
+rawTranslations['pt-BR'].musicHub = musicHubTranslationsPtBR;
+rawTranslations['en-US'].musicHub = musicHubTranslationsEnUS;

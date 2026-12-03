@@ -17,6 +17,7 @@ import { useMusicStore } from '../../store/useMusicStore';
 import { getAudioBlob, getCoverBlob } from '../../services/musicOfflineDb';
 import { getCoverUrl, getStreamAudioUrl } from '../../services/musicApi';
 import { translations } from '../../i18n/translations';
+import { registerMusicSafetyCleanup } from '../../services/musicSafetySession';
 import { MusicTelemetryBadge } from './MusicTelemetryBadge';
 
 function formatTime(sec: number): string {
@@ -188,6 +189,33 @@ export const MusicAudioEngine: React.FC = () => {
     }
   }, [recording, release?.album_title, release?.album_artist, lockscreenArtworkSrc, lockscreenArtworkMime, setPlaying, playNext, playPrevious]);
 
+  // Publish --music-dock-height & register Safe Mode audio cleanup (§10.2 & §4.3)
+  useEffect(() => {
+    const unregister = registerMusicSafetyCleanup(() => {
+      const el = audioRef.current;
+      if (el) {
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
+      }
+    });
+    return unregister;
+  }, []);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    const visible = Boolean(currentRecordingId && currentView !== 'shorts');
+    root.style.setProperty('--music-dock-height', visible ? '68px' : '0px');
+    root.style.setProperty(
+      '--music-bottom-offset',
+      'calc(var(--music-nav-height, 0px) + var(--music-dock-height, 0px))',
+    );
+    return () => {
+      root.style.setProperty('--music-dock-height', '0px');
+    };
+  }, [currentRecordingId, currentView]);
+
   if (!currentRecordingId || currentView === 'shorts') {
     return (
       <audio
@@ -219,7 +247,8 @@ export const MusicAudioEngine: React.FC = () => {
     <div
       role="region"
       aria-label={t.playerRegionLabel || 'Music player'}
-      className="fixed bottom-0 inset-x-0 z-40 border-t border-white/10 bg-slate-950/92 backdrop-blur-xl px-3 sm:px-6 py-2.5 shadow-2xl"
+      className="music-player fixed inset-x-0 z-40 border-t border-white/10 bg-slate-950/92 backdrop-blur-xl px-3 sm:px-6 py-2.5 shadow-2xl"
+      style={{ bottom: 'var(--music-nav-height, 0px)' }}
     >
       <audio
         ref={audioRef}

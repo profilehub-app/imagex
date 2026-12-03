@@ -1,6 +1,7 @@
 import { clearAllMediaSessions } from '../components/video-player/engine/useMediaSession';
 import { clearTimelineCatalog, setSafeModeCatalogLocked } from './timelineCatalogCache';
 import { clearConnectorSessionCache } from './connectorSessionCache';
+import { runMusicSafetyTeardown } from './musicSafetySession';
 import { useAppStore } from '../store/useAppStore';
 import { useMiniPlayerStore } from '../store/useMiniPlayerStore';
 import { usePersistentPlayerStore } from '../store/usePersistentPlayerStore';
@@ -46,7 +47,8 @@ function scrubLocationHash(): void {
     h.includes('album-detail') ||
     h.includes('profile-hub') ||
     h.includes('timeline-') ||
-    h.includes('domain-patterns')
+    h.includes('domain-patterns') ||
+    h.includes('music-lab')
   ) {
     try {
       window.history.replaceState(null, '', '#/home');
@@ -72,6 +74,7 @@ export async function runSafeModeTeardown(options?: TeardownOptions): Promise<vo
   const run = (async () => {
     (globalThis as any).__imagexSafeModeLocked = true;
     setSafeModeCatalogLocked(true);
+    runMusicSafetyTeardown();
 
     // 1. OS Media Session & active hardware player metadata
     clearAllMediaSessions();

@@ -85,6 +85,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseM
       items: [
         { id: 'timeline-preview', label: t.hubTimeline, icon: Activity, badge: null },
         { id: 'profile-hub', label: t.hubExplore, icon: UserRound, badge: null },
+        { id: 'music-lab' as ViewId, label: t.music || 'Música', icon: Music, badge: null },
         { id: 'timeline-history' as ViewId, label: t.hubHistory, icon: History, badge: libraryHistoryCount > 0 ? String(libraryHistoryCount) : null },
         { id: 'timeline-playlists' as ViewId, label: t.hubPlaylists, icon: ListVideo, badge: libraryPlaylistsCount > 0 ? String(libraryPlaylistsCount) : null },
         { id: 'timeline-favorites' as ViewId, label: t.hubFavorites, icon: Heart, badge: libraryFavoritesCount > 0 ? String(libraryFavoritesCount) : null },
@@ -96,7 +97,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseM
       items: [
         { id: 'gallery' as ViewId, label: t.albumLibrary, icon: FolderHeart, badge: albums.length.toString() },
         { id: 'videos' as ViewId, label: t.videoGallery, icon: Film, badge: videos.length > 0 ? videos.length.toString() : null },
-        { id: 'music-lab' as ViewId, label: t.musicLab || 'Music Lab', icon: Music, badge: 'LAB', badgeColor: 'bg-brand-500/20 text-brand-300 border border-brand-500/30' },
         { id: 'shorts' as ViewId, label: t.shortsFeed || 'Shorts', icon: Flame, badge: 'HOT', badgeColor: 'bg-purple-500/20 text-purple-300 border border-purple-500/30' },
         { id: 'duplicates' as ViewId, label: t.duplicatesFinder, icon: Copy, badge: null },
         { id: 'trash' as ViewId, label: t.trash || 'Trash', icon: Trash2, badge: trashItems.length > 0 ? trashItems.length.toString() : null },
@@ -281,7 +281,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseM
     <>
       {/* Desktop Sidebar */}
       <aside
-        className={`hidden md:flex h-screen flex-col glass-panel border-r border-border transition-all duration-300 relative z-30 ${
+        className={`hidden md:flex h-[100dvh] flex-col glass-panel border-r border-border transition-all duration-300 relative z-30 ${
           collapsed ? 'w-20' : 'w-64'
         }`}
       >
@@ -302,7 +302,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseM
           onClick={onCloseMobile}
         />
         <div
-          className={`fixed inset-y-0 left-0 w-72 max-w-[85vw] bg-surface shadow-2xl border-r border-border z-50 flex flex-col transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
+          className={`fixed inset-y-0 left-0 w-72 max-w-[85vw] bg-surface shadow-2xl border-r border-border z-50 flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
             isMobileOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
         >
