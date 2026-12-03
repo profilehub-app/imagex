@@ -169,6 +169,7 @@ export interface MusicPreferencesState {
   preferredSinkId: string | null;
   onboardingGenres: string[];
   onboardingDismissed: boolean;
+  autoSyncImportedPlaylists: boolean;
 }
 
 export type MusicPlaylistEntryState = 'resolved' | 'pending_match' | 'unavailable';

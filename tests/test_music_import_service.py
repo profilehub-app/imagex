@@ -206,3 +206,74 @@ def test_spotify_private_and_link_parser(tmp_path: Path) -> None:
         svc.detect_provider_and_preview("loopback:dev1", "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M")
     assert exc_info.value.status_code == 403
     assert exc_info.value.detail == "source_not_public"
+
+
+def test_sync_public_source_reuses_persistent_delta_alias_cache(tmp_path: Path) -> None:
+    from src.server.music_import_service import _save_ytm_match_cache
+
+    lib = MusicLibrary(tmp_path / "cat.sqlite3")
+    _save_ytm_match_cache(
+        lib,
+        {
+            "spotify:track:AAA111": {
+                "video_id": "LGFHNitBATw",
+                "cover_url": "https://i.scdn.co/image/test_cover_1",
+            }
+        },
+        now=1700000000.0,
+    )
+
+    def fake_spotify(_url: str) -> dict:
+        return {
+            "provider": "spotify",
+            "entity_kind": "playlist",
+            "entity_id": "4U0as2Of9TBrrQW0nriVVf",
+            "title": "For the GYM bros",
+            "description": "Updated gym mix",
+            "cover_url": "https://image-cdn-ak.spotifycdn.com/image/playlist_cover",
+            "total_hint": 2,
+            "access": "public",
+            "enumeration_complete": True,
+            "items": [
+                {
+                    "origin_entry_id": "spotify:track:AAA111",
+                    "position": 1,
+                    "kind": "song",
+                    "title": "Nada Sem Pero",
+                    "raw_title": "Nada Sem Pero",
+                    "version_tag": None,
+                    "artists": ["Eternxlkz"],
+                    "duration_ms": 152452,
+                    "cover_url": "https://i.scdn.co/image/test_cover_1",
+                },
+                {
+                    "origin_entry_id": "spotify:track:BBB222",
+                    "position": 2,
+                    "kind": "song",
+                    "title": "New Unseen Song",
+                    "raw_title": "New Unseen Song",
+                    "version_tag": None,
+                    "artists": ["Artist Two"],
+                    "duration_ms": 180000,
+                    "cover_url": "https://i.scdn.co/image/test_cover_2",
+                },
+            ],
+        }
+
+    svc = MusicImportService(lambda: lib, spotify_fetch_fn=fake_spotify)
+    synced = svc.sync_public_source(
+        "loopback:dev1",
+        "https://open.spotify.com/playlist/4U0as2Of9TBrrQW0nriVVf",
+    )
+    assert synced["title"] == "For the GYM bros"
+    assert synced["description"] == "Updated gym mix"
+    assert synced["cover_url"] == "https://image-cdn-ak.spotifycdn.com/image/playlist_cover"
+    assert synced["cached_hits"] == 1
+    assert synced["matched"] == 1
+    assert synced["items"][0]["selected_ref"] == {
+        "provider": "youtube_music",
+        "kind": "song",
+        "id": "LGFHNitBATw",
+    }
+    assert synced["items"][0]["match_status"] == "matched"
+    assert synced["items"][1]["match_status"] == "pending_match"

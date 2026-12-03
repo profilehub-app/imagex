@@ -393,8 +393,39 @@ export interface MusicImportJobResponse {
   next_cursor: string | null;
 }
 
+export interface MusicImportSyncItem {
+  origin_entry_id: string;
+  position: number;
+  kind: string;
+  metadata: MusicImportPreviewItem & Record<string, unknown>;
+  match_status: 'matched' | 'review' | 'pending_match' | 'unavailable';
+  selected_ref: { provider: string; kind: string; id: string } | null;
+}
+
+export interface MusicImportSyncResponse {
+  provider: string;
+  source_url: string;
+  title: string;
+  description?: string | null;
+  cover_url?: string | null;
+  total_hint: number | null;
+  enumeration_complete: boolean;
+  matched: number;
+  newly_resolved: number;
+  cached_hits: number;
+  synced_at: number;
+  items: MusicImportSyncItem[];
+}
+
 export function previewMusicImportApi(url: string): Promise<MusicImportPreviewResponse> {
   return apiJson('/imports/preview', {
+    method: 'POST',
+    body: JSON.stringify({ url }),
+  });
+}
+
+export function syncMusicImportSourceApi(url: string): Promise<MusicImportSyncResponse> {
+  return apiJson('/imports/sync', {
     method: 'POST',
     body: JSON.stringify({ url }),
   });

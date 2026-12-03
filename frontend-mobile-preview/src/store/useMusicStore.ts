@@ -10,6 +10,8 @@ import {
   clearListeningHistoryAndEvents,
   clearRecentSearches,
   createUserPlaylist,
+  replacePlaylistSnapshot as replacePlaylistSnapshotDb,
+  putImportLink as putImportLinkDb,
   deleteAudiobook,
   deleteAudiobookBookmark,
   deleteCollaborationMeta,
@@ -171,6 +173,17 @@ export interface MusicStoreState {
     recordingsToUpsert: MusicRecording[],
     orderedRefs: Array<{ recording_id: string; release_id: string | null }>,
   ) => Promise<MusicUserPlaylist>;
+  replacePlaylistSnapshot: (
+    playlistId: string,
+    payload: {
+      name?: string;
+      description?: string;
+      cover_url?: string | null;
+      recordingsToUpsert: MusicRecording[];
+      orderedRefs: Array<{ recording_id: string; release_id: string | null }>;
+    },
+  ) => Promise<MusicUserPlaylist>;
+  upsertImportLinkLocal: (link: ImportLinkRecord) => Promise<void>;
   removeFromPlaylist: (playlistId: string, entryId: string) => Promise<void>;
   reorderPlaylist: (playlistId: string, fromIndex: number, toIndex: number) => Promise<void>;
   deletePlaylist: (playlistId: string) => Promise<void>;
@@ -543,6 +556,31 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
       };
     });
     return updated;
+  },
+
+  replacePlaylistSnapshot: async (playlistId, payload) => {
+    const updated = await replacePlaylistSnapshotDb(playlistId, payload);
+    set((s) => {
+      const nextRecs = { ...s.recordings };
+      for (const rec of payload.recordingsToUpsert) {
+        nextRecs[rec.recording_id] = rec;
+      }
+      return {
+        recordings: nextRecs,
+        playlists: s.playlists.map((p) => (p.playlist_id === playlistId ? updated : p)),
+      };
+    });
+    return updated;
+  },
+
+  upsertImportLinkLocal: async (link) => {
+    await putImportLinkDb(link);
+    set((s) => {
+      const others = s.importLinks.filter(
+        (l) => l.import_id !== link.import_id && l.playlist_id !== link.playlist_id,
+      );
+      return { importLinks: [link, ...others] };
+    });
   },
 
   removeFromPlaylist: async (playlistId, entryId) => {

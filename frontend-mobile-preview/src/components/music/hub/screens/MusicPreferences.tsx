@@ -281,6 +281,28 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
             />
           </label>
 
+          {/* Auto-sync imported public playlists (SWR + 15m cooldown + concurrency=1) */}
+          <label className="flex items-start justify-between gap-3 cursor-pointer pt-1">
+            <div>
+              <span className="block text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">
+                {language === 'pt-BR'
+                  ? 'Sincronizar playlists importadas automaticamente'
+                  : 'Auto-sync imported playlists'}
+              </span>
+              <span className="block text-xs text-[var(--tl-text-secondary,#94a3b8)]">
+                {language === 'pt-BR'
+                  ? 'Verifica novidades no Spotify e YouTube Music em segundo plano ao abrir a playlist (intervalo mínimo de 15 min).'
+                  : 'Checks public Spotify and YouTube Music links in the background when opened (15-minute cooldown).'}
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              checked={prefs.autoSyncImportedPlaylists !== false}
+              onChange={(e) => prefs.setAutoSyncImportedPlaylists(e.target.checked)}
+              className="w-4 h-4 mt-1 shrink-0 accent-[var(--tl-accent,#38bdf8)]"
+            />
+          </label>
+
           {/* Local Folders list connected to /api/music/local-folders */}
           <form onSubmit={(e) => void handleAddFolder(e)} className="flex flex-col sm:flex-row gap-2">
             <input

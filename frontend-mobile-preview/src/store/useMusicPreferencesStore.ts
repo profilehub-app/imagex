@@ -49,6 +49,7 @@ export const DEFAULT_MUSIC_PREFERENCES: MusicPreferencesState = {
   preferredSinkId: null,
   onboardingGenres: [],
   onboardingDismissed: false,
+  autoSyncImportedPlaylists: true,
 };
 
 const safeLocalStorage: StateStorage = {
@@ -111,6 +112,7 @@ export interface MusicPreferencesStore extends MusicPreferencesState {
   setPreferredSinkId: (sinkId: string | null) => void;
   setOnboardingGenres: (genres: string[]) => void;
   dismissOnboarding: () => void;
+  setAutoSyncImportedPlaylists: (enabled: boolean) => void;
 }
 
 function clamp(n: number, lo: number, hi: number): number {
@@ -228,6 +230,7 @@ export const useMusicPreferencesStore = create<MusicPreferencesStore>()(
       setPreferredSinkId: (preferredSinkId) => set({ preferredSinkId }),
       setOnboardingGenres: (genres) => set({ onboardingGenres: genres.slice(0, 12) }),
       dismissOnboarding: () => set({ onboardingDismissed: true }),
+      setAutoSyncImportedPlaylists: (autoSyncImportedPlaylists) => set({ autoSyncImportedPlaylists }),
     }),
     {
       name: MUSIC_PREFERENCES_STORAGE_KEY,
@@ -261,6 +264,7 @@ export const useMusicPreferencesStore = create<MusicPreferencesStore>()(
         preferredSinkId: state.preferredSinkId,
         onboardingGenres: state.onboardingGenres,
         onboardingDismissed: state.onboardingDismissed,
+        autoSyncImportedPlaylists: state.autoSyncImportedPlaylists,
       }),
     },
   ),

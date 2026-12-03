@@ -23,7 +23,7 @@ import {
   type MusicImportPreviewResponse,
 } from '../../../../services/musicApi';
 import { parsePlaylistText } from '../../../../services/musicPlaylistParser';
-import { putImportLink } from '../../../../services/musicOfflineDb';
+import { normalizeImportSourceKey } from '../../../../services/musicPlaylistSync';
 import { addPodcastFeed, isRssFeedUrl, MusicCatalogApiError } from '../../../../services/musicCatalogApi';
 import { fetchTrackChaptersApi } from '../../../../services/musicLyricsService';
 import { MusicImportWizard } from '../parts/MusicImportWizard';
@@ -47,11 +47,14 @@ export const MusicImports: React.FC<MusicImportsProps> = ({
   const lt = t.library;
 
   const importLinks = useMusicStore((s) => s.importLinks);
+  const playlists = useMusicStore((s) => s.playlists);
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
   const createPlaylist = useMusicStore((s) => s.createPlaylist);
   const upsertRecordingLocal = useMusicStore((s) => s.upsertRecordingLocal);
   const addToPlaylist = useMusicStore((s) => s.addToPlaylist);
   const bulkImportPlaylistTracks = useMusicStore((s) => s.bulkImportPlaylistTracks);
+  const replacePlaylistSnapshot = useMusicStore((s) => s.replacePlaylistSnapshot);
+  const upsertImportLinkLocal = useMusicStore((s) => s.upsertImportLinkLocal);
   const upsertPodcastShowLocal = useMusicStore((s) => s.upsertPodcastShowLocal);
   const upsertPodcastEpisodesLocal = useMusicStore((s) => s.upsertPodcastEpisodesLocal);
   const togglePodcastSubscription = useMusicStore((s) => s.togglePodcastSubscription);
@@ -175,25 +178,26 @@ export const MusicImports: React.FC<MusicImportsProps> = ({
         allEntries.find((e) => typeof e.metadata?.cover_url === 'string' && e.metadata.cover_url)?.metadata?.cover_url ||
         null;
 
-      // Create ONE personal playlist with exact title, description, and cover_url
-      const pl = await createPlaylist(
-        fullJob.title || preview.title,
-        playlistDescription,
-        typeof playlistCoverUrl === 'string' ? playlistCoverUrl : null,
-      );
-      setCreatedPlaylistId(pl.playlist_id);
+      // Smart deduplication: if this exact source link already has a saved playlist, update it IN PLACE!
+      const normalizedKey = normalizeImportSourceKey(lastPreviewUrl);
+      const existingLink = normalizedKey
+        ? importLinks.find(
+            (l) =>
+              normalizeImportSourceKey(l.source_url) === normalizedKey &&
+              playlists.some((p) => p.playlist_id === l.playlist_id),
+          )
+        : undefined;
 
-      await putImportLink({
-        import_id: started.import_id,
-        job_id: started.job_id,
-        playlist_id: pl.playlist_id,
-        provider: fullJob.provider,
-        source_url: lastPreviewUrl,
-        last_cursor: null,
-        revision: fullJob.revision,
-        state: fullJob.state,
-        updated_at: Date.now(),
-      });
+      const targetPlaylistId = existingLink
+        ? existingLink.playlist_id
+        : (
+            await createPlaylist(
+              fullJob.title || preview.title,
+              playlistDescription,
+              typeof playlistCoverUrl === 'string' ? playlistCoverUrl : null,
+            )
+          ).playlist_id;
+      setCreatedPlaylistId(targetPlaylistId);
 
       // Persist EVERY track in exact sequential order (1..N) with its cover_url & playable source_ref
       const recordingsToUpsert = [];
@@ -205,7 +209,7 @@ export const MusicImports: React.FC<MusicImportsProps> = ({
           ? selected.provider === 'device'
             ? selected.id
             : `rec:${selected.provider}:${selected.id}`
-          : `rec:import:${pl.playlist_id}:${entry.position}`;
+          : `rec:import:${targetPlaylistId}:${entry.position}`;
         const metaCover =
           typeof entry.metadata.cover_url === 'string' && entry.metadata.cover_url
             ? entry.metadata.cover_url
@@ -230,7 +234,30 @@ export const MusicImports: React.FC<MusicImportsProps> = ({
         });
         orderedRefs.push({ recording_id: recId, release_id: null });
       }
-      await bulkImportPlaylistTracks(pl.playlist_id, recordingsToUpsert, orderedRefs);
+
+      if (existingLink) {
+        await replacePlaylistSnapshot(targetPlaylistId, {
+          name: fullJob.title || preview.title,
+          description: playlistDescription,
+          cover_url: typeof playlistCoverUrl === 'string' ? playlistCoverUrl : null,
+          recordingsToUpsert,
+          orderedRefs,
+        });
+      } else {
+        await bulkImportPlaylistTracks(targetPlaylistId, recordingsToUpsert, orderedRefs);
+      }
+
+      await upsertImportLinkLocal({
+        import_id: existingLink?.import_id || started.import_id,
+        job_id: started.job_id,
+        playlist_id: targetPlaylistId,
+        provider: fullJob.provider,
+        source_url: lastPreviewUrl,
+        last_cursor: null,
+        revision: fullJob.revision,
+        state: fullJob.state,
+        updated_at: Date.now(),
+      });
       setPreview(null);
     } catch {
       setErrorMsg(t.states.errorDesc);

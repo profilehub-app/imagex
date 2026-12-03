@@ -59,6 +59,17 @@ def create_music_import_router(deps: MusicRouterDeps, service: MusicImportServic
         deps.guard(request)
         return JSONResponse(res, headers=_HEADERS)
 
+    @router.post("/sync")
+    async def sync_import_source(payload: ImportPreviewInput, request: Request):
+        deps.guard(request)
+        scope = deps.owner_scope_for_request(request)
+        try:
+            res = await run_in_threadpool(service.sync_public_source, scope, payload.url)
+        except ImportServiceError as exc:
+            _raise_import_http(exc)
+        deps.guard(request)
+        return JSONResponse(res, headers=_HEADERS)
+
     @router.post("", status_code=202)
     async def start_import(payload: StartImportInput, request: Request):
         deps.guard(request)

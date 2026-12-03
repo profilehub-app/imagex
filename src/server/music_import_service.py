@@ -250,6 +250,53 @@ def _run_async_helper(coro: Any) -> Any:
         return pool.submit(asyncio.run, coro).result()
 
 
+def _load_ytm_match_cache(lib: MusicLibrary, origin_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Batch-load previously resolved external_id -> {video_id, cover_url} mappings from SQLite."""
+    unique = [oid for oid in dict.fromkeys(origin_ids) if oid]
+    if not unique:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    with lib._transaction(write=False) as db:
+        # Chunk at 400 to stay well below SQLite's bind parameter limit
+        for i in range(0, len(unique), 400):
+            chunk = unique[i : i + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = db.execute(
+                f"""SELECT external_id, local_id FROM catalog_aliases
+                    WHERE provider = 'spotify_ytm_map' AND kind = 'song'
+                      AND external_id IN ({placeholders})""",
+                chunk,
+            ).fetchall()
+            for r in rows:
+                try:
+                    data = json.loads(r["local_id"]) if r["local_id"] else {}
+                    vid = str(data.get("video_id") or "").strip()
+                    if _YT_VIDEO_ID_RE.fullmatch(vid):
+                        out[str(r["external_id"])] = {
+                            "video_id": vid,
+                            "cover_url": data.get("cover_url") or None,
+                        }
+                except Exception:
+                    continue
+    return out
+
+
+def _save_ytm_match_cache(lib: MusicLibrary, entries: dict[str, dict[str, Any]], now: float) -> None:
+    if not entries:
+        return
+    with lib._transaction() as db:
+        for origin_id, payload in entries.items():
+            if not origin_id or not payload.get("video_id"):
+                continue
+            db.execute(
+                """INSERT INTO catalog_aliases (provider, kind, external_id, local_id, updated_at)
+                   VALUES ('spotify_ytm_map', 'song', ?, ?, ?)
+                   ON CONFLICT(provider, kind, external_id)
+                   DO UPDATE SET local_id = excluded.local_id, updated_at = excluded.updated_at""",
+                (origin_id, json.dumps(payload), now),
+            )
+
+
 def match_import_row(
     lib: MusicLibrary,
     row: dict[str, Any],
@@ -609,22 +656,46 @@ class MusicImportService:
         if state == "running":
             state = "completed" if enum_complete else "partial"
 
-        # Pre-compute local matches first
+        # Pre-compute local matches + cached delta Spotify->YT Music matches first
         matched_rows: list[tuple[int, dict[str, Any], str, list[dict[str, Any]], dict[str, Any] | None]] = []
         unmatched_indices: list[int] = []
+        origin_ids_all = [str(r.get("origin_entry_id") or "").strip() for r in all_rows]
+        cached_ytm_map = _load_ytm_match_cache(lib, origin_ids_all) if preview.provider == "spotify" else {}
+
         for idx, row in enumerate(all_rows):
+            row_copy = dict(row)
             status, candidates, selected_ref = match_import_row(
                 lib,
-                row,
+                row_copy,
                 provider=preview.provider,
                 local_recordings=local_recordings,
                 local_tracks=local_tracks,
             )
-            matched_rows.append((idx, dict(row), status, candidates, selected_ref))
-            if status == "pending_match" and str(row.get("kind") or "song") == "song":
-                unmatched_indices.append(idx)
+            if status == "pending_match" and str(row_copy.get("kind") or "song") == "song":
+                oid = str(row_copy.get("origin_entry_id") or "").strip()
+                cached = cached_ytm_map.get(oid)
+                if cached and cached.get("video_id"):
+                    vid = cached["video_id"]
+                    if cached.get("cover_url") and not row_copy.get("cover_url"):
+                        row_copy["cover_url"] = cached["cover_url"]
+                    selected_ref = {"provider": "youtube_music", "kind": "song", "id": vid}
+                    candidates = [{
+                        "ref": selected_ref,
+                        "title": row_copy.get("title") or vid,
+                        "version_tag": row_copy.get("version_tag"),
+                        "artists": row_copy.get("artists") or [],
+                        "duration_ms": row_copy.get("duration_ms"),
+                        "cover_url": row_copy.get("cover_url"),
+                        "reason": "ytmusic_cached_alias",
+                        "score": 0.96,
+                    }]
+                    status = "matched"
+                else:
+                    unmatched_indices.append(idx)
+            matched_rows.append((idx, row_copy, status, candidates, selected_ref))
 
-        # Live YouTube Music auto-resolution for unmatched Spotify tracks (zero "0 playable" walls!)
+        # Live YouTube Music delta auto-resolution ONLY for newly unseen tracks
+        newly_cached_map: dict[str, dict[str, Any]] = {}
         if (
             unmatched_indices
             and self._spotify_fetch_fn is fetch_spotify_public_embed
@@ -640,11 +711,19 @@ class MusicImportService:
                         if best_art and not row_dict.get("cover_url"):
                             row_dict["cover_url"] = best_art
                         matched_rows[orig_idx] = (idx_val, row_dict, "matched", cands, best_ref)
+                        oid = str(row_dict.get("origin_entry_id") or "").strip()
+                        if oid and best_ref.get("provider") == "youtube_music":
+                            newly_cached_map[oid] = {
+                                "video_id": best_ref["id"],
+                                "cover_url": row_dict.get("cover_url") or best_art,
+                            }
                     elif cands:
                         idx_val, row_dict, _old_status, _old_cands, _old_ref = matched_rows[orig_idx]
                         matched_rows[orig_idx] = (idx_val, row_dict, "review", cands, None)
             except Exception:
                 pass
+        if newly_cached_map:
+            _save_ytm_match_cache(lib, newly_cached_map, now)
 
         with lib._transaction() as db:
             db.execute(
@@ -896,6 +975,134 @@ class MusicImportService:
                     (new_state, self._clock(), job_id),
                 )
         return self.get_job(owner_scope, job_id)
+
+    def sync_public_source(self, owner_scope: str, raw_url: str) -> dict[str, Any]:
+        """Delta-sync a linked public Spotify/YouTube Music playlist in one idempotent call.
+
+        - Re-reads full metadata (title, description, cover_url) and exact sequential items (1..N).
+        - Reuses persistent `spotify_ytm_map` aliases for already-known tracks (0 YT Music calls).
+        - Resolves ONLY brand-new tracks against YouTube Music InnerTube in parallel.
+        """
+        preview_dict = self.detect_provider_and_preview(owner_scope, raw_url)
+        preview = self._previews.pop(preview_dict["preview_id"], None)
+        if preview is None:
+            raise ImportServiceError("import_preview_expired", status_code=410)
+
+        lib = self._library_factory()
+        now = self._clock()
+        all_rows: list[dict[str, Any]] = list(preview.items)
+        enum_complete = not preview.has_more
+
+        if preview.provider == "youtube_music" and preview.has_more and preview.next_offset is not None:
+            offset = preview.next_offset
+            for _ in range(40):
+                try:
+                    page = self._youtube_page_fn(preview.source_id, offset=offset, batch_size=50)
+                except YouTubePreviewError:
+                    enum_complete = False
+                    break
+                batch = list(page.get("items") or [])
+                all_rows.extend(batch)
+                if not page.get("has_more") or page.get("next_offset") is None or not batch:
+                    enum_complete = True
+                    break
+                offset = int(page["next_offset"])
+
+        cat = lib.catalogue()
+        local_tracks = cat.get("tracks") or []
+        local_recordings = []
+        for rel in lib.list_release_editions():
+            for rt in rel.tracks:
+                if rt.recording is not None:
+                    local_recordings.append(rt.recording)
+
+        origin_ids_all = [str(r.get("origin_entry_id") or "").strip() for r in all_rows]
+        cached_ytm_map = _load_ytm_match_cache(lib, origin_ids_all) if preview.provider == "spotify" else {}
+
+        matched_rows: list[tuple[int, dict[str, Any], str, dict[str, Any] | None]] = []
+        unmatched_indices: list[int] = []
+        cached_hits = 0
+
+        for idx, row in enumerate(all_rows):
+            row_copy = dict(row)
+            status, _cands, selected_ref = match_import_row(
+                lib,
+                row_copy,
+                provider=preview.provider,
+                local_recordings=local_recordings,
+                local_tracks=local_tracks,
+            )
+            if status == "pending_match" and str(row_copy.get("kind") or "song") == "song":
+                oid = str(row_copy.get("origin_entry_id") or "").strip()
+                cached = cached_ytm_map.get(oid)
+                if cached and cached.get("video_id"):
+                    cached_hits += 1
+                    if cached.get("cover_url") and not row_copy.get("cover_url"):
+                        row_copy["cover_url"] = cached["cover_url"]
+                    selected_ref = {"provider": "youtube_music", "kind": "song", "id": cached["video_id"]}
+                    status = "matched"
+                else:
+                    unmatched_indices.append(idx)
+            matched_rows.append((idx, row_copy, status, selected_ref))
+
+        newly_resolved = 0
+        newly_cached_map: dict[str, dict[str, Any]] = {}
+        if (
+            unmatched_indices
+            and self._spotify_fetch_fn is fetch_spotify_public_embed
+            and os.getenv("IMAGEX_MUSIC_DISABLE_LIVE_CATALOG") != "1"
+        ):
+            try:
+                to_resolve = [matched_rows[i][1] for i in unmatched_indices]
+                resolved_map = _run_async_helper(_resolve_rows_via_ytmusic_async(to_resolve))
+                for local_pos, orig_idx in enumerate(unmatched_indices):
+                    _cands, best_ref, best_art = resolved_map.get(local_pos, ([], None, None))
+                    if best_ref is not None:
+                        newly_resolved += 1
+                        idx_val, row_dict, _old_st, _old_ref = matched_rows[orig_idx]
+                        if best_art and not row_dict.get("cover_url"):
+                            row_dict["cover_url"] = best_art
+                        matched_rows[orig_idx] = (idx_val, row_dict, "matched", best_ref)
+                        oid = str(row_dict.get("origin_entry_id") or "").strip()
+                        if oid and best_ref.get("provider") == "youtube_music":
+                            newly_cached_map[oid] = {
+                                "video_id": best_ref["id"],
+                                "cover_url": row_dict.get("cover_url") or best_art,
+                            }
+            except Exception:
+                pass
+
+        if newly_cached_map:
+            _save_ytm_match_cache(lib, newly_cached_map, now)
+
+        items_out: list[dict[str, Any]] = []
+        matched_count = 0
+        for pos_idx, (_orig_i, row_dict, status, selected_ref) in enumerate(matched_rows, start=1):
+            if status == "matched" and selected_ref is not None:
+                matched_count += 1
+            items_out.append({
+                "origin_entry_id": str(row_dict.get("origin_entry_id") or f"{preview.provider}_{pos_idx}"),
+                "position": int(row_dict.get("position") or pos_idx),
+                "kind": str(row_dict.get("kind") or "song"),
+                "metadata": row_dict,
+                "match_status": status,
+                "selected_ref": selected_ref,
+            })
+
+        return {
+            "provider": preview.provider,
+            "source_url": preview.source_url,
+            "title": preview.title,
+            "description": preview.description,
+            "cover_url": preview.cover_url,
+            "total_hint": preview.total_hint if preview.total_hint is not None else len(items_out),
+            "enumeration_complete": enum_complete,
+            "matched": matched_count,
+            "newly_resolved": newly_resolved,
+            "cached_hits": cached_hits,
+            "synced_at": int(now * 1000),
+            "items": items_out,
+        }
 
     def cancel_job(self, owner_scope: str, job_id: str) -> dict[str, Any]:
         lib = self._library_factory()

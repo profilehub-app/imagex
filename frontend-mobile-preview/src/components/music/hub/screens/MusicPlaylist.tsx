@@ -8,7 +8,7 @@
  * - 5s Undo toast on remove
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -20,6 +20,7 @@ import {
   MoreHorizontal,
   Pencil,
   Play,
+  RefreshCw,
   Search,
   Share2,
   Shuffle,
@@ -35,6 +36,7 @@ import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesS
 import { translations } from '../../../../i18n/translations';
 import { getCatalogPlaylist, MusicCatalogApiError } from '../../../../services/musicCatalogApi';
 import { getCoverUrl } from '../../../../services/musicApi';
+import { musicPlaylistSync, type PlaylistSyncUiState } from '../../../../services/musicPlaylistSync';
 import { MusicHero } from '../parts/MusicHero';
 import { MusicCoverMosaic } from '../parts/MusicCoverMosaic';
 import { MusicTrackList, type TrackListRow } from '../parts/MusicTrackList';
@@ -86,6 +88,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
   const likedTracks = useMusicStore((s) => s.likedTracks);
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
   const playlistFolders = useMusicStore((s) => s.playlistFolders);
+  const importLinks = useMusicStore((s) => s.importLinks);
   const currentRecordingId = useMusicStore((s) => s.currentRecordingId);
   const isPlaying = useMusicStore((s) => s.isPlaying);
   const createPlaylist = useMusicStore((s) => s.createPlaylist);
@@ -97,6 +100,9 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
   const deletePlaylist = useMusicStore((s) => s.deletePlaylist);
   const [savingRemotePlaylist, setSavingRemotePlaylist] = useState(false);
   const [savedRemotePlaylistId, setSavedRemotePlaylistId] = useState<string | null>(null);
+  const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
+  const [syncUi, setSyncUi] = useState<PlaylistSyncUiState>(() => musicPlaylistSync.getState());
+  const actionsMenuRef = useRef<HTMLDivElement | null>(null);
 
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
   const density = useMusicPreferencesStore((s) => s.tracklistDensity);
@@ -107,6 +113,45 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
     [playlists, playlistId],
   );
   const isPersonal = Boolean(localPlaylist);
+  const linkedImport = useMemo(
+    () => (localPlaylist ? importLinks.find((l) => l.playlist_id === localPlaylist.playlist_id) || null : null),
+    [importLinks, localPlaylist],
+  );
+  const isSyncing = Boolean(
+    localPlaylist &&
+      (syncUi.syncingPlaylistIds.has(localPlaylist.playlist_id) ||
+        syncUi.queuedPlaylistIds.has(localPlaylist.playlist_id)),
+  );
+
+  useEffect(() => musicPlaylistSync.subscribe(setSyncUi), []);
+
+  // Debounced background auto-sync (2s debounce + 15-min cooldown + global concurrency=1)
+  useEffect(() => {
+    if (!localPlaylist || !linkedImport || offlineOnly) return;
+    const pid = localPlaylist.playlist_id;
+    musicPlaylistSync.scheduleAutoSync(pid);
+    return () => {
+      musicPlaylistSync.cancelScheduledAutoSync(pid);
+    };
+  }, [localPlaylist?.playlist_id, linkedImport?.source_url, offlineOnly]);
+
+  useEffect(() => {
+    if (!actionsMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (actionsMenuRef.current && !actionsMenuRef.current.contains(e.target as Node)) {
+        setActionsMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setActionsMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [actionsMenuOpen]);
 
   const [remoteDetail, setRemoteDetail] = useState<PlaylistDetail | null>(null);
   const [loading, setLoading] = useState(false);
@@ -310,13 +355,49 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
     setDupNotice(lt.duplicatesFound.replace('{count}', String(dupEntryIds.length)));
   };
 
+  const formatRelativeSync = (ts: number): string => {
+    const mins = Math.max(0, Math.floor((Date.now() - ts) / 60_000));
+    if (mins < 1) return language === 'pt-BR' ? 'Atualizado agora' : 'Updated just now';
+    if (mins < 60) return language === 'pt-BR' ? `Atualizado há ${mins} min` : `Updated ${mins}m ago`;
+    const hours = Math.floor(mins / 60);
+    if (hours < 24) return language === 'pt-BR' ? `Atualizado há ${hours}h` : `Updated ${hours}h ago`;
+    const days = Math.floor(hours / 24);
+    return language === 'pt-BR' ? `Atualizado há ${days}d` : `Updated ${days}d ago`;
+  };
+
+  const providerDisplayName =
+    linkedImport?.provider === 'spotify'
+      ? 'Spotify'
+      : linkedImport?.provider === 'youtube_music'
+        ? 'YouTube Music'
+        : linkedImport?.provider || '';
+
   return (
     <div className="space-y-5 pb-6">
       <MusicHero
         eyebrow={dt.kindLabels.playlist}
         title={title}
         subtitle={description || undefined}
-        metaLine={<span>{t.rail.tracksCount.replace('{count}', String(baseRows.length))}</span>}
+        metaLine={
+          <span className="inline-flex flex-wrap items-center gap-1.5">
+            <span>{t.rail.tracksCount.replace('{count}', String(baseRows.length))}</span>
+            {linkedImport && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{providerDisplayName}</span>
+                <span aria-hidden="true">·</span>
+                {isSyncing ? (
+                  <span className="inline-flex items-center gap-1 text-[var(--music-accent-strong)]">
+                    <RefreshCw size={11} className="animate-spin" />
+                    {language === 'pt-BR' ? 'Sincronizando...' : 'Syncing...'}
+                  </span>
+                ) : (
+                  <span>{formatRelativeSync(linkedImport.updated_at)}</span>
+                )}
+              </>
+            )}
+          </span>
+        }
         covers={covers}
         playLabel={dt.menu.playNow}
         backLabel={t.back}
@@ -402,41 +483,94 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                       : 'Save to library'}
                 </button>
               )}
-              {isPersonal && (
-                <>
+              {isPersonal && localPlaylist && (
+                <div ref={actionsMenuRef} className="relative">
                   <button
                     type="button"
-                    onClick={() => setEditOpen(true)}
-                    className="min-h-[40px] px-3.5 rounded-full text-xs font-bold border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5"
+                    onClick={() => setActionsMenuOpen((v) => !v)}
+                    aria-expanded={actionsMenuOpen}
+                    aria-label={t.moreOptions}
+                    title={t.moreOptions}
+                    className={`min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center border transition-colors ${
+                      actionsMenuOpen
+                        ? 'border-[var(--tl-accent-border,rgba(56,189,248,0.45))] bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))] text-[var(--music-accent-strong)]'
+                        : 'border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]'
+                    }`}
                   >
-                    <Pencil size={14} />
-                    {lt.editPlaylist}
+                    <MoreHorizontal size={18} />
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleFindAndRemoveDuplicates()}
-                    className="min-h-[40px] px-3.5 rounded-full text-xs font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-secondary,#cbd5e1)] inline-flex items-center gap-1.5"
-                  >
-                    <CopyCheck size={14} />
-                    {lt.findDuplicates}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCollabOpen(true)}
-                    className="min-h-[40px] px-3.5 rounded-full text-xs font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5"
-                  >
-                    <Users size={14} className="text-[var(--music-accent-strong)]" />
-                    {t.collab.collaborateBtn}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShareOpen(true)}
-                    className="min-h-[40px] px-3.5 rounded-full text-xs font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5"
-                  >
-                    <Share2 size={14} />
-                    {dt.menu.share}
-                  </button>
-                </>
+
+                  {actionsMenuOpen && (
+                    <div className="absolute left-0 sm:left-auto sm:right-0 top-12 w-56 rounded-xl bg-[var(--tl-surface-elevated,#151e30)] border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] shadow-2xl p-1.5 z-40 text-xs">
+                      {linkedImport && !offlineOnly && (
+                        <button
+                          type="button"
+                          disabled={isSyncing}
+                          onClick={() => {
+                            setActionsMenuOpen(false);
+                            void musicPlaylistSync.syncNow(localPlaylist.playlist_id, { force: true });
+                          }}
+                          className="w-full px-3 py-2.5 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] disabled:opacity-50"
+                        >
+                          <RefreshCw size={14} className={isSyncing ? 'animate-spin text-[var(--music-accent-strong)]' : 'text-[var(--music-accent-strong)]'} />
+                          <span className="font-semibold">
+                            {isSyncing
+                              ? language === 'pt-BR'
+                                ? 'Sincronizando...'
+                                : 'Syncing...'
+                              : language === 'pt-BR'
+                                ? `Sincronizar com ${providerDisplayName}`
+                                : `Sync with ${providerDisplayName}`}
+                          </span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActionsMenuOpen(false);
+                          setEditOpen(true);
+                        }}
+                        className="w-full px-3 py-2.5 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                      >
+                        <Pencil size={14} />
+                        <span>{lt.editPlaylist}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActionsMenuOpen(false);
+                          void handleFindAndRemoveDuplicates();
+                        }}
+                        className="w-full px-3 py-2.5 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                      >
+                        <CopyCheck size={14} />
+                        <span>{lt.findDuplicates}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActionsMenuOpen(false);
+                          setCollabOpen(true);
+                        }}
+                        className="w-full px-3 py-2.5 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                      >
+                        <Users size={14} className="text-[var(--music-accent-strong)]" />
+                        <span>{t.collab.collaborateBtn}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActionsMenuOpen(false);
+                          setShareOpen(true);
+                        }}
+                        className="w-full px-3 py-2.5 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                      >
+                        <Share2 size={14} />
+                        <span>{dt.menu.share}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
 

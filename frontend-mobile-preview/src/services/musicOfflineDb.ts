@@ -533,6 +533,49 @@ export async function bulkImportPlaylistTracks(
   return updated;
 }
 
+export async function replacePlaylistSnapshot(
+  playlistId: string,
+  payload: {
+    name?: string;
+    description?: string;
+    cover_url?: string | null;
+    recordingsToUpsert: MusicRecording[];
+    orderedRefs: Array<{ recording_id: string; release_id: string | null }>;
+  },
+): Promise<MusicUserPlaylist> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction([STORE_NAMES.recordings, STORE_NAMES.user_playlists], 'readwrite');
+  const recStore = tx.objectStore(STORE_NAMES.recordings);
+  const plStore = tx.objectStore(STORE_NAMES.user_playlists);
+  const existing: MusicUserPlaylist | undefined = await reqToPromise(plStore.get(playlistId));
+  if (!existing) {
+    throw new Error('playlist_not_found');
+  }
+  for (const rec of payload.recordingsToUpsert) {
+    recStore.put(rec);
+  }
+  const now = Date.now();
+  const nextEntries: MusicPlaylistEntry[] = payload.orderedRefs.map((ref, idx) => ({
+    entry_id: generateId(),
+    recording_id: ref.recording_id,
+    release_id: ref.release_id,
+    playlist_position: idx + 1,
+    added_at: now + idx,
+  }));
+  const updated: MusicUserPlaylist = {
+    ...existing,
+    name: payload.name !== undefined && payload.name.trim() ? sanitizePlaylistName(payload.name) : existing.name,
+    description:
+      payload.description !== undefined ? payload.description.trim().slice(0, 500) : existing.description,
+    cover_url: payload.cover_url !== undefined ? payload.cover_url : (existing.cover_url ?? null),
+    entries: nextEntries,
+    updated_at: now,
+  };
+  plStore.put(updated);
+  await txDone(tx);
+  return updated;
+}
+
 export async function addTrackToPlaylist(
   playlistId: string,
   recordingId: string,
