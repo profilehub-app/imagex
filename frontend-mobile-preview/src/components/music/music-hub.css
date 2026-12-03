@@ -307,8 +307,87 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
 
 @media (prefers-reduced-motion: reduce) {
   .music-eq-bar,
-  .music-sheet-panel {
+  .music-sheet-panel,
+  .music-category-tilt-art {
     animation: none !important;
     transition: none !important;
+  }
+}
+
+/* ── Discovery Responsive Grids (Plan 3 §3.4 & §3.5) ─────────────────────── */
+
+/* Quick Access Grid: 1x6 (<360px) -> 2x4 (>=360px) -> 3x2 (>=640px) -> 4x2 (>=960px) */
+.music-quick-access-grid {
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+}
+
+@container music-shell (min-width: 360px) {
+  .music-quick-access-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container music-shell (min-width: 640px) {
+  .music-quick-access-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container music-shell (min-width: 960px) {
+  .music-quick-access-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* Quick Picks Columns: 85vw snap peek on mobile -> 48% tablet -> 31% desktop (3 cols) */
+.music-quick-picks-col {
+  width: 85vw;
+  max-width: 340px;
+}
+
+@container music-shell (min-width: 640px) {
+  .music-quick-picks-col {
+    width: calc(50% - 6px);
+    max-width: none;
+  }
+}
+
+@container music-shell (min-width: 960px) {
+  .music-quick-picks-col {
+    width: calc(33.333% - 8px);
+  }
+}
+
+/* Shelf Card Slot: 136px (<360px) -> 144px mobile -> 152px tablet -> 168px desktop */
+.music-shelf-card-slot {
+  width: 136px;
+}
+
+@container music-shell (min-width: 360px) {
+  .music-shelf-card-slot {
+    width: 144px;
+  }
+}
+
+@container music-shell (min-width: 640px) {
+  .music-shelf-card-slot {
+    width: 152px;
+  }
+}
+
+@container music-shell (min-width: 960px) {
+  .music-shelf-card-slot {
+    width: 168px;
+  }
+}
+
+/* Tilted cover hover hop on category cards */
+.music-category-tilt-art {
+  transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@media (hover: hover) {
+  .music-category-card:hover .music-category-tilt-art {
+    transform: rotate(18deg) translateY(-3px) scale(1.05) !important;
   }
 }

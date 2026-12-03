@@ -1,0 +1,410 @@
+/**
+ * High-performance Tracklist with automatic virtualization for > 80 rows (Plan 3 §5.5).
+ *
+ * - Density: `comfortable` (60px desktop / 72px measured mobile) or `compact` (48px desktop).
+ * - GPU-only 3-bar now-playing indicator (reduces to static Volume2 icon under reduced motion).
+ * - Preserves focused row & menu-open row via `pinnedKeys` in `useMusicVirtualList`.
+ * - "Jump to current track" floating chip when active track is off-screen.
+ * - Lateral A-Z jump strip when sorted by title/artist and rows.length > 80.
+ * - Right-click (desktop) + 420ms long-press (mobile) open `MusicTrackMenu`.
+ */
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CloudOff,
+  Clock,
+  Heart,
+  MoreHorizontal,
+  Play,
+  Volume2,
+  WifiOff,
+} from 'lucide-react';
+import type { Song } from '../../../../types/musicCatalog';
+import { useMusicVirtualList } from '../../../../hooks/useMusicVirtualList';
+import { MusicCoverMosaic } from './MusicCoverMosaic';
+
+export interface TrackListRow {
+  entryId: string;
+  position: number;
+  discNumber?: number | null;
+  trackNumber?: number | null;
+  song: Song;
+  albumTitle?: string | null;
+  addedByName?: string | null;
+}
+
+export interface MusicTrackListProps {
+  rows: TrackListRow[];
+  density?: 'comfortable' | 'compact';
+  showAlbumColumn?: boolean;
+  showCover?: boolean;
+  activeSongId?: string | null;
+  isPlaying?: boolean;
+  offlineIds?: ReadonlySet<string>;
+  likedIds?: ReadonlySet<string>;
+  offlineOnlyMode?: boolean;
+  sortMode?: 'custom' | 'title' | 'artist' | 'recent' | 'album' | 'duration' | 'most_played';
+  disableAnimations?: boolean;
+  labels: {
+    index: string;
+    title: string;
+    album: string;
+    duration: string;
+    jumpToActive: string;
+    moreOptions: string;
+    like: string;
+    unlike: string;
+  };
+  onPlayRow: (row: TrackListRow, allRows: TrackListRow[]) => void;
+  onToggleLike?: (song: Song) => void;
+  onOpenMenu?: (song: Song) => void;
+}
+
+function formatDurationMs(ms: number | null): string {
+  if (!ms || ms <= 0) return '--:--';
+  const sec = Math.round(ms / 1000);
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${s.toString().padStart(2, '0')}`;
+}
+
+export const MusicTrackList: React.FC<MusicTrackListProps> = ({
+  rows,
+  density = 'comfortable',
+  showAlbumColumn = false,
+  showCover = true,
+  activeSongId = null,
+  isPlaying = false,
+  offlineIds,
+  likedIds,
+  offlineOnlyMode = false,
+  sortMode = 'custom',
+  disableAnimations = false,
+  labels,
+  onPlayRow,
+  onToggleLike,
+  onOpenMenu,
+}) => {
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const [focusedEntryId, setFocusedEntryId] = useState<string | null>(null);
+  const [menuEntryId, setMenuEntryId] = useState<string | null>(null);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false,
+  );
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => setIsMobileViewport(window.innerWidth < 640);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const shouldVirtualize = rows.length > 80;
+  const estimateSize = isMobileViewport ? 72 : density === 'compact' ? 48 : 60;
+
+  const pinnedKeys = useMemo(() => {
+    const s = new Set<string>();
+    if (focusedEntryId) s.add(focusedEntryId);
+    if (menuEntryId) s.add(menuEntryId);
+    return s;
+  }, [focusedEntryId, menuEntryId]);
+
+  const getItemKey = useCallback((idx: number) => rows[idx]?.entryId ?? `row-${idx}`, [rows]);
+
+  const virtualizer = useMusicVirtualList({
+    count: rows.length,
+    getItemKey,
+    estimateSize,
+    dynamicHeight: isMobileViewport,
+    enabled: shouldVirtualize,
+    pinnedKeys,
+    scrollElementRef: listScrollRef,
+  });
+
+  const activeIndex = useMemo(
+    () => (activeSongId ? rows.findIndex((r) => r.song.ref.id === activeSongId) : -1),
+    [rows, activeSongId],
+  );
+  const showJumpChip = shouldVirtualize && activeIndex >= 0 && !virtualizer.isIndexVisible(activeIndex);
+
+  // Lateral A-Z index when sorted by title/artist and > 80 rows (§5.5)
+  const azIndexMap = useMemo(() => {
+    if (rows.length <= 80 || (sortMode !== 'title' && sortMode !== 'artist')) return null;
+    const map = new Map<string, number>();
+    rows.forEach((row, idx) => {
+      const raw =
+        sortMode === 'artist'
+          ? row.song.artists[0]?.name || row.song.title
+          : row.song.title;
+      const ch = (raw.trim()[0] || '#').toUpperCase();
+      const letter = /[A-Z]/.test(ch) ? ch : '#';
+      if (!map.has(letter)) map.set(letter, idx);
+    });
+    return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [rows, sortMode]);
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  };
+
+  const renderRow = (row: TrackListRow, style?: React.CSSProperties, measureRef?: (el: HTMLDivElement | null) => void) => {
+    const { song } = row;
+    const isActive = activeSongId === song.ref.id;
+    const isOff = Boolean(offlineIds?.has(song.ref.id));
+    const isLiked = Boolean(likedIds?.has(song.ref.id));
+    const playable = song.available && (!offlineOnlyMode || isOff);
+    const displayTitle = song.version_tag ? `${song.title} (${song.version_tag})` : song.title;
+    const artistsText = [
+      song.artists.map((a) => a.name).join(', '),
+      song.featuring.length > 0 ? `feat. ${song.featuring.map((f) => f.name).join(', ')}` : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const numLabel = row.trackNumber ?? row.position;
+
+    return (
+      <div
+        key={row.entryId}
+        ref={measureRef}
+        style={style}
+        role="row"
+        onFocus={() => setFocusedEntryId(row.entryId)}
+        onBlur={() => setFocusedEntryId((cur) => (cur === row.entryId ? null : cur))}
+        onContextMenu={(e) => {
+          if (!onOpenMenu) return;
+          e.preventDefault();
+          setMenuEntryId(row.entryId);
+          onOpenMenu(song);
+        }}
+        onTouchStart={(e) => {
+          if (!onOpenMenu || e.touches.length !== 1) return;
+          const touch = e.touches[0];
+          longPressOriginRef.current = { x: touch.clientX, y: touch.clientY };
+          longPressTimerRef.current = window.setTimeout(() => {
+            setMenuEntryId(row.entryId);
+            onOpenMenu(song);
+            clearLongPress();
+          }, 420);
+        }}
+        onTouchMove={(e) => {
+          if (!longPressOriginRef.current || e.touches.length !== 1) return;
+          const t = e.touches[0];
+          if (
+            Math.hypot(
+              t.clientX - longPressOriginRef.current.x,
+              t.clientY - longPressOriginRef.current.y,
+            ) > 10
+          ) {
+            clearLongPress();
+          }
+        }}
+        onTouchEnd={clearLongPress}
+        onTouchCancel={clearLongPress}
+        className={`group flex items-center gap-3 px-2.5 sm:px-3 rounded-xl transition-colors ${
+          density === 'compact' && !isMobileViewport ? 'h-12' : 'min-h-[60px] py-1.5'
+        } ${
+          isActive
+            ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.14))] border border-[var(--tl-accent-border,rgba(56,189,248,0.35))]'
+            : 'hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.1))] border border-transparent'
+        } ${!playable ? 'opacity-50' : ''}`}
+      >
+        {/* Column 1: Track Number / Now Playing GPU indicator */}
+        <button
+          type="button"
+          disabled={!playable}
+          onClick={() => onPlayRow(row, rows)}
+          aria-label={displayTitle}
+          className="w-8 h-8 shrink-0 flex items-center justify-center rounded-lg text-xs font-mono tabular-nums text-[var(--tl-text-secondary,#94a3b8)] disabled:cursor-not-allowed"
+        >
+          {isActive ? (
+            disableAnimations ? (
+              <Volume2 size={14} className="text-[var(--music-accent-strong)]" />
+            ) : (
+              <span className="music-eq-bars" data-paused={!isPlaying ? 'true' : 'false'} aria-hidden="true">
+                <span className="music-eq-bar" />
+                <span className="music-eq-bar" />
+                <span className="music-eq-bar" />
+              </span>
+            )
+          ) : (
+            <>
+              <span className="group-hover:hidden">{numLabel}</span>
+              <Play size={14} fill="currentColor" className="hidden group-hover:block text-[var(--tl-text-primary,#f1f5f9)]" />
+            </>
+          )}
+        </button>
+
+        {/* Optional Cover */}
+        {showCover && (
+          <MusicCoverMosaic
+            covers={song.art?.path ? [song.art.path] : []}
+            alt={song.title}
+            sizeClass={density === 'compact' && !isMobileViewport ? 'w-9 h-9' : 'w-11 h-11'}
+            roundedClass="rounded-lg"
+            iconSize={16}
+          />
+        )}
+
+        {/* Column 2: Title & Artists */}
+        <button
+          type="button"
+          disabled={!playable}
+          onClick={() => onPlayRow(row, rows)}
+          className="flex-1 min-w-0 text-left disabled:cursor-not-allowed"
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span
+              className={`text-sm font-semibold ${
+                isMobileViewport ? 'line-clamp-2' : 'truncate'
+              } ${isActive ? 'text-[var(--music-accent-strong)]' : 'text-[var(--tl-text-primary,#f1f5f9)]'}`}
+            >
+              {displayTitle}
+            </span>
+            {song.explicit === true && (
+              <span className="shrink-0 w-4 h-4 rounded text-[10px] font-bold flex items-center justify-center bg-[var(--tl-surface-elevated,#1e293b)] text-[var(--tl-text-secondary,#94a3b8)]">
+                E
+              </span>
+            )}
+            {isOff ? (
+              <WifiOff size={12} className="shrink-0 text-emerald-400" />
+            ) : offlineOnlyMode ? (
+              <CloudOff size={12} className="shrink-0 text-slate-400" />
+            ) : null}
+          </div>
+          {!(density === 'compact' && !isMobileViewport) && artistsText && (
+            <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">{artistsText}</p>
+          )}
+        </button>
+
+        {/* Column 3: Optional Album / Collaborator */}
+        {showAlbumColumn && (
+          <div className="hidden lg:block w-44 min-w-0 text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+            {row.addedByName || row.albumTitle || ''}
+          </div>
+        )}
+
+        {/* Column 4: Like + Duration + Context Menu */}
+        <div className="flex items-center gap-1 shrink-0">
+          {onToggleLike && (
+            <button
+              type="button"
+              onClick={() => onToggleLike(song)}
+              aria-pressed={isLiked}
+              aria-label={isLiked ? labels.unlike : labels.like}
+              className={`min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center transition-colors ${
+                isLiked
+                  ? 'text-[var(--music-accent-strong)]'
+                  : 'text-[var(--tl-text-secondary,#94a3b8)] opacity-75 hover:opacity-100'
+              }`}
+            >
+              <Heart size={15} fill={isLiked ? 'currentColor' : 'none'} />
+            </button>
+          )}
+
+          <span className="hidden sm:inline-block w-11 text-right text-xs font-mono tabular-nums text-[var(--tl-text-secondary,#94a3b8)]">
+            {formatDurationMs(song.duration_ms)}
+          </span>
+
+          {onOpenMenu && (
+            <button
+              type="button"
+              onClick={() => {
+                setMenuEntryId(row.entryId);
+                onOpenMenu(song);
+              }}
+              aria-label={`${labels.moreOptions}: ${displayTitle}`}
+              className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+            >
+              <MoreHorizontal size={16} />
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="relative w-full" role="table">
+      {/* Sticky Column Header (Desktop) */}
+      <div
+        role="row"
+        className="hidden sm:flex items-center gap-3 px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-[var(--tl-text-secondary,#94a3b8)] border-b border-[var(--tl-border,rgba(148,163,184,0.14))] mb-1"
+      >
+        <span className="w-8 text-center">{labels.index}</span>
+        {showCover && <span className="w-11 shrink-0" aria-hidden="true" />}
+        <span className="flex-1">{labels.title}</span>
+        {showAlbumColumn && <span className="hidden lg:block w-44">{labels.album}</span>}
+        <span className="w-24 flex justify-end pr-10" aria-label={labels.duration}>
+          <Clock size={13} />
+        </span>
+      </div>
+
+      {/* Jump to Active Track Chip (§5.5) */}
+      {showJumpChip && (
+        <div className="sticky top-2 z-10 flex justify-center pointer-events-none mb-2">
+          <button
+            type="button"
+            onClick={() => virtualizer.scrollToIndex(activeIndex, 'smooth')}
+            className="pointer-events-auto px-3.5 py-1.5 rounded-full text-xs font-semibold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] shadow-lg"
+          >
+            {labels.jumpToActive}
+          </button>
+        </div>
+      )}
+
+      {/* Virtualized (> 80 rows) vs Standard list */}
+      {shouldVirtualize ? (
+        <div className="relative flex gap-2">
+          <div
+            ref={listScrollRef}
+            className="flex-1 min-w-0 max-h-[68vh] overflow-y-auto pr-1"
+          >
+            <div style={{ height: `${virtualizer.totalSize}px`, position: 'relative' }}>
+              {virtualizer.virtualItems.map((vi) => {
+                const row = rows[vi.index];
+                if (!row) return null;
+                return renderRow(
+                  row,
+                  {
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    transform: `translateY(${vi.start}px)`,
+                  },
+                  (el) => virtualizer.measureElement(vi.index, el),
+                );
+              })}
+            </div>
+          </div>
+
+          {azIndexMap && (
+            <div
+              className="hidden sm:flex flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-mono text-[var(--tl-text-secondary,#94a3b8)]"
+              aria-label="A-Z index"
+            >
+              {azIndexMap.map(([letter, idx]) => (
+                <button
+                  key={letter}
+                  type="button"
+                  onClick={() => virtualizer.scrollToIndex(idx, 'smooth')}
+                  className="w-5 h-4 rounded hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.16))] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+                >
+                  {letter}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-0.5">{rows.map((row) => renderRow(row))}</div>
+      )}
+    </div>
+  );
+};

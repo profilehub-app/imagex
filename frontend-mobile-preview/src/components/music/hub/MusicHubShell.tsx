@@ -1,21 +1,24 @@
 /**
- * Adaptive Mobile-First -> 3-Panel Desktop Music Hub Shell (Phase 4 / U1).
+ * Adaptive Mobile-First -> 3-Panel Desktop Music Hub Shell (Phases 4–5 / U1–U2).
  *
  * - Single React tree scaling from 320px mobile PWA to 1440px+ 3-panel desktop.
- * - Publishes `--music-nav-height` and `--music-bottom-offset` on `document.documentElement`
- *   so `MiniTaskDock` and `NotificationToastStack` never collide.
- * - Handles hash routing (`#/music-lab?screen=...`), Back/Forward scroll restoration,
- *   LAN Pairing sheet (`401 lan_token_required`), and Safe Mode teardown hooks.
+ * - Routes Discovery screens (`home`, `explore`, `mood`, `search`, `collection`, `artist`, `album`)
+ *   and falls back to `legacyContent` for Library/Imports until Phase 6 lands.
+ * - Publishes `--music-nav-height` and `--music-bottom-offset` on `document.documentElement`.
+ * - Handles LAN Pairing sheet (`401 lan_token_required`) and unified `MusicTrackMenu`.
  */
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Compass, Home, Library, Link2, Lock, Music, Settings } from 'lucide-react';
 import '../music-hub.css';
 import { useAppStore } from '../../../store/useAppStore';
 import { useContentSafetyStore } from '../../../store/useContentSafetyStore';
 import { useMusicStore } from '../../../store/useMusicStore';
+import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
 import { translations } from '../../../i18n/translations';
+import type { Song } from '../../../types/musicCatalog';
 import type { MusicRouteState } from '../../../types/musicHub';
+import type { MusicRecording } from '../../../types/musicLab';
 import {
   getSavedMusicScrollPosition,
   navigateMusicRoute,
@@ -24,12 +27,24 @@ import {
   saveMusicScrollPosition,
 } from '../../../services/musicNavigation';
 import { pairLanDevice } from '../../../services/musicApi';
+import {
+  exportDiscoveredSongToFile,
+  findLocalRecordingIdForSong,
+  saveDiscoveredSongOffline,
+} from '../../../services/musicActions';
 import { useMobileViewport } from '../../../hooks/useMobileViewport';
 import { MusicTopBar } from './MusicTopBar';
 import { MusicLibraryRail } from './MusicLibraryRail';
 import { MusicMobileHeader, MusicMobileNav } from './MusicMobileNav';
 import { MusicBottomSheet } from './parts/MusicBottomSheet';
 import { MusicScreenState } from './parts/MusicScreenState';
+import { MusicTrackMenu } from './parts/MusicTrackMenu';
+import { MusicHome } from './screens/MusicHome';
+import { MusicExplore } from './screens/MusicExplore';
+import { MusicSearch } from './screens/MusicSearch';
+import { MusicCollection } from './screens/MusicCollection';
+import { MusicArtist } from './screens/MusicArtist';
+import { MusicRelease } from './screens/MusicRelease';
 
 export interface MusicHubShellProps {
   onOpenMobileMenu?: () => void;
@@ -37,6 +52,30 @@ export interface MusicHubShellProps {
   lanPairingRequired?: boolean;
   onLanPaired?: () => void;
   onDismissLanPairing?: () => void;
+}
+
+function songToRecording(song: Song): MusicRecording {
+  return {
+    recording_id: song.ref.provider === 'device' ? song.ref.id : `rec:${song.ref.provider}:${song.ref.id}`,
+    track_id: null,
+    title: song.title,
+    version_tag: song.version_tag,
+    recording_type: 'unknown',
+    track_artists: song.artists.map((a) => a.name),
+    featuring_artists: song.featuring.map((f) => f.name),
+    duration_ms: song.duration_ms,
+    recording_year: null,
+    isrc: null,
+    source_ref:
+      song.ref.provider === 'device'
+        ? null
+        : {
+            provider: song.ref.provider === 'youtube_music' ? 'youtube' : song.ref.provider,
+            external_id: song.ref.id,
+            source_url: null,
+          },
+    manual_override_fields: [],
+  };
 }
 
 export const MusicHubShell: React.FC<MusicHubShellProps> = ({
@@ -49,8 +88,23 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const language = useAppStore((s) => s.settings.language);
   const theme = useAppStore((s) => s.settings.theme);
   const safeModeLocked = useContentSafetyStore((s) => s.enabled);
+
   const currentRecordingId = useMusicStore((s) => s.currentRecordingId);
+  const recordings = useMusicStore((s) => s.recordings);
+  const likedTracks = useMusicStore((s) => s.likedTracks);
+  const offlineIndex = useMusicStore((s) => s.offlineIndex);
+  const entityAliases = useMusicStore((s) => s.entityAliases);
+  const upsertRecordingLocal = useMusicStore((s) => s.upsertRecordingLocal);
+  const playRecording = useMusicStore((s) => s.playRecording);
+  const toggleLike = useMusicStore((s) => s.toggleLike);
+  const setOfflineJobState = useMusicStore((s) => s.setOfflineJobState);
+  const commitOfflineTrack = useMusicStore((s) => s.commitOfflineTrack);
+  const removeOffline = useMusicStore((s) => s.removeOffline);
+  const recordEntityAlias = useMusicStore((s) => s.recordEntityAlias);
+
+  const preferredQuality = useMusicPreferencesStore((s) => s.preferredQuality);
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
+  const dt = t.discovery;
 
   const isOfflineShell = !onOpenMobileMenu;
   const canvasRef = useRef<HTMLDivElement | null>(null);
@@ -68,13 +122,16 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   });
 
   const [searchQuery, setSearchQuery] = useState<string>(route.q || '');
+  const [atmosphericHex, setAtmosphericHex] = useState<string | null>(null);
+  const [menuSong, setMenuSong] = useState<Song | null>(null);
+  const [localLanPrompt, setLocalLanPrompt] = useState(false);
   const [lanToken, setLanToken] = useState('');
   const [lanPairErr, setLanPairErr] = useState<string | null>(null);
   const [lanPairingBusy, setLanPairingBusy] = useState(false);
 
   const viewport = useMobileViewport({
     theme,
-    atmosphericHex: null,
+    atmosphericHex,
     safeModeLocked,
   });
 
@@ -131,6 +188,9 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     requestAnimationFrame(() => {
       el.scrollTop = saved;
     });
+    if (route.screen !== 'album' && route.screen !== 'artist') {
+      setAtmosphericHex(null);
+    }
   }, [route]);
 
   const handleNavigate = useCallback(
@@ -175,6 +235,95 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     [route.filter, handleNavigate],
   );
 
+  // Unified Song actions bridge (Catalog v1 -> Plan 1 Store & Engine)
+  const ensureRecordingId = useCallback(
+    async (song: Song): Promise<string> => {
+      const existing = findLocalRecordingIdForSong(song, recordings, entityAliases);
+      if (existing) return existing;
+      const rec = songToRecording(song);
+      await upsertRecordingLocal(rec);
+      return rec.recording_id;
+    },
+    [recordings, entityAliases, upsertRecordingLocal],
+  );
+
+  const handlePlaySong = useCallback(
+    async (song: Song, queueSongs?: Song[]) => {
+      if (!song.available) return;
+      const recId = await ensureRecordingId(song);
+      let queueIds: string[] = [recId];
+      if (queueSongs && queueSongs.length > 1) {
+        queueIds = [];
+        for (const qSong of queueSongs) {
+          if (!qSong.available) continue;
+          const id = await ensureRecordingId(qSong);
+          queueIds.push(id);
+        }
+      }
+      playRecording(recId, queueIds);
+    },
+    [ensureRecordingId, playRecording],
+  );
+
+  const handleToggleLikeSong = useCallback(
+    async (song: Song) => {
+      const recId = await ensureRecordingId(song);
+      const rec = useMusicStore.getState().recordings[recId] || songToRecording(song);
+      await toggleLike(rec, song.album?.id ?? null);
+    },
+    [ensureRecordingId, toggleLike],
+  );
+
+  const handleSaveSongOffline = useCallback(
+    async (song: Song, releaseId?: string | null) => {
+      if (!song.available || !song.can_save_offline || song.ref.provider === 'device') return;
+      const recId = findLocalRecordingIdForSong(song, recordings, entityAliases) || `rec:${song.ref.provider}:${song.ref.id}`;
+      setOfflineJobState(recId, 'downloading', {
+        releaseId: releaseId ?? song.album?.id ?? null,
+        qualityProfile: preferredQuality,
+        progress: 10,
+      });
+      try {
+        const { alias } = await saveDiscoveredSongOffline(song, {
+          quality: preferredQuality,
+          existingRecordingId: recId,
+          releaseId: releaseId ?? song.album?.id ?? null,
+          commitOffline: async (indexRec, audioBlob, rec) => {
+            await commitOfflineTrack(indexRec, audioBlob, null, rec);
+          },
+          onProgress: (pct) => setOfflineJobState(recId, 'downloading', { progress: pct }),
+        });
+        await recordEntityAlias(alias);
+      } catch (err) {
+        setOfflineJobState(recId, 'error', {
+          errorCode: err instanceof Error ? err.message : 'offline_failed',
+          retryable: true,
+        });
+      }
+    },
+    [recordings, entityAliases, preferredQuality, setOfflineJobState, commitOfflineTrack, recordEntityAlias],
+  );
+
+  const handleExportSong = useCallback(
+    async (song: Song) => {
+      if (!song.can_export) return;
+      try {
+        const { blob, filename } = await exportDiscoveredSongToFile(song, preferredQuality);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+      } catch {
+        // Non-fatal export failure
+      }
+    },
+    [preferredQuality],
+  );
+
   const handleLanPairSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!lanToken.trim() || lanPairingBusy) return;
@@ -183,6 +332,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     try {
       await pairLanDevice(lanToken.trim());
       setLanToken('');
+      setLocalLanPrompt(false);
       onLanPaired?.();
     } catch {
       setLanPairErr(t.states.lanPairError);
@@ -191,11 +341,126 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     }
   };
 
+  const menuSongRecId = useMemo(
+    () => (menuSong ? findLocalRecordingIdForSong(menuSong, recordings, entityAliases) : null),
+    [menuSong, recordings, entityAliases],
+  );
+
   const contextOpen = route.panel === 'context' && Boolean(currentRecordingId);
+  const showLanSheet = lanPairingRequired || localLanPrompt;
+
+  const renderScreen = () => {
+    switch (route.screen) {
+      case 'home':
+        return (
+          <MusicHome
+            isOfflineShell={isOfflineShell}
+            onNavigate={handleNavigate}
+            onPlaySong={(s, q) => void handlePlaySong(s, q)}
+            onOpenSongMenu={setMenuSong}
+            onLanAuthRequired={() => setLocalLanPrompt(true)}
+          />
+        );
+      case 'explore':
+        return (
+          <MusicExplore
+            mode="explore"
+            provider={route.provider || 'youtube_music'}
+            isOfflineShell={isOfflineShell}
+            onNavigate={handleNavigate}
+            onBack={handleBack}
+            onLanAuthRequired={() => setLocalLanPrompt(true)}
+          />
+        );
+      case 'mood':
+        return (
+          <MusicExplore
+            mode="mood"
+            provider={route.provider || 'youtube_music'}
+            moodId={route.id}
+            isOfflineShell={isOfflineShell}
+            onNavigate={handleNavigate}
+            onBack={handleBack}
+            onLanAuthRequired={() => setLocalLanPrompt(true)}
+          />
+        );
+      case 'search':
+        return (
+          <MusicSearch
+            route={route}
+            isOfflineShell={isOfflineShell}
+            onNavigate={handleNavigate}
+            onPlaySong={(s, q) => void handlePlaySong(s, q)}
+            onToggleLikeSong={(s) => void handleToggleLikeSong(s)}
+            onOpenSongMenu={setMenuSong}
+            onOpenImportWithLink={() => handleNavigate({ screen: 'imports' })}
+            onLanAuthRequired={() => setLocalLanPrompt(true)}
+          />
+        );
+      case 'collection':
+        return (
+          <MusicCollection
+            provider={route.provider || 'youtube_music'}
+            scope={route.scope || 'remote'}
+            collectionId={route.id || ''}
+            onNavigate={handleNavigate}
+            onBack={handleBack}
+            onPlaySong={(s) => void handlePlaySong(s)}
+            onLanAuthRequired={() => setLocalLanPrompt(true)}
+          />
+        );
+      case 'artist':
+        return (
+          <MusicArtist
+            provider={route.provider || 'youtube_music'}
+            scope={route.scope || 'remote'}
+            artistId={route.id || ''}
+            isOfflineShell={isOfflineShell}
+            onNavigate={handleNavigate}
+            onBack={handleBack}
+            onPlaySong={(s, q) => void handlePlaySong(s, q)}
+            onToggleLikeSong={(s) => void handleToggleLikeSong(s)}
+            onOpenSongMenu={setMenuSong}
+            onAtmosphericColor={setAtmosphericHex}
+            onLanAuthRequired={() => setLocalLanPrompt(true)}
+          />
+        );
+      case 'album':
+        return (
+          <MusicRelease
+            provider={route.provider || 'youtube_music'}
+            scope={route.scope || 'remote'}
+            albumId={route.id || ''}
+            isOfflineShell={isOfflineShell}
+            onNavigate={handleNavigate}
+            onBack={handleBack}
+            onPlaySong={(s, q) => void handlePlaySong(s, q)}
+            onToggleLikeSong={(s) => void handleToggleLikeSong(s)}
+            onOpenSongMenu={setMenuSong}
+            onSaveSongsOffline={(songs, relId) => {
+              void (async () => {
+                for (const s of songs) await handleSaveSongOffline(s, relId);
+              })();
+            }}
+            onAtmosphericColor={setAtmosphericHex}
+            onLanAuthRequired={() => setLocalLanPrompt(true)}
+          />
+        );
+      default:
+        return legacyContent ? (
+          legacyContent
+        ) : (
+          <MusicScreenState
+            variant="empty"
+            title={t.screens.homeWelcome}
+            description={t.states.emptyDesc}
+          />
+        );
+    }
+  };
 
   return (
     <div className="music-hub" data-music-screen={route.screen}>
-      {/* Mobile Header (< 640px) */}
       <MusicMobileHeader
         route={route}
         onNavigate={handleNavigate}
@@ -203,7 +468,6 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         onOpenMobileMenu={onOpenMobileMenu}
       />
 
-      {/* Desktop & Intermediate Top Bar (>= 640px) */}
       <MusicTopBar
         route={route}
         searchQuery={searchQuery}
@@ -250,20 +514,9 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         <MusicLibraryRail route={route} onNavigate={handleNavigate} />
 
         <div ref={canvasRef} className="music-hub-canvas">
-          <div className="max-w-[1440px] mx-auto w-full">
-            {legacyContent ? (
-              legacyContent
-            ) : (
-              <MusicScreenState
-                variant="empty"
-                title={t.screens.homeWelcome}
-                description={t.states.emptyDesc}
-              />
-            )}
-          </div>
+          <div className="max-w-[1440px] mx-auto w-full">{renderScreen()}</div>
         </div>
 
-        {/* Right Context Panel placeholder slot (populated in Phase 8 / U4) */}
         <aside
           className="music-hub-context-panel"
           data-open={contextOpen ? 'true' : 'false'}
@@ -276,13 +529,56 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         </aside>
       </div>
 
-      {/* Mobile Bottom Nav (< 640px) or Short-Landscape Left Rail */}
       <MusicMobileNav route={route} onNavigate={handleNavigate} />
+
+      {/* Canonical Track Context Menu (§7.1) */}
+      <MusicTrackMenu
+        song={menuSong}
+        open={Boolean(menuSong)}
+        isLiked={Boolean(menuSongRecId && likedTracks[menuSongRecId])}
+        isOffline={Boolean(menuSongRecId && offlineIndex[menuSongRecId])}
+        labels={{
+          ...dt.menu,
+          close: t.close,
+          dragHandle: t.sheet.dragHandle,
+        }}
+        onClose={() => setMenuSong(null)}
+        onPlayNow={(s) => void handlePlaySong(s)}
+        onToggleLike={(s) => void handleToggleLikeSong(s)}
+        onGoToArtist={(s) => {
+          const first = s.artists.find((a) => a.artist);
+          if (first?.artist) {
+            handleNavigate({
+              screen: 'artist',
+              provider: first.artist.provider,
+              id: first.artist.id,
+            });
+          }
+        }}
+        onGoToAlbum={(s) => {
+          if (s.album) {
+            handleNavigate({
+              screen: 'album',
+              scope: s.album.provider === 'device' ? 'device' : 'remote',
+              provider: s.album.provider === 'device' ? undefined : s.album.provider,
+              id: s.album.id,
+            });
+          }
+        }}
+        onSaveOffline={(s) => void handleSaveSongOffline(s)}
+        onRemoveOffline={
+          menuSongRecId ? () => void removeOffline(menuSongRecId) : undefined
+        }
+        onExportFile={(s) => void handleExportSong(s)}
+      />
 
       {/* LAN Pairing Sheet on 401 lan_token_required (§7.2) */}
       <MusicBottomSheet
-        open={lanPairingRequired}
-        onClose={() => onDismissLanPairing?.()}
+        open={showLanSheet}
+        onClose={() => {
+          setLocalLanPrompt(false);
+          onDismissLanPairing?.();
+        }}
         title={t.states.lanPairTitle}
         containsInput
         dragHandleLabel={t.sheet.dragHandle}
@@ -312,6 +608,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
             <button
               type="button"
               onClick={() => {
+                setLocalLanPrompt(false);
                 onDismissLanPairing?.();
                 handleNavigate({ screen: 'library', tab: 'offline' });
               }}
