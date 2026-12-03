@@ -18,17 +18,21 @@ import type {
   StoredCoverBlob,
 } from '../types/musicLab';
 import type {
+  AudiobookBookmarkRecord,
+  AudiobookRecord,
   EntityAliasRecord,
   ImportLinkRecord,
   LastPlayerSessionRecord,
   ListeningEventRecord,
   ListeningHistoryRecord,
+  LyricsCacheRecord,
   PinnedItemRecord,
   PlaylistFolderRecord,
   PodcastEpisodeRecord,
   PodcastProgressRecord,
   PodcastShowRecord,
   PodcastSubscriptionRecord,
+  PresavedReleaseRecord,
   RecentSearchRecord,
   RecommendationFeedbackRecord,
   SavedAlbumRecord,
@@ -36,7 +40,7 @@ import type {
 } from '../types/musicHub';
 
 export const MUSIC_OFFLINE_DB_NAME = 'imagex_music_offline_v1';
-export const MUSIC_OFFLINE_DB_VERSION = 3;
+export const MUSIC_OFFLINE_DB_VERSION = 4;
 
 export const STORE_NAMES = {
   recordings: 'recordings',
@@ -63,6 +67,11 @@ export const STORE_NAMES = {
   podcast_episodes: 'podcast_episodes',
   podcast_subscriptions: 'podcast_subscriptions',
   podcast_progress: 'podcast_progress',
+  // Schema v4 stores (Phase 11 / U7)
+  lyrics_cache: 'lyrics_cache',
+  audiobooks: 'audiobooks',
+  audiobook_bookmarks: 'audiobook_bookmarks',
+  presaved_releases: 'presaved_releases',
 } as const;
 
 export type MusicStoreName = (typeof STORE_NAMES)[keyof typeof STORE_NAMES];
@@ -304,6 +313,23 @@ export function openMusicOfflineDb(): Promise<IDBDatabase> {
         const s = db.createObjectStore(STORE_NAMES.podcast_progress, { keyPath: 'episode_id' });
         s.createIndex('by_podcast_id', 'podcast_id', { unique: false });
         s.createIndex('by_updated_at', 'updated_at', { unique: false });
+      }
+      // Additive v4 stores (U7 — Lyrics, Audiobooks .m4b, Pre-save)
+      if (!db.objectStoreNames.contains(STORE_NAMES.lyrics_cache)) {
+        const s = db.createObjectStore(STORE_NAMES.lyrics_cache, { keyPath: 'recording_id' });
+        s.createIndex('by_updated_at', 'updated_at', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_NAMES.audiobooks)) {
+        const s = db.createObjectStore(STORE_NAMES.audiobooks, { keyPath: 'audiobook_id' });
+        s.createIndex('by_updated_at', 'updated_at', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_NAMES.audiobook_bookmarks)) {
+        const s = db.createObjectStore(STORE_NAMES.audiobook_bookmarks, { keyPath: 'bookmark_id' });
+        s.createIndex('by_audiobook_id', 'audiobook_id', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_NAMES.presaved_releases)) {
+        const s = db.createObjectStore(STORE_NAMES.presaved_releases, { keyPath: 'release_key' });
+        s.createIndex('by_release_date', 'release_date', { unique: false });
       }
     };
 
@@ -909,6 +935,87 @@ export async function listPodcastProgress(): Promise<PodcastProgressRecord[]> {
   const db = await openMusicOfflineDb();
   const tx = db.transaction(STORE_NAMES.podcast_progress, 'readonly');
   return reqToPromise(tx.objectStore(STORE_NAMES.podcast_progress).getAll());
+}
+
+// ── Schema v4 CRUD (Phase 11 / U7 — Strictly ABOVE removeOfflineTrack!) ───────
+
+export async function putLyricsCache(record: LyricsCacheRecord): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.lyrics_cache, 'readwrite');
+  tx.objectStore(STORE_NAMES.lyrics_cache).put(record);
+  await txDone(tx);
+}
+
+export async function getLyricsCache(recordingId: string): Promise<LyricsCacheRecord | undefined> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.lyrics_cache, 'readonly');
+  return reqToPromise(tx.objectStore(STORE_NAMES.lyrics_cache).get(recordingId));
+}
+
+export async function listLyricsCache(): Promise<LyricsCacheRecord[]> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.lyrics_cache, 'readonly');
+  return reqToPromise(tx.objectStore(STORE_NAMES.lyrics_cache).getAll());
+}
+
+export async function putAudiobook(record: AudiobookRecord): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.audiobooks, 'readwrite');
+  tx.objectStore(STORE_NAMES.audiobooks).put(record);
+  await txDone(tx);
+}
+
+export async function listAudiobooks(): Promise<AudiobookRecord[]> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.audiobooks, 'readonly');
+  return reqToPromise(tx.objectStore(STORE_NAMES.audiobooks).getAll());
+}
+
+export async function deleteAudiobook(audiobookId: string): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.audiobooks, 'readwrite');
+  tx.objectStore(STORE_NAMES.audiobooks).delete(audiobookId);
+  await txDone(tx);
+}
+
+export async function putAudiobookBookmark(record: AudiobookBookmarkRecord): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.audiobook_bookmarks, 'readwrite');
+  tx.objectStore(STORE_NAMES.audiobook_bookmarks).put(record);
+  await txDone(tx);
+}
+
+export async function listAudiobookBookmarks(): Promise<AudiobookBookmarkRecord[]> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.audiobook_bookmarks, 'readonly');
+  return reqToPromise(tx.objectStore(STORE_NAMES.audiobook_bookmarks).getAll());
+}
+
+export async function deleteAudiobookBookmark(bookmarkId: string): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.audiobook_bookmarks, 'readwrite');
+  tx.objectStore(STORE_NAMES.audiobook_bookmarks).delete(bookmarkId);
+  await txDone(tx);
+}
+
+export async function putPresavedRelease(record: PresavedReleaseRecord): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.presaved_releases, 'readwrite');
+  tx.objectStore(STORE_NAMES.presaved_releases).put(record);
+  await txDone(tx);
+}
+
+export async function listPresavedReleases(): Promise<PresavedReleaseRecord[]> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.presaved_releases, 'readonly');
+  return reqToPromise(tx.objectStore(STORE_NAMES.presaved_releases).getAll());
+}
+
+export async function deletePresavedRelease(releaseKey: string): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.presaved_releases, 'readwrite');
+  tx.objectStore(STORE_NAMES.presaved_releases).delete(releaseKey);
+  await txDone(tx);
 }
 
 /**

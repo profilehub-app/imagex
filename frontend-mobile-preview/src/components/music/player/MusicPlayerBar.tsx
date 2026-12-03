@@ -21,6 +21,7 @@ import {
   Info,
   ListMusic,
   Maximize2,
+  Mic2,
   Pause,
   PictureInPicture2,
   Play,
@@ -445,6 +446,22 @@ export const MusicPlayerBar: React.FC = () => {
           >
             <ListMusic size={16} />
           </button>
+
+          {!isSpoken && (
+            <button
+              type="button"
+              onClick={() =>
+                window.dispatchEvent(
+                  new CustomEvent('imagex:music-open-lyrics', { detail: { immersive: true } }),
+                )
+              }
+              aria-label={pt.tabLyrics}
+              title={pt.tabLyrics}
+              className="hidden lg:flex w-9 h-9 rounded-full items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+            >
+              <Mic2 size={15} />
+            </button>
+          )}
 
           <button
             type="button"

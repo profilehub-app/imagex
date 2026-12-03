@@ -9,15 +9,21 @@ import {
   clearListeningHistoryAndEvents,
   clearRecentSearches,
   createUserPlaylist,
+  deleteAudiobook,
+  deleteAudiobookBookmark,
   deletePlaylistFolder,
   deletePodcastSubscription,
+  deletePresavedRelease,
   deleteRecentSearch,
   deleteRecommendationFeedback,
   deleteUserPlaylist,
+  listAudiobookBookmarks,
+  listAudiobooks,
   listEntityAliases,
   listImportLinks,
   listLikedTracks,
   listListeningHistory,
+  listLyricsCache,
   listOfflineIndex,
   listPinnedItems,
   listPlaylistFolders,
@@ -25,6 +31,7 @@ import {
   listPodcastProgress,
   listPodcastShows,
   listPodcastSubscriptions,
+  listPresavedReleases,
   listRecentSearches,
   listRecommendationFeedback,
   listRecordings,
@@ -32,12 +39,16 @@ import {
   listSavedAlbums,
   listSavedArtists,
   listUserPlaylists,
+  putAudiobook,
+  putAudiobookBookmark,
   putEntityAlias,
+  putLyricsCache,
   putPlaylistFolder,
   putPodcastEpisodes,
   putPodcastProgress,
   putPodcastShow,
   putPodcastSubscription,
+  putPresavedRelease,
   putRecentSearch,
   putRecommendationFeedback,
   putRecording,
@@ -61,9 +72,12 @@ import { mergeReleaseEdition, recoverReleaseTracksFromOffline } from '../service
 import { useMusicPreferencesStore } from './useMusicPreferencesStore';
 import { useMusicPlayerStore, withFreshEntryId } from './useMusicPlayerStore';
 import type {
+  AudiobookBookmarkRecord,
+  AudiobookRecord,
   EntityAliasRecord,
   ImportLinkRecord,
   ListeningHistoryRecord,
+  LyricsCacheRecord,
   MusicQueueEntry,
   PinnedItemRecord,
   PlaylistFolderRecord,
@@ -71,6 +85,7 @@ import type {
   PodcastProgressRecord,
   PodcastShowRecord,
   PodcastSubscriptionRecord,
+  PresavedReleaseRecord,
   RecentSearchRecord,
   RecommendationFeedbackRecord,
   SavedAlbumRecord,
@@ -121,6 +136,12 @@ export interface MusicStoreState {
   podcastEpisodes: Record<string, PodcastEpisodeRecord>;
   podcastSubscriptions: Record<string, PodcastSubscriptionRecord>;
   podcastProgress: Record<string, PodcastProgressRecord>;
+
+  // Schema v4 collections (Phase 11 / U7 — Lyrics, Audiobooks, Pre-save)
+  lyricsCache: Record<string, LyricsCacheRecord>;
+  audiobooks: Record<string, AudiobookRecord>;
+  audiobookBookmarks: AudiobookBookmarkRecord[];
+  presavedReleases: Record<string, PresavedReleaseRecord>;
 
   preferredQuality: QualityProfile;
   currentRecordingId: string | null;
@@ -198,6 +219,13 @@ export interface MusicStoreState {
   markEpisodePlayed: (episodeId: string, podcastId: string, played: boolean, durationMs?: number | null) => Promise<void>;
   commitOfflineEpisode: (episode: PodcastEpisodeRecord, audioBlob: StoredAudioBlob) => Promise<PodcastEpisodeRecord>;
   removeOfflineEpisode: (episodeId: string) => Promise<void>;
+  // Schema v4 actions (Phase 11 / U7)
+  cacheLyrics: (record: LyricsCacheRecord) => Promise<void>;
+  saveAudiobook: (record: AudiobookRecord) => Promise<void>;
+  removeAudiobook: (audiobookId: string) => Promise<void>;
+  addAudiobookBookmark: (audiobookId: string, positionMs: number, note: string) => Promise<AudiobookBookmarkRecord>;
+  removeAudiobookBookmark: (bookmarkId: string) => Promise<void>;
+  togglePresaveRelease: (record: PresavedReleaseRecord) => Promise<boolean>;
   resetSensitiveRamState: () => void;
 }
 
@@ -228,6 +256,11 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
   podcastEpisodes: {},
   podcastSubscriptions: {},
   podcastProgress: {},
+
+  lyricsCache: {},
+  audiobooks: {},
+  audiobookBookmarks: [],
+  presavedReleases: {},
 
   preferredQuality: useMusicPreferencesStore.getState().preferredQuality,
   currentRecordingId: null,
@@ -260,6 +293,10 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         pEpisodes,
         pSubs,
         pProg,
+        lCache,
+        aBooks,
+        aBookmarks,
+        pReleases,
       ] = await Promise.all([
         listRecordings(),
         listReleases(),
@@ -280,7 +317,20 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         listPodcastEpisodes().catch(() => [] as PodcastEpisodeRecord[]),
         listPodcastSubscriptions().catch(() => [] as PodcastSubscriptionRecord[]),
         listPodcastProgress().catch(() => [] as PodcastProgressRecord[]),
+        listLyricsCache().catch(() => [] as LyricsCacheRecord[]),
+        listAudiobooks().catch(() => [] as AudiobookRecord[]),
+        listAudiobookBookmarks().catch(() => [] as AudiobookBookmarkRecord[]),
+        listPresavedReleases().catch(() => [] as PresavedReleaseRecord[]),
       ]);
+
+      const lyricsCache: Record<string, LyricsCacheRecord> = {};
+      for (const lc of lCache) lyricsCache[lc.recording_id] = lc;
+
+      const audiobooks: Record<string, AudiobookRecord> = {};
+      for (const ab of aBooks) audiobooks[ab.audiobook_id] = ab;
+
+      const presavedReleases: Record<string, PresavedReleaseRecord> = {};
+      for (const pr of pReleases) presavedReleases[pr.release_key] = pr;
 
       const podcastShows: Record<string, PodcastShowRecord> = {};
       for (const ps of pShows) podcastShows[ps.podcast_id] = ps;
@@ -371,6 +421,10 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         podcastEpisodes,
         podcastSubscriptions,
         podcastProgress,
+        lyricsCache,
+        audiobooks,
+        audiobookBookmarks: aBookmarks,
+        presavedReleases,
         storageQuota: quota,
         hydrated: true,
         hydrating: false,
@@ -887,6 +941,61 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     }
   },
 
+  cacheLyrics: async (record) => {
+    await putLyricsCache(record);
+    set((s) => ({ lyricsCache: { ...s.lyricsCache, [record.recording_id]: record } }));
+  },
+
+  saveAudiobook: async (record) => {
+    await putAudiobook(record);
+    set((s) => ({ audiobooks: { ...s.audiobooks, [record.audiobook_id]: record } }));
+  },
+
+  removeAudiobook: async (audiobookId) => {
+    await deleteAudiobook(audiobookId);
+    set((s) => {
+      const next = { ...s.audiobooks };
+      delete next[audiobookId];
+      return { audiobooks: next };
+    });
+  },
+
+  addAudiobookBookmark: async (audiobookId, positionMs, note) => {
+    const rec: AudiobookBookmarkRecord = {
+      bookmark_id: `bm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+      audiobook_id: audiobookId,
+      position_ms: Math.max(0, Math.round(positionMs)),
+      note: (note || '').trim().slice(0, 200),
+      created_at: Date.now(),
+    };
+    await putAudiobookBookmark(rec);
+    set((s) => ({ audiobookBookmarks: [rec, ...s.audiobookBookmarks] }));
+    return rec;
+  },
+
+  removeAudiobookBookmark: async (bookmarkId) => {
+    await deleteAudiobookBookmark(bookmarkId);
+    set((s) => ({
+      audiobookBookmarks: s.audiobookBookmarks.filter((b) => b.bookmark_id !== bookmarkId),
+    }));
+  },
+
+  togglePresaveRelease: async (record) => {
+    const existing = get().presavedReleases[record.release_key];
+    if (existing) {
+      await deletePresavedRelease(record.release_key);
+      set((s) => {
+        const next = { ...s.presavedReleases };
+        delete next[record.release_key];
+        return { presavedReleases: next };
+      });
+      return false;
+    }
+    await putPresavedRelease(record);
+    set((s) => ({ presavedReleases: { ...s.presavedReleases, [record.release_key]: record } }));
+    return true;
+  },
+
   resetSensitiveRamState: () => {
     useMusicPreferencesStore.getState().clearPrivateSession();
     set({
@@ -912,6 +1021,10 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
       podcastEpisodes: {},
       podcastSubscriptions: {},
       podcastProgress: {},
+      lyricsCache: {},
+      audiobooks: {},
+      audiobookBookmarks: [],
+      presavedReleases: {},
       currentRecordingId: null,
       queue: [],
       isPlaying: false,

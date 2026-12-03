@@ -24,9 +24,13 @@ def detect_audio_format(audio_path: Path, format_hint: str | None = None) -> str
     """Identify audio container by hint, suffix, or file header magic bytes."""
     if format_hint:
         hint = format_hint.lower().lstrip(".")
+        if hint == "m4b":
+            return "m4a"
         if hint in {"mp3", "m4a", "opus", "ogg", "flac"}:
             return hint
     ext = audio_path.suffix.lower().lstrip(".")
+    if ext == "m4b":
+        return "m4a"
     if ext in {"mp3", "m4a", "opus", "ogg", "flac"}:
         return ext
     with audio_path.open("rb") as f:

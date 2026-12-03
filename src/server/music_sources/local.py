@@ -17,6 +17,7 @@ _FORMATS = {
     ".flac": "flac",
     ".wav": "wav",
     ".m4a": "mov",
+    ".m4b": "mov",
     ".opus": "ogg",
 }
 _CODEC_MATCHERS = {
@@ -27,6 +28,7 @@ _CODEC_MATCHERS = {
     "ogg": lambda c: c in {"opus", "vorbis"},
 }
 _MAX_BYTES = 100 * 1024 * 1024
+_MAX_AUDIOBOOK_BYTES = 500 * 1024 * 1024
 _CHUNK_BYTES = 256 * 1024
 
 
@@ -129,7 +131,7 @@ class LocalMusicImport:
         self.library = library
         self.blob_dir = Path(blob_dir).resolve()
         self.ffprobe = Path(ffprobe).resolve()
-        if not 0 < max_bytes <= _MAX_BYTES:
+        if not 0 < max_bytes <= _MAX_AUDIOBOOK_BYTES:
             raise ValueError("Invalid import byte limit")
         self.max_bytes = max_bytes
 
@@ -137,7 +139,8 @@ class LocalMusicImport:
         name = _filename(filename)
         demuxer = _FORMATS.get(name.suffix.lower())
         if not demuxer:
-            raise InvalidAudio("Supported formats: MP3, FLAC, PCM WAV, M4A and Opus")
+            raise InvalidAudio("Supported formats: MP3, FLAC, PCM WAV, M4A, M4B and Opus")
+        effective_max = self.max_bytes if name.suffix.lower() == ".m4b" else min(self.max_bytes, _MAX_BYTES)
         self.blob_dir.mkdir(parents=True, exist_ok=True)
         digest = sha256()
         size = 0
@@ -147,7 +150,7 @@ class LocalMusicImport:
             with os.fdopen(fd, "wb") as target:
                 while chunk := source.read(_CHUNK_BYTES):
                     size += len(chunk)
-                    if size > self.max_bytes:
+                    if size > effective_max:
                         raise InvalidAudio("Audio exceeds import size limit")
                     digest.update(chunk)
                     target.write(chunk)
@@ -165,3 +168,70 @@ class LocalMusicImport:
             return self.library.add_track("local", source_id, **metadata)
         finally:
             staged.unlink(missing_ok=True)
+
+
+def probe_audiobook_chapters(ffprobe: Path | None, media_path: Path) -> list[dict]:
+    """Extract embedded chapter markers from `.m4b` / MP4 audiobooks via FFprobe."""
+    if ffprobe is None or media_path.is_symlink() or not media_path.is_file():
+        return []
+    try:
+        result = subprocess.run(
+            [
+                str(ffprobe),
+                "-hide_banner",
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "file",
+                "-show_chapters",
+                "-of",
+                "json",
+                str(media_path),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=12,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if result.returncode or len(result.stdout) > 2 * 1024 * 1024:
+        return []
+    try:
+        parsed = json.loads(result.stdout)
+        raw_chapters = parsed.get("chapters") or []
+    except (ValueError, TypeError, AttributeError):
+        return []
+
+    chapters: list[dict] = []
+    for idx, ch in enumerate(raw_chapters):
+        if not isinstance(ch, dict):
+            continue
+        try:
+            start_sec = float(ch.get("start_time"))
+            if not math.isfinite(start_sec) or start_sec < 0:
+                continue
+        except (ValueError, TypeError):
+            continue
+        end_ms: int | None = None
+        if ch.get("end_time") is not None:
+            try:
+                end_sec = float(ch["end_time"])
+                if math.isfinite(end_sec) and end_sec >= start_sec:
+                    end_ms = round(end_sec * 1000)
+            except (ValueError, TypeError):
+                end_ms = None
+        tags = ch.get("tags") or {}
+        title = _tag(tags.get("title")) if isinstance(tags, dict) else ""
+        chapters.append(
+            {
+                "chapter_id": f"ch_{idx + 1}",
+                "index": idx + 1,
+                "title": title or f"Chapter {idx + 1}",
+                "start_ms": round(start_sec * 1000),
+                "end_ms": end_ms,
+            }
+        )
+    chapters.sort(key=lambda item: item["start_ms"])
+    return chapters

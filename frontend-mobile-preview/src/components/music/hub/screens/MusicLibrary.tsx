@@ -9,6 +9,7 @@
 
 import React, { useMemo, useState } from 'react';
 import {
+  BookOpen,
   CheckSquare,
   Disc3,
   FolderPlus,
@@ -92,6 +93,7 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
   const upsertPodcastShowLocal = useMusicStore((s) => s.upsertPodcastShowLocal);
   const upsertPodcastEpisodesLocal = useMusicStore((s) => s.upsertPodcastEpisodesLocal);
   const togglePodcastSubscription = useMusicStore((s) => s.togglePodcastSubscription);
+  const audiobooks = useMusicStore((s) => s.audiobooks);
 
   const viewMode = useMusicPreferencesStore((s) => s.libraryViewMode);
   const setViewMode = useMusicPreferencesStore((s) => s.setLibraryViewMode);
@@ -810,6 +812,36 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
             )}
           </div>
         </div>
+      )}
+
+      {/* Conditional Audiobooks Shelf (only shown when user has .m4b books) */}
+      {Object.keys(audiobooks).length > 0 && activeTab === 'podcasts' && (
+        <section className="space-y-2.5 pt-2">
+          <h3 className="text-sm font-bold uppercase tracking-wider text-[var(--tl-text-secondary,#94a3b8)] inline-flex items-center gap-1.5">
+            <BookOpen size={14} className="text-amber-300" />
+            {t.screens.audiobooksTitle}
+          </h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {Object.values(audiobooks).map((book) => (
+              <button
+                key={book.audiobook_id}
+                type="button"
+                onClick={() => onNavigate({ screen: 'audiobook', id: book.audiobook_id })}
+                className="p-3 rounded-xl bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.14))] hover:border-amber-400/40 flex items-center gap-3 text-left"
+              >
+                <div className="w-12 h-12 rounded-lg bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-300 shrink-0">
+                  <BookOpen size={20} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate">{book.title}</p>
+                  <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                    {book.author || '.m4b'} · {book.chapters.length} {t.audiobooks.chaptersTitle.toLowerCase()}
+                  </p>
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
       )}
 
       {/* TAB: OFFLINE */}

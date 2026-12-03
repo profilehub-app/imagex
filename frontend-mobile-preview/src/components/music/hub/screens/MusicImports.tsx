@@ -25,6 +25,7 @@ import {
 import { parsePlaylistText } from '../../../../services/musicPlaylistParser';
 import { putImportLink } from '../../../../services/musicOfflineDb';
 import { addPodcastFeed, isRssFeedUrl, MusicCatalogApiError } from '../../../../services/musicCatalogApi';
+import { fetchTrackChaptersApi } from '../../../../services/musicLyricsService';
 import { MusicImportWizard } from '../parts/MusicImportWizard';
 import { MusicImportReport } from '../parts/MusicImportReport';
 import { MusicMatchReview } from '../parts/MusicMatchReview';
@@ -54,6 +55,7 @@ export const MusicImports: React.FC<MusicImportsProps> = ({
   const upsertPodcastEpisodesLocal = useMusicStore((s) => s.upsertPodcastEpisodesLocal);
   const togglePodcastSubscription = useMusicStore((s) => s.togglePodcastSubscription);
   const podcastSubscriptions = useMusicStore((s) => s.podcastSubscriptions);
+  const saveAudiobook = useMusicStore((s) => s.saveAudiobook);
 
   const [preview, setPreview] = useState<MusicImportPreviewResponse | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
@@ -222,6 +224,39 @@ export const MusicImports: React.FC<MusicImportsProps> = ({
             await addToPlaylist(pl.playlist_id, recId, null);
           }
           setLocalSuccessMsg(it.parsedListSuccess.replace('{count}', String(parsed.rows.length)));
+        } catch (err) {
+          setErrorMsg(err instanceof Error ? err.message : t.states.errorDesc);
+        }
+      } else if (lower.endsWith('.m4b')) {
+        try {
+          const uploadRes = await fetch('/api/music/tracks', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'x-imagex-filename': encodeURIComponent(file.name) },
+            body: file,
+          });
+          if (uploadRes.status === 401) {
+            onLanAuthRequired?.();
+            return;
+          }
+          if (!uploadRes.ok) {
+            throw new Error(`upload_failed_${uploadRes.status}`);
+          }
+          const track = await uploadRes.json();
+          const chapters = await fetchTrackChaptersApi(track.id);
+          await saveAudiobook({
+            audiobook_id: track.id,
+            track_id: track.id,
+            title: track.title || file.name.replace(/\.m4b$/i, ''),
+            author: track.artist || track.album_artist || '',
+            duration_ms: track.duration_ms ?? null,
+            art: null,
+            chapters,
+            last_position_ms: 0,
+            updated_at: Date.now(),
+          });
+          onNavigate({ screen: 'audiobook', id: track.id });
+          return;
         } catch (err) {
           setErrorMsg(err instanceof Error ? err.message : t.states.errorDesc);
         }

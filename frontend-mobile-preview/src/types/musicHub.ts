@@ -379,3 +379,61 @@ export interface PodcastProgressRecord {
   played: boolean;
   updated_at: number;
 }
+
+// ── IDB v4 Lyrics, Audiobooks (.m4b) & Pre-save Contracts (Phase 11 / U7) ────
+
+export interface LyricsLine {
+  start_ms: number | null;
+  text: string;
+}
+
+export interface LyricsCacheRecord {
+  recording_id: string;
+  track_id?: string | null;
+  synced: boolean;
+  format: 'lrc' | 'sylt' | 'plain' | 'none';
+  lines: LyricsLine[];
+  plain_text: string;
+  updated_at: number;
+}
+
+export interface AudiobookChapter {
+  chapter_id: string;
+  index: number;
+  title: string;
+  start_ms: number;
+  end_ms: number | null;
+}
+
+export interface AudiobookRecord {
+  audiobook_id: string;
+  track_id: string;
+  title: string;
+  author: string;
+  narrator?: string | null;
+  duration_ms: number | null;
+  art: Art | null;
+  chapters: AudiobookChapter[];
+  last_position_ms: number;
+  updated_at: number;
+}
+
+export interface AudiobookBookmarkRecord {
+  bookmark_id: string;
+  audiobook_id: string;
+  position_ms: number;
+  note: string;
+  created_at: number;
+}
+
+export interface PresavedReleaseRecord {
+  release_key: string;
+  provider: string;
+  external_id: string;
+  title: string;
+  artist_display: string;
+  release_date: string; // ISO YYYY-MM-DD
+  art: Art | null;
+  notify_on_release: boolean;
+  created_at: number;
+}

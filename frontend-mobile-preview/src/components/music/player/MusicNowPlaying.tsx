@@ -32,6 +32,7 @@ import { translations } from '../../../i18n/translations';
 import { MusicTransport } from './MusicTransport';
 import { MusicQueue } from './MusicQueue';
 import { MusicSleepTimerMenu } from './MusicSleepTimerMenu';
+import { MusicLyricsView } from './MusicLyricsView';
 import { getPlaybackTimeSec, subscribePlaybackTime } from './MusicAudioEngine';
 
 export interface MusicNowPlayingProps {
@@ -93,6 +94,18 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, setNowPlayingOpen]);
 
+  useEffect(() => {
+    const onLyricsEvent = (e: Event) => {
+      const detail = (e as CustomEvent<{ immersive?: boolean }>).detail;
+      if (!detail?.immersive) {
+        setActiveTab('lyrics');
+        setMobileState2(true);
+      }
+    };
+    window.addEventListener('imagex:music-open-lyrics', onLyricsEvent);
+    return () => window.removeEventListener('imagex:music-open-lyrics', onLyricsEvent);
+  }, []);
+
   if (!open || !currentEntry) return null;
 
   const isPlaying = status === 'playing';
@@ -136,10 +149,12 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
     }
     if (activeTab === 'lyrics') {
       return (
-        <div className="p-4 text-center space-y-2">
-          <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{pt.tabLyrics}</p>
-          <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)]">{pt.lyricsUnavailableHint}</p>
-        </div>
+        <MusicLyricsView
+          onRequestImmersive={() => {
+            setNowPlayingOpen(false);
+            window.dispatchEvent(new CustomEvent('imagex:music-open-lyrics', { detail: { immersive: true } }));
+          }}
+        />
       );
     }
     return (

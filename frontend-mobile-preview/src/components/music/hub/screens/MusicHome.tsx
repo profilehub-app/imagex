@@ -9,7 +9,7 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { FolderPlus, Link2, Play, Radio, Sparkles, WifiOff, X } from 'lucide-react';
+import { CalendarClock, FolderPlus, Link2, Play, Radio, Sparkles, WifiOff, X } from 'lucide-react';
 import { isAlbum, isSong, refKey, type Item, type Shelf, type Song } from '../../../../types/musicCatalog';
 import type { ListeningEventRecord, MusicRouteState } from '../../../../types/musicHub';
 import { useAppStore } from '../../../../store/useAppStore';
@@ -59,6 +59,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
   const pinnedItems = useMusicStore((s) => s.pinnedItems);
   const recommendationFeedback = useMusicStore((s) => s.recommendationFeedback);
   const setRecommendationFeedback = useMusicStore((s) => s.setRecommendationFeedback);
+  const presavedReleases = useMusicStore((s) => s.presavedReleases);
 
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
   const explicitFilter = useMusicPreferencesStore((s) => s.explicitFilter);
@@ -571,6 +572,39 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
                   )
                 }
               />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Conditional Pre-save Shelf (only visible when user has active pre-saves, Phase 11 / U7) */}
+      {Object.keys(presavedReleases).length > 0 && contextChip !== 'podcasts' && (
+        <section className="relative z-10 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xl font-bold text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-2">
+              <CalendarClock size={18} className="text-[var(--music-accent-strong)]" />
+              {t.presave.homeShelfTitle}
+            </h2>
+            <button
+              type="button"
+              onClick={() => onNavigate({ screen: 'presave' })}
+              className="text-xs font-semibold text-[var(--music-accent-strong)] hover:underline"
+            >
+              {t.showAll}
+            </button>
+          </div>
+          <div className="flex gap-3 overflow-x-auto pb-1 no-scrollbar">
+            {Object.values(presavedReleases).slice(0, 6).map((rel) => (
+              <button
+                key={rel.release_key}
+                type="button"
+                onClick={() => onNavigate({ screen: 'presave' })}
+                className="min-w-[220px] p-3 rounded-xl bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.16))] hover:border-[var(--tl-accent,#38bdf8)] text-left shrink-0"
+              >
+                <p className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate">{rel.title}</p>
+                <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">{rel.artist_display}</p>
+                <p className="text-[11px] font-mono text-[var(--music-accent-strong)] mt-1">{rel.release_date}</p>
+              </button>
             ))}
           </div>
         </section>

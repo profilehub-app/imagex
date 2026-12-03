@@ -39,7 +39,14 @@ from .music_sources.cover_guard import (
     validate_cover_bytes,
     validate_cover_url,
 )
-from .music_sources.local import AudioProbeUnavailable, InvalidAudio, LocalMusicImport, _probe
+from .music_sources.local import (
+    AudioProbeUnavailable,
+    InvalidAudio,
+    LocalMusicImport,
+    _probe,
+    probe_audiobook_chapters,
+)
+from .music_sources.lyrics_parser import extract_embedded_lyrics
 from .music_sources.musicbrainz import fetch_release_cover, search_release_editions
 from .music_sources.offline import export_audio, export_mp3
 from .music_sources.podcast_rss import PodcastRssCatalogProvider
@@ -514,7 +521,8 @@ def create_music_router(
         if not ffprobe:
             raise HTTPException(503, "audio_probe_unavailable")
         name = unquote(request.headers.get("x-imagex-filename", ""))
-        limit = 100 * 1024 * 1024
+        is_m4b = name.strip().lower().endswith(".m4b")
+        limit = 500 * 1024 * 1024 if is_m4b else 100 * 1024 * 1024
         with SpooledTemporaryFile(max_size=1024 * 1024) as body:
             size = 0
             async for chunk in request.stream():
@@ -527,7 +535,9 @@ def create_music_router(
 
             def save():
                 guard(request)
-                return LocalMusicImport(library(), data / "blobs", ffprobe=ffprobe).import_audio(name, body)
+                return LocalMusicImport(
+                    library(), data / "blobs", ffprobe=ffprobe, max_bytes=limit
+                ).import_audio(name, body)
 
             try:
                 track = await run_in_threadpool(save)
@@ -539,16 +549,45 @@ def create_music_router(
         return JSONResponse(track_summary(track), headers=_HEADERS)
 
     @router.get("/tracks/{track_id}/lyrics")
-    def lyrics(track_id: str, request: Request):
+    def lyrics(track_id: str, request: Request, format: str | None = None):
         guard(request)
         if not re.fullmatch(r"[a-f0-9]{32}", track_id):
             raise HTTPException(404)
         track = library().find_track(track_id)
         text = track["lyrics"] if track and track["source"] == "local" else ""
+        if format == "structured":
+            blob: Path | None = None
+            if track and track["source"] == "local":
+                digest = track["source_id"]
+                if re.fullmatch(r"[a-f0-9]{64}", digest):
+                    candidate = data / "blobs" / digest
+                    if candidate.is_file() and not candidate.is_symlink():
+                        blob = candidate
+            parsed = extract_embedded_lyrics(blob, fallback_text=text)
+            if not parsed["lines"]:
+                raise HTTPException(404, "lyrics_not_available", headers=_HEADERS)
+            guard(request)
+            return JSONResponse({**parsed, "text": text or parsed["plain_text"]}, headers=_HEADERS)
         if not text:
             raise HTTPException(404, "lyrics_not_available", headers=_HEADERS)
         guard(request)
         return JSONResponse({"text": text}, headers=_HEADERS)
+
+    @router.get("/tracks/{track_id}/chapters")
+    def track_chapters(track_id: str, request: Request):
+        guard(request)
+        if not re.fullmatch(r"[a-f0-9]{32}", track_id):
+            raise HTTPException(404)
+        track = library().find_track(track_id)
+        digest = track["source_id"] if track and track["source"] == "local" else ""
+        if not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise HTTPException(404)
+        blob = data / "blobs" / digest
+        if blob.is_symlink() or not blob.is_file():
+            raise HTTPException(404)
+        chapters = probe_audiobook_chapters(ffprobe, blob)
+        guard(request)
+        return JSONResponse({"track_id": track_id, "chapters": chapters}, headers=_HEADERS)
 
     @router.api_route("/tracks/{track_id}/audio", methods=["GET", "HEAD"])
     def audio(track_id: str, request: Request, attachment: bool = False):

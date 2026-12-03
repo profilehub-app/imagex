@@ -57,7 +57,10 @@ import { MusicListeningProfile } from './screens/MusicListeningProfile';
 import { MusicHistory } from './screens/MusicHistory';
 import { MusicRecap } from './screens/MusicRecap';
 import { MusicPreferences } from './screens/MusicPreferences';
+import { MusicAudiobook } from './screens/MusicAudiobook';
+import { MusicPresave } from './screens/MusicPresave';
 import { MusicEqualizer } from '../player/MusicEqualizer';
+import { MusicLyricsView } from '../player/MusicLyricsView';
 import { MusicShortcutsDialog } from './parts/MusicShortcutsDialog';
 import { attachMusicKeyboardShortcuts } from '../../../services/musicKeyboardShortcuts';
 import { getPlaybackTimeSec } from '../player/MusicAudioEngine';
@@ -177,11 +180,20 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const [lanPairingBusy, setLanPairingBusy] = useState(false);
   const [eqOpen, setEqOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [immersiveLyricsOpen, setImmersiveLyricsOpen] = useState(false);
 
   useEffect(() => {
     const onOpenEq = () => setEqOpen(true);
+    const onOpenLyrics = (e: Event) => {
+      const detail = (e as CustomEvent<{ immersive?: boolean }>).detail;
+      if (detail?.immersive) setImmersiveLyricsOpen((v) => !v);
+    };
     window.addEventListener('imagex:music-open-eq', onOpenEq);
-    return () => window.removeEventListener('imagex:music-open-eq', onOpenEq);
+    window.addEventListener('imagex:music-open-lyrics', onOpenLyrics);
+    return () => {
+      window.removeEventListener('imagex:music-open-eq', onOpenEq);
+      window.removeEventListener('imagex:music-open-lyrics', onOpenLyrics);
+    };
   }, []);
 
   const showUndoToast = useCallback((message: string, onUndo: () => void) => {
@@ -663,6 +675,10 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
             onOpenShortcuts={() => setShortcutsOpen(true)}
           />
         );
+      case 'audiobook':
+        return <MusicAudiobook audiobookId={route.id} onNavigate={handleNavigate} />;
+      case 'presave':
+        return <MusicPresave onNavigate={handleNavigate} />;
       default:
         return legacyContent ? (
           legacyContent
@@ -959,6 +975,13 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
       <MusicShortcutsDialog
         open={shortcutsOpen && !safeModeLocked}
         onClose={() => setShortcutsOpen(false)}
+      />
+
+      {/* Immersive Lyrics Stage (`Shift+L` — Phase 11 / U7) */}
+      <MusicLyricsView
+        immersive
+        open={immersiveLyricsOpen && !safeModeLocked}
+        onClose={() => setImmersiveLyricsOpen(false)}
       />
     </div>
   );

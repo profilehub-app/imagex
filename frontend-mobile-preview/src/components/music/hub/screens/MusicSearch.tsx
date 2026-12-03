@@ -28,6 +28,7 @@ import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesS
 import { translations } from '../../../../i18n/translations';
 import { MusicCatalogApiError, searchCatalogAggregated } from '../../../../services/musicCatalogApi';
 import { getCoverUrl } from '../../../../services/musicApi';
+import { findLyricsMatchSnippet } from '../../../../services/musicLyricsService';
 import { MusicSearchBar } from '../MusicSearchBar';
 import { MusicCategoryCardGrid } from '../parts/MusicCategoryCardGrid';
 import { MusicCoverMosaic } from '../parts/MusicCoverMosaic';
@@ -73,6 +74,7 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
   const savedArtists = useMusicStore((s) => s.savedArtists);
   const podcastShows = useMusicStore((s) => s.podcastShows);
   const podcastEpisodes = useMusicStore((s) => s.podcastEpisodes);
+  const lyricsCache = useMusicStore((s) => s.lyricsCache);
   const currentRecordingId = useMusicStore((s) => s.currentRecordingId);
   const isPlaying = useMusicStore((s) => s.isPlaying);
   const addRecentSearch = useMusicStore((s) => s.addRecentSearch);
@@ -112,6 +114,18 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
     [releases],
   );
 
+  // Lyrics snippet map for local cached tracks matching query (`Letra: "…"`, Plan 3 §5.3)
+  const lyricsSnippetBySongId = useMemo(() => {
+    const q = (route.q || '').trim();
+    const map: Record<string, string> = {};
+    if (q.length < 3) return map;
+    for (const [recId, lc] of Object.entries(lyricsCache)) {
+      const snippet = findLyricsMatchSnippet(lc.plain_text, q);
+      if (snippet) map[recId] = snippet;
+    }
+    return map;
+  }, [route.q, lyricsCache]);
+
   // Instant local search across device recordings, releases, artists & playlists
   const localMatches = useMemo<SearchItem[]>(() => {
     const q = (route.q || '').trim().toLowerCase();
@@ -122,7 +136,7 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
     if (activeFilter === 'all' || activeFilter === 'songs') {
       for (const rec of Object.values(recordings)) {
         const hay = `${rec.title} ${rec.version_tag || ''} ${rec.track_artists.join(' ')}`.toLowerCase();
-        if (hay.includes(q)) {
+        if (hay.includes(q) || Boolean(lyricsSnippetBySongId[rec.recording_id])) {
           out.push({
             ref: { provider: 'device', kind: 'song', id: rec.recording_id },
             title: rec.title,
@@ -238,7 +252,7 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
     }
 
     return out;
-  }, [route.q, activeFilter, recordings, releases, playlists, offlineIndex, podcastShows, podcastEpisodes, language]);
+  }, [route.q, activeFilter, recordings, releases, playlists, offlineIndex, podcastShows, podcastEpisodes, lyricsSnippetBySongId, language]);
 
   // Remote aggregated catalog search with 300ms debounce & AbortController
   useEffect(() => {
@@ -671,6 +685,11 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
                             {sub && (
                               <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
                                 {sub}
+                              </p>
+                            )}
+                            {song && lyricsSnippetBySongId[item.ref.id] && (
+                              <p className="text-[11px] italic text-[var(--music-accent-strong)] truncate">
+                                {t.lyrics.searchMatchPrefix}: &ldquo;{lyricsSnippetBySongId[item.ref.id]}&rdquo;
                               </p>
                             )}
                           </div>

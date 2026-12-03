@@ -12,7 +12,8 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 // 1. Verify IDB v3 schema & §0.2 removeOfflineTrack invariant
 const offlineDb = read('frontend-mobile-preview/src/services/musicOfflineDb.ts');
 assert.match(offlineDb, /MUSIC_OFFLINE_DB_NAME\s*=\s*'imagex_music_offline_v1'/);
-assert.match(offlineDb, /MUSIC_OFFLINE_DB_VERSION\s*=\s*3\b/);
+const vMatch = offlineDb.match(/MUSIC_OFFLINE_DB_VERSION\s*=\s*(\d+)/);
+assert.ok(vMatch && Number(vMatch[1]) >= 3, 'IDB version must be >= 3');
 for (const storeName of ['podcast_shows', 'podcast_episodes', 'podcast_subscriptions', 'podcast_progress']) {
   assert.ok(offlineDb.includes(`${storeName}: '${storeName}'`), `Missing v3 store ${storeName}`);
 }
