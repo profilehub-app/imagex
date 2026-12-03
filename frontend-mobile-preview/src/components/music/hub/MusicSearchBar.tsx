@@ -6,13 +6,15 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import { ArrowLeft, ArrowUpLeft, Link2, Search, X } from 'lucide-react';
 import { useMusicStore } from '../../../store/useMusicStore';
+import { isRssFeedUrl } from '../../../services/musicCatalogApi';
 import { CANONICAL_MOOD_CATALOG } from './parts/MusicCategoryCardGrid';
 
 const MUSIC_LINK_RE =
-  /^https?:\/\/(?:open\.spotify\.com\/(?:playlist|album|track)|(?:music\.|www\.|m\.)?youtube\.com\/(?:playlist|watch|browse)|youtu\.be\/)/i;
+  /^https?:\/\/(?:open\.spotify\.com\/(?:playlist|album|track)|spotify\.link\/|spoti\.fi\/|(?:music\.|www\.|m\.)?youtube\.com\/(?:playlist|watch|browse)|youtu\.be\/)/i;
 
 export function detectMusicImportLink(raw: string): boolean {
-  return MUSIC_LINK_RE.test((raw || '').trim());
+  const cleaned = (raw || '').trim();
+  return MUSIC_LINK_RE.test(cleaned) || isRssFeedUrl(cleaned);
 }
 
 export interface MusicSearchBarProps {

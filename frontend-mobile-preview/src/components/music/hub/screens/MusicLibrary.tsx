@@ -16,9 +16,12 @@ import {
   LayoutGrid,
   List,
   ListMusic,
+  Loader2,
+  Mic2,
   Pin,
   Play,
   Plus,
+  Rss,
   Search,
   Trash2,
   UserRound,
@@ -31,6 +34,7 @@ import { useMusicStore } from '../../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
 import { translations } from '../../../../i18n/translations';
 import { getCoverUrl } from '../../../../services/musicApi';
+import { addPodcastFeed, MusicCatalogApiError } from '../../../../services/musicCatalogApi';
 import { MusicCoverMosaic } from '../parts/MusicCoverMosaic';
 import { MusicScreenState } from '../parts/MusicScreenState';
 import { MusicPlaylistDialog } from '../parts/MusicPlaylistDialog';
@@ -75,12 +79,19 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
   const playlistFolders = useMusicStore((s) => s.playlistFolders);
   const pinnedItems = useMusicStore((s) => s.pinnedItems);
   const importLinks = useMusicStore((s) => s.importLinks);
+  const podcastShows = useMusicStore((s) => s.podcastShows);
+  const podcastEpisodes = useMusicStore((s) => s.podcastEpisodes);
+  const podcastSubscriptions = useMusicStore((s) => s.podcastSubscriptions);
+  const podcastProgress = useMusicStore((s) => s.podcastProgress);
 
   const createPlaylist = useMusicStore((s) => s.createPlaylist);
   const createPlaylistFolder = useMusicStore((s) => s.createPlaylistFolder);
   const removePlaylistFolder = useMusicStore((s) => s.removePlaylistFolder);
   const togglePin = useMusicStore((s) => s.togglePin);
   const removeOffline = useMusicStore((s) => s.removeOffline);
+  const upsertPodcastShowLocal = useMusicStore((s) => s.upsertPodcastShowLocal);
+  const upsertPodcastEpisodesLocal = useMusicStore((s) => s.upsertPodcastEpisodesLocal);
+  const togglePodcastSubscription = useMusicStore((s) => s.togglePodcastSubscription);
 
   const viewMode = useMusicPreferencesStore((s) => s.libraryViewMode);
   const setViewMode = useMusicPreferencesStore((s) => s.setLibraryViewMode);
@@ -93,6 +104,11 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
   const [foldersOpen, setFoldersOpen] = useState(false);
   const [batchMode, setBatchMode] = useState(false);
   const [selectedRecIds, setSelectedRecIds] = useState<Set<string>>(new Set());
+  const [rssFormOpen, setRssFormOpen] = useState(false);
+  const [rssUrlInput, setRssUrlInput] = useState('');
+  const [rssBusy, setRssBusy] = useState(false);
+  const [rssError, setRssError] = useState<string | null>(null);
+  const [episodesChip, setEpisodesChip] = useState<'new' | 'in_progress' | 'saved'>('new');
 
   const q = query.trim().toLowerCase();
   const importedPlaylistIds = useMemo(
@@ -203,6 +219,85 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
     const list = Object.values(savedArtists);
     return q ? list.filter((a) => a.name.toLowerCase().includes(q)) : list;
   }, [savedArtists, q]);
+
+  const followedShows = useMemo(() => {
+    const list = Object.values(podcastShows).filter((s) => Boolean(podcastSubscriptions[s.podcast_id]));
+    const base = list.length > 0 ? list : Object.values(podcastShows);
+    return q
+      ? base.filter((s) => `${s.title} ${s.publisher || ''}`.toLowerCase().includes(q))
+      : base;
+  }, [podcastShows, podcastSubscriptions, q]);
+
+  const yourEpisodesList = useMemo(() => {
+    const followedIds = new Set(Object.keys(podcastSubscriptions));
+    const list = Object.values(podcastEpisodes)
+      .filter((ep) => {
+        const prog = podcastProgress[ep.episode_id];
+        if (episodesChip === 'saved') return Boolean(ep.offline_blob_key);
+        if (episodesChip === 'in_progress') return Boolean(prog && !prog.played && prog.position_ms > 0);
+        // 'new': unplayed episodes from followed shows (or any indexed show if no subscription yet)
+        if (followedIds.size > 0 && !followedIds.has(ep.podcast_id)) return false;
+        return !prog?.played;
+      })
+      .filter((ep) => (!q ? true : `${ep.title} ${ep.description || ''}`.toLowerCase().includes(q)))
+      .sort((a, b) => (b.published_at || '').localeCompare(a.published_at || ''));
+    return list;
+  }, [podcastEpisodes, podcastSubscriptions, podcastProgress, episodesChip, q]);
+
+  const handleAddRssFeed = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = rssUrlInput.trim();
+    if (!cleaned || rssBusy) return;
+    setRssBusy(true);
+    setRssError(null);
+    try {
+      const res = await addPodcastFeed(cleaned);
+      const p = res.data.show;
+      await upsertPodcastShowLocal({
+        podcast_id: p.ref.id,
+        provider: p.ref.provider,
+        title: p.title,
+        publisher: p.publisher,
+        description: p.description,
+        category: p.category,
+        language: p.language,
+        art: p.art,
+        feed_url: cleaned,
+        updated_at: Date.now(),
+      });
+      await upsertPodcastEpisodesLocal(
+        res.data.episodes.items.map((ep) => ({
+          episode_id: ep.ref.id,
+          podcast_id: p.ref.id,
+          provider: ep.ref.provider,
+          title: ep.title,
+          published_at: ep.published_at,
+          duration_ms: ep.duration_ms,
+          description: ep.description,
+          explicit: ep.explicit,
+          art: ep.art,
+          chapters: ep.chapters,
+          can_stream: ep.can_stream,
+          can_save_offline: ep.can_save_offline,
+          updated_at: Date.now(),
+        })),
+      );
+      if (!podcastSubscriptions[p.ref.id]) {
+        await togglePodcastSubscription(p.ref.id, p.ref.provider);
+      }
+      setRssUrlInput('');
+      setRssFormOpen(false);
+      onNavigate({ screen: 'podcast', provider: p.ref.provider, id: p.ref.id });
+    } catch (err) {
+      if (err instanceof MusicCatalogApiError) {
+        setRssError(t.podcasts.rssErrorInvalid);
+      } else {
+        setRssError(t.podcasts.rssErrorInvalid);
+      }
+    } finally {
+      setRssBusy(false);
+    }
+  };
 
   const toggleSelectRec = (recId: string) => {
     setSelectedRecIds((prev) => {
@@ -552,9 +647,169 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
         )
       )}
 
-      {/* TAB: PODCASTS (expanded in Phase 7 / F3) */}
+      {/* TAB: PODCASTS (Phase 7 / F3 / P1 — + Add by RSS & Your Episodes) */}
       {activeTab === 'podcasts' && (
-        <MusicScreenState variant="empty" title={lt.tabs.podcasts} description={t.states.emptyDesc} />
+        <div className="space-y-5">
+          {/* Top Action Bar: + Add by RSS */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-bold text-[var(--tl-text-primary,#f1f5f9)]">
+              {t.podcasts.yourEpisodes}
+            </h2>
+            <button
+              type="button"
+              onClick={() => setRssFormOpen((v) => !v)}
+              className="min-h-[40px] px-4 rounded-full text-xs font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] inline-flex items-center gap-1.5 cute-press"
+            >
+              <Rss size={14} />
+              + {t.podcasts.addByRss}
+            </button>
+          </div>
+
+          {rssFormOpen && (
+            <form
+              onSubmit={(e) => void handleAddRssFeed(e)}
+              className="rounded-2xl p-4 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.7))] border border-[var(--tl-accent-border,rgba(56,189,248,0.4))] space-y-3"
+            >
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="url"
+                  required
+                  value={rssUrlInput}
+                  onChange={(e) => setRssUrlInput(e.target.value)}
+                  placeholder={t.podcasts.rssInputPlaceholder}
+                  className="flex-1 min-h-[44px] px-3.5 rounded-xl text-base bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-primary,#f1f5f9)] focus:outline-none focus:border-[var(--tl-accent,#38bdf8)]"
+                />
+                <button
+                  type="submit"
+                  disabled={rssBusy || !rssUrlInput.trim()}
+                  className="min-h-[44px] px-5 rounded-xl text-sm font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] inline-flex items-center justify-center gap-2 disabled:opacity-50"
+                >
+                  {rssBusy ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}
+                  {rssBusy ? t.podcasts.addingFeed : t.podcasts.addFeedBtn}
+                </button>
+              </div>
+              {rssError && <p className="text-xs text-rose-400">{rssError}</p>}
+            </form>
+          )}
+
+          {/* Your Episodes: 3 Sub-chips (New / In Progress / Saved) */}
+          <div className="space-y-3">
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+              {(
+                [
+                  ['new', t.podcasts.filterNew],
+                  ['in_progress', t.podcasts.filterInProgress],
+                  ['saved', t.podcasts.filterSaved],
+                ] as const
+              ).map(([chip, label]) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => setEpisodesChip(chip)}
+                  className={`min-h-[36px] px-3.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors ${
+                    episodesChip === chip
+                      ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.18))] text-[var(--music-accent-strong)] border border-[var(--tl-accent-border,rgba(56,189,248,0.45))]'
+                      : 'bg-[var(--tl-surface-hover,rgba(148,163,184,0.1))] text-[var(--tl-text-secondary,#94a3b8)]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {yourEpisodesList.length === 0 ? (
+              <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] px-1">{t.podcasts.emptyEpisodes}</p>
+            ) : (
+              <div className="space-y-2">
+                {yourEpisodesList.slice(0, 20).map((ep) => {
+                  const parentShow = podcastShows[ep.podcast_id];
+                  const epArt = ep.art?.path || parentShow?.art?.path;
+                  return (
+                    <button
+                      key={ep.episode_id}
+                      type="button"
+                      onClick={() =>
+                        onNavigate({
+                          screen: 'episode',
+                          provider: ep.provider,
+                          id: ep.episode_id,
+                        })
+                      }
+                      className="w-full p-2.5 rounded-xl bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.14))] hover:border-[var(--tl-border-strong,rgba(148,163,184,0.28))] flex items-center gap-3 text-left transition-colors"
+                    >
+                      <div className="w-12 h-12 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
+                        {epArt ? (
+                          <img src={epArt} alt={ep.title} className="w-full h-full object-cover" />
+                        ) : (
+                          <Mic2 size={18} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                          {ep.title}
+                        </p>
+                        <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                          {parentShow?.title || t.discovery.typeLabels.podcast}
+                          {ep.offline_blob_key ? ` · ${t.podcasts.savedOffline}` : ''}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Followed / Indexed Shows Grid */}
+          <div className="space-y-3 pt-2">
+            <h3 className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)]">
+              {Object.keys(podcastSubscriptions).length > 0
+                ? t.podcasts.followedShowsTitle
+                : t.podcasts.catalogShowsTitle}
+            </h3>
+            {followedShows.length === 0 ? (
+              <MusicScreenState variant="empty" title={lt.tabs.podcasts} description={t.podcasts.emptyShows} />
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                {followedShows.map((show) => {
+                  const artSrc = show.art?.path || null;
+                  return (
+                    <button
+                      key={show.podcast_id}
+                      type="button"
+                      onClick={() =>
+                        onNavigate({
+                          screen: 'podcast',
+                          provider: show.provider,
+                          id: show.podcast_id,
+                        })
+                      }
+                      className="p-3 rounded-2xl bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.14))] hover:border-[var(--tl-border-strong,rgba(148,163,184,0.3))] text-left space-y-2 transition-colors"
+                    >
+                      <div className="w-full aspect-square rounded-xl overflow-hidden bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
+                        {artSrc ? (
+                          <img src={artSrc} alt={show.title} className="w-full h-full object-cover" />
+                        ) : (
+                          <Mic2 size={32} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                          {show.title}
+                        </p>
+                        {show.publisher && (
+                          <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                            {show.publisher}
+                          </p>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {/* TAB: OFFLINE */}

@@ -41,6 +41,7 @@ from .music_sources.cover_guard import (
 from .music_sources.local import AudioProbeUnavailable, InvalidAudio, LocalMusicImport, _probe
 from .music_sources.musicbrainz import fetch_release_cover, search_release_editions
 from .music_sources.offline import export_audio, export_mp3
+from .music_sources.podcast_rss import PodcastRssCatalogProvider
 from .music_sources.stream_proxy import (
     ResolvedAudioStream,
     StreamUnavailableError,
@@ -1004,7 +1005,7 @@ def create_music_router(
             headers=_HEADERS,
         )
 
-    # ---- Phase 2 (C2-C3): Catalog v1 & Local Folders Sub-Routers ----
+    # ---- Phase 2 (C2-C3) & Phase 7 (P1): Catalog v1, Podcasts RSS & Local Folders Sub-Routers ----
     active_registry = catalog_registry
     if active_registry is None:
         active_registry = MusicCatalogRegistry()
@@ -1014,6 +1015,7 @@ def create_music_router(
                 playlist_preview_fn=youtube_preview_public,
             )
         )
+        active_registry.register(PodcastRssCatalogProvider(library))
     catalog_engine = MusicCatalogEngine(active_registry, safe_mode_check=safe_mode_enabled)
     router_deps = MusicRouterDeps(
         data=data,

@@ -12,6 +12,7 @@ import {
   Library,
   Link2,
   ListMusic,
+  Mic2,
   PanelLeftClose,
   PanelLeftOpen,
   Pin,
@@ -31,7 +32,7 @@ export interface MusicLibraryRailProps {
   forceCompact?: boolean;
 }
 
-type RailFilter = 'all' | 'playlists' | 'albums' | 'offline';
+type RailFilter = 'all' | 'playlists' | 'albums' | 'podcasts' | 'offline';
 
 export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
   route,
@@ -51,6 +52,8 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
   const pinnedItems = useMusicStore((s) => s.pinnedItems);
   const playlistFolders = useMusicStore((s) => s.playlistFolders);
   const offlineCount = useMusicStore((s) => Object.keys(s.offlineIndex).length);
+  const podcastSubsCount = useMusicStore((s) => Object.keys(s.podcastSubscriptions).length);
+  const podcastEpisodesCount = useMusicStore((s) => Object.keys(s.podcastEpisodes).length);
 
   const [filter, setFilter] = useState<RailFilter>('all');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -119,6 +122,7 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
               [
                 ['playlists', t.rail.filterPlaylists],
                 ['albums', t.rail.filterAlbums],
+                ['podcasts', t.rail.filterPodcasts],
                 ['offline', t.rail.filterOffline],
               ] as const
             ).map(([key, label]) => {
@@ -201,6 +205,34 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
             </div>
           )}
         </button>
+
+        {/* Your Episodes (pinned below Liked Songs when user follows shows or has episodes, §3.1) */}
+        {(podcastSubsCount > 0 || podcastEpisodesCount > 0 || filter === 'podcasts') && (
+          <button
+            type="button"
+            onClick={() => onNavigate({ screen: 'library', tab: 'podcasts' })}
+            title={t.podcasts.yourEpisodes}
+            className={`w-full flex items-center gap-2.5 p-1.5 rounded-xl transition-colors text-left ${
+              route.screen === 'library' && route.tab === 'podcasts'
+                ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
+                : 'hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
+            }`}
+          >
+            <div className="w-11 h-11 rounded-lg shrink-0 bg-emerald-600/25 border border-emerald-500/35 flex items-center justify-center text-emerald-300">
+              <Mic2 size={18} />
+            </div>
+            {!isCompact && (
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                  {t.podcasts.yourEpisodes}
+                </p>
+                <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                  {t.podcasts.episodesCount.replace('{count}', String(podcastEpisodesCount))}
+                </p>
+              </div>
+            )}
+          </button>
+        )}
 
         {/* Offline shortcut when filter === 'offline' or count > 0 */}
         {(offlineCount > 0 || filter === 'offline') && (

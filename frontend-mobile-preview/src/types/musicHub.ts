@@ -324,3 +324,58 @@ export interface LocalMusicFolder {
   last_scan_at: number | null;
   track_count: number;
 }
+
+// ── IDB v3 Podcast Record Contracts (Phase 7 / F3 / P1) ──────────────────────
+
+export interface PodcastShowRecord {
+  podcast_id: string;
+  provider: string;
+  title: string;
+  publisher: string | null;
+  description: string | null;
+  category: string | null;
+  language: string | null;
+  art: Art | null;
+  feed_url?: string | null;
+  updated_at: number;
+}
+
+export interface PodcastEpisodeChapterRecord {
+  start_ms: number;
+  title: string;
+}
+
+export interface PodcastEpisodeRecord {
+  episode_id: string;
+  podcast_id: string;
+  provider: string;
+  title: string;
+  published_at: string | null;
+  duration_ms: number | null;
+  description: string | null;
+  explicit: boolean | null;
+  art: Art | null;
+  chapters: PodcastEpisodeChapterRecord[];
+  can_stream: boolean;
+  can_save_offline: boolean;
+  offline_blob_key?: string | null;
+  offline_byte_size?: number | null;
+  offline_saved_at?: number | null;
+  updated_at: number;
+}
+
+export interface PodcastSubscriptionRecord {
+  podcast_id: string;
+  provider: string;
+  notify_new_episodes: boolean;
+  subscribed_at: number;
+}
+
+export interface PodcastProgressRecord {
+  episode_id: string;
+  podcast_id: string;
+  position_ms: number;
+  duration_ms: number | null;
+  played: boolean;
+  updated_at: number;
+}

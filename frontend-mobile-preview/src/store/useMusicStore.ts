@@ -10,6 +10,7 @@ import {
   clearRecentSearches,
   createUserPlaylist,
   deletePlaylistFolder,
+  deletePodcastSubscription,
   deleteRecentSearch,
   deleteRecommendationFeedback,
   deleteUserPlaylist,
@@ -20,6 +21,10 @@ import {
   listOfflineIndex,
   listPinnedItems,
   listPlaylistFolders,
+  listPodcastEpisodes,
+  listPodcastProgress,
+  listPodcastShows,
+  listPodcastSubscriptions,
   listRecentSearches,
   listRecommendationFeedback,
   listRecordings,
@@ -29,14 +34,20 @@ import {
   listUserPlaylists,
   putEntityAlias,
   putPlaylistFolder,
+  putPodcastEpisodes,
+  putPodcastProgress,
+  putPodcastShow,
+  putPodcastSubscription,
   putRecentSearch,
   putRecommendationFeedback,
   putRecording,
   putRelease,
+  removeOfflinePodcastEpisode,
   removeOfflineTrack,
   reorderUserPlaylist,
   requestPersistentStorageAndEstimate,
   saveCoverAndLinkReleaseOffline,
+  saveOfflinePodcastEpisode,
   saveOfflineTrack,
   toggleLikeTrack,
   togglePinnedItem,
@@ -54,6 +65,10 @@ import type {
   ListeningHistoryRecord,
   PinnedItemRecord,
   PlaylistFolderRecord,
+  PodcastEpisodeRecord,
+  PodcastProgressRecord,
+  PodcastShowRecord,
+  PodcastSubscriptionRecord,
   RecentSearchRecord,
   RecommendationFeedbackRecord,
   SavedAlbumRecord,
@@ -98,6 +113,12 @@ export interface MusicStoreState {
   importLinks: ImportLinkRecord[];
   entityAliases: Record<string, EntityAliasRecord>;
   recommendationFeedback: Record<string, RecommendationFeedbackRecord>;
+
+  // Schema v3 collections (Phase 7 / F3 / P1 — Podcasts RSS)
+  podcastShows: Record<string, PodcastShowRecord>;
+  podcastEpisodes: Record<string, PodcastEpisodeRecord>;
+  podcastSubscriptions: Record<string, PodcastSubscriptionRecord>;
+  podcastProgress: Record<string, PodcastProgressRecord>;
 
   preferredQuality: QualityProfile;
   currentRecordingId: string | null;
@@ -161,6 +182,20 @@ export interface MusicStoreState {
   setRecommendationFeedback: (entityKey: string, action: 'show_less' | 'hide') => Promise<void>;
   clearRecommendationFeedback: (entityKey: string) => Promise<void>;
   clearHistoryAndEvents: () => Promise<void>;
+  // Schema v3 Podcast actions (Phase 7 / F3 / P1)
+  upsertPodcastShowLocal: (show: PodcastShowRecord) => Promise<void>;
+  upsertPodcastEpisodesLocal: (episodes: PodcastEpisodeRecord[]) => Promise<void>;
+  togglePodcastSubscription: (podcastId: string, provider?: string) => Promise<boolean>;
+  togglePodcastNotify: (podcastId: string) => Promise<boolean>;
+  updatePodcastProgress: (
+    episodeId: string,
+    podcastId: string,
+    positionMs: number,
+    durationMs: number | null,
+  ) => Promise<PodcastProgressRecord>;
+  markEpisodePlayed: (episodeId: string, podcastId: string, played: boolean, durationMs?: number | null) => Promise<void>;
+  commitOfflineEpisode: (episode: PodcastEpisodeRecord, audioBlob: StoredAudioBlob) => Promise<PodcastEpisodeRecord>;
+  removeOfflineEpisode: (episodeId: string) => Promise<void>;
   resetSensitiveRamState: () => void;
 }
 
@@ -186,6 +221,11 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
   importLinks: [],
   entityAliases: {},
   recommendationFeedback: {},
+
+  podcastShows: {},
+  podcastEpisodes: {},
+  podcastSubscriptions: {},
+  podcastProgress: {},
 
   preferredQuality: useMusicPreferencesStore.getState().preferredQuality,
   currentRecordingId: null,
@@ -214,6 +254,10 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         imports,
         aliases,
         recFeedback,
+        pShows,
+        pEpisodes,
+        pSubs,
+        pProg,
       ] = await Promise.all([
         listRecordings(),
         listReleases(),
@@ -230,7 +274,23 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         listImportLinks().catch(() => [] as ImportLinkRecord[]),
         listEntityAliases().catch(() => [] as EntityAliasRecord[]),
         listRecommendationFeedback().catch(() => [] as RecommendationFeedbackRecord[]),
+        listPodcastShows().catch(() => [] as PodcastShowRecord[]),
+        listPodcastEpisodes().catch(() => [] as PodcastEpisodeRecord[]),
+        listPodcastSubscriptions().catch(() => [] as PodcastSubscriptionRecord[]),
+        listPodcastProgress().catch(() => [] as PodcastProgressRecord[]),
       ]);
+
+      const podcastShows: Record<string, PodcastShowRecord> = {};
+      for (const ps of pShows) podcastShows[ps.podcast_id] = ps;
+
+      const podcastEpisodes: Record<string, PodcastEpisodeRecord> = {};
+      for (const pe of pEpisodes) podcastEpisodes[pe.episode_id] = pe;
+
+      const podcastSubscriptions: Record<string, PodcastSubscriptionRecord> = {};
+      for (const sub of pSubs) podcastSubscriptions[sub.podcast_id] = sub;
+
+      const podcastProgress: Record<string, PodcastProgressRecord> = {};
+      for (const pr of pProg) podcastProgress[pr.episode_id] = pr;
 
       const savedAlbums: Record<string, SavedAlbumRecord> = {};
       for (const a of sAlbums) savedAlbums[a.album_key] = a;
@@ -305,6 +365,10 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         importLinks: imports,
         entityAliases,
         recommendationFeedback,
+        podcastShows,
+        podcastEpisodes,
+        podcastSubscriptions,
+        podcastProgress,
         storageQuota: quota,
         hydrated: true,
         hydrating: false,
@@ -671,6 +735,119 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     set({ listeningHistory: [] });
   },
 
+  upsertPodcastShowLocal: async (show) => {
+    await putPodcastShow(show);
+    set((s) => ({ podcastShows: { ...s.podcastShows, [show.podcast_id]: show } }));
+  },
+
+  upsertPodcastEpisodesLocal: async (episodes) => {
+    if (episodes.length === 0) return;
+    await putPodcastEpisodes(episodes);
+    set((s) => {
+      const next = { ...s.podcastEpisodes };
+      for (const ep of episodes) {
+        const existing = next[ep.episode_id];
+        next[ep.episode_id] = {
+          ...ep,
+          offline_blob_key: ep.offline_blob_key !== undefined ? ep.offline_blob_key : (existing?.offline_blob_key ?? null),
+          offline_byte_size: ep.offline_byte_size !== undefined ? ep.offline_byte_size : (existing?.offline_byte_size ?? null),
+          offline_saved_at: ep.offline_saved_at !== undefined ? ep.offline_saved_at : (existing?.offline_saved_at ?? null),
+        };
+      }
+      return { podcastEpisodes: next };
+    });
+  },
+
+  togglePodcastSubscription: async (podcastId, provider = 'podcast_rss') => {
+    const existing = get().podcastSubscriptions[podcastId];
+    if (existing) {
+      await deletePodcastSubscription(podcastId);
+      set((s) => {
+        const next = { ...s.podcastSubscriptions };
+        delete next[podcastId];
+        return { podcastSubscriptions: next };
+      });
+      return false;
+    }
+    const rec: PodcastSubscriptionRecord = {
+      podcast_id: podcastId,
+      provider,
+      notify_new_episodes: false,
+      subscribed_at: Date.now(),
+    };
+    await putPodcastSubscription(rec);
+    set((s) => ({ podcastSubscriptions: { ...s.podcastSubscriptions, [podcastId]: rec } }));
+    return true;
+  },
+
+  togglePodcastNotify: async (podcastId) => {
+    const existing = get().podcastSubscriptions[podcastId];
+    const nextRec: PodcastSubscriptionRecord = existing
+      ? { ...existing, notify_new_episodes: !existing.notify_new_episodes }
+      : {
+          podcast_id: podcastId,
+          provider: 'podcast_rss',
+          notify_new_episodes: true,
+          subscribed_at: Date.now(),
+        };
+    await putPodcastSubscription(nextRec);
+    set((s) => ({ podcastSubscriptions: { ...s.podcastSubscriptions, [podcastId]: nextRec } }));
+    return nextRec.notify_new_episodes;
+  },
+
+  updatePodcastProgress: async (episodeId, podcastId, positionMs, durationMs) => {
+    const prev = get().podcastProgress[episodeId];
+    const safePos = Math.max(0, Math.round(positionMs));
+    const autoPlayed = Boolean(durationMs && durationMs > 0 && safePos / durationMs >= 0.95);
+    const rec: PodcastProgressRecord = {
+      episode_id: episodeId,
+      podcast_id: podcastId,
+      position_ms: safePos,
+      duration_ms: durationMs ?? prev?.duration_ms ?? null,
+      played: autoPlayed || Boolean(prev?.played && safePos === (prev?.position_ms ?? 0)),
+      updated_at: Date.now(),
+    };
+    await putPodcastProgress(rec);
+    set((s) => ({ podcastProgress: { ...s.podcastProgress, [episodeId]: rec } }));
+    return rec;
+  },
+
+  markEpisodePlayed: async (episodeId, podcastId, played, durationMs = null) => {
+    const prev = get().podcastProgress[episodeId];
+    const dur = durationMs ?? prev?.duration_ms ?? null;
+    const rec: PodcastProgressRecord = {
+      episode_id: episodeId,
+      podcast_id: podcastId,
+      position_ms: played ? (dur ?? prev?.position_ms ?? 0) : 0,
+      duration_ms: dur,
+      played,
+      updated_at: Date.now(),
+    };
+    await putPodcastProgress(rec);
+    set((s) => ({ podcastProgress: { ...s.podcastProgress, [episodeId]: rec } }));
+  },
+
+  commitOfflineEpisode: async (episode, audioBlob) => {
+    const updated = await saveOfflinePodcastEpisode(episode, audioBlob);
+    const quota = await requestPersistentStorageAndEstimate().catch(() => get().storageQuota);
+    set((s) => ({
+      podcastEpisodes: { ...s.podcastEpisodes, [updated.episode_id]: updated },
+      storageQuota: quota,
+    }));
+    return updated;
+  },
+
+  removeOfflineEpisode: async (episodeId) => {
+    const updated = await removeOfflinePodcastEpisode(episodeId);
+    const quota = await requestPersistentStorageAndEstimate().catch(() => get().storageQuota);
+    if (updated) {
+      set((s) => ({
+        podcastEpisodes: { ...s.podcastEpisodes, [updated.episode_id]: updated },
+        storageQuota: quota,
+      }));
+    }
+  },
+
   resetSensitiveRamState: () => {
     useMusicPreferencesStore.getState().clearPrivateSession();
     set({
@@ -692,6 +869,10 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
       importLinks: [],
       entityAliases: {},
       recommendationFeedback: {},
+      podcastShows: {},
+      podcastEpisodes: {},
+      podcastSubscriptions: {},
+      podcastProgress: {},
       currentRecordingId: null,
       queue: [],
       isPlaying: false,

@@ -6,6 +6,7 @@
 import React, { useRef, useState } from 'react';
 import { AlertTriangle, FileAudio, Link2, Music, Upload } from 'lucide-react';
 import type { MusicImportPreviewResponse } from '../../../../services/musicApi';
+import { isRssFeedUrl } from '../../../../services/musicCatalogApi';
 
 export interface MusicImportWizardProps {
   initialUrl?: string;
@@ -20,6 +21,7 @@ export interface MusicImportWizardProps {
     previewBtn: string;
     providerSpotify: string;
     providerYoutube: string;
+    providerRss?: string;
     partialWindowNotice: string;
     destinationLabel: string;
     alsoSaveOffline: string;
@@ -55,7 +57,9 @@ export const MusicImportWizard: React.FC<MusicImportWizardProps> = ({
     ? labels.providerSpotify
     : /youtube\.com|youtu\.be/i.test(urlInput)
       ? labels.providerYoutube
-      : null;
+      : isRssFeedUrl(urlInput)
+        ? (labels.providerRss || 'Podcast RSS')
+        : null;
 
   const estimatedMb = preview ? Math.max(1, Math.round((preview.items.length || 1) * 6.5)) : 0;
 

@@ -729,6 +729,16 @@ class MusicCatalogRegistry:
                 seen[pid] = prov.descriptor
         return list(seen.values())
 
+    def list_search_providers(self, flt: Filter) -> list[Any]:
+        seen: OrderedDict[str, Any] = OrderedDict()
+        for pid, prov in self._providers.items():
+            if "search" in prov.descriptor.operations and flt in prov.descriptor.filters:
+                seen[pid] = prov
+        for pid, prov in self._podcast_providers.items():
+            if pid not in seen and "search" in prov.descriptor.operations and flt in prov.descriptor.filters:
+                seen[pid] = prov
+        return list(seen.values())
+
 
 # ── Main Catalog Engine ───────────────────────────────────────────────────────
 
@@ -1284,6 +1294,160 @@ class MusicCatalogEngine:
                 freshness=res.freshness,
             )
         return res
+
+    async def search_aggregated(self, ctx: Ctx, q: str, filter: Filter, page: PageSpec) -> Result[Search]:
+        """Aggregated search across all registered providers supporting `search` + `filter` (Phase 7 / P1)."""
+        self._assert_not_safe_mode()
+        q_clean = (q or "").strip()
+        if not q_clean or len(q_clean) > 160:
+            raise CatalogInvalidArgumentError("catalog_invalid_argument")
+
+        p_hash = _params_hash("aggregated", ctx.locale, ctx.market, q_clean.casefold(), filter, page.limit)
+
+        if page.cursor:
+            rec = self.cache.resolve_cursor(
+                page.cursor,
+                op="search_aggregated",
+                section="search",
+                scope=ctx.scope,
+                params_hash=p_hash,
+            )
+            snap = self.cache.get_snapshot_for_cursor(rec.snapshot_key)
+            if snap is None:
+                raise CatalogCursorExpiredError("catalog_cursor_expired")
+            base_items, origin_more, base_res = snap
+            items, next_cur, partial, issues = self._paginate_window(
+                full_items=base_items,
+                origin_has_more=origin_more,
+                window_cap=WINDOW_CAP_SEARCH,
+                offset=rec.offset,
+                limit=page.limit,
+                snapshot_key=rec.snapshot_key,
+                op="search_aggregated",
+                section="search",
+                scope=ctx.scope,
+                params_h=p_hash,
+            )
+            return Result[Search](
+                schema_version=1,
+                data=Search(items=items, next_cursor=next_cur),
+                partial=base_res.partial or partial,
+                issues=list(base_res.issues) + issues,
+                fetched_at=base_res.fetched_at,
+                freshness=base_res.freshness,
+            )
+
+        targets = self.registry.list_search_providers(filter)
+        if not targets:
+            return Result[Search](
+                schema_version=1,
+                data=Search(items=[], next_cursor=None),
+                partial=False,
+                issues=[],
+                fetched_at=utc_rfc3339_now(),
+                freshness="fresh",
+            )
+
+        sub_page = PageSpec(limit=min(50, max(page.limit, 20)), cursor=None)
+        raw_results = await asyncio.gather(
+            *(self.search(prov.descriptor.provider, ctx, q_clean, filter, sub_page) for prov in targets),
+            return_exceptions=True,
+        )
+
+        self._assert_not_safe_mode()
+
+        buckets: list[list[Any]] = []
+        issues: list[Issue] = []
+        partial = False
+        origin_more = False
+        any_stale = False
+        first_error: CatalogError | None = None
+        succeeded = 0
+
+        for prov, outcome in zip(targets, raw_results):
+            pid = prov.descriptor.provider
+            if isinstance(outcome, CatalogSafeModeError):
+                raise outcome
+            if isinstance(outcome, CatalogError):
+                if first_error is None:
+                    first_error = outcome
+                partial = True
+                issues.append(Issue(section=pid, code=outcome.detail, retryable=outcome.retryable))
+                continue
+            if isinstance(outcome, Exception):
+                err = CatalogProviderUnavailableError("catalog_provider_unavailable")
+                if first_error is None:
+                    first_error = err
+                partial = True
+                issues.append(Issue(section=pid, code=err.detail, retryable=True))
+                continue
+            succeeded += 1
+            if outcome.partial:
+                partial = True
+            if outcome.freshness == "stale":
+                any_stale = True
+            if outcome.data.next_cursor is not None:
+                origin_more = True
+            issues.extend(outcome.issues)
+            filtered = [it for it in outcome.data.items if _matches_search_filter(it, filter)]
+            if filtered:
+                buckets.append(filtered)
+
+        if succeeded == 0 and first_error is not None:
+            raise first_error
+
+        # Interleave round-robin across providers while deduplicating by full Ref key
+        interleaved: list[Any] = []
+        seen_keys: set[tuple[str, str, str]] = set()
+        max_len = max((len(b) for b in buckets), default=0)
+        for idx in range(max_len):
+            for bucket in buckets:
+                if idx >= len(bucket):
+                    continue
+                item = bucket[idx]
+                key = item.ref.key()
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                interleaved.append(item)
+
+        base_res = Result[Search](
+            schema_version=1,
+            data=Search(items=interleaved, next_cursor=None),
+            partial=partial,
+            issues=issues,
+            fetched_at=utc_rfc3339_now(),
+            freshness="stale" if any_stale else "fresh",
+        )
+
+        if len(interleaved) > page.limit or len(interleaved) > WINDOW_CAP_SEARCH:
+            snap_key = f"win|search_agg|{ctx.scope}|{p_hash}"
+            self.cache.put_snapshot(
+                snap_key,
+                (interleaved, origin_more, base_res),
+                ttl_s=OP_TTL_SECONDS["search"],
+            )
+            items, next_cur, win_partial, win_issues = self._paginate_window(
+                full_items=interleaved,
+                origin_has_more=origin_more,
+                window_cap=WINDOW_CAP_SEARCH,
+                offset=0,
+                limit=page.limit,
+                snapshot_key=snap_key,
+                op="search_aggregated",
+                section="search",
+                scope=ctx.scope,
+                params_h=p_hash,
+            )
+            return Result[Search](
+                schema_version=1,
+                data=Search(items=items, next_cursor=next_cur),
+                partial=base_res.partial or win_partial,
+                issues=list(base_res.issues) + win_issues,
+                fetched_at=base_res.fetched_at,
+                freshness=base_res.freshness,
+            )
+        return base_res
 
     async def artist(self, provider_id: str, ctx: Ctx, id: str, page: PageSpec) -> Result[ArtistDetail]:
         prov = self.registry.get(provider_id)

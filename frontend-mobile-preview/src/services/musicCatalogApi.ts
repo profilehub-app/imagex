@@ -12,6 +12,7 @@ import type {
   AlbumDetail,
   ArtistDetail,
   ArtistSection,
+  Episode,
   Feed,
   Filter,
   Item,
@@ -19,6 +20,7 @@ import type {
   Page,
   Playlist,
   PlaylistDetail,
+  PodcastDetail,
   ProvidersData,
   Radio,
   Result,
@@ -280,6 +282,18 @@ export function searchCatalog(
   );
 }
 
+export function searchCatalogAggregated(
+  query: string,
+  filter: Filter = 'all',
+  opts?: CatalogQueryOptions,
+): Promise<Result<Search>> {
+  return catalogGet<Search>(
+    'search',
+    `/search${buildQuery(opts, { q: query, filter })}`,
+    { ...opts, allowPersistentSnapshot: false },
+  );
+}
+
 export function getCatalogArtist(
   provider: string,
   artistId: string,
@@ -437,4 +451,113 @@ export async function exportCatalogSong(
       ? plainMatch[1]
       : `${songId}.m4a`;
   return { blob: await res.blob(), filename };
+}
+
+// ── Phase 7 (F3 / P1): Podcasts RSS API ──────────────────────────────────────
+
+export function isRssFeedUrl(raw: string): boolean {
+  const s = (raw || '').trim();
+  if (!/^https:\/\/[^\s]+$/i.test(s)) return false;
+  if (/open\.spotify\.com|spotify\.link|spoti\.fi|music\.youtube\.com|youtube\.com|youtu\.be/i.test(s)) {
+    return false;
+  }
+  return /(\.rss|\.xml|\/feed\/?|\/rss\/?|feeds\.|anchor\.fm\/s\/|megaphone\.fm|simplecast\.com|omny\.fm|libsyn\.com|podbean\.com|transistor\.fm|buzzsprout\.com|captivate\.fm)/i.test(
+    s,
+  );
+}
+
+export async function addPodcastFeed(feedUrl: string): Promise<Result<PodcastDetail>> {
+  if (isMusicCatalogCacheSafeModeLocked()) {
+    throw new MusicCatalogApiError(403, 'music_unclassified_in_safe_mode');
+  }
+  const res = await fetch(`${CATALOG_BASE}/podcasts/feeds`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'X-ImageX-Device-Id': getOrCreateMusicDeviceId(),
+    },
+    body: JSON.stringify({ feed_url: feedUrl.trim() }),
+  });
+  if (!res.ok) {
+    let body: unknown = null;
+    try {
+      body = await res.json();
+    } catch {
+      body = null;
+    }
+    throw new MusicCatalogApiError(res.status, decodeCatalogErrorDetail(body, res.status));
+  }
+  return (await res.json()) as Result<PodcastDetail>;
+}
+
+export function getCatalogPodcast(
+  provider: string,
+  podcastId: string,
+  opts?: CatalogQueryOptions,
+): Promise<Result<PodcastDetail>> {
+  return catalogGet<PodcastDetail>(
+    'podcast',
+    `/${encodeURIComponent(provider)}/podcasts/${encodeURIComponent(podcastId)}${buildQuery(opts)}`,
+    opts,
+  );
+}
+
+export function getCatalogEpisode(
+  provider: string,
+  episodeId: string,
+  opts?: CatalogQueryOptions,
+): Promise<Result<Episode>> {
+  return catalogGet<Episode>(
+    'episode',
+    `/${encodeURIComponent(provider)}/episodes/${encodeURIComponent(episodeId)}${buildQuery(opts)}`,
+    opts,
+  );
+}
+
+export function getCatalogEpisodeActions(
+  provider: string,
+  episodeId: string,
+  opts?: CatalogQueryOptions,
+): Promise<Result<MediaAccess>> {
+  return catalogGet<MediaAccess>(
+    'actions',
+    `/${encodeURIComponent(provider)}/episodes/${encodeURIComponent(episodeId)}/actions`,
+    { ...opts, allowPersistentSnapshot: false },
+  );
+}
+
+export function getEpisodeStreamUrl(provider: string, episodeId: string): string {
+  return `${CATALOG_BASE}/${encodeURIComponent(provider)}/episodes/${encodeURIComponent(episodeId)}/stream`;
+}
+
+export function getEpisodeOfflineUrl(provider: string, episodeId: string): string {
+  return `${CATALOG_BASE}/${encodeURIComponent(provider)}/episodes/${encodeURIComponent(episodeId)}/offline`;
+}
+
+export async function fetchEpisodeOfflineBlob(
+  provider: string,
+  episodeId: string,
+): Promise<{ blob: Blob; mimeType: string; byteSize: number }> {
+  if (isMusicCatalogCacheSafeModeLocked()) {
+    throw new MusicCatalogApiError(403, 'music_unclassified_in_safe_mode');
+  }
+  const res = await fetch(getEpisodeOfflineUrl(provider, episodeId), {
+    method: 'GET',
+    credentials: 'same-origin',
+    headers: { 'X-ImageX-Device-Id': getOrCreateMusicDeviceId() },
+  });
+  if (!res.ok) {
+    let body: unknown = null;
+    try {
+      body = await res.json();
+    } catch {
+      body = null;
+    }
+    throw new MusicCatalogApiError(res.status, decodeCatalogErrorDetail(body, res.status));
+  }
+  const blob = await res.blob();
+  const mimeType = (res.headers.get('content-type') || blob.type || 'audio/mpeg').split(';')[0].trim();
+  return { blob, mimeType, byteSize: blob.size };
 }

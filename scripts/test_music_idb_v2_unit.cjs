@@ -18,7 +18,7 @@ const storeSrc = fs.readFileSync(STORE_PATH, 'utf8');
 
 // 1. DB name MUST remain 'imagex_music_offline_v1' while version evolves to 2
 assert.ok(idbSrc.includes("export const MUSIC_OFFLINE_DB_NAME = 'imagex_music_offline_v1';"));
-assert.ok(idbSrc.includes('export const MUSIC_OFFLINE_DB_VERSION = 2;'));
+assert.match(idbSrc, /export const MUSIC_OFFLINE_DB_VERSION = ([2-9]|\d{2,});/);
 
 // 2. All 11 v2 stores present
 const v2Stores = [

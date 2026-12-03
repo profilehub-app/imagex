@@ -24,6 +24,7 @@ import {
 } from '../../../../services/musicApi';
 import { parsePlaylistText } from '../../../../services/musicPlaylistParser';
 import { putImportLink } from '../../../../services/musicOfflineDb';
+import { addPodcastFeed, isRssFeedUrl, MusicCatalogApiError } from '../../../../services/musicCatalogApi';
 import { MusicImportWizard } from '../parts/MusicImportWizard';
 import { MusicImportReport } from '../parts/MusicImportReport';
 import { MusicMatchReview } from '../parts/MusicMatchReview';
@@ -49,6 +50,10 @@ export const MusicImports: React.FC<MusicImportsProps> = ({
   const createPlaylist = useMusicStore((s) => s.createPlaylist);
   const upsertRecordingLocal = useMusicStore((s) => s.upsertRecordingLocal);
   const addToPlaylist = useMusicStore((s) => s.addToPlaylist);
+  const upsertPodcastShowLocal = useMusicStore((s) => s.upsertPodcastShowLocal);
+  const upsertPodcastEpisodesLocal = useMusicStore((s) => s.upsertPodcastEpisodesLocal);
+  const togglePodcastSubscription = useMusicStore((s) => s.togglePodcastSubscription);
+  const podcastSubscriptions = useMusicStore((s) => s.podcastSubscriptions);
 
   const [preview, setPreview] = useState<MusicImportPreviewResponse | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
@@ -65,9 +70,56 @@ export const MusicImports: React.FC<MusicImportsProps> = ({
     setPreview(null);
     setLastPreviewUrl(url);
     try {
+      // Auto-detected public Podcast RSS feed -> index directly & open Podcast screen (Phase 7 / P1)
+      if (isRssFeedUrl(url)) {
+        const res = await addPodcastFeed(url);
+        const p = res.data.show;
+        await upsertPodcastShowLocal({
+          podcast_id: p.ref.id,
+          provider: p.ref.provider,
+          title: p.title,
+          publisher: p.publisher,
+          description: p.description,
+          category: p.category,
+          language: p.language,
+          art: p.art,
+          feed_url: url.trim(),
+          updated_at: Date.now(),
+        });
+        await upsertPodcastEpisodesLocal(
+          res.data.episodes.items.map((ep) => ({
+            episode_id: ep.ref.id,
+            podcast_id: p.ref.id,
+            provider: ep.ref.provider,
+            title: ep.title,
+            published_at: ep.published_at,
+            duration_ms: ep.duration_ms,
+            description: ep.description,
+            explicit: ep.explicit,
+            art: ep.art,
+            chapters: ep.chapters,
+            can_stream: ep.can_stream,
+            can_save_offline: ep.can_save_offline,
+            updated_at: Date.now(),
+          })),
+        );
+        if (!podcastSubscriptions[p.ref.id]) {
+          await togglePodcastSubscription(p.ref.id, p.ref.provider);
+        }
+        onNavigate({ screen: 'podcast', provider: p.ref.provider, id: p.ref.id });
+        return;
+      }
       const res = await previewMusicImportApi(url);
       setPreview(res);
     } catch (err) {
+      if (err instanceof MusicCatalogApiError) {
+        if (err.requiresLanPairing) {
+          onLanAuthRequired?.();
+        } else {
+          setErrorMsg(t.podcasts.rssErrorInvalid);
+        }
+        return;
+      }
       const msg = err instanceof Error ? err.message : '';
       if (msg.includes('401') || msg.includes('lan_token_required')) {
         onLanAuthRequired?.();
@@ -221,6 +273,7 @@ export const MusicImports: React.FC<MusicImportsProps> = ({
           previewBtn: it.previewBtn,
           providerSpotify: it.providerSpotify,
           providerYoutube: it.providerYoutube,
+          providerRss: it.providerRss,
           partialWindowNotice: it.partialWindowNotice,
           destinationLabel: it.destinationLabel,
           alsoSaveOffline: it.alsoSaveOffline,

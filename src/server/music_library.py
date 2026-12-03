@@ -30,7 +30,7 @@ _SOURCE_IDS = {
     "youtube": re.compile(r"[A-Za-z0-9_-]{11}"),
 }
 _APPLICATION_ID = 0x49584D55  # IXMU
-CURRENT_SCHEMA_VERSION = 3
+CURRENT_SCHEMA_VERSION = 4
 _TEXT_FIELDS = ("title", "artist", "album", "album_artist", "genre", "release_date")
 _V2_FIELDS = ("album_artist", "genre", "release_date", "lyrics")
 _METADATA = ("title", "artist", "album", "disc_number", "track_number", "duration_ms", *_V2_FIELDS)
@@ -142,6 +142,44 @@ CREATE TABLE IF NOT EXISTS local_music_folders (
   track_count INTEGER NOT NULL DEFAULT 0
 );
 """
+_V4_SCHEMA = """
+CREATE TABLE IF NOT EXISTS podcast_feeds (
+  feed_id TEXT PRIMARY KEY,
+  feed_url TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  publisher TEXT,
+  description TEXT,
+  category TEXT,
+  language TEXT,
+  art_url TEXT,
+  art_id TEXT,
+  etag TEXT,
+  last_modified TEXT,
+  last_fetched_at REAL,
+  is_seed INTEGER NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL DEFAULT 0,
+  updated_at REAL NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS podcast_episodes (
+  episode_id TEXT PRIMARY KEY,
+  feed_id TEXT NOT NULL REFERENCES podcast_feeds(feed_id) ON DELETE CASCADE,
+  guid TEXT NOT NULL,
+  title TEXT NOT NULL,
+  published_at TEXT,
+  duration_ms INTEGER,
+  description TEXT,
+  explicit INTEGER,
+  enclosure_url TEXT NOT NULL,
+  enclosure_mime TEXT,
+  enclosure_bytes INTEGER,
+  chapters_json TEXT NOT NULL DEFAULT '[]',
+  art_url TEXT,
+  art_id TEXT,
+  updated_at REAL NOT NULL DEFAULT 0,
+  UNIQUE(feed_id, guid)
+);
+CREATE INDEX IF NOT EXISTS idx_podcast_episodes_feed_pub ON podcast_episodes(feed_id, published_at DESC);
+"""
 
 
 def _metadata(values: dict, *, partial: bool = False) -> dict:
@@ -237,6 +275,12 @@ class MusicLibrary:
                         db.execute(statement)
                 version = 3
                 db.execute("PRAGMA user_version = 3")
+            if version == 3:
+                for statement in _V4_SCHEMA.strip().split(";"):
+                    if statement.strip():
+                        db.execute(statement)
+                version = 4
+                db.execute("PRAGMA user_version = 4")
             elif version != CURRENT_SCHEMA_VERSION:
                 raise ValueError(f"Unsupported music library schema: {version}")
 
@@ -775,3 +819,256 @@ class MusicLibrary:
         with self._transaction() as db:
             cur = db.execute("DELETE FROM local_music_folders WHERE folder_id = ?", (folder_id,))
             return cur.rowcount > 0
+
+    # ---- Schema v4: Podcasts RSS Feeds & Episodes (Phase 7 / F3 / P1) ----
+
+    def upsert_podcast_feed(
+        self,
+        *,
+        feed_id: str,
+        feed_url: str,
+        title: str,
+        publisher: str | None = None,
+        description: str | None = None,
+        category: str | None = None,
+        language: str | None = None,
+        art_url: str | None = None,
+        art_id: str | None = None,
+        etag: str | None = None,
+        last_modified: str | None = None,
+        last_fetched_at: float | None = None,
+        is_seed: bool = False,
+    ) -> dict:
+        now = time()
+        with self._transaction() as db:
+            existing = db.execute(
+                "SELECT feed_id, created_at, is_seed FROM podcast_feeds WHERE feed_id = ? OR feed_url = ?",
+                (feed_id, feed_url),
+            ).fetchone()
+            target_id = existing["feed_id"] if existing is not None else feed_id
+            created = existing["created_at"] if existing is not None else now
+            seed_flag = int(bool(is_seed) or (bool(existing["is_seed"]) if existing is not None else False))
+            if existing is not None:
+                db.execute(
+                    """UPDATE podcast_feeds
+                       SET feed_url = ?, title = ?, publisher = ?, description = ?, category = ?,
+                           language = ?, art_url = ?, art_id = ?, etag = ?, last_modified = ?,
+                           last_fetched_at = ?, is_seed = ?, updated_at = ?
+                       WHERE feed_id = ?""",
+                    (
+                        feed_url,
+                        title.strip()[:300],
+                        (publisher or "").strip()[:200] or None,
+                        (description or "").strip()[:4000] or None,
+                        (category or "").strip()[:120] or None,
+                        (language or "").strip()[:32] or None,
+                        art_url,
+                        art_id,
+                        etag,
+                        last_modified,
+                        last_fetched_at,
+                        seed_flag,
+                        now,
+                        target_id,
+                    ),
+                )
+            else:
+                db.execute(
+                    """INSERT INTO podcast_feeds
+                       (feed_id, feed_url, title, publisher, description, category, language,
+                        art_url, art_id, etag, last_modified, last_fetched_at, is_seed, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        target_id,
+                        feed_url,
+                        title.strip()[:300],
+                        (publisher or "").strip()[:200] or None,
+                        (description or "").strip()[:4000] or None,
+                        (category or "").strip()[:120] or None,
+                        (language or "").strip()[:32] or None,
+                        art_url,
+                        art_id,
+                        etag,
+                        last_modified,
+                        last_fetched_at,
+                        seed_flag,
+                        created,
+                        now,
+                    ),
+                )
+            row = db.execute("SELECT * FROM podcast_feeds WHERE feed_id = ?", (target_id,)).fetchone()
+            return dict(row)
+
+    def touch_podcast_feed_headers(
+        self,
+        feed_id: str,
+        *,
+        etag: str | None = None,
+        last_modified: str | None = None,
+        last_fetched_at: float | None = None,
+    ) -> dict | None:
+        now = time()
+        with self._transaction() as db:
+            row = db.execute("SELECT * FROM podcast_feeds WHERE feed_id = ?", (feed_id,)).fetchone()
+            if row is None:
+                return None
+            db.execute(
+                """UPDATE podcast_feeds
+                   SET etag = ?, last_modified = ?, last_fetched_at = ?, updated_at = ?
+                   WHERE feed_id = ?""",
+                (
+                    etag if etag is not None else row["etag"],
+                    last_modified if last_modified is not None else row["last_modified"],
+                    last_fetched_at if last_fetched_at is not None else now,
+                    now,
+                    feed_id,
+                ),
+            )
+            updated = db.execute("SELECT * FROM podcast_feeds WHERE feed_id = ?", (feed_id,)).fetchone()
+            return dict(updated) if updated else None
+
+    def get_podcast_feed(self, feed_id: str) -> dict | None:
+        with self._transaction(write=False) as db:
+            row = db.execute("SELECT * FROM podcast_feeds WHERE feed_id = ?", (feed_id,)).fetchone()
+            return dict(row) if row is not None else None
+
+    def get_podcast_feed_by_url(self, feed_url: str) -> dict | None:
+        with self._transaction(write=False) as db:
+            row = db.execute("SELECT * FROM podcast_feeds WHERE feed_url = ?", (feed_url,)).fetchone()
+            return dict(row) if row is not None else None
+
+    def list_podcast_feeds(self) -> list[dict]:
+        with self._transaction(write=False) as db:
+            rows = db.execute(
+                "SELECT * FROM podcast_feeds ORDER BY updated_at DESC, title ASC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def upsert_podcast_episodes(self, feed_id: str, episodes: list[dict]) -> list[dict]:
+        """Upsert episodes keyed by (feed_id, guid).
+
+        Preserves stable `episode_id` even if the enclosure URL changes for an existing GUID.
+        """
+        now = time()
+        saved: list[dict] = []
+        with self._transaction() as db:
+            for ep in episodes:
+                guid = str(ep["guid"]).strip()
+                existing = db.execute(
+                    "SELECT episode_id FROM podcast_episodes WHERE feed_id = ? AND guid = ?",
+                    (feed_id, guid),
+                ).fetchone()
+                ep_id = existing["episode_id"] if existing is not None else str(ep["episode_id"])
+                explicit_val = ep.get("explicit")
+                explicit_int = None if explicit_val is None else (1 if explicit_val else 0)
+                chapters_json = json.dumps(ep.get("chapters") or [], ensure_ascii=False)
+                if existing is not None:
+                    db.execute(
+                        """UPDATE podcast_episodes
+                           SET title = ?, published_at = ?, duration_ms = ?, description = ?,
+                               explicit = ?, enclosure_url = ?, enclosure_mime = ?, enclosure_bytes = ?,
+                               chapters_json = ?, art_url = ?, art_id = ?, updated_at = ?
+                           WHERE episode_id = ?""",
+                        (
+                            str(ep["title"]).strip()[:300],
+                            ep.get("published_at"),
+                            ep.get("duration_ms"),
+                            (ep.get("description") or "").strip()[:8000] or None,
+                            explicit_int,
+                            str(ep["enclosure_url"]).strip(),
+                            ep.get("enclosure_mime"),
+                            ep.get("enclosure_bytes"),
+                            chapters_json,
+                            ep.get("art_url"),
+                            ep.get("art_id"),
+                            now,
+                            ep_id,
+                        ),
+                    )
+                else:
+                    db.execute(
+                        """INSERT INTO podcast_episodes
+                           (episode_id, feed_id, guid, title, published_at, duration_ms, description,
+                            explicit, enclosure_url, enclosure_mime, enclosure_bytes, chapters_json,
+                            art_url, art_id, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            ep_id,
+                            feed_id,
+                            guid,
+                            str(ep["title"]).strip()[:300],
+                            ep.get("published_at"),
+                            ep.get("duration_ms"),
+                            (ep.get("description") or "").strip()[:8000] or None,
+                            explicit_int,
+                            str(ep["enclosure_url"]).strip(),
+                            ep.get("enclosure_mime"),
+                            ep.get("enclosure_bytes"),
+                            chapters_json,
+                            ep.get("art_url"),
+                            ep.get("art_id"),
+                            now,
+                        ),
+                    )
+                row = db.execute("SELECT * FROM podcast_episodes WHERE episode_id = ?", (ep_id,)).fetchone()
+                if row is not None:
+                    saved.append(dict(row))
+        return saved
+
+    def get_podcast_episode(self, episode_id: str) -> dict | None:
+        with self._transaction(write=False) as db:
+            row = db.execute("SELECT * FROM podcast_episodes WHERE episode_id = ?", (episode_id,)).fetchone()
+            return dict(row) if row is not None else None
+
+    def list_podcast_episodes(self, feed_id: str, *, limit: int = 200, offset: int = 0) -> list[dict]:
+        with self._transaction(write=False) as db:
+            rows = db.execute(
+                """SELECT * FROM podcast_episodes
+                   WHERE feed_id = ?
+                   ORDER BY COALESCE(published_at, '') DESC, updated_at DESC, episode_id ASC
+                   LIMIT ? OFFSET ?""",
+                (feed_id, int(limit), int(offset)),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def search_podcasts_and_episodes(
+        self,
+        query: str,
+        *,
+        include_podcasts: bool = True,
+        include_episodes: bool = True,
+        limit: int = 50,
+    ) -> tuple[list[dict], list[dict]]:
+        tokens = [t for t in re.split(r"\s+", (query or "").strip().lower()) if t]
+        if not tokens:
+            return [], []
+        podcasts: list[dict] = []
+        episodes: list[dict] = []
+        with self._transaction(write=False) as db:
+            if include_podcasts:
+                all_feeds = db.execute("SELECT * FROM podcast_feeds ORDER BY updated_at DESC").fetchall()
+                for row in all_feeds:
+                    hay = " ".join(
+                        str(row[col] or "") for col in ("title", "publisher", "description", "category")
+                    ).lower()
+                    if all(tok in hay for tok in tokens):
+                        podcasts.append(dict(row))
+                        if len(podcasts) >= limit:
+                            break
+            if include_episodes:
+                all_eps = db.execute(
+                    """SELECT e.*, f.title AS feed_title, f.publisher AS feed_publisher
+                       FROM podcast_episodes e
+                       JOIN podcast_feeds f ON f.feed_id = e.feed_id
+                       ORDER BY COALESCE(e.published_at, '') DESC, e.updated_at DESC"""
+                ).fetchall()
+                for row in all_eps:
+                    hay = " ".join(
+                        str(row[col] or "")
+                        for col in ("title", "description", "feed_title", "feed_publisher")
+                    ).lower()
+                    if all(tok in hay for tok in tokens):
+                        episodes.append(dict(row))
+                        if len(episodes) >= limit:
+                            break
+        return podcasts, episodes

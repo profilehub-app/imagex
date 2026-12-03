@@ -25,6 +25,10 @@ import type {
   ListeningHistoryRecord,
   PinnedItemRecord,
   PlaylistFolderRecord,
+  PodcastEpisodeRecord,
+  PodcastProgressRecord,
+  PodcastShowRecord,
+  PodcastSubscriptionRecord,
   RecentSearchRecord,
   RecommendationFeedbackRecord,
   SavedAlbumRecord,
@@ -32,7 +36,7 @@ import type {
 } from '../types/musicHub';
 
 export const MUSIC_OFFLINE_DB_NAME = 'imagex_music_offline_v1';
-export const MUSIC_OFFLINE_DB_VERSION = 2;
+export const MUSIC_OFFLINE_DB_VERSION = 3;
 
 export const STORE_NAMES = {
   recordings: 'recordings',
@@ -54,6 +58,11 @@ export const STORE_NAMES = {
   import_links: 'import_links',
   entity_aliases: 'entity_aliases',
   recommendation_feedback: 'recommendation_feedback',
+  // Schema v3 stores (Phase 7 / F3 / P1)
+  podcast_shows: 'podcast_shows',
+  podcast_episodes: 'podcast_episodes',
+  podcast_subscriptions: 'podcast_subscriptions',
+  podcast_progress: 'podcast_progress',
 } as const;
 
 export type MusicStoreName = (typeof STORE_NAMES)[keyof typeof STORE_NAMES];
@@ -275,6 +284,25 @@ export function openMusicOfflineDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_NAMES.recommendation_feedback)) {
         const s = db.createObjectStore(STORE_NAMES.recommendation_feedback, { keyPath: 'entity_key' });
+        s.createIndex('by_updated_at', 'updated_at', { unique: false });
+      }
+      // Additive v3 stores (F3 / P1 — Podcasts RSS)
+      if (!db.objectStoreNames.contains(STORE_NAMES.podcast_shows)) {
+        const s = db.createObjectStore(STORE_NAMES.podcast_shows, { keyPath: 'podcast_id' });
+        s.createIndex('by_updated_at', 'updated_at', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_NAMES.podcast_episodes)) {
+        const s = db.createObjectStore(STORE_NAMES.podcast_episodes, { keyPath: 'episode_id' });
+        s.createIndex('by_podcast_id', 'podcast_id', { unique: false });
+        s.createIndex('by_published_at', 'published_at', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_NAMES.podcast_subscriptions)) {
+        const s = db.createObjectStore(STORE_NAMES.podcast_subscriptions, { keyPath: 'podcast_id' });
+        s.createIndex('by_subscribed_at', 'subscribed_at', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_NAMES.podcast_progress)) {
+        const s = db.createObjectStore(STORE_NAMES.podcast_progress, { keyPath: 'episode_id' });
+        s.createIndex('by_podcast_id', 'podcast_id', { unique: false });
         s.createIndex('by_updated_at', 'updated_at', { unique: false });
       }
     };
@@ -759,6 +787,128 @@ export async function listRecommendationFeedback(): Promise<RecommendationFeedba
   const db = await openMusicOfflineDb();
   const tx = db.transaction(STORE_NAMES.recommendation_feedback, 'readonly');
   return reqToPromise(tx.objectStore(STORE_NAMES.recommendation_feedback).getAll());
+}
+
+// ── Schema v3 Podcast CRUD Helpers (STRICTLY ABOVE removeOfflineTrack!) ───────
+
+export async function putPodcastShow(record: PodcastShowRecord): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.podcast_shows, 'readwrite');
+  tx.objectStore(STORE_NAMES.podcast_shows).put(record);
+  await txDone(tx);
+}
+
+export async function listPodcastShows(): Promise<PodcastShowRecord[]> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.podcast_shows, 'readonly');
+  return reqToPromise(tx.objectStore(STORE_NAMES.podcast_shows).getAll());
+}
+
+export async function putPodcastEpisodes(records: PodcastEpisodeRecord[]): Promise<void> {
+  if (records.length === 0) return;
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.podcast_episodes, 'readwrite');
+  const store = tx.objectStore(STORE_NAMES.podcast_episodes);
+  for (const rec of records) {
+    const existing: PodcastEpisodeRecord | undefined = await reqToPromise(store.get(rec.episode_id));
+    store.put({
+      ...rec,
+      offline_blob_key: rec.offline_blob_key !== undefined ? rec.offline_blob_key : (existing?.offline_blob_key ?? null),
+      offline_byte_size: rec.offline_byte_size !== undefined ? rec.offline_byte_size : (existing?.offline_byte_size ?? null),
+      offline_saved_at: rec.offline_saved_at !== undefined ? rec.offline_saved_at : (existing?.offline_saved_at ?? null),
+    });
+  }
+  await txDone(tx);
+}
+
+export async function listPodcastEpisodes(): Promise<PodcastEpisodeRecord[]> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.podcast_episodes, 'readonly');
+  return reqToPromise(tx.objectStore(STORE_NAMES.podcast_episodes).getAll());
+}
+
+export async function saveOfflinePodcastEpisode(
+  episode: PodcastEpisodeRecord,
+  audioBlob: StoredAudioBlob,
+): Promise<PodcastEpisodeRecord> {
+  const audioBuffer = await audioBlob.blob.arrayBuffer();
+  const rawAudio: RawStoredAudioRecord = {
+    blob_key: audioBlob.blob_key,
+    data: audioBuffer,
+    mime_type: audioBlob.mime_type,
+    byte_size: audioBlob.byte_size,
+    sha256: audioBlob.sha256,
+  };
+  const updated: PodcastEpisodeRecord = {
+    ...episode,
+    offline_blob_key: audioBlob.blob_key,
+    offline_byte_size: audioBlob.byte_size,
+    offline_saved_at: Date.now(),
+    updated_at: Date.now(),
+  };
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction([STORE_NAMES.audio_blobs, STORE_NAMES.podcast_episodes], 'readwrite');
+  tx.objectStore(STORE_NAMES.audio_blobs).put(rawAudio);
+  tx.objectStore(STORE_NAMES.podcast_episodes).put(updated);
+  await txDone(tx);
+  return updated;
+}
+
+export async function removeOfflinePodcastEpisode(episodeId: string): Promise<PodcastEpisodeRecord | null> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction([STORE_NAMES.audio_blobs, STORE_NAMES.podcast_episodes], 'readwrite');
+  const epStore = tx.objectStore(STORE_NAMES.podcast_episodes);
+  const existing: PodcastEpisodeRecord | undefined = await reqToPromise(epStore.get(episodeId));
+  if (!existing) {
+    await txDone(tx);
+    return null;
+  }
+  if (existing.offline_blob_key) {
+    tx.objectStore(STORE_NAMES.audio_blobs).delete(existing.offline_blob_key);
+  }
+  const updated: PodcastEpisodeRecord = {
+    ...existing,
+    offline_blob_key: null,
+    offline_byte_size: null,
+    offline_saved_at: null,
+    updated_at: Date.now(),
+  };
+  epStore.put(updated);
+  await txDone(tx);
+  return updated;
+}
+
+export async function putPodcastSubscription(record: PodcastSubscriptionRecord): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.podcast_subscriptions, 'readwrite');
+  tx.objectStore(STORE_NAMES.podcast_subscriptions).put(record);
+  await txDone(tx);
+}
+
+export async function deletePodcastSubscription(podcastId: string): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.podcast_subscriptions, 'readwrite');
+  tx.objectStore(STORE_NAMES.podcast_subscriptions).delete(podcastId);
+  await txDone(tx);
+}
+
+export async function listPodcastSubscriptions(): Promise<PodcastSubscriptionRecord[]> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.podcast_subscriptions, 'readonly');
+  return reqToPromise(tx.objectStore(STORE_NAMES.podcast_subscriptions).getAll());
+}
+
+export async function putPodcastProgress(record: PodcastProgressRecord): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.podcast_progress, 'readwrite');
+  tx.objectStore(STORE_NAMES.podcast_progress).put(record);
+  await txDone(tx);
+}
+
+export async function listPodcastProgress(): Promise<PodcastProgressRecord[]> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.podcast_progress, 'readonly');
+  return reqToPromise(tx.objectStore(STORE_NAMES.podcast_progress).getAll());
 }
 
 /**

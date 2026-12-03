@@ -12,7 +12,9 @@ import { Check, Clock, MoreHorizontal, Play, Plus, Trash2, X } from 'lucide-reac
 import {
   isAlbum,
   isArtist,
+  isEpisode,
   isPlaylist,
+  isPodcast,
   isSong,
   type Filter,
   type Item,
@@ -24,7 +26,7 @@ import { useAppStore } from '../../../../store/useAppStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
 import { translations } from '../../../../i18n/translations';
-import { MusicCatalogApiError, searchCatalog } from '../../../../services/musicCatalogApi';
+import { MusicCatalogApiError, searchCatalogAggregated } from '../../../../services/musicCatalogApi';
 import { getCoverUrl } from '../../../../services/musicApi';
 import { MusicSearchBar } from '../MusicSearchBar';
 import { MusicCategoryCardGrid } from '../parts/MusicCategoryCardGrid';
@@ -69,6 +71,8 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
   const recentSearches = useMusicStore((s) => s.recentSearches);
   const savedArtists = useMusicStore((s) => s.savedArtists);
+  const podcastShows = useMusicStore((s) => s.podcastShows);
+  const podcastEpisodes = useMusicStore((s) => s.podcastEpisodes);
   const currentRecordingId = useMusicStore((s) => s.currentRecordingId);
   const isPlaying = useMusicStore((s) => s.isPlaying);
   const addRecentSearch = useMusicStore((s) => s.addRecentSearch);
@@ -195,10 +199,48 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
       }
     }
 
-    return out;
-  }, [route.q, activeFilter, recordings, releases, playlists, offlineIndex, language]);
+    if (activeFilter === 'all' || activeFilter === 'podcasts') {
+      for (const show of Object.values(podcastShows)) {
+        const hay = `${show.title} ${show.publisher || ''} ${show.category || ''}`.toLowerCase();
+        if (hay.includes(q)) {
+          out.push({
+            ref: { provider: show.provider, kind: 'podcast', id: show.podcast_id },
+            title: show.title,
+            art: show.art,
+            publisher: show.publisher,
+            description: show.description,
+            category: show.category,
+            language: show.language,
+          });
+        }
+      }
+    }
 
-  // Remote catalog search with 300ms debounce & AbortController
+    if (activeFilter === 'all' || activeFilter === 'episodes') {
+      for (const ep of Object.values(podcastEpisodes)) {
+        const hay = `${ep.title} ${ep.description || ''}`.toLowerCase();
+        if (hay.includes(q)) {
+          out.push({
+            ref: { provider: ep.provider, kind: 'episode', id: ep.episode_id },
+            title: ep.title,
+            art: ep.art,
+            podcast: { provider: ep.provider, kind: 'podcast', id: ep.podcast_id },
+            published_at: ep.published_at,
+            duration_ms: ep.duration_ms,
+            description: ep.description,
+            explicit: ep.explicit,
+            chapters: ep.chapters,
+            can_stream: ep.can_stream,
+            can_save_offline: ep.can_save_offline,
+          });
+        }
+      }
+    }
+
+    return out;
+  }, [route.q, activeFilter, recordings, releases, playlists, offlineIndex, podcastShows, podcastEpisodes, language]);
+
+  // Remote aggregated catalog search with 300ms debounce & AbortController
   useEffect(() => {
     const q = (route.q || '').trim();
     if (!q || onlyLibrary || offlineOnly) {
@@ -214,7 +256,7 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
       setLoading(true);
       setErrorMsg(null);
       try {
-        const res = await searchCatalog('youtube_music', q, activeFilter, {
+        const res = await searchCatalogAggregated(q, activeFilter, {
           locale: language,
           market: language === 'pt-BR' ? 'BR' : 'US',
           limit: 20,
@@ -322,6 +364,18 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
         provider: isDev ? undefined : item.ref.provider,
         id: item.ref.id,
       });
+    } else if (isPodcast(item)) {
+      onNavigate({
+        screen: 'podcast',
+        provider: item.ref.provider,
+        id: item.ref.id,
+      });
+    } else if (isEpisode(item)) {
+      onNavigate({
+        screen: 'episode',
+        provider: item.ref.provider,
+        id: item.ref.id,
+      });
     }
   };
 
@@ -330,7 +384,7 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
     if (!nextCursor || !q || loading) return;
     setLoading(true);
     try {
-      const res = await searchCatalog('youtube_music', q, activeFilter, {
+      const res = await searchCatalogAggregated(q, activeFilter, {
         locale: language,
         market: language === 'pt-BR' ? 'BR' : 'US',
         cursor: nextCursor,

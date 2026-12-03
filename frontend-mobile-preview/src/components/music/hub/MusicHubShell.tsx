@@ -49,6 +49,8 @@ import { MusicRelease } from './screens/MusicRelease';
 import { MusicLibrary } from './screens/MusicLibrary';
 import { MusicPlaylist } from './screens/MusicPlaylist';
 import { MusicImports } from './screens/MusicImports';
+import { MusicPodcast } from './screens/MusicPodcast';
+import { MusicEpisode } from './screens/MusicEpisode';
 
 export interface MusicHubShellProps {
   onOpenMobileMenu?: () => void;
@@ -503,6 +505,24 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         return (
           <MusicImports
             initialUrl={pendingImportUrl}
+            onNavigate={handleNavigate}
+            onLanAuthRequired={() => setLocalLanPrompt(true)}
+          />
+        );
+      case 'podcast':
+        return (
+          <MusicPodcast
+            route={route}
+            isOfflineShell={isOfflineShell}
+            onNavigate={handleNavigate}
+            onLanAuthRequired={() => setLocalLanPrompt(true)}
+          />
+        );
+      case 'episode':
+        return (
+          <MusicEpisode
+            route={route}
+            isOfflineShell={isOfflineShell}
             onNavigate={handleNavigate}
             onLanAuthRequired={() => setLocalLanPrompt(true)}
           />
