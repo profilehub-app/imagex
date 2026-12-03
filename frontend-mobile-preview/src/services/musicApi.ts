@@ -317,3 +317,119 @@ export function deleteLocalFolderApi(
     method: 'DELETE',
   });
 }
+
+// ── Full Import Jobs (/api/music/imports/* — Phase 6 / F2 / I1) ───────────────
+
+export interface MusicImportPreviewItem {
+  origin_entry_id: string;
+  position: number;
+  kind: 'song' | 'episode' | 'unavailable';
+  title: string;
+  version_tag?: string | null;
+  artists?: string[];
+  duration_ms?: number | null;
+  video_id?: string | null;
+}
+
+export interface MusicImportPreviewResponse {
+  preview_id: string;
+  provider: 'spotify' | 'youtube_music';
+  title: string;
+  total_hint: number | null;
+  items: MusicImportPreviewItem[];
+  access: 'public' | 'partial' | 'unavailable';
+  expires_at: number;
+}
+
+export interface MusicImportStartResponse {
+  job_id: string;
+  import_id: string;
+  revision: number;
+  state: string;
+}
+
+export interface MusicImportEntryCandidate {
+  ref: { provider: string; kind: string; id: string };
+  title?: string;
+  version_tag?: string | null;
+  artists?: string[];
+  duration_ms?: number | null;
+  reason?: string;
+  score?: number;
+}
+
+export interface MusicImportJobEntry {
+  entry_id: string;
+  origin_entry_id: string;
+  position: number;
+  kind: string;
+  metadata: MusicImportPreviewItem & Record<string, unknown>;
+  match_status: 'matched' | 'review' | 'pending_match' | 'unavailable';
+  candidates: MusicImportEntryCandidate[];
+  selected_ref: { provider: string; kind: string; id: string } | null;
+  actions: { stream_path?: string } | null;
+}
+
+export interface MusicImportJobResponse {
+  job_id: string;
+  import_id: string;
+  provider: string;
+  title: string;
+  state: string;
+  revision: number;
+  seen: number;
+  total_hint: number | null;
+  enumeration_complete: boolean;
+  matched: number;
+  review: number;
+  unavailable: number;
+  items: MusicImportJobEntry[];
+  next_cursor: string | null;
+}
+
+export function previewMusicImportApi(url: string): Promise<MusicImportPreviewResponse> {
+  return apiJson('/imports/preview', {
+    method: 'POST',
+    body: JSON.stringify({ url }),
+  });
+}
+
+export function startMusicImportApi(
+  previewId: string,
+  requestId: string,
+): Promise<MusicImportStartResponse> {
+  return apiJson('/imports', {
+    method: 'POST',
+    body: JSON.stringify({ preview_id: previewId, request_id: requestId }),
+  });
+}
+
+export function getMusicImportJobApi(
+  jobId: string,
+  cursor?: string | null,
+): Promise<MusicImportJobResponse> {
+  const qs = cursor ? `?cursor=${encodeURIComponent(cursor)}` : '';
+  return apiJson(`/imports/${encodeURIComponent(jobId)}${qs}`);
+}
+
+export function patchMusicImportEntryApi(
+  jobId: string,
+  entryId: string,
+  payload: {
+    selected_ref: { provider: string; kind: string; id: string } | null;
+    expected_revision: number;
+  },
+): Promise<{ job_id: string; entry_id: string; revision: number; match_status: string }> {
+  return apiJson(`/imports/${encodeURIComponent(jobId)}/entries/${encodeURIComponent(entryId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function resumeMusicImportApi(jobId: string): Promise<MusicImportJobResponse> {
+  return apiJson(`/imports/${encodeURIComponent(jobId)}/resume`, { method: 'POST' });
+}
+
+export function cancelMusicImportApi(jobId: string): Promise<MusicImportJobResponse> {
+  return apiJson(`/imports/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' });
+}

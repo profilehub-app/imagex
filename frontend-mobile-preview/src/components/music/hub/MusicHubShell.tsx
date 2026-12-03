@@ -39,12 +39,16 @@ import { MusicMobileHeader, MusicMobileNav } from './MusicMobileNav';
 import { MusicBottomSheet } from './parts/MusicBottomSheet';
 import { MusicScreenState } from './parts/MusicScreenState';
 import { MusicTrackMenu } from './parts/MusicTrackMenu';
+import { MusicAddToPlaylistModal } from './parts/MusicAddToPlaylistModal';
 import { MusicHome } from './screens/MusicHome';
 import { MusicExplore } from './screens/MusicExplore';
 import { MusicSearch } from './screens/MusicSearch';
 import { MusicCollection } from './screens/MusicCollection';
 import { MusicArtist } from './screens/MusicArtist';
 import { MusicRelease } from './screens/MusicRelease';
+import { MusicLibrary } from './screens/MusicLibrary';
+import { MusicPlaylist } from './screens/MusicPlaylist';
+import { MusicImports } from './screens/MusicImports';
 
 export interface MusicHubShellProps {
   onOpenMobileMenu?: () => void;
@@ -92,11 +96,15 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const currentRecordingId = useMusicStore((s) => s.currentRecordingId);
   const recordings = useMusicStore((s) => s.recordings);
   const likedTracks = useMusicStore((s) => s.likedTracks);
+  const playlists = useMusicStore((s) => s.playlists);
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
   const entityAliases = useMusicStore((s) => s.entityAliases);
   const upsertRecordingLocal = useMusicStore((s) => s.upsertRecordingLocal);
   const playRecording = useMusicStore((s) => s.playRecording);
   const toggleLike = useMusicStore((s) => s.toggleLike);
+  const createPlaylist = useMusicStore((s) => s.createPlaylist);
+  const addToPlaylist = useMusicStore((s) => s.addToPlaylist);
+  const removeFromPlaylist = useMusicStore((s) => s.removeFromPlaylist);
   const setOfflineJobState = useMusicStore((s) => s.setOfflineJobState);
   const commitOfflineTrack = useMusicStore((s) => s.commitOfflineTrack);
   const removeOffline = useMusicStore((s) => s.removeOffline);
@@ -105,6 +113,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const preferredQuality = useMusicPreferencesStore((s) => s.preferredQuality);
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
   const dt = t.discovery;
+  const lt = t.library;
 
   const isOfflineShell = !onOpenMobileMenu;
   const canvasRef = useRef<HTMLDivElement | null>(null);
@@ -124,10 +133,23 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const [searchQuery, setSearchQuery] = useState<string>(route.q || '');
   const [atmosphericHex, setAtmosphericHex] = useState<string | null>(null);
   const [menuSong, setMenuSong] = useState<Song | null>(null);
+  const [addToPlaylistRecIds, setAddToPlaylistRecIds] = useState<string[]>([]);
+  const [pendingImportUrl, setPendingImportUrl] = useState<string>('');
+  const [undoToast, setUndoToast] = useState<{ message: string; onUndo: () => void } | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
   const [localLanPrompt, setLocalLanPrompt] = useState(false);
   const [lanToken, setLanToken] = useState('');
   const [lanPairErr, setLanPairErr] = useState<string | null>(null);
   const [lanPairingBusy, setLanPairingBusy] = useState(false);
+
+  const showUndoToast = useCallback((message: string, onUndo: () => void) => {
+    if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
+    setUndoToast({ message, onUndo });
+    undoTimerRef.current = window.setTimeout(() => {
+      setUndoToast(null);
+      undoTimerRef.current = null;
+    }, 5000);
+  }, []);
 
   const viewport = useMobileViewport({
     theme,
@@ -393,7 +415,10 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
             onPlaySong={(s, q) => void handlePlaySong(s, q)}
             onToggleLikeSong={(s) => void handleToggleLikeSong(s)}
             onOpenSongMenu={setMenuSong}
-            onOpenImportWithLink={() => handleNavigate({ screen: 'imports' })}
+            onOpenImportWithLink={(url) => {
+              setPendingImportUrl(url);
+              handleNavigate({ screen: 'imports' });
+            }}
             onLanAuthRequired={() => setLocalLanPrompt(true)}
           />
         );
@@ -443,6 +468,42 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
               })();
             }}
             onAtmosphericColor={setAtmosphericHex}
+            onLanAuthRequired={() => setLocalLanPrompt(true)}
+          />
+        );
+      case 'library':
+        return (
+          <MusicLibrary
+            route={route}
+            onNavigate={handleNavigate}
+            onPlaySong={(s, q) => void handlePlaySong(s, q)}
+            onToggleLikeSong={(s) => void handleToggleLikeSong(s)}
+            onOpenSongMenu={setMenuSong}
+            onOpenAddToPlaylist={(ids) => setAddToPlaylistRecIds(ids)}
+            onShowUndoToast={showUndoToast}
+          />
+        );
+      case 'playlist':
+        return (
+          <MusicPlaylist
+            provider={route.provider || 'youtube_music'}
+            scope={route.scope || 'device'}
+            playlistId={route.id || ''}
+            isOfflineShell={isOfflineShell}
+            onNavigate={handleNavigate}
+            onBack={handleBack}
+            onPlaySong={(s, q) => void handlePlaySong(s, q)}
+            onToggleLikeSong={(s) => void handleToggleLikeSong(s)}
+            onOpenSongMenu={setMenuSong}
+            onShowUndoToast={showUndoToast}
+            onLanAuthRequired={() => setLocalLanPrompt(true)}
+          />
+        );
+      case 'imports':
+        return (
+          <MusicImports
+            initialUrl={pendingImportUrl}
+            onNavigate={handleNavigate}
             onLanAuthRequired={() => setLocalLanPrompt(true)}
           />
         );
@@ -545,6 +606,9 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         onClose={() => setMenuSong(null)}
         onPlayNow={(s) => void handlePlaySong(s)}
         onToggleLike={(s) => void handleToggleLikeSong(s)}
+        onAddToPlaylist={(s) => {
+          void ensureRecordingId(s).then((recId) => setAddToPlaylistRecIds([recId]));
+        }}
         onGoToArtist={(s) => {
           const first = s.artists.find((a) => a.artist);
           if (first?.artist) {
@@ -571,6 +635,69 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         }
         onExportFile={(s) => void handleExportSong(s)}
       />
+
+      {/* Multi-Select Add to Playlist Modal (§5.6) */}
+      <MusicAddToPlaylistModal
+        open={addToPlaylistRecIds.length > 0}
+        recordingIds={addToPlaylistRecIds}
+        playlists={playlists}
+        labels={{
+          title: lt.addToPlaylistTitle,
+          newPlaylist: lt.newPlaylist,
+          done: lt.done,
+          batchDuplicatesPrompt: lt.batchDuplicatesPrompt,
+          skipDuplicates: lt.skipDuplicates,
+          addAllAnyway: lt.addAllAnyway,
+          tracksCount: t.rail.tracksCount,
+          close: t.close,
+          dragHandle: t.sheet.dragHandle,
+        }}
+        onClose={() => setAddToPlaylistRecIds([])}
+        onQuickCreatePlaylist={(name) => createPlaylist(name)}
+        onApply={async ({ addTo, removeFrom, skipDuplicates }) => {
+          for (const plId of addTo) {
+            const pl = useMusicStore.getState().playlists.find((p) => p.playlist_id === plId);
+            const existing = new Set(pl?.entries.map((e) => e.recording_id) || []);
+            for (const recId of addToPlaylistRecIds) {
+              if (skipDuplicates && existing.has(recId)) continue;
+              await addToPlaylist(plId, recId, null);
+            }
+          }
+          if (addToPlaylistRecIds.length === 1) {
+            const targetRecId = addToPlaylistRecIds[0];
+            for (const plId of removeFrom) {
+              const pl = useMusicStore.getState().playlists.find((p) => p.playlist_id === plId);
+              const entry = pl?.entries.find((e) => e.recording_id === targetRecId);
+              if (entry) await removeFromPlaylist(plId, entry.entry_id);
+            }
+          }
+        }}
+      />
+
+      {/* Universal 5s Undo Toast (§7.2) */}
+      {undoToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed left-4 right-4 sm:left-auto sm:right-6 z-40 sm:max-w-sm rounded-xl bg-[var(--tl-surface-elevated,#151e30)] border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] shadow-2xl px-4 py-3 flex items-center justify-between gap-3"
+          style={{ bottom: 'calc(var(--music-bottom-offset, 0px) + 16px)' }}
+        >
+          <span className="text-xs font-semibold text-[var(--tl-text-primary,#f1f5f9)]">
+            {undoToast.message}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              const fn = undoToast.onUndo;
+              setUndoToast(null);
+              fn();
+            }}
+            className="text-xs font-extrabold text-[var(--music-accent-strong)] hover:underline shrink-0"
+          >
+            {lt.undo}
+          </button>
+        </div>
+      )}
 
       {/* LAN Pairing Sheet on 401 lan_token_required (§7.2) */}
       <MusicBottomSheet

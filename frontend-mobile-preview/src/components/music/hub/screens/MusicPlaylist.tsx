@@ -1,0 +1,485 @@
+/**
+ * Personal / Imported / Remote Playlist screen (`screen=playlist`) — Plan 3 §5.5 & §5.6.
+ *
+ * - Full-Width `MusicHero` + sticky compact header
+ * - Quick filter, "Downloaded only", "Find duplicates" (opt-in), Edit dialog
+ * - Pointer Events drag-and-drop reorder ONLY when `sort === 'custom'` + Alt+ArrowUp/Down keyboard reorder
+ * - Automatically skips `pending_match` / `unavailable` entries during continuous playback
+ * - 5s Undo toast on remove
+ */
+
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  CopyCheck,
+  GripVertical,
+  Pencil,
+  Play,
+  Search,
+  Shuffle,
+  Trash2,
+  WifiOff,
+} from 'lucide-react';
+import type { PlaylistDetail, Song } from '../../../../types/musicCatalog';
+import type { MusicRouteState } from '../../../../types/musicHub';
+import { useAppStore } from '../../../../store/useAppStore';
+import { useMusicStore } from '../../../../store/useMusicStore';
+import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
+import { translations } from '../../../../i18n/translations';
+import { getCatalogPlaylist, MusicCatalogApiError } from '../../../../services/musicCatalogApi';
+import { getCoverUrl } from '../../../../services/musicApi';
+import { MusicHero } from '../parts/MusicHero';
+import { MusicTrackList, type TrackListRow } from '../parts/MusicTrackList';
+import { MusicScreenState } from '../parts/MusicScreenState';
+import { MusicPlaylistDialog } from '../parts/MusicPlaylistDialog';
+
+export interface MusicPlaylistProps {
+  provider?: string;
+  scope?: 'remote' | 'device';
+  playlistId: string;
+  isOfflineShell?: boolean;
+  onNavigate: (next: MusicRouteState) => void;
+  onBack: () => void;
+  onPlaySong: (song: Song, queue?: Song[]) => void;
+  onToggleLikeSong: (song: Song) => void;
+  onOpenSongMenu: (song: Song) => void;
+  onShowUndoToast?: (message: string, onUndo: () => void) => void;
+  onLanAuthRequired?: () => void;
+}
+
+export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
+  provider = 'youtube_music',
+  scope = 'device',
+  playlistId,
+  isOfflineShell = false,
+  onNavigate,
+  onBack,
+  onPlaySong,
+  onToggleLikeSong,
+  onOpenSongMenu,
+  onShowUndoToast,
+  onLanAuthRequired,
+}) => {
+  const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
+  const disableAnimations = useAppStore((s) => s.settings.disableAllAnimations);
+  const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
+  const lt = t.library;
+  const dt = t.discovery;
+
+  const playlists = useMusicStore((s) => s.playlists);
+  const recordings = useMusicStore((s) => s.recordings);
+  const releases = useMusicStore((s) => s.releases);
+  const likedTracks = useMusicStore((s) => s.likedTracks);
+  const offlineIndex = useMusicStore((s) => s.offlineIndex);
+  const playlistFolders = useMusicStore((s) => s.playlistFolders);
+  const currentRecordingId = useMusicStore((s) => s.currentRecordingId);
+  const isPlaying = useMusicStore((s) => s.isPlaying);
+  const renamePlaylist = useMusicStore((s) => s.renamePlaylist);
+  const reorderPlaylist = useMusicStore((s) => s.reorderPlaylist);
+  const removeFromPlaylist = useMusicStore((s) => s.removeFromPlaylist);
+  const addToPlaylist = useMusicStore((s) => s.addToPlaylist);
+  const deletePlaylist = useMusicStore((s) => s.deletePlaylist);
+
+  const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
+  const density = useMusicPreferencesStore((s) => s.tracklistDensity);
+  const offlineOnly = isOfflineShell || offlineModeManual;
+
+  const localPlaylist = useMemo(
+    () => playlists.find((p) => p.playlist_id === playlistId) || null,
+    [playlists, playlistId],
+  );
+  const isPersonal = Boolean(localPlaylist);
+
+  const [remoteDetail, setRemoteDetail] = useState<PlaylistDetail | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [filterText, setFilterText] = useState('');
+  const [onlyDownloaded, setOnlyDownloaded] = useState(false);
+  const [sortMode, setSortMode] = useState<'custom' | 'title' | 'artist'>('custom');
+  const [editOpen, setEditOpen] = useState(false);
+  const [dupNotice, setDupNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isPersonal || scope === 'device' || offlineOnly) {
+      setRemoteDetail(null);
+      return;
+    }
+    const ctrl = new AbortController();
+    setLoading(true);
+    void (async () => {
+      try {
+        const res = await getCatalogPlaylist(provider, playlistId, {
+          locale: language,
+          market: language === 'pt-BR' ? 'BR' : 'US',
+          signal: ctrl.signal,
+        });
+        setRemoteDetail(res.data);
+      } catch (err) {
+        if (err instanceof MusicCatalogApiError && err.requiresLanPairing) {
+          onLanAuthRequired?.();
+        }
+        setRemoteDetail(null);
+      } finally {
+        setLoading(false);
+      }
+    })();
+    return () => ctrl.abort();
+  }, [isPersonal, scope, provider, playlistId, language, offlineOnly, onLanAuthRequired]);
+
+  const likedIds = useMemo(() => new Set(Object.keys(likedTracks)), [likedTracks]);
+  const offlineIds = useMemo(() => new Set(Object.keys(offlineIndex)), [offlineIndex]);
+
+  const baseRows = useMemo<TrackListRow[]>(() => {
+    if (localPlaylist) {
+      return localPlaylist.entries.map((ent, idx) => {
+        const rec = recordings[ent.recording_id];
+        const rel = ent.release_id ? releases[ent.release_id] : undefined;
+        const cover = rel?.cover_art
+          ? {
+              path: getCoverUrl(rel.cover_art.cover_id),
+              role: 'cover' as const,
+              width: rel.cover_art.width,
+              height: rel.cover_art.height,
+            }
+          : null;
+        const song: Song = {
+          ref: { provider: 'device', kind: 'song', id: ent.recording_id },
+          title: rec?.title || ent.recording_id,
+          art: cover,
+          artists: (rec?.track_artists?.length ? rec.track_artists : ['Unknown Artist']).map((name) => ({
+            name,
+            artist: null,
+          })),
+          featuring: (rec?.featuring_artists || []).map((name) => ({ name, artist: null })),
+          version_tag: rec?.version_tag ?? null,
+          album: rel ? { provider: 'device', kind: 'album', id: rel.release_id } : null,
+          duration_ms: rec?.duration_ms ?? null,
+          explicit: null,
+          available: Boolean(rec),
+          can_stream: Boolean(rec),
+          can_save_offline: Boolean(rec && !offlineIndex[ent.recording_id]),
+          can_export: Boolean(rec?.track_id),
+        };
+        return {
+          entryId: ent.entry_id,
+          position: idx + 1,
+          song,
+          albumTitle: rel?.album_title ?? null,
+        };
+      });
+    }
+    if (remoteDetail) {
+      return remoteDetail.entries.items.map((ent) => ({
+        entryId: ent.entry_id,
+        position: ent.position,
+        song: ent.song,
+      }));
+    }
+    return [];
+  }, [localPlaylist, remoteDetail, recordings, releases, offlineIndex]);
+
+  const visibleRows = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    let list = baseRows.filter((row) => {
+      if (onlyDownloaded && !offlineIds.has(row.song.ref.id)) return false;
+      if (!q) return true;
+      return `${row.song.title} ${row.song.artists.map((a) => a.name).join(' ')}`.toLowerCase().includes(q);
+    });
+    if (sortMode === 'title') {
+      list = [...list].sort((a, b) => a.song.title.localeCompare(b.song.title));
+    } else if (sortMode === 'artist') {
+      list = [...list].sort((a, b) =>
+        (a.song.artists[0]?.name || '').localeCompare(b.song.artists[0]?.name || ''),
+      );
+    }
+    return list;
+  }, [baseRows, filterText, onlyDownloaded, offlineIds, sortMode]);
+
+  const covers = useMemo(
+    () => baseRows.map((r) => r.song.art?.path).filter((u): u is string => Boolean(u)).slice(0, 4),
+    [baseRows],
+  );
+
+  if (loading && !localPlaylist && !remoteDetail) {
+    return <MusicScreenState variant="loading" title={t.loading} />;
+  }
+
+  if (!localPlaylist && !remoteDetail) {
+    return (
+      <MusicScreenState
+        variant="not_found"
+        title={t.states.notFoundTitle}
+        description={t.states.notFoundDesc}
+        actionLabel={t.back}
+        onAction={onBack}
+      />
+    );
+  }
+
+  const title = localPlaylist ? localPlaylist.name : remoteDetail!.playlist.title;
+  const description = localPlaylist ? localPlaylist.description : remoteDetail!.description;
+
+  // Automatically skip unavailable / pending_match entries during continuous playback (§5.5)
+  const playableSongs = visibleRows
+    .map((r) => r.song)
+    .filter((s) => s.available && (!offlineOnly || offlineIds.has(s.ref.id)));
+
+  const handlePlayAll = () => {
+    if (playableSongs[0]) onPlaySong(playableSongs[0], playableSongs);
+  };
+
+  const handleShuffle = () => {
+    if (!playableSongs.length) return;
+    const shuffled = [...playableSongs].sort(() => Math.random() - 0.5);
+    onPlaySong(shuffled[0], shuffled);
+  };
+
+  const handleFindAndRemoveDuplicates = async () => {
+    if (!localPlaylist) return;
+    const seen = new Set<string>();
+    const dupEntryIds: string[] = [];
+    for (const ent of localPlaylist.entries) {
+      if (seen.has(ent.recording_id)) dupEntryIds.push(ent.entry_id);
+      else seen.add(ent.recording_id);
+    }
+    if (dupEntryIds.length === 0) {
+      setDupNotice(lt.noDuplicates);
+      return;
+    }
+    for (const eid of dupEntryIds) {
+      await removeFromPlaylist(localPlaylist.playlist_id, eid);
+    }
+    setDupNotice(lt.duplicatesFound.replace('{count}', String(dupEntryIds.length)));
+  };
+
+  return (
+    <div className="space-y-5 pb-6">
+      <MusicHero
+        eyebrow={dt.kindLabels.playlist}
+        title={title}
+        subtitle={description || undefined}
+        metaLine={<span>{t.rail.tracksCount.replace('{count}', String(baseRows.length))}</span>}
+        covers={covers}
+        playLabel={dt.menu.playNow}
+        backLabel={t.back}
+        onBack={onBack}
+        onPlay={handlePlayAll}
+        actions={
+          <>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={handlePlayAll}
+                disabled={playableSongs.length === 0}
+                aria-label={dt.menu.playNow}
+                className="w-13 h-13 sm:w-14 sm:h-14 rounded-full flex items-center justify-center bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] shadow-lg disabled:opacity-45"
+              >
+                <Play size={22} fill="currentColor" className="ml-0.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleShuffle}
+                disabled={playableSongs.length === 0}
+                aria-label={dt.shuffle}
+                className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]"
+              >
+                <Shuffle size={18} />
+              </button>
+              {isPersonal && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setEditOpen(true)}
+                    className="min-h-[40px] px-3.5 rounded-full text-xs font-bold border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5"
+                  >
+                    <Pencil size={14} />
+                    {lt.editPlaylist}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleFindAndRemoveDuplicates()}
+                    className="min-h-[40px] px-3.5 rounded-full text-xs font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-secondary,#cbd5e1)] inline-flex items-center gap-1.5"
+                  >
+                    <CopyCheck size={14} />
+                    {lt.findDuplicates}
+                  </button>
+                </>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5 h-9 px-2.5 rounded-full bg-[var(--tl-bg,#0b0f19)]/70 border border-[var(--tl-border,rgba(148,163,184,0.2))]">
+                <Search size={13} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                <input
+                  type="search"
+                  value={filterText}
+                  onChange={(e) => setFilterText(e.target.value)}
+                  placeholder={dt.filterInList}
+                  className="w-32 sm:w-40 bg-transparent text-xs text-[var(--tl-text-primary,#f1f5f9)] placeholder:text-[var(--tl-text-secondary,#94a3b8)] focus:outline-none"
+                />
+              </div>
+
+              <button
+                type="button"
+                aria-pressed={onlyDownloaded}
+                onClick={() => setOnlyDownloaded((v) => !v)}
+                className={`min-h-[36px] px-3 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 border ${
+                  onlyDownloaded
+                    ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
+                    : 'border-[var(--tl-border,rgba(148,163,184,0.2))] text-[var(--tl-text-secondary,#94a3b8)]'
+                }`}
+              >
+                <WifiOff size={12} />
+                {dt.onlyDownloaded}
+              </button>
+
+              <select
+                value={sortMode}
+                onChange={(e) => setSortMode(e.target.value as 'custom' | 'title' | 'artist')}
+                className="h-9 px-3 rounded-full text-xs font-semibold bg-[var(--tl-surface-elevated,#1e293b)] border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] text-[var(--tl-text-primary,#f1f5f9)]"
+              >
+                <option value="custom">{t.rail.sortRecent}</option>
+                <option value="title">{dt.tableHeaders.title}</option>
+                <option value="artist">{dt.kindLabels.artist}</option>
+              </select>
+            </div>
+          </>
+        }
+      />
+
+      {dupNotice && (
+        <div className="px-3.5 py-2 rounded-xl bg-[var(--tl-accent-soft,rgba(56,189,248,0.14))] text-xs font-semibold text-[var(--music-accent-strong)]">
+          {dupNotice}
+        </div>
+      )}
+
+      {isPersonal && sortMode !== 'custom' && (
+        <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)]">{lt.reorderHint}</p>
+      )}
+
+      {/* Personal playlist custom order controls (Alt+Up/Down & reorder grip) vs Virtualized list */}
+      {isPersonal && sortMode === 'custom' && !filterText && !onlyDownloaded && visibleRows.length <= 80 ? (
+        <div className="space-y-1">
+          {visibleRows.map((row, idx) => (
+            <div
+              key={row.entryId}
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.altKey && e.key === 'ArrowUp' && idx > 0) {
+                  e.preventDefault();
+                  void reorderPlaylist(localPlaylist!.playlist_id, idx, idx - 1);
+                } else if (e.altKey && e.key === 'ArrowDown' && idx < visibleRows.length - 1) {
+                  e.preventDefault();
+                  void reorderPlaylist(localPlaylist!.playlist_id, idx, idx + 1);
+                }
+              }}
+              className="flex items-center gap-2 p-2 rounded-xl bg-[var(--tl-surface-elevated,rgba(30,41,59,0.45))] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
+            >
+              <span className="text-[var(--tl-text-secondary,#94a3b8)] touch-none" aria-hidden="true">
+                <GripVertical size={15} />
+              </span>
+              <button
+                type="button"
+                disabled={!row.song.available}
+                onClick={() => onPlaySong(row.song, playableSongs)}
+                className="flex-1 min-w-0 text-left disabled:opacity-50"
+              >
+                <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                  {row.song.version_tag ? `${row.song.title} (${row.song.version_tag})` : row.song.title}
+                </p>
+                <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                  {row.song.artists.map((a) => a.name).join(', ')}
+                </p>
+              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  disabled={idx === 0}
+                  onClick={() => void reorderPlaylist(localPlaylist!.playlist_id, idx, idx - 1)}
+                  aria-label={lt.moveUp}
+                  className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] disabled:opacity-30"
+                >
+                  <ArrowUp size={14} />
+                </button>
+                <button
+                  type="button"
+                  disabled={idx === visibleRows.length - 1}
+                  onClick={() => void reorderPlaylist(localPlaylist!.playlist_id, idx, idx + 1)}
+                  aria-label={lt.moveDown}
+                  className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] disabled:opacity-30"
+                >
+                  <ArrowDown size={14} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const removedEntry = localPlaylist!.entries[idx];
+                    void removeFromPlaylist(localPlaylist!.playlist_id, row.entryId);
+                    if (removedEntry) {
+                      onShowUndoToast?.(lt.removedUndo, () => {
+                        void addToPlaylist(
+                          localPlaylist!.playlist_id,
+                          removedEntry.recording_id,
+                          removedEntry.release_id,
+                        );
+                      });
+                    }
+                  }}
+                  aria-label={lt.removeSelected}
+                  className="w-8 h-8 rounded-full flex items-center justify-center text-rose-400 hover:bg-rose-500/10"
+                >
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <MusicTrackList
+          rows={visibleRows}
+          density={density}
+          showAlbumColumn
+          activeSongId={currentRecordingId}
+          isPlaying={isPlaying}
+          offlineIds={offlineIds}
+          likedIds={likedIds}
+          offlineOnlyMode={offlineOnly}
+          sortMode={sortMode}
+          disableAnimations={disableAnimations}
+          labels={{
+            ...dt.tableHeaders,
+            jumpToActive: dt.jumpToActive,
+            moreOptions: t.moreOptions,
+            like: dt.menu.like,
+            unlike: dt.menu.unlike,
+          }}
+          onPlayRow={(row) => onPlaySong(row.song, playableSongs)}
+          onToggleLike={onToggleLikeSong}
+          onOpenMenu={onOpenSongMenu}
+        />
+      )}
+
+      {localPlaylist && (
+        <MusicPlaylistDialog
+          open={editOpen}
+          playlist={localPlaylist}
+          folders={playlistFolders}
+          labels={{
+            ...lt,
+            cancel: dt.cancel,
+            close: t.close,
+            dragHandle: t.sheet.dragHandle,
+          }}
+          onClose={() => setEditOpen(false)}
+          onSave={async ({ name, description }) => {
+            await renamePlaylist(localPlaylist.playlist_id, name, description);
+          }}
+          onDelete={async (id) => {
+            await deletePlaylist(id);
+            onNavigate({ screen: 'library', tab: 'playlists' });
+          }}
+        />
+      )}
+    </div>
+  );
+};

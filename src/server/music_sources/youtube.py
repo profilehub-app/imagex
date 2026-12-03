@@ -163,3 +163,87 @@ def public_playlist_preview(list_id: str) -> dict:
                 "items": rows, "complete": len(entries) <= 50}
     except (yt_dlp.utils.DownloadError, KeyError, ValueError, TypeError):
         raise YouTubePreviewError("youtube_playlist_unavailable") from None
+
+
+def public_playlist_page(
+    list_id: str,
+    *,
+    offset: int = 0,
+    batch_size: int = 50,
+) -> dict:
+    """Paginated public playlist enumerator (batches of up to 50) for full imports (Phase 6 / F2).
+
+    Preserves `public_playlist_preview` untouched for legacy callers.
+    Examines batch_size + 1 entries starting at offset + 1 so 50/51/52 boundaries are exact.
+    """
+    import yt_dlp
+
+    if not _ID.fullmatch(list_id):
+        raise PlaylistLinkError("Invalid YouTube playlist ID")
+    start = max(0, int(offset))
+    size = max(1, min(int(batch_size), 50))
+    try:
+        with yt_dlp.YoutubeDL({
+            "quiet": True,
+            "no_warnings": True,
+            "extract_flat": "in_playlist",
+            "playliststart": start + 1,
+            "playlistend": start + size + 1,
+            "socket_timeout": 8,
+            "extractor_retries": 0,
+            "cachedir": False,
+            "ignoreerrors": True,
+        }) as downloader:
+            result = downloader.extract_info(
+                "https://www.youtube.com/playlist?list=" + list_id,
+                download=False,
+            )
+        if not isinstance(result, dict):
+            raise ValueError("empty_playlist_result")
+        entries = result.get("entries")
+        if not isinstance(entries, list):
+            raise ValueError("missing_entries")
+        has_more = len(entries) > size
+        page_entries = entries[:size]
+        rows = []
+        for idx, entry in enumerate(page_entries):
+            pos = start + idx + 1
+            if not isinstance(entry, dict):
+                rows.append({
+                    "origin_entry_id": f"yt_pos_{pos}",
+                    "position": pos,
+                    "kind": "unavailable",
+                    "video_id": None,
+                    "title": "",
+                    "artists": [],
+                    "duration_ms": None,
+                })
+                continue
+            vid = entry.get("id")
+            valid_vid = vid if isinstance(vid, str) and _VIDEO_ID.fullmatch(vid) else None
+            dur_s = entry.get("duration")
+            dur_ms = int(dur_s * 1000) if isinstance(dur_s, (int, float)) and dur_s > 0 else None
+            channel = _text(entry.get("channel") or entry.get("uploader"))
+            rows.append({
+                "origin_entry_id": f"yt_{pos}_{valid_vid or 'unavail'}",
+                "position": pos,
+                "kind": "song" if valid_vid else "unavailable",
+                "video_id": valid_vid,
+                "title": _text(entry.get("title")),
+                "artists": [channel] if channel else [],
+                "duration_ms": dur_ms,
+            })
+        raw_total = result.get("playlist_count")
+        total_hint = int(raw_total) if isinstance(raw_total, int) and raw_total > 0 else None
+        return {
+            "playlist_id": list_id,
+            "title": _text(result.get("title")) or list_id,
+            "items": rows,
+            "has_more": has_more,
+            "next_offset": (start + len(rows)) if has_more else None,
+            "total_hint": total_hint,
+        }
+    except PlaylistLinkError:
+        raise
+    except Exception:
+        raise YouTubePreviewError("youtube_playlist_unavailable") from None

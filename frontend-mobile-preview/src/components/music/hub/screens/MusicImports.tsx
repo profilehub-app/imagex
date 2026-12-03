@@ -1,0 +1,321 @@
+/**
+ * Imports screen (`screen=imports`) — Plan 3 §5.6 & Plan 2 §8 I1.
+ *
+ * Hosts the 2-tab `MusicImportWizard` (Public Spotify/YouTube Music links + local audio/.m3u/.csv),
+ * live `MusicImportReport`, side-by-side `MusicMatchReview`, and previous import jobs history.
+ */
+
+import React, { useState } from 'react';
+import { CheckCircle2, History } from 'lucide-react';
+import type { MusicRouteState } from '../../../../types/musicHub';
+import { useAppStore } from '../../../../store/useAppStore';
+import { useMusicStore } from '../../../../store/useMusicStore';
+import { translations } from '../../../../i18n/translations';
+import {
+  cancelMusicImportApi,
+  getMusicImportJobApi,
+  patchMusicImportEntryApi,
+  previewMusicImportApi,
+  resumeMusicImportApi,
+  startMusicImportApi,
+  type MusicImportJobEntry,
+  type MusicImportJobResponse,
+  type MusicImportPreviewResponse,
+} from '../../../../services/musicApi';
+import { parsePlaylistText } from '../../../../services/musicPlaylistParser';
+import { putImportLink } from '../../../../services/musicOfflineDb';
+import { MusicImportWizard } from '../parts/MusicImportWizard';
+import { MusicImportReport } from '../parts/MusicImportReport';
+import { MusicMatchReview } from '../parts/MusicMatchReview';
+
+export interface MusicImportsProps {
+  initialUrl?: string;
+  onNavigate: (next: MusicRouteState) => void;
+  onLanAuthRequired?: () => void;
+}
+
+export const MusicImports: React.FC<MusicImportsProps> = ({
+  initialUrl = '',
+  onNavigate,
+  onLanAuthRequired,
+}) => {
+  const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
+  const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
+  const it = t.imports;
+  const lt = t.library;
+
+  const importLinks = useMusicStore((s) => s.importLinks);
+  const offlineIndex = useMusicStore((s) => s.offlineIndex);
+  const createPlaylist = useMusicStore((s) => s.createPlaylist);
+  const upsertRecordingLocal = useMusicStore((s) => s.upsertRecordingLocal);
+  const addToPlaylist = useMusicStore((s) => s.addToPlaylist);
+
+  const [preview, setPreview] = useState<MusicImportPreviewResponse | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [startingJob, setStartingJob] = useState(false);
+  const [activeJob, setActiveJob] = useState<MusicImportJobResponse | null>(null);
+  const [reviewEntry, setReviewEntry] = useState<MusicImportJobEntry | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [localSuccessMsg, setLocalSuccessMsg] = useState<string | null>(null);
+  const [lastPreviewUrl, setLastPreviewUrl] = useState(initialUrl);
+
+  const handleRequestPreview = async (url: string) => {
+    setLoadingPreview(true);
+    setErrorMsg(null);
+    setPreview(null);
+    setLastPreviewUrl(url);
+    try {
+      const res = await previewMusicImportApi(url);
+      setPreview(res);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('401') || msg.includes('lan_token_required')) {
+        onLanAuthRequired?.();
+      } else if (msg.includes('403') || msg.includes('source_not_public')) {
+        setErrorMsg(it.sourceNotPublic);
+      } else {
+        setErrorMsg(t.states.errorDesc);
+      }
+    } finally {
+      setLoadingPreview(false);
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    if (!preview || startingJob) return;
+    setStartingJob(true);
+    setErrorMsg(null);
+    try {
+      const requestId = `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      const started = await startMusicImportApi(preview.preview_id, requestId);
+      const job = await getMusicImportJobApi(started.job_id);
+      setActiveJob(job);
+
+      // Immediately create ONE personal playlist in IDB & persist import_link
+      const pl = await createPlaylist(job.title || preview.title, `Imported from ${job.provider}`);
+      await putImportLink({
+        import_id: started.import_id,
+        job_id: started.job_id,
+        playlist_id: pl.playlist_id,
+        provider: job.provider,
+        source_url: lastPreviewUrl,
+        last_cursor: job.next_cursor,
+        revision: job.revision,
+        state: job.state,
+        updated_at: Date.now(),
+      });
+
+      for (const entry of job.items) {
+        if (entry.match_status === 'matched' && entry.selected_ref) {
+          const recId =
+            entry.selected_ref.provider === 'device'
+              ? entry.selected_ref.id
+              : `rec:${entry.selected_ref.provider}:${entry.selected_ref.id}`;
+          await upsertRecordingLocal({
+            recording_id: recId,
+            track_id: null,
+            title: String(entry.metadata.title || recId),
+            version_tag: (entry.metadata.version_tag as string | null) ?? null,
+            recording_type: 'unknown',
+            track_artists: Array.isArray(entry.metadata.artists) ? entry.metadata.artists : [],
+            featuring_artists: [],
+            duration_ms: typeof entry.metadata.duration_ms === 'number' ? entry.metadata.duration_ms : null,
+            recording_year: null,
+            isrc: null,
+            source_ref:
+              entry.selected_ref.provider === 'youtube_music'
+                ? { provider: 'youtube', external_id: entry.selected_ref.id, source_url: null }
+                : null,
+            manual_override_fields: [],
+          });
+          await addToPlaylist(pl.playlist_id, recId, null);
+        }
+      }
+      setPreview(null);
+    } catch {
+      setErrorMsg(t.states.errorDesc);
+    } finally {
+      setStartingJob(false);
+    }
+  };
+
+  const handleSelectLocalFiles = async (files: FileList | File[]) => {
+    setErrorMsg(null);
+    setLocalSuccessMsg(null);
+    const list = Array.from(files);
+    for (const file of list) {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.m3u') || lower.endsWith('.m3u8') || lower.endsWith('.csv')) {
+        try {
+          const text = await file.text();
+          const parsed = parsePlaylistText(file.name, text);
+          const plName = file.name.replace(/\.[^.]+$/, '') || 'Imported Playlist';
+          const pl = await createPlaylist(plName, `Imported ${parsed.format.toUpperCase()}`);
+          for (const row of parsed.rows) {
+            const recId = `rec:local_list:${pl.playlist_id}:${row.position}`;
+            await upsertRecordingLocal({
+              recording_id: recId,
+              track_id: null,
+              title: row.title,
+              version_tag: null,
+              recording_type: 'unknown',
+              track_artists: row.artist ? [row.artist] : [],
+              featuring_artists: [],
+              duration_ms: row.duration_ms,
+              recording_year: null,
+              isrc: null,
+              source_ref: null,
+              manual_override_fields: [],
+            });
+            await addToPlaylist(pl.playlist_id, recId, null);
+          }
+          setLocalSuccessMsg(it.parsedListSuccess.replace('{count}', String(parsed.rows.length)));
+        } catch (err) {
+          setErrorMsg(err instanceof Error ? err.message : t.states.errorDesc);
+        }
+      }
+    }
+  };
+
+  const handleSelectReviewCandidate = async (
+    entry: MusicImportJobEntry,
+    ref: { provider: string; kind: string; id: string } | null,
+  ) => {
+    if (!activeJob) return;
+    try {
+      await patchMusicImportEntryApi(activeJob.job_id, entry.entry_id, {
+        selected_ref: ref,
+        expected_revision: activeJob.revision,
+      });
+      const refreshed = await getMusicImportJobApi(activeJob.job_id);
+      setActiveJob(refreshed);
+    } catch {
+      // On 409 revision conflict, reload latest job state
+      const refreshed = await getMusicImportJobApi(activeJob.job_id).catch(() => null);
+      if (refreshed) setActiveJob(refreshed);
+    }
+  };
+
+  const savedOnDeviceCount = activeJob
+    ? activeJob.items.filter(
+        (e) => e.selected_ref && Boolean(offlineIndex[e.selected_ref.id]),
+      ).length
+    : 0;
+
+  return (
+    <div className="max-w-2xl mx-auto space-y-6 pb-8">
+      <h1 className="text-2xl font-extrabold text-[var(--tl-text-primary,#f1f5f9)]">
+        {t.screens.importsTitle}
+      </h1>
+
+      <MusicImportWizard
+        initialUrl={initialUrl}
+        preview={preview}
+        loadingPreview={loadingPreview}
+        startingJob={startingJob}
+        errorMsg={errorMsg}
+        labels={{
+          tabLink: it.tabLink,
+          tabFiles: it.tabFiles,
+          linkPlaceholder: it.linkPlaceholder,
+          previewBtn: it.previewBtn,
+          providerSpotify: it.providerSpotify,
+          providerYoutube: it.providerYoutube,
+          partialWindowNotice: it.partialWindowNotice,
+          destinationLabel: it.destinationLabel,
+          alsoSaveOffline: it.alsoSaveOffline,
+          startImportBtn: it.startImportBtn,
+          dropFilesTitle: it.dropFilesTitle,
+          dropFilesHint: it.dropFilesHint,
+          chooseFilesBtn: it.chooseFilesBtn,
+          loading: t.loading,
+        }}
+        onRequestPreview={(url) => void handleRequestPreview(url)}
+        onConfirmImport={() => void handleConfirmImport()}
+        onSelectLocalFiles={(files) => void handleSelectLocalFiles(files)}
+      />
+
+      {localSuccessMsg && (
+        <div className="flex items-center gap-2.5 p-3.5 rounded-xl bg-emerald-500/12 border border-emerald-400/30 text-xs font-semibold text-emerald-200">
+          <CheckCircle2 size={16} className="shrink-0" />
+          <span>{localSuccessMsg}</span>
+        </div>
+      )}
+
+      {activeJob && (
+        <MusicImportReport
+          job={activeJob}
+          savedOnDeviceCount={savedOnDeviceCount}
+          labels={{
+            progressSummary: it.progressSummary,
+            filterAll: it.filterAll,
+            filterReview: it.filterReview,
+            filterUnavailable: it.filterUnavailable,
+            resumeBtn: it.resumeBtn,
+            cancelBtn: it.cancelBtn,
+            reviewBadge: lt.reviewBadge,
+            noAudioBadge: lt.noAudioBadge,
+          }}
+          onOpenReview={setReviewEntry}
+          onResume={async () => {
+            const next = await resumeMusicImportApi(activeJob.job_id);
+            setActiveJob(next);
+          }}
+          onCancel={async () => {
+            const next = await cancelMusicImportApi(activeJob.job_id);
+            setActiveJob(next);
+          }}
+        />
+      )}
+
+      {/* Previous import jobs */}
+      {importLinks.length > 0 && (
+        <section className="space-y-2.5">
+          <h2 className="text-sm font-bold text-[var(--tl-text-secondary,#cbd5e1)] inline-flex items-center gap-1.5">
+            <History size={15} />
+            {it.previousImports}
+          </h2>
+          <div className="space-y-1.5">
+            {importLinks.map((link) => (
+              <button
+                key={link.import_id}
+                type="button"
+                onClick={() => onNavigate({ screen: 'playlist', scope: 'device', id: link.playlist_id })}
+                className="w-full p-3 rounded-xl bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.14))] flex items-center justify-between gap-3 text-left"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-bold uppercase text-[var(--music-accent-strong)]">
+                    {link.provider}
+                  </p>
+                  <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                    {link.source_url}
+                  </p>
+                </div>
+                <span className="text-xs font-mono text-[var(--tl-text-secondary,#cbd5e1)] shrink-0">
+                  {link.state}
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <MusicMatchReview
+        open={Boolean(reviewEntry)}
+        entry={reviewEntry}
+        labels={{
+          reviewTitle: it.reviewTitle,
+          listenPreview: it.listenPreview,
+          stopPreview: it.stopPreview,
+          chooseCandidate: it.chooseCandidate,
+          skipReview: it.skipReview,
+          keepWithoutAudio: it.keepWithoutAudio,
+          close: t.close,
+          dragHandle: t.sheet.dragHandle,
+        }}
+        onClose={() => setReviewEntry(null)}
+        onSelectCandidate={handleSelectReviewCandidate}
+      />
+    </div>
+  );
+};

@@ -1,5 +1,5 @@
-import React, { useEffect } from 'react';
-import { X, RotateCcw, CheckCircle2, AlertTriangle, Loader2, HardDrive } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { X, RotateCcw, CheckCircle2, AlertTriangle, Loader2, HardDrive, Sun } from 'lucide-react';
 import { useMusicStore } from '../../store/useMusicStore';
 import type { OfflineTrackState } from '../../types/musicLab';
 
@@ -20,6 +20,40 @@ export const MusicOfflineQueueDrawer: React.FC<MusicOfflineQueueDrawerProps> = (
   labels,
 }) => {
   const { offlineJobs, recordings, storageQuota, retryOfflineJob } = useMusicStore();
+  const [keepAwake, setKeepAwake] = useState(false);
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
+
+  const jobs = Object.values(offlineJobs).sort((a, b) => b.updated_at - a.updated_at);
+  const activeDownloadCount = jobs.filter(
+    (j) => j.state === 'queued' || j.state === 'downloading' || j.state === 'processing' || j.state === 'persisting_client',
+  ).length;
+  const wakeLockSupported =
+    typeof navigator !== 'undefined' && 'wakeLock' in navigator && typeof (navigator as any).wakeLock?.request === 'function';
+
+  // Keep screen awake via WakeLock API for large mobile offline batches (> 5 tracks, Plan 3 §5.6)
+  useEffect(() => {
+    if (!open || !keepAwake || activeDownloadCount === 0 || !wakeLockSupported) {
+      void wakeLockRef.current?.release().catch(() => undefined);
+      wakeLockRef.current = null;
+      return;
+    }
+    let cancelled = false;
+    void (navigator as any).wakeLock
+      .request('screen')
+      .then((sentinel: { release: () => Promise<void> }) => {
+        if (cancelled) {
+          void sentinel.release().catch(() => undefined);
+        } else {
+          wakeLockRef.current = sentinel;
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      void wakeLockRef.current?.release().catch(() => undefined);
+      wakeLockRef.current = null;
+    };
+  }, [open, keepAwake, activeDownloadCount, wakeLockSupported]);
 
   useEffect(() => {
     if (!open) return;
@@ -31,8 +65,6 @@ export const MusicOfflineQueueDrawer: React.FC<MusicOfflineQueueDrawerProps> = (
   }, [open, onClose]);
 
   if (!open) return null;
-
-  const jobs = Object.values(offlineJobs).sort((a, b) => b.updated_at - a.updated_at);
 
   const stateLabel = (st: OfflineTrackState): string => {
     const map: Record<OfflineTrackState, string> = {
@@ -98,6 +130,21 @@ export const MusicOfflineQueueDrawer: React.FC<MusicOfflineQueueDrawerProps> = (
               </p>
             )}
           </div>
+        )}
+
+        {wakeLockSupported && activeDownloadCount > 5 && (
+          <label className="px-5 py-2.5 bg-slate-900/50 border-b border-white/10 flex items-center justify-between gap-2 text-xs text-slate-200 cursor-pointer">
+            <span className="inline-flex items-center gap-2">
+              <Sun size={14} className="text-amber-300" />
+              {labels.keepAwakeLabel || 'Keep screen awake while downloading'}
+            </span>
+            <input
+              type="checkbox"
+              checked={keepAwake}
+              onChange={(e) => setKeepAwake(e.target.checked)}
+              className="h-4 w-4 accent-brand-500"
+            />
+          </label>
         )}
 
         <div className="flex-1 overflow-y-auto p-4 space-y-2.5">

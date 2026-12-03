@@ -1,0 +1,659 @@
+/**
+ * Complete "My Music Library" screen (`screen=library`) — Plan 3 §5.6.
+ *
+ * - Tabs: Liked · Playlists · Albums · Artists · Podcasts · Offline
+ * - Instant RAM search (< 50ms), origin chips (All · Created · Collab · Imported · Downloaded)
+ * - List <-> 2-col Grid toggle on mobile, up to 4 Pins, Playlist Folders, Batch selection mode
+ * - Works 100% offline for liked songs, playlists, saved releases, and offline tracks.
+ */
+
+import React, { useMemo, useState } from 'react';
+import {
+  CheckSquare,
+  Disc3,
+  FolderPlus,
+  Heart,
+  LayoutGrid,
+  List,
+  ListMusic,
+  Pin,
+  Play,
+  Plus,
+  Search,
+  Trash2,
+  UserRound,
+  WifiOff,
+} from 'lucide-react';
+import type { Song } from '../../../../types/musicCatalog';
+import type { MusicRouteState } from '../../../../types/musicHub';
+import { useAppStore } from '../../../../store/useAppStore';
+import { useMusicStore } from '../../../../store/useMusicStore';
+import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
+import { translations } from '../../../../i18n/translations';
+import { getCoverUrl } from '../../../../services/musicApi';
+import { MusicCoverMosaic } from '../parts/MusicCoverMosaic';
+import { MusicScreenState } from '../parts/MusicScreenState';
+import { MusicPlaylistDialog } from '../parts/MusicPlaylistDialog';
+import { MusicPlaylistFolderDialog } from '../parts/MusicPlaylistFolderDialog';
+import { MusicBatchActionBar } from '../parts/MusicBatchActionBar';
+import { MusicTrackSwipeRow } from '../parts/MusicTrackSwipeRow';
+
+export interface MusicLibraryProps {
+  route: MusicRouteState;
+  onNavigate: (next: MusicRouteState, opts?: { replace?: boolean }) => void;
+  onPlaySong: (song: Song, queue?: Song[]) => void;
+  onToggleLikeSong: (song: Song) => void;
+  onOpenSongMenu: (song: Song) => void;
+  onOpenAddToPlaylist: (recordingIds: string[]) => void;
+  onShowUndoToast?: (message: string, onUndo: () => void) => void;
+}
+
+type LibraryTab = 'liked' | 'playlists' | 'albums' | 'artists' | 'podcasts' | 'offline';
+type LibraryOrigin = 'all' | 'created' | 'collab' | 'imported' | 'offline';
+
+export const MusicLibrary: React.FC<MusicLibraryProps> = ({
+  route,
+  onNavigate,
+  onPlaySong,
+  onToggleLikeSong,
+  onOpenSongMenu,
+  onOpenAddToPlaylist,
+  onShowUndoToast,
+}) => {
+  const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
+  const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
+  const lt = t.library;
+  const dt = t.discovery;
+
+  const recordings = useMusicStore((s) => s.recordings);
+  const releases = useMusicStore((s) => s.releases);
+  const likedTracks = useMusicStore((s) => s.likedTracks);
+  const playlists = useMusicStore((s) => s.playlists);
+  const offlineIndex = useMusicStore((s) => s.offlineIndex);
+  const savedAlbums = useMusicStore((s) => s.savedAlbums);
+  const savedArtists = useMusicStore((s) => s.savedArtists);
+  const playlistFolders = useMusicStore((s) => s.playlistFolders);
+  const pinnedItems = useMusicStore((s) => s.pinnedItems);
+  const importLinks = useMusicStore((s) => s.importLinks);
+
+  const createPlaylist = useMusicStore((s) => s.createPlaylist);
+  const createPlaylistFolder = useMusicStore((s) => s.createPlaylistFolder);
+  const removePlaylistFolder = useMusicStore((s) => s.removePlaylistFolder);
+  const togglePin = useMusicStore((s) => s.togglePin);
+  const removeOffline = useMusicStore((s) => s.removeOffline);
+
+  const viewMode = useMusicPreferencesStore((s) => s.libraryViewMode);
+  const setViewMode = useMusicPreferencesStore((s) => s.setLibraryViewMode);
+
+  const activeTab: LibraryTab = (route.tab as LibraryTab) || 'playlists';
+  const activeOrigin: LibraryOrigin = (route.origin as LibraryOrigin) || 'all';
+
+  const [query, setQuery] = useState('');
+  const [newPlaylistOpen, setNewPlaylistOpen] = useState(false);
+  const [foldersOpen, setFoldersOpen] = useState(false);
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedRecIds, setSelectedRecIds] = useState<Set<string>>(new Set());
+
+  const q = query.trim().toLowerCase();
+  const importedPlaylistIds = useMemo(
+    () => new Set(importLinks.map((il) => il.playlist_id)),
+    [importLinks],
+  );
+  const pinnedKeys = useMemo(() => new Set(pinnedItems.map((p) => p.pin_key)), [pinnedItems]);
+
+  const makeSong = (recId: string): Song | null => {
+    const rec = recordings[recId];
+    if (!rec) return null;
+    const off = offlineIndex[recId];
+    const rel = off?.release_id ? releases[off.release_id] : undefined;
+    return {
+      ref: { provider: 'device', kind: 'song', id: rec.recording_id },
+      title: rec.title,
+      art: rel?.cover_art
+        ? {
+            path: getCoverUrl(rel.cover_art.cover_id),
+            role: 'cover',
+            width: rel.cover_art.width,
+            height: rel.cover_art.height,
+          }
+        : null,
+      artists: (rec.track_artists.length ? rec.track_artists : ['Unknown Artist']).map((name) => ({
+        name,
+        artist: null,
+      })),
+      featuring: rec.featuring_artists.map((name) => ({ name, artist: null })),
+      version_tag: rec.version_tag,
+      album: rel ? { provider: 'device', kind: 'album', id: rel.release_id } : null,
+      duration_ms: rec.duration_ms,
+      explicit: null,
+      available: true,
+      can_stream: true,
+      can_save_offline: !off,
+      can_export: Boolean(rec.track_id),
+    };
+  };
+
+  const likedSongs = useMemo(() => {
+    return Object.values(likedTracks)
+      .sort((a, b) => b.liked_at - a.liked_at)
+      .map((l) => makeSong(l.recording_id))
+      .filter((s): s is Song => {
+        if (!s) return false;
+        if (activeOrigin === 'offline' && !offlineIndex[s.ref.id]) return false;
+        if (!q) return true;
+        return `${s.title} ${s.artists.map((a) => a.name).join(' ')}`.toLowerCase().includes(q);
+      });
+  }, [likedTracks, recordings, offlineIndex, releases, activeOrigin, q]);
+
+  const offlineSongs = useMemo(() => {
+    return Object.values(offlineIndex)
+      .sort((a, b) => b.saved_at - a.saved_at)
+      .map((o) => ({ off: o, song: makeSong(o.recording_id) }))
+      .filter((x): x is { off: (typeof offlineIndex)[string]; song: Song } => {
+        if (!x.song) return false;
+        if (!q) return true;
+        return `${x.song.title} ${x.song.artists.map((a) => a.name).join(' ')}`.toLowerCase().includes(q);
+      });
+  }, [offlineIndex, recordings, releases, q]);
+
+  const filteredPlaylists = useMemo(() => {
+    return playlists.filter((pl) => {
+      if (activeOrigin === 'imported' && !importedPlaylistIds.has(pl.playlist_id)) return false;
+      if (activeOrigin === 'created' && importedPlaylistIds.has(pl.playlist_id)) return false;
+      if (activeOrigin === 'offline') {
+        const hasAnyOff = pl.entries.some((e) => Boolean(offlineIndex[e.recording_id]));
+        if (!hasAnyOff) return false;
+      }
+      if (!q) return true;
+      return pl.name.toLowerCase().includes(q) || pl.description.toLowerCase().includes(q);
+    });
+  }, [playlists, activeOrigin, importedPlaylistIds, offlineIndex, q]);
+
+  const allAlbums = useMemo(() => {
+    const out: Array<{ id: string; title: string; artist: string; coverUrl: string | null; scope: 'device' | 'remote'; provider?: string }> = [];
+    const seen = new Set<string>();
+    for (const rel of Object.values(releases)) {
+      seen.add(rel.release_id);
+      out.push({
+        id: rel.release_id,
+        title: rel.album_title,
+        artist: rel.album_artist,
+        coverUrl: rel.cover_art ? getCoverUrl(rel.cover_art.cover_id) : null,
+        scope: 'device',
+      });
+    }
+    for (const sa of Object.values(savedAlbums)) {
+      const id = sa.ref?.id || sa.release_id || sa.album_key;
+      if (seen.has(id)) continue;
+      out.push({
+        id,
+        title: sa.title,
+        artist: sa.artist_display,
+        coverUrl: sa.art?.path ?? null,
+        scope: sa.ref ? 'remote' : 'device',
+        provider: sa.ref?.provider,
+      });
+    }
+    return q
+      ? out.filter((a) => a.title.toLowerCase().includes(q) || a.artist.toLowerCase().includes(q))
+      : out;
+  }, [releases, savedAlbums, q]);
+
+  const allArtists = useMemo(() => {
+    const list = Object.values(savedArtists);
+    return q ? list.filter((a) => a.name.toLowerCase().includes(q)) : list;
+  }, [savedArtists, q]);
+
+  const toggleSelectRec = (recId: string) => {
+    setSelectedRecIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(recId)) next.delete(recId);
+      else next.add(recId);
+      return next;
+    });
+  };
+
+  const tabs: LibraryTab[] = ['liked', 'playlists', 'albums', 'artists', 'podcasts', 'offline'];
+  const origins: LibraryOrigin[] = ['all', 'created', 'collab', 'imported', 'offline'];
+
+  return (
+    <div className="space-y-4 pb-8">
+      {/* Header + Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-extrabold text-[var(--tl-text-primary,#f1f5f9)]">
+          {t.screens.libraryTitle}
+        </h1>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setNewPlaylistOpen(true)}
+            className="min-h-[40px] px-3.5 rounded-full text-xs font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] inline-flex items-center gap-1.5"
+          >
+            <Plus size={15} />
+            {lt.newPlaylist}
+          </button>
+          <button
+            type="button"
+            onClick={() => setFoldersOpen(true)}
+            aria-label={lt.foldersTitle}
+            title={lt.foldersTitle}
+            className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-primary,#f1f5f9)]"
+          >
+            <FolderPlus size={16} />
+          </button>
+          <button
+            type="button"
+            aria-pressed={batchMode}
+            onClick={() => {
+              setBatchMode((v) => !v);
+              setSelectedRecIds(new Set());
+            }}
+            aria-label={lt.selectMultiple}
+            title={lt.selectMultiple}
+            className={`min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center border transition-colors ${
+              batchMode
+                ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.2))] border-[var(--tl-accent-border,rgba(56,189,248,0.45))] text-[var(--music-accent-strong)]'
+                : 'border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-secondary,#cbd5e1)]'
+            }`}
+          >
+            <CheckSquare size={16} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode(viewMode === 'list' ? 'grid' : 'list')}
+            aria-label={viewMode === 'list' ? lt.viewGrid : lt.viewList}
+            className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-secondary,#cbd5e1)]"
+          >
+            {viewMode === 'list' ? <LayoutGrid size={16} /> : <List size={16} />}
+          </button>
+        </div>
+      </div>
+
+      {/* Scrollable Tabs */}
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+        {tabs.map((tab) => {
+          const active = activeTab === tab;
+          return (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => onNavigate({ ...route, screen: 'library', tab }, { replace: true })}
+              className={`min-h-[38px] px-4 rounded-full text-xs font-bold whitespace-nowrap transition-colors ${
+                active
+                  ? 'bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]'
+                  : 'bg-[var(--tl-surface-elevated,rgba(30,41,59,0.7))] text-[var(--tl-text-primary,#f1f5f9)] border border-[var(--tl-border,rgba(148,163,184,0.16))]'
+              }`}
+            >
+              {lt.tabs[tab]}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Instant RAM Search + Origin Sub-Chips */}
+      <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+        <div className="flex items-center gap-2 h-10 px-3 rounded-xl bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border-strong,rgba(148,163,184,0.2))] sm:w-64">
+          <Search size={14} className="text-[var(--tl-text-secondary,#94a3b8)] shrink-0" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={lt.searchPlaceholder}
+            className="flex-1 min-w-0 bg-transparent text-sm text-[var(--tl-text-primary,#f1f5f9)] placeholder:text-[var(--tl-text-secondary,#94a3b8)] focus:outline-none"
+          />
+        </div>
+
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          {origins.map((orig) => (
+            <button
+              key={orig}
+              type="button"
+              onClick={() => onNavigate({ ...route, screen: 'library', tab: activeTab, origin: orig }, { replace: true })}
+              className={`min-h-[32px] px-3 rounded-full text-[11px] font-semibold whitespace-nowrap border transition-colors ${
+                activeOrigin === orig
+                  ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.18))] text-[var(--music-accent-strong)] border-[var(--tl-accent-border,rgba(56,189,248,0.45))]'
+                  : 'border-[var(--tl-border,rgba(148,163,184,0.16))] text-[var(--tl-text-secondary,#94a3b8)]'
+              }`}
+            >
+              {lt.origins[orig]}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* TAB: LIKED */}
+      {activeTab === 'liked' && (
+        likedSongs.length === 0 ? (
+          <MusicScreenState variant="empty" title={t.rail.likedSongs} description={t.states.emptyDesc} />
+        ) : (
+          <div className="space-y-2">
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => likedSongs[0] && onPlaySong(likedSongs[0], likedSongs)}
+                className="min-h-[38px] px-4 rounded-full text-xs font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] inline-flex items-center gap-1.5"
+              >
+                <Play size={14} fill="currentColor" />
+                {dt.playAll}
+              </button>
+            </div>
+            <div className="space-y-1">
+              {likedSongs.map((song) => {
+                const selected = selectedRecIds.has(song.ref.id);
+                return (
+                  <MusicTrackSwipeRow
+                    key={song.ref.id}
+                    disabled={batchMode}
+                    leftActionKind="remove"
+                    onSwipeLeft={() => {
+                      onToggleLikeSong(song);
+                      onShowUndoToast?.(lt.unlikedUndo, () => onToggleLikeSong(song));
+                    }}
+                  >
+                    <div
+                      onClick={() => (batchMode ? toggleSelectRec(song.ref.id) : onPlaySong(song, likedSongs))}
+                      className={`flex items-center gap-3 p-2.5 rounded-xl cursor-pointer transition-colors ${
+                        selected
+                          ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.18))] border border-[var(--tl-accent-border,rgba(56,189,248,0.45))]'
+                          : 'bg-[var(--tl-surface-elevated,rgba(30,41,59,0.5))] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]'
+                      }`}
+                    >
+                      {batchMode && (
+                        <input
+                          type="checkbox"
+                          checked={selected}
+                          onChange={() => toggleSelectRec(song.ref.id)}
+                          onClick={(e) => e.stopPropagation()}
+                          className="h-4 w-4 accent-[var(--tl-accent,#38bdf8)]"
+                        />
+                      )}
+                      <MusicCoverMosaic
+                        covers={song.art?.path ? [song.art.path] : []}
+                        alt={song.title}
+                        sizeClass="w-11 h-11"
+                        roundedClass="rounded-lg"
+                        iconSize={16}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                          {song.version_tag ? `${song.title} (${song.version_tag})` : song.title}
+                        </p>
+                        <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                          {song.artists.map((a) => a.name).join(', ')}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenSongMenu(song);
+                        }}
+                        aria-label={t.moreOptions}
+                        className="min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center text-[var(--music-accent-strong)]"
+                      >
+                        <Heart size={15} fill="currentColor" />
+                      </button>
+                    </div>
+                  </MusicTrackSwipeRow>
+                );
+              })}
+            </div>
+          </div>
+        )
+      )}
+
+      {/* TAB: PLAYLISTS */}
+      {activeTab === 'playlists' && (
+        filteredPlaylists.length === 0 ? (
+          <MusicScreenState
+            variant="empty"
+            title={lt.tabs.playlists}
+            description={t.states.emptyDesc}
+            actionLabel={lt.newPlaylist}
+            onAction={() => setNewPlaylistOpen(true)}
+            secondaryActionLabel={t.nav.imports}
+            onSecondaryAction={() => onNavigate({ screen: 'imports' })}
+          />
+        ) : (
+          <div className={viewMode === 'grid' ? 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3' : 'space-y-1.5'}>
+            {filteredPlaylists.map((pl) => {
+              const pinKey = `playlist:${pl.playlist_id}`;
+              const isPinned = pinnedKeys.has(pinKey);
+              return (
+                <div
+                  key={pl.playlist_id}
+                  className={`group rounded-2xl border border-[var(--tl-border,rgba(148,163,184,0.14))] bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors ${
+                    viewMode === 'grid' ? 'p-3 flex flex-col gap-2.5' : 'p-2.5 flex items-center gap-3'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onNavigate({ screen: 'playlist', scope: 'device', id: pl.playlist_id })}
+                    className={`flex-1 min-w-0 text-left ${viewMode === 'grid' ? 'space-y-2' : 'flex items-center gap-3'}`}
+                  >
+                    <MusicCoverMosaic
+                      covers={[]}
+                      alt={pl.name}
+                      sizeClass={viewMode === 'grid' ? 'w-full aspect-square' : 'w-12 h-12'}
+                      roundedClass="rounded-xl"
+                      iconSize={viewMode === 'grid' ? 28 : 18}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                        {pl.name}
+                      </p>
+                      <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                        {t.rail.tracksCount.replace('{count}', String(pl.entries.length))}
+                      </p>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void togglePin({
+                        pin_key: pinKey,
+                        kind: 'playlist',
+                        entity_id: pl.playlist_id,
+                        title: pl.name,
+                        subtitle: t.rail.tracksCount.replace('{count}', String(pl.entries.length)),
+                        art: null,
+                        cover_blob_key: pl.cover_blob_key,
+                        position: pinnedItems.length,
+                        pinned_at: Date.now(),
+                      }).catch(() => undefined)
+                    }
+                    aria-label={isPinned ? lt.unpin : lt.pinTop}
+                    title={isPinned ? lt.unpin : lt.pinTop}
+                    className={`min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center shrink-0 ${
+                      isPinned
+                        ? 'text-[var(--music-accent-strong)] bg-[var(--tl-accent-soft,rgba(56,189,248,0.18))]'
+                        : 'text-[var(--tl-text-secondary,#94a3b8)]'
+                    }`}
+                  >
+                    <Pin size={15} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )
+      )}
+
+      {/* TAB: ALBUMS */}
+      {activeTab === 'albums' && (
+        allAlbums.length === 0 ? (
+          <MusicScreenState variant="empty" title={lt.tabs.albums} description={t.states.emptyDesc} />
+        ) : (
+          <div className={viewMode === 'grid' ? 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3' : 'space-y-1.5'}>
+            {allAlbums.map((alb) => (
+              <button
+                key={`${alb.scope}:${alb.id}`}
+                type="button"
+                onClick={() => onNavigate({ screen: 'album', scope: alb.scope, provider: alb.provider, id: alb.id })}
+                className={`w-full text-left rounded-2xl border border-[var(--tl-border,rgba(148,163,184,0.14))] bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors ${
+                  viewMode === 'grid' ? 'p-3 space-y-2' : 'p-2.5 flex items-center gap-3'
+                }`}
+              >
+                <MusicCoverMosaic
+                  covers={alb.coverUrl ? [alb.coverUrl] : []}
+                  alt={alb.title}
+                  sizeClass={viewMode === 'grid' ? 'w-full aspect-square' : 'w-12 h-12'}
+                  roundedClass="rounded-xl"
+                  iconSize={20}
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                    {alb.title}
+                  </p>
+                  <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                    {alb.artist}
+                  </p>
+                </div>
+              </button>
+            ))}
+          </div>
+        )
+      )}
+
+      {/* TAB: ARTISTS */}
+      {activeTab === 'artists' && (
+        allArtists.length === 0 ? (
+          <MusicScreenState variant="empty" title={lt.tabs.artists} description={t.states.emptyDesc} />
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            {allArtists.map((art) => (
+              <button
+                key={art.artist_key}
+                type="button"
+                onClick={() =>
+                  onNavigate({
+                    screen: 'artist',
+                    scope: art.ref ? 'remote' : 'device',
+                    provider: art.ref?.provider,
+                    id: art.ref?.id || art.name,
+                  })
+                }
+                className="p-3 rounded-2xl bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.14))] flex flex-col items-center text-center gap-2.5"
+              >
+                <div className="w-24 h-24 rounded-full overflow-hidden bg-[var(--tl-surface,#111827)] flex items-center justify-center">
+                  {art.art?.path ? (
+                    <img src={art.art.path} alt={art.name} className="w-full h-full object-cover" />
+                  ) : (
+                    <UserRound size={32} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                  )}
+                </div>
+                <span className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate w-full">
+                  {art.name}
+                </span>
+              </button>
+            ))}
+          </div>
+        )
+      )}
+
+      {/* TAB: PODCASTS (expanded in Phase 7 / F3) */}
+      {activeTab === 'podcasts' && (
+        <MusicScreenState variant="empty" title={lt.tabs.podcasts} description={t.states.emptyDesc} />
+      )}
+
+      {/* TAB: OFFLINE */}
+      {activeTab === 'offline' && (
+        offlineSongs.length === 0 ? (
+          <MusicScreenState variant="empty" title={lt.tabs.offline} description={t.states.emptyDesc} />
+        ) : (
+          <div className="space-y-1.5">
+            {offlineSongs.map(({ off, song }) => (
+              <div
+                key={off.recording_id}
+                className="flex items-center gap-3 p-2.5 rounded-xl bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.14))]"
+              >
+                <button
+                  type="button"
+                  onClick={() => onPlaySong(song, offlineSongs.map((x) => x.song))}
+                  className="flex-1 min-w-0 flex items-center gap-3 text-left"
+                >
+                  <div className="w-11 h-11 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-300 shrink-0">
+                    <WifiOff size={18} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                      {song.version_tag ? `${song.title} (${song.version_tag})` : song.title}
+                    </p>
+                    <p className="text-xs font-mono text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                      {song.artists.map((a) => a.name).join(', ')} · {(off.byte_size / (1024 * 1024)).toFixed(1)} MB
+                    </p>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void removeOffline(off.recording_id)}
+                  aria-label={dt.menu.removeOffline}
+                  className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center text-rose-400 hover:bg-rose-500/10"
+                >
+                  <Trash2 size={15} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )
+      )}
+
+      {/* Batch Action Bar */}
+      <MusicBatchActionBar
+        selectedCount={selectedRecIds.size}
+        labels={{
+          selectedCount: lt.selectedCount,
+          playNext: dt.menu.playNext,
+          addToQueue: dt.menu.addToQueue,
+          addToPlaylist: dt.menu.addToPlaylist,
+          saveOffline: dt.menu.saveOffline,
+          remove: lt.removeSelected,
+          clear: lt.clearSelection,
+        }}
+        onAddToPlaylist={() => {
+          onOpenAddToPlaylist(Array.from(selectedRecIds));
+          setSelectedRecIds(new Set());
+          setBatchMode(false);
+        }}
+        onClear={() => {
+          setSelectedRecIds(new Set());
+          setBatchMode(false);
+        }}
+      />
+
+      {/* Dialogs */}
+      <MusicPlaylistDialog
+        open={newPlaylistOpen}
+        playlist={null}
+        folders={playlistFolders}
+        labels={{
+          ...lt,
+          cancel: dt.cancel,
+          close: t.close,
+          dragHandle: t.sheet.dragHandle,
+        }}
+        onClose={() => setNewPlaylistOpen(false)}
+        onSave={async ({ name, description }) => {
+          const created = await createPlaylist(name, description);
+          onNavigate({ screen: 'playlist', scope: 'device', id: created.playlist_id });
+        }}
+      />
+
+      <MusicPlaylistFolderDialog
+        open={foldersOpen}
+        folders={playlistFolders}
+        labels={{
+          foldersTitle: lt.foldersTitle,
+          newFolderPlaceholder: lt.newFolderPlaceholder,
+          addFolder: lt.addFolder,
+          close: t.close,
+          dragHandle: t.sheet.dragHandle,
+        }}
+        onClose={() => setFoldersOpen(false)}
+        onCreateFolder={createPlaylistFolder}
+        onDeleteFolder={removePlaylistFolder}
+      />
+    </div>
+  );
+};
