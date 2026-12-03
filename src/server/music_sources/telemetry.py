@@ -6,7 +6,9 @@ missing values (returns None instead of 0), and never marks lossy codecs as loss
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
+import re
 import subprocess
 from typing import Literal
 
@@ -55,6 +57,8 @@ class AudioStreamMetrics(BaseModel):
     channels: int | None = Field(default=None, ge=1, le=32)
     size_bytes: int | None = Field(default=None, ge=1)
     is_lossless: bool = False
+    integrated_lufs: float | None = Field(default=None, ge=-70.0, le=5.0)
+    true_peak_db: float | None = Field(default=None, ge=-90.0, le=12.0)
 
 
 class AudioTelemetry(BaseModel):
@@ -207,3 +211,82 @@ def build_telemetry(
         source=clean_source,
         saved_file=clean_saved,
     )
+
+
+_EBUR128_INTEGRATED_RE = re.compile(r"^\s*I:\s*([+-]?\d+(?:\.\d+)?)\s*LUFS\b", re.MULTILINE)
+_EBUR128_TRUE_PEAK_RE = re.compile(r"^\s*Peak:\s*([+-]?\d+(?:\.\d+)?)\s*dBFS\b", re.MULTILINE)
+
+
+def parse_ebur128_summary(stderr_text: str) -> tuple[float | None, float | None]:
+    """Parse integrated loudness (LUFS) and true peak (dBFS) from FFmpeg ebur128=peak=true output."""
+    if not stderr_text:
+        return (None, None)
+    idx = stderr_text.rfind("Summary:")
+    section = stderr_text[idx:] if idx >= 0 else stderr_text
+
+    lufs: float | None = None
+    m_i = _EBUR128_INTEGRATED_RE.search(section)
+    if m_i:
+        try:
+            val = round(float(m_i.group(1)), 2)
+            if math.isfinite(val) and -70.0 <= val <= 5.0:
+                lufs = val
+        except ValueError:
+            lufs = None
+
+    peak: float | None = None
+    m_p = _EBUR128_TRUE_PEAK_RE.search(section)
+    if m_p:
+        try:
+            val = round(float(m_p.group(1)), 2)
+            if math.isfinite(val) and -90.0 <= val <= 12.0:
+                peak = val
+        except ValueError:
+            peak = None
+
+    return (lufs, peak)
+
+
+def measure_audio_loudness(
+    ffmpeg: Path | None,
+    media_path: Path,
+    *,
+    timeout_sec: float = 15.0,
+) -> tuple[float | None, float | None]:
+    """Measure real ITU-R BS.1770 integrated loudness and true peak via FFmpeg ebur128.
+
+    Strictly local (`-protocol_whitelist file`). Any failure, missing binary, or timeout
+    degrades cleanly to `(None, None)` without blocking export/import.
+    """
+    if ffmpeg is None or not media_path.is_file():
+        return (None, None)
+    cmd = [
+        str(ffmpeg),
+        "-hide_banner",
+        "-nostdin",
+        "-protocol_whitelist",
+        "file",
+        "-i",
+        str(media_path),
+        "-vn",
+        "-af",
+        "ebur128=peak=true",
+        "-f",
+        "null",
+        "-",
+    ]
+    try:
+        result = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=timeout_sec,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return (None, None)
+    if result.returncode != 0 or not result.stderr:
+        return (None, None)
+    text = result.stderr.decode("utf-8", errors="replace")
+    return parse_ebur128_summary(text)

@@ -178,6 +178,12 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const [eqOpen, setEqOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
+  useEffect(() => {
+    const onOpenEq = () => setEqOpen(true);
+    window.addEventListener('imagex:music-open-eq', onOpenEq);
+    return () => window.removeEventListener('imagex:music-open-eq', onOpenEq);
+  }, []);
+
   const showUndoToast = useCallback((message: string, onUndo: () => void) => {
     if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
     setUndoToast({ message, onUndo });

@@ -1,17 +1,18 @@
 /**
- * Headless Persistent Music Audio Engine (Phase 8 / U4 — Plan 3 §4.1–§4.3).
+ * Headless Persistent Dual-Deck Music Audio Engine (Phases 8–10 / U4–U6 — Plan 3 §4.1–§4.3).
  *
  * Mounted globally in App.tsx (never unmounts when leaving `music-lab`).
  * Responsibilities:
- * - Drives `<audio>` from `useMusicPlayerStore` (3-layer queue)
- * - Offline-first IDB ArrayBuffer/Blob resolution (with iOS lockscreen `data:` artwork)
- * - Automatic skip of offline-unavailable tracks when `offlineModeManual` is enabled
- * - T-15s pre-resolution of next track + 1 silent refresh on expired remote URL (500ms backoff)
- * - 300ms buffering debounce + 10s stall watchdog (`stalledSince`)
- * - Single audible focus with `<video>` via `musicPlaybackFocus.ts`
- * - Single MediaSession stack via `musicPlaybackSession.ts` (iOS spoken `-15s/+30s` rule)
- * - R1 listening events (`complete_listen` >=70%, `early_skip` <=15s) & 15s `last_player_session` checkpoints
- * - Synchronous Safe Mode teardown via `registerMusicSafetyCleanup`
+ * - Dual-Deck `<audio>` (Deck A / Deck B) driven by `useMusicPlayerStore` (3-layer queue)
+ * - Web Audio DSP Graph (`MusicAudioGraph`): 5-band EQ, mono collapse, L/R balance,
+ *   ITU-R BS.1770 LUFS loudness normalization, `-1 dB` safety limiter, and FFT `AnalyserNode` tap
+ * - Native iOS Safari fallback: bypasses Web Audio when DSP is off to protect lockscreen playback
+ * - Equal-power Dual-Deck Crossfade (0–8s) with automatic inhibition on podcasts, audiobooks,
+ *   `<30s` tracks, `repeat=one`, consecutive Gapless album tracks, and remote Connect
+ * - Gapless Standby Deck pre-buffering at `T - max(8, crossfade + 4)s`
+ * - Sleep Timer 3-second smooth cosine fade-out before pause
+ * - Offline-first IDB Blob resolution + iOS lockscreen `data:` artwork + single MediaSession stack
+ * - Single audible focus with `<video>` + synchronous Safe Mode teardown of both decks
  */
 
 import React, { useEffect, useRef, useState } from 'react';
@@ -19,6 +20,7 @@ import { useMusicPlayerStore } from '../../../store/useMusicPlayerStore';
 import { useMusicStore } from '../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
 import { useContentSafetyStore } from '../../../store/useContentSafetyStore';
+import type { MusicQueueEntry } from '../../../types/musicHub';
 import { getAudioBlob, getCoverBlob } from '../../../services/musicOfflineDb';
 import { getStreamAudioUrl } from '../../../services/musicApi';
 import { getEpisodeStreamUrl } from '../../../services/musicCatalogApi';
@@ -38,15 +40,31 @@ import {
 } from '../../../services/musicPlaybackResilience';
 import { useMusicMediaSession } from '../../../services/musicPlaybackSession';
 import { recordMusicListeningEvent } from '../../../services/musicListeningEvents';
+import {
+  MusicAudioGraph,
+  isIosWebKit,
+  needsWebAudioDsp,
+} from '../../../services/musicAudioGraph';
+import {
+  computeEqualPowerGains,
+  computeSleepFadeGain,
+  evaluateCrossfadeEligibility,
+  shouldStartPreloadDeckB,
+} from '../../../services/musicCrossfadeEngine';
 
-// ── High-Frequency Playback Time Pub/Sub (Zero Global Zustand Re-renders) ────
+// ── High-Frequency Playback Time & Analyser Pub/Sub (Zero Global Re-renders) ──
 
 type TimeListener = (sec: number) => void;
 const timeListeners = new Set<TimeListener>();
 let latestTimeSec = 0;
+let activeGraphSingleton: MusicAudioGraph | null = null;
 
 export function getPlaybackTimeSec(): number {
   return latestTimeSec;
+}
+
+export function getMusicAnalyserNode(): AnalyserNode | null {
+  return activeGraphSingleton?.getAnalyserNode() ?? null;
 }
 
 export function subscribePlaybackTime(listener: TimeListener): () => void {
@@ -80,6 +98,16 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+type DeckId = 'A' | 'B';
+
+interface StandbyDeckState {
+  entryId: string;
+  url: string;
+  isObjectUrl: boolean;
+  ready: boolean;
+  playbackSource: 'offline_blob' | 'remote_stream';
+}
+
 export const MusicAudioEngine: React.FC = () => {
   const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
 
@@ -88,6 +116,9 @@ export const MusicAudioEngine: React.FC = () => {
   const currentEntry = useMusicPlayerStore((s) => s.currentEntry);
   const userQueue = useMusicPlayerStore((s) => s.userQueue);
   const contextQueue = useMusicPlayerStore((s) => s.contextQueue);
+  const repeat = useMusicPlayerStore((s) => s.repeat);
+  const connectMode = useMusicPlayerStore((s) => s.connectMode);
+  const activeTelemetry = useMusicPlayerStore((s) => s.activeTelemetry);
   const volume = useMusicPlayerStore((s) => s.volume);
   const muted = useMusicPlayerStore((s) => s.muted);
   const durationSec = useMusicPlayerStore((s) => s.durationSec);
@@ -116,11 +147,31 @@ export const MusicAudioEngine: React.FC = () => {
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
   const musicPlaybackRate = useMusicPreferencesStore((s) => s.musicPlaybackRate);
   const spokenSpeedByEntity = useMusicPreferencesStore((s) => s.spokenSpeedByEntity);
+  const eqEnabled = useMusicPreferencesStore((s) => s.eqEnabled);
+  const eqBands = useMusicPreferencesStore((s) => s.eqBands);
+  const monoAudio = useMusicPreferencesStore((s) => s.monoAudio);
+  const balance = useMusicPreferencesStore((s) => s.balance);
+  const loudnessMode = useMusicPreferencesStore((s) => s.loudnessMode);
+  const crossfadeSeconds = useMusicPreferencesStore((s) => s.crossfadeSeconds);
+  const gaplessEnabled = useMusicPreferencesStore((s) => s.gaplessEnabled);
+  const immersiveSpectrum = useMusicPreferencesStore((s) => s.immersiveSpectrum);
 
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const [audioSrc, setAudioSrc] = useState<string | null>(null);
+  const deckARef = useRef<HTMLAudioElement | null>(null);
+  const deckBRef = useRef<HTMLAudioElement | null>(null);
+  const activeDeckRef = useRef<DeckId>('A');
+  const graphRef = useRef<MusicAudioGraph | null>(null);
+
+  const [deckASrc, setDeckASrc] = useState<string | null>(null);
+  const [deckBSrc, setDeckBSrc] = useState<string | null>(null);
   const [lockscreenArtSrc, setLockscreenArtSrc] = useState<string | null>(null);
   const [lockscreenArtMime, setLockscreenArtMime] = useState<string>('image/jpeg');
+
+  const activeObjectUrlRef = useRef<string | null>(null);
+  const standbyStateRef = useRef<StandbyDeckState | null>(null);
+  const promotedEntryIdRef = useRef<string | null>(null);
+  const crossfadeRafRef = useRef<number | null>(null);
+  const crossfadingEntryIdRef = useRef<string | null>(null);
+  const sleepFadeMultiplierRef = useRef<number>(1);
 
   const refreshedForGenRef = useRef<number>(-1);
   const preResolvedNextIdRef = useRef<string | null>(null);
@@ -131,10 +182,131 @@ export const MusicAudioEngine: React.FC = () => {
   const bufferingTimerRef = useRef<number | null>(null);
   const stallTimerRef = useRef<number | null>(null);
 
+  const getDeckEl = (id: DeckId): HTMLAudioElement | null =>
+    id === 'A' ? deckARef.current : deckBRef.current;
+
+  const getActiveEl = (): HTMLAudioElement | null => getDeckEl(activeDeckRef.current);
+  const getStandbyDeckId = (): DeckId => (activeDeckRef.current === 'A' ? 'B' : 'A');
+  const setDeckSrc = (id: DeckId, src: string | null) => {
+    if (id === 'A') setDeckASrc(src);
+    else setDeckBSrc(src);
+  };
+
   const activePlaybackRate =
     currentEntry && (currentEntry.kind === 'episode' || currentEntry.kind === 'chapter')
       ? (spokenSpeedByEntity[currentEntry.ref?.id || currentEntry.entry_id] ?? 1)
       : musicPlaybackRate;
+
+  const ensureAudioGraphIfNeeded = () => {
+    const dspRequired = needsWebAudioDsp(
+      { eqEnabled, eqBands, monoAudio, balance, loudnessMode },
+      crossfadeSeconds,
+      immersiveSpectrum,
+    );
+    // Protect native iOS Safari background playback when DSP is not actively engaged
+    if (isIosWebKit() && !dspRequired) {
+      return null;
+    }
+    if (!graphRef.current) {
+      graphRef.current = new MusicAudioGraph();
+      activeGraphSingleton = graphRef.current;
+    }
+    const deckA = deckARef.current;
+    const deckB = deckBRef.current;
+    if (deckA && deckB && !graphRef.current.isInitialized()) {
+      const ok = graphRef.current.init(deckA, deckB);
+      if (ok) {
+        const gA = activeDeckRef.current === 'A' ? 1 : 0;
+        const gB = activeDeckRef.current === 'B' ? 1 : 0;
+        graphRef.current.setDeckGains(gA, gB, 0);
+      }
+    }
+    return graphRef.current.isInitialized() ? graphRef.current : null;
+  };
+
+  const applyVolumeAndMaster = (sleepMul = sleepFadeMultiplierRef.current) => {
+    const baseVol = muted ? 0 : Math.max(0, Math.min(1, volume));
+    const effective = baseVol * Math.max(0, Math.min(1, sleepMul));
+    const graph = graphRef.current;
+    if (graph?.isInitialized()) {
+      graph.setMasterGain(effective, 0.02);
+      if (deckARef.current) deckARef.current.volume = 1;
+      if (deckBRef.current) deckBRef.current.volume = 1;
+    } else {
+      const activeEl = getActiveEl();
+      if (activeEl) activeEl.volume = effective;
+    }
+  };
+
+  const cancelCrossfade = () => {
+    if (crossfadeRafRef.current !== null) {
+      window.cancelAnimationFrame(crossfadeRafRef.current);
+      crossfadeRafRef.current = null;
+    }
+    crossfadingEntryIdRef.current = null;
+  };
+
+  const clearStandby = () => {
+    const prev = standbyStateRef.current;
+    standbyStateRef.current = null;
+    const standbyId = getStandbyDeckId();
+    const standbyEl = getDeckEl(standbyId);
+    if (standbyEl) {
+      standbyEl.pause();
+    }
+    setDeckSrc(standbyId, null);
+    if (prev?.isObjectUrl) {
+      URL.revokeObjectURL(prev.url);
+    }
+  };
+
+  const resolveEntryAudioSource = async (
+    entry: MusicQueueEntry,
+  ): Promise<{ url: string; isObjectUrl: boolean; playbackSource: 'offline_blob' | 'remote_stream' } | null> => {
+    const recId = entry.recording_id;
+    const offEntry = recId ? useMusicStore.getState().offlineIndex[recId] : undefined;
+    const epRec =
+      entry.kind === 'episode' && entry.ref?.id
+        ? useMusicStore.getState().podcastEpisodes[entry.ref.id]
+        : undefined;
+
+    const blobKey = offEntry?.blob_key || epRec?.offline_blob_key || null;
+    if (blobKey) {
+      const stored = await getAudioBlob(blobKey).catch(() => undefined);
+      if (stored?.blob) {
+        return {
+          url: URL.createObjectURL(stored.blob),
+          isObjectUrl: true,
+          playbackSource: 'offline_blob',
+        };
+      }
+    }
+
+    if (useMusicPreferencesStore.getState().offlineModeManual) {
+      return null;
+    }
+
+    if (entry.kind === 'episode' && entry.ref) {
+      return {
+        url: getEpisodeStreamUrl(entry.ref.provider, entry.ref.id),
+        isObjectUrl: false,
+        playbackSource: 'remote_stream',
+      };
+    }
+
+    const cachedAccess = getCachedPreResolvedAccess(entry);
+    const rec = recId ? useMusicStore.getState().recordings[recId] : undefined;
+    const streamKey =
+      rec?.track_id ||
+      rec?.source_ref?.external_id ||
+      (entry.ref && entry.ref.provider !== 'device' ? entry.ref.id : recId) ||
+      entry.entry_id;
+    return {
+      url: cachedAccess?.stream_path || getStreamAudioUrl(streamKey),
+      isObjectUrl: false,
+      playbackSource: 'remote_stream',
+    };
+  };
 
   // 1. Rehydrate last_player_session ONCE on boot (ALWAYS paused, never under Safe Mode)
   useEffect(() => {
@@ -143,18 +315,31 @@ export const MusicAudioEngine: React.FC = () => {
     }
   }, [safeModeEnabled, rehydrateLastSession]);
 
-  // 2. Register synchronous Safe Mode teardown cleanup
+  // 2. Register synchronous Safe Mode teardown cleanup for BOTH decks & Web Audio graph
   useEffect(() => {
     return registerMusicSafetyCleanup(() => {
-      const el = audioRef.current;
-      if (el) {
-        el.pause();
-        el.removeAttribute('src');
-        el.load();
+      cancelCrossfade();
+      for (const el of [deckARef.current, deckBRef.current]) {
+        if (el) {
+          el.pause();
+          el.removeAttribute('src');
+          el.load();
+        }
       }
       if (bufferingTimerRef.current !== null) window.clearTimeout(bufferingTimerRef.current);
       if (stallTimerRef.current !== null) window.clearTimeout(stallTimerRef.current);
-      setAudioSrc(null);
+      if (activeObjectUrlRef.current) {
+        URL.revokeObjectURL(activeObjectUrlRef.current);
+        activeObjectUrlRef.current = null;
+      }
+      if (standbyStateRef.current?.isObjectUrl) {
+        URL.revokeObjectURL(standbyStateRef.current.url);
+      }
+      standbyStateRef.current = null;
+      promotedEntryIdRef.current = null;
+      graphRef.current?.suspend();
+      setDeckASrc(null);
+      setDeckBSrc(null);
       setLockscreenArtSrc(null);
       publishPlaybackTime(0);
     });
@@ -164,9 +349,9 @@ export const MusicAudioEngine: React.FC = () => {
   useEffect(() => {
     return attachMusicPlaybackFocusCoordinator({
       onExternalAudibleMedia: () => {
-        const el = audioRef.current;
-        if (el && !el.paused) {
-          el.pause();
+        cancelCrossfade();
+        for (const el of [deckARef.current, deckBRef.current]) {
+          if (el && !el.paused) el.pause();
         }
         if (useMusicPlayerStore.getState().status === 'playing') {
           setPlaying(false);
@@ -175,88 +360,76 @@ export const MusicAudioEngine: React.FC = () => {
     });
   }, [setPlaying]);
 
-  // 4. Sleep Timer duration watchdog
+  // 4. Sync DSP Preferences (EQ 5-band, mono, L/R balance, LUFS loudness) in real time
   useEffect(() => {
-    if (sleepTimerMode !== 'duration' || !sleepTimerEndsAt) return;
-    const msLeft = sleepTimerEndsAt - Date.now();
-    if (msLeft <= 0) {
-      setPlaying(false);
-      useMusicPlayerStore.getState().setSleepTimer('off');
+    const graph = ensureAudioGraphIfNeeded();
+    if (!graph) return;
+    const lufs =
+      activeTelemetry?.saved_file?.integrated_lufs ?? activeTelemetry?.source?.integrated_lufs ?? null;
+    const truePeak =
+      activeTelemetry?.saved_file?.true_peak_db ?? activeTelemetry?.source?.true_peak_db ?? null;
+    graph.syncPreferences(
+      { eqEnabled, eqBands, monoAudio, balance, loudnessMode },
+      lufs,
+      truePeak,
+    );
+  }, [
+    eqEnabled,
+    eqBands,
+    monoAudio,
+    balance,
+    loudnessMode,
+    crossfadeSeconds,
+    immersiveSpectrum,
+    activeTelemetry,
+  ]);
+
+  // 5. Sleep Timer duration watchdog with 3-second smooth cosine fade-out (Plan 3 §4.2)
+  useEffect(() => {
+    if (sleepTimerMode !== 'duration' || !sleepTimerEndsAt) {
+      sleepFadeMultiplierRef.current = 1;
+      applyVolumeAndMaster(1);
       return;
     }
-    const timer = window.setTimeout(() => {
-      setPlaying(false);
-      useMusicPlayerStore.getState().setSleepTimer('off');
-    }, msLeft);
-    return () => window.clearTimeout(timer);
+
+    const tick = () => {
+      const remainingSec = (sleepTimerEndsAt - Date.now()) / 1000;
+      if (remainingSec <= 0) {
+        sleepFadeMultiplierRef.current = 1;
+        setPlaying(false);
+        useMusicPlayerStore.getState().setSleepTimer('off');
+        applyVolumeAndMaster(1);
+        return;
+      }
+      if (remainingSec <= 3) {
+        const gain = computeSleepFadeGain(remainingSec, 3);
+        sleepFadeMultiplierRef.current = gain;
+        applyVolumeAndMaster(gain);
+      } else if (sleepFadeMultiplierRef.current !== 1) {
+        sleepFadeMultiplierRef.current = 1;
+        applyVolumeAndMaster(1);
+      }
+    };
+
+    tick();
+    const id = window.setInterval(tick, 150);
+    return () => window.clearInterval(id);
   }, [sleepTimerMode, sleepTimerEndsAt, setPlaying]);
 
-  // 5. Resolve audio source & iOS lockscreen artwork when currentEntry/generation changes
+  // 6. Resolve audio source & iOS lockscreen artwork when currentEntry/generation changes
   useEffect(() => {
     let cancelled = false;
-    let createdAudioUrl: string | null = null;
+    cancelCrossfade();
     refreshedForGenRef.current = -1;
     preResolvedNextIdRef.current = null;
     audibleSecondsRef.current = 0;
     lastTimeTickRef.current = 0;
     completedEntryRef.current = null;
 
-    async function load() {
-      if (!currentEntry || safeModeEnabled) {
-        setAudioSrc(null);
-        setLockscreenArtSrc(null);
-        publishPlaybackTime(0);
-        return;
-      }
-
-      const recId = currentEntry.recording_id;
+    async function resolveArtwork(entry: MusicQueueEntry) {
+      const recId = entry.recording_id;
       const offEntry = recId ? offlineIndex[recId] : undefined;
-      const epRec =
-        currentEntry.kind === 'episode' && currentEntry.ref?.id
-          ? podcastEpisodes[currentEntry.ref.id]
-          : undefined;
-
-      // Offline blob priority (songs & podcast episodes)
-      const blobKey = offEntry?.blob_key || epRec?.offline_blob_key || null;
-      if (blobKey) {
-        const stored = await getAudioBlob(blobKey).catch(() => undefined);
-        if (!cancelled && stored?.blob) {
-          createdAudioUrl = URL.createObjectURL(stored.blob);
-          setAudioSrc(createdAudioUrl);
-          setPlaybackMeta({
-            playbackSource: 'offline_blob',
-            activeTelemetry: offEntry?.telemetry ?? null,
-          });
-        }
-      } else if (offlineModeManual) {
-        // Offline manual mode: skip unavailable tracks automatically (§7.2)
-        if (!cancelled) {
-          const next = nextTrack(false);
-          if (!next) setStatus('paused', 'offline_unavailable');
-        }
-        return;
-      } else if (currentEntry.kind === 'episode' && currentEntry.ref) {
-        if (!cancelled) {
-          setAudioSrc(getEpisodeStreamUrl(currentEntry.ref.provider, currentEntry.ref.id));
-          setPlaybackMeta({ playbackSource: 'remote_stream' });
-        }
-      } else {
-        const cachedAccess = getCachedPreResolvedAccess(currentEntry);
-        const rec = recId ? recordings[recId] : undefined;
-        const streamKey =
-          rec?.track_id ||
-          rec?.source_ref?.external_id ||
-          (currentEntry.ref && currentEntry.ref.provider !== 'device' ? currentEntry.ref.id : recId) ||
-          currentEntry.entry_id;
-        const resolvedUrl = cachedAccess?.stream_path || getStreamAudioUrl(streamKey);
-        if (!cancelled) {
-          setAudioSrc(resolvedUrl);
-          setPlaybackMeta({ playbackSource: 'remote_stream' });
-        }
-      }
-
-      // Resolve iOS-safe lockscreen artwork (data: URL for offline blobs)
-      const coverKey = offEntry?.cover_blob_key || currentEntry.cover_blob_key || null;
+      const coverKey = offEntry?.cover_blob_key || entry.cover_blob_key || null;
       if (coverKey) {
         const storedCover = await getCoverBlob(coverKey).catch(() => undefined);
         if (!cancelled && storedCover?.blob) {
@@ -270,54 +443,137 @@ export const MusicAudioEngine: React.FC = () => {
         }
       }
       if (!cancelled) {
-        setLockscreenArtSrc(currentEntry.art?.path || null);
+        setLockscreenArtSrc(entry.art?.path || null);
         setLockscreenArtMime('image/jpeg');
       }
+    }
+
+    async function load() {
+      if (!currentEntry || safeModeEnabled) {
+        clearStandby();
+        setDeckASrc(null);
+        setDeckBSrc(null);
+        setLockscreenArtSrc(null);
+        publishPlaybackTime(0);
+        return;
+      }
+
+      // If this entry was JUST promoted seamlessly from standby deck (Crossfade or Gapless), keep playing!
+      if (promotedEntryIdRef.current === currentEntry.entry_id) {
+        promotedEntryIdRef.current = null;
+        const offEntry = currentEntry.recording_id ? offlineIndex[currentEntry.recording_id] : undefined;
+        setPlaybackMeta({
+          activeTelemetry: offEntry?.telemetry ?? null,
+        });
+        await resolveArtwork(currentEntry);
+        return;
+      }
+
+      clearStandby();
+      const prevObjUrl = activeObjectUrlRef.current;
+      activeObjectUrlRef.current = null;
+
+      const resolved = await resolveEntryAudioSource(currentEntry);
+      if (cancelled) {
+        if (resolved?.isObjectUrl) URL.revokeObjectURL(resolved.url);
+        return;
+      }
+
+      if (!resolved) {
+        // Offline manual mode: skip unavailable tracks automatically (§7.2)
+        const next = nextTrack(false);
+        if (!next) setStatus('paused', 'offline_unavailable');
+        if (prevObjUrl) URL.revokeObjectURL(prevObjUrl);
+        return;
+      }
+
+      if (resolved.isObjectUrl) {
+        activeObjectUrlRef.current = resolved.url;
+      }
+
+      const activeId = activeDeckRef.current;
+      setDeckSrc(activeId, resolved.url);
+      if (prevObjUrl) URL.revokeObjectURL(prevObjUrl);
+
+      const offEntry = currentEntry.recording_id ? offlineIndex[currentEntry.recording_id] : undefined;
+      setPlaybackMeta({
+        playbackSource: resolved.playbackSource,
+        activeTelemetry: resolved.playbackSource === 'offline_blob' ? (offEntry?.telemetry ?? null) : null,
+      });
+
+      const graph = graphRef.current;
+      if (graph?.isInitialized()) {
+        graph.setDeckGains(activeId === 'A' ? 1 : 0, activeId === 'B' ? 1 : 0, 0);
+      }
+
+      await resolveArtwork(currentEntry);
     }
 
     void load();
 
     return () => {
       cancelled = true;
-      if (createdAudioUrl) URL.revokeObjectURL(createdAudioUrl);
     };
   }, [currentEntry?.entry_id, generation, safeModeEnabled, offlineModeManual]);
 
-  // 6. Sync volume, muted, playbackRate, and play/pause intent
+  // 7. Sync volume, muted, playbackRate, and play/pause intent on active deck
   useEffect(() => {
-    const el = audioRef.current;
+    const activeId = activeDeckRef.current;
+    const el = getDeckEl(activeId);
+    const activeSrc = activeId === 'A' ? deckASrc : deckBSrc;
     if (!el) return;
-    el.volume = muted ? 0 : volume;
+
+    applyVolumeAndMaster();
     el.playbackRate = activePlaybackRate;
     if ('preservesPitch' in el) {
       (el as HTMLAudioElement & { preservesPitch: boolean }).preservesPitch = true;
     }
-    if (!audioSrc || safeModeEnabled) {
+
+    if (!activeSrc || safeModeEnabled) {
       el.pause();
       return;
     }
+
     if (status === 'playing' || status === 'resolving') {
       claimAudioFocusForMusic();
-      el.play()
-        .then(() => {
-          if (useMusicPlayerStore.getState().generation === generation) {
-            setStatus('playing', null);
-          }
-        })
-        .catch(() => {
-          if (useMusicPlayerStore.getState().generation === generation) {
-            setStatus('paused', null);
-          }
-        });
+      const graph = ensureAudioGraphIfNeeded();
+      if (graph) {
+        void graph.resumeIfSuspended();
+        const lufs =
+          activeTelemetry?.saved_file?.integrated_lufs ?? activeTelemetry?.source?.integrated_lufs ?? null;
+        const truePeak =
+          activeTelemetry?.saved_file?.true_peak_db ?? activeTelemetry?.source?.true_peak_db ?? null;
+        graph.syncPreferences(
+          { eqEnabled, eqBands, monoAudio, balance, loudnessMode },
+          lufs,
+          truePeak,
+        );
+        graph.setDeckGains(activeId === 'A' ? 1 : 0, activeId === 'B' ? 1 : 0, 0.01);
+      }
+      if (el.paused) {
+        el.play()
+          .then(() => {
+            if (useMusicPlayerStore.getState().generation === generation) {
+              setStatus('playing', null);
+            }
+          })
+          .catch(() => {
+            if (useMusicPlayerStore.getState().generation === generation) {
+              setStatus('paused', null);
+            }
+          });
+      }
     } else if (status === 'paused' || status === 'idle' || status === 'ended') {
       el.pause();
+      const standbyEl = getDeckEl(getStandbyDeckId());
+      if (standbyEl && !standbyEl.paused) standbyEl.pause();
     }
-  }, [audioSrc, status, volume, muted, activePlaybackRate, safeModeEnabled, generation, setStatus]);
+  }, [deckASrc, deckBSrc, status, volume, muted, activePlaybackRate, safeModeEnabled, generation, setStatus]);
 
-  // 7. Apply explicit seek requests
+  // 8. Apply explicit seek requests
   useEffect(() => {
     if (seekRequestSec === null) return;
-    const el = audioRef.current;
+    const el = getActiveEl();
     if (el) {
       try {
         el.currentTime = seekRequestSec;
@@ -330,7 +586,7 @@ export const MusicAudioEngine: React.FC = () => {
     clearSeekRequest();
   }, [seekRequestSec, seekRequestNonce, clearSeekRequest]);
 
-  // 8. Wire single MediaSession stack via video-player/engine/useMediaSession.ts (iOS spoken rule!)
+  // 9. Wire single MediaSession stack via video-player/engine/useMediaSession.ts (iOS spoken rule!)
   useMusicMediaSession({
     entry: currentEntry,
     active: Boolean(currentEntry && !safeModeEnabled),
@@ -344,7 +600,7 @@ export const MusicAudioEngine: React.FC = () => {
     onPause: () => setPlaying(false),
     onSeekTo: (sec) => requestSeek(sec),
     onPreviousTrack: () => {
-      previousTrack(audioRef.current?.currentTime || 0);
+      previousTrack(getActiveEl()?.currentTime || 0);
     },
     onNextTrack: () => {
       if (currentEntry && currentEntry.kind === 'song' && audibleSecondsRef.current <= 15 && audibleSecondsRef.current > 0.5) {
@@ -360,7 +616,7 @@ export const MusicAudioEngine: React.FC = () => {
       nextTrack(false);
     },
     onSeekOffset: (deltaSec) => {
-      const cur = audioRef.current?.currentTime || 0;
+      const cur = getActiveEl()?.currentTime || 0;
       const max = durationSec && durationSec > 0 ? durationSec : cur + Math.max(0, deltaSec);
       requestSeek(Math.max(0, Math.min(max, cur + deltaSec)));
     },
@@ -378,10 +634,115 @@ export const MusicAudioEngine: React.FC = () => {
     setStalledSince(null);
   };
 
-  const handleAudioError = async () => {
-    if (!currentEntry || safeModeEnabled) return;
+  const preloadNextOnStandby = async (nextEntry: MusicQueueEntry) => {
+    if (standbyStateRef.current?.entryId === nextEntry.entry_id) return;
+    const resolved = await resolveEntryAudioSource(nextEntry);
+    if (!resolved) return;
+
+    const standbyId = getStandbyDeckId();
+    const prev = standbyStateRef.current;
+    if (prev?.isObjectUrl) URL.revokeObjectURL(prev.url);
+
+    standbyStateRef.current = {
+      entryId: nextEntry.entry_id,
+      url: resolved.url,
+      isObjectUrl: resolved.isObjectUrl,
+      ready: false,
+      playbackSource: resolved.playbackSource,
+    };
+    setDeckSrc(standbyId, resolved.url);
+    requestAnimationFrame(() => {
+      const standbyEl = getDeckEl(standbyId);
+      if (standbyEl) {
+        standbyEl.preload = 'auto';
+        standbyEl.load();
+      }
+    });
+  };
+
+  const promoteStandbyToActive = (nextEntry: MusicQueueEntry) => {
+    const oldDeckId = activeDeckRef.current;
+    const oldEl = getDeckEl(oldDeckId);
+    const newDeckId = getStandbyDeckId();
+    const standby = standbyStateRef.current;
+
+    if (oldEl) oldEl.pause();
+    const oldObjUrl = activeObjectUrlRef.current;
+    activeObjectUrlRef.current = standby?.isObjectUrl ? standby.url : null;
+    standbyStateRef.current = null;
+    setDeckSrc(oldDeckId, null);
+    if (oldObjUrl) URL.revokeObjectURL(oldObjUrl);
+
+    activeDeckRef.current = newDeckId;
+    promotedEntryIdRef.current = nextEntry.entry_id;
+
+    const graph = graphRef.current;
+    if (graph?.isInitialized()) {
+      graph.setDeckGains(newDeckId === 'A' ? 1 : 0, newDeckId === 'B' ? 1 : 0, 0);
+    } else {
+      applyVolumeAndMaster();
+    }
+
+    nextTrack(true);
+  };
+
+  const beginDualDeckCrossfade = (nextEntry: MusicQueueEntry, durationSeconds: number) => {
+    const outDeckId = activeDeckRef.current;
+    const inDeckId = getStandbyDeckId();
+    const outEl = getDeckEl(outDeckId);
+    const inEl = getDeckEl(inDeckId);
+    if (!outEl || !inEl) return;
+
+    crossfadingEntryIdRef.current = nextEntry.entry_id;
+    const graph = ensureAudioGraphIfNeeded();
+    if (graph) {
+      void graph.resumeIfSuspended();
+    }
+
+    inEl.currentTime = 0;
+    inEl.playbackRate = musicPlaybackRate;
+    if (!graph) {
+      inEl.volume = 0;
+    }
+
+    inEl.play().catch(() => {
+      crossfadingEntryIdRef.current = null;
+    });
+
+    const startedAt = performance.now();
+    const fadeMs = Math.max(500, durationSeconds * 1000);
+
+    const step = (now: number) => {
+      if (crossfadingEntryIdRef.current !== nextEntry.entry_id) return;
+      const progress = Math.min(1, (now - startedAt) / fadeMs);
+      const { outGain, inGain } = computeEqualPowerGains(progress);
+
+      if (graph?.isInitialized()) {
+        const gainA = outDeckId === 'A' ? outGain : inGain;
+        const gainB = outDeckId === 'B' ? outGain : inGain;
+        graph.setDeckGains(gainA, gainB, 0);
+      } else {
+        const base = (muted ? 0 : volume) * sleepFadeMultiplierRef.current;
+        outEl.volume = base * outGain;
+        inEl.volume = base * inGain;
+      }
+
+      if (progress >= 1) {
+        crossfadeRafRef.current = null;
+        crossfadingEntryIdRef.current = null;
+        promoteStandbyToActive(nextEntry);
+        return;
+      }
+      crossfadeRafRef.current = window.requestAnimationFrame(step);
+    };
+
+    crossfadeRafRef.current = window.requestAnimationFrame(step);
+  };
+
+  const handleDeckError = async (deckId: DeckId) => {
+    if (deckId !== activeDeckRef.current || !currentEntry || safeModeEnabled) return;
     const snapGen = generation;
-    const savedTime = audioRef.current?.currentTime || 0;
+    const savedTime = getDeckEl(deckId)?.currentTime || 0;
 
     // 1 silent refresh on expired remote URL (Plan 3 §4.2)
     if (refreshedForGenRef.current !== snapGen && currentEntry.ref && currentEntry.ref.provider !== 'device') {
@@ -392,7 +753,10 @@ export const MusicAudioEngine: React.FC = () => {
         () => useMusicPlayerStore.getState().generation,
       );
       if (refreshed?.stream_path && useMusicPlayerStore.getState().generation === snapGen) {
-        setAudioSrc(`${refreshed.stream_path}${refreshed.stream_path.includes('?') ? '&' : '?'}r=${Date.now()}`);
+        setDeckSrc(
+          deckId,
+          `${refreshed.stream_path}${refreshed.stream_path.includes('?') ? '&' : '?'}r=${Date.now()}`,
+        );
         if (savedTime > 1) requestSeek(savedTime);
         return;
       }
@@ -400,14 +764,23 @@ export const MusicAudioEngine: React.FC = () => {
     setStatus('error', 'stream_playback_error');
   };
 
-  return (
+  const renderDeck = (deckId: DeckId, src: string | null) => (
     <audio
-      ref={audioRef}
+      key={deckId}
+      ref={deckId === 'A' ? deckARef : deckBRef}
       {...{ [MUSIC_AUDIO_ATTR]: 'true' }}
-      src={audioSrc || undefined}
+      data-music-deck={deckId}
+      crossOrigin="anonymous"
+      src={src || undefined}
       preload="metadata"
       className="hidden"
+      onCanPlay={() => {
+        if (deckId !== activeDeckRef.current && standbyStateRef.current) {
+          standbyStateRef.current.ready = true;
+        }
+      }}
       onLoadedMetadata={(e) => {
+        if (deckId !== activeDeckRef.current) return;
         const el = e.currentTarget;
         if (Number.isFinite(el.duration) && el.duration > 0) {
           setPlaybackMeta({ durationSec: el.duration, seekable: el.seekable.length > 0 });
@@ -418,10 +791,13 @@ export const MusicAudioEngine: React.FC = () => {
         }
       }}
       onPlaying={() => {
+        if (deckId !== activeDeckRef.current) return;
         clearWaitTimers();
         setStatus('playing', null);
       }}
       onPause={(e) => {
+        if (deckId !== activeDeckRef.current) return;
+        if (crossfadingEntryIdRef.current) return;
         clearWaitTimers();
         const pos = e.currentTarget.currentTime || 0;
         if (useMusicPlayerStore.getState().status === 'playing') {
@@ -430,6 +806,7 @@ export const MusicAudioEngine: React.FC = () => {
         void persistSessionSnapshot(pos);
       }}
       onWaiting={() => {
+        if (deckId !== activeDeckRef.current) return;
         if (bufferingTimerRef.current === null) {
           bufferingTimerRef.current = window.setTimeout(() => {
             if (useMusicPlayerStore.getState().status === 'playing') {
@@ -444,12 +821,12 @@ export const MusicAudioEngine: React.FC = () => {
         }
       }}
       onTimeUpdate={(e) => {
+        if (deckId !== activeDeckRef.current) return;
         const el = e.currentTarget;
         const cur = el.currentTime || 0;
         const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : (durationSec || 0);
         publishPlaybackTime(cur);
 
-        // Accumulate true audible delta (ignore seeks > 2.5s jumps)
         const dt = cur - lastTimeTickRef.current;
         if (dt > 0 && dt < 2.5 && !el.paused) {
           audibleSecondsRef.current += dt;
@@ -458,16 +835,55 @@ export const MusicAudioEngine: React.FC = () => {
 
         if (!currentEntry) return;
 
-        // T-15s Pre-Resolution of Next Track (§4.2)
         const nextEntry = userQueue[0] || contextQueue[0] || null;
+        const remainingSec = dur > 0 ? Math.max(0, dur - cur) : Infinity;
+
+        // T-15s Pre-Resolution of Next Track (§4.2)
         if (
           nextEntry &&
-          dur > 0 &&
-          dur - cur <= PRE_RESOLVE_LEAD_SECONDS &&
+          remainingSec <= PRE_RESOLVE_LEAD_SECONDS &&
           preResolvedNextIdRef.current !== nextEntry.entry_id
         ) {
           preResolvedNextIdRef.current = nextEntry.entry_id;
           void preResolveQueueEntry(nextEntry);
+        }
+
+        // Pre-buffer Standby Deck for Gapless / Dual-Deck Crossfade
+        if (
+          nextEntry &&
+          (gaplessEnabled || crossfadeSeconds > 0) &&
+          shouldStartPreloadDeckB(remainingSec, crossfadeSeconds) &&
+          standbyStateRef.current?.entryId !== nextEntry.entry_id
+        ) {
+          void preloadNextOnStandby(nextEntry);
+        }
+
+        // Evaluate Dual-Deck Crossfade trigger
+        if (
+          nextEntry &&
+          crossfadingEntryIdRef.current !== nextEntry.entry_id &&
+          standbyStateRef.current?.entryId === nextEntry.entry_id
+        ) {
+          const sameAlbumConsecutive = Boolean(
+            currentEntry.release_id &&
+              nextEntry.release_id &&
+              currentEntry.release_id === nextEntry.release_id,
+          );
+          const elig = evaluateCrossfadeEligibility({
+            crossfadeSeconds,
+            gaplessEnabled,
+            currentKind: currentEntry.kind,
+            nextKind: nextEntry.kind,
+            currentDurationSec: dur > 0 ? dur : null,
+            nextDurationSec: nextEntry.duration_ms ? nextEntry.duration_ms / 1000 : null,
+            repeat,
+            connectMode,
+            sameAlbumConsecutive,
+            nextReady: standbyStateRef.current.ready,
+          });
+          if (elig.allowed && remainingSec <= elig.effectiveSeconds) {
+            beginDualDeckCrossfade(nextEntry, elig.effectiveSeconds);
+          }
         }
 
         // R1 Complete Listen event (>= 70% audible, once per entry_id)
@@ -511,6 +927,8 @@ export const MusicAudioEngine: React.FC = () => {
         }
       }}
       onEnded={() => {
+        if (deckId !== activeDeckRef.current) return;
+        if (crossfadingEntryIdRef.current) return;
         clearWaitTimers();
         if (currentEntry && currentEntry.kind === 'song' && completedEntryRef.current !== currentEntry.entry_id) {
           completedEntryRef.current = currentEntry.entry_id;
@@ -523,9 +941,40 @@ export const MusicAudioEngine: React.FC = () => {
             durationMs: currentEntry.duration_ms,
           });
         }
+
+        // Gapless handoff when standby deck is already buffered & ready (skip if sleep end_of_item or repeat=one)
+        const nextEntry = userQueue[0] || contextQueue[0] || null;
+        if (
+          gaplessEnabled &&
+          repeat !== 'one' &&
+          sleepTimerMode !== 'end_of_item' &&
+          nextEntry &&
+          standbyStateRef.current?.entryId === nextEntry.entry_id &&
+          standbyStateRef.current.ready
+        ) {
+          const standbyEl = getDeckEl(getStandbyDeckId());
+          if (standbyEl) {
+            standbyEl.currentTime = 0;
+            standbyEl.playbackRate =
+              nextEntry.kind === 'episode' || nextEntry.kind === 'chapter'
+                ? (spokenSpeedByEntity[nextEntry.ref?.id || nextEntry.entry_id] ?? 1)
+                : musicPlaybackRate;
+            void standbyEl.play().catch(() => undefined);
+            promoteStandbyToActive(nextEntry);
+            return;
+          }
+        }
+
         nextTrack(true);
       }}
-      onError={() => void handleAudioError()}
+      onError={() => void handleDeckError(deckId)}
     />
+  );
+
+  return (
+    <>
+      {renderDeck('A', deckASrc)}
+      {renderDeck('B', deckBSrc)}
+    </>
   );
 };

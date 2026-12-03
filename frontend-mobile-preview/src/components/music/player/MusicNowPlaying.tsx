@@ -31,6 +31,7 @@ import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStor
 import { translations } from '../../../i18n/translations';
 import { MusicTransport } from './MusicTransport';
 import { MusicQueue } from './MusicQueue';
+import { MusicSleepTimerMenu } from './MusicSleepTimerMenu';
 import { getPlaybackTimeSec, subscribePlaybackTime } from './MusicAudioEngine';
 
 export interface MusicNowPlayingProps {
@@ -64,7 +65,6 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
   const requestSeek = useMusicPlayerStore((s) => s.requestSeek);
   const toggleShuffle = useMusicPlayerStore((s) => s.toggleShuffle);
   const cycleRepeat = useMusicPlayerStore((s) => s.cycleRepeat);
-  const setSleepTimer = useMusicPlayerStore((s) => s.setSleepTimer);
   const sleepTimerMode = useMusicPlayerStore((s) => s.sleepTimerMode);
 
   const likedTracks = useMusicStore((s) => s.likedTracks);
@@ -77,6 +77,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
   const [currentTimeSec, setCurrentTimeSec] = useState(() => getPlaybackTimeSec());
   const [activeTab, setActiveTab] = useState<'queue' | 'lyrics' | 'related'>('queue');
   const [mobileState2, setMobileState2] = useState(false);
+  const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
 
   useEffect(() => subscribePlaybackTime(setCurrentTimeSec), []);
 
@@ -344,8 +345,12 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      setNowPlayingOpen(false);
-                      onNavigate?.({ screen: 'preferences' });
+                      if (typeof window !== 'undefined') {
+                        window.dispatchEvent(new CustomEvent('imagex:music-open-eq'));
+                      } else {
+                        setNowPlayingOpen(false);
+                        onNavigate?.({ screen: 'preferences' });
+                      }
                     }}
                     className="min-h-[40px] px-3 rounded-full text-xs font-semibold text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5"
                   >
@@ -356,7 +361,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setSleepTimer(sleepTimerMode === 'off' ? 'duration' : 'off', 15)}
+                  onClick={() => setSleepMenuOpen(true)}
                   className={`min-h-[40px] px-3 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 ${
                     sleepTimerMode !== 'off'
                       ? 'text-[var(--music-accent-strong)] bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
@@ -445,6 +450,8 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
           ))}
         </div>
       </div>
+
+      <MusicSleepTimerMenu open={sleepMenuOpen} onClose={() => setSleepMenuOpen(false)} />
     </div>
   );
 };

@@ -26,6 +26,8 @@ import {
   Play,
   Radio,
   SkipForward,
+  SlidersHorizontal,
+  Timer,
   Volume2,
   VolumeX,
   WifiOff,
@@ -38,6 +40,7 @@ import { translations } from '../../../i18n/translations';
 import { navigateMusicRoute } from '../../../services/musicNavigation';
 import { MusicTelemetryBadge } from '../MusicTelemetryBadge';
 import { MusicTransport } from './MusicTransport';
+import { MusicSleepTimerMenu } from './MusicSleepTimerMenu';
 import { getPlaybackTimeSec, subscribePlaybackTime } from './MusicAudioEngine';
 
 export const MusicPlayerBar: React.FC = () => {
@@ -62,6 +65,7 @@ export const MusicPlayerBar: React.FC = () => {
   const contextPanelOpen = useMusicPlayerStore((s) => s.contextPanelOpen);
   const connectMode = useMusicPlayerStore((s) => s.connectMode);
   const remoteDeviceName = useMusicPlayerStore((s) => s.remoteDeviceName);
+  const sleepTimerMode = useMusicPlayerStore((s) => s.sleepTimerMode);
 
   const setPlaying = useMusicPlayerStore((s) => s.setPlaying);
   const nextTrack = useMusicPlayerStore((s) => s.nextTrack);
@@ -84,6 +88,7 @@ export const MusicPlayerBar: React.FC = () => {
 
   const [currentTimeSec, setCurrentTimeSec] = useState(() => getPlaybackTimeSec());
   const [showTelemetry, setShowTelemetry] = useState(false);
+  const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
 
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -441,6 +446,32 @@ export const MusicPlayerBar: React.FC = () => {
             <ListMusic size={16} />
           </button>
 
+          <button
+            type="button"
+            onClick={() => setSleepMenuOpen(true)}
+            aria-label={pt.sleepTimer}
+            title={pt.sleepTimer}
+            className={`hidden xl:flex w-9 h-9 rounded-full items-center justify-center transition-colors ${
+              sleepTimerMode !== 'off'
+                ? 'text-[var(--music-accent-strong)] bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
+                : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
+            }`}
+          >
+            <Timer size={16} />
+          </button>
+
+          {!isSpoken && (
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('imagex:music-open-eq'))}
+              aria-label={t.equalizer.title}
+              title={t.equalizer.title}
+              className="hidden xl:flex w-9 h-9 rounded-full items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+            >
+              <SlidersHorizontal size={15} />
+            </button>
+          )}
+
           {activeTelemetry && (
             <button
               type="button"
@@ -508,6 +539,8 @@ export const MusicPlayerBar: React.FC = () => {
           </button>
         </div>
       </div>
+
+      <MusicSleepTimerMenu open={sleepMenuOpen} onClose={() => setSleepMenuOpen(false)} />
     </div>
   );
 };

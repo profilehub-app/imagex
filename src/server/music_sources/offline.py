@@ -20,6 +20,7 @@ from .telemetry import (
     ProcessingMode,
     QualityProfile,
     build_telemetry,
+    measure_audio_loudness,
     probe_audio_metrics,
 )
 
@@ -312,6 +313,11 @@ def export_audio(
         raise InvalidAudio("Exported audio duration does not match the source")
 
     saved_metrics = probe_audio_metrics(ffprobe, output_path, demuxer=out_demuxer, bitrate_mode=out_bitrate_mode)
+    lufs, true_peak = measure_audio_loudness(ffmpeg, output_path)
+    if lufs is not None or true_peak is not None:
+        saved_metrics = saved_metrics.model_copy(
+            update={"integrated_lufs": lufs, "true_peak_db": true_peak}
+        )
     telemetry = build_telemetry(
         quality_profile=quality,
         processing_mode=processing_mode,

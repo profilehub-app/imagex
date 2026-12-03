@@ -91,6 +91,8 @@ export interface AudioStreamMetrics {
   channels: number | null;
   size_bytes: number | null;
   is_lossless: boolean;
+  integrated_lufs?: number | null;
+  true_peak_db?: number | null;
 }
 
 export interface AudioTelemetry {

@@ -540,6 +540,14 @@ export const musicHubTranslationsPtBR = {
     equalizer: 'Equalizador',
     shortcuts: 'Atalhos de teclado',
   },
+  sleepTimerMenu: {
+    activePrefix: 'Pausar em',
+    endOfTrack: 'Fim da faixa atual',
+    endOfEpisode: 'Fim do episódio atual',
+    endOfChapter: 'Fim do capítulo atual',
+    turnOff: 'Desativar',
+    fadeHint: 'Reduz o volume suavemente nos últimos 3 segundos antes de pausar.',
+  },
 } as const;
 
 export const musicHubTranslationsEnUS = {
@@ -1078,5 +1086,13 @@ export const musicHubTranslationsEnUS = {
     privateSessionHint: 'Pause history & recommendations for 6h',
     equalizer: 'Equalizer',
     shortcuts: 'Keyboard shortcuts',
+  },
+  sleepTimerMenu: {
+    activePrefix: 'Pausing in',
+    endOfTrack: 'End of current track',
+    endOfEpisode: 'End of current episode',
+    endOfChapter: 'End of current chapter',
+    turnOff: 'Turn off',
+    fadeHint: 'Smoothly fades volume over the last 3 seconds before pausing.',
   },
 } as const;

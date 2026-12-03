@@ -20,6 +20,12 @@ function formatMetricsLine(metrics: AudioStreamMetrics, unknownLabel: string): s
   const size = formatBytes(metrics.size_bytes);
   const parts = [codec, bitrate];
   if (metrics.sample_rate_hz) parts.push(`${(metrics.sample_rate_hz / 1000).toFixed(1)} kHz`);
+  if (typeof metrics.integrated_lufs === 'number' && Number.isFinite(metrics.integrated_lufs)) {
+    parts.push(`${metrics.integrated_lufs.toFixed(1)} LUFS`);
+  }
+  if (typeof metrics.true_peak_db === 'number' && Number.isFinite(metrics.true_peak_db)) {
+    parts.push(`TP ${metrics.true_peak_db.toFixed(1)} dBTP`);
+  }
   if (size) parts.push(size);
   return parts.join(' • ');
 }
