@@ -61,8 +61,10 @@ import { MusicAudiobook } from './screens/MusicAudiobook';
 import { MusicPresave } from './screens/MusicPresave';
 import { MusicEqualizer } from '../player/MusicEqualizer';
 import { MusicLyricsView } from '../player/MusicLyricsView';
+import { MusicDevicePicker } from '../player/MusicDevicePicker';
 import { MusicShortcutsDialog } from './parts/MusicShortcutsDialog';
 import { attachMusicKeyboardShortcuts } from '../../../services/musicKeyboardShortcuts';
+import { musicConnectClient } from '../../../services/musicDeviceHandoff';
 import { getPlaybackTimeSec } from '../player/MusicAudioEngine';
 
 export interface MusicHubShellProps {
@@ -181,6 +183,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const [eqOpen, setEqOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [immersiveLyricsOpen, setImmersiveLyricsOpen] = useState(false);
+  const [devicesOpen, setDevicesOpen] = useState(false);
 
   useEffect(() => {
     const onOpenEq = () => setEqOpen(true);
@@ -188,13 +191,26 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
       const detail = (e as CustomEvent<{ immersive?: boolean }>).detail;
       if (detail?.immersive) setImmersiveLyricsOpen((v) => !v);
     };
+    const onToggleDevices = () => setDevicesOpen((v) => !v);
     window.addEventListener('imagex:music-open-eq', onOpenEq);
     window.addEventListener('imagex:music-open-lyrics', onOpenLyrics);
+    window.addEventListener('imagex:music-toggle-devices', onToggleDevices);
     return () => {
       window.removeEventListener('imagex:music-open-eq', onOpenEq);
       window.removeEventListener('imagex:music-open-lyrics', onOpenLyrics);
+      window.removeEventListener('imagex:music-toggle-devices', onToggleDevices);
     };
   }, []);
+
+  // Boot IMAGEX Connect LAN presence when online & Safe Mode is unlocked (Phase 12 / U8)
+  useEffect(() => {
+    if (safeModeLocked || isOfflineShell) {
+      musicConnectClient.stop();
+      return;
+    }
+    musicConnectClient.start();
+    return () => musicConnectClient.stop();
+  }, [safeModeLocked, isOfflineShell]);
 
   const showUndoToast = useCallback((message: string, onUndo: () => void) => {
     if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
@@ -982,6 +998,13 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         immersive
         open={immersiveLyricsOpen && !safeModeLocked}
         onClose={() => setImmersiveLyricsOpen(false)}
+      />
+
+      {/* Audio Output & IMAGEX Connect LAN Device Picker (`D` — Phase 12 / U8) */}
+      <MusicDevicePicker
+        open={devicesOpen && !safeModeLocked}
+        onClose={() => setDevicesOpen(false)}
+        onNavigate={handleNavigate}
       />
     </div>
   );

@@ -19,6 +19,7 @@ import {
   Disc3,
   Heart,
   Info,
+  Laptop2,
   ListMusic,
   Maximize2,
   Mic2,
@@ -43,6 +44,11 @@ import { MusicTelemetryBadge } from '../MusicTelemetryBadge';
 import { MusicTransport } from './MusicTransport';
 import { MusicSleepTimerMenu } from './MusicSleepTimerMenu';
 import { getPlaybackTimeSec, subscribePlaybackTime } from './MusicAudioEngine';
+import {
+  findActiveRemotePlaybackDevice,
+  musicConnectClient,
+  type ConnectUiState,
+} from '../../../services/musicDeviceHandoff';
 
 export const MusicPlayerBar: React.FC = () => {
   const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
@@ -65,8 +71,10 @@ export const MusicPlayerBar: React.FC = () => {
   const durationSec = useMusicPlayerStore((s) => s.durationSec);
   const contextPanelOpen = useMusicPlayerStore((s) => s.contextPanelOpen);
   const connectMode = useMusicPlayerStore((s) => s.connectMode);
+  const remoteDeviceId = useMusicPlayerStore((s) => s.remoteDeviceId);
   const remoteDeviceName = useMusicPlayerStore((s) => s.remoteDeviceName);
   const sleepTimerMode = useMusicPlayerStore((s) => s.sleepTimerMode);
+  const setConnectState = useMusicPlayerStore((s) => s.setConnectState);
 
   const setPlaying = useMusicPlayerStore((s) => s.setPlaying);
   const nextTrack = useMusicPlayerStore((s) => s.nextTrack);
@@ -90,12 +98,26 @@ export const MusicPlayerBar: React.FC = () => {
   const [currentTimeSec, setCurrentTimeSec] = useState(() => getPlaybackTimeSec());
   const [showTelemetry, setShowTelemetry] = useState(false);
   const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
+  const [connectUi, setConnectUi] = useState<ConnectUiState>(() => musicConnectClient.getState());
 
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => subscribePlaybackTime(setCurrentTimeSec), []);
+  useEffect(() => musicConnectClient.subscribe(setConnectUi), []);
 
-  const visible = Boolean(currentEntry && !safeModeEnabled && currentView !== 'shorts');
+  const activeRemoteDevice = findActiveRemotePlaybackDevice(
+    connectUi.devices,
+    connectUi.selfDeviceId,
+  );
+  const showPullBanner = Boolean(
+    !safeModeEnabled &&
+      currentView !== 'shorts' &&
+      connectMode !== 'remote_controlling' &&
+      status !== 'playing' &&
+      activeRemoteDevice,
+  );
+
+  const visible = Boolean((currentEntry || showPullBanner) && !safeModeEnabled && currentView !== 'shorts');
 
   // Publish --music-dock-height & --music-bottom-offset for MiniTaskDock coexistence (§1.1)
   useEffect(() => {
@@ -116,7 +138,48 @@ export const MusicPlayerBar: React.FC = () => {
     };
   }, [visible]);
 
-  if (!visible || !currentEntry) return null;
+  if (!visible) return null;
+
+  if (!currentEntry && showPullBanner && activeRemoteDevice) {
+    return (
+      <div
+        role="region"
+        aria-label={t.connect.title}
+        className="music-player fixed inset-x-0 z-30 pointer-events-none px-3 pb-2"
+        style={{
+          bottom:
+            currentView === 'music-lab'
+              ? 'var(--music-nav-height, 0px)'
+              : 'env(safe-area-inset-bottom, 0px)',
+        }}
+      >
+        <div className="pointer-events-auto max-w-xl mx-auto px-3.5 py-2.5 rounded-2xl bg-[var(--tl-surface-elevated,#151e30)]/95 border border-[var(--tl-accent-border,rgba(56,189,248,0.4))] shadow-2xl flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-bold text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-2 truncate">
+            <Laptop2 size={15} className="text-[var(--music-accent-strong)] shrink-0" />
+            {t.connect.pullBannerPrefix.replace('{device}', activeRemoteDevice.label)}
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void musicConnectClient.sendRemoteCommand(activeRemoteDevice.device_id, 'pull_request')}
+              className="min-h-[32px] px-3 rounded-full bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] font-bold"
+            >
+              {t.connect.listenHereBtn}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConnectState('remote_controlling', activeRemoteDevice.device_id, activeRemoteDevice.label)}
+              className="min-h-[32px] px-3 rounded-full border border-[var(--tl-border-strong,rgba(148,163,184,0.3))] text-[var(--tl-text-primary,#f1f5f9)] font-semibold"
+            >
+              {t.connect.controlRemoteBtn}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentEntry) return null;
 
   const isPlaying = status === 'playing';
   const isSpoken = currentEntry.kind === 'episode' || currentEntry.kind === 'chapter';
@@ -202,8 +265,63 @@ export const MusicPlayerBar: React.FC = () => {
     >
       {/* Remote Control Banner (U8 Connect) */}
       {connectMode === 'remote_controlling' && remoteDeviceName && (
-        <div className="pointer-events-auto mx-2 sm:mx-0 mb-1 sm:mb-0 px-3 py-1.5 rounded-t-xl sm:rounded-none bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] text-xs font-bold flex items-center justify-center gap-2">
+        <div className="pointer-events-auto mx-2 sm:mx-0 mb-1 sm:mb-0 px-3 py-1.5 rounded-t-xl sm:rounded-none bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] text-xs font-bold flex flex-wrap items-center justify-center gap-3">
           <span>{pt.listeningOnDevice.replace('{device}', remoteDeviceName)}</span>
+          {remoteDeviceId && (
+            <button
+              type="button"
+              onClick={() => {
+                void musicConnectClient.sendRemoteCommand(remoteDeviceId, 'pull_request');
+                setConnectState('local', null, null);
+              }}
+              className="px-2.5 py-0.5 rounded-full bg-black/15 hover:bg-black/25 text-[11px] font-extrabold"
+            >
+              {t.connect.returnLocalBtn}
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Pull Banner when another LAN device is playing while local is paused */}
+      {showPullBanner && activeRemoteDevice && (
+        <div className="pointer-events-auto mx-2 sm:mx-4 mb-1.5 px-3 py-2 rounded-xl bg-[var(--tl-surface-elevated,#151e30)]/95 border border-[var(--tl-accent-border,rgba(56,189,248,0.4))] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-bold text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-2">
+            <Laptop2 size={14} className="text-[var(--music-accent-strong)]" />
+            {t.connect.pullBannerPrefix.replace('{device}', activeRemoteDevice.label)}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void musicConnectClient.sendRemoteCommand(activeRemoteDevice.device_id, 'pull_request')}
+              className="px-2.5 py-1 rounded-full bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] font-bold"
+            >
+              {t.connect.listenHereBtn}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConnectState('remote_controlling', activeRemoteDevice.device_id, activeRemoteDevice.label)}
+              className="px-2.5 py-1 rounded-full border border-white/20 text-[var(--tl-text-primary,#f1f5f9)] font-semibold"
+            >
+              {t.connect.controlRemoteBtn}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Autoplay-blocked Incoming Handoff Banner (`awaiting_gesture`, U8) */}
+      {connectUi.awaitingGesture && (
+        <div className="pointer-events-auto mx-2 sm:mx-4 mb-1.5 px-3 py-2 rounded-xl bg-sky-500/20 border border-sky-400/40 flex items-center justify-between gap-2 text-xs text-sky-100">
+          <span className="font-semibold">{t.connect.awaitingGestureMsg}</span>
+          <button
+            type="button"
+            onClick={() => {
+              musicConnectClient.clearAwaitingGesture();
+              setPlaying(true);
+            }}
+            className="px-3 py-1 rounded-full bg-sky-400 text-slate-950 font-extrabold shrink-0"
+          >
+            {pt.play}
+          </button>
         </div>
       )}
 
@@ -462,6 +580,20 @@ export const MusicPlayerBar: React.FC = () => {
               <Mic2 size={15} />
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent('imagex:music-toggle-devices'))}
+            aria-label={t.connect.title}
+            title={t.connect.title}
+            className={`hidden md:flex w-9 h-9 rounded-full items-center justify-center transition-colors ${
+              connectMode === 'remote_controlling'
+                ? 'text-[var(--music-accent-strong)] bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
+                : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
+            }`}
+          >
+            <Laptop2 size={16} />
+          </button>
 
           <button
             type="button"

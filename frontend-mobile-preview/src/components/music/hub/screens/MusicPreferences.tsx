@@ -434,6 +434,19 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
           <MusicNotificationSettings />
 
           <div className="rounded-2xl p-4 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.16))] flex items-center justify-between gap-3">
+            <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">
+              {t.connect.title}
+            </span>
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('imagex:music-toggle-devices'))}
+              className="min-h-[38px] px-4 rounded-full text-xs font-bold border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]"
+            >
+              Connect (D)
+            </button>
+          </div>
+
+          <div className="rounded-2xl p-4 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.16))] flex items-center justify-between gap-3">
             <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-2">
               <Keyboard size={16} className="text-[var(--music-accent-strong)]" />
               {t.shortcuts.title}

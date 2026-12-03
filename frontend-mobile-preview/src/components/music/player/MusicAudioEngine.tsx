@@ -155,6 +155,7 @@ export const MusicAudioEngine: React.FC = () => {
   const crossfadeSeconds = useMusicPreferencesStore((s) => s.crossfadeSeconds);
   const gaplessEnabled = useMusicPreferencesStore((s) => s.gaplessEnabled);
   const immersiveSpectrum = useMusicPreferencesStore((s) => s.immersiveSpectrum);
+  const preferredSinkId = useMusicPreferencesStore((s) => s.preferredSinkId);
 
   const deckARef = useRef<HTMLAudioElement | null>(null);
   const deckBRef = useRef<HTMLAudioElement | null>(null);
@@ -383,6 +384,16 @@ export const MusicAudioEngine: React.FC = () => {
     immersiveSpectrum,
     activeTelemetry,
   ]);
+
+  // 4b. Apply local audio output device (`setSinkId`) to both decks when supported
+  useEffect(() => {
+    for (const el of [deckARef.current, deckBRef.current]) {
+      const sinkEl = el as (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }) | null;
+      if (sinkEl && typeof sinkEl.setSinkId === 'function') {
+        void sinkEl.setSinkId(preferredSinkId || '').catch(() => undefined);
+      }
+    }
+  }, [preferredSinkId]);
 
   // 5. Sleep Timer duration watchdog with 3-second smooth cosine fade-out (Plan 3 §4.2)
   useEffect(() => {

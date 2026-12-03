@@ -17,6 +17,7 @@ import {
   Disc3,
   Gauge,
   Heart,
+  Laptop2,
   Pause,
   Play,
   SlidersHorizontal,
@@ -385,6 +386,16 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
                 >
                   <Timer size={14} />
                   {pt.sleepTimer}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new CustomEvent('imagex:music-toggle-devices'))}
+                  aria-label={t.connect.title}
+                  className="min-h-[40px] px-3 rounded-full text-xs font-semibold text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5"
+                >
+                  <Laptop2 size={14} />
+                  Connect
                 </button>
 
                 <button

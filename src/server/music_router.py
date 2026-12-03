@@ -20,6 +20,8 @@ from starlette.concurrency import run_in_threadpool
 
 from .music_catalog_engine import MusicCatalogEngine, MusicCatalogRegistry
 from .music_catalog_router import MusicRouterDeps, create_music_catalog_router
+from .music_devices_router import create_music_devices_router
+from .music_devices_service import MusicDeviceRegistry
 from .music_import_router import create_music_import_router
 from .music_import_service import MusicImportService
 from .music_library import MusicLibrary
@@ -1081,6 +1083,8 @@ def create_music_router(
     router.include_router(create_music_local_folders_router(router_deps))
     import_service = MusicImportService(library)
     router.include_router(create_music_import_router(router_deps, import_service))
+    devices_registry = MusicDeviceRegistry()
+    router.include_router(create_music_devices_router(router_deps, devices_registry))
 
     # ---- Phase 8 (N1): Music Notifications Facade (active on both server.py & music_lan_app.py) ----
     _notif_service_holder: dict[str, NotificationsService] = {}
