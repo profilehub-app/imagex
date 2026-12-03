@@ -59,10 +59,12 @@ import { MusicRecap } from './screens/MusicRecap';
 import { MusicPreferences } from './screens/MusicPreferences';
 import { MusicAudiobook } from './screens/MusicAudiobook';
 import { MusicPresave } from './screens/MusicPresave';
+import { MusicJamSession } from './screens/MusicJamSession';
 import { MusicEqualizer } from '../player/MusicEqualizer';
 import { MusicLyricsView } from '../player/MusicLyricsView';
 import { MusicDevicePicker } from '../player/MusicDevicePicker';
 import { MusicShortcutsDialog } from './parts/MusicShortcutsDialog';
+import { MusicShareDialog, type MusicShareTarget } from './parts/MusicShareDialog';
 import { attachMusicKeyboardShortcuts } from '../../../services/musicKeyboardShortcuts';
 import { musicConnectClient } from '../../../services/musicDeviceHandoff';
 import { getPlaybackTimeSec } from '../player/MusicAudioEngine';
@@ -184,6 +186,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [immersiveLyricsOpen, setImmersiveLyricsOpen] = useState(false);
   const [devicesOpen, setDevicesOpen] = useState(false);
+  const [shareTarget, setShareTarget] = useState<MusicShareTarget | null>(null);
 
   useEffect(() => {
     const onOpenEq = () => setEqOpen(true);
@@ -695,6 +698,8 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         return <MusicAudiobook audiobookId={route.id} onNavigate={handleNavigate} />;
       case 'presave':
         return <MusicPresave onNavigate={handleNavigate} />;
+      case 'jam':
+        return <MusicJamSession onNavigate={handleNavigate} />;
       default:
         return legacyContent ? (
           legacyContent
@@ -871,6 +876,17 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
           menuSongRecId ? () => void removeOffline(menuSongRecId) : undefined
         }
         onExportFile={(s) => void handleExportSong(s)}
+        onShare={(s) =>
+          setShareTarget({
+            kindLabel: dt.kindLabels.song,
+            title: s.version_tag ? `${s.title} (${s.version_tag})` : s.title,
+            subtitle: s.artists.map((a) => a.name).join(', '),
+            shareUrl:
+              typeof window !== 'undefined'
+                ? `${window.location.origin}/#/music-lab?screen=search&q=${encodeURIComponent(s.title)}`
+                : '',
+          })
+        }
       />
 
       {/* Multi-Select Add to Playlist Modal (§5.6) */}
@@ -1005,6 +1021,13 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         open={devicesOpen && !safeModeLocked}
         onClose={() => setDevicesOpen(false)}
         onNavigate={handleNavigate}
+      />
+
+      {/* Local PNG Share Card Dialog (Phase 13 / U9) */}
+      <MusicShareDialog
+        open={Boolean(shareTarget) && !safeModeLocked}
+        target={shareTarget}
+        onClose={() => setShareTarget(null)}
       />
     </div>
   );

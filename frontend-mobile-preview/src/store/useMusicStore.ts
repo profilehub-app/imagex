@@ -11,6 +11,7 @@ import {
   createUserPlaylist,
   deleteAudiobook,
   deleteAudiobookBookmark,
+  deleteCollaborationMeta,
   deletePlaylistFolder,
   deletePodcastSubscription,
   deletePresavedRelease,
@@ -19,6 +20,7 @@ import {
   deleteUserPlaylist,
   listAudiobookBookmarks,
   listAudiobooks,
+  listCollaborationMeta,
   listEntityAliases,
   listImportLinks,
   listLikedTracks,
@@ -41,6 +43,7 @@ import {
   listUserPlaylists,
   putAudiobook,
   putAudiobookBookmark,
+  putCollaborationMeta,
   putEntityAlias,
   putLyricsCache,
   putPlaylistFolder,
@@ -74,6 +77,7 @@ import { useMusicPlayerStore, withFreshEntryId } from './useMusicPlayerStore';
 import type {
   AudiobookBookmarkRecord,
   AudiobookRecord,
+  CollaborationMetaRecord,
   EntityAliasRecord,
   ImportLinkRecord,
   ListeningHistoryRecord,
@@ -142,6 +146,8 @@ export interface MusicStoreState {
   audiobooks: Record<string, AudiobookRecord>;
   audiobookBookmarks: AudiobookBookmarkRecord[];
   presavedReleases: Record<string, PresavedReleaseRecord>;
+  // Schema v5 collection (Phase 13 / U9)
+  collaborationMeta: Record<string, CollaborationMetaRecord>;
 
   preferredQuality: QualityProfile;
   currentRecordingId: string | null;
@@ -226,6 +232,8 @@ export interface MusicStoreState {
   addAudiobookBookmark: (audiobookId: string, positionMs: number, note: string) => Promise<AudiobookBookmarkRecord>;
   removeAudiobookBookmark: (bookmarkId: string) => Promise<void>;
   togglePresaveRelease: (record: PresavedReleaseRecord) => Promise<boolean>;
+  saveCollaborationMeta: (record: CollaborationMetaRecord) => Promise<void>;
+  removeCollaborationMeta: (playlistId: string) => Promise<void>;
   resetSensitiveRamState: () => void;
 }
 
@@ -261,6 +269,7 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
   audiobooks: {},
   audiobookBookmarks: [],
   presavedReleases: {},
+  collaborationMeta: {},
 
   preferredQuality: useMusicPreferencesStore.getState().preferredQuality,
   currentRecordingId: null,
@@ -297,6 +306,7 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         aBooks,
         aBookmarks,
         pReleases,
+        cMeta,
       ] = await Promise.all([
         listRecordings(),
         listReleases(),
@@ -321,7 +331,11 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         listAudiobooks().catch(() => [] as AudiobookRecord[]),
         listAudiobookBookmarks().catch(() => [] as AudiobookBookmarkRecord[]),
         listPresavedReleases().catch(() => [] as PresavedReleaseRecord[]),
+        listCollaborationMeta().catch(() => [] as CollaborationMetaRecord[]),
       ]);
+
+      const collaborationMeta: Record<string, CollaborationMetaRecord> = {};
+      for (const cm of cMeta) collaborationMeta[cm.playlist_id] = cm;
 
       const lyricsCache: Record<string, LyricsCacheRecord> = {};
       for (const lc of lCache) lyricsCache[lc.recording_id] = lc;
@@ -425,6 +439,7 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         audiobooks,
         audiobookBookmarks: aBookmarks,
         presavedReleases,
+        collaborationMeta,
         storageQuota: quota,
         hydrated: true,
         hydrating: false,
@@ -996,6 +1011,20 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     return true;
   },
 
+  saveCollaborationMeta: async (record) => {
+    await putCollaborationMeta(record);
+    set((s) => ({ collaborationMeta: { ...s.collaborationMeta, [record.playlist_id]: record } }));
+  },
+
+  removeCollaborationMeta: async (playlistId) => {
+    await deleteCollaborationMeta(playlistId);
+    set((s) => {
+      const next = { ...s.collaborationMeta };
+      delete next[playlistId];
+      return { collaborationMeta: next };
+    });
+  },
+
   resetSensitiveRamState: () => {
     useMusicPreferencesStore.getState().clearPrivateSession();
     set({
@@ -1025,6 +1054,7 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
       audiobooks: {},
       audiobookBookmarks: [],
       presavedReleases: {},
+  collaborationMeta: {},
       currentRecordingId: null,
       queue: [],
       isPlaying: false,

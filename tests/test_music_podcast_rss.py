@@ -159,7 +159,8 @@ def test_sqlite_v3_migrates_to_v4_preserving_data(tmp_path: Path):
     upgraded = MusicLibrary(db_path)
     assert upgraded.find_track(t["id"])["title"] == "Preserved Song"
     with sqlite3.connect(db_path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == CURRENT_SCHEMA_VERSION == 4
+        assert db.execute("PRAGMA user_version").fetchone()[0] == CURRENT_SCHEMA_VERSION
+        assert CURRENT_SCHEMA_VERSION >= 4
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         assert "podcast_feeds" in tables and "podcast_episodes" in tables
 

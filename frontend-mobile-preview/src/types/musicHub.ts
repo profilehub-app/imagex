@@ -437,3 +437,13 @@ export interface PresavedReleaseRecord {
   notify_on_release: boolean;
   created_at: number;
 }
+
+// ── IDB v5 Collaboration Metadata Contract (Phase 13 / U9) ───────────────────
+
+export interface CollaborationMetaRecord {
+  playlist_id: string;
+  enabled: boolean;
+  role: 'owner' | 'editor' | 'viewer';
+  revision: number;
+  last_synced_at: number;
+}

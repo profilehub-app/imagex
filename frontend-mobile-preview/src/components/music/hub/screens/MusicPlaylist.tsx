@@ -17,8 +17,10 @@ import {
   Pencil,
   Play,
   Search,
+  Share2,
   Shuffle,
   Trash2,
+  Users,
   WifiOff,
 } from 'lucide-react';
 import type { PlaylistDetail, Song } from '../../../../types/musicCatalog';
@@ -33,6 +35,8 @@ import { MusicHero } from '../parts/MusicHero';
 import { MusicTrackList, type TrackListRow } from '../parts/MusicTrackList';
 import { MusicScreenState } from '../parts/MusicScreenState';
 import { MusicPlaylistDialog } from '../parts/MusicPlaylistDialog';
+import { MusicCollaboratorsDialog } from '../parts/MusicCollaboratorsDialog';
+import { MusicShareDialog } from '../parts/MusicShareDialog';
 
 export interface MusicPlaylistProps {
   provider?: string;
@@ -97,6 +101,8 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
   const [onlyDownloaded, setOnlyDownloaded] = useState(false);
   const [sortMode, setSortMode] = useState<'custom' | 'title' | 'artist'>('custom');
   const [editOpen, setEditOpen] = useState(false);
+  const [collabOpen, setCollabOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [dupNotice, setDupNotice] = useState<string | null>(null);
 
   useEffect(() => {
@@ -303,6 +309,22 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                     <CopyCheck size={14} />
                     {lt.findDuplicates}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setCollabOpen(true)}
+                    className="min-h-[40px] px-3.5 rounded-full text-xs font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5"
+                  >
+                    <Users size={14} className="text-[var(--music-accent-strong)]" />
+                    {t.collab.collaborateBtn}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShareOpen(true)}
+                    className="min-h-[40px] px-3.5 rounded-full text-xs font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5"
+                  >
+                    <Share2 size={14} />
+                    {dt.menu.share}
+                  </button>
                 </>
               )}
             </div>
@@ -480,6 +502,27 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
           }}
         />
       )}
+
+      <MusicCollaboratorsDialog
+        open={collabOpen}
+        playlist={localPlaylist}
+        onClose={() => setCollabOpen(false)}
+      />
+
+      <MusicShareDialog
+        open={shareOpen}
+        target={
+          localPlaylist
+            ? {
+                kindLabel: dt.kindLabels.playlist,
+                title: localPlaylist.name,
+                subtitle: t.rail.tracksCount.replace('{count}', String(localPlaylist.entries.length)),
+                shareUrl: typeof window !== 'undefined' ? window.location.href : '',
+              }
+            : null
+        }
+        onClose={() => setShareOpen(false)}
+      />
     </div>
   );
 };

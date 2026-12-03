@@ -20,6 +20,7 @@ import type {
 import type {
   AudiobookBookmarkRecord,
   AudiobookRecord,
+  CollaborationMetaRecord,
   EntityAliasRecord,
   ImportLinkRecord,
   LastPlayerSessionRecord,
@@ -40,7 +41,7 @@ import type {
 } from '../types/musicHub';
 
 export const MUSIC_OFFLINE_DB_NAME = 'imagex_music_offline_v1';
-export const MUSIC_OFFLINE_DB_VERSION = 4;
+export const MUSIC_OFFLINE_DB_VERSION = 5;
 
 export const STORE_NAMES = {
   recordings: 'recordings',
@@ -72,6 +73,8 @@ export const STORE_NAMES = {
   audiobooks: 'audiobooks',
   audiobook_bookmarks: 'audiobook_bookmarks',
   presaved_releases: 'presaved_releases',
+  // Schema v5 stores (Phase 13 / U9)
+  collaboration_meta: 'collaboration_meta',
 } as const;
 
 export type MusicStoreName = (typeof STORE_NAMES)[keyof typeof STORE_NAMES];
@@ -330,6 +333,10 @@ export function openMusicOfflineDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_NAMES.presaved_releases)) {
         const s = db.createObjectStore(STORE_NAMES.presaved_releases, { keyPath: 'release_key' });
         s.createIndex('by_release_date', 'release_date', { unique: false });
+      }
+      // Additive v5 store (U9 — Collaborative Playlist Metadata)
+      if (!db.objectStoreNames.contains(STORE_NAMES.collaboration_meta)) {
+        db.createObjectStore(STORE_NAMES.collaboration_meta, { keyPath: 'playlist_id' });
       }
     };
 
@@ -1015,6 +1022,28 @@ export async function deletePresavedRelease(releaseKey: string): Promise<void> {
   const db = await openMusicOfflineDb();
   const tx = db.transaction(STORE_NAMES.presaved_releases, 'readwrite');
   tx.objectStore(STORE_NAMES.presaved_releases).delete(releaseKey);
+  await txDone(tx);
+}
+
+// ── Schema v5 CRUD (Phase 13 / U9 — Strictly ABOVE removeOfflineTrack!) ───────
+
+export async function putCollaborationMeta(record: CollaborationMetaRecord): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.collaboration_meta, 'readwrite');
+  tx.objectStore(STORE_NAMES.collaboration_meta).put(record);
+  await txDone(tx);
+}
+
+export async function listCollaborationMeta(): Promise<CollaborationMetaRecord[]> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.collaboration_meta, 'readonly');
+  return reqToPromise(tx.objectStore(STORE_NAMES.collaboration_meta).getAll());
+}
+
+export async function deleteCollaborationMeta(playlistId: string): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.collaboration_meta, 'readwrite');
+  tx.objectStore(STORE_NAMES.collaboration_meta).delete(playlistId);
   await txDone(tx);
 }
 

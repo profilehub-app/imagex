@@ -30,7 +30,7 @@ _SOURCE_IDS = {
     "youtube": re.compile(r"[A-Za-z0-9_-]{11}"),
 }
 _APPLICATION_ID = 0x49584D55  # IXMU
-CURRENT_SCHEMA_VERSION = 4
+CURRENT_SCHEMA_VERSION = 5
 _TEXT_FIELDS = ("title", "artist", "album", "album_artist", "genre", "release_date")
 _V2_FIELDS = ("album_artist", "genre", "release_date", "lyrics")
 _METADATA = ("title", "artist", "album", "disc_number", "track_number", "duration_ms", *_V2_FIELDS)
@@ -181,6 +181,47 @@ CREATE TABLE IF NOT EXISTS podcast_episodes (
 CREATE INDEX IF NOT EXISTS idx_podcast_episodes_feed_pub ON podcast_episodes(feed_id, published_at DESC);
 """
 
+_V5_SCHEMA = """
+CREATE TABLE IF NOT EXISTS playlist_revisions (
+  playlist_id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  revision INTEGER NOT NULL DEFAULT 1,
+  items_json TEXT NOT NULL DEFAULT '[]',
+  updated_at REAL NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS playlist_collaborators (
+  playlist_id TEXT NOT NULL,
+  collaborator_id TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'editor',
+  joined_at REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (playlist_id, collaborator_id),
+  FOREIGN KEY (playlist_id) REFERENCES playlist_revisions(playlist_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS playlist_invites (
+  invite_code TEXT PRIMARY KEY,
+  playlist_id TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'editor',
+  created_by TEXT NOT NULL,
+  expires_at REAL NOT NULL,
+  revoked INTEGER NOT NULL DEFAULT 0,
+  FOREIGN KEY (playlist_id) REFERENCES playlist_revisions(playlist_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS playlist_activity_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  playlist_id TEXT NOT NULL,
+  actor_id TEXT NOT NULL,
+  actor_name TEXT NOT NULL,
+  action TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  created_at REAL NOT NULL DEFAULT 0,
+  FOREIGN KEY (playlist_id) REFERENCES playlist_revisions(playlist_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_playlist_activity_pl ON playlist_activity_log(playlist_id, id DESC);
+"""
+
 
 def _metadata(values: dict, *, partial: bool = False) -> dict:
     if set(values) - set(_METADATA):
@@ -281,6 +322,12 @@ class MusicLibrary:
                         db.execute(statement)
                 version = 4
                 db.execute("PRAGMA user_version = 4")
+            if version == 4:
+                for statement in _V5_SCHEMA.strip().split(";"):
+                    if statement.strip():
+                        db.execute(statement)
+                version = 5
+                db.execute("PRAGMA user_version = 5")
             elif version != CURRENT_SCHEMA_VERSION:
                 raise ValueError(f"Unsupported music library schema: {version}")
 
