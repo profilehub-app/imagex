@@ -123,6 +123,20 @@ def load_favorite_profiles(strict=False, *, include_hidden: bool = False) -> Lis
         return out
 
 
+def is_saved_favorite_url(url: str) -> bool:
+    clean = _clean_url(url)
+    for profile in load_favorite_profiles():
+        saved_url = profile.get("url")
+        if not isinstance(saved_url, str):
+            continue
+        try:
+            if _clean_url(saved_url) == clean:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def save_favorite_profiles(profiles: List[Dict[str, Any]]) -> None:
     """Atomically saves favorite profiles using a temporary file."""
     FAVORITES_FILE.parent.mkdir(parents=True, exist_ok=True)

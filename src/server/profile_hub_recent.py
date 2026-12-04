@@ -137,6 +137,10 @@ def _detect_visual_entity_kind(url: str, conn: CatalogDescriptor | ForumDescript
     return 'creator'
 
 
+class UnsupportedRecentSource(ValueError):
+    pass
+
+
 def recent_source(url):
     safe = https_url(url)
     if is_youtube_channel_url(safe):
@@ -171,7 +175,7 @@ def recent_source(url):
         pass
     adapter = next((adapter for adapter in ADAPTERS if adapter.recognize(safe) == 'profile'), None)
     if adapter is None:
-        raise ValueError('Recent publication discovery is not installed for this source')
+        raise UnsupportedRecentSource('Recent publication discovery is not installed for this source')
     return adapter.adapter_id
 
 
@@ -1562,11 +1566,29 @@ async def read_recent_profile(url, expected_name=None, known_video_urls=(), know
     return result
 
 
+async def _read_timeline_recent(request: RecentProfileRequest, *, on_profile=None):
+    from .integrated_sources_service import discover_saved_favorite_source
+
+    async def read():
+        return await read_recent_profile(
+            request.url, request.expected_name, request.known_video_urls, request.known_media_urls,
+            page=request.page, sort=request.sort, on_profile=on_profile,
+        )
+
+    try:
+        return await read()
+    except UnsupportedRecentSource:
+        if not await discover_saved_favorite_source(request.url):
+            raise
+    result = await read()
+    return {**result, "timeline_source_discovered": True}
+
+
 @router.post('/recent')
 async def recent_profile(request: RecentProfileRequest):
     get_content_safety_service().assert_url_allowed(request.url, allow_safe_asset_rescue=True)
     try:
-        return await read_recent_profile(request.url, request.expected_name, request.known_video_urls, request.known_media_urls, page=request.page, sort=request.sort)
+        return await _read_timeline_recent(request)
     except SafeModeBlockedError:
         raise
     except ValueError as error:
@@ -1590,15 +1612,7 @@ async def recent_profile_stream(request: RecentProfileRequest):
 
         async def run():
             try:
-                profile = await read_recent_profile(
-                    request.url,
-                    request.expected_name,
-                    request.known_video_urls,
-                    request.known_media_urls,
-                    page=request.page,
-                    sort=request.sort,
-                    on_profile=emit,
-                )
+                profile = await _read_timeline_recent(request, on_profile=emit)
                 await queue.put({'type': 'complete', 'profile': profile})
             except ValueError as error:
                 await queue.put({'type': 'error', 'detail': str(error)})
