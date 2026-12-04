@@ -11,6 +11,7 @@ import argparse
 import asyncio
 import socket
 import uvicorn
+from src.core.runtime_paths import get_app_base_dir
 
 if sys.platform == "win32":
     # PyInstaller's windowed launcher can leave both streams unset. Uvicorn's
@@ -517,10 +518,14 @@ def main():
                     return
                 if sys.platform == "win32":
                     tray_manager.start()
-                if icon_path:
-                    webview.start(icon=icon_path)
-                else:
-                    webview.start()
+                options = {"icon": icon_path} if icon_path else {}
+                if sys.platform == "win32":
+                    # Dedicated WebView2 profile for this installation and its loopback origin.
+                    # pywebview defaults to InPrivate, which discards IndexedDB at shutdown.
+                    profile = get_app_base_dir() / "data" / "desktop-webview2"
+                    profile.mkdir(parents=True, exist_ok=True)
+                    options.update(gui="edgechromium", private_mode=False, storage_path=str(profile))
+                webview.start(**options)
             finally:
                 _stop_desktop_server()
                 tray_manager.stop()

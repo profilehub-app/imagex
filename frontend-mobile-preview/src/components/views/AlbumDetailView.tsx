@@ -40,6 +40,7 @@ import { formatFileSize } from '../../utils/formatters';
 import { getAlbumMediaSummary, getMediaCategory, getMediaExtension, isVideoMedia, getAnimationVideoUrl } from '../../utils/mediaClassification';
 import { FolderSelectModal } from '../common/FolderSelectModal';
 import { SavedRedirectBadge } from '../common/SavedRedirectBadge';
+import { OfflinePhotoSave } from './OfflinePhotoView';
 import { ContentSafetyBadge, ContentSafetyMenuItem } from '../common/ContentSafetyMenuItem';
 import { CHROMATIC_PALETTE_COLORS, matchesPaletteFuzzy, colorPaletteCache } from '../../services/colorExtractor';
 import { ColorFilterPopover } from '../common/ColorFilterPopover';
@@ -2187,6 +2188,9 @@ export const AlbumDetailView: React.FC = () => {
         </div>
       </div>
 
+      {!album.isTransient && album.images.length > 0 && getAlbumMediaSummary(album).photoCount === album.images.length && (
+        <OfflinePhotoSave key={album.id} albumId={album.id} />
+      )}
       {/* Media Type Filter & View Mode Bar */}
       {(() => {
         const albumImages = album?.images || [];

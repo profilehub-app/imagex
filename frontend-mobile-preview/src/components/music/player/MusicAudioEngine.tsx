@@ -108,8 +108,8 @@ interface StandbyDeckState {
   playbackSource: 'offline_blob' | 'remote_stream';
 }
 
-export const MusicAudioEngine: React.FC = () => {
-  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly = false }) => {
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled && (!localOnly || s.hydrated || !s.offlineAuthorized));
 
   const generation = useMusicPlayerStore((s) => s.generation);
   const status = useMusicPlayerStore((s) => s.status);
@@ -284,7 +284,7 @@ export const MusicAudioEngine: React.FC = () => {
       }
     }
 
-    if (useMusicPreferencesStore.getState().offlineModeManual) {
+    if (localOnly || useMusicPreferencesStore.getState().offlineModeManual) {
       return null;
     }
 
@@ -458,7 +458,7 @@ export const MusicAudioEngine: React.FC = () => {
         }
       }
       if (!cancelled) {
-        setLockscreenArtSrc(entry.art?.path || null);
+        setLockscreenArtSrc(localOnly ? null : entry.art?.path || null);
         setLockscreenArtMime('image/jpeg');
       }
     }
@@ -554,7 +554,7 @@ export const MusicAudioEngine: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [currentEntry?.entry_id, generation, safeModeEnabled, offlineModeManual]);
+  }, [currentEntry?.entry_id, generation, safeModeEnabled, offlineModeManual, localOnly]);
 
   // 7. Sync volume, muted, playbackRate, and play/pause intent on active deck
   useEffect(() => {

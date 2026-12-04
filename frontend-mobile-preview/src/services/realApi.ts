@@ -2318,12 +2318,14 @@ export class BackendApiClient {
   // ==========================================
   // Content Safety / Safe Mode API
   // ==========================================
-  async fetchContentSafetyStatus(): Promise<ContentSafetyStatusPayload> {
-    const res = await fetch('/api/content-safety/status', { cache: 'no-store' });
+  async fetchContentSafetyStatus(signal?: AbortSignal): Promise<ContentSafetyStatusPayload> {
+    const res = await fetch('/api/content-safety/status', { cache: 'no-store', signal });
     const safetyErr = await parseSafeModeErrorResponse(res);
     if (safetyErr) throw safetyErr;
-    if (!res.ok) throw new Error(`Content safety status failed (${res.status})`);
-    return await res.json();
+    if (!res.ok) throw new ContentSafetyApiError(res.status, 'safety_status_failed', res.statusText);
+    const payload = await res.json();
+    if (typeof payload?.enabled !== 'boolean') throw new Error('Invalid content safety status');
+    return payload;
   }
 
   async toggleContentSafety(enabled: boolean, pin?: string): Promise<ContentSafetyStatusPayload> {

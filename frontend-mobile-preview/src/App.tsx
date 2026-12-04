@@ -65,7 +65,8 @@ import { MusicPlayerBar } from './components/music/player/MusicPlayerBar';
 import { MusicNowPlaying } from './components/music/player/MusicNowPlaying';
 import { MusicPopoutMiniPlayer } from './components/music/player/MusicPopoutMiniPlayer';
 import { MusicDriveMode } from './components/music/player/MusicDriveMode';
-import { SAFETY_HYDRATION_OFFLINE_GRACE_MS, shouldEnterOfflineMusicOnlyShell } from './services/offlineBootPolicy';
+import { SAFETY_HYDRATION_OFFLINE_GRACE_MS, resolveBootSurface } from './services/offlineBootPolicy';
+import { OfflineLocalShell } from './components/layout/OfflineLocalShell';
 import { AddToPlaylistModal } from './components/profile-hub/library/AddToPlaylistModal';
 import { claimDiagnosticsNotice, initializeFeedback } from './services/feedbackService';
 
@@ -90,12 +91,14 @@ export const App: React.FC = () => {
   })));
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const safetyHydrated = useContentSafetyStore(state => state.hydrated);
+  const safetyConnection = useContentSafetyStore(state => state.connection);
+  const offlineAuthorized = useContentSafetyStore(state => state.offlineAuthorized);
   const [isOnline, setIsOnline] = useState<boolean>(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
   const [safetyTimeoutElapsed, setSafetyTimeoutElapsed] = useState<boolean>(false);
 
   useEffect(() => {
-    const handleOnline = () => setIsOnline(true);
-    const handleOffline = () => setIsOnline(false);
+    const handleOnline = () => { setIsOnline(true); void useContentSafetyStore.getState().hydrate(true); };
+    const handleOffline = () => { setIsOnline(false); void useContentSafetyStore.getState().hydrate(true); };
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     return () => {
@@ -423,20 +426,9 @@ export const App: React.FC = () => {
     currentView === 'timeline-liked';
 
   if (!safetyHydrated) {
-    if (shouldEnterOfflineMusicOnlyShell({ safetyHydrated, isOnline, safetyTimeoutElapsed })) {
-      return (
-        <div data-music-motion={settings.disableAllAnimations ? 'off' : undefined} className="flex flex-col h-[100dvh] w-full max-w-full bg-background text-slate-100 overflow-hidden select-none">
-          <main className="flex-1 overflow-hidden flex flex-col pb-0">
-            <ErrorBoundary>
-              <MusicLabView />
-            </ErrorBoundary>
-          </main>
-          <MusicAudioEngine />
-          <MusicPlayerBar />
-          <MusicNowPlaying />
-          <MusicDriveMode />
-        </div>
-      );
+    const surface = resolveBootSurface(safetyConnection, isOnline, safetyTimeoutElapsed);
+    if (surface === 'offline' || surface === 'checking-local' || surface === 'denied') {
+      return <OfflineLocalShell state={surface} authorized={offlineAuthorized} retry={() => { void safetyHydrate(true); }} />;
     }
     return (
       <div className="flex h-[100dvh] w-full max-w-full bg-background text-slate-100 items-center justify-center overflow-hidden select-none">

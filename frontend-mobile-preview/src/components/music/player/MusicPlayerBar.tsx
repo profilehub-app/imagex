@@ -50,11 +50,11 @@ import {
   type ConnectUiState,
 } from '../../../services/musicDeviceHandoff';
 
-export const MusicPlayerBar: React.FC = () => {
+export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = false }) => {
   const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
   const currentView = useAppStore((s) => s.currentView);
   const navigateToView = useAppStore((s) => s.navigateToView);
-  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled && (!localOnly || s.hydrated || !s.offlineAuthorized));
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
   const pt = t.player;
   const labT = translations[language]?.musicLab || translations['pt-BR'].musicLab;
@@ -130,14 +130,14 @@ export const MusicPlayerBar: React.FC = () => {
     connectUi.selfDeviceId,
   );
   const showPullBanner = Boolean(
-    !safeModeEnabled &&
+    !localOnly && !safeModeEnabled &&
       currentView !== 'shorts' &&
       connectMode !== 'remote_controlling' &&
       status !== 'playing' &&
       activeRemoteDevice,
   );
 
-  const visible = Boolean((currentEntry || showPullBanner) && !safeModeEnabled && currentView !== 'shorts');
+  const visible = Boolean((currentEntry || showPullBanner) && !safeModeEnabled && (localOnly || currentView !== 'shorts'));
 
   // Publish --music-dock-height & --music-bottom-offset for MiniTaskDock coexistence (§1.1)
   useEffect(() => {
@@ -412,7 +412,7 @@ export const MusicPlayerBar: React.FC = () => {
           >
             <div className="w-10 h-10 min-[360px]:w-11 min-[360px]:h-11 rounded-lg overflow-hidden shrink-0">
               <MusicCoverMosaic
-                covers={currentEntry.art?.path ? [currentEntry.art.path] : []}
+                covers={!localOnly && currentEntry.art?.path ? [currentEntry.art.path] : []}
                 alt={displayTitle}
                 roundedClass="rounded-lg"
               />
@@ -482,7 +482,7 @@ export const MusicPlayerBar: React.FC = () => {
             aria-label={pt.expandNowPlaying}
           >
             <MusicCoverMosaic
-              covers={currentEntry.art?.path ? [currentEntry.art.path] : []}
+              covers={!localOnly && currentEntry.art?.path ? [currentEntry.art.path] : []}
               alt={displayTitle}
               roundedClass="rounded-xl"
             />

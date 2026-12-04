@@ -3988,6 +3988,53 @@ Object.assign(rawTranslations["en-US"].profileHub, {
   "loadingShort": "Loading"
 });
 
+rawTranslations['pt-BR'].localLibrary = {
+  title: 'Disponível neste aparelho',
+  offline: 'Servidor indisponível. As outras áreas precisam de conexão com o IMAGEX.',
+  checking: 'Verificando a conexão com o IMAGEX.',
+  denied: 'O acesso está bloqueado. Conecte ao servidor e verifique o acesso e o Modo Seguro.',
+  photos: 'Álbuns salvos offline',
+  music: 'Downloads de música',
+  emptyPhotos: 'Nenhum álbum de fotos salvo neste aparelho.',
+  emptyMusic: 'Nenhuma faixa baixada neste aparelho.',
+  readError: 'Não foi possível ler os downloads deste aparelho.',
+  imageError: 'Não foi possível abrir esta foto.',
+  retry: 'Tentar novamente',
+  back: 'Voltar',
+  close: 'Fechar',
+  save: 'Baixar álbum para uso offline',
+  saving: 'Verificando fotos',
+  saved: 'Álbum salvo neste aparelho.',
+  saveError: 'Não foi possível salvar o álbum completo. Verifique os originais e tente novamente.',
+  quota: 'Espaço insuficiente. Libere espaço neste aparelho e tente novamente.',
+  remove: 'Remover cópia deste aparelho',
+  photoCount: '{count} fotos',
+  trackCount: '{count} faixas',
+};
+rawTranslations['en-US'].localLibrary = {
+  title: 'Available on this device',
+  offline: 'The server is unavailable. Other areas need a connection to IMAGEX.',
+  checking: 'Checking the connection to IMAGEX.',
+  denied: 'Access is blocked. Connect to the server and check access and Safe Mode.',
+  photos: 'Albums saved offline',
+  music: 'Music downloads',
+  emptyPhotos: 'No photo albums have been saved on this device.',
+  emptyMusic: 'No tracks have been downloaded on this device.',
+  readError: 'Could not read this device’s downloads.',
+  imageError: 'Could not open this photo.',
+  retry: 'Try again',
+  back: 'Back',
+  close: 'Close',
+  save: 'Download album for offline use',
+  saving: 'Checking photos',
+  saved: 'Album saved on this device.',
+  saveError: 'Could not save the complete album. Check the originals and try again.',
+  quota: 'Storage is full. Free up space on this device and try again.',
+  remove: 'Remove copy from this device',
+  photoCount: '{count} photos',
+  trackCount: '{count} tracks',
+};
+
 export const translations: Record<Language, any> = rawTranslations;
 
 export type TranslationDictionary = typeof rawTranslations['pt-BR'];

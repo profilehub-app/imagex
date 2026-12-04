@@ -52,7 +52,10 @@ import { ColorFilterPopover } from '../common/ColorFilterPopover';
 import { ModalPortal } from '../common/ModalPortal';
 import { StableVirtualTable, VirtualCollection } from '../common/VirtualCollection';
 
+import { OfflinePhotoView } from './OfflinePhotoView';
+
 export const GalleryView: React.FC = () => {
+  const [showOfflinePhotos, setShowOfflinePhotos] = useState(false);
   const {
     albums,
     albumFolders,
@@ -316,6 +319,8 @@ export const GalleryView: React.FC = () => {
     await refreshBatchAlbumStreams(ids);
   };
 
+  if (showOfflinePhotos) return <OfflinePhotoView onBack={() => setShowOfflinePhotos(false)} />;
+
   return (
     <div className="p-3 sm:p-6 max-w-7xl mx-auto space-y-4 sm:space-y-6 min-w-0 max-w-full">
 
@@ -344,6 +349,10 @@ export const GalleryView: React.FC = () => {
           </p>
         </div>
 
+        <button type="button" onClick={() => setShowOfflinePhotos(true)}
+          className="h-10 px-3 rounded-xl inline-flex items-center justify-center border border-border bg-surface-elevated hover:bg-surface-hover text-sm leading-tight">
+          {translations[settings.language].localLibrary.photos}
+        </button>
         {/* Action Buttons: Global Slider, Shorts, Batch, Select Mode or Upload New Album */}
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           {/* Botão Slider Global de Dopamina (Todas as Fotos & GIFs) */}

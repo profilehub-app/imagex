@@ -11,6 +11,16 @@ import type {
 } from '../types/musicLab';
 
 const API_BASE = '/api/music';
+const offlineMusicAccessKey = 'imagex_offline_music_access_v1';
+
+export function canReadOfflineMusic(): boolean {
+  try { return localStorage.getItem(offlineMusicAccessKey) === 'allowed'; } catch { return false; }
+}
+
+export function rememberMusicAccess(status: number, confirmsAccess = false): void {
+  if (![401, 403].includes(status) && !(confirmsAccess && status === 200)) return;
+  try { localStorage.setItem(offlineMusicAccessKey, status === 200 ? 'allowed' : 'denied'); } catch { /* Storage unavailable. */ }
+}
 
 const CANDIDATE_MIME_PROBES = [
   'audio/mp4; codecs="mp4a.40.2"',
@@ -87,6 +97,7 @@ async function apiJson<T>(path: string, init: RequestInit = {}): Promise<T> {
       ...(init.headers || {}),
     },
   });
+  rememberMusicAccess(response.status, path === '/metadata/releases');
   if (!response.ok) {
     let detail = `http_${response.status}`;
     try {
