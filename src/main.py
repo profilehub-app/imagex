@@ -187,36 +187,35 @@ def main():
                     print(f"\n[Server] Reiniciando uvicorn após erro: {e}", flush=True)
                     time.sleep(1)
         else:
-            import urllib.request
             import webview
 
-            # Smart single-instance wake-up: if ImageX is already running in the tray on this port,
-            # bring its window to the front instead of failing with a port conflict.
-            try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{args.port}/api/health", timeout=0.6) as resp:
-                    if resp.status == 200:
-                        if not getattr(args, "background", False):
-                            wake_req = urllib.request.Request(
-                                f"http://127.0.0.1:{args.port}/api/desktop/show-window",
-                                data=b"{}",
-                                headers={"Content-Type": "application/json"},
-                                method="POST",
-                            )
-                            try:
-                                urllib.request.urlopen(wake_req, timeout=1.0).read()
-                            except Exception:
-                                pass
-                        return
-            except Exception:
-                pass
+            from src.core.desktop_server import DesktopServer
+            from src.server.desktop_background_service import get_desktop_background_service
+            from src.server.notifications_service import get_notifications_service
 
-            server_thread = threading.Thread(
-                target=uvicorn.run,
-                args=(app,),
-                kwargs={"host": args.host, "port": args.port, "loop": "asyncio"},
-                daemon=True  # Fecha o servidor assim que a janela principal for fechada
-            )
-            server_thread.start()
+            background = args.background
+            notif_lang = str(get_notifications_service().get_config(safe_mode_enabled=False).get("language") or "en-US")
+            is_pt = notif_lang.lower().startswith("pt")
+
+            def _report_startup_failure(exc: Exception) -> None:
+                print(f"ImageX desktop startup failed: {exc}", file=sys.stderr)
+                if sys.platform == "win32" and not background:
+                    import ctypes
+
+                    message = (
+                        f"O servidor local do IMAGEX não iniciou na porta {args.port}. Tente abrir o aplicativo novamente."
+                        if is_pt
+                        else f"The IMAGEX local server could not start on port {args.port}. Try opening the app again."
+                    )
+                    ctypes.windll.user32.MessageBoxW(None, message, "IMAGEX", 0x10)
+
+            try:
+                desktop_server = DesktopServer.reserve(app, args.host, args.port, background=background)
+            except OSError as exc:
+                _report_startup_failure(exc)
+                return
+            if desktop_server is None:
+                return
 
             # Modo desktop nativo (PyWebView com API de tela cheia do monitor)
             class DesktopApi:
@@ -397,25 +396,15 @@ def main():
 
             desktop_api = DesktopApi()
 
-            # Aguarda o servidor FastAPI uvicorn inicializar e escutar na porta antes de renderizar o WebView
-            import time
-            start_wait = time.time()
-            while time.time() - start_wait < 15:
-                try:
-                    with socket.create_connection(("127.0.0.1", args.port), timeout=0.3):
-                        break
-                except (ConnectionRefusedError, OSError):
-                    time.sleep(0.15)
-
             win = webview.create_window(
                 title="IMAGEX - Media Suite",
-                url=f"http://127.0.0.1:{args.port}",
+                url=f"http://127.0.0.1:{desktop_server.port}",
                 width=1280,
                 height=800,
                 resizable=True,
                 background_color='#000000',
                 js_api=desktop_api,
-                hidden=bool(getattr(args, "background", False)),
+                hidden=background,
             )
             base_dir = getattr(sys, '_MEIPASS', os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
             icon_file = os.path.join(base_dir, 'assets', 'app-icon.ico')
@@ -423,20 +412,18 @@ def main():
                 icon_file = os.path.abspath(os.path.join(os.getcwd(), 'assets', 'app-icon.ico'))
             icon_path = icon_file if os.path.exists(icon_file) else None
 
-            from src.server.desktop_background_service import get_desktop_background_service
-            from src.server.notifications_service import get_notifications_service
             from src.server.windows_tray import WindowsTrayManager
 
             bg_service = get_desktop_background_service()
-            notif_lang = str(get_notifications_service().get_config(safe_mode_enabled=False).get("language") or "en-US")
-            is_pt = notif_lang.lower().startswith("pt")
             force_quit = {"value": False}
 
-            def _show_desktop_window():
+            def _show_desktop_window() -> bool:
+                if not desktop_server.accepting or not win.events.shown.is_set():
+                    return False
                 try:
                     win.show()
                 except Exception:
-                    pass
+                    return False
                 try:
                     win.restore()
                 except Exception:
@@ -449,6 +436,7 @@ def main():
                         ctypes.windll.user32.SetForegroundWindow(hwnd)
                 except Exception:
                     pass
+                return True
 
             tray_manager = WindowsTrayManager(
                 icon_path=icon_path,
@@ -475,8 +463,13 @@ def main():
                         ),
                     )
 
+            def _stop_desktop_server():
+                desktop_server.stop_accepting()
+                bg_service.register_controller()
+
             def _quit_desktop_app():
                 force_quit["value"] = True
+                _stop_desktop_server()
                 tray_manager.stop()
                 try:
                     win.destroy()
@@ -490,9 +483,6 @@ def main():
                 send_notification=lambda title, body: tray_manager.show_notification(title, body),
             )
 
-            if sys.platform == "win32":
-                tray_manager.start()
-
             def _request_desktop_close_choice():
                 try:
                     win.evaluate_js("window.dispatchEvent(new CustomEvent('imagex:desktop-close-requested'))")
@@ -501,10 +491,12 @@ def main():
 
             def _on_window_closing():
                 if force_quit["value"] or sys.platform != "win32":
+                    _stop_desktop_server()
                     tray_manager.stop()
                     return True
                 behavior = bg_service.get_config().get("closeBehavior", "ask")
                 if behavior == "quit":
+                    _stop_desktop_server()
                     tray_manager.stop()
                     return True
                 if behavior == "minimize_to_tray":
@@ -518,12 +510,21 @@ def main():
             win.events.closing += _on_window_closing
 
             try:
+                try:
+                    desktop_server.start()
+                except RuntimeError as exc:
+                    _report_startup_failure(exc)
+                    return
+                if sys.platform == "win32":
+                    tray_manager.start()
                 if icon_path:
                     webview.start(icon=icon_path)
                 else:
                     webview.start()
             finally:
+                _stop_desktop_server()
                 tray_manager.stop()
+                desktop_server.close()
     else:
         asyncio.run(run_cli_investigation(
             url=args.url,

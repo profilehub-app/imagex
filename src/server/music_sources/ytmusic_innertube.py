@@ -658,8 +658,22 @@ async def fetch_innertube_home(
     remember_artist: ArtistNameRememberFn | None = None,
 ) -> list[Shelf]:
     timeout = httpx.Timeout(connect=3.0, read=8.0, write=3.0, pool=3.0)
+    loop = asyncio.get_running_loop()
+    retry_deadline = loop.time() + 9.0
+    body = {"browseId": "FEmusic_home"}
     async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
-        data = await _innertube_post("browse", {"browseId": "FEmusic_home"}, ctx, client=client)
+        try:
+            data = await _innertube_post("browse", body, ctx, client=client)
+        except (httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError, httpx.HTTPStatusError) as exc:
+            if isinstance(exc, httpx.HTTPStatusError) and (
+                exc.response.status_code not in (502, 503, 504) or "retry-after" in exc.response.headers
+            ):
+                raise
+            if loop.time() + 0.25 >= retry_deadline:
+                raise
+            async with asyncio.timeout_at(retry_deadline):
+                await asyncio.sleep(0.25)
+                data = await _innertube_post("browse", body, ctx, client=client)
         shelves = _parse_section_shelves(
             _extract_single_column_sections(data), register_art, remember_artist
         )
@@ -903,6 +917,10 @@ async def fetch_innertube_search(
             _innertube_post("search", {"query": query, "params": _SEARCH_PARAMS["playlists"]}, ctx, client=client),
         ]
         results = await asyncio.gather(*reqs, return_exceptions=True)
+
+    first_result = results[0]
+    if isinstance(first_result, Exception) and all(isinstance(result, Exception) for result in results):
+        raise first_result
 
     merged: list[Item] = []
     seen: set[tuple[str, str, str]] = set()

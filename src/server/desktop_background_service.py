@@ -177,8 +177,7 @@ class DesktopBackgroundService:
             }.get(action)
         if fn is None:
             return False
-        fn()
-        return True
+        return fn() is not False
 
     def send_desktop_notification(self, title: str, body: str) -> bool:
         with self._lock:

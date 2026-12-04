@@ -202,7 +202,9 @@ async function catalogGet<T>(
       if (sessionGeneration !== startGen || isMusicCatalogCacheSafeModeLocked()) {
         throw new MusicCatalogApiError(403, 'music_unclassified_in_safe_mode');
       }
-      if (op === 'home' && data.issues?.some((issue) => issue.section === 'editorial_remote' && issue.retryable)) {
+      if (data.issues?.some((issue) =>
+        issue.retryable && (op === 'search' || (op === 'home' && issue.section === 'editorial_remote'))
+      )) {
         return data;
       }
       sessionRamCache.set(cacheKey, { value: data, expiresAt: Date.now() + sessionTtlMs(op) });
