@@ -47,7 +47,7 @@ export const MusicShortcutsDialog: React.FC<MusicShortcutsDialogProps> = ({ open
       desktopPresentation="dialog"
       desktopMaxWidth={560}
     >
-      <div className="p-4 space-y-3">
+      <div className="space-y-3">
         <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] flex items-center gap-1.5">
           <Keyboard size={14} className="text-[var(--music-accent-strong)]" />
           {st.safeNotice}

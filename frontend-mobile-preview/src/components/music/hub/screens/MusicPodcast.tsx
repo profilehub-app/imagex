@@ -8,6 +8,8 @@
  * - Full offline fallback using IDB v3 stores (`podcast_shows`, `podcast_episodes`, `podcast_progress`).
  */
 
+import { MusicActionButton } from '../parts/MusicActionButton';
+import { MusicSafeImage } from '../parts/MusicSafeImage';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpDown,
@@ -267,11 +269,14 @@ export const MusicPodcast: React.FC<MusicPodcastProps> = ({
       {/* Podcast Hero (Square Artwork 1:1) */}
       <section className="rounded-2xl p-5 sm:p-6 bg-gradient-to-b from-[var(--tl-surface-elevated,rgba(30,41,59,0.85))] to-[var(--tl-surface,#111827)] border border-[var(--tl-border,rgba(148,163,184,0.16))] flex flex-col sm:flex-row gap-5 items-center sm:items-end">
         <div className="w-44 h-44 sm:w-52 sm:h-52 rounded-xl overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border,rgba(148,163,184,0.18))] flex items-center justify-center shadow-card-elevated">
-          {showArtSrc ? (
-            <img src={showArtSrc} alt={show.title} className="w-full h-full object-cover" />
-          ) : (
-            <Mic2 size={56} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-          )}
+          <MusicSafeImage
+            src={showArtSrc}
+            alt={show.title}
+            className="w-full h-full object-cover"
+            fallback={(
+              <Mic2 size={56} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+            )}
+          />
         </div>
 
         <div className="flex-1 min-w-0 text-center sm:text-left space-y-2">
@@ -299,7 +304,7 @@ export const MusicPodcast: React.FC<MusicPodcastProps> = ({
                     id: continueEpisode.episode_id,
                   })
                 }
-                className="min-h-[44px] px-5 rounded-full font-bold text-sm bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] inline-flex items-center gap-2 cute-press"
+                className="music-tier1 h-11 px-5 rounded-full font-bold text-sm bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] inline-flex items-center justify-center leading-tight gap-2"
               >
                 <Play size={16} fill="currentColor" />
                 {podcastProgress[continueEpisode.episode_id]?.position_ms
@@ -308,34 +313,37 @@ export const MusicPodcast: React.FC<MusicPodcastProps> = ({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => void togglePodcastSubscription(show.podcast_id, show.provider)}
-              aria-pressed={Boolean(sub)}
-              className={`min-h-[44px] px-4 rounded-full text-sm font-semibold inline-flex items-center gap-1.5 border transition-colors ${
-                sub
-                  ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))] border-[var(--tl-accent-border,rgba(56,189,248,0.45))] text-[var(--music-accent-strong)]'
-                  : 'border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
-              }`}
-            >
-              {sub ? <Check size={16} /> : <Plus size={16} />}
-              {sub ? pt.following : pt.follow}
-            </button>
+            <span className="music-slot-wrap">
+              <MusicActionButton
+                onClick={() => void togglePodcastSubscription(show.podcast_id, show.provider)}
+                aria-pressed={Boolean(sub)}
+                sound="follow"
+                icon={<Plus size={16} />}
+                activeIcon={<Check size={16} />}
+                iconSize={16}
+                label={sub ? pt.following : pt.follow}
+                className="h-11 text-sm font-semibold"
+                shellClassName={sub
+                  ? 'px-4 bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))] border-[var(--tl-accent-border,rgba(56,189,248,0.45))] text-[var(--music-accent-strong)]'
+                  : 'px-4 border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]'}
+              />
+            </span>
 
-            <button
-              type="button"
-              onClick={() => void togglePodcastNotify(show.podcast_id)}
-              aria-pressed={Boolean(sub?.notify_new_episodes)}
-              aria-label={sub?.notify_new_episodes ? pt.notifyOn : pt.notifyOff}
-              title={sub?.notify_new_episodes ? pt.notifyOn : pt.notifyOff}
-              className={`min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center border transition-colors ${
-                sub?.notify_new_episodes
-                  ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))] border-[var(--tl-accent-border,rgba(56,189,248,0.45))] text-[var(--music-accent-strong)]'
-                  : 'border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
-              }`}
-            >
-              {sub?.notify_new_episodes ? <Bell size={18} /> : <BellOff size={18} />}
-            </button>
+            <span className="music-slot-wrap">
+              <MusicActionButton
+                onClick={() => void togglePodcastNotify(show.podcast_id)}
+                aria-pressed={Boolean(sub?.notify_new_episodes)}
+                aria-label={sub?.notify_new_episodes ? pt.notifyOn : pt.notifyOff}
+                title={sub?.notify_new_episodes ? pt.notifyOn : pt.notifyOff}
+                sound="bell"
+                icon={<BellOff size={18} />}
+                activeIcon={<Bell size={18} />}
+                className="w-11 h-11"
+                shellClassName={sub?.notify_new_episodes
+                  ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))] border-[var(--tl-accent-border,rgba(56,189,248,0.45))] text-amber-300'
+                  : 'border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-secondary,#94a3b8)]'}
+              />
+            </span>
           </div>
         </div>
       </section>

@@ -9,14 +9,14 @@
  * - Credits section showing honest local recording metadata
  */
 
+import { MusicPlayButton } from '../hub/parts/MusicActionButton';
+import { MusicSafeImage } from '../hub/parts/MusicSafeImage';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Disc3,
   Maximize2,
   Minimize2,
   Music2,
-  Pause,
-  Play,
   RefreshCw,
   SkipBack,
   SkipForward,
@@ -195,11 +195,11 @@ export const MusicLyricsView: React.FC<MusicLyricsViewProps> = ({
     <div className="relative flex-1 min-h-0 flex flex-col">
       {/* Mode / Credits Switcher */}
       <div className="flex items-center justify-between gap-2 pb-2 shrink-0">
-        <div className="inline-flex rounded-full p-0.5 bg-white/5 border border-white/10">
+        <div className="h-9 inline-flex items-stretch rounded-full p-0.5 bg-white/5 border border-white/10">
           <button
             type="button"
             onClick={() => setShowCredits(false)}
-            className={`px-3 py-1 rounded-full text-xs font-bold ${
+            className={`music-tier1 px-3 inline-flex items-center justify-center leading-tight rounded-full text-xs font-bold ${
               !showCredits ? 'bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]' : 'text-slate-300'
             }`}
           >
@@ -208,7 +208,7 @@ export const MusicLyricsView: React.FC<MusicLyricsViewProps> = ({
           <button
             type="button"
             onClick={() => setShowCredits(true)}
-            className={`px-3 py-1 rounded-full text-xs font-bold ${
+            className={`music-tier1 px-3 inline-flex items-center justify-center leading-tight rounded-full text-xs font-bold ${
               showCredits ? 'bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]' : 'text-slate-300'
             }`}
           >
@@ -220,7 +220,7 @@ export const MusicLyricsView: React.FC<MusicLyricsViewProps> = ({
           <button
             type="button"
             onClick={onRequestImmersive}
-            className="px-3 py-1 rounded-full text-xs font-semibold border border-white/15 text-slate-200 hover:bg-white/10 inline-flex items-center gap-1.5"
+            className="music-tier1 h-9 px-3 rounded-full text-xs font-semibold border border-white/15 text-slate-200 hover:bg-white/10 inline-flex items-center gap-1.5"
           >
             <Maximize2 size={13} />
             {lt.immersiveBtn}
@@ -334,11 +334,14 @@ export const MusicLyricsView: React.FC<MusicLyricsViewProps> = ({
       >
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-11 h-11 rounded-xl overflow-hidden bg-slate-800 shrink-0 flex items-center justify-center">
-            {currentEntry.art?.path ? (
-              <img src={currentEntry.art.path} alt={currentEntry.title} className="w-full h-full object-cover" />
-            ) : (
-              <Disc3 size={20} className="text-slate-400" />
-            )}
+            <MusicSafeImage
+              src={currentEntry.art?.path ? currentEntry.art.path : null}
+              alt={currentEntry.title}
+              className="w-full h-full object-cover"
+              fallback={(
+                <Disc3 size={20} className="text-slate-400" />
+              )}
+            />
           </div>
           <div className="min-w-0">
             <p className="text-sm font-extrabold truncate">{currentEntry.title}</p>
@@ -384,14 +387,14 @@ export const MusicLyricsView: React.FC<MusicLyricsViewProps> = ({
         >
           <SkipBack size={22} />
         </button>
-        <button
-          type="button"
+        <MusicPlayButton
           onClick={() => setPlaying(!isPlaying)}
           aria-label={isPlaying ? t.player.pause : t.player.play}
-          className="w-14 h-14 rounded-full bg-white text-slate-950 flex items-center justify-center shadow-lg cute-press"
-        >
-          {isPlaying ? <Pause size={24} fill="currentColor" /> : <Play size={24} fill="currentColor" />}
-        </button>
+          className="w-14 h-14"
+          iconSize={24}
+          aria-pressed={isPlaying}
+          shellClassName="!bg-white !text-slate-950"
+        />
         <button
           type="button"
           onClick={() => nextTrack(false)}

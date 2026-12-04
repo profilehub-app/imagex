@@ -97,7 +97,7 @@ export const MusicTopBar: React.FC<MusicTopBarProps> = ({
   }, []);
 
   return (
-    <header className="music-hub-desktop-topbar relative z-40" role="banner">
+    <header className="music-hub-desktop-topbar" role="banner">
       {/* Left: History + Home */}
       <div className="flex items-center gap-1.5 shrink-0">
         <button
@@ -105,7 +105,7 @@ export const MusicTopBar: React.FC<MusicTopBarProps> = ({
           onClick={onBack}
           aria-label={t.back}
           title={t.back}
-          className="w-9 h-9 rounded-full flex items-center justify-center bg-[var(--tl-surface,#111827)] border border-[var(--tl-border,rgba(148,163,184,0.16))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors"
+          className="w-10 h-10 rounded-full inline-flex items-center justify-center bg-[var(--tl-surface,#111827)] border border-[var(--tl-border,rgba(148,163,184,0.16))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors"
         >
           <ChevronLeft size={18} />
         </button>
@@ -114,7 +114,7 @@ export const MusicTopBar: React.FC<MusicTopBarProps> = ({
           onClick={onForward}
           aria-label={t.forward}
           title={t.forward}
-          className="w-9 h-9 rounded-full flex items-center justify-center bg-[var(--tl-surface,#111827)] border border-[var(--tl-border,rgba(148,163,184,0.16))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors"
+          className="w-10 h-10 rounded-full inline-flex items-center justify-center bg-[var(--tl-surface,#111827)] border border-[var(--tl-border,rgba(148,163,184,0.16))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors"
         >
           <ChevronRight size={18} />
         </button>
@@ -124,7 +124,7 @@ export const MusicTopBar: React.FC<MusicTopBarProps> = ({
           aria-label={t.nav.home}
           aria-current={route.screen === 'home' ? 'page' : undefined}
           title={t.nav.home}
-          className={`w-10 h-10 rounded-full flex items-center justify-center border transition-colors ${
+          className={`w-10 h-10 rounded-full inline-flex items-center justify-center border transition-colors ${
             route.screen === 'home'
               ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))] border-[var(--tl-accent-border,rgba(56,189,248,0.45))] text-[var(--music-accent-strong)]'
               : 'bg-[var(--tl-surface,#111827)] border-[var(--tl-border,rgba(148,163,184,0.16))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
@@ -162,7 +162,7 @@ export const MusicTopBar: React.FC<MusicTopBarProps> = ({
             type="button"
             onClick={() => onSearchQueryChange('')}
             aria-label={t.topBar.clearSearch}
-            className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+            className="w-7 h-7 rounded-full inline-flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
           >
             <X size={14} />
           </button>
@@ -173,7 +173,7 @@ export const MusicTopBar: React.FC<MusicTopBarProps> = ({
           onClick={() => onNavigate({ screen: 'explore' })}
           aria-label={t.topBar.exploreShortcut}
           title={t.topBar.exploreShortcut}
-          className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
+          className={`w-8 h-8 rounded-full inline-flex items-center justify-center transition-colors ${
             route.screen === 'explore' || route.screen === 'mood'
               ? 'text-[var(--music-accent-strong)]'
               : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
@@ -183,10 +183,10 @@ export const MusicTopBar: React.FC<MusicTopBarProps> = ({
         </button>
       </form>
 
-      {/* Right: Private/Offline badges, Safe Mode, Bell, History, Profile */}
+      {/* Right: Private/Offline badges, Safe Mode, Bell and Profile */}
       <div className="flex items-center gap-1.5 shrink-0">
         {(isOfflineShell || offlineModeManual) && (
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-300 border border-amber-400/30">
+          <span className="h-10 inline-flex items-center justify-center leading-tight gap-1 px-2.5 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-300 border border-amber-400/30">
             <WifiOff size={12} />
             {t.offlineBadge}
           </span>
@@ -195,14 +195,14 @@ export const MusicTopBar: React.FC<MusicTopBarProps> = ({
           <button
             type="button"
             onClick={clearPrivateSession}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-purple-500/20 text-purple-200 border border-purple-400/35 hover:bg-purple-500/30 transition-colors"
+            className="music-tier1 h-10 inline-flex items-center justify-center leading-tight gap-1.5 px-2.5 rounded-full text-xs font-semibold bg-purple-500/20 text-purple-200 border border-purple-400/35 hover:bg-purple-500/30 transition-colors"
           >
             <EyeOff size={12} />
             {t.topBar.privateSessionBadge}
           </button>
         )}
 
-        {!isOfflineShell && <SafeModeToggleButton variant="header" />}
+        {!isOfflineShell && <SafeModeToggleButton variant="header" className="h-10 justify-center leading-tight" />}
 
         {!isOfflineShell && (
           <button
@@ -210,7 +210,7 @@ export const MusicTopBar: React.FC<MusicTopBarProps> = ({
             onClick={() => setNotificationDrawerOpen(true)}
             aria-label={t.topBar.notifications}
             title={t.topBar.notifications}
-            className="relative w-9 h-9 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors"
+            className="relative w-10 h-10 rounded-full inline-flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors"
           >
             <Bell size={17} />
             {unreadCount > 0 && (
@@ -219,19 +219,7 @@ export const MusicTopBar: React.FC<MusicTopBarProps> = ({
           </button>
         )}
 
-        <button
-          type="button"
-          onClick={() => onNavigate({ screen: 'history' })}
-          aria-label={t.topBar.recentHistory}
-          title={t.topBar.recentHistory}
-          className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
-            route.screen === 'history'
-              ? 'text-[var(--music-accent-strong)] bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
-              : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
-          }`}
-        >
-          <Clock size={17} />
-        </button>
+
 
         <div ref={avatarMenuRef} className="relative">
           <button
@@ -241,7 +229,7 @@ export const MusicTopBar: React.FC<MusicTopBarProps> = ({
             aria-expanded={avatarMenuOpen}
             aria-haspopup="menu"
             title={t.topBar.profileMenu}
-            className={`w-9 h-9 rounded-full flex items-center justify-center border transition-colors ${
+            className={`w-10 h-10 rounded-full inline-flex items-center justify-center border transition-colors ${
               avatarMenuOpen || route.screen === 'profile' || route.screen === 'preferences'
                 ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))] border-[var(--tl-accent-border,rgba(56,189,248,0.45))] text-[var(--music-accent-strong)]'
                 : 'bg-[var(--tl-surface,#111827)] border-[var(--tl-border,rgba(148,163,184,0.16))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'

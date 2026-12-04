@@ -103,7 +103,7 @@ export const MusicDevicePicker: React.FC<MusicDevicePickerProps> = ({
       desktopPresentation="dialog"
       desktopMaxWidth={480}
     >
-      <div className="p-4 space-y-5">
+      <div className="space-y-5">
         {/* Local Audio Output Section (`setSinkId` & Safari AirPlay) */}
         <section className="space-y-2.5">
           <div className="flex items-center justify-between gap-2">

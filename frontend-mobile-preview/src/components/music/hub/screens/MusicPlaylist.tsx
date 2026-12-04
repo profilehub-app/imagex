@@ -8,35 +8,36 @@
  * - 5s Undo toast on remove
  */
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { MusicPlaylistTrackActions } from '../parts/MusicTrackMenu';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
   BookmarkPlus,
   Check,
   CopyCheck,
   GripVertical,
-  Heart,
   MoreHorizontal,
   Pencil,
-  Play,
   RefreshCw,
   Search,
   Share2,
   Shuffle,
-  Trash2,
   Users,
   WifiOff,
 } from 'lucide-react';
 import type { PlaylistDetail, Song } from '../../../../types/musicCatalog';
-import type { MusicRouteState } from '../../../../types/musicHub';
+import type { MusicQueueContextSource, MusicRouteState } from '../../../../types/musicHub';
 import { useAppStore } from '../../../../store/useAppStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
+import { useMusicPlayerStore } from '../../../../store/useMusicPlayerStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
 import { translations } from '../../../../i18n/translations';
 import { getCatalogPlaylist, MusicCatalogApiError } from '../../../../services/musicCatalogApi';
 import { getCoverUrl } from '../../../../services/musicApi';
 import { musicPlaylistSync, type PlaylistSyncUiState } from '../../../../services/musicPlaylistSync';
+import { playMusicUiSound } from '../parts/musicLivingMotion';
+import { MusicActionButton, MusicLikeButton, MusicPlayButton } from '../parts/MusicActionButton';
+import { MusicActionMenu, MusicActionMenuItem } from '../parts/MusicActionMenu';
+import { MusicBottomSheet } from '../parts/MusicBottomSheet';
 import { MusicHero } from '../parts/MusicHero';
 import { MusicCoverMosaic } from '../parts/MusicCoverMosaic';
 import { MusicTrackList, type TrackListRow } from '../parts/MusicTrackList';
@@ -56,9 +57,9 @@ export interface MusicPlaylistProps {
   isOfflineShell?: boolean;
   onNavigate: (next: MusicRouteState) => void;
   onBack: () => void;
-  onPlaySong: (song: Song, queue?: Song[]) => void;
+  onPlaySong: (song: Song, queue?: Song[], source?: MusicQueueContextSource) => void;
   onToggleLikeSong: (song: Song) => void;
-  onOpenSongMenu: (song: Song) => void;
+  onOpenSongMenu: (song: Song, playlistActions?: MusicPlaylistTrackActions) => void;
   onShowUndoToast?: (message: string, onUndo: () => void) => void;
   onLanAuthRequired?: () => void;
 }
@@ -91,6 +92,10 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
   const importLinks = useMusicStore((s) => s.importLinks);
   const currentRecordingId = useMusicStore((s) => s.currentRecordingId);
   const isPlaying = useMusicStore((s) => s.isPlaying);
+  const playerStatus = useMusicPlayerStore((s) => s.status);
+  const queueSource = useMusicPlayerStore((s) => s.contextSource);
+  const playerCurrentEntry = useMusicPlayerStore((s) => s.currentEntry);
+  const setPlayerPlaying = useMusicPlayerStore((s) => s.setPlaying);
   const createPlaylist = useMusicStore((s) => s.createPlaylist);
   const upsertRecordingLocal = useMusicStore((s) => s.upsertRecordingLocal);
   const renamePlaylist = useMusicStore((s) => s.renamePlaylist);
@@ -100,9 +105,12 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
   const deletePlaylist = useMusicStore((s) => s.deletePlaylist);
   const [savingRemotePlaylist, setSavingRemotePlaylist] = useState(false);
   const [savedRemotePlaylistId, setSavedRemotePlaylistId] = useState<string | null>(null);
-  const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
   const [syncUi, setSyncUi] = useState<PlaylistSyncUiState>(() => musicPlaylistSync.getState());
-  const actionsMenuRef = useRef<HTMLDivElement | null>(null);
+  const [pendingRemoval, setPendingRemoval] = useState<{
+    playlistId: string;
+    entryIds: string[];
+    duplicates: boolean;
+  } | null>(null);
 
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
   const density = useMusicPreferencesStore((s) => s.tracklistDensity);
@@ -134,24 +142,6 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
       musicPlaylistSync.cancelScheduledAutoSync(pid);
     };
   }, [localPlaylist?.playlist_id, linkedImport?.source_url, offlineOnly]);
-
-  useEffect(() => {
-    if (!actionsMenuOpen) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (actionsMenuRef.current && !actionsMenuRef.current.contains(e.target as Node)) {
-        setActionsMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setActionsMenuOpen(false);
-    };
-    window.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [actionsMenuOpen]);
 
   const [remoteDetail, setRemoteDetail] = useState<PlaylistDetail | null>(null);
   const [loading, setLoading] = useState(false);
@@ -327,17 +317,39 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
     .map((r) => r.song)
     .filter((s) => s.available && (!offlineOnly || offlineIds.has(s.ref.id)));
 
+  const playbackSource: MusicQueueContextSource = {
+    kind: 'playlist',
+    scope,
+    id: playlistId,
+    title: title,
+    selectionKey: JSON.stringify([scope, scope === 'remote' ? provider : null, playlistId, playableSongs.map(({ ref }) => [ref.provider, ref.id])]),
+  };
+  const isCurrentInPlaylist = queueSource?.kind === playbackSource.kind
+    && queueSource.selectionKey === playbackSource.selectionKey
+    && playableSongs.some(({ ref }) => ref.provider === playerCurrentEntry?.ref?.provider && ref.id === playerCurrentEntry?.ref?.id);
+  const isPlaylistPlaying = isCurrentInPlaylist && playerStatus === 'playing';
+
   const handlePlayAll = () => {
-    if (playableSongs[0]) onPlaySong(playableSongs[0], playableSongs);
+    if (isPlaylistPlaying) {
+      setPlayerPlaying(false);
+      return;
+    }
+    if (isCurrentInPlaylist && playerStatus === 'paused') {
+      setPlayerPlaying(true);
+      return;
+    }
+    if (playableSongs[0]) {
+      onPlaySong(playableSongs[0], playableSongs, playbackSource);
+    }
   };
 
   const handleShuffle = () => {
     if (!playableSongs.length) return;
     const shuffled = [...playableSongs].sort(() => Math.random() - 0.5);
-    onPlaySong(shuffled[0], shuffled);
+    onPlaySong(shuffled[0], shuffled, playbackSource);
   };
 
-  const handleFindAndRemoveDuplicates = async () => {
+  const handleFindDuplicates = () => {
     if (!localPlaylist) return;
     const seen = new Set<string>();
     const dupEntryIds: string[] = [];
@@ -349,10 +361,24 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
       setDupNotice(lt.noDuplicates);
       return;
     }
-    for (const eid of dupEntryIds) {
-      await removeFromPlaylist(localPlaylist.playlist_id, eid);
+    setDupNotice(null);
+    setPendingRemoval({ playlistId: localPlaylist.playlist_id, entryIds: dupEntryIds, duplicates: true });
+  };
+
+  const confirmRemoval = async () => {
+    if (!pendingRemoval || localPlaylist?.playlist_id !== pendingRemoval.playlistId) return;
+    setPendingRemoval(null);
+    const selected = new Set(pendingRemoval.entryIds);
+    const removed = localPlaylist.entries.filter((entry) => selected.has(entry.entry_id));
+    for (const entry of removed) await removeFromPlaylist(localPlaylist.playlist_id, entry.entry_id);
+    if (pendingRemoval.duplicates) {
+      setDupNotice(lt.duplicatesFound.replace('{count}', String(removed.length)));
+    } else if (removed[0]) {
+      const { recording_id, release_id } = removed[0];
+      onShowUndoToast?.(lt.removedUndo, () => {
+        void addToPlaylist(localPlaylist.playlist_id, recording_id, release_id);
+      });
     }
-    setDupNotice(lt.duplicatesFound.replace('{count}', String(dupEntryIds.length)));
   };
 
   const formatRelativeSync = (ts: number): string => {
@@ -373,7 +399,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
         : linkedImport?.provider || '';
 
   return (
-    <div className="space-y-5 pb-6">
+    <div className="music-screen-enter space-y-5 pb-6">
       <MusicHero
         eyebrow={dt.kindLabels.playlist}
         title={title}
@@ -400,177 +426,157 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
         }
         covers={covers}
         playLabel={dt.menu.playNow}
+        pauseLabel={t.player.pause}
+        isPlaying={isPlaylistPlaying}
         backLabel={t.back}
         onBack={onBack}
-        onPlay={handlePlayAll}
+        onPlay={playableSongs.length || isPlaylistPlaying ? handlePlayAll : undefined}
         actions={
           <>
             <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={handlePlayAll}
-                disabled={playableSongs.length === 0}
-                aria-label={dt.menu.playNow}
-                className="w-13 h-13 sm:w-14 sm:h-14 rounded-full flex items-center justify-center bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] shadow-lg disabled:opacity-45"
-              >
-                <Play size={22} fill="currentColor" className="ml-0.5" />
-              </button>
-              <button
-                type="button"
-                onClick={handleShuffle}
-                disabled={playableSongs.length === 0}
-                aria-label={dt.shuffle}
-                className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]"
-              >
-                <Shuffle size={18} />
-              </button>
-              {!isPersonal && remoteDetail && (
+              <span className="music-slot-wrap">
+                <MusicPlayButton
+                  onClick={handlePlayAll}
+                  disabled={playableSongs.length === 0 && !isPlaylistPlaying}
+                  aria-label={isPlaylistPlaying ? t.player.pause : dt.menu.playNow}
+                  aria-pressed={isPlaylistPlaying}
+                  className="w-11 h-11 disabled:opacity-45"
+                  iconSize={22}
+                />
+              </span>
+              <span className="music-slot-wrap">
                 <button
                   type="button"
-                  disabled={savingRemotePlaylist}
-                  onClick={() => {
-                    if (savedRemotePlaylistId) {
-                      onNavigate({ screen: 'playlist', scope: 'device', id: savedRemotePlaylistId });
-                      return;
-                    }
-                    void (async () => {
-                      setSavingRemotePlaylist(true);
-                      try {
-                        const created = await createPlaylist(
-                          remoteDetail.playlist.title,
-                          remoteDetail.description || '',
-                          remoteDetail.playlist.art?.path ?? null,
-                        );
-                        for (const row of playableSongs) {
-                          const recId = `rec:${row.ref.provider}:${row.ref.id}`;
-                          if (!useMusicStore.getState().recordings[recId]) {
-                            await upsertRecordingLocal({
-                              recording_id: recId,
-                              track_id: null,
-                              title: row.title,
-                              version_tag: row.version_tag,
-                              recording_type: 'unknown',
-                              track_artists: row.artists.map((a) => a.name),
-                              featuring_artists: row.featuring.map((a) => a.name),
-                              duration_ms: row.duration_ms,
-                              recording_year: null,
-                              isrc: null,
-                              source_ref:
-                                row.ref.provider === 'youtube_music'
-                                  ? { provider: 'youtube', external_id: row.ref.id, source_url: null }
-                                  : null,
-                              cover_url: row.art?.path ?? null,
-                              manual_override_fields: [],
-                            });
-                          }
-                          await addToPlaylist(created.playlist_id, recId, row.album?.id ?? null);
-                        }
-                        setSavedRemotePlaylistId(created.playlist_id);
-                      } finally {
-                        setSavingRemotePlaylist(false);
-                      }
-                    })();
-                  }}
-                  className="min-h-[40px] px-4 rounded-full text-xs font-bold border border-[var(--tl-accent-border,rgba(56,189,248,0.45))] bg-[var(--tl-accent-soft,rgba(56,189,248,0.14))] text-[var(--music-accent-strong)] inline-flex items-center gap-1.5 disabled:opacity-50"
+                  onClick={handleShuffle}
+                  disabled={playableSongs.length === 0}
+                  aria-label={dt.shuffle}
+                  className="music-tier1 w-11 h-11 min-w-[44px] min-h-[44px] rounded-full inline-flex items-center justify-center border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] disabled:opacity-45"
                 >
-                  {savedRemotePlaylistId ? <Check size={14} /> : <BookmarkPlus size={14} />}
-                  {savedRemotePlaylistId
-                    ? language === 'pt-BR'
-                      ? 'Salva na biblioteca'
-                      : 'Saved to library'
-                    : language === 'pt-BR'
-                      ? 'Salvar na biblioteca'
-                      : 'Save to library'}
+                  <Shuffle size={18} />
                 </button>
+              </span>
+              {!isPersonal && remoteDetail && (
+                <span className="music-slot-wrap">
+                  <MusicActionButton
+                    busy={savingRemotePlaylist}
+                    aria-pressed={Boolean(savedRemotePlaylistId)}
+                    icon={<BookmarkPlus size={14} />}
+                    activeIcon={<Check size={14} />}
+                    iconSize={14}
+                    label={savedRemotePlaylistId ? dt.savedInLibrary : dt.saveToLibrary}
+                    disabled={savingRemotePlaylist}
+                    onClick={() => {
+                      if (savedRemotePlaylistId) {
+                        onNavigate({ screen: 'playlist', scope: 'device', id: savedRemotePlaylistId });
+                        return;
+                      }
+                      void (async () => {
+                        setSavingRemotePlaylist(true);
+                        try {
+                          const created = await createPlaylist(
+                            remoteDetail.playlist.title,
+                            remoteDetail.description || '',
+                            remoteDetail.playlist.art?.path ?? null,
+                          );
+                          for (const row of playableSongs) {
+                            const recId = `rec:${row.ref.provider}:${row.ref.id}`;
+                            if (!useMusicStore.getState().recordings[recId]) {
+                              await upsertRecordingLocal({
+                                recording_id: recId,
+                                track_id: null,
+                                title: row.title,
+                                version_tag: row.version_tag,
+                                recording_type: 'unknown',
+                                track_artists: row.artists.map((a) => a.name),
+                                featuring_artists: row.featuring.map((a) => a.name),
+                                duration_ms: row.duration_ms,
+                                recording_year: null,
+                                isrc: null,
+                                source_ref:
+                                  row.ref.provider === 'youtube_music'
+                                    ? { provider: 'youtube', external_id: row.ref.id, source_url: null }
+                                    : null,
+                                cover_url: row.art?.path ?? null,
+                                manual_override_fields: [],
+                              });
+                            }
+                            await addToPlaylist(created.playlist_id, recId, row.album?.id ?? null);
+                          }
+                          setSavedRemotePlaylistId(created.playlist_id);
+                          playMusicUiSound('save', true);
+                        } finally {
+                          setSavingRemotePlaylist(false);
+                        }
+                      })();
+                    }}
+                    className="h-11 text-xs font-bold disabled:opacity-50"
+                    shellClassName="px-4 border-[var(--tl-accent-border,rgba(56,189,248,0.45))] bg-[var(--tl-accent-soft,rgba(56,189,248,0.14))] text-[var(--music-accent-strong)]"
+                  />
+                </span>
               )}
               {isPersonal && localPlaylist && (
-                <div ref={actionsMenuRef} className="relative">
-                  <button
-                    type="button"
-                    onClick={() => setActionsMenuOpen((v) => !v)}
-                    aria-expanded={actionsMenuOpen}
-                    aria-label={t.moreOptions}
-                    title={t.moreOptions}
-                    className={`min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center border transition-colors ${
-                      actionsMenuOpen
-                        ? 'border-[var(--tl-accent-border,rgba(56,189,248,0.45))] bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))] text-[var(--music-accent-strong)]'
-                        : 'border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]'
-                    }`}
-                  >
-                    <MoreHorizontal size={18} />
-                  </button>
-
-                  {actionsMenuOpen && (
-                    <div className="absolute left-0 sm:left-auto sm:right-0 top-12 w-56 rounded-xl bg-[var(--tl-surface-elevated,#151e30)] border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] shadow-2xl p-1.5 z-40 text-xs">
-                      {linkedImport && !offlineOnly && (
-                        <button
-                          type="button"
-                          disabled={isSyncing}
+                <MusicActionMenu label={t.moreOptions} closeLabel={t.close} dragHandleLabel={t.sheet.dragHandle}>
+                  {(close) => (
+                    <>
+                        {linkedImport && !offlineOnly && (
+                          <MusicActionMenuItem
+                            disabled={isSyncing}
+                            onClick={() => {
+                              close();
+                              void musicPlaylistSync.syncNow(localPlaylist.playlist_id, { force: true });
+                            }}
+                          >
+                            <RefreshCw size={14} className={isSyncing ? 'animate-spin text-[var(--music-accent-strong)]' : 'text-[var(--music-accent-strong)]'} />
+                            <span className="font-semibold">
+                              {isSyncing
+                                ? language === 'pt-BR'
+                                  ? 'Sincronizando...'
+                                  : 'Syncing...'
+                                : language === 'pt-BR'
+                                  ? `Sincronizar com ${providerDisplayName}`
+                                  : `Sync with ${providerDisplayName}`}
+                            </span>
+                          </MusicActionMenuItem>
+                        )}
+                        <MusicActionMenuItem
                           onClick={() => {
-                            setActionsMenuOpen(false);
-                            void musicPlaylistSync.syncNow(localPlaylist.playlist_id, { force: true });
+                            close();
+                            setEditOpen(true);
                           }}
-                          className="w-full px-3 py-2.5 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] disabled:opacity-50"
                         >
-                          <RefreshCw size={14} className={isSyncing ? 'animate-spin text-[var(--music-accent-strong)]' : 'text-[var(--music-accent-strong)]'} />
-                          <span className="font-semibold">
-                            {isSyncing
-                              ? language === 'pt-BR'
-                                ? 'Sincronizando...'
-                                : 'Syncing...'
-                              : language === 'pt-BR'
-                                ? `Sincronizar com ${providerDisplayName}`
-                                : `Sync with ${providerDisplayName}`}
-                          </span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActionsMenuOpen(false);
-                          setEditOpen(true);
-                        }}
-                        className="w-full px-3 py-2.5 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
-                      >
-                        <Pencil size={14} />
-                        <span>{lt.editPlaylist}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActionsMenuOpen(false);
-                          void handleFindAndRemoveDuplicates();
-                        }}
-                        className="w-full px-3 py-2.5 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
-                      >
-                        <CopyCheck size={14} />
-                        <span>{lt.findDuplicates}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActionsMenuOpen(false);
-                          setCollabOpen(true);
-                        }}
-                        className="w-full px-3 py-2.5 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
-                      >
-                        <Users size={14} className="text-[var(--music-accent-strong)]" />
-                        <span>{t.collab.collaborateBtn}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActionsMenuOpen(false);
-                          setShareOpen(true);
-                        }}
-                        className="w-full px-3 py-2.5 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
-                      >
-                        <Share2 size={14} />
-                        <span>{dt.menu.share}</span>
-                      </button>
-                    </div>
+                          <Pencil size={14} />
+                          <span>{lt.editPlaylist}</span>
+                        </MusicActionMenuItem>
+                        <MusicActionMenuItem
+                          onClick={() => {
+                            close();
+                            handleFindDuplicates();
+                          }}
+                        >
+                          <CopyCheck size={14} />
+                          <span>{lt.findDuplicates}</span>
+                        </MusicActionMenuItem>
+                        <MusicActionMenuItem
+                          onClick={() => {
+                            close();
+                            setCollabOpen(true);
+                          }}
+                        >
+                          <Users size={14} className="text-[var(--music-accent-strong)]" />
+                          <span>{t.collab.collaborateBtn}</span>
+                        </MusicActionMenuItem>
+                        <MusicActionMenuItem
+                          onClick={() => {
+                            close();
+                            setShareOpen(true);
+                          }}
+                        >
+                          <Share2 size={14} />
+                          <span>{dt.menu.share}</span>
+                        </MusicActionMenuItem>
+                    </>
                   )}
-                </div>
+                </MusicActionMenu>
               )}
             </div>
 
@@ -590,7 +596,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                 type="button"
                 aria-pressed={onlyDownloaded}
                 onClick={() => setOnlyDownloaded((v) => !v)}
-                className={`min-h-[36px] px-3 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 border ${
+                className={`music-tier1 h-9 min-h-[36px] px-3 rounded-full text-xs font-semibold leading-tight inline-flex items-center justify-center gap-1.5 border ${
                   onlyDownloaded
                     ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
                     : 'border-[var(--tl-border,rgba(148,163,184,0.2))] text-[var(--tl-text-secondary,#94a3b8)]'
@@ -647,7 +653,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
               <button
                 type="button"
                 disabled={!row.song.available}
-                onClick={() => onPlaySong(row.song, playableSongs)}
+                onClick={() => onPlaySong(row.song, playableSongs, playbackSource)}
                 className="flex-1 min-w-0 flex items-center gap-3 text-left disabled:opacity-50"
               >
                 <MusicCoverMosaic
@@ -672,68 +678,42 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                     {`${Math.floor(row.song.duration_ms / 60000)}:${String(Math.floor((row.song.duration_ms % 60000) / 1000)).padStart(2, '0')}`}
                   </span>
                 ) : null}
-                <button
-                  type="button"
-                  onClick={() => onToggleLikeSong(row.song)}
-                  aria-label={likedIds.has(localPlaylist!.entries[idx]?.recording_id || row.song.ref.id) ? dt.menu.unlike : dt.menu.like}
-                  className={`w-8 h-8 rounded-full flex items-center justify-center ${
-                    likedIds.has(localPlaylist!.entries[idx]?.recording_id || row.song.ref.id)
-                      ? 'text-rose-400'
-                      : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
-                  }`}
-                >
-                  <Heart
-                    size={14}
-                    fill={likedIds.has(localPlaylist!.entries[idx]?.recording_id || row.song.ref.id) ? 'currentColor' : 'none'}
+                <span className="music-slot-wrap">
+                  <MusicLikeButton
+                    onClick={() => onToggleLikeSong(row.song)}
+                    aria-pressed={likedIds.has(localPlaylist!.entries[idx]?.recording_id ?? row.song.ref.id)}
+                    aria-label={likedIds.has(localPlaylist!.entries[idx]?.recording_id ?? row.song.ref.id) ? dt.menu.unlike : dt.menu.like}
+                    className="w-9 h-9"
+                    iconSize={15}
+                    shellClassName={likedIds.has(localPlaylist!.entries[idx]?.recording_id ?? row.song.ref.id) ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)]'}
                   />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenSongMenu(row.song)}
-                  aria-label={t.moreOptions}
-                  title={t.moreOptions}
-                  className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
-                >
-                  <MoreHorizontal size={15} />
-                </button>
-                <button
-                  type="button"
-                  disabled={idx === 0}
-                  onClick={() => void reorderPlaylist(localPlaylist!.playlist_id, idx, idx - 1)}
-                  aria-label={lt.moveUp}
-                  className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] disabled:opacity-30"
-                >
-                  <ArrowUp size={14} />
-                </button>
-                <button
-                  type="button"
-                  disabled={idx === visibleRows.length - 1}
-                  onClick={() => void reorderPlaylist(localPlaylist!.playlist_id, idx, idx + 1)}
-                  aria-label={lt.moveDown}
-                  className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] disabled:opacity-30"
-                >
-                  <ArrowDown size={14} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const removedEntry = localPlaylist!.entries[idx];
-                    void removeFromPlaylist(localPlaylist!.playlist_id, row.entryId);
-                    if (removedEntry) {
-                      onShowUndoToast?.(lt.removedUndo, () => {
-                        void addToPlaylist(
-                          localPlaylist!.playlist_id,
-                          removedEntry.recording_id,
-                          removedEntry.release_id,
-                        );
-                      });
-                    }
-                  }}
-                  aria-label={lt.removeSelected}
-                  className="w-8 h-8 rounded-full flex items-center justify-center text-rose-400 hover:bg-rose-500/10"
-                >
-                  <Trash2 size={14} />
-                </button>
+                </span>
+                <span className="music-slot-wrap">
+                  <button
+                    type="button"
+                    aria-label={t.moreOptions}
+                    aria-haspopup="dialog"
+                    onClick={() => onOpenSongMenu(row.song, {
+                      moveUp: {
+                        label: lt.moveUp,
+                        run: idx > 0 ? () => void reorderPlaylist(localPlaylist!.playlist_id, idx, idx - 1) : undefined,
+                      },
+                      moveDown: {
+                        label: lt.moveDown,
+                        run: idx < visibleRows.length - 1 ? () => void reorderPlaylist(localPlaylist!.playlist_id, idx, idx + 1) : undefined,
+                      },
+                      remove: {
+                        label: lt.removeSelected,
+                        run: () => setPendingRemoval({
+                          playlistId: localPlaylist!.playlist_id, entryIds: [row.entryId], duplicates: false,
+                        }),
+                      },
+                    })}
+                    className="music-tier1 w-9 h-9 rounded-full inline-flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                  >
+                    <MoreHorizontal size={15} className="music-action-menu-face pointer-events-none" />
+                  </button>
+                </span>
               </div>
             </div>
           ))}
@@ -757,11 +737,32 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
             like: dt.menu.like,
             unlike: dt.menu.unlike,
           }}
-          onPlayRow={(row) => onPlaySong(row.song, playableSongs)}
+          onPlayRow={(row) => onPlaySong(row.song, playableSongs, playbackSource)}
           onToggleLike={onToggleLikeSong}
           onOpenMenu={onOpenSongMenu}
         />
       )}
+
+      <MusicBottomSheet
+        open={Boolean(pendingRemoval && pendingRemoval.playlistId === localPlaylist?.playlist_id)}
+        onClose={() => setPendingRemoval(null)}
+        title={pendingRemoval?.duplicates ? lt.removeDuplicates : lt.removeSelected}
+        closeLabel={t.close}
+        dragHandleLabel={t.sheet.dragHandle}
+      >
+        {pendingRemoval?.duplicates && (
+          <p className="mb-2 text-sm">{lt.duplicatesFound.replace('{count}', String(pendingRemoval.entryIds.length))}</p>
+        )}
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <MusicActionMenuItem onClick={() => setPendingRemoval(null)}>{dt.cancel}</MusicActionMenuItem>
+          <MusicActionMenuItem
+            className="bg-rose-500 text-white hover:bg-rose-600"
+            onClick={() => void confirmRemoval()}
+          >
+            {pendingRemoval?.duplicates ? lt.removeDuplicates : lt.removeSelected}
+          </MusicActionMenuItem>
+        </div>
+      </MusicBottomSheet>
 
       {localPlaylist && (
         <MusicPlaylistDialog

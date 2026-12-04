@@ -2,6 +2,8 @@
  * Collaborative LAN Playlist Dialog (ACL, Zero-Dep QR SVG Invite & Activity Log — Phase 13 / U9).
  */
 
+import { Check } from 'lucide-react';
+import { MusicActionButton } from './MusicActionButton';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Copy, History, Link2, QrCode, Shield, Trash2, UserPlus, Users } from 'lucide-react';
 import type { MusicUserPlaylist } from '../../../../types/musicLab';
@@ -166,7 +168,7 @@ export const MusicCollaboratorsDialog: React.FC<MusicCollaboratorsDialogProps> =
       desktopPresentation="dialog"
       desktopMaxWidth={520}
     >
-      <div className="p-4 space-y-5">
+      <div className="space-y-5">
         {!state ? (
           <div className="text-center space-y-3 py-4">
             <Users size={36} className="mx-auto text-[var(--music-accent-strong)]" />
@@ -199,7 +201,7 @@ export const MusicCollaboratorsDialog: React.FC<MusicCollaboratorsDialogProps> =
                   <select
                     value={inviteRole}
                     onChange={(e) => setInviteRole(e.target.value as 'editor' | 'viewer')}
-                    className="h-8 px-2 rounded-lg text-xs bg-[var(--tl-surface,#111827)] border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] text-[var(--tl-text-primary,#f1f5f9)]"
+                    className="h-9 px-2 rounded-lg text-xs bg-[var(--tl-surface,#111827)] border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] text-[var(--tl-text-primary,#f1f5f9)]"
                   >
                     <option value="editor">{ct.roleEditor}</option>
                     <option value="viewer">{ct.roleViewer}</option>
@@ -208,7 +210,7 @@ export const MusicCollaboratorsDialog: React.FC<MusicCollaboratorsDialogProps> =
                     type="button"
                     disabled={loading}
                     onClick={() => void handleCreateInvite()}
-                    className="h-8 px-3 rounded-lg text-xs font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]"
+                    className="h-9 inline-flex items-center justify-center leading-tight px-3 rounded-lg text-xs font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]"
                   >
                     {ct.generateInviteBtn}
                   </button>
@@ -223,22 +225,25 @@ export const MusicCollaboratorsDialog: React.FC<MusicCollaboratorsDialogProps> =
                       {activeInvite.invite_code}
                     </p>
                     <div className="flex flex-wrap justify-center sm:justify-start gap-2">
-                      <button
-                        type="button"
+                      <MusicActionButton
+                        aria-pressed={copiedCode === activeInvite.invite_code}
+                        icon={<Copy size={12} />}
+                        activeIcon={<Check size={12} className="text-emerald-400" />}
+                        iconSize={12}
+                        label={copiedCode === activeInvite.invite_code ? ct.copied : ct.copyLink}
                         onClick={() => {
-                          void navigator.clipboard?.writeText(joinUrl || activeInvite.invite_code);
-                          setCopiedCode(activeInvite.invite_code);
-                          window.setTimeout(() => setCopiedCode(null), 2000);
+                          void navigator.clipboard?.writeText(joinUrl || activeInvite.invite_code).then(() => {
+                            setCopiedCode(activeInvite.invite_code);
+                            window.setTimeout(() => setCopiedCode(null), 2000);
+                          }).catch(() => {});
                         }}
-                        className="h-8 px-3 rounded-lg text-xs font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5"
-                      >
-                        <Copy size={12} />
-                        {copiedCode === activeInvite.invite_code ? ct.copied : ct.copyLink}
-                      </button>
+                        className="h-9 text-xs font-semibold"
+                        shellClassName="px-3 border-[var(--tl-border-strong,rgba(148,163,184,0.28))]"
+                      />
                       <button
                         type="button"
                         onClick={() => void handleRevoke(activeInvite.invite_code)}
-                        className="h-8 px-3 rounded-lg text-xs font-semibold border border-rose-500/35 text-rose-400"
+                        className="h-9 inline-flex items-center justify-center leading-tight px-3 rounded-lg text-xs font-semibold border border-rose-500/35 text-rose-400"
                       >
                         {ct.revokeInvite}
                       </button>

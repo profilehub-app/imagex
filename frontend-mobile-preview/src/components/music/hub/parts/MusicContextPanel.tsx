@@ -9,8 +9,10 @@
  * 5. "A seguir": next track preview (44px cover) + "Abrir fila" button
  */
 
+import { MusicLikeButton } from './MusicActionButton';
+import { MusicSafeImage } from './MusicSafeImage';
 import React, { useMemo } from 'react';
-import { Check, Disc3, Heart, ListMusic, Plus, UserRound, X } from 'lucide-react';
+import { Check, Disc3, ListMusic, Plus, UserRound, X } from 'lucide-react';
 import type { MusicRouteState } from '../../../../types/musicHub';
 import { useAppStore } from '../../../../store/useAppStore';
 import { useMusicPlayerStore } from '../../../../store/useMusicPlayerStore';
@@ -133,11 +135,14 @@ export const MusicContextPanel: React.FC<MusicContextPanelProps> = ({
         {/* 2. Square 1:1 Cover + Title + Like */}
         <div className="space-y-2.5">
           <div className="w-full aspect-square rounded-xl overflow-hidden bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border,rgba(148,163,184,0.16))] flex items-center justify-center">
-            {currentEntry.art?.path ? (
-              <img src={currentEntry.art.path} alt={currentEntry.title} className="w-full h-full object-cover" />
-            ) : (
-              <Disc3 size={48} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-            )}
+            <MusicSafeImage
+              src={currentEntry.art?.path ? currentEntry.art.path : null}
+              alt={currentEntry.title}
+              className="w-full h-full object-cover"
+              fallback={(
+                <Disc3 size={48} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+              )}
+            />
           </div>
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0 flex-1">
@@ -151,19 +156,16 @@ export const MusicContextPanel: React.FC<MusicContextPanelProps> = ({
               </p>
             </div>
             {recId && currentEntry.kind === 'song' && (
-              <button
-                type="button"
+              <MusicLikeButton
                 onClick={() => {
                   if (rec) void toggleLike(rec, currentEntry.release_id);
                 }}
                 aria-pressed={isLiked}
                 aria-label={isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}
-                className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
-                  isLiked ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-white'
-                }`}
-              >
-                <Heart size={18} fill={isLiked ? 'currentColor' : 'none'} />
-              </button>
+                iconSize={18}
+                className="w-11 h-11"
+                shellClassName={isLiked ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)]'}
+              />
             )}
           </div>
         </div>
@@ -225,15 +227,14 @@ export const MusicContextPanel: React.FC<MusicContextPanelProps> = ({
                     className="w-full flex items-center gap-2 p-1 rounded-lg hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] text-left"
                   >
                     <div className="w-8 h-8 rounded overflow-hidden bg-[var(--tl-bg,#0b0f19)] shrink-0 flex items-center justify-center">
-                      {rel.cover_art?.cover_id ? (
-                        <img
-                          src={getCoverUrl(rel.cover_art.cover_id)}
-                          alt={rel.album_title}
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <Disc3 size={14} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-                      )}
+                      <MusicSafeImage
+                        src={rel.cover_art?.cover_id ? getCoverUrl(rel.cover_art.cover_id) : null}
+                        alt={rel.album_title}
+                        className="w-full h-full object-cover"
+                        fallback={(
+                          <Disc3 size={14} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                        )}
+                      />
                     </div>
                     <div className="min-w-0 flex-1">
                       <p className="text-xs font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
@@ -296,11 +297,14 @@ export const MusicContextPanel: React.FC<MusicContextPanelProps> = ({
           {nextUp ? (
             <div className="flex items-center gap-2.5">
               <div className="w-11 h-11 rounded-lg overflow-hidden bg-[var(--tl-bg,#0b0f19)] shrink-0 flex items-center justify-center">
-                {nextUp.art?.path ? (
-                  <img src={nextUp.art.path} alt={nextUp.title} className="w-full h-full object-cover" />
-                ) : (
-                  <Disc3 size={18} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-                )}
+                <MusicSafeImage
+                  src={nextUp.art?.path ? nextUp.art.path : null}
+                  alt={nextUp.title}
+                  className="w-full h-full object-cover"
+                  fallback={(
+                    <Disc3 size={18} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                  )}
+                />
               </div>
               <div className="min-w-0 flex-1">
                 <p className="text-xs font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate">

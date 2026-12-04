@@ -9,6 +9,7 @@
  * - Offline playback via IDB `audio_blobs` + on-demand download via `/episodes/{id}/offline`
  */
 
+import { MusicSafeImage } from '../parts/MusicSafeImage';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -349,11 +350,14 @@ export const MusicEpisode: React.FC<MusicEpisodeProps> = ({
       {/* Episode Header */}
       <section className="rounded-2xl p-5 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.65))] border border-[var(--tl-border,rgba(148,163,184,0.16))] flex flex-col sm:flex-row gap-5">
         <div className="w-36 h-36 sm:w-44 sm:h-44 rounded-xl overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border,rgba(148,163,184,0.18))] flex items-center justify-center mx-auto sm:mx-0">
-          {artSrc ? (
-            <img src={artSrc} alt={episode.title} className="w-full h-full object-cover" />
-          ) : (
-            <Mic2 size={44} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-          )}
+          <MusicSafeImage
+            src={artSrc}
+            alt={episode.title}
+            className="w-full h-full object-cover"
+            fallback={(
+              <Mic2 size={44} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+            )}
+          />
         </div>
 
         <div className="flex-1 min-w-0 space-y-2.5">
@@ -540,28 +544,23 @@ export const MusicEpisode: React.FC<MusicEpisodeProps> = ({
             <button
               type="button"
               onClick={() => setSpokenSpeed(speedKey, Math.max(0.5, Number((speed - 0.05).toFixed(2))))}
-              className="px-2 py-1 rounded-lg text-xs font-mono border border-[var(--tl-border,rgba(148,163,184,0.2))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+              className="music-tier1 h-9 px-2 rounded-lg text-xs font-mono leading-tight inline-flex items-center justify-center border border-[var(--tl-border,rgba(148,163,184,0.2))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
             >
               −0.05
             </button>
-            {SPEED_PRESETS.map((preset) => (
-              <button
-                key={preset}
-                type="button"
-                onClick={() => setSpokenSpeed(speedKey, preset)}
-                className={`px-2.5 py-1 rounded-full text-xs font-mono font-semibold transition-colors ${
-                  Math.abs(speed - preset) < 0.01
-                    ? 'bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]'
-                    : 'bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
-                }`}
-              >
-                {preset}×
-              </button>
-            ))}
+            <select
+              aria-label={pt.speedLabel}
+              value={speed}
+              onChange={(event) => setSpokenSpeed(speedKey, Number(event.target.value))}
+              className="h-9 px-2 rounded-lg text-xs font-mono font-semibold leading-tight bg-[var(--tl-surface,#111827)] border border-[var(--tl-border,rgba(148,163,184,0.2))] text-[var(--tl-text-primary,#f1f5f9)]"
+            >
+              {!SPEED_PRESETS.some((preset) => preset === speed) && <option value={speed}>{speed}×</option>}
+              {SPEED_PRESETS.map((preset) => <option key={preset} value={preset}>{preset}×</option>)}
+            </select>
             <button
               type="button"
               onClick={() => setSpokenSpeed(speedKey, Math.min(3.0, Number((speed + 0.05).toFixed(2))))}
-              className="px-2 py-1 rounded-lg text-xs font-mono border border-[var(--tl-border,rgba(148,163,184,0.2))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+              className="music-tier1 h-9 px-2 rounded-lg text-xs font-mono leading-tight inline-flex items-center justify-center border border-[var(--tl-border,rgba(148,163,184,0.2))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
             >
               +0.05
             </button>

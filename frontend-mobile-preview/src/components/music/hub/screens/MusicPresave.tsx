@@ -5,6 +5,7 @@
  * 1-tap cancel/remove. Never fabricates release dates or counts.
  */
 
+import { MusicSafeImage } from '../parts/MusicSafeImage';
 import React, { useMemo } from 'react';
 import { Bell, CalendarClock, Disc3, Trash2 } from 'lucide-react';
 import type { MusicRouteState } from '../../../../types/musicHub';
@@ -73,11 +74,14 @@ export const MusicPresave: React.FC<MusicPresaveProps> = ({ onNavigate }) => {
                 className="rounded-2xl p-4 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.16))] flex items-center gap-3.5"
               >
                 <div className="w-16 h-16 rounded-xl overflow-hidden bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center shrink-0">
-                  {rel.art?.path ? (
-                    <img src={rel.art.path} alt={rel.title} className="w-full h-full object-cover" />
-                  ) : (
-                    <Disc3 size={24} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-                  )}
+                  <MusicSafeImage
+                    src={rel.art?.path ? rel.art.path : null}
+                    alt={rel.title}
+                    className="w-full h-full object-cover"
+                    fallback={(
+                      <Disc3 size={24} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                    )}
+                  />
                 </div>
                 <div className="min-w-0 flex-1 space-y-1">
                   <p className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate">

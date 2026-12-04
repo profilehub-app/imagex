@@ -28,6 +28,9 @@ if sys.platform == "win32":
         pass
 
 if __name__ != "__mp_main__":
+    # The desktop UI includes the Music Hub. Keep an explicit opt-out and
+    # leave the API's loopback, LAN pairing, and Safe Mode checks in place.
+    os.environ.setdefault("IMAGEX_MUSIC_LAB", "1")
     from src.browser.engine import BrowserEngine
     from src.browser.tools import BrowserTools
     from src.validator.validator import ImageValidator

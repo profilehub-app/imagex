@@ -9,11 +9,11 @@
  * - Right-click (desktop) + 420ms long-press (mobile) open `MusicTrackMenu`.
  */
 
+import { MusicLikeButton } from './MusicActionButton';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CloudOff,
   Clock,
-  Heart,
   MoreHorizontal,
   Play,
   Volume2,
@@ -293,19 +293,16 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
         {/* Column 4: Like + Duration + Context Menu */}
         <div className="flex items-center gap-1 shrink-0">
           {onToggleLike && (
-            <button
-              type="button"
-              onClick={() => onToggleLike(song)}
-              aria-pressed={isLiked}
-              aria-label={isLiked ? labels.unlike : labels.like}
-              className={`min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center transition-colors ${
-                isLiked
-                  ? 'text-[var(--music-accent-strong)]'
-                  : 'text-[var(--tl-text-secondary,#94a3b8)] opacity-75 hover:opacity-100'
-              }`}
-            >
-              <Heart size={15} fill={isLiked ? 'currentColor' : 'none'} />
-            </button>
+            <span className="music-slot-wrap">
+              <MusicLikeButton
+                onClick={() => onToggleLike(song)}
+                aria-pressed={isLiked}
+                aria-label={isLiked ? labels.unlike : labels.like}
+                iconSize={15}
+                className="w-10 h-10"
+                shellClassName={isLiked ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)]'}
+              />
+            </span>
           )}
 
           <span className="hidden sm:inline-block w-11 text-right text-xs font-mono tabular-nums text-[var(--tl-text-secondary,#94a3b8)]">
@@ -313,17 +310,21 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
           </span>
 
           {onOpenMenu && (
-            <button
-              type="button"
-              onClick={() => {
-                setMenuEntryId(row.entryId);
-                onOpenMenu(song);
-              }}
-              aria-label={`${labels.moreOptions}: ${displayTitle}`}
-              className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
-            >
-              <MoreHorizontal size={16} />
-            </button>
+            <span className="music-slot-wrap">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuEntryId(row.entryId);
+                  onOpenMenu(song);
+                }}
+                aria-label={`${labels.moreOptions}: ${displayTitle}`}
+                className="music-tier1 w-10 h-10 rounded-full inline-flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+              >
+                <span className="music-action-menu-face pointer-events-none inline-flex h-full w-full items-center justify-center rounded-full">
+                  <MoreHorizontal size={16} />
+                </span>
+              </button>
+            </span>
           )}
         </div>
       </div>

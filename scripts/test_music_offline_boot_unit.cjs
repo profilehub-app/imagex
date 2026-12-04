@@ -31,10 +31,9 @@ assert.strictEqual(shouldEnterOfflineMusicOnlyShell({ safetyHydrated: true, isOn
 
 const fallbackIdx = appSrc.lastIndexOf('if (!safetyHydrated)');
 assert(fallbackIdx !== -1, 'App.tsx must keep !safetyHydrated guard');
-const fallbackBlock = appSrc.slice(
-  fallbackIdx,
-  appSrc.indexOf('return (\n    <div className="flex h-[100dvh] w-full max-w-full bg-background text-slate-100 overflow-hidden select-none">', fallbackIdx),
-);
+const normalShell = /^  return \(\r?\n    <div\b/m.exec(appSrc.slice(fallbackIdx));
+assert(normalShell, 'App.tsx must keep a normal shell after the hydration guard');
+const fallbackBlock = appSrc.slice(fallbackIdx, fallbackIdx + normalShell.index);
 assert(fallbackBlock.includes('shouldEnterOfflineMusicOnlyShell'));
 assert(fallbackBlock.includes('<MusicLabView />'));
 assert(fallbackBlock.includes('<MusicAudioEngine />'));

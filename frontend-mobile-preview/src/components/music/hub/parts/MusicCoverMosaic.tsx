@@ -1,11 +1,9 @@
 /**
- * Playlist & Album cover renderer (Plan 3 §2.2):
- * - >= 4 distinct covers -> 2x2 mosaic with 1px --tl-border divider
- * - 1..3 covers -> full 1:1 first cover
- * - 0 covers -> clean musical monogram gradient
+ * Uses the first working cover for one to three candidates and shows
+ * a 2x2 mosaic when four distinct candidates are available.
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Music } from 'lucide-react';
 
 export interface MusicCoverMosaicProps {
@@ -16,74 +14,59 @@ export interface MusicCoverMosaicProps {
   iconSize?: number;
 }
 
-export const MusicCoverMosaic: React.FC<MusicCoverMosaicProps> = ({
+export const MusicCoverMosaic: React.FC<MusicCoverMosaicProps> = (props) => {
+  const covers = [...new Set(props.covers.map((url) => url?.trim()).filter((url): url is string => Boolean(url)))];
+  return <MusicCoverArtwork {...props} covers={covers} key={JSON.stringify(covers)} />;
+};
+
+const MusicCoverArtwork: React.FC<MusicCoverMosaicProps> = ({
   covers,
   alt,
   sizeClass = 'w-full aspect-square',
   roundedClass = 'rounded-xl',
   iconSize = 28,
 }) => {
-  const [failed, setFailed] = useState<Set<string>>(() => new Set());
-  const coversKey = covers.join('|');
-  useEffect(() => {
-    setFailed(new Set());
-  }, [coversKey]);
-
-  const markFailed = (src: string) => {
-    setFailed((prev) => {
-      if (prev.has(src)) return prev;
-      const next = new Set(prev);
-      next.add(src);
-      return next;
-    });
+  const [statuses, setStatuses] = useState<ReadonlyMap<string, 'loaded' | 'failed'>>(() => new Map());
+  const setStatus = (src: string, status: 'loaded' | 'failed') => {
+    setStatuses((previous) => previous.get(src) === status ? previous : new Map(previous).set(src, status));
   };
 
-  const unique = Array.from(
-    new Set(covers.filter((u) => Boolean(u && u.trim()) && !failed.has(u))),
-  );
-
-  if (unique.length >= 4) {
-    return (
-      <div
-        className={`${sizeClass} ${roundedClass} overflow-hidden grid grid-cols-2 grid-rows-2 bg-[var(--tl-border,rgba(148,163,184,0.16))] gap-[1px] shrink-0`}
-        aria-label={alt}
-      >
-        {unique.slice(0, 4).map((src, idx) => (
-          <img
-            key={`${src}-${idx}`}
-            src={src}
-            alt=""
-            loading="lazy"
-            onError={() => markFailed(src)}
-            className="w-full h-full object-cover"
-          />
-        ))}
-      </div>
-    );
-  }
-
-  if (unique.length >= 1) {
-    return (
-      <div
-        className={`${sizeClass} ${roundedClass} overflow-hidden bg-[var(--tl-surface-elevated,#1e293b)] shrink-0`}
-      >
-        <img
-          src={unique[0]}
-          alt={alt}
-          loading="lazy"
-          onError={() => markFailed(unique[0])}
-          className="w-full h-full object-cover"
-        />
-      </div>
-    );
-  }
+  const available = covers.filter((url) => statuses.get(url) !== 'failed');
+  const mosaic = available.length >= 4;
 
   return (
     <div
-      className={`${sizeClass} ${roundedClass} overflow-hidden shrink-0 flex items-center justify-center bg-gradient-to-br from-[var(--tl-surface-elevated,#1e293b)] to-[var(--tl-accent-soft,rgba(56,189,248,0.18))] text-[var(--tl-text-secondary,#94a3b8)]`}
-      aria-label={alt}
+      role={alt ? 'img' : undefined}
+      aria-label={alt || undefined}
+      aria-hidden={alt ? undefined : true}
+      className={`${sizeClass} ${roundedClass} relative overflow-hidden shrink-0 text-[var(--tl-text-secondary,#94a3b8)] ${
+        mosaic
+          ? 'grid grid-cols-2 grid-rows-2 gap-px bg-[var(--tl-border,rgba(148,163,184,0.16))]'
+          : 'flex items-center justify-center bg-gradient-to-br from-[var(--tl-surface-elevated,rgba(30,41,59,0.8))] to-[var(--tl-accent-soft,rgba(56,189,248,0.18))]'
+      }`}
     >
-      <Music size={iconSize} />
+      {available.length === 0 && <Music size={iconSize} />}
+      {available.slice(0, mosaic ? 4 : 1).map((src) => {
+        const loaded = statuses.get(src) === 'loaded';
+        return (
+          <div
+            key={src}
+            className={`flex items-center justify-center ${
+              mosaic ? 'relative min-h-0 min-w-0 bg-[var(--tl-surface-elevated,#1e293b)]' : 'absolute inset-0'
+            }`}
+          >
+            {!loaded && <Music size={mosaic ? Math.min(iconSize, 18) : iconSize} />}
+            <img
+              src={src}
+              alt=""
+              loading="lazy"
+              onLoad={(event) => setStatus(src, event.currentTarget.naturalWidth > 0 ? 'loaded' : 'failed')}
+              onError={() => setStatus(src, 'failed')}
+              className={`absolute inset-0 h-full w-full object-cover ${loaded ? '' : 'invisible'}`}
+            />
+          </div>
+        );
+      })}
     </div>
   );
 };

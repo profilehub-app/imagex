@@ -18,8 +18,9 @@ import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStor
 import { useMusicPlayerStore, withFreshEntryId } from '../../../store/useMusicPlayerStore';
 import { translations } from '../../../i18n/translations';
 import type { Song } from '../../../types/musicCatalog';
-import type { MusicRouteState } from '../../../types/musicHub';
+import type { MusicQueueContextSource, MusicRouteState } from '../../../types/musicHub';
 import type { MusicRecording } from '../../../types/musicLab';
+import { playMusicUiSound } from './parts/musicLivingMotion';
 import {
   getSavedMusicScrollPosition,
   navigateMusicRoute,
@@ -39,7 +40,7 @@ import { MusicLibraryRail } from './MusicLibraryRail';
 import { MusicMobileHeader, MusicMobileNav } from './MusicMobileNav';
 import { MusicBottomSheet } from './parts/MusicBottomSheet';
 import { MusicScreenState } from './parts/MusicScreenState';
-import { MusicTrackMenu } from './parts/MusicTrackMenu';
+import { MusicTrackMenu, type MusicPlaylistTrackActions } from './parts/MusicTrackMenu';
 import { MusicAddToPlaylistModal } from './parts/MusicAddToPlaylistModal';
 import { MusicContextPanel } from './parts/MusicContextPanel';
 import { MusicHome } from './screens/MusicHome';
@@ -174,12 +175,15 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
 
   const [searchQuery, setSearchQuery] = useState<string>(route.q || '');
   const [atmosphericHex, setAtmosphericHex] = useState<string | null>(null);
-  const [menuSong, setMenuSong] = useState<Song | null>(null);
+  const [trackMenu, setTrackMenu] = useState<{ song: Song; playlistActions?: MusicPlaylistTrackActions } | null>(null);
+  const menuSong = trackMenu?.song ?? null;
+  const openSongMenu = (song: Song, playlistActions?: MusicPlaylistTrackActions) => setTrackMenu({ song, playlistActions });
   const [addToPlaylistRecIds, setAddToPlaylistRecIds] = useState<string[]>([]);
   const [pendingImportUrl, setPendingImportUrl] = useState<string>('');
   const [undoToast, setUndoToast] = useState<{ message: string; onUndo: () => void } | null>(null);
   const undoTimerRef = useRef<number | null>(null);
   const [localLanPrompt, setLocalLanPrompt] = useState(false);
+  const handleLanAuthRequired = useCallback(() => setLocalLanPrompt(true), []);
   const [lanToken, setLanToken] = useState('');
   const [lanPairErr, setLanPairErr] = useState<string | null>(null);
   const [lanPairingBusy, setLanPairingBusy] = useState(false);
@@ -433,7 +437,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   );
 
   const handlePlaySong = useCallback(
-    async (song: Song, queueSongs?: Song[]) => {
+    async (song: Song, queueSongs?: Song[], source?: MusicQueueContextSource) => {
       if (!song.available) return;
       const sourceList = queueSongs && queueSongs.length > 0 ? queueSongs.filter((q) => q.available) : [song];
       const activeList = sourceList.some((q) => q.ref.id === song.ref.id) ? sourceList : [song, ...sourceList];
@@ -479,7 +483,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         queue: queueIds,
         isPlaying: true,
       });
-      useMusicPlayerStore.getState().playEntries(entries, startIndex);
+      useMusicPlayerStore.getState().playEntries(entries, startIndex, source);
     },
     [ensureRecordingId],
   );
@@ -494,8 +498,8 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   );
 
   const handleSaveSongOffline = useCallback(
-    async (song: Song, releaseId?: string | null) => {
-      if (!song.available || !song.can_save_offline || song.ref.provider === 'device') return;
+    async (song: Song, releaseId?: string | null, playConfirmation = true) => {
+      if (!song.available || !song.can_save_offline || song.ref.provider === 'device') return false;
       const recId = findLocalRecordingIdForSong(song, recordings, entityAliases) || `rec:${song.ref.provider}:${song.ref.id}`;
       setOfflineJobState(recId, 'downloading', {
         releaseId: releaseId ?? song.album?.id ?? null,
@@ -513,11 +517,14 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
           onProgress: (pct) => setOfflineJobState(recId, 'downloading', { progress: pct }),
         });
         await recordEntityAlias(alias);
+        if (playConfirmation) playMusicUiSound('save', true);
+        return true;
       } catch (err) {
         setOfflineJobState(recId, 'error', {
           errorCode: err instanceof Error ? err.message : 'offline_failed',
           retryable: true,
         });
+        return false;
       }
     },
     [recordings, entityAliases, preferredQuality, setOfflineJobState, commitOfflineTrack, recordEntityAlias],
@@ -575,8 +582,8 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
             isOfflineShell={isOfflineShell}
             onNavigate={handleNavigate}
             onPlaySong={(s, q) => void handlePlaySong(s, q)}
-            onOpenSongMenu={setMenuSong}
-            onLanAuthRequired={() => setLocalLanPrompt(true)}
+            onOpenSongMenu={openSongMenu}
+            onLanAuthRequired={handleLanAuthRequired}
           />
         );
       case 'explore':
@@ -611,7 +618,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
             onNavigate={handleNavigate}
             onPlaySong={(s, q) => void handlePlaySong(s, q)}
             onToggleLikeSong={(s) => void handleToggleLikeSong(s)}
-            onOpenSongMenu={setMenuSong}
+            onOpenSongMenu={openSongMenu}
             onOpenImportWithLink={(url) => {
               setPendingImportUrl(url);
               handleNavigate({ screen: 'imports' });
@@ -640,9 +647,9 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
             isOfflineShell={isOfflineShell}
             onNavigate={handleNavigate}
             onBack={handleBack}
-            onPlaySong={(s, q) => void handlePlaySong(s, q)}
+            onPlaySong={(s, q, source) => void handlePlaySong(s, q, source)}
             onToggleLikeSong={(s) => void handleToggleLikeSong(s)}
-            onOpenSongMenu={setMenuSong}
+            onOpenSongMenu={openSongMenu}
             onAtmosphericColor={setAtmosphericHex}
             onLanAuthRequired={() => setLocalLanPrompt(true)}
           />
@@ -656,12 +663,16 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
             isOfflineShell={isOfflineShell}
             onNavigate={handleNavigate}
             onBack={handleBack}
-            onPlaySong={(s, q) => void handlePlaySong(s, q)}
+            onPlaySong={(s, q, source) => void handlePlaySong(s, q, source)}
             onToggleLikeSong={(s) => void handleToggleLikeSong(s)}
-            onOpenSongMenu={setMenuSong}
+            onOpenSongMenu={openSongMenu}
             onSaveSongsOffline={(songs, relId) => {
               void (async () => {
-                for (const s of songs) await handleSaveSongOffline(s, relId);
+                let saved = false;
+                for (const song of songs) {
+                  if (await handleSaveSongOffline(song, relId, false)) saved = true;
+                }
+                if (saved) playMusicUiSound('save', true);
               })();
             }}
             onAtmosphericColor={setAtmosphericHex}
@@ -675,7 +686,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
             onNavigate={handleNavigate}
             onPlaySong={(s, q) => void handlePlaySong(s, q)}
             onToggleLikeSong={(s) => void handleToggleLikeSong(s)}
-            onOpenSongMenu={setMenuSong}
+            onOpenSongMenu={openSongMenu}
             onOpenAddToPlaylist={(ids) => setAddToPlaylistRecIds(ids)}
             onShowUndoToast={showUndoToast}
           />
@@ -689,9 +700,9 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
             isOfflineShell={isOfflineShell}
             onNavigate={handleNavigate}
             onBack={handleBack}
-            onPlaySong={(s, q) => void handlePlaySong(s, q)}
+            onPlaySong={(s, q, source) => void handlePlaySong(s, q, source)}
             onToggleLikeSong={(s) => void handleToggleLikeSong(s)}
-            onOpenSongMenu={setMenuSong}
+            onOpenSongMenu={openSongMenu}
             onShowUndoToast={showUndoToast}
             onLanAuthRequired={() => setLocalLanPrompt(true)}
           />
@@ -829,7 +840,9 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         />
 
         <div ref={canvasRef} className="music-hub-canvas">
-          <div className="max-w-[1440px] mx-auto w-full">{renderScreen()}</div>
+          <div key={route.screen} className="music-screen-enter max-w-[1440px] mx-auto w-full">
+            {renderScreen()}
+          </div>
         </div>
 
         <aside
@@ -850,6 +863,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
       {/* Canonical Track Context Menu (§7.1) */}
       <MusicTrackMenu
         song={menuSong}
+        playlistActions={trackMenu?.playlistActions}
         open={Boolean(menuSong)}
         isLiked={Boolean(menuSongRecId && likedTracks[menuSongRecId])}
         isOffline={Boolean(menuSongRecId && offlineIndex[menuSongRecId])}
@@ -858,7 +872,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
           close: t.close,
           dragHandle: t.sheet.dragHandle,
         }}
-        onClose={() => setMenuSong(null)}
+        onClose={() => setTrackMenu(null)}
         onPlayNow={(s) => void handlePlaySong(s)}
         onPlayNext={(s) => {
           void ensureRecordingId(s).then((recId) => {

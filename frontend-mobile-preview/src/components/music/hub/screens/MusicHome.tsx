@@ -79,6 +79,8 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
   const [podcastShelves, setPodcastShelves] = useState<Shelf[]>([]);
   const [personalizedSongs, setPersonalizedSongs] = useState<Song[]>([]);
   const [partialRemote, setPartialRemote] = useState(false);
+  const [homeRetry, setHomeRetry] = useState(0);
+  const [homeLoading, setHomeLoading] = useState(false);
   const [hoverTintHex, setHoverTintHex] = useState<string | null>(null);
   const [selectedColdGenres, setSelectedColdGenres] = useState<string[]>(onboardingGenres);
   const [listeningEvents, setListeningEvents] = useState<ListeningEventRecord[]>([]);
@@ -97,24 +99,30 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
       return;
     }
     const ctrl = new AbortController();
+    setHomeLoading(true);
     void (async () => {
       try {
         const res = await getCatalogHome('youtube_music', {
           locale: language,
           market: language === 'pt-BR' ? 'BR' : 'US',
           signal: ctrl.signal,
+          bypassCache: homeRetry > 0,
         });
+        if (ctrl.signal.aborted) return;
         setRemoteShelves(res.data.items || []);
-        setPartialRemote(Boolean(res.partial));
+        setPartialRemote(res.issues.some((issue) => issue.section === 'editorial_remote' && issue.retryable));
       } catch (err) {
+        if (ctrl.signal.aborted) return;
         if (err instanceof MusicCatalogApiError && err.requiresLanPairing) {
           onLanAuthRequired?.();
         }
         setPartialRemote(true);
+      } finally {
+        if (!ctrl.signal.aborted) setHomeLoading(false);
       }
     })();
     return () => ctrl.abort();
-  }, [language, offlineOnly, onLanAuthRequired]);
+  }, [homeRetry, language, offlineOnly, onLanAuthRequired]);
 
   // Live Podcast Discovery shelves when user picks the Podcasts chip on Home
   useEffect(() => {
@@ -546,7 +554,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
   };
 
   return (
-    <div className="relative space-y-6 pb-4">
+    <div className="music-screen-enter relative space-y-6 pb-4">
       {/* Hover-tint atmospheric wash (GPU-only opacity transition) */}
       <div
         aria-hidden="true"
@@ -572,10 +580,10 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
             key={id}
             type="button"
             onClick={() => setContextChip(id)}
-            className={`min-h-[36px] px-3.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors ${
+            className={`music-tier1 h-9 min-h-[36px] px-3.5 rounded-full inline-flex items-center justify-center text-xs font-semibold leading-tight whitespace-nowrap border transition-colors ${
               contextChip === id
-                ? 'bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]'
-                : 'bg-[var(--tl-surface-elevated,rgba(30,41,59,0.7))] text-[var(--tl-text-primary,#f1f5f9)] border border-[var(--tl-border,rgba(148,163,184,0.16))] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.16))]'
+                ? 'bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] border-transparent'
+                : 'bg-[var(--tl-surface-elevated,rgba(30,41,59,0.7))] text-[var(--tl-text-primary,#f1f5f9)] border-[var(--tl-border,rgba(148,163,184,0.16))] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.16))]'
             }`}
           >
             {label}
@@ -587,7 +595,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
             key={mood.slug}
             type="button"
             onClick={() => onNavigate({ screen: 'mood', provider: 'youtube_music', id: mood.slug })}
-            className="min-h-[36px] px-3.5 rounded-full text-xs font-medium whitespace-nowrap bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] text-[var(--tl-text-secondary,#cbd5e1)] border border-[var(--tl-border,rgba(148,163,184,0.14))] hover:text-[var(--tl-text-primary,#f1f5f9)] transition-colors"
+            className="music-tier1 h-9 min-h-[36px] px-3.5 rounded-full inline-flex items-center justify-center text-xs font-medium leading-tight whitespace-nowrap bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] text-[var(--tl-text-secondary,#cbd5e1)] border border-[var(--tl-border,rgba(148,163,184,0.14))] hover:text-[var(--tl-text-primary,#f1f5f9)] transition-colors"
           >
             {language === 'pt-BR' ? mood.labelPt : mood.labelEn}
           </button>
@@ -596,9 +604,23 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
 
       {/* Offline / Partial notice */}
       {offlineOnly && (
-        <div className="relative z-10 flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-xs bg-amber-500/12 border border-amber-400/25 text-amber-200">
+        <div className="relative z-10 flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-xs bg-amber-500/[0.12] border border-amber-400/25 text-amber-200">
           <WifiOff size={14} className="shrink-0" />
           <span>{t.states.offlineDesc}</span>
+        </div>
+      )}
+
+      {!offlineOnly && contextChip !== 'podcasts' && partialRemote && (
+        <div role="status" className="relative z-10 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/25 bg-amber-500/[0.12] px-3.5 py-2 text-xs text-amber-200">
+          <span>{dt.partialNotice}</span>
+          <button
+            type="button"
+            disabled={homeLoading}
+            onClick={() => setHomeRetry((attempt) => attempt + 1)}
+            className="music-tier1 h-9 inline-flex items-center justify-center rounded-full border border-amber-400/30 px-3 font-semibold leading-tight disabled:opacity-50"
+          >
+            {homeLoading ? t.loading : t.retry}
+          </button>
         </div>
       )}
 
@@ -856,7 +878,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
           <MusicScreenState
             variant="empty"
             title={t.states.emptyTitle}
-            description={partialRemote ? dt.partialNotice : t.states.emptyDesc}
+            description={t.states.emptyDesc}
             actionLabel={t.nav.explore}
             onAction={() => onNavigate({ screen: 'explore' })}
           />

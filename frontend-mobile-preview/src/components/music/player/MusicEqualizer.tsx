@@ -6,6 +6,7 @@
  * - Interactive SVG `MusicEqualizerCurve` + 5 vertical sliders (-12 to +12 dB, step 1 dB)
  */
 
+import { MusicToggleSwitch } from '../hub/parts/MusicToggleSwitch';
 import React, { useState } from 'react';
 import { RotateCcw, Save, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { useAppStore } from '../../../store/useAppStore';
@@ -61,11 +62,9 @@ export const MusicEqualizer: React.FC<MusicEqualizerProps> = ({
       {/* Switch + Preset Selector + Reset */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <label className="inline-flex items-center gap-2.5 cursor-pointer">
-          <input
-            type="checkbox"
+          <MusicToggleSwitch
             checked={eqEnabled}
-            onChange={(e) => setEqEnabled(e.target.checked)}
-            className="w-4 h-4 accent-[var(--tl-accent,#38bdf8)]"
+            onChange={(checked) => setEqEnabled(checked)}
           />
           <span className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5">
             <SlidersHorizontal size={15} className="text-[var(--music-accent-strong)]" />
@@ -200,7 +199,7 @@ export const MusicEqualizer: React.FC<MusicEqualizerProps> = ({
       desktopMaxWidth={560}
       containsInput
     >
-      <div className="p-4">{body}</div>
+      {body}
     </MusicBottomSheet>
   );
 };

@@ -779,6 +779,17 @@ export async function listSavedArtists(): Promise<SavedArtistRecord[]> {
   return rows.sort((a, b) => b.followed_at - a.followed_at);
 }
 
+export async function toggleSavedArtistNotifications(record: SavedArtistRecord): Promise<SavedArtistRecord> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.saved_artists, 'readwrite');
+  const store = tx.objectStore(STORE_NAMES.saved_artists);
+  const existing: SavedArtistRecord | undefined = await reqToPromise(store.get(record.artist_key));
+  const next = { ...(existing ?? record), notify_releases: !existing?.notify_releases };
+  store.put(next);
+  await txDone(tx);
+  return next;
+}
+
 export async function putPlaylistFolder(folder: PlaylistFolderRecord): Promise<void> {
   const db = await openMusicOfflineDb();
   const tx = db.transaction(STORE_NAMES.playlist_folders, 'readwrite');

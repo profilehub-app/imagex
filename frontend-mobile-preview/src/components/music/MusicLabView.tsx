@@ -1,3 +1,4 @@
+import { MusicSafeImage } from './hub/parts/MusicSafeImage';
 import React, { useEffect, useState } from 'react';
 import {
   Music,
@@ -569,7 +570,7 @@ export const MusicLabView: React.FC<MusicLabViewProps> = ({ onOpenMobileMenu }) 
             <select
               value={preferredQuality}
               onChange={(e) => setPreferredQuality(e.target.value as QualityProfile)}
-              className="bg-transparent text-white font-semibold focus:outline-none cursor-pointer"
+              className="h-9 bg-transparent text-white font-semibold leading-tight focus:outline-none cursor-pointer"
             >
               {qualityOptions.map((opt) => (
                 <option key={opt.id} value={opt.id} className="bg-slate-950 text-white">
@@ -699,7 +700,7 @@ export const MusicLabView: React.FC<MusicLabViewProps> = ({ onOpenMobileMenu }) 
               <select
                 value={activeRelease.release_id}
                 onChange={(e) => setSelectedReleaseId(e.target.value)}
-                className="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-xs text-white"
+                className="w-full h-9 rounded-xl bg-slate-950 border border-white/10 px-3 text-xs leading-tight text-white"
               >
                 {releaseList.map((rel) => (
                   <option key={rel.release_id} value={rel.release_id}>
@@ -710,15 +711,14 @@ export const MusicLabView: React.FC<MusicLabViewProps> = ({ onOpenMobileMenu }) 
             )}
 
             <div className="aspect-square w-full max-w-xs mx-auto lg:mx-0 rounded-2xl overflow-hidden bg-slate-950 border border-white/10 flex items-center justify-center shadow-xl">
-              {activeCoverSrc ? (
-                <img
-                  src={activeCoverSrc}
-                  alt={activeRelease.album_title}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <Disc3 size={56} className={resolvingCover ? 'text-brand-400 animate-spin' : 'text-slate-600'} />
-              )}
+              <MusicSafeImage
+                src={activeCoverSrc}
+                alt={activeRelease.album_title}
+                className="w-full h-full object-cover"
+                fallback={(
+                  <Disc3 size={56} className={resolvingCover ? 'text-brand-400 animate-spin' : 'text-slate-600'} />
+                )}
+              />
             </div>
 
             <div className="space-y-1">

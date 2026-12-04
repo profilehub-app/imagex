@@ -59,6 +59,7 @@ export interface MusicRouteState {
 }
 
 export interface MusicQueueContextSource {
+  selectionKey?: string;
   kind:
     | 'album'
     | 'playlist'

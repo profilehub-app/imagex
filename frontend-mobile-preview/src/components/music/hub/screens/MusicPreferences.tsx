@@ -11,6 +11,8 @@
  * 6. Discovery/Explicit, Notifications (`<MusicNotificationSettings />`) & Shortcuts (`?`)
  */
 
+import { MusicActionButton } from '../parts/MusicActionButton';
+import { MusicToggleSwitch } from '../parts/MusicToggleSwitch';
 import React, { useEffect, useState } from 'react';
 import {
   Bell,
@@ -58,6 +60,7 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
   const [folders, setFolders] = useState<LocalMusicFolder[]>([]);
   const [newFolderPath, setNewFolderPath] = useState('');
   const [folderBusy, setFolderBusy] = useState(false);
+  const [scanningFolderId, setScanningFolderId] = useState<string | null>(null);
   const [folderMsg, setFolderMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -94,6 +97,7 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
 
   const handleScanFolder = async (folder: LocalMusicFolder) => {
     setFolderBusy(true);
+    setScanningFolderId(folder.folder_id);
     try {
       const res = await scanLocalFolderApi(folder.folder_id);
       setFolders((prev) => prev.map((f) => (f.folder_id === res.folder.folder_id ? res.folder : f)));
@@ -102,6 +106,7 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
       setFolderMsg(pr.folderError);
     } finally {
       setFolderBusy(false);
+      setScanningFolderId(null);
     }
   };
 
@@ -182,21 +187,17 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
 
           <label className="flex items-center justify-between gap-3 cursor-pointer">
             <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{pr.gaplessLabel}</span>
-            <input
-              type="checkbox"
+            <MusicToggleSwitch
               checked={prefs.gaplessEnabled}
-              onChange={(e) => prefs.setGaplessEnabled(e.target.checked)}
-              className="w-4 h-4 accent-[var(--tl-accent,#38bdf8)]"
+              onChange={(checked) => prefs.setGaplessEnabled(checked)}
             />
           </label>
 
           <label className="flex items-center justify-between gap-3 cursor-pointer">
             <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{pr.autoplayLabel}</span>
-            <input
-              type="checkbox"
+            <MusicToggleSwitch
               checked={prefs.autoplayEnabled}
-              onChange={(e) => prefs.setAutoplayEnabled(e.target.checked)}
-              className="w-4 h-4 accent-[var(--tl-accent,#38bdf8)]"
+              onChange={(checked) => prefs.setAutoplayEnabled(checked)}
             />
           </label>
 
@@ -218,11 +219,9 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
           {/* Mono & Balance */}
           <label className="flex items-center justify-between gap-3 cursor-pointer">
             <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{pr.monoLabel}</span>
-            <input
-              type="checkbox"
+            <MusicToggleSwitch
               checked={prefs.monoAudio}
-              onChange={(e) => prefs.setMonoAudio(e.target.checked)}
-              className="w-4 h-4 accent-[var(--tl-accent,#38bdf8)]"
+              onChange={(checked) => prefs.setMonoAudio(checked)}
             />
           </label>
 
@@ -273,11 +272,9 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
 
           <label className="flex items-center justify-between gap-3 cursor-pointer">
             <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{pr.compactRailLabel}</span>
-            <input
-              type="checkbox"
+            <MusicToggleSwitch
               checked={prefs.railMode === 'compact'}
-              onChange={(e) => prefs.setRailMode(e.target.checked ? 'compact' : 'expanded')}
-              className="w-4 h-4 accent-[var(--tl-accent,#38bdf8)]"
+              onChange={(checked) => prefs.setRailMode(checked ? 'compact' : 'expanded')}
             />
           </label>
 
@@ -295,11 +292,9 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
                   : 'Checks public Spotify and YouTube Music links in the background when opened (15-minute cooldown).'}
               </span>
             </div>
-            <input
-              type="checkbox"
+            <MusicToggleSwitch
               checked={prefs.autoSyncImportedPlaylists !== false}
-              onChange={(e) => prefs.setAutoSyncImportedPlaylists(e.target.checked)}
-              className="w-4 h-4 mt-1 shrink-0 accent-[var(--tl-accent,#38bdf8)]"
+              onChange={(checked) => prefs.setAutoSyncImportedPlaylists(checked)}
             />
           </label>
 
@@ -331,11 +326,10 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
                   key={folder.folder_id}
                   className="p-2.5 rounded-xl bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border,rgba(148,163,184,0.14))] flex items-center gap-2.5"
                 >
-                  <input
-                    type="checkbox"
+                  <MusicToggleSwitch
+                    ariaLabel={folder.path}
                     checked={folder.enabled}
                     onChange={() => void handleToggleFolder(folder)}
-                    className="w-4 h-4 accent-[var(--tl-accent,#38bdf8)]"
                   />
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-mono text-[var(--tl-text-primary,#f1f5f9)] truncate">
@@ -345,16 +339,16 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
                       {t.rail.tracksCount.replace('{count}', String(folder.track_count))}
                     </p>
                   </div>
-                  <button
-                    type="button"
+                  <MusicActionButton
                     disabled={folderBusy}
+                    busy={scanningFolderId === folder.folder_id}
                     onClick={() => void handleScanFolder(folder)}
                     aria-label={pr.scanFolderBtn}
                     title={pr.scanFolderBtn}
-                    className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-white"
-                  >
-                    <RefreshCw size={14} />
-                  </button>
+                    icon={<RefreshCw size={14} />}
+                    iconSize={14}
+                    className="w-8 h-8 disabled:opacity-45"
+                  />
                   <button
                     type="button"
                     onClick={() => void handleDeleteFolder(folder.folder_id)}
@@ -378,31 +372,25 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
 
           <label className="flex items-center justify-between gap-3 cursor-pointer">
             <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{pr.openContextOnPlay}</span>
-            <input
-              type="checkbox"
+            <MusicToggleSwitch
               checked={prefs.openContextOnPlay}
-              onChange={(e) => prefs.setOpenContextOnPlay(e.target.checked)}
-              className="w-4 h-4 accent-[var(--tl-accent,#38bdf8)]"
+              onChange={(checked) => prefs.setOpenContextOnPlay(checked)}
             />
           </label>
 
           <label className="flex items-center justify-between gap-3 cursor-pointer">
             <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{pr.trackChangeToast}</span>
-            <input
-              type="checkbox"
+            <MusicToggleSwitch
               checked={prefs.trackChangeToast}
-              onChange={(e) => prefs.setTrackChangeToast(e.target.checked)}
-              className="w-4 h-4 accent-[var(--tl-accent,#38bdf8)]"
+              onChange={(checked) => prefs.setTrackChangeToast(checked)}
             />
           </label>
 
           <label className="flex items-center justify-between gap-3 cursor-pointer">
             <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{pr.immersiveSpectrum}</span>
-            <input
-              type="checkbox"
+            <MusicToggleSwitch
               checked={prefs.immersiveSpectrum}
-              onChange={(e) => prefs.setImmersiveSpectrum(e.target.checked)}
-              className="w-4 h-4 accent-[var(--tl-accent,#38bdf8)]"
+              onChange={(checked) => prefs.setImmersiveSpectrum(checked)}
             />
           </label>
 
@@ -439,11 +427,9 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
 
             <label className="flex items-center justify-between gap-3 cursor-pointer">
               <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{pr.wifiOnlyLabel}</span>
-              <input
-                type="checkbox"
+              <MusicToggleSwitch
                 checked={prefs.wifiOnlyDownloads}
-                onChange={(e) => prefs.setWifiOnlyDownloads(e.target.checked)}
-                className="w-4 h-4 accent-[var(--tl-accent,#38bdf8)]"
+                onChange={(checked) => prefs.setWifiOnlyDownloads(checked)}
               />
             </label>
           </div>

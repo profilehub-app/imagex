@@ -8,6 +8,8 @@
  * - Closes automatically on Safe Mode teardown (`registerMusicSafetyCleanup`)
  */
 
+import { MusicPlayButton, MusicLikeButton } from '../hub/parts/MusicActionButton';
+import { MusicSafeImage } from '../hub/parts/MusicSafeImage';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -15,9 +17,6 @@ import {
   ChevronDown,
   ChevronUp,
   Disc3,
-  Heart,
-  Pause,
-  Play,
   SkipBack,
   SkipForward,
 } from 'lucide-react';
@@ -73,6 +72,7 @@ function syncStylesToPipWindow(pipWin: Window): () => void {
 
 export const MusicPopoutMiniPlayer: React.FC = () => {
   const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
+  const disableAnimations = useAppStore((s) => s.settings.disableAllAnimations);
   const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
   const pt = t.player;
@@ -188,14 +188,17 @@ export const MusicPopoutMiniPlayer: React.FC = () => {
   const upcoming = [...userQueue, ...contextQueue].slice(0, 4);
 
   return createPortal(
-    <div className="p-3 bg-[var(--tl-surface,#0f172a)] text-[var(--tl-text-primary,#f1f5f9)] min-h-full flex flex-col gap-2.5 select-none">
+    <div data-music-motion={disableAnimations ? 'off' : undefined} className="p-3 bg-[var(--tl-surface,#0f172a)] text-[var(--tl-text-primary,#f1f5f9)] min-h-full flex flex-col gap-2.5 select-none">
       <div className="flex items-center gap-2.5">
         <div className="w-14 h-14 rounded-xl overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
-          {currentEntry.art?.path ? (
-            <img src={currentEntry.art.path} alt={currentEntry.title} className="w-full h-full object-cover" />
-          ) : (
-            <Disc3 size={22} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-          )}
+          <MusicSafeImage
+            src={currentEntry.art?.path ? currentEntry.art.path : null}
+            alt={currentEntry.title}
+            className="w-full h-full object-cover"
+            fallback={(
+              <Disc3 size={22} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+            )}
+          />
         </div>
         <div className="min-w-0 flex-1">
           <p className="text-sm font-bold truncate">{currentEntry.title}</p>
@@ -207,37 +210,37 @@ export const MusicPopoutMiniPlayer: React.FC = () => {
               type="button"
               onClick={() => previousTrack(currentTimeSec)}
               aria-label={pt.previous}
-              className="p-1 text-[var(--tl-text-secondary,#94a3b8)] hover:text-white"
+              className="music-tier1 w-8 h-8 inline-flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-white"
             >
               <SkipBack size={16} />
             </button>
-            <button
-              type="button"
+            <MusicPlayButton
               onClick={() => setPlaying(!isPlaying)}
               aria-label={isPlaying ? pt.pause : pt.play}
-              className="w-8 h-8 rounded-full bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] flex items-center justify-center"
-            >
-              {isPlaying ? <Pause size={15} fill="currentColor" /> : <Play size={15} fill="currentColor" />}
-            </button>
+              className="w-8 h-8"
+              iconSize={15}
+              aria-pressed={isPlaying}
+            />
             <button
               type="button"
               onClick={() => nextTrack(false)}
               aria-label={pt.next}
-              className="p-1 text-[var(--tl-text-secondary,#94a3b8)] hover:text-white"
+              className="music-tier1 w-8 h-8 inline-flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-white"
             >
               <SkipForward size={16} />
             </button>
             {recId && (
-              <button
-                type="button"
+              <MusicLikeButton
                 onClick={() => {
                   const rec = recordings[recId];
                   if (rec) void toggleLike(rec, currentEntry.release_id);
                 }}
-                className={`p-1 ${isLiked ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)]'}`}
-              >
-                <Heart size={15} fill={isLiked ? 'currentColor' : 'none'} />
-              </button>
+                aria-pressed={isLiked}
+                aria-label={isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}
+                iconSize={15}
+                className="w-8 h-8"
+                shellClassName={isLiked ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)]'}
+              />
             )}
           </div>
         </div>

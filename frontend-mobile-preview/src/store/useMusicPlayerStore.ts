@@ -177,7 +177,7 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
       status: 'resolving',
       errorCode: null,
       stalledSince: null,
-      contextSource: contextSource ?? prev.contextSource,
+      contextSource,
       currentEntry: current,
       contextBaseOrder: remainingBase,
       contextQueue,

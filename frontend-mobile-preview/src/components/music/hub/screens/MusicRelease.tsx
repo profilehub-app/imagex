@@ -8,19 +8,21 @@
  * - Full-width virtualized `MusicTrackList`.
  */
 
+import { MusicActionButton, MusicPlayButton } from '../parts/MusicActionButton';
+import { MusicActionMenu, MusicActionMenuItem } from '../parts/MusicActionMenu';
+import { useMusicPlayerStore } from '../../../../store/useMusicPlayerStore';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Download,
   List,
-  Play,
   Plus,
   Search,
   Shuffle,
   WifiOff,
 } from 'lucide-react';
 import type { Album, AlbumDetail, Song } from '../../../../types/musicCatalog';
-import type { MusicRouteState } from '../../../../types/musicHub';
+import type { MusicQueueContextSource, MusicRouteState } from '../../../../types/musicHub';
 import { useAppStore } from '../../../../store/useAppStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
@@ -39,7 +41,7 @@ export interface MusicReleaseProps {
   isOfflineShell?: boolean;
   onNavigate: (next: MusicRouteState) => void;
   onBack: () => void;
-  onPlaySong: (song: Song, queue?: Song[]) => void;
+  onPlaySong: (song: Song, queue?: Song[], source?: MusicQueueContextSource) => void;
   onToggleLikeSong: (song: Song) => void;
   onOpenSongMenu: (song: Song) => void;
   onSaveSongsOffline?: (songs: Song[], releaseId: string) => void;
@@ -62,6 +64,10 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   onLanAuthRequired,
 }) => {
   const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
+  const queueSource = useMusicPlayerStore((s) => s.contextSource);
+  const currentEntry = useMusicPlayerStore((s) => s.currentEntry);
+  const playerStatus = useMusicPlayerStore((s) => s.status);
+  const setPlaying = useMusicPlayerStore((s) => s.setPlaying);
   const disableAnimations = useAppStore((s) => s.settings.disableAllAnimations);
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
   const dt = t.discovery;
@@ -225,16 +231,30 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   const totalDurationMs = allRows.reduce((sum, r) => sum + (r.song.duration_ms || 0), 0);
   const totalMin = totalDurationMs > 0 ? Math.round(totalDurationMs / 60000) : null;
 
+  const playable = visibleRows.map(({ song }) => song).filter((song) => song.available);
+  const playbackSource: MusicQueueContextSource = {
+    kind: 'album',
+    scope,
+    id: albumId,
+    title: detail.album.title,
+    selectionKey: JSON.stringify([scope, scope === 'remote' ? provider : null, albumId, playable.map(({ ref }) => [ref.provider, ref.id])]),
+  };
+  const releaseTrackIsCurrent = queueSource?.kind === playbackSource.kind
+    && queueSource.selectionKey === playbackSource.selectionKey
+    && playable.some(({ ref }) => ref.provider === currentEntry?.ref?.provider && ref.id === currentEntry?.ref?.id);
+  const isReleasePlaying = releaseTrackIsCurrent && playerStatus === 'playing';
   const handlePlayAll = () => {
-    const playable = visibleRows.map((r) => r.song).filter((s) => s.available);
-    if (playable[0]) onPlaySong(playable[0], playable);
+    if (releaseTrackIsCurrent && (playerStatus === 'paused' || playerStatus === 'playing')) {
+      setPlaying(!isReleasePlaying);
+      return;
+    }
+    if (playable[0]) onPlaySong(playable[0], playable, playbackSource);
   };
 
   const handleShuffle = () => {
-    const playable = visibleRows.map((r) => r.song).filter((s) => s.available);
     if (!playable.length) return;
     const shuffled = [...playable].sort(() => Math.random() - 0.5);
-    onPlaySong(shuffled[0], shuffled);
+    onPlaySong(shuffled[0], shuffled, playbackSource);
   };
 
   return (
@@ -282,6 +302,8 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
         }
         covers={detail.album.art?.path ? [detail.album.art.path] : []}
         playLabel={dt.menu.playNow}
+        pauseLabel={t.player.pause}
+        isPlaying={isReleasePlaying}
         backLabel={t.back}
         onBack={onBack}
         onPlay={handlePlayAll}
@@ -290,68 +312,110 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
           <>
             {/* Left primary controls */}
             <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={handlePlayAll}
-                disabled={visibleRows.length === 0}
-                aria-label={dt.menu.playNow}
-                className="w-13 h-13 sm:w-14 sm:h-14 rounded-full flex items-center justify-center bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] shadow-lg disabled:opacity-45 active:scale-95 transition-transform"
-              >
-                <Play size={22} fill="currentColor" className="ml-0.5" />
-              </button>
+              <span className="music-slot-wrap">
+                <MusicPlayButton
+                  onClick={handlePlayAll}
+                  disabled={!isReleasePlaying && !visibleRows.some(({ song }) => song.available)}
+                  aria-label={isReleasePlaying ? t.player.pause : dt.menu.playNow}
+                  aria-pressed={isReleasePlaying}
+                  className="w-11 h-11 disabled:opacity-45"
+                  iconSize={22}
+                />
+              </span>
 
-              <button
-                type="button"
-                onClick={handleShuffle}
-                disabled={visibleRows.length === 0}
-                aria-label={dt.shuffle}
-                className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
-              >
-                <Shuffle size={18} />
-              </button>
-
-              <button
-                type="button"
-                aria-pressed={isSaved}
-                aria-label={isSaved ? dt.savedInLibrary : dt.saveToLibrary}
-                onClick={() =>
-                  void toggleSaveAlbum({
-                    album_key: albumKey,
-                    ref: detail.album.ref.provider === 'device' ? null : detail.album.ref,
-                    release_id: localRelease?.release_id ?? null,
-                    title: detail.album.title,
-                    artist_display: detail.album.artists.map((a) => a.name).join(', '),
-                    year: detail.album.year,
-                    art: detail.album.art,
-                    cover_blob_key: null,
-                    saved_at: Date.now(),
-                  })
-                }
-                className={`min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center border transition-colors ${
-                  isSaved
-                    ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.2))] border-[var(--tl-accent-border,rgba(56,189,248,0.45))] text-[var(--music-accent-strong)]'
-                    : 'border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]'
-                }`}
-              >
-                {isSaved ? <Check size={18} /> : <Plus size={18} />}
-              </button>
-
-              {onSaveSongsOffline && downloadCandidates.length > 0 && !offlineOnly && (
+              <span className="music-slot-wrap">
                 <button
                   type="button"
-                  onClick={() => {
-                    if (downloadCandidates.length > 1) setConfirmBatchOpen(true);
-                    else onSaveSongsOffline(downloadCandidates, detail.album.ref.id);
-                  }}
-                  className="min-h-[44px] px-3.5 rounded-full text-xs font-bold border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5 hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
+                  onClick={handleShuffle}
+                  disabled={!visibleRows.some(({ song }) => song.available)}
+                  aria-label={dt.shuffle}
+                  className="music-tier1 w-11 h-11 rounded-full inline-flex items-center justify-center border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] disabled:opacity-45"
                 >
-                  <Download size={15} />
-                  <span>{dt.saveAllOffline}</span>
+                  <Shuffle size={18} />
                 </button>
-              )}
+              </span>
+
+              <span className="music-slot-wrap">
+                <MusicActionButton
+                  sound="save"
+                  icon={<Plus size={18} />}
+                  activeIcon={<Check size={18} />}
+                  aria-pressed={isSaved}
+                  aria-label={isSaved ? dt.savedInLibrary : dt.saveToLibrary}
+                  onClick={() =>
+                    void toggleSaveAlbum({
+                      album_key: albumKey,
+                      ref: detail.album.ref.provider === 'device' ? null : detail.album.ref,
+                      release_id: localRelease?.release_id ?? null,
+                      title: detail.album.title,
+                      artist_display: detail.album.artists.map((a) => a.name).join(', '),
+                      year: detail.album.year,
+                      art: detail.album.art,
+                      cover_blob_key: null,
+                      saved_at: Date.now(),
+                    })
+                  }
+                  className="w-11 h-11"
+                  shellClassName={
+                    isSaved
+                      ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.2))] border-[var(--tl-accent-border,rgba(56,189,248,0.45))] text-[var(--music-accent-strong)]'
+                      : 'border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]'
+                  }
+                />
+              </span>
+
+              <MusicActionMenu label={t.moreOptions} closeLabel={t.close} dragHandleLabel={t.sheet.dragHandle}>
+                {(close) => (
+                  <>
+                    {onSaveSongsOffline && downloadCandidates.length > 0 && !offlineOnly && (
+                      <MusicActionMenuItem onClick={() => {
+                        close();
+                        if (downloadCandidates.length > 1) setConfirmBatchOpen(true);
+                        else onSaveSongsOffline(downloadCandidates, detail.album.ref.id);
+                      }}>
+                        <Download size={15} />
+                        {dt.saveAllOffline}
+                      </MusicActionMenuItem>
+                    )}
+                    {detail.alternate_editions.length > 0 && (
+                      <label className="flex flex-col gap-1 px-3 py-1 text-xs font-semibold">
+                        {dt.otherVersions}
+                        <select
+                          value={detail.album.ref.id}
+                          onChange={(event) => {
+                            close();
+                            onNavigate({
+                              screen: 'album',
+                              provider: detail.album.ref.provider,
+                              id: event.target.value,
+                            });
+                          }}
+                          className="h-10 max-w-full px-3 rounded-full text-xs font-semibold leading-tight bg-[var(--tl-surface-elevated,#1e293b)] border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] text-[var(--tl-text-primary,#f1f5f9)]"
+                        >
+                          <option value={detail.album.ref.id}>
+                            {detail.album.edition_label || detail.album.title}
+                          </option>
+                          {detail.alternate_editions.map((edition) => (
+                            <option key={edition.ref.id} value={edition.ref.id}>
+                              {edition.edition_label || `${edition.title} (${edition.track_count ?? '?'})`}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    <MusicActionMenuItem onClick={() => {
+                      close();
+                      setDensity(density === 'comfortable' ? 'compact' : 'comfortable');
+                    }}>
+                      <List size={13} />
+                      {density === 'comfortable' ? dt.densityComfortable : dt.densityCompact}
+                    </MusicActionMenuItem>
+                  </>
+                )}
+              </MusicActionMenu>
             </div>
 
-            {/* Right controls: filter, downloaded-only, alternate editions, density */}
+            {/* Track filters */}
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center gap-1.5 h-9 px-2.5 rounded-full bg-[var(--tl-bg,#0b0f19)]/70 border border-[var(--tl-border,rgba(148,163,184,0.2))]">
                 <Search size={13} className="text-[var(--tl-text-secondary,#94a3b8)]" />
@@ -368,7 +432,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
                 type="button"
                 aria-pressed={onlyDownloaded}
                 onClick={() => setOnlyDownloaded((v) => !v)}
-                className={`min-h-[36px] px-3 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 border transition-colors ${
+                className={`music-tier1 h-9 px-3 rounded-full text-xs font-semibold inline-flex items-center justify-center leading-tight gap-1.5 border ${
                   onlyDownloaded
                     ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
                     : 'border-[var(--tl-border,rgba(148,163,184,0.2))] text-[var(--tl-text-secondary,#94a3b8)]'
@@ -376,39 +440,6 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
               >
                 <WifiOff size={12} />
                 {dt.onlyDownloaded}
-              </button>
-
-              {detail.alternate_editions.length > 0 && (
-                <select
-                  aria-label={dt.otherVersions}
-                  value={detail.album.ref.id}
-                  onChange={(e) =>
-                    onNavigate({
-                      screen: 'album',
-                      provider: detail.album.ref.provider,
-                      id: e.target.value,
-                    })
-                  }
-                  className="h-9 px-3 rounded-full text-xs font-semibold bg-[var(--tl-surface-elevated,#1e293b)] border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] text-[var(--tl-text-primary,#f1f5f9)]"
-                >
-                  <option value={detail.album.ref.id}>
-                    {detail.album.edition_label || detail.album.title}
-                  </option>
-                  {detail.alternate_editions.map((ed) => (
-                    <option key={ed.ref.id} value={ed.ref.id}>
-                      {ed.edition_label || `${ed.title} (${ed.track_count ?? '?'})`}
-                    </option>
-                  ))}
-                </select>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setDensity(density === 'comfortable' ? 'compact' : 'comfortable')}
-                className="hidden sm:inline-flex min-h-[36px] px-3 rounded-full text-xs font-semibold items-center gap-1.5 border border-[var(--tl-border,rgba(148,163,184,0.2))] text-[var(--tl-text-secondary,#cbd5e1)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
-              >
-                <List size={13} />
-                {density === 'comfortable' ? dt.densityComfortable : dt.densityCompact}
               </button>
             </div>
           </>
@@ -437,7 +468,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
           like: dt.menu.like,
           unlike: dt.menu.unlike,
         }}
-        onPlayRow={(row, all) => onPlaySong(row.song, all.map((r) => r.song))}
+        onPlayRow={(row, all) => onPlaySong(row.song, all.map((r) => r.song), playbackSource)}
         onToggleLike={onToggleLikeSong}
         onOpenMenu={onOpenSongMenu}
       />

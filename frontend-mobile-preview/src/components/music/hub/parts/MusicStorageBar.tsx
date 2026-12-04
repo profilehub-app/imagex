@@ -167,14 +167,14 @@ export const MusicStorageBar: React.FC = () => {
               type="button"
               disabled={busy}
               onClick={() => void handleRemoveAllOffline()}
-              className="min-h-[38px] px-3.5 rounded-xl text-xs font-bold bg-rose-500 text-white"
+              className="h-10 px-3.5 rounded-xl text-xs font-bold bg-rose-500 text-white"
             >
               {st.confirmRemoveOffline}
             </button>
             <button
               type="button"
               onClick={() => setConfirmClearOffline(false)}
-              className="min-h-[38px] px-3 rounded-xl text-xs font-semibold text-[var(--tl-text-secondary,#94a3b8)]"
+              className="h-10 px-3 rounded-xl text-xs font-semibold text-[var(--tl-text-secondary,#94a3b8)]"
             >
               {t.close}
             </button>

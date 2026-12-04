@@ -43,7 +43,7 @@ export const MusicQuickAccessGrid: React.FC<MusicQuickAccessGridProps> = ({
           <button
             type="button"
             onClick={() => onOpen(card)}
-            className="flex-1 min-w-0 h-full flex items-center gap-2.5 pr-12 md:pr-3 md:group-hover:pr-12 text-left transition-all focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-[var(--border-focus,#38bdf8)]"
+            className="flex-1 min-w-0 h-full flex items-center gap-2.5 pr-12 md:pr-3 md:group-hover:pr-12 text-left transition-all focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--border-focus,#38bdf8)]"
           >
             {card.kind === 'liked' ? (
               <div className="w-[52px] sm:w-14 h-full shrink-0 bg-gradient-to-br from-brand-500 to-purple-600 flex items-center justify-center text-white">
@@ -52,8 +52,8 @@ export const MusicQuickAccessGrid: React.FC<MusicQuickAccessGridProps> = ({
             ) : (
               <div className="w-[52px] sm:w-14 h-full shrink-0">
                 <MusicCoverMosaic
-                  covers={card.coverUrl ? [card.coverUrl] : []}
-                  alt={card.title}
+                  covers={[card.coverUrl, card.fallbackCoverUrl].filter((url): url is string => Boolean(url))}
+                  alt=""
                   sizeClass="w-full h-full"
                   roundedClass="rounded-none"
                   iconSize={18}

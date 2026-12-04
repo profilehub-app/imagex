@@ -336,7 +336,7 @@ export const MusicPlaylistSortMenu: React.FC<MusicPlaylistSortMenuProps> = ({
         }`}
       >
         <ArrowUpDown size={13} aria-hidden="true" className="shrink-0" />
-        <span className="leading-none whitespace-nowrap">{activeOption.label}</span>
+        <span className="leading-tight whitespace-nowrap">{activeOption.label}</span>
       </button>
 
       {/* Desktop anchored popover immediately after its trigger (avoids implicit aria-details) */}

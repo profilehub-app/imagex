@@ -118,7 +118,7 @@ export const MusicMatchReview: React.FC<MusicMatchReviewProps> = ({
                   aria-label={isPreviewing ? labels.stopPreview : labels.listenPreview}
                   className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center bg-[var(--tl-accent-soft,rgba(56,189,248,0.18))] text-[var(--music-accent-strong)] shrink-0"
                 >
-                  {isPreviewing ? <Square size={14} fill="currentColor" /> : <Play size={15} fill="currentColor" />}
+                  {isPreviewing ? <Square size={14} fill="currentColor" /> : <Play size={15} fill="currentColor" className="translate-x-[1px]" />}
                 </button>
 
                 <div className="min-w-0 flex-1">

@@ -67,7 +67,7 @@ export const MusicQuickPicksGrid: React.FC<MusicQuickPicksGridProps> = ({
           <button
             type="button"
             onClick={() => onPlayAll(songs)}
-            className="min-h-[36px] px-3.5 rounded-full text-xs font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors"
+            className="music-tier1 h-9 inline-flex items-center justify-center leading-tight px-3.5 rounded-full text-xs font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors"
           >
             {playAllLabel}
           </button>
@@ -76,7 +76,7 @@ export const MusicQuickPicksGrid: React.FC<MusicQuickPicksGridProps> = ({
               type="button"
               onClick={() => scrollCols(-1)}
               aria-label="Scroll left"
-              className="w-8 h-8 rounded-full flex items-center justify-center border border-[var(--tl-border,rgba(148,163,184,0.18))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+              className="music-tier1 w-9 h-9 rounded-full inline-flex items-center justify-center border border-[var(--tl-border,rgba(148,163,184,0.18))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
             >
               <ChevronLeft size={16} />
             </button>
@@ -84,7 +84,7 @@ export const MusicQuickPicksGrid: React.FC<MusicQuickPicksGridProps> = ({
               type="button"
               onClick={() => scrollCols(1)}
               aria-label="Scroll right"
-              className="w-8 h-8 rounded-full flex items-center justify-center border border-[var(--tl-border,rgba(148,163,184,0.18))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+              className="music-tier1 w-9 h-9 rounded-full inline-flex items-center justify-center border border-[var(--tl-border,rgba(148,163,184,0.18))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
             >
               <ChevronRight size={16} />
             </button>
@@ -130,7 +130,7 @@ export const MusicQuickPicksGrid: React.FC<MusicQuickPicksGridProps> = ({
                       iconSize={18}
                     />
                     <span className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition-opacity">
-                      <Play size={16} fill="currentColor" />
+                      <Play size={16} fill="currentColor" className="translate-x-[1px]" />
                     </span>
                   </button>
 

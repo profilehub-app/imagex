@@ -81,7 +81,7 @@ export class MusicCatalogApiError extends Error {
 
 let sessionGeneration = 0;
 const sessionRamCache = new Map<string, { value: unknown; expiresAt: number }>();
-const inflightRequests = new Map<string, Promise<unknown>>();
+const inflightRequests = new Map<string, { promise: Promise<unknown>; signal?: AbortSignal }>();
 let cachedDeviceId: string | null = null;
 
 export function getOrCreateMusicDeviceId(): string {
@@ -170,8 +170,8 @@ async function catalogGet<T>(
   }
 
   const existing = inflightRequests.get(cacheKey);
-  if (existing && !opts?.bypassCache) {
-    return existing as Promise<Result<T>>;
+  if (existing && !opts?.bypassCache && existing.signal === opts?.signal && !existing.signal?.aborted) {
+    return existing.promise as Promise<Result<T>>;
   }
 
   let promise!: Promise<Result<T>>;
@@ -202,6 +202,9 @@ async function catalogGet<T>(
       if (sessionGeneration !== startGen || isMusicCatalogCacheSafeModeLocked()) {
         throw new MusicCatalogApiError(403, 'music_unclassified_in_safe_mode');
       }
+      if (op === 'home' && data.issues?.some((issue) => issue.section === 'editorial_remote' && issue.retryable)) {
+        return data;
+      }
       sessionRamCache.set(cacheKey, { value: data, expiresAt: Date.now() + sessionTtlMs(op) });
       if (opts?.allowPersistentSnapshot !== false) {
         void writeCatalogSnapshot(cacheKey, op, data, hasCursor);
@@ -223,13 +226,13 @@ async function catalogGet<T>(
       }
       throw err;
     } finally {
-      if (inflightRequests.get(cacheKey) === promise) {
+      if (inflightRequests.get(cacheKey)?.promise === promise) {
         inflightRequests.delete(cacheKey);
       }
     }
   })();
 
-  inflightRequests.set(cacheKey, promise);
+  inflightRequests.set(cacheKey, { promise, signal: opts?.signal });
   return promise;
 }
 

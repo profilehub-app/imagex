@@ -7,6 +7,9 @@
  * - Shelves labeled "Visíveis apenas para você": Top Artists, Top Tracks (top 10), Your Playlists, Recent Artists
  */
 
+import { MusicBottomSheet } from '../parts/MusicBottomSheet';
+import { MusicActionMenu, MusicActionMenuItem } from '../parts/MusicActionMenu';
+import { MusicSafeImage } from '../parts/MusicSafeImage';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
@@ -215,13 +218,13 @@ export const MusicListeningProfile: React.FC<MusicListeningProfileProps> = ({
 
           <div className="pt-1 flex flex-wrap items-center justify-center sm:justify-start gap-2">
             {/* 7 / 30 / 90 days selector */}
-            <div className="inline-flex rounded-full p-0.5 bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border,rgba(148,163,184,0.2))]">
+            <div className="h-10 inline-flex items-stretch rounded-full p-0.5 bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border,rgba(148,163,184,0.2))]">
               {([7, 30, 90] as const).map((d) => (
                 <button
                   key={d}
                   type="button"
                   onClick={() => setDays(d)}
-                  className={`px-3 py-1 rounded-full text-xs font-mono font-bold transition-colors ${
+                  className={`music-tier1 px-3 rounded-full text-xs font-mono font-bold leading-tight border border-transparent inline-flex items-center justify-center ${
                     days === d
                       ? 'bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]'
                       : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-white'
@@ -235,60 +238,45 @@ export const MusicListeningProfile: React.FC<MusicListeningProfileProps> = ({
             <button
               type="button"
               onClick={() => onNavigate({ screen: 'recap' })}
-              className="min-h-[38px] px-4 rounded-full text-xs font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] inline-flex items-center gap-1.5 cute-press"
+              className="music-tier1 h-10 px-4 rounded-full text-xs font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] inline-flex items-center justify-center gap-1.5 leading-tight"
             >
               <Sparkles size={14} />
               {pt.viewRecap}
             </button>
 
-            <button
-              type="button"
-              onClick={() => onNavigate({ screen: 'history' })}
-              className="min-h-[38px] px-3.5 rounded-full text-xs font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5"
-            >
-              <Clock size={14} />
-              {t.nav.history}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => togglePrivateSession(6)}
-              aria-pressed={privateSessionActive}
-              className={`min-h-[38px] px-3.5 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 ${
-                privateSessionActive
-                  ? 'border-purple-400/50 bg-purple-500/20 text-purple-200'
-                  : 'border-[var(--tl-border-strong,rgba(148,163,184,0.25))] text-[var(--tl-text-secondary,#94a3b8)]'
-              }`}
-            >
-              <EyeOff size={14} />
-              {pt.privateSessionToggle}
-            </button>
-
-            {!confirmClear ? (
-              <button
-                type="button"
-                onClick={() => setConfirmClear(true)}
-                className="min-h-[38px] px-3 rounded-full text-xs font-semibold border border-rose-500/30 text-rose-400 inline-flex items-center gap-1"
-              >
-                <Trash2 size={13} />
-                {pt.clearHistory}
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  void clearHistoryAndEvents();
-                  setEvents([]);
-                  setConfirmClear(false);
-                }}
-                className="min-h-[38px] px-3.5 rounded-full text-xs font-bold bg-rose-500 text-white"
-              >
-                {pt.confirmClearHistory}
-              </button>
-            )}
+            <MusicActionMenu label={t.moreOptions} closeLabel={t.close} dragHandleLabel={t.sheet.dragHandle} className="h-10 w-10">
+              {(close) => (
+                <>
+                  <MusicActionMenuItem onClick={() => { close(); onNavigate({ screen: 'history' }); }}>
+                    <Clock size={14} /> {t.nav.history}
+                  </MusicActionMenuItem>
+                  <MusicActionMenuItem aria-pressed={privateSessionActive} onClick={() => togglePrivateSession(6)}>
+                    <EyeOff size={14} /> {pt.privateSessionToggle}
+                  </MusicActionMenuItem>
+                  <MusicActionMenuItem className="mt-1 border-t border-rose-500/30 text-rose-400" onClick={() => {
+                    close();
+                    setConfirmClear(true);
+                  }}>
+                    <Trash2 size={14} /> {pt.clearHistory}
+                  </MusicActionMenuItem>
+                </>
+              )}
+            </MusicActionMenu>
           </div>
         </div>
       </section>
+
+      <MusicBottomSheet open={confirmClear} onClose={() => setConfirmClear(false)} title={pt.clearHistory} closeLabel={t.close} dragHandleLabel={t.sheet.dragHandle}>
+        <div className="flex flex-wrap justify-end gap-2">
+          <MusicActionMenuItem onClick={() => setConfirmClear(false)}>{t.discovery.cancel}</MusicActionMenuItem>
+          <MusicActionMenuItem className="bg-rose-500 text-white hover:bg-rose-600" onClick={() => {
+            void clearHistoryAndEvents().then(() => {
+              setEvents([]);
+              setConfirmClear(false);
+            });
+          }}>{pt.confirmClearHistory}</MusicActionMenuItem>
+        </div>
+      </MusicBottomSheet>
 
       {/* Top Artists (Circular Portraits, "Visible only to you") */}
       <section className="space-y-3">
@@ -340,11 +328,14 @@ export const MusicListeningProfile: React.FC<MusicListeningProfileProps> = ({
                   {idx + 1}
                 </span>
                 <div className="w-10 h-10 rounded-lg overflow-hidden bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center shrink-0">
-                  {item.song.art?.path ? (
-                    <img src={item.song.art.path} alt={item.song.title} className="w-full h-full object-cover" />
-                  ) : (
-                    <Disc3 size={16} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-                  )}
+                  <MusicSafeImage
+                    src={item.song.art?.path ? item.song.art.path : null}
+                    alt={item.song.title}
+                    className="w-full h-full object-cover"
+                    fallback={(
+                      <Disc3 size={16} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                    )}
+                  />
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate">

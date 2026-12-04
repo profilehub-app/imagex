@@ -6,6 +6,7 @@
  */
 
 import React, { useState } from 'react';
+import { playMusicUiSound } from '../parts/musicLivingMotion';
 import { CheckCircle2, History } from 'lucide-react';
 import type { MusicRouteState } from '../../../../types/musicHub';
 import { useAppStore } from '../../../../store/useAppStore';
@@ -72,9 +73,21 @@ export const MusicImports: React.FC<MusicImportsProps> = ({
   const [lastPreviewUrl, setLastPreviewUrl] = useState(initialUrl);
 
   const handleRequestPreview = async (url: string) => {
-    setLoadingPreview(true);
     setErrorMsg(null);
     setPreview(null);
+    let source: URL;
+    try {
+      source = new URL(url);
+    } catch {
+      setErrorMsg(it.invalidImportLink);
+      return;
+    }
+    if (source.hostname === 'music.youtube.com' && source.pathname === '/' && !source.searchParams.get('list')) {
+      setErrorMsg(it.invalidImportLink);
+      return;
+    }
+
+    setLoadingPreview(true);
     setLastPreviewUrl(url);
     try {
       // Auto-detected public Podcast RSS feed -> index directly & open Podcast screen (Phase 7 / P1)
@@ -132,6 +145,8 @@ export const MusicImports: React.FC<MusicImportsProps> = ({
         onLanAuthRequired?.();
       } else if (msg.includes('403') || msg.includes('source_not_public')) {
         setErrorMsg(it.sourceNotPublic);
+      } else if (msg === 'invalid_import_url' || msg === 'invalid_spotify_link') {
+        setErrorMsg(it.invalidImportLink);
       } else {
         setErrorMsg(t.states.errorDesc);
       }
@@ -259,6 +274,7 @@ export const MusicImports: React.FC<MusicImportsProps> = ({
         updated_at: Date.now(),
       });
       setPreview(null);
+      playMusicUiSound('save', true);
     } catch {
       setErrorMsg(t.states.errorDesc);
     } finally {
@@ -270,6 +286,7 @@ export const MusicImports: React.FC<MusicImportsProps> = ({
     setErrorMsg(null);
     setLocalSuccessMsg(null);
     const list = Array.from(files);
+    let imported = false;
     for (const file of list) {
       const lower = file.name.toLowerCase();
       if (lower.endsWith('.m3u') || lower.endsWith('.m3u8') || lower.endsWith('.csv')) {
@@ -297,6 +314,7 @@ export const MusicImports: React.FC<MusicImportsProps> = ({
             await addToPlaylist(pl.playlist_id, recId, null);
           }
           setLocalSuccessMsg(it.parsedListSuccess.replace('{count}', String(parsed.rows.length)));
+          imported = true;
         } catch (err) {
           setErrorMsg(err instanceof Error ? err.message : t.states.errorDesc);
         }
@@ -328,6 +346,7 @@ export const MusicImports: React.FC<MusicImportsProps> = ({
             last_position_ms: 0,
             updated_at: Date.now(),
           });
+          playMusicUiSound('save', true);
           onNavigate({ screen: 'audiobook', id: track.id });
           return;
         } catch (err) {
@@ -335,6 +354,7 @@ export const MusicImports: React.FC<MusicImportsProps> = ({
         }
       }
     }
+    if (imported) playMusicUiSound('save', true);
   };
 
   const handleSelectReviewCandidate = async (
@@ -397,14 +417,14 @@ export const MusicImports: React.FC<MusicImportsProps> = ({
       />
 
       {localSuccessMsg && (
-        <div className="flex items-center gap-2.5 p-3.5 rounded-xl bg-emerald-500/12 border border-emerald-400/30 text-xs font-semibold text-emerald-200">
+        <div className="flex items-center gap-2.5 p-3.5 rounded-xl bg-emerald-500/[0.12] border border-emerald-400/30 text-xs font-semibold text-emerald-200">
           <CheckCircle2 size={16} className="shrink-0" />
           <span>{localSuccessMsg}</span>
         </div>
       )}
 
       {createdPlaylistId && activeJob && (
-        <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-emerald-500/12 border border-emerald-400/35">
+        <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-emerald-500/[0.12] border border-emerald-400/35">
           <div className="flex items-center gap-2.5 text-sm font-bold text-emerald-200 min-w-0">
             <CheckCircle2 size={18} className="shrink-0" />
             <span className="truncate">

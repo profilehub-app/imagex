@@ -147,7 +147,7 @@ export const MusicSearchBar: React.FC<MusicSearchBarProps> = ({
                 onStageChange(query.trim() ? 'results' : 'discovery');
               }}
               aria-label={backLabel}
-              className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
+              className="music-tier1 w-12 h-12 shrink-0 rounded-full inline-flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
             >
               <ArrowLeft size={20} />
             </button>

@@ -66,7 +66,7 @@ export const MusicSleepTimerMenu: React.FC<MusicSleepTimerMenuProps> = ({ open, 
       desktopPresentation="dialog"
       desktopMaxWidth={420}
     >
-      <div className="p-4 space-y-4">
+      <div className="space-y-4">
         {/* Active Countdown Banner */}
         {sleepTimerMode !== 'off' && (
           <div className="rounded-xl p-3 bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))] border border-[var(--tl-accent-border,rgba(56,189,248,0.4))] flex items-center justify-between gap-2">

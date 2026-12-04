@@ -190,7 +190,7 @@ export const MusicAddToPlaylistModal: React.FC<MusicAddToPlaylistModalProps> = (
 
         {/* Batch duplicate prompt (§5.6) */}
         {duplicateConflict && (
-          <div className="p-3 rounded-xl bg-amber-500/12 border border-amber-400/30 space-y-2.5">
+          <div className="p-3 rounded-xl bg-amber-500/[0.12] border border-amber-400/30 space-y-2.5">
             <p className="text-xs font-medium text-amber-200">
               {labels.batchDuplicatesPrompt.replace('{count}', String(duplicateConflict.count))}
             </p>

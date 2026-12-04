@@ -7,6 +7,7 @@
  * - TopResultBanner (exact unambiguous match) + "Featuring [Artist]" shelf + Mixed List with Type column & inline +/-
  */
 
+import { MusicActionButton, MusicLikeButton } from '../parts/MusicActionButton';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Clock, MoreHorizontal, Play, Plus, Trash2, X } from 'lucide-react';
 import {
@@ -509,30 +510,32 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
       {hasQuery && (
         <div className="space-y-5">
           {/* 7 Filter Chips + "Only in my library" toggle */}
-          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-            {FILTER_ORDER.map((flt) => {
-              const active = activeFilter === flt;
-              return (
-                <button
-                  key={flt}
-                  type="button"
-                  onClick={() => onNavigate({ ...route, screen: 'search', filter: flt }, { replace: true })}
-                  className={`min-h-[36px] px-3.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors ${
-                    active
-                      ? 'bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]'
-                      : 'bg-[var(--tl-surface-elevated,rgba(30,41,59,0.7))] text-[var(--tl-text-primary,#f1f5f9)] border border-[var(--tl-border,rgba(148,163,184,0.16))]'
-                  }`}
-                >
-                  {dt.filters[flt]}
-                </button>
-              );
-            })}
+          <div className="flex min-w-0 flex-col gap-2 lg:flex-row lg:items-center">
+            <div className="min-w-0 flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+              {FILTER_ORDER.map((flt) => {
+                const active = activeFilter === flt;
+                return (
+                  <button
+                    key={flt}
+                    type="button"
+                    onClick={() => onNavigate({ ...route, screen: 'search', filter: flt }, { replace: true })}
+                    className={`music-tier1 h-9 px-3.5 rounded-full text-xs font-semibold whitespace-nowrap border border-transparent inline-flex items-center justify-center leading-tight ${
+                      active
+                        ? 'bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]'
+                        : 'bg-[var(--tl-surface-elevated,rgba(30,41,59,0.7))] text-[var(--tl-text-primary,#f1f5f9)] border-[var(--tl-border,rgba(148,163,184,0.16))]'
+                    }`}
+                  >
+                    {dt.filters[flt]}
+                  </button>
+                );
+              })}
 
+            </div>
             <button
               type="button"
               aria-pressed={onlyLibrary}
               onClick={() => setOnlyLibrary((v) => !v)}
-              className={`ml-auto min-h-[36px] px-3.5 rounded-full text-xs font-semibold whitespace-nowrap border transition-colors ${
+              className={`music-tier1 h-9 self-start shrink-0 inline-flex items-center justify-center leading-tight px-3.5 rounded-full text-xs font-semibold whitespace-nowrap border transition-colors ${
                 onlyLibrary
                   ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.18))] text-[var(--music-accent-strong)] border-[var(--tl-accent-border,rgba(56,189,248,0.45))]'
                   : 'bg-transparent text-[var(--tl-text-secondary,#94a3b8)] border-[var(--tl-border,rgba(148,163,184,0.2))]'
@@ -583,8 +586,13 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
 
                     <div className="flex items-center gap-2 shrink-0">
                       {isArtist(topResult) && (
-                        <button
-                          type="button"
+                        <MusicActionButton
+                          sound="follow"
+                          icon={<Plus size={16} />}
+                          activeIcon={<Check size={16} />}
+                          iconSize={16}
+                          aria-pressed={Boolean(savedArtists[`${topResult.ref.provider}:${topResult.ref.id}`])}
+                          label={savedArtists[`${topResult.ref.provider}:${topResult.ref.id}`] ? dt.following : dt.follow}
                           onClick={() =>
                             void toggleFollowArtist({
                               artist_key: `${topResult.ref.provider}:${topResult.ref.id}`,
@@ -595,12 +603,11 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
                               followed_at: Date.now(),
                             })
                           }
-                          className="min-h-[40px] px-4 rounded-full text-xs font-bold border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]"
-                        >
-                          {savedArtists[`${topResult.ref.provider}:${topResult.ref.id}`]
-                            ? dt.following
-                            : dt.follow}
-                        </button>
+                          className="h-11 text-xs font-bold"
+                          shellClassName={savedArtists[`${topResult.ref.provider}:${topResult.ref.id}`]
+                            ? 'px-3 bg-[var(--tl-accent-soft)] text-[var(--music-accent-strong)]'
+                            : 'px-3 border-[var(--tl-border-strong)]'}
+                        />
                       )}
                       <button
                         type="button"
@@ -704,19 +711,16 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
 
                         {song && (
                           <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => onToggleLikeSong(item)}
-                              aria-pressed={liked}
-                              aria-label={liked ? dt.menu.unlike : dt.menu.like}
-                              className={`min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center border transition-colors ${
-                                liked
-                                  ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.2))] border-[var(--tl-accent-border,rgba(56,189,248,0.45))] text-[var(--music-accent-strong)]'
-                                  : 'border-[var(--tl-border,rgba(148,163,184,0.2))] text-[var(--tl-text-secondary,#94a3b8)]'
-                              }`}
-                            >
-                              {liked ? <Check size={14} /> : <Plus size={14} />}
-                            </button>
+                            <span className="music-slot-wrap">
+                              <MusicLikeButton
+                                onClick={() => onToggleLikeSong(item)}
+                                aria-pressed={liked}
+                                aria-label={liked ? dt.menu.unlike : dt.menu.like}
+                                className="w-9 h-9"
+                                iconSize={14}
+                                shellClassName={liked ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)]'}
+                              />
+                            </span>
                             <button
                               type="button"
                               onClick={() => onOpenSongMenu(item)}

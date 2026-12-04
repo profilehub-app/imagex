@@ -38,6 +38,7 @@ export interface HomeShortcutCard {
   title: string;
   subtitle: string | null;
   coverUrl: string | null;
+  fallbackCoverUrl?: string | null;
   coverBlobKey: string | null;
   entityId: string;
   scope: 'device' | 'remote';
@@ -179,10 +180,23 @@ function localSongFromRecording(
   };
 }
 
+function getSavedAlbumReleaseId(album: SavedAlbumRecord): string | null {
+  if (album.release_id) return album.release_id;
+  if (album.ref) return album.ref.provider === 'device' ? album.ref.id : null;
+  return album.album_key.startsWith('device:') ? album.album_key.slice('device:'.length) : album.album_key;
+}
+
 export function buildQuickAccessShortcuts(input: MusicHomeInput): HomeShortcutCard[] {
   const shortcuts: HomeShortcutCard[] = [];
   const seen = new Set<string>();
   const isPt = input.locale === 'pt-BR';
+  const savedArtwork = new Map<string, string>();
+  for (const album of input.savedAlbums) {
+    const releaseId = getSavedAlbumReleaseId(album);
+    if (releaseId && album.art?.path && !savedArtwork.has(releaseId)) {
+      savedArtwork.set(releaseId, album.art.path);
+    }
+  }
 
   const likedCount = Object.keys(input.likedTracks).length;
   if (likedCount > 0) {
@@ -205,12 +219,17 @@ export function buildQuickAccessShortcuts(input: MusicHomeInput): HomeShortcutCa
       const k = `${pin.kind}:${pin.entity_id}`;
       if (seen.has(k)) continue;
       seen.add(k);
+      const localCoverId = pin.kind === 'album' ? input.releases[pin.entity_id]?.cover_art?.cover_id : null;
+      const localCoverUrl = localCoverId
+        ? getCoverUrl(localCoverId)
+        : (pin.kind === 'album' ? savedArtwork.get(pin.entity_id) ?? null : null);
       shortcuts.push({
         id: `shortcut:${k}`,
         kind: pin.kind,
         title: pin.title,
         subtitle: pin.subtitle,
-        coverUrl: pin.art?.path ?? null,
+        coverUrl: pin.art?.path ?? localCoverUrl,
+        fallbackCoverUrl: pin.art?.path ? localCoverUrl : null,
         coverBlobKey: pin.cover_blob_key,
         entityId: pin.entity_id,
         scope: 'device',
@@ -246,7 +265,8 @@ export function buildQuickAccessShortcuts(input: MusicHomeInput): HomeShortcutCa
       kind: 'album',
       title: rel.album_title,
       subtitle: rel.album_artist,
-      coverUrl: rel.cover_art ? getCoverUrl(rel.cover_art.cover_id) : null,
+      coverUrl: rel.cover_art ? getCoverUrl(rel.cover_art.cover_id) : savedArtwork.get(rel.release_id) ?? null,
+      fallbackCoverUrl: rel.cover_art ? savedArtwork.get(rel.release_id) ?? null : null,
       coverBlobKey: null,
       entityId: rel.release_id,
       scope: 'device',
@@ -255,7 +275,13 @@ export function buildQuickAccessShortcuts(input: MusicHomeInput): HomeShortcutCa
 
   for (const alb of input.savedAlbums) {
     if (shortcuts.length >= 8) break;
-    const k = `album:${alb.album_key}`;
+    const releaseId = getSavedAlbumReleaseId(alb);
+    // The local release already has a shortcut, including when its saved record
+    // points to the matching album in a remote catalog.
+    if (releaseId && seen.has(`album:${releaseId}`)) continue;
+    const remoteRef = alb.ref?.provider !== 'device' ? alb.ref : null;
+    const entityId = remoteRef?.id ?? releaseId ?? alb.album_key;
+    const k = `album:${remoteRef ? `${remoteRef.provider}:${entityId}` : entityId}`;
     if (seen.has(k)) continue;
     seen.add(k);
     shortcuts.push({
@@ -265,9 +291,9 @@ export function buildQuickAccessShortcuts(input: MusicHomeInput): HomeShortcutCa
       subtitle: alb.artist_display,
       coverUrl: alb.art?.path ?? null,
       coverBlobKey: alb.cover_blob_key,
-      entityId: alb.ref?.id || alb.release_id || alb.album_key,
-      scope: alb.ref ? 'remote' : 'device',
-      provider: alb.ref?.provider,
+      entityId,
+      scope: remoteRef ? 'remote' : 'device',
+      provider: remoteRef?.provider,
     });
   }
 

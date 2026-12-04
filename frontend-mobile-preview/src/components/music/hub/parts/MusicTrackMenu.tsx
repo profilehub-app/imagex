@@ -6,6 +6,8 @@
 
 import React from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Disc3,
   Download,
   ExternalLink,
@@ -41,12 +43,19 @@ export interface MusicTrackMenuLabels {
   dragHandle: string;
 }
 
+export interface MusicPlaylistTrackActions {
+  moveUp: { label: string; run?: () => void };
+  moveDown: { label: string; run?: () => void };
+  remove: { label: string; run: () => void };
+}
+
 export interface MusicTrackMenuProps {
   song: Song | null;
   open: boolean;
   isLiked: boolean;
   isOffline: boolean;
   labels: MusicTrackMenuLabels;
+  playlistActions?: MusicPlaylistTrackActions;
   onClose: () => void;
   onPlayNow: (song: Song) => void;
   onPlayNext?: (song: Song) => void;
@@ -68,6 +77,7 @@ export const MusicTrackMenu: React.FC<MusicTrackMenuProps> = ({
   isLiked,
   isOffline,
   labels,
+  playlistActions,
   onClose,
   onPlayNow,
   onPlayNext,
@@ -204,6 +214,17 @@ export const MusicTrackMenu: React.FC<MusicTrackMenuProps> = ({
       icon: <Share2 size={17} />,
       onClick: () => run(onShare),
     });
+  }
+
+  if (playlistActions) {
+    rows.push(
+      { id: 'playlist-up', label: playlistActions.moveUp.label, icon: <ArrowUp size={17} />,
+        onClick: () => run(playlistActions.moveUp.run), disabled: !playlistActions.moveUp.run },
+      { id: 'playlist-down', label: playlistActions.moveDown.label, icon: <ArrowDown size={17} />,
+        onClick: () => run(playlistActions.moveDown.run), disabled: !playlistActions.moveDown.run },
+      { id: 'playlist-remove', label: playlistActions.remove.label, icon: <Trash2 size={17} />,
+        onClick: () => run(playlistActions.remove.run), danger: true },
+    );
   }
 
   return (

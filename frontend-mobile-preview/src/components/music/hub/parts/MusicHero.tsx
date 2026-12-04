@@ -5,9 +5,10 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Play } from 'lucide-react';
+import { ArrowLeft, Pause, Play } from 'lucide-react';
 import { extractDominantColors, extractSpatialDualColors } from '../../../../services/colorExtractor';
 import { MusicCoverMosaic } from './MusicCoverMosaic';
+import { MusicSafeImage } from './MusicSafeImage';
 
 export interface MusicHeroProps {
   eyebrow: string;
@@ -18,6 +19,8 @@ export interface MusicHeroProps {
   circularArt?: boolean;
   bannerUrl?: string | null;
   playLabel?: string;
+  pauseLabel?: string;
+  isPlaying?: boolean;
   backLabel?: string;
   onPlay?: () => void;
   onBack?: () => void;
@@ -34,6 +37,8 @@ export const MusicHero: React.FC<MusicHeroProps> = ({
   circularArt = false,
   bannerUrl = null,
   playLabel = 'Play',
+  pauseLabel = 'Pause',
+  isPlaying = false,
   backLabel = 'Back',
   onPlay,
   onBack,
@@ -119,7 +124,7 @@ export const MusicHero: React.FC<MusicHeroProps> = ({
               type="button"
               onClick={onBack}
               aria-label={backLabel}
-              className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-white/10 shrink-0"
+              className="music-tier1 w-9 h-9 rounded-full inline-flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-white/10 shrink-0"
             >
               <ArrowLeft size={18} />
             </button>
@@ -128,10 +133,24 @@ export const MusicHero: React.FC<MusicHeroProps> = ({
             <button
               type="button"
               onClick={onPlay}
-              aria-label={playLabel}
-              className="w-9 h-9 rounded-full flex items-center justify-center bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] shadow-md shrink-0 active:scale-95 transition-transform"
+              aria-label={isPlaying ? pauseLabel : playLabel}
+              aria-pressed={isPlaying}
+              className="music-btn-3d w-9 h-9 shrink-0"
             >
-              <Play size={16} fill="currentColor" className="ml-0.5" />
+              <span className="music-btn-shell is-primary rounded-full bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]">
+                <span className="music-btn-face-3d">
+                  <span className="music-btn-icon-upright">
+                    <span className="music-morph-box w-4 h-4">
+                      <span className="music-morph-layer" data-on={String(!isPlaying)}>
+                        <Play size={16} fill="currentColor" className="ml-0.5" />
+                      </span>
+                      <span className="music-morph-layer is-ccw" data-on={String(isPlaying)}>
+                        <Pause size={16} fill="currentColor" />
+                      </span>
+                    </span>
+                  </span>
+                </span>
+              </span>
             </button>
           )}
           <span className="text-sm sm:text-base font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate">
@@ -140,23 +159,32 @@ export const MusicHero: React.FC<MusicHeroProps> = ({
         </div>
       )}
 
-      {/* Full-Width Atmospheric Hero */}
+      {/* Full-Width Atmospheric Hero (overflow-hidden isolated to backdrop so hero dropdowns never clip!) */}
       <section
         ref={heroRef}
-        className="relative -mx-3 sm:-mx-6 -mt-3 sm:-mt-5 px-4 sm:px-6 pt-5 pb-6 rounded-t-2xl overflow-hidden"
-        style={{ background: heroGradient }}
+        className="relative -mx-3 sm:-mx-6 -mt-3 sm:-mt-5 px-4 sm:px-6 pt-5 pb-6 rounded-t-2xl"
       >
-        {bannerUrl && (
-          <img
-            src={bannerUrl}
-            alt=""
-            aria-hidden="true"
-            className="absolute inset-0 w-full h-full object-cover opacity-25 pointer-events-none select-none"
-          />
-        )}
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 rounded-t-2xl overflow-hidden pointer-events-none select-none"
+          style={{ background: heroGradient }}
+        >
+          {bannerUrl && (
+            <MusicSafeImage
+              src={bannerUrl}
+              alt=""
+              fallbackKind="none"
+              className="absolute inset-0 w-full h-full object-cover opacity-25 pointer-events-none select-none"
+            />
+          )}
+        </div>
 
         <div className="relative z-10 flex flex-col sm:flex-row items-center sm:items-end gap-5">
-          <div className="w-[180px] sm:w-[216px] lg:w-[232px] shrink-0 shadow-2xl rounded-xl">
+          <div
+            className={`w-[180px] sm:w-[216px] lg:w-[232px] shrink-0 shadow-2xl ${
+              circularArt ? 'rounded-full' : 'rounded-xl'
+            }`}
+          >
             <MusicCoverMosaic
               covers={covers}
               alt={title}

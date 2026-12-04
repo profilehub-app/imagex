@@ -8,16 +8,19 @@
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Bell, Heart, Play, Radio, Shuffle } from 'lucide-react';
+import { Bell, BellOff, Check, Heart, Plus, Radio, Shuffle } from 'lucide-react';
 import type { ArtistDetail, Item, Song } from '../../../../types/musicCatalog';
-import type { MusicRouteState } from '../../../../types/musicHub';
+import type { MusicQueueContextSource, MusicRouteState } from '../../../../types/musicHub';
 import { useAppStore } from '../../../../store/useAppStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
+import { useMusicPlayerStore } from '../../../../store/useMusicPlayerStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
 import { translations } from '../../../../i18n/translations';
 import { getCatalogArtist, MusicCatalogApiError } from '../../../../services/musicCatalogApi';
 import { getCoverUrl } from '../../../../services/musicApi';
 import { MusicHero } from '../parts/MusicHero';
+import { MusicActionButton, MusicPlayButton } from '../parts/MusicActionButton';
+import { MusicActionMenu, MusicActionMenuItem } from '../parts/MusicActionMenu';
 import { MusicShelf } from '../parts/MusicShelf';
 import { MusicTrackList, type TrackListRow } from '../parts/MusicTrackList';
 import { MusicScreenState } from '../parts/MusicScreenState';
@@ -29,7 +32,7 @@ export interface MusicArtistProps {
   isOfflineShell?: boolean;
   onNavigate: (next: MusicRouteState) => void;
   onBack: () => void;
-  onPlaySong: (song: Song, queue?: Song[]) => void;
+  onPlaySong: (song: Song, queue?: Song[], source?: MusicQueueContextSource) => void;
   onToggleLikeSong: (song: Song) => void;
   onOpenSongMenu: (song: Song) => void;
   onAtmosphericColor?: (hex: string | null) => void;
@@ -62,6 +65,11 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
   const currentRecordingId = useMusicStore((s) => s.currentRecordingId);
   const isPlaying = useMusicStore((s) => s.isPlaying);
   const toggleFollowArtist = useMusicStore((s) => s.toggleFollowArtist);
+  const toggleArtistNotifications = useMusicStore((s) => s.toggleArtistNotifications);
+  const queueSource = useMusicPlayerStore((s) => s.contextSource);
+  const currentEntry = useMusicPlayerStore((s) => s.currentEntry);
+  const playerStatus = useMusicPlayerStore((s) => s.status);
+  const setPlaying = useMusicPlayerStore((s) => s.setPlaying);
 
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
   const density = useMusicPreferencesStore((s) => s.tracklistDensity);
@@ -191,7 +199,7 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
   const handleShuffle = () => {
     if (!topSongs.length) return;
     const shuffled = [...topSongs].sort(() => Math.random() - 0.5);
-    onPlaySong(shuffled[0], shuffled);
+    onPlaySong(shuffled[0], shuffled, playbackSource);
   };
 
   const handleOpenEntity = (item: Item) => {
@@ -203,6 +211,31 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
     }
   };
 
+  const playbackSource: MusicQueueContextSource = {
+    kind: 'artist',
+    scope,
+    id: artistId,
+    title: artistName,
+    selectionKey: JSON.stringify([scope, scope === 'remote' ? provider : null, artistId, topSongs.map(({ ref }) => [ref.provider, ref.id])]),
+  };
+  const artistTrackIsCurrent = queueSource?.kind === playbackSource.kind
+    && queueSource.selectionKey === playbackSource.selectionKey
+    && topSongs.some(({ ref }) => ref.provider === currentEntry?.ref?.provider && ref.id === currentEntry?.ref?.id);
+  const isArtistPlaying = artistTrackIsCurrent && playerStatus === 'playing';
+  const artistRecord = {
+    artist_key: artistKey,
+    ref: remoteDetail?.artist.ref ?? null,
+    name: artistName,
+    art: remoteDetail?.artist.art ?? null,
+    notify_releases: savedArtist?.notify_releases ?? false,
+    followed_at: savedArtist?.followed_at ?? Date.now(),
+  };
+  const handlePlayArtist = () => {
+    if (artistTrackIsCurrent && (playerStatus === 'playing' || playerStatus === 'paused')) {
+      setPlaying(!isArtistPlaying);
+    } else if (topSongs[0]) onPlaySong(topSongs[0], topSongs, playbackSource);
+  };
+
   return (
     <div className="space-y-6 pb-6">
       <MusicHero
@@ -212,81 +245,64 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
         bannerUrl={remoteDetail?.banner?.path ?? null}
         circularArt
         playLabel={dt.menu.playNow}
+        pauseLabel={t.player.pause}
+        isPlaying={isArtistPlaying}
         backLabel={t.back}
         onBack={onBack}
-        onPlay={() => topSongs[0] && onPlaySong(topSongs[0], topSongs)}
+        onPlay={topSongs.length ? handlePlayArtist : undefined}
         onAtmosphericColor={onAtmosphericColor}
         actions={
           <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              disabled={topSongs.length === 0}
-              onClick={() => topSongs[0] && onPlaySong(topSongs[0], topSongs)}
-              className="w-13 h-13 sm:w-14 sm:h-14 rounded-full flex items-center justify-center bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] shadow-lg disabled:opacity-45 active:scale-95 transition-transform"
-              aria-label={dt.menu.playNow}
-            >
-              <Play size={22} fill="currentColor" className="ml-0.5" />
-            </button>
-
-            <button
-              type="button"
-              disabled={topSongs.length === 0}
-              onClick={handleShuffle}
-              className="min-h-[44px] px-4 rounded-full text-xs font-bold border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5 disabled:opacity-45"
-            >
-              <Shuffle size={15} />
-              {dt.shuffle}
-            </button>
-
-            <button
-              type="button"
-              disabled={topSongs.length === 0}
-              onClick={() => topSongs[0] && onPlaySong(topSongs[0], topSongs)}
-              className="min-h-[44px] px-4 rounded-full text-xs font-bold border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5 disabled:opacity-45"
-            >
-              <Radio size={15} />
-              {dt.startRadio}
-            </button>
-
-            <button
-              type="button"
-              aria-pressed={Boolean(savedArtist)}
-              onClick={() =>
-                void toggleFollowArtist({
-                  artist_key: artistKey,
-                  ref: remoteDetail?.artist.ref ?? null,
-                  name: artistName,
-                  art: remoteDetail?.artist.art ?? null,
-                  notify_releases: savedArtist?.notify_releases ?? false,
-                  followed_at: Date.now(),
-                })
-              }
-              className={`min-h-[44px] px-4 rounded-full text-xs font-bold border transition-colors ${
+            <span className="music-slot-wrap">
+              <MusicPlayButton
+                disabled={topSongs.length === 0}
+                onClick={handlePlayArtist}
+                className="w-11 h-11 disabled:opacity-45"
+                aria-label={isArtistPlaying ? t.player.pause : dt.menu.playNow}
+                aria-pressed={isArtistPlaying}
+                iconSize={22}
+              />
+            </span>
+            <span className="music-slot-wrap">
+              <MusicActionButton
+                aria-pressed={Boolean(savedArtist)}
+              sound="follow"
+              icon={<Plus size={16} />}
+              activeIcon={<Check size={16} />}
+              iconSize={16}
+              label={savedArtist ? dt.following : dt.follow}
+              onClick={() => void toggleFollowArtist(artistRecord)}
+              className="h-11 text-xs font-bold"
+              shellClassName={`px-4 ${
                 savedArtist
                   ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.18))] border-[var(--tl-accent-border,rgba(56,189,248,0.45))] text-[var(--music-accent-strong)]'
                   : 'border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]'
               }`}
-            >
-              {savedArtist ? dt.following : dt.follow}
-            </button>
-
-            <button
-              type="button"
-              aria-label={t.topBar.notifications}
-              onClick={() =>
-                void toggleFollowArtist({
-                  artist_key: artistKey,
-                  ref: remoteDetail?.artist.ref ?? null,
-                  name: artistName,
-                  art: remoteDetail?.artist.art ?? null,
-                  notify_releases: !(savedArtist?.notify_releases ?? false),
-                  followed_at: Date.now(),
-                })
-              }
-              className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-secondary,#cbd5e1)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
-            >
-              <Bell size={16} />
-            </button>
+            />
+            </span>
+            <MusicActionMenu label={t.moreOptions} closeLabel={t.close} dragHandleLabel={t.sheet.dragHandle}>
+              {(close) => (
+                <>
+                  <MusicActionMenuItem disabled={!topSongs.length} onClick={() => { close(); handleShuffle(); }}>
+                    <Shuffle size={16} /> {dt.shuffle}
+                  </MusicActionMenuItem>
+                  <MusicActionMenuItem disabled={!topSongs.length} onClick={() => { close(); if (topSongs[0]) onPlaySong(topSongs[0], topSongs); }}>
+                    <Radio size={16} /> {dt.startRadio}
+                  </MusicActionMenuItem>
+                  <MusicActionButton
+                    sound="bell"
+                    aria-pressed={Boolean(savedArtist?.notify_releases)}
+                    onClick={() => void toggleArtistNotifications(artistRecord)}
+                    icon={<BellOff size={16} />}
+                    activeIcon={<Bell size={16} />}
+                    iconSize={16}
+                    label={t.topBar.notifications}
+                    className="h-10 self-start disabled:opacity-45"
+                    shellClassName={savedArtist?.notify_releases ? 'px-3 text-amber-300' : 'px-3'}
+                  />
+                </>
+              )}
+            </MusicActionMenu>
           </div>
         }
       />

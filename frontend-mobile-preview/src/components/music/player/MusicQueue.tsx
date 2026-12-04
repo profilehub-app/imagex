@@ -7,6 +7,9 @@
  * - "Salvar fila como playlist" CTA + sub-tab switcher to "Histórico" (`sessionHistory`)
  */
 
+import { MusicActionButton } from '../hub/parts/MusicActionButton';
+import { MusicToggleSwitch } from '../hub/parts/MusicToggleSwitch';
+import { MusicSafeImage } from '../hub/parts/MusicSafeImage';
 import React, { useState } from 'react';
 import {
   Disc3,
@@ -109,11 +112,14 @@ export const MusicQueue: React.FC<MusicQueueProps> = ({ onShowUndoToast, onSaved
     >
       <button type="button" onClick={onClick} className="flex-1 min-w-0 flex items-center gap-2.5 text-left">
         <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
-          {entry.art?.path ? (
-            <img src={entry.art.path} alt={entry.title} className="w-full h-full object-cover" />
-          ) : (
-            <Disc3 size={16} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-          )}
+          <MusicSafeImage
+            src={entry.art?.path ? entry.art.path : null}
+            alt={entry.title}
+            className="w-full h-full object-cover"
+            fallback={(
+              <Disc3 size={16} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+            )}
+          />
         </div>
         <div className="min-w-0 flex-1">
           <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
@@ -148,11 +154,11 @@ export const MusicQueue: React.FC<MusicQueueProps> = ({ onShowUndoToast, onSaved
     <div className="space-y-4">
       {/* Sub-tabs: Queue vs History + Save Queue as Playlist */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
-        <div className="inline-flex rounded-full p-0.5 bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]">
+        <div className="h-9 inline-flex items-stretch rounded-full p-0.5 bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]">
           <button
             type="button"
             onClick={() => setTab('queue')}
-            className={`px-3 py-1.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+            className={`music-tier1 px-3 rounded-full text-xs font-bold inline-flex items-center justify-center leading-tight gap-1.5 ${
               tab === 'queue'
                 ? 'bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]'
                 : 'text-[var(--tl-text-secondary,#94a3b8)]'
@@ -164,7 +170,7 @@ export const MusicQueue: React.FC<MusicQueueProps> = ({ onShowUndoToast, onSaved
           <button
             type="button"
             onClick={() => setTab('history')}
-            className={`px-3 py-1.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+            className={`music-tier1 px-3 rounded-full text-xs font-bold inline-flex items-center justify-center leading-tight gap-1.5 ${
               tab === 'history'
                 ? 'bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]'
                 : 'text-[var(--tl-text-secondary,#94a3b8)]'
@@ -176,15 +182,16 @@ export const MusicQueue: React.FC<MusicQueueProps> = ({ onShowUndoToast, onSaved
         </div>
 
         {tab === 'queue' && (currentEntry || userQueue.length > 0 || contextQueue.length > 0) && (
-          <button
-            type="button"
+          <MusicActionButton
+            busy={savingPlaylist}
             disabled={savingPlaylist}
             onClick={() => void handleSaveQueueAsPlaylist()}
-            className="min-h-[34px] px-3 rounded-full text-xs font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] inline-flex items-center gap-1.5 disabled:opacity-50"
-          >
-            <ListPlus size={13} />
-            {qt.saveQueueAsPlaylist}
-          </button>
+            icon={<ListPlus size={14} />}
+            iconSize={14}
+            label={qt.saveQueueAsPlaylist}
+            className="h-9 text-xs font-semibold disabled:opacity-50"
+            shellClassName="px-3 border-[var(--tl-border-strong,rgba(148,163,184,0.24))]"
+          />
         )}
       </div>
 
@@ -198,11 +205,14 @@ export const MusicQueue: React.FC<MusicQueueProps> = ({ onShowUndoToast, onSaved
               </h3>
               <div className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl bg-[var(--tl-accent-soft,rgba(56,189,248,0.14))] border border-[var(--tl-accent-border,rgba(56,189,248,0.35))]">
                 <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
-                  {currentEntry.art?.path ? (
-                    <img src={currentEntry.art.path} alt={currentEntry.title} className="w-full h-full object-cover" />
-                  ) : (
-                    <Play size={14} className="text-[var(--music-accent-strong)]" />
-                  )}
+                  <MusicSafeImage
+                    src={currentEntry.art?.path ? currentEntry.art.path : null}
+                    alt={currentEntry.title}
+                    className="w-full h-full object-cover"
+                    fallback={(
+                      <Play size={14} className="text-[var(--music-accent-strong)]" />
+                    )}
+                  />
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate">
@@ -264,11 +274,9 @@ export const MusicQueue: React.FC<MusicQueueProps> = ({ onShowUndoToast, onSaved
                 </h3>
               </div>
               <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-semibold text-[var(--tl-text-primary,#f1f5f9)]">
-                <input
-                  type="checkbox"
+                <MusicToggleSwitch
                   checked={autoplayEnabled}
-                  onChange={(e) => setAutoplayEnabled(e.target.checked)}
-                  className="accent-[var(--tl-accent,#38bdf8)]"
+                  onChange={(checked) => setAutoplayEnabled(checked)}
                 />
                 {qt.autoplayToggle}
               </label>
@@ -290,7 +298,7 @@ export const MusicQueue: React.FC<MusicQueueProps> = ({ onShowUndoToast, onSaved
             </p>
           ) : (
             sessionHistory.map((entry) =>
-              renderRow(entry, 'history', () => playEntries([entry], 0, contextSource)),
+              renderRow(entry, 'history', () => playEntries([entry], 0)),
             )
           )}
         </div>

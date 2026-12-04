@@ -11,21 +11,19 @@
  * - Stall watchdog non-blocking banner (`>10s` stall) with Retry / Offline Copy / Skip
  */
 
+import { MusicPlayButton, MusicLikeButton } from '../hub/parts/MusicActionButton';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Car,
   ChevronUp,
-  Heart,
   Info,
   Laptop2,
   ListMusic,
   Maximize2,
   Mic2,
   MoreHorizontal,
-  Pause,
   PictureInPicture2,
-  Play,
   Radio,
   SkipForward,
   SlidersHorizontal,
@@ -431,27 +429,23 @@ export const MusicPlayerBar: React.FC = () => {
 
           {/* [♡ 44px] visible at >= 360px (hidden on 320-359px ultra-compact, Plan 3 §3.3) */}
           {!isSpoken && (
-            <button
-              type="button"
+            <MusicLikeButton
               onClick={handleToggleLike}
               aria-pressed={isLiked}
               aria-label={isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}
-              className={`hidden min-[360px]:flex min-w-[44px] min-h-[44px] rounded-full items-center justify-center shrink-0 transition-colors ${
-                isLiked ? 'text-rose-400 heart-pop' : 'text-[var(--tl-text-secondary,#94a3b8)]'
-              }`}
-            >
-              <Heart size={18} fill={isLiked ? 'currentColor' : 'none'} />
-            </button>
+              iconSize={18}
+              className="w-11 h-11 !hidden min-[360px]:!inline-flex"
+              shellClassName={isLiked ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)]'}
+            />
           )}
 
-          <button
-            type="button"
+          <MusicPlayButton
             onClick={() => setPlaying(!isPlaying)}
             aria-label={isPlaying ? pt.pause : pt.play}
-            className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] shrink-0 cute-press"
-          >
-            {isPlaying ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" />}
-          </button>
+            className="w-11 h-11"
+            iconSize={20}
+            aria-pressed={isPlaying}
+          />
 
           <button
             type="button"
@@ -462,7 +456,7 @@ export const MusicPlayerBar: React.FC = () => {
             }}
             aria-label={labT.closePlayer}
             title={labT.closePlayer}
-            className="min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-rose-400 shrink-0 transition-colors"
+            className="w-11 h-11 rounded-full inline-flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-rose-400 shrink-0 transition-colors"
           >
             <X size={16} />
           </button>
@@ -478,7 +472,7 @@ export const MusicPlayerBar: React.FC = () => {
       </div>
 
       {/* DESKTOP FLOATING DOCK (>= 640px, 78px, balanced 3-zone Spotify layout + Dismiss ×) */}
-      <div className="pointer-events-auto hidden sm:grid grid-cols-[minmax(220px,1fr)_minmax(300px,1.5fr)_minmax(220px,1fr)] items-center gap-4 h-[78px] mx-3 mb-2 px-4 rounded-2xl bg-[var(--tl-surface-elevated,#111827)]/95 backdrop-blur-2xl border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] shadow-[0_14px_38px_rgba(0,0,0,0.55)]">
+      <div className="pointer-events-auto hidden sm:grid grid-cols-[minmax(0,1fr)_minmax(250px,1.5fr)_minmax(0,1fr)] items-center gap-4 h-[78px] mx-3 mb-2 px-4 rounded-2xl bg-[var(--tl-surface-elevated,#111827)]/95 backdrop-blur-2xl border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] shadow-[0_14px_38px_rgba(0,0,0,0.55)]">
         {/* Left: Cover + Title/Artist + adjacent Like heart */}
         <div className="flex items-center gap-3 min-w-0">
           <button
@@ -524,19 +518,14 @@ export const MusicPlayerBar: React.FC = () => {
           </div>
 
           {!isSpoken && (
-            <button
-              type="button"
+            <MusicLikeButton
               onClick={handleToggleLike}
               aria-pressed={isLiked}
               aria-label={isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}
-              className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-all hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] ${
-                isLiked
-                  ? 'text-rose-400 heart-pop'
-                  : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
-              }`}
-            >
-              <Heart size={17} fill={isLiked ? 'currentColor' : 'none'} />
-            </button>
+              iconSize={17}
+              className="w-10 h-10"
+              shellClassName={isLiked ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)]'}
+            />
           )}
         </div>
 

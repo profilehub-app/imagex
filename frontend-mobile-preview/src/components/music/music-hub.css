@@ -53,6 +53,7 @@
   min-height: 0;
   width: 100%;
   position: relative;
+  isolation: isolate;
   overflow: hidden;
 }
 
@@ -129,6 +130,7 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
     background: var(--tl-bg, var(--bg-main, #0b0f19));
     border-bottom: 1px solid var(--tl-border, rgba(148, 163, 184, 0.14));
     flex-shrink: 0;
+    position: relative;
     z-index: 10;
   }
 
@@ -308,8 +310,11 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
   display: none;
 }
 
-/* Keep pill <select> labels centered vertically across Desktop and Mobile */
-.music-hub select {
+/* Keep pill <select> labels centered vertically across Desktop, Mobile, Sheets and Player */
+.music-hub select,
+.music-sheet-dialog select,
+.music-player select {
+  min-height: 2.25rem;
   line-height: 1.25;
   padding-top: 0;
   padding-bottom: 0;
@@ -486,7 +491,8 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
 }
 
 .music-player .heart-pop,
-.music-hub .heart-pop {
+.music-hub .heart-pop,
+.music-btn-icon-upright.heart-pop {
   animation: music-heart-pop 340ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
@@ -526,5 +532,399 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
   .music-play-fab:hover,
   .music-card-play-btn:hover {
     transform: scale(1.07);
+  }
+}
+
+/* ============================================================================
+ * IMAGEX "Híbrida Viva" Motion Architecture (AGENTS.md §4)
+ * - Tier 1 (.music-tier1): calm structural controls (160ms hover, 12° press)
+ * - Tier 2 (.music-btn-3d > .music-btn-shell): stationary hitbox, 3.5px 3D
+ *   relief + recessed socket, 0.0° upright spring hover, 22° projective press
+ * - Dual-layer SVG cross-morph (.music-morph-box / .music-morph-layer)
+ * - Neighbor ecosystem (.music-slot-wrap + contagious aura & blush)
+ * ============================================================================ */
+
+.music-slot-wrap {
+  display: inline-flex;
+  align-items: center;
+  transform-origin: center bottom;
+  will-change: transform;
+}
+
+/* Tier 1 — Calm Structural Controls (tabs, menus, filters, overflow •••) */
+.music-tier1 {
+  translate: 0px 0px;
+  scale: 1;
+  transform: rotateX(0deg) translateZ(0px);
+  transform-origin: center 84%;
+  transition:
+    background-color 140ms ease-out,
+    border-color 140ms ease-out,
+    color 140ms ease-out,
+    box-shadow 160ms ease-out,
+    translate 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    scale 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (hover: hover) {
+  .music-tier1:not(:disabled):hover {
+    translate: 0px -1px;
+    scale: 1.02;
+  }
+}
+
+.music-tier1:not(:disabled):active {
+  translate: 0px 0.5px;
+  scale: 1;
+  transform: perspective(320px) rotateX(12deg) translateZ(-1.5px);
+  transition-duration: 100ms;
+  transition-timing-function: ease-out;
+}
+
+/* Tier 2 — Stationary Hitbox + Sculpted 3D Relief + 22° Projective Press */
+.music-btn-3d {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  perspective: 320px;
+  perspective-origin: 50% 50%;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+}
+
+.music-btn-3d::before {
+  content: '';
+  position: absolute;
+  inset: 1px -1px -3.5px -1px;
+  border-radius: 9999px;
+  pointer-events: none;
+  background: rgba(2, 6, 23, 0.38);
+  box-shadow:
+    inset 0 2px 5px rgba(0, 0, 0, 0.62),
+    0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.music-btn-3d:focus-visible {
+  outline: none;
+}
+
+.music-btn-3d:focus-visible > .music-btn-shell {
+  outline: 2px solid var(--tl-accent, #38bdf8);
+  outline-offset: 2px;
+}
+
+.music-btn-shell {
+  --music-hover-spring: linear(0, 0.009, 0.035 2.1%, 0.281 6.7%, 0.938 16.7%, 1.149 24.3%, 1.163, 1.129 32.8%, 1.017 43.1%, 0.974 53.8%, 0.997 69.8%, 1.004 83.8%, 1);
+  --music-relief-rim: rgba(2, 6, 23, 0.72);
+  --music-relief-wall: rgba(15, 23, 42, 0.85);
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  translate: 0px 0px;
+  scale: 1;
+  transform-style: preserve-3d;
+  transform-origin: center 84%;
+  transform: rotateX(0deg) translateZ(0px);
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.16),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.28),
+    0 3.5px 0 var(--music-relief-rim),
+    0 6px 12px rgba(2, 6, 23, 0.36);
+  transition:
+    background-color 180ms ease-out,
+    border-color 180ms ease-out,
+    color 180ms ease-out,
+    box-shadow 180ms ease-out,
+    translate 340ms var(--music-hover-spring),
+    scale 340ms var(--music-hover-spring),
+    transform 340ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.music-btn-shell.is-primary {
+  --music-relief-rim: color-mix(in srgb, var(--tl-accent, #38bdf8) 54%, #020617 46%);
+  --music-relief-wall: color-mix(in srgb, var(--tl-accent, #38bdf8) 62%, #020617 38%);
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.32),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.24),
+    0 3.5px 0 var(--music-relief-rim),
+    0 6px 14px color-mix(in srgb, var(--tl-accent, #38bdf8) 32%, rgba(2, 6, 23, 0.42));
+}
+
+.music-btn-shell::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--music-relief-wall);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transform: translateZ(-3.5px);
+  transition: transform 340ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.music-btn-face-3d {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  transform: translateZ(2.5px);
+  transform-style: preserve-3d;
+}
+
+.music-btn-icon-upright {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 280ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@media (hover: hover) {
+  .music-btn-3d:not(:disabled):hover > .music-btn-shell {
+    translate: 0px -2.5px;
+    scale: 1.07;
+    box-shadow:
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.24),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.24),
+      0 5px 0 var(--music-relief-rim),
+      0 10px 18px rgba(2, 6, 23, 0.42);
+  }
+
+  .music-btn-3d:not(:disabled):hover > .music-btn-shell.is-primary {
+    box-shadow:
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.38),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.2),
+      0 5px 0 var(--music-relief-rim),
+      0 10px 20px color-mix(in srgb, var(--tl-accent, #38bdf8) 42%, rgba(2, 6, 23, 0.46));
+  }
+
+  .music-btn-3d:not(:disabled):hover .music-btn-icon-upright {
+    transform: translateY(-1px) scale(1.1);
+  }
+}
+
+.music-btn-3d:not(:disabled):active > .music-btn-shell {
+  translate: 0px 2px;
+  scale: 1;
+  transform: rotateX(22deg) translateZ(-3.5px);
+  transition-duration: 110ms, 110ms, 110ms, 110ms, 110ms, 110ms, 110ms;
+  transition-timing-function: ease-out;
+  box-shadow:
+    inset 0 5px 10px rgba(0, 0, 0, 0.44),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    inset 0 -1.5px 0 rgba(255, 255, 255, 0.18),
+    0 1px 0 var(--music-relief-rim),
+    0 1px 3px rgba(0, 0, 0, 0.28);
+}
+
+.music-btn-3d:not(:disabled):active .music-btn-icon-upright {
+  transform: translateY(0px) scale(1);
+}
+
+.music-btn-3d:not(:disabled):active > .music-btn-shell::before {
+  transform: translateZ(-1px);
+  transition: transform 110ms ease-out;
+}
+
+.music-action-spinner {
+  animation: spin 1s linear infinite paused;
+}
+
+.music-morph-layer[data-on='true'] > .music-action-spinner,
+.music-busy-spinner {
+  animation-play-state: running;
+}
+
+/* Dual-Layer SVG Cross-Morph (always settles 0.0° upright) */
+.music-morph-box {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.music-morph-layer {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition:
+    transform 300ms cubic-bezier(0.34, 1.56, 0.64, 1),
+    opacity 180ms ease;
+}
+
+.music-morph-layer[data-on='true'] {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+
+.music-morph-layer[data-on='false'] {
+  opacity: 0;
+  transform: scale(0.34) rotate(60deg);
+  pointer-events: none;
+}
+
+.music-morph-layer.is-ccw[data-on='false'] {
+  transform: scale(0.34) rotate(-60deg);
+}
+
+.music-morph-layer.is-bloom[data-on='false'] {
+  transform: scale(0.42) rotate(0deg);
+}
+
+/* Keyframes for Bell, Bookmark, Halo & Contagious Waves */
+@keyframes music-bell-swing {
+  0%, 100% { transform: rotate(0deg); }
+  22% { transform: rotate(-20deg) scale(1.1); }
+  48% { transform: rotate(16deg) scale(1.08); }
+  72% { transform: rotate(-9deg); }
+  88% { transform: rotate(4deg); }
+}
+
+@keyframes music-bookmark-boing {
+  0% { transform: scale(0.82) translateY(0) rotate(0deg); }
+  38% { transform: scale(1.24) translateY(-4px) rotate(-10deg); }
+  70% { transform: scale(0.92) translateY(1px) rotate(5deg); }
+  100% { transform: scale(1) translateY(0) rotate(0deg); }
+}
+
+@keyframes music-halo-sparkle {
+  0% { transform: scale(0.55); opacity: 0.9; }
+  70% { transform: scale(1.65); opacity: 0.25; }
+  100% { transform: scale(1.85); opacity: 0; }
+}
+
+@keyframes music-float-heart {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.35) rotate(0deg); }
+  28% { opacity: 0.95; transform: translate(var(--hx1), var(--hy1)) scale(1.05) rotate(var(--hr)); }
+  100% { opacity: 0; transform: translate(var(--hx2), var(--hy2)) scale(0.5) rotate(var(--hr2)); }
+}
+
+.music-bell-swing {
+  transform-origin: center 18%;
+  animation: music-bell-swing 420ms ease-in-out both;
+}
+
+.music-bookmark-boing {
+  animation: music-bookmark-boing 400ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.music-halo-ring {
+  position: absolute;
+  inset: 2px;
+  border-radius: 9999px;
+  border: 2px solid currentColor;
+  pointer-events: none;
+  animation: music-halo-sparkle 460ms ease-out forwards;
+}
+
+.music-aura-wave {
+  position: absolute;
+  border-radius: 9999px;
+  pointer-events: none;
+  transform: translate(-50%, -50%) scale(0);
+  will-change: transform, opacity;
+  z-index: 0;
+}
+
+.music-aura-love {
+  background: radial-gradient(
+    circle closest-side,
+    transparent 36%,
+    rgba(251, 113, 133, 0.28) 58%,
+    rgba(244, 63, 94, 0.14) 72%,
+    rgba(244, 63, 94, 0.04) 85%,
+    transparent 100%
+  );
+}
+
+.music-aura-chime {
+  background: radial-gradient(
+    circle closest-side,
+    transparent 38%,
+    rgba(251, 191, 36, 0.26) 60%,
+    rgba(245, 158, 11, 0.12) 74%,
+    rgba(245, 158, 11, 0.04) 86%,
+    transparent 100%
+  );
+}
+
+.music-mini-heart {
+  position: absolute;
+  pointer-events: none;
+  font-size: 12px;
+  line-height: 1;
+  color: #fb7185;
+  z-index: 30;
+  animation: music-float-heart 680ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.music-blush-love {
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.22),
+    0 3.5px 0 var(--music-relief-rim, rgba(2, 6, 23, 0.72)),
+    0 0 0 2px color-mix(in srgb, #fb7185 calc(70% * var(--blush-a, 1)), transparent),
+    0 0 18px color-mix(in srgb, #f43f5e calc(45% * var(--blush-a, 1)), transparent) !important;
+  border-color: color-mix(in srgb, #fb7185 calc(82% * var(--blush-a, 1)), transparent) !important;
+}
+
+.music-blush-chime {
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.22),
+    0 3.5px 0 var(--music-relief-rim, rgba(2, 6, 23, 0.72)),
+    0 0 0 2px color-mix(in srgb, #fbbf24 calc(64% * var(--blush-a, 1)), transparent),
+    0 0 16px color-mix(in srgb, #f59e0b calc(40% * var(--blush-a, 1)), transparent) !important;
+  border-color: color-mix(in srgb, #fbbf24 calc(76% * var(--blush-a, 1)), transparent) !important;
+}
+
+/* The outer button keeps its layout and pointer target in either motion mode. */
+[data-music-motion='off'] :is(.music-tier1, .music-btn-shell, .music-btn-icon-upright, .music-morph-layer, .music-action-spinner, .music-switch-thumb, .music-screen-enter, .music-sort-popover[popover], .music-sheet-panel, .music-eq-bar, .heart-pop) {
+  animation: none !important;
+  transition: none !important;
+}
+
+[data-music-motion='off'] :is(.music-tier1, .music-btn-shell, .music-btn-icon-upright, .music-sort-popover[popover]) {
+  transform: none !important;
+  translate: none !important;
+  scale: none !important;
+}
+
+[data-music-motion='off'] .music-btn-shell::before {
+  transition: none !important;
+}
+
+[data-music-motion='off'] :is(.music-aura-wave, .music-halo-ring, .music-mini-heart) {
+  visibility: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.music-tier1, .music-btn-shell, .music-btn-icon-upright, .music-morph-layer, .music-action-spinner, .music-switch-thumb, .music-halo-ring, .music-mini-heart) {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  :is(.music-tier1, .music-btn-shell, .music-btn-icon-upright) {
+    transform: none !important;
+    translate: none !important;
+    scale: none !important;
+  }
+
+  .music-btn-shell::before {
+    transition: none !important;
+  }
+
+  :is(.music-aura-wave, .music-halo-ring, .music-mini-heart) {
+    visibility: hidden;
   }
 }

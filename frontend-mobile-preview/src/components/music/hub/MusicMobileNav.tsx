@@ -144,7 +144,7 @@ export const MusicMobileHeader: React.FC<MusicMobileNavProps> = ({
             className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-semibold bg-purple-500/20 text-purple-200 border border-purple-400/35"
           >
             <EyeOff size={12} />
-            <span className="hidden xs:inline">{am.privateSession}</span>
+            <span className="hidden min-[360px]:inline">{am.privateSession}</span>
           </button>
         )}
         {!isOfflineShell && (
@@ -180,7 +180,7 @@ export const MusicMobileHeader: React.FC<MusicMobileNavProps> = ({
         closeLabel={t.close}
         dragHandleLabel={t.sheet.dragHandle}
       >
-        <div className="p-3 space-y-1">
+        <div className="space-y-1">
           <button
             type="button"
             onClick={() => {

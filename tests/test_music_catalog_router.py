@@ -12,6 +12,7 @@ from src.server.music_catalog_engine import (
     CatalogRateLimitedError,
     MusicCatalogRegistry,
 )
+from src.server.music_catalog_models import Mood, MoodRef, Shelf
 from src.server.music_lan_app import create_music_lan_app
 from src.server.music_library import MusicLibrary
 from src.server.music_router import create_music_router
@@ -112,6 +113,42 @@ def test_catalog_v1_safe_mode_origin_and_error_codes(tmp_path: Path) -> None:
     locked = client.get("/api/music/catalog/v1/youtube_music/home")
     assert locked.status_code == 403
     assert locked.json()["detail"] == "music_unclassified_in_safe_mode"
+
+
+def test_home_retries_an_empty_editorial_response(tmp_path: Path) -> None:
+    attempts = 0
+
+    def fetch_editorial(operation, _ctx):
+        nonlocal attempts
+        assert operation == "home"
+        attempts += 1
+        if attempts == 1:
+            return []
+        return [
+            Shelf(
+                id="public-editorial",
+                title="Explore",
+                items=[Mood(ref=MoodRef(provider="youtube_music", id="focus"), title="Focus")],
+            ),
+        ]
+
+    registry = MusicCatalogRegistry()
+    db_path = tmp_path / "music_data" / "catalogue.sqlite3"
+    registry.register(YoutubeMusicCatalogProvider(lambda: MusicLibrary(db_path), remote_editorial_fetcher=fetch_editorial))
+    app = _make_app(tmp_path, safe_mode={"locked": False}, registry=registry)
+    client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
+    path = "/api/music/catalog/v1/youtube_music/home"
+
+    fallback = client.get(path)
+    assert fallback.status_code == 200
+    assert fallback.json()["partial"] is True
+    assert fallback.json()["data"]["items"] == []
+
+    recovered = client.get(path)
+    assert recovered.status_code == 200
+    assert recovered.json()["partial"] is False
+    assert [shelf["id"] for shelf in recovered.json()["data"]["items"]] == ["public-editorial"]
+    assert attempts == 2
 
 
 def test_catalog_v1_rate_limit_header_and_lan_app_parity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

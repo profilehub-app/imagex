@@ -7,6 +7,8 @@
  * - Works 100% offline for liked songs, playlists, saved releases, and offline tracks.
  */
 
+import { MusicActionMenu, MusicActionMenuItem } from '../parts/MusicActionMenu';
+import { MusicSafeImage } from '../parts/MusicSafeImage';
 import React, { useMemo, useState } from 'react';
 import {
   BookOpen,
@@ -325,45 +327,37 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
           <button
             type="button"
             onClick={() => setNewPlaylistOpen(true)}
-            className="min-h-[40px] px-3.5 rounded-full text-xs font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] inline-flex items-center gap-1.5"
+            className="music-tier1 h-10 px-3.5 rounded-full text-xs font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] inline-flex items-center gap-1.5"
           >
             <Plus size={15} />
             {lt.newPlaylist}
           </button>
           <button
             type="button"
-            onClick={() => setFoldersOpen(true)}
-            aria-label={lt.foldersTitle}
-            title={lt.foldersTitle}
-            className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-primary,#f1f5f9)]"
-          >
-            <FolderPlus size={16} />
-          </button>
-          <button
-            type="button"
-            aria-pressed={batchMode}
-            onClick={() => {
-              setBatchMode((v) => !v);
-              setSelectedRecIds(new Set());
-            }}
-            aria-label={lt.selectMultiple}
-            title={lt.selectMultiple}
-            className={`min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center border transition-colors ${
-              batchMode
-                ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.2))] border-[var(--tl-accent-border,rgba(56,189,248,0.45))] text-[var(--music-accent-strong)]'
-                : 'border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-secondary,#cbd5e1)]'
-            }`}
-          >
-            <CheckSquare size={16} />
-          </button>
-          <button
-            type="button"
             onClick={() => setViewMode(viewMode === 'list' ? 'grid' : 'list')}
             aria-label={viewMode === 'list' ? lt.viewGrid : lt.viewList}
-            className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-secondary,#cbd5e1)]"
+            className="music-tier1 w-10 h-10 rounded-full inline-flex items-center justify-center border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-secondary,#cbd5e1)]"
           >
             {viewMode === 'list' ? <LayoutGrid size={16} /> : <List size={16} />}
           </button>
+          <MusicActionMenu label={t.moreOptions} closeLabel={t.close} dragHandleLabel={t.sheet.dragHandle} className="w-10 h-10">
+            {(close) => (
+              <>
+                <MusicActionMenuItem onClick={() => { close(); setFoldersOpen(true); }}>
+                  <FolderPlus size={16} /> {lt.foldersTitle}
+                </MusicActionMenuItem>
+                {activeTab === 'liked' && (
+                  <MusicActionMenuItem aria-pressed={batchMode} onClick={() => {
+                    close();
+                    setBatchMode((value) => !value);
+                    setSelectedRecIds(new Set());
+                  }}>
+                    <CheckSquare size={16} /> {lt.selectMultiple}
+                  </MusicActionMenuItem>
+                )}
+              </>
+            )}
+          </MusicActionMenu>
         </div>
       </div>
 
@@ -376,7 +370,7 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
               key={tab}
               type="button"
               onClick={() => onNavigate({ ...route, screen: 'library', tab }, { replace: true })}
-              className={`min-h-[38px] px-4 rounded-full text-xs font-bold whitespace-nowrap transition-colors ${
+              className={`music-tier1 h-10 px-4 rounded-full text-xs font-bold whitespace-nowrap border border-transparent inline-flex items-center justify-center leading-tight ${
                 active
                   ? 'bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]'
                   : 'bg-[var(--tl-surface-elevated,rgba(30,41,59,0.7))] text-[var(--tl-text-primary,#f1f5f9)] border border-[var(--tl-border,rgba(148,163,184,0.16))]'
@@ -407,7 +401,7 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
               key={orig}
               type="button"
               onClick={() => onNavigate({ ...route, screen: 'library', tab: activeTab, origin: orig }, { replace: true })}
-              className={`min-h-[32px] px-3 rounded-full text-[11px] font-semibold whitespace-nowrap border transition-colors ${
+              className={`music-tier1 h-10 px-3 rounded-full text-[11px] inline-flex items-center justify-center leading-tight font-semibold whitespace-nowrap border ${
                 activeOrigin === orig
                   ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.18))] text-[var(--music-accent-strong)] border-[var(--tl-accent-border,rgba(56,189,248,0.45))]'
                   : 'border-[var(--tl-border,rgba(148,163,184,0.16))] text-[var(--tl-text-secondary,#94a3b8)]'
@@ -634,11 +628,14 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
                 className="p-3 rounded-2xl bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.14))] flex flex-col items-center text-center gap-2.5"
               >
                 <div className="w-24 h-24 rounded-full overflow-hidden bg-[var(--tl-surface,#111827)] flex items-center justify-center">
-                  {art.art?.path ? (
-                    <img src={art.art.path} alt={art.name} className="w-full h-full object-cover" />
-                  ) : (
-                    <UserRound size={32} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-                  )}
+                  <MusicSafeImage
+                    src={art.art?.path ? art.art.path : null}
+                    alt={art.name}
+                    className="w-full h-full object-cover"
+                    fallback={(
+                      <UserRound size={32} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                    )}
+                  />
                 </div>
                 <span className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate w-full">
                   {art.name}
@@ -740,11 +737,14 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
                       className="w-full p-2.5 rounded-xl bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.14))] hover:border-[var(--tl-border-strong,rgba(148,163,184,0.28))] flex items-center gap-3 text-left transition-colors"
                     >
                       <div className="w-12 h-12 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
-                        {epArt ? (
-                          <img src={epArt} alt={ep.title} className="w-full h-full object-cover" />
-                        ) : (
-                          <Mic2 size={18} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-                        )}
+                        <MusicSafeImage
+                          src={epArt}
+                          alt={ep.title}
+                          className="w-full h-full object-cover"
+                          fallback={(
+                            <Mic2 size={18} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                          )}
+                        />
                       </div>
                       <div className="min-w-0 flex-1">
                         <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
@@ -789,11 +789,14 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
                       className="p-3 rounded-2xl bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.14))] hover:border-[var(--tl-border-strong,rgba(148,163,184,0.3))] text-left space-y-2 transition-colors"
                     >
                       <div className="w-full aspect-square rounded-xl overflow-hidden bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
-                        {artSrc ? (
-                          <img src={artSrc} alt={show.title} className="w-full h-full object-cover" />
-                        ) : (
-                          <Mic2 size={32} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-                        )}
+                        <MusicSafeImage
+                          src={artSrc}
+                          alt={show.title}
+                          className="w-full h-full object-cover"
+                          fallback={(
+                            <Mic2 size={32} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                          )}
+                        />
                       </div>
                       <div className="min-w-0">
                         <p className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate">

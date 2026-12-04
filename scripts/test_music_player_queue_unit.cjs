@@ -115,7 +115,7 @@ for (const token of [
 
 // 3. Verify Player UI components & mandatory UX details
 const bar = read('frontend-mobile-preview/src/components/music/player/MusicPlayerBar.tsx');
-assert.ok(bar.includes('min-[360px]:flex') && bar.includes('min-w-[44px]'), 'Mobile mini-player must show [♡ 44px] at >=360px');
+assert.match(bar, /<MusicLikeButton\b[\s\S]*?className="w-11 h-11 !hidden min-\[360px\]:!inline-flex"/, 'Mobile mini-player must show [♡ 44px] at >=360px');
 assert.ok(bar.includes('touch.clientX < 24'), 'Mobile mini-player must protect iOS Swipe Back (< 24px)');
 assert.ok(bar.includes('stalledSince'), 'PlayerBar must show non-blocking stall banner');
 
@@ -130,7 +130,13 @@ assert.ok(popout.includes('document.styleSheets') && popout.includes('MutationOb
 assert.ok(popout.includes('registerMusicSafetyCleanup'), 'Popout PiP must close on Safe Mode teardown');
 
 const drive = read('frontend-mobile-preview/src/components/music/player/MusicDriveMode.tsx');
-assert.ok(drive.includes('w-[56px]') && drive.includes('w-[60px]') && drive.includes('w-[72px]'), 'Drive Mode must use closed 56/60/72px button layout');
+assert.deepEqual(
+  [...drive.matchAll(/w-\[(56|60|72)px\] h-\[\1px\]/g)].map((match) => Number(match[1])),
+  [56, 60, 72, 60, 56],
+  'Drive Mode must preserve the five touch targets and its prominent Play button',
+);
+assert.match(transport, /largePlayButton \? 'w-16 h-16' : isSpoken \? 'w-11 h-11'/);
+assert.equal(transport.match(/onSkipOffset\((?:-15|30)\)[\s\S]*?className="w-11 h-11/g)?.length, 2);
 assert.ok(drive.includes('wakeLock'), 'Drive Mode must support optional Wake Lock');
 
 const contextPanel = read('frontend-mobile-preview/src/components/music/hub/parts/MusicContextPanel.tsx');

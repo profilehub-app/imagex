@@ -425,7 +425,7 @@ export const App: React.FC = () => {
   if (!safetyHydrated) {
     if (shouldEnterOfflineMusicOnlyShell({ safetyHydrated, isOnline, safetyTimeoutElapsed })) {
       return (
-        <div className="flex flex-col h-[100dvh] w-full max-w-full bg-background text-slate-100 overflow-hidden select-none">
+        <div data-music-motion={settings.disableAllAnimations ? 'off' : undefined} className="flex flex-col h-[100dvh] w-full max-w-full bg-background text-slate-100 overflow-hidden select-none">
           <main className="flex-1 overflow-hidden flex flex-col pb-0">
             <ErrorBoundary>
               <MusicLabView />
@@ -446,7 +446,7 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className="flex h-[100dvh] w-full max-w-full bg-background text-slate-100 overflow-hidden select-none">
+    <div data-music-motion={settings.disableAllAnimations ? 'off' : undefined} className="flex h-[100dvh] w-full max-w-full bg-background text-slate-100 overflow-hidden select-none">
       {/* Sidebar Navigation with Mobile Drawer Support */}
       <Sidebar isMobileOpen={mobileMenuOpen} onCloseMobile={() => setMobileMenuOpen(false)} />
 

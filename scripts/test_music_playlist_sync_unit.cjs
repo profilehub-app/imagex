@@ -24,7 +24,7 @@ const importsSrc = fs.readFileSync(importsPath, 'utf8');
 // Structural UI assertions: decluttered header + overflow menu + ambient sync status + smart re-import dedup
 assert(playlistSrc.includes('musicPlaylistSync.scheduleAutoSync'), 'MusicPlaylist must schedule debounced auto-sync');
 assert(playlistSrc.includes('musicPlaylistSync.cancelScheduledAutoSync'), 'MusicPlaylist must cancel debounce on exit');
-assert(playlistSrc.includes('actionsMenuOpen'), 'MusicPlaylist must group secondary actions into overflow menu');
+assert.match(playlistSrc, /<MusicActionMenu\b[\s\S]*?musicPlaylistSync\.syncNow[\s\S]*?<\/MusicActionMenu>/, 'MusicPlaylist must group manual sync into overflow menu');
 assert(importsSrc.includes('normalizeImportSourceKey'), 'MusicImports must deduplicate re-imports by canonical URL');
 assert(importsSrc.includes('replacePlaylistSnapshot'), 'MusicImports must update existing playlists in place');
 

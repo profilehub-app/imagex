@@ -4,6 +4,7 @@
  * + `MusicMoodStripGrid` (4px colored left accent bar).
  */
 
+import { MusicSafeImage } from './MusicSafeImage';
 import React from 'react';
 import {
   Car,
@@ -144,11 +145,15 @@ export const MusicCategoryCardGrid: React.FC<MusicCategoryCardGridProps> = ({
               style={{ transform: 'rotate(22deg)' }}
               aria-hidden="true"
             >
-              {item.coverUrl ? (
-                <img src={item.coverUrl} alt="" loading="lazy" className="w-full h-full object-cover" />
-              ) : (
-                <Icon size={30} strokeWidth={2.2} style={{ color: item.accentHex }} className="drop-shadow" />
-              )}
+              <MusicSafeImage
+                src={item.coverUrl}
+                alt=""
+                loading="lazy"
+                className="w-full h-full object-cover"
+                fallback={(
+                  <Icon size={30} strokeWidth={2.2} style={{ color: item.accentHex }} className="drop-shadow" />
+                )}
+              />
             </div>
           </button>
         );

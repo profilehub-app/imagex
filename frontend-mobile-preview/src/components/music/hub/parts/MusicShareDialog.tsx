@@ -5,6 +5,7 @@
  * with embedded zero-dep QR code, supports downloading PNG, copying LAN URL, or native Share API.
  */
 
+import { MusicActionButton } from './MusicActionButton';
 import React, { useMemo, useState } from 'react';
 import { Check, Copy, Download, Share2 } from 'lucide-react';
 import { useAppStore } from '../../../../store/useAppStore';
@@ -135,7 +136,7 @@ export const MusicShareDialog: React.FC<MusicShareDialogProps> = ({ open, target
       desktopPresentation="dialog"
       desktopMaxWidth={440}
     >
-      <div className="p-4 space-y-4">
+      <div className="space-y-4">
         {/* Card Preview */}
         <div className="rounded-2xl p-5 bg-gradient-to-br from-slate-900 via-slate-800 to-slate-950 border border-white/15 text-white space-y-4">
           <div>
@@ -172,14 +173,16 @@ export const MusicShareDialog: React.FC<MusicShareDialogProps> = ({ open, target
             <Download size={15} />
             {st.downloadPngBtn}
           </button>
-          <button
-            type="button"
+          <MusicActionButton
             onClick={() => void handleCopy()}
-            className="min-h-[44px] px-4 rounded-xl text-xs font-bold border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center justify-center gap-1.5"
-          >
-            {copied ? <Check size={15} className="text-emerald-400" /> : <Copy size={15} />}
-            {copied ? st.copiedLink : st.copyLinkBtn}
-          </button>
+            aria-pressed={copied}
+            icon={<Copy size={15} />}
+            activeIcon={<Check size={15} className="text-emerald-400" />}
+            iconSize={15}
+            label={copied ? st.copiedLink : st.copyLinkBtn}
+            className="h-11 text-xs font-bold"
+            shellClassName="px-4 border-[var(--tl-border-strong,rgba(148,163,184,0.28))]"
+          />
         </div>
 
         {typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (

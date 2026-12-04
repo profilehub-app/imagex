@@ -6,6 +6,7 @@
  * - Requests OS browser push permission ONLY on explicit user action after capability check
  */
 
+import { MusicToggleSwitch } from './MusicToggleSwitch';
 import React, { useEffect, useState } from 'react';
 import { Bell, BellOff, Moon } from 'lucide-react';
 import { useAppStore } from '../../../../store/useAppStore';
@@ -89,12 +90,10 @@ export const MusicNotificationSettings: React.FC = () => {
               <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{label}</p>
               <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)]">{desc}</p>
             </div>
-            <input
-              type="checkbox"
+            <MusicToggleSwitch
               disabled={saving}
               checked={Boolean(prefs[key])}
-              onChange={(e) => void handleUpdate({ [key]: e.target.checked })}
-              className="mt-1 w-4 h-4 accent-[var(--tl-accent,#38bdf8)] shrink-0"
+              onChange={(checked) => void handleUpdate({ [key]: checked })}
             />
           </label>
         ))}

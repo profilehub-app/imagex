@@ -119,7 +119,7 @@ export const MusicExplore: React.FC<MusicExploreProps> = ({
       : moodId || t.screens.exploreTitle;
 
     return (
-      <div className="space-y-5 music-screen-enter">
+      <div className="space-y-5">
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -189,7 +189,7 @@ export const MusicExplore: React.FC<MusicExploreProps> = ({
   // Mode: Podcast Discovery (`screen=explore&p=podcast_rss`)
   if (isPodcastDiscovery) {
     return (
-      <div className="space-y-6 pb-4 music-screen-enter">
+      <div className="space-y-6 pb-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <button
@@ -251,7 +251,7 @@ export const MusicExplore: React.FC<MusicExploreProps> = ({
   }
 
   return (
-    <div className="space-y-6 pb-4 music-screen-enter">
+    <div className="space-y-6 pb-4">
       <h1 className="text-2xl font-extrabold text-[var(--tl-text-primary,#f1f5f9)]">
         {t.screens.exploreTitle}
       </h1>

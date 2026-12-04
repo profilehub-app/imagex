@@ -99,7 +99,7 @@ export const MusicRecommendationShelf: React.FC<MusicRecommendationShelfProps> =
                   onClick={() => onFeedback(candidate.refKey, 'show_less')}
                   title={labels.showLess}
                   aria-label={labels.showLess}
-                  className="px-2 py-1 rounded-lg text-[11px] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] inline-flex items-center gap-1"
+                  className="music-tier1 h-7 px-2 justify-center leading-tight rounded-lg text-[11px] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] inline-flex items-center gap-1"
                 >
                   <ThumbsDown size={12} />
                   <span>{labels.showLess}</span>
@@ -109,7 +109,7 @@ export const MusicRecommendationShelf: React.FC<MusicRecommendationShelfProps> =
                   onClick={() => onFeedback(candidate.refKey, 'hide')}
                   title={labels.hide}
                   aria-label={labels.hide}
-                  className="w-7 h-7 rounded-lg flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-rose-400 hover:bg-rose-500/10"
+                  className="music-tier1 w-7 h-7 rounded-lg flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-rose-400 hover:bg-rose-500/10"
                 >
                   <EyeOff size={12} />
                 </button>

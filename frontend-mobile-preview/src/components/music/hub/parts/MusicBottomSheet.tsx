@@ -73,6 +73,8 @@ export const MusicBottomSheet: React.FC<MusicBottomSheetProps> = ({
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
+    const doc = dialog.ownerDocument;
+    const previousFocus = doc.activeElement;
     if (open) {
       if (!dialog.open) {
         try {
@@ -88,6 +90,17 @@ export const MusicBottomSheet: React.FC<MusicBottomSheetProps> = ({
     } else if (dialog.open) {
       dialog.close();
     }
+    return () => {
+      if (dialog.open) dialog.close();
+      requestAnimationFrame(() => {
+        if (
+          previousFocus instanceof HTMLElement && previousFocus.isConnected &&
+          doc.activeElement === doc.body && !doc.querySelector('dialog[open]')
+        ) {
+          previousFocus.focus({ preventScroll: true });
+        }
+      });
+    };
   }, [open]);
 
   useEffect(() => {

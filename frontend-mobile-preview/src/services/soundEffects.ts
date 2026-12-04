@@ -44,6 +44,45 @@ function scheduleTone(
   osc.stop(startAt + opts.duration + 0.015);
 }
 
+function scheduleWarmTone(
+  ctx: AudioContext,
+  opts: {
+    type?: OscillatorType;
+    freq: number;
+    endFreq?: number;
+    delay?: number;
+    duration: number;
+    volume: number;
+    cutoff?: number;
+    endCutoff?: number;
+    attack?: number;
+  }
+) {
+  const startAt = ctx.currentTime + (opts.delay || 0);
+  const osc = ctx.createOscillator();
+  const filter = ctx.createBiquadFilter();
+  const gain = ctx.createGain();
+  osc.type = opts.type || 'sine';
+  osc.frequency.setValueAtTime(opts.freq, startAt);
+  if (opts.endFreq && opts.endFreq !== opts.freq) {
+    osc.frequency.exponentialRampToValueAtTime(opts.endFreq, startAt + opts.duration);
+  }
+  filter.type = 'lowpass';
+  filter.Q.setValueAtTime(0.7, startAt);
+  filter.frequency.setValueAtTime(opts.cutoff ?? 2300, startAt);
+  if (opts.endCutoff) {
+    filter.frequency.exponentialRampToValueAtTime(opts.endCutoff, startAt + opts.duration);
+  }
+  gain.gain.setValueAtTime(0.0001, startAt);
+  gain.gain.linearRampToValueAtTime(opts.volume, startAt + (opts.attack ?? 0.012));
+  gain.gain.exponentialRampToValueAtTime(0.0001, startAt + opts.duration);
+  osc.connect(filter);
+  filter.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(startAt);
+  osc.stop(startAt + opts.duration + 0.03);
+}
+
 export const soundEffects = {
   // Resume audio during a click, before waiting for a server confirmation.
   prepare(enabled = true) {
@@ -241,6 +280,63 @@ export const soundEffects = {
       if (!ctx) return;
       scheduleTone(ctx, { type: 'triangle', startFreq: 260, endFreq: 190, duration: 0.13, volume: 0.12, delay: 0 });
       scheduleTone(ctx, { type: 'triangle', startFreq: 200, endFreq: 140, duration: 0.18, volume: 0.12, delay: 0.13 });
+    } catch (_) {}
+  },
+
+  // Official Heart / Like chime ("Harpa Doce" — warm Cmaj9/G ascending arpeggio)
+  heartLike(liked: boolean, enabled = true) {
+    if (!enabled) return;
+    try {
+      const ctx = getAudioContext();
+      if (!ctx) return;
+      if (!liked) {
+        scheduleWarmTone(ctx, { freq: 659.25, duration: 0.11, volume: 0.032, cutoff: 1600 });
+        scheduleWarmTone(ctx, { freq: 523.25, delay: 0.055, duration: 0.14, volume: 0.03, cutoff: 1400 });
+        return;
+      }
+      const notes = [523.25, 659.25, 783.99, 987.77, 1174.66, 1567.98];
+      notes.forEach((freq, i) => {
+        scheduleWarmTone(ctx, {
+          freq,
+          delay: i * 0.032,
+          duration: 0.26 + i * 0.025,
+          volume: Math.max(0.03, 0.042 - i * 0.003),
+          type: i % 2 === 0 ? 'triangle' : 'sine',
+          cutoff: 2700,
+          endCutoff: 1150,
+          attack: 0.009,
+        });
+      });
+    } catch (_) {}
+  },
+
+  // Warm selective Tier-2 feedback chimes for Follow, Bell, Save, Switch
+  livingAction(kind: 'follow' | 'bell' | 'save' | 'switch', active: boolean, enabled = true) {
+    if (!enabled) return;
+    try {
+      const ctx = getAudioContext();
+      if (!ctx) return;
+      if (kind === 'follow') {
+        if (active) {
+          scheduleWarmTone(ctx, { freq: 587.33, duration: 0.09, volume: 0.044, cutoff: 2000 });
+          scheduleWarmTone(ctx, { freq: 880.0, delay: 0.055, duration: 0.18, volume: 0.044, cutoff: 2400, endCutoff: 1400 });
+        } else {
+          scheduleWarmTone(ctx, { freq: 523.25, endFreq: 392.0, duration: 0.075, volume: 0.032, cutoff: 1550 });
+        }
+      } else if (kind === 'bell') {
+        const [a, b] = active ? [987.77, 1479.98] : [783.99, 587.33];
+        scheduleWarmTone(ctx, { freq: a, type: 'triangle', duration: 0.17, volume: 0.032, cutoff: 2500, endCutoff: 1400 });
+        scheduleWarmTone(ctx, { freq: b, type: 'sine', delay: 0.06, duration: 0.26, volume: 0.038, cutoff: 2800, endCutoff: 1500 });
+      } else if (kind === 'save') {
+        if (active) {
+          scheduleWarmTone(ctx, { freq: 392.0, endFreq: 587.33, duration: 0.08, volume: 0.044, cutoff: 1850 });
+          scheduleWarmTone(ctx, { freq: 783.99, delay: 0.06, duration: 0.16, volume: 0.038, cutoff: 2300 });
+        } else {
+          scheduleWarmTone(ctx, { freq: 493.88, endFreq: 349.23, duration: 0.07, volume: 0.032, cutoff: 1500 });
+        }
+      } else if (kind === 'switch') {
+        scheduleWarmTone(ctx, { freq: active ? 460 : 590, endFreq: active ? 720 : 410, duration: 0.055, volume: 0.036, cutoff: 1750 });
+      }
     } catch (_) {}
   },
 

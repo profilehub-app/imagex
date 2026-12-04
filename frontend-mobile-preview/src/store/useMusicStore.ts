@@ -70,6 +70,7 @@ import {
   togglePinnedItem,
   toggleSavedAlbum,
   toggleSavedArtist,
+  toggleSavedArtistNotifications,
   updateUserPlaylist,
   upsertListeningHistory,
 } from '../services/musicOfflineDb';
@@ -220,6 +221,7 @@ export interface MusicStoreState {
   recordListeningCheckpoint: (record: ListeningHistoryRecord) => Promise<void>;
   toggleSaveAlbum: (record: SavedAlbumRecord) => Promise<boolean>;
   toggleFollowArtist: (record: SavedArtistRecord) => Promise<boolean>;
+  toggleArtistNotifications: (record: SavedArtistRecord) => Promise<void>;
   createPlaylistFolder: (name: string) => Promise<PlaylistFolderRecord>;
   removePlaylistFolder: (folderId: string) => Promise<void>;
   togglePin: (record: PinnedItemRecord) => Promise<PinnedItemRecord[]>;
@@ -820,6 +822,11 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
       return { savedArtists: next };
     });
     return followed;
+  },
+
+  toggleArtistNotifications: async (record) => {
+    const next = await toggleSavedArtistNotifications(record);
+    set((s) => ({ savedArtists: { ...s.savedArtists, [record.artist_key]: next } }));
   },
 
   createPlaylistFolder: async (rawName) => {

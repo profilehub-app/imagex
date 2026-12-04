@@ -5,12 +5,13 @@
  * (`0.75x - 2.5x`), Sleep Timer shortcut, and local timestamped bookmarks.
  */
 
+import { MusicSafeImage } from '../parts/MusicSafeImage';
+import { MusicPlayButton } from '../parts/MusicActionButton';
 import React, { useEffect, useState } from 'react';
 import {
   Bookmark,
   BookOpen,
   Gauge,
-  Play,
   Plus,
   Trash2,
 } from 'lucide-react';
@@ -54,6 +55,8 @@ export const MusicAudiobook: React.FC<MusicAudiobookProps> = ({ audiobookId, onN
 
   const playEntries = useMusicPlayerStore((s) => s.playEntries);
   const requestSeek = useMusicPlayerStore((s) => s.requestSeek);
+  const playerStatus = useMusicPlayerStore((s) => s.status);
+  const setPlaying = useMusicPlayerStore((s) => s.setPlaying);
   const currentEntry = useMusicPlayerStore((s) => s.currentEntry);
 
   const spokenSpeedByEntity = useMusicPreferencesStore((s) => s.spokenSpeedByEntity);
@@ -87,6 +90,8 @@ export const MusicAudiobook: React.FC<MusicAudiobookProps> = ({ audiobookId, onN
   }
 
   const speed = spokenSpeedByEntity[book.audiobook_id] ?? 1;
+  const isCurrentBook = currentEntry?.ref?.id === book.audiobook_id;
+  const isBookPlaying = isCurrentBook && playerStatus === 'playing';
   const bookBookmarks = audiobookBookmarks.filter((b) => b.audiobook_id === book.audiobook_id);
 
   const playAtMs = (startMs: number) => {
@@ -129,11 +134,14 @@ export const MusicAudiobook: React.FC<MusicAudiobookProps> = ({ audiobookId, onN
       {/* Hero */}
       <section className="rounded-2xl p-5 sm:p-6 bg-gradient-to-b from-amber-500/15 to-[var(--tl-surface,#111827)] border border-[var(--tl-border,rgba(148,163,184,0.16))] flex flex-col sm:flex-row gap-5 items-center sm:items-end">
         <div className="w-36 h-36 sm:w-44 sm:h-44 rounded-2xl bg-[var(--tl-surface-elevated,#1e293b)] border border-[var(--tl-border,rgba(148,163,184,0.2))] flex items-center justify-center shrink-0 overflow-hidden">
-          {book.art?.path ? (
-            <img src={book.art.path} alt={book.title} className="w-full h-full object-cover" />
-          ) : (
-            <BookOpen size={52} className="text-amber-300" />
-          )}
+          <MusicSafeImage
+            src={book.art?.path ? book.art.path : null}
+            alt={book.title}
+            className="w-full h-full object-cover"
+            fallback={(
+              <BookOpen size={52} className="text-amber-300" />
+            )}
+          />
         </div>
         <div className="flex-1 min-w-0 text-center sm:text-left space-y-2.5">
           <p className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
@@ -147,21 +155,24 @@ export const MusicAudiobook: React.FC<MusicAudiobookProps> = ({ audiobookId, onN
             {book.duration_ms ? ` · ${formatMs(book.duration_ms)}` : ''}
           </p>
           <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => playAtMs(book.last_position_ms || 0)}
-              className="min-h-[42px] px-5 rounded-full bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] text-xs font-extrabold inline-flex items-center gap-1.5 cute-press"
-            >
-              <Play size={15} fill="currentColor" />
-              {book.last_position_ms > 0 ? at.resumeBook : at.startBook}
-            </button>
+            <MusicPlayButton
+              aria-pressed={isBookPlaying}
+              onClick={() => {
+                if (isCurrentBook && (playerStatus === 'playing' || playerStatus === 'paused')) setPlaying(!isBookPlaying);
+                else playAtMs(book.last_position_ms || 0);
+              }}
+              label={isBookPlaying ? t.player.pause : book.last_position_ms > 0 ? at.resumeBook : at.startBook}
+              iconSize={15}
+              className="h-11 text-xs font-extrabold"
+              shellClassName="px-5"
+            />
             <button
               type="button"
               onClick={() => {
                 const idx = SPEEDS.findIndex((v) => Math.abs(v - speed) < 0.01);
                 setSpokenSpeed(book.audiobook_id, SPEEDS[(idx + 1) % SPEEDS.length]);
               }}
-              className="min-h-[42px] px-4 rounded-full border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-xs font-mono font-bold text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5"
+              className="music-tier1 h-11 px-4 rounded-full border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-xs font-mono font-bold text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center justify-center leading-tight gap-1.5"
             >
               <Gauge size={14} />
               {speed}×
@@ -220,7 +231,7 @@ export const MusicAudiobook: React.FC<MusicAudiobookProps> = ({ audiobookId, onN
           />
           <button
             type="submit"
-            className="min-h-[42px] px-4 rounded-xl text-xs font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] inline-flex items-center gap-1.5"
+            className="music-tier1 h-11 px-4 rounded-xl text-xs font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] inline-flex items-center gap-1.5"
           >
             <Plus size={14} />
             {at.addBookmarkBtn}

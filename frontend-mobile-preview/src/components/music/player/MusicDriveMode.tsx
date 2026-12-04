@@ -6,8 +6,10 @@
  * Plus `"A seguir: [Título]"`, top Exit button, and optional `navigator.wakeLock`.
  */
 
+import { MusicPlayButton, MusicLikeButton } from '../hub/parts/MusicActionButton';
+import { MusicSafeImage } from '../hub/parts/MusicSafeImage';
 import React, { useEffect, useRef } from 'react';
-import { Disc3, Heart, ListMusic, Pause, Play, SkipBack, SkipForward, X } from 'lucide-react';
+import { Disc3, ListMusic, SkipBack, SkipForward, X } from 'lucide-react';
 import { useAppStore } from '../../../store/useAppStore';
 import { useContentSafetyStore } from '../../../store/useContentSafetyStore';
 import { useMusicPlayerStore } from '../../../store/useMusicPlayerStore';
@@ -91,7 +93,7 @@ export const MusicDriveMode: React.FC = () => {
         <button
           type="button"
           onClick={() => setDriveModeOpen(false)}
-          className="min-h-[48px] px-5 rounded-full bg-white/15 hover:bg-white/25 text-sm font-bold inline-flex items-center gap-2"
+          className="music-tier1 h-12 px-5 rounded-full bg-white/15 hover:bg-white/25 text-sm font-bold inline-flex items-center gap-2"
         >
           <X size={18} />
           {pt.exitDriveMode}
@@ -101,11 +103,14 @@ export const MusicDriveMode: React.FC = () => {
       {/* High-Contrast Track Info */}
       <div className="text-center space-y-3 my-auto px-2">
         <div className="w-28 h-28 mx-auto rounded-2xl overflow-hidden bg-slate-900 border border-white/15 flex items-center justify-center">
-          {currentEntry.art?.path ? (
-            <img src={currentEntry.art.path} alt={currentEntry.title} className="w-full h-full object-cover" />
-          ) : (
-            <Disc3 size={48} className="text-slate-400" />
-          )}
+          <MusicSafeImage
+            src={currentEntry.art?.path ? currentEntry.art.path : null}
+            alt={currentEntry.title}
+            className="w-full h-full object-cover"
+            fallback={(
+              <Disc3 size={48} className="text-slate-400" />
+            )}
+          />
         </div>
         <h2 className="text-2xl sm:text-3xl font-extrabold leading-tight line-clamp-2">
           {currentEntry.title}
@@ -119,9 +124,8 @@ export const MusicDriveMode: React.FC = () => {
       </div>
 
       {/* Closed Drive Mode Button Layout: [♡ 56px] [⏮ 60px] [▶/⏸ 72px] [⏭ 60px] [Fila 56px] */}
-      <div className="flex items-center justify-center gap-3 sm:gap-5">
-        <button
-          type="button"
+      <div className="-mx-6 flex items-center justify-center gap-[3px] min-[360px]:gap-3 min-[400px]:mx-0 sm:gap-5">
+        <MusicLikeButton
           onClick={() => {
             if (!recId) return;
             const rec = recordings[recId];
@@ -129,36 +133,33 @@ export const MusicDriveMode: React.FC = () => {
           }}
           aria-pressed={isLiked}
           aria-label={isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}
-          className={`w-[56px] h-[56px] rounded-full flex items-center justify-center bg-white/15 ${
-            isLiked ? 'text-rose-400' : 'text-white'
-          }`}
-        >
-          <Heart size={26} fill={isLiked ? 'currentColor' : 'none'} />
-        </button>
+          iconSize={26}
+          className="w-[56px] h-[56px]"
+          shellClassName={isLiked ? 'bg-white/15 text-rose-400' : 'bg-white/15 text-white'}
+        />
 
         <button
           type="button"
           onClick={() => previousTrack(getPlaybackTimeSec())}
           aria-label={pt.previous}
-          className="w-[60px] h-[60px] rounded-full flex items-center justify-center bg-white/15 text-white"
+          className="music-tier1 w-[60px] h-[60px] rounded-full inline-flex items-center justify-center bg-white/15 text-white"
         >
           <SkipBack size={28} />
         </button>
 
-        <button
-          type="button"
+        <MusicPlayButton
           onClick={() => setPlaying(!isPlaying)}
           aria-label={isPlaying ? pt.pause : pt.play}
-          className="w-[72px] h-[72px] rounded-full flex items-center justify-center bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] shadow-glow-brand"
-        >
-          {isPlaying ? <Pause size={34} fill="currentColor" /> : <Play size={34} fill="currentColor" />}
-        </button>
+          className="w-[72px] h-[72px]"
+          iconSize={34}
+          aria-pressed={isPlaying}
+        />
 
         <button
           type="button"
           onClick={() => nextTrack(false)}
           aria-label={pt.next}
-          className="w-[60px] h-[60px] rounded-full flex items-center justify-center bg-white/15 text-white"
+          className="music-tier1 w-[60px] h-[60px] rounded-full inline-flex items-center justify-center bg-white/15 text-white"
         >
           <SkipForward size={28} />
         </button>
@@ -170,7 +171,7 @@ export const MusicDriveMode: React.FC = () => {
             setNowPlayingOpen(true);
           }}
           aria-label={pt.tabQueue}
-          className="w-[56px] h-[56px] rounded-full flex items-center justify-center bg-white/15 text-white"
+          className="music-tier1 w-[56px] h-[56px] rounded-full inline-flex items-center justify-center bg-white/15 text-white"
         >
           <ListMusic size={26} />
         </button>

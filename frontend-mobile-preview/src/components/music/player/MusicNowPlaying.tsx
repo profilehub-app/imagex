@@ -10,18 +10,18 @@
  *   - State 2: collapsed 64px mini-header liberating 85% height for Queue / Lyrics / Related.
  */
 
+import { MusicActionMenu, MusicActionMenuItem } from '../hub/parts/MusicActionMenu';
+import { MusicPlayButton, MusicLikeButton } from '../hub/parts/MusicActionButton';
+import { MusicSafeImage } from '../hub/parts/MusicSafeImage';
 import React, { useEffect, useState } from 'react';
 import {
   Car,
   ChevronDown,
   Disc3,
   Gauge,
-  Heart,
   Laptop2,
   ListPlus,
   Loader2,
-  Pause,
-  Play,
   SlidersHorizontal,
   Timer,
   X,
@@ -252,11 +252,14 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
                   className="flex-1 min-w-0 flex items-center gap-2.5 text-left"
                 >
                   <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
-                    {song.art?.path ? (
-                      <img src={song.art.path} alt={song.title} className="w-full h-full object-cover" />
-                    ) : (
-                      <Disc3 size={16} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-                    )}
+                    <MusicSafeImage
+                      src={song.art?.path ? song.art.path : null}
+                      alt={song.title}
+                      className="w-full h-full object-cover"
+                      fallback={(
+                        <Disc3 size={16} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                      )}
+                    />
                   </div>
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
@@ -335,11 +338,14 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
               className="flex-1 min-w-0 flex items-center gap-3 text-left"
             >
               <div className="w-11 h-11 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
-                {currentEntry.art?.path ? (
-                  <img src={currentEntry.art.path} alt={displayTitle} className="w-full h-full object-cover" />
-                ) : (
-                  <Disc3 size={18} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-                )}
+                <MusicSafeImage
+                  src={currentEntry.art?.path ? currentEntry.art.path : null}
+                  alt={displayTitle}
+                  className="w-full h-full object-cover"
+                  fallback={(
+                    <Disc3 size={18} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                  )}
+                />
               </div>
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate">{displayTitle}</p>
@@ -348,14 +354,13 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
                 </p>
               </div>
             </button>
-            <button
-              type="button"
+            <MusicPlayButton
               onClick={() => setPlaying(!isPlaying)}
               aria-label={isPlaying ? pt.pause : pt.play}
-              className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)]"
-            >
-              {isPlaying ? <Pause size={22} fill="currentColor" /> : <Play size={22} fill="currentColor" />}
-            </button>
+              className="w-11 h-11"
+              iconSize={22}
+              aria-pressed={isPlaying}
+            />
           </div>
         )}
 
@@ -378,11 +383,14 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
                       : 'scale(0.94)',
                 }}
               >
-                {currentEntry.art?.path ? (
-                  <img src={currentEntry.art.path} alt={displayTitle} className="w-full h-full object-cover" />
-                ) : (
-                  <Disc3 size={72} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-                )}
+                <MusicSafeImage
+                  src={currentEntry.art?.path ? currentEntry.art.path : null}
+                  alt={displayTitle}
+                  className="w-full h-full object-cover"
+                  fallback={(
+                    <Disc3 size={72} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                  )}
+                />
               </div>
             </div>
 
@@ -398,17 +406,14 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
                   </p>
                 </div>
                 {!isSpoken && (
-                  <button
-                    type="button"
+                  <MusicLikeButton
                     onClick={handleToggleLike}
                     aria-pressed={isLiked}
                     aria-label={isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}
-                    className={`min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center shrink-0 ${
-                      isLiked ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)]'
-                    }`}
-                  >
-                    <Heart size={22} fill={isLiked ? 'currentColor' : 'none'} />
-                  </button>
+                    iconSize={22}
+                    className="w-11 h-11"
+                    shellClassName={isLiked ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)]'}
+                  />
                 )}
               </div>
 
@@ -446,12 +451,12 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
               />
 
               {/* Quick Actions Bar (Swaps EQ for Speed 1x on Spoken Audio, §3.4) */}
-              <div className="flex items-center justify-around pt-1">
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                 {isSpoken ? (
                   <button
                     type="button"
                     onClick={cycleSpokenSpeed}
-                    className="min-h-[40px] px-3 rounded-full text-xs font-mono font-bold bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5"
+                    className="music-tier1 h-10 px-3 rounded-full text-xs font-mono font-bold bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5"
                   >
                     <Gauge size={14} />
                     {t.podcasts.speedLabel} ({currentSpeed}×)
@@ -467,7 +472,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
                         onNavigate?.({ screen: 'preferences' });
                       }
                     }}
-                    className="min-h-[40px] px-3 rounded-full text-xs font-semibold text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5"
+                    className="music-tier1 h-10 px-3 rounded-full text-xs font-semibold text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5"
                   >
                     <SlidersHorizontal size={14} />
                     EQ
@@ -476,38 +481,28 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setSleepMenuOpen(true)}
-                  className={`min-h-[40px] px-3 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 ${
-                    sleepTimerMode !== 'off'
-                      ? 'text-[var(--music-accent-strong)] bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
-                      : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
-                  }`}
-                >
-                  <Timer size={14} />
-                  {pt.sleepTimer}
-                </button>
-
-                <button
-                  type="button"
                   onClick={() => window.dispatchEvent(new CustomEvent('imagex:music-toggle-devices'))}
                   aria-label={t.connect.title}
-                  className="min-h-[40px] px-3 rounded-full text-xs font-semibold text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5"
+                  className="music-tier1 h-10 w-10 shrink-0 rounded-full text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center justify-center"
                 >
-                  <Laptop2 size={14} />
-                  Connect
+                  <Laptop2 size={17} />
                 </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNowPlayingOpen(false);
-                    setDriveModeOpen(true);
-                  }}
-                  className="min-h-[40px] px-3 rounded-full text-xs font-semibold text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5"
-                >
-                  <Car size={14} />
-                  {pt.driveMode}
-                </button>
+                <MusicActionMenu label={t.moreOptions} closeLabel={t.close} dragHandleLabel={t.sheet.dragHandle} className="w-10 h-10">
+                  {(close) => (
+                    <>
+                      <MusicActionMenuItem aria-pressed={sleepTimerMode !== 'off'} onClick={() => { close(); setSleepMenuOpen(true); }}>
+                        <Timer size={16} /> {pt.sleepTimer}
+                      </MusicActionMenuItem>
+                      <MusicActionMenuItem onClick={() => {
+                        close();
+                        setNowPlayingOpen(false);
+                        setDriveModeOpen(true);
+                      }}>
+                        <Car size={16} /> {pt.driveMode}
+                      </MusicActionMenuItem>
+                    </>
+                  )}
+                </MusicActionMenu>
               </div>
             </div>
           </div>

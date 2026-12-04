@@ -3,6 +3,10 @@
  * (Plan 3 §5.6 & Plan 2 §8 I1).
  */
 
+import { Download } from 'lucide-react';
+import { MusicActionButton } from './MusicActionButton';
+import { MusicToggleSwitch } from './MusicToggleSwitch';
+import { Loader2 } from 'lucide-react';
 import React, { useRef, useState } from 'react';
 import { AlertTriangle, FileAudio, Link2, Upload } from 'lucide-react';
 import type { MusicImportPreviewResponse } from '../../../../services/musicApi';
@@ -103,16 +107,16 @@ export const MusicImportWizard: React.FC<MusicImportWizardProps> = ({
             }}
             className="flex flex-col sm:flex-row gap-2"
           >
-            <div className="relative flex-1">
+            <div className="min-w-0 flex-1">
               <input
                 type="url"
                 value={urlInput}
                 onChange={(e) => setUrlInput(e.target.value)}
                 placeholder={labels.linkPlaceholder}
-                className={`w-full h-12 pl-4 ${detectedBadge ? 'pr-44' : 'pr-4'} rounded-xl bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] text-base text-[var(--tl-text-primary,#f1f5f9)] focus:outline-none focus:border-[var(--tl-accent,#38bdf8)]`}
+                className={`w-full h-12 px-4 rounded-xl bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] text-base text-[var(--tl-text-primary,#f1f5f9)] focus:outline-none focus:border-[var(--tl-accent,#38bdf8)]`}
               />
               {detectedBadge && (
-                <span className="absolute right-2.5 top-1/2 -translate-y-1/2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-[var(--tl-accent-soft,rgba(56,189,248,0.18))] text-[var(--music-accent-strong)]">
+                <span className="mt-1.5 inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold bg-[var(--tl-accent-soft,rgba(56,189,248,0.18))] text-[var(--music-accent-strong)]">
                   {detectedBadge}
                 </span>
               )}
@@ -120,14 +124,15 @@ export const MusicImportWizard: React.FC<MusicImportWizardProps> = ({
             <button
               type="submit"
               disabled={!urlInput.trim() || loadingPreview}
-              className="min-h-[48px] px-5 rounded-xl text-sm font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] disabled:opacity-45 shrink-0"
+              className="h-12 self-start w-full sm:w-auto inline-flex items-center justify-center leading-tight gap-2 px-5 rounded-xl text-sm font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] disabled:opacity-45 shrink-0"
             >
+              {loadingPreview && <Loader2 size={16} className="music-action-spinner music-busy-spinner" />}
               {loadingPreview ? labels.loading : labels.previewBtn}
             </button>
           </form>
 
           {errorMsg && (
-            <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-rose-500/12 border border-rose-500/30 text-xs text-rose-200">
+            <div role="alert" className="flex items-start gap-2.5 p-3.5 rounded-xl bg-rose-500/[0.12] border border-rose-500/30 text-xs text-rose-200">
               <AlertTriangle size={16} className="shrink-0 mt-0.5" />
               <span>{errorMsg}</span>
             </div>
@@ -179,7 +184,7 @@ export const MusicImportWizard: React.FC<MusicImportWizardProps> = ({
               </div>
 
               {preview.access === 'partial' && (
-                <div className="p-2.5 rounded-xl bg-amber-500/12 border border-amber-400/30 text-xs text-amber-200">
+                <div className="p-2.5 rounded-xl bg-amber-500/[0.12] border border-amber-400/30 text-xs text-amber-200">
                   {labels.partialWindowNotice
                     .replace('{seen}', String(preview.items.length))
                     .replace('{total}', String(preview.total_hint ?? preview.items.length))}
@@ -216,23 +221,20 @@ export const MusicImportWizard: React.FC<MusicImportWizardProps> = ({
 
               {/* Independent offline save checkbox (§5.6) */}
               <label className="flex items-center gap-2.5 text-xs text-[var(--tl-text-primary,#f1f5f9)] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={alsoSaveOffline}
-                  onChange={(e) => setAlsoSaveOffline(e.target.checked)}
-                  className="h-4 w-4 accent-[var(--tl-accent,#38bdf8)]"
-                />
+                <MusicToggleSwitch checked={alsoSaveOffline} onChange={setAlsoSaveOffline} />
                 <span>{labels.alsoSaveOffline.replace('{mb}', String(estimatedMb))}</span>
               </label>
 
-              <button
-                type="button"
+              <MusicActionButton
+                busy={startingJob}
                 disabled={startingJob}
                 onClick={() => onConfirmImport({ alsoSaveOffline })}
-                className="w-full min-h-[44px] rounded-full text-sm font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] disabled:opacity-45"
-              >
-                {startingJob ? labels.loading : labels.startImportBtn}
-              </button>
+                icon={<Download size={17} />}
+                iconSize={17}
+                label={startingJob ? labels.loading : labels.startImportBtn}
+                primary
+                className="w-full h-11 text-sm font-bold disabled:opacity-45"
+              />
             </div>
           )}
         </div>

@@ -968,6 +968,16 @@ class MusicCatalogEngine:
                 if self.cache.safety_generation != start_gen:
                     raise CatalogSafeModeError("music_unclassified_in_safe_mode")
 
+                # A local-only fallback must leave a good Home snapshot intact
+                # and allow a later request to retry public discovery.
+                if op == "home" and any(issue.section == "editorial_remote" and issue.retryable for issue in res.issues):
+                    stale = self.cache.get_stale(key)
+                    if isinstance(stale, Result):
+                        return stale.model_copy(
+                            update={"freshness": "stale", "partial": True, "issues": list(stale.issues) + list(res.issues)}
+                        )
+                    return res
+
                 ttl_s = OP_TTL_SECONDS.get(op, 300.0)
                 self.cache.put_snapshot(key, res, ttl_s=ttl_s)
                 return res

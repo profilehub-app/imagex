@@ -150,10 +150,11 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
                   key={key}
                   type="button"
                   onClick={() => setFilter(active ? 'all' : key)}
-                  className={`px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap transition-colors ${
+                  aria-pressed={active}
+                  className={`music-tier1 h-8 px-2.5 rounded-full inline-flex items-center justify-center leading-tight text-xs font-medium whitespace-nowrap border ${
                     active
-                      ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.18))] text-[var(--music-accent-strong)] border border-[var(--tl-accent-border,rgba(56,189,248,0.45))]'
-                      : 'bg-[var(--tl-surface-hover,rgba(148,163,184,0.1))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
+                      ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.18))] text-[var(--music-accent-strong)] border-[var(--tl-accent-border,rgba(56,189,248,0.45))]'
+                      : 'border-transparent bg-[var(--tl-surface-hover,rgba(148,163,184,0.1))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
                   }`}
                 >
                   {label}
@@ -181,7 +182,7 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
                 type="button"
                 onClick={() => setSearchOpen(true)}
                 aria-label={t.rail.searchLibraryPlaceholder}
-                className="w-7 h-7 rounded-lg flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
               >
                 <Search size={14} />
               </button>
@@ -189,7 +190,7 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
             <button
               type="button"
               onClick={() => onNavigate({ screen: 'library' })}
-              className="ml-auto text-xs font-medium text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+              className="music-tier1 h-8 ml-auto shrink-0 inline-flex items-center justify-center leading-tight text-xs font-medium text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
             >
               {t.showAll}
             </button>
