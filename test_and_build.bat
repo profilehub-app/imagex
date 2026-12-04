@@ -11,7 +11,7 @@ echo ==============================================================
 echo.
 
 echo [1/5] Checking Python syntax across core modules...
-python -m py_compile src\main.py src\server\server.py src\core\models.py src\core\network_profiles.py src\server\safe_downloader.py src\validator\validator.py src\server\video_service.py
+python -m py_compile src\main.py src\server\server.py src\core\models.py src\core\network_profiles.py src\server\safe_downloader.py src\validator\validator.py src\server\video_service.py src\server\music_router.py src\server\music_library.py src\server\music_import_service.py
 if %errorlevel% neq 0 (
     echo.
     echo [ERROR] Syntax errors detected in Python files!
@@ -23,7 +23,7 @@ if %errorlevel% neq 0 (
 echo [OK] All Python files compiled with zero syntax errors!
 echo.
 
-echo [2/5] Running SRE i18n e Localization Parity Gatekeeper...
+echo [2/5] Running SRE i18n, Localization Parity and Music Regression Gatekeeper...
 python scripts\verify_full_app_translations.py
 if %errorlevel% neq 0 (
     echo.
@@ -33,7 +33,16 @@ if %errorlevel% neq 0 (
     pause
     exit /b %errorlevel%
 )
-echo [OK] Localization parity verified: 100%% mirrored keys, zero regressions!
+python -m pytest tests\test_music_ui_regression.py tests\test_music_library.py tests\test_music_router.py tests\test_music_catalog_router.py -q -p no:cacheprovider
+if %errorlevel% neq 0 (
+    echo.
+    echo [ERROR] Music regression suite failed!
+    echo Build blocked to prevent regressions in the Music module.
+    echo.
+    pause
+    exit /b %errorlevel%
+)
+echo [OK] Localization parity and Music regression suite verified: zero regressions!
 echo.
 
 echo [3/5] Building Frontend with Vite and TypeScript...

@@ -18,13 +18,14 @@ export PYTHONUTF8=1
 export PYTHONIOENCODING=utf-8
 
 echo "[1/5] Checking Python syntax across core modules..."
-python3 -m py_compile src/main.py src/server/server.py src/core/models.py src/core/network_profiles.py src/server/safe_downloader.py src/validator/validator.py src/server/video_service.py
+python3 -m py_compile src/main.py src/server/server.py src/core/models.py src/core/network_profiles.py src/server/safe_downloader.py src/validator/validator.py src/server/video_service.py src/server/music_router.py src/server/music_library.py src/server/music_import_service.py
 echo "[OK] All Python files compiled with zero syntax errors!"
 echo ""
 
-echo "[2/5] Running SRE i18n & Localization Parity Gatekeeper..."
+echo "[2/5] Running SRE i18n, Localization Parity & Music Regression Gatekeeper..."
 python3 scripts/verify_full_app_translations.py
-echo "[OK] Localization parity verified: 100% mirrored keys, zero regressions!"
+python3 -m pytest tests/test_music_ui_regression.py tests/test_music_library.py tests/test_music_router.py tests/test_music_catalog_router.py -q -p no:cacheprovider
+echo "[OK] Localization parity and Music regression suite verified: zero regressions!"
 echo ""
 
 echo "[3/5] Building Frontend with Vite and TypeScript..."
