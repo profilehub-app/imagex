@@ -20,6 +20,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 
 UPSTREAM = "http://127.0.0.1:8100"
+MUSIC_IMPORT_POST_PATHS = {"/api/music/imports/preview", "/api/music/imports"}
 COOKIE_NAME = "__Host-imagex_tunnel"
 HOST_RE = re.compile(r"[a-z0-9-]+\.trycloudflare\.com")
 URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
@@ -95,12 +96,21 @@ class MobileGate:
         path = scope["raw_path"].decode("ascii")
         query = scope["query_string"].decode("ascii")
         url = UPSTREAM + path + ("?" + query if query else "")
+        translate_music_origin = (
+            request.method == "POST"
+            and path in MUSIC_IMPORT_POST_PATHS
+            and request.headers.getlist("origin") == ["https://" + host]
+            and request.headers.get("sec-fetch-site") in (None, "same-origin")
+        )
         headers = [
             (key, value) for key, value in header_bytes(
                 scope["headers"], {b"host", b"cookie", b"authorization", b"expect", b"origin"},
             )
             if not key.startswith((b"cf-", b"x-forwarded-"))
         ]
+        if translate_music_origin:
+            # The authenticated browser origin was checked at the tunnel boundary.
+            headers.append((b"origin", UPSTREAM.encode("ascii")))
         client = httpx.AsyncClient(
             follow_redirects=False, trust_env=False, timeout=httpx.Timeout(20, read=None),
         )
