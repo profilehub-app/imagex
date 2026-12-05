@@ -2,7 +2,7 @@
  * Hash-based navigation & route parser for `#/music-lab?screen=...` (Plan 3 §1.2 & §10.5).
  *
  * Rules:
- * - Strict allowlist of 19 screens (`home` default).
+ * - Strict screen allowlist (`home` default).
  * - Maps URL query param `p` <-> `MusicRouteState.provider` (omitted when `scope === 'device'`).
  * - Sanitizes cold/invalid overlays (`?panel=lyrics` without active track, `?dialog=collaborators`
  *   outside a valid playlist) via `replaceState`.
@@ -24,6 +24,7 @@ export const ALLOWED_MUSIC_SCREENS: ReadonlySet<MusicScreenId> = new Set([
   'collection',
   'artist',
   'album',
+  'song',
   'playlist',
   'library',
   'imports',

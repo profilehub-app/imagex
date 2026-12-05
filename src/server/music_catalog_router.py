@@ -578,6 +578,24 @@ def create_music_catalog_router(deps: MusicRouterDeps) -> APIRouter:
         deps.guard(request)
         return Response(content=img_bytes, media_type=mime, headers=_HEADERS)
 
+    @router.get("/{provider}/songs/{song_id}")
+    async def get_song(
+        provider: str,
+        song_id: str,
+        request: Request,
+        locale: str = Query(default="pt-BR"),
+        market: str = Query(default="ZZ"),
+    ):
+        deps.guard(request)
+        pid, sid = _validate_ids(provider, song_id)
+        ctx = _build_ctx(request, deps, locale, market)
+        try:
+            res = await deps.engine.song(pid, ctx, sid)
+        except CatalogError as exc:
+            _raise_catalog_http(exc)
+        deps.guard(request)
+        return JSONResponse(res.model_dump(mode="json"), headers=_HEADERS)
+
     @router.get("/{provider}/songs/{song_id}/actions")
     def get_song_actions(provider: str, song_id: str, request: Request):
         deps.guard(request)

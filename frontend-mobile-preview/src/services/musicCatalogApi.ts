@@ -25,6 +25,7 @@ import type {
   Radio,
   Result,
   Search,
+  Song,
 } from '../types/musicCatalog';
 import type { AudioTelemetry, QualityProfile } from '../types/musicLab';
 import { detectSupportedAudioCodecs, rememberMusicAccess } from './musicApi';
@@ -357,6 +358,18 @@ export function getCatalogRadio(
   return catalogGet<Radio>(
     'radio',
     `/${encodeURIComponent(provider)}/radio/${encodeURIComponent(songId)}${buildQuery(opts)}`,
+    { ...opts, allowPersistentSnapshot: false },
+  );
+}
+
+export function getCatalogSong(
+  provider: string,
+  songId: string,
+  opts?: CatalogQueryOptions,
+): Promise<Result<Song>> {
+  return catalogGet<Song>(
+    'song',
+    `/${encodeURIComponent(provider)}/songs/${encodeURIComponent(songId)}${buildQuery(opts)}`,
     { ...opts, allowPersistentSnapshot: false },
   );
 }

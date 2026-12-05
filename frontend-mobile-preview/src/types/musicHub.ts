@@ -13,6 +13,7 @@ export type MusicScreenId =
   | 'collection'
   | 'artist'
   | 'album'
+  | 'song'
   | 'playlist'
   | 'library'
   | 'imports'

@@ -23,6 +23,7 @@ Op = Literal[
     "search",
     "artist",
     "album",
+    "song",
     "playlist",
     "radio",
     "podcast",

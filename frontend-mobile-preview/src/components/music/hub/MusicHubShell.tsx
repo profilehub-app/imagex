@@ -17,7 +17,7 @@ import { useMusicStore } from '../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
 import { useMusicPlayerStore, withFreshEntryId } from '../../../store/useMusicPlayerStore';
 import { translations } from '../../../i18n/translations';
-import type { Song } from '../../../types/musicCatalog';
+import { refKey, type Song } from '../../../types/musicCatalog';
 import type { MusicQueueContextSource, MusicRouteState } from '../../../types/musicHub';
 import type { MusicRecording } from '../../../types/musicLab';
 import { playMusicUiSound } from './parts/musicLivingMotion';
@@ -29,6 +29,8 @@ import {
   saveMusicScrollPosition,
 } from '../../../services/musicNavigation';
 import { pairLanDevice } from '../../../services/musicApi';
+import { albumDownloadId } from '../../../services/musicAlbumDownload';
+import { registerMusicSafetyCleanup } from '../../../services/musicSafetySession';
 import {
   exportDiscoveredSongToFile,
   findLocalRecordingIdForSong,
@@ -49,6 +51,7 @@ import { MusicSearch } from './screens/MusicSearch';
 import { MusicCollection } from './screens/MusicCollection';
 import { MusicArtist } from './screens/MusicArtist';
 import { MusicRelease } from './screens/MusicRelease';
+import { MusicSong } from './screens/MusicSong';
 import { MusicLibrary } from './screens/MusicLibrary';
 import { MusicPlaylist } from './screens/MusicPlaylist';
 import { MusicImports } from './screens/MusicImports';
@@ -145,6 +148,8 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const isOfflineShell = !onOpenMobileMenu;
   const shellRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
+  const openedSongs = useRef(new Map<string, Song>());
+  useEffect(() => registerMusicSafetyCleanup(() => openedSongs.current.clear()), []);
   const [shellWidth, setShellWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1280,
   );
@@ -351,6 +356,43 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
       handleNavigate({ screen: 'home' }, { replace: true });
     }
   }, [handleNavigate]);
+
+  const handleOpenSong = useCallback((song: Song) => {
+    if (safeModeLocked) return;
+    const album = song.album;
+    const library = useMusicStore.getState();
+    const recordingId = findLocalRecordingIdForSong(song, library.recordings, library.entityAliases);
+    const verifiedLocalAlbum = album?.provider === 'device'
+      && library.releases[album.id]?.tracks.some((track) => track.recording_id === recordingId);
+    const offlineOnly = isOfflineShell || useMusicPreferencesStore.getState().offlineModeManual;
+    const availableAlbum = album?.provider === 'device'
+      ? verifiedLocalAlbum
+      : album && (!offlineOnly || library.releases[albumDownloadId(album)] || library.releases[album.id]);
+    if (album && availableAlbum) {
+      handleNavigate({
+        screen: 'album',
+        scope: album.provider === 'device' ? 'device' : 'remote',
+        provider: album.provider === 'device' ? undefined : album.provider,
+        id: album.id,
+      });
+      return;
+    }
+
+    const recent = openedSongs.current;
+    const key = refKey(song.ref);
+    recent.delete(key);
+    recent.set(key, song);
+    if (recent.size > 20) {
+      const oldest = recent.keys().next().value;
+      if (oldest !== undefined) recent.delete(oldest);
+    }
+    handleNavigate({
+      screen: 'song',
+      scope: song.ref.provider === 'device' ? 'device' : 'remote',
+      provider: song.ref.provider === 'device' ? undefined : song.ref.provider,
+      id: song.ref.id,
+    });
+  }, [handleNavigate, isOfflineShell, safeModeLocked]);
 
   const handleForward = useCallback(() => {
     if (typeof window !== 'undefined') {
@@ -614,6 +656,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
           <MusicHome
             isOfflineShell={isOfflineShell}
             onNavigate={handleNavigate}
+            onOpenSong={handleOpenSong}
             onPlaySong={(s, q) => void handlePlaySong(s, q)}
             onOpenSongMenu={openSongMenu}
             onLanAuthRequired={handleLanAuthRequired}
@@ -704,6 +747,26 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
             onLanAuthRequired={handleLanAuthRequired}
           />
         );
+      case 'song': {
+        const provider = route.scope === 'device' ? 'device' : route.provider || 'youtube_music';
+        const songRef = { provider, kind: 'song' as const, id: route.id || '' };
+        const key = refKey(songRef);
+        return (
+          <MusicSong
+            key={`${key}:${safeModeLocked}`}
+            songRef={songRef}
+            initialSong={safeModeLocked ? undefined : openedSongs.current.get(key)}
+            isOfflineShell={isOfflineShell}
+            safeModeLocked={safeModeLocked}
+            onNavigate={handleNavigate}
+            onBack={handleBack}
+            onPlaySong={handlePlaySong}
+            onOpenSongMenu={openSongMenu}
+            onAtmosphericColor={setAtmosphericHex}
+            onLanAuthRequired={handleLanAuthRequired}
+          />
+        );
+      }
       case 'library':
         return (
           <MusicLibrary
@@ -804,7 +867,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
 
   const contextOpen = Boolean(contextPanelOpen || route.panel === 'context') && !safeModeLocked;
   const autoCompactRail = contextOpen && shellWidth >= 1080 && shellWidth < 1260;
-  const isCollectionDetail = route.screen === 'album' || route.screen === 'playlist';
+  const isCollectionDetail = route.screen === 'album' || route.screen === 'playlist' || route.screen === 'song';
 
   return (
     <div ref={shellRef} className="music-hub" data-music-screen={route.screen}>

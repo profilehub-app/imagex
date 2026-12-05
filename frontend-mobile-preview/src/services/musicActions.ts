@@ -32,7 +32,7 @@ export interface ResolvedPlaybackTarget {
 }
 
 export function findLocalRecordingIdForSong(
-  song: Song,
+  song: Pick<Song, 'ref'>,
   recordings: Record<string, MusicRecording>,
   aliases: Record<string, EntityAliasRecord>,
 ): string | null {

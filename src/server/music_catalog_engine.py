@@ -62,6 +62,7 @@ OP_TTL_SECONDS: dict[str, float] = {
     "artist": 1800.0,
     "artist_section": 1800.0,
     "album": 1800.0,
+    "song": 1800.0,
     "playlist": 1800.0,
     "collection": 1800.0,
     "mood": 1800.0,
@@ -221,6 +222,7 @@ class MusicCatalogProvider(Protocol):
         page: PageSpec,
     ) -> Result[Page[Item]]: ...
     async def album(self, ctx: Ctx, id: str, page: PageSpec) -> Result[AlbumDetail]: ...
+    async def song(self, ctx: Ctx, id: str) -> Result[Song]: ...
     async def playlist(self, ctx: Ctx, id: str, page: PageSpec) -> Result[PlaylistDetail]: ...
     async def radio(self, ctx: Ctx, song_id: str, page: PageSpec) -> Result[Radio]: ...
 
@@ -1514,6 +1516,22 @@ class MusicCatalogEngine:
             cursor=page.cursor,
             section="album",
             fetcher=lambda: prov.album(ctx, aid, page),
+        )
+
+    async def song(self, provider_id: str, ctx: Ctx, id: str) -> Result[Song]:
+        prov = self.registry.get(provider_id)
+        self._assert_operation(prov.descriptor, "song")
+        song_id = validate_opaque_id(id)
+        return await self._execute_cached(
+            provider_id=prov.descriptor.provider,
+            ctx=ctx,
+            op="song",
+            entity_or_query=song_id,
+            filter_name="songs",
+            limit=1,
+            cursor=None,
+            section="song",
+            fetcher=lambda: prov.song(ctx, song_id),
         )
 
     async def playlist(self, provider_id: str, ctx: Ctx, id: str, page: PageSpec) -> Result[PlaylistDetail]:

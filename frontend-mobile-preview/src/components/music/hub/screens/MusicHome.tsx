@@ -40,6 +40,7 @@ export interface MusicHomeProps {
   isOfflineShell?: boolean;
   onNavigate: (next: MusicRouteState) => void;
   onPlaySong: (song: Song, queue?: Song[]) => void;
+  onOpenSong: (song: Song) => void;
   onOpenSongMenu: (song: Song) => void;
   onLanAuthRequired?: () => void;
 }
@@ -48,6 +49,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
   isOfflineShell = false,
   onNavigate,
   onPlaySong,
+  onOpenSong,
   onOpenSongMenu,
   onLanAuthRequired,
 }) => {
@@ -479,7 +481,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
     (item: Item) => {
       const isDevice = item.ref.provider === 'device';
       if (isSong(item)) {
-        onPlaySong(item);
+        onOpenSong(item);
       } else if (item.ref.kind === 'album') {
         onNavigate({
           screen: 'album',
@@ -513,7 +515,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
         onNavigate({ screen: 'episode', provider: item.ref.provider, id: item.ref.id });
       }
     },
-    [onNavigate, onPlaySong],
+    [onNavigate, onOpenSong],
   );
 
   const handleOpenShortcut = useCallback(
@@ -777,7 +779,8 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
               play: dt.menu.playNow,
               reasons: t.recommendations.reasons,
             }}
-            onPlaySong={(song, queue) => onPlaySong(song, queue)}
+            onOpenSong={onOpenSong}
+            onPlaySong={onPlaySong}
             onFeedback={(entityKey, action) => void setRecommendationFeedback(entityKey, action)}
           />
         </div>
@@ -798,6 +801,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
                 subtitle={item.candidate.artistNames.join(', ')}
                 coverUrl={item.candidate.song.art?.path}
                 playLabel={dt.menu.playNow}
+                onOpen={() => onOpenSong(item.candidate.song)}
                 onPlay={() =>
                   onPlaySong(
                     item.candidate.song,

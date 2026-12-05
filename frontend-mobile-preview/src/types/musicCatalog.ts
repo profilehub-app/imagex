@@ -31,6 +31,7 @@ export type Op =
   | 'search'
   | 'artist'
   | 'album'
+  | 'song'
   | 'playlist'
   | 'radio'
   | 'podcast'

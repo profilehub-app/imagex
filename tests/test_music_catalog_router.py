@@ -16,6 +16,7 @@ from src.server.music_catalog_models import Mood, MoodRef, Shelf
 from src.server.music_lan_app import create_music_lan_app
 from src.server.music_library import MusicLibrary
 from src.server.music_router import create_music_router
+from src.server.music_sources import ytmusic_innertube
 from src.server.music_sources.youtube_music_catalog import YoutubeMusicCatalogProvider
 
 
@@ -113,6 +114,68 @@ def test_catalog_v1_safe_mode_origin_and_error_codes(tmp_path: Path) -> None:
     locked = client.get("/api/music/catalog/v1/youtube_music/home")
     assert locked.status_code == 403
     assert locked.json()["detail"] == "music_unclassified_in_safe_mode"
+
+
+def test_catalog_v1_song_detail_resolves_exact_seed_and_respects_safe_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed_id = "dQw4w9WgXcQ"
+    different_id = "YE7VzlLtp-4"
+    blocked_id = "PcfgP1_CzZQ"
+
+    def row(video_id: str, title: str, video_type: str) -> dict:
+        return {"playlistPanelVideoRenderer": {
+            "videoId": video_id,
+            "title": {"runs": [{"text": title}]},
+            "shortBylineText": {"runs": [{
+                "text": "Fixture Artist",
+                "navigationEndpoint": {"browseEndpoint": {
+                    "browseId": "UCfixture",
+                    "browseEndpointContextSupportedConfigs": {
+                        "browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ARTIST"},
+                    },
+                }},
+            }]},
+            "lengthText": {"runs": [{"text": "3:14"}]},
+            "navigationEndpoint": {"watchEndpoint": {
+                "videoId": video_id,
+                "watchEndpointMusicSupportedConfigs": {"watchEndpointMusicConfig": {"musicVideoType": video_type}},
+            }},
+        }}
+
+    async def fake_post(endpoint, body, _ctx):
+        assert endpoint == "next"
+        assert body["videoId"] in (seed_id, blocked_id)
+        rows = [
+            row(different_id, "Other track", "MUSIC_VIDEO_TYPE_ATV"),
+            row(seed_id, "Fixture single", "MUSIC_VIDEO_TYPE_ATV"),
+            row(blocked_id, "Upload", "MUSIC_VIDEO_TYPE_UGC"),
+        ]
+        panel = {"playlistPanelRenderer": {"contents": rows}}
+        tab = {"tabRenderer": {"content": {"musicQueueRenderer": {"content": panel}}}}
+        tabs = {"watchNextTabbedResultsRenderer": {"tabs": [tab]}}
+        return {"contents": {"singleColumnMusicWatchNextResultsRenderer": {"tabbedRenderer": tabs}}}
+
+    monkeypatch.setattr(ytmusic_innertube, "_innertube_post", fake_post)
+    safe_mode = {"locked": False}
+    registry = MusicCatalogRegistry()
+    registry.register(YoutubeMusicCatalogProvider(lambda: MusicLibrary(tmp_path / "song.sqlite3"), enable_live_remote=True))
+    app = _make_app(tmp_path, safe_mode=safe_mode, registry=registry)
+    client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
+    path = f"/api/music/catalog/v1/youtube_music/songs/{seed_id}"
+
+    response = client.get(path)
+    assert response.status_code == 200
+    song = response.json()["data"]
+    assert song["ref"]["id"] == seed_id
+    assert song["title"] == "Fixture single"
+    assert song["duration_ms"] == 194_000
+    assert response.headers["Cache-Control"] == "no-store"
+    assert client.get(f"/api/music/catalog/v1/youtube_music/songs/{blocked_id}").status_code == 404
+    assert client.get("/api/music/catalog/v1/youtube_music/songs/invalid-id").status_code == 404
+
+    safe_mode["locked"] = True
+    assert client.get(path).status_code == 403
 
 
 def test_home_retries_an_empty_editorial_response(tmp_path: Path) -> None:

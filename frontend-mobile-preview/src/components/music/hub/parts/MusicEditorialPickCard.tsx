@@ -6,7 +6,8 @@
 
 import { MusicSafeImage } from './MusicSafeImage';
 import React from 'react';
-import { Disc3, Play } from 'lucide-react';
+import { Disc3 } from 'lucide-react';
+import { MusicPlayButton } from './MusicActionButton';
 
 export interface MusicEditorialPickCardProps {
   badge: string;
@@ -14,6 +15,7 @@ export interface MusicEditorialPickCardProps {
   subtitle: string;
   coverUrl?: string | null;
   playLabel: string;
+  onOpen: () => void;
   onPlay: () => void;
 }
 
@@ -23,10 +25,17 @@ export const MusicEditorialPickCard: React.FC<MusicEditorialPickCardProps> = ({
   subtitle,
   coverUrl,
   playLabel,
+  onOpen,
   onPlay,
 }) => {
   return (
-    <div className="snap-start shrink-0 w-[min(74vw,240px)] sm:w-[210px] aspect-[3/4] rounded-2xl overflow-hidden relative bg-[var(--tl-surface-elevated,#151e30)] border border-[var(--tl-border,rgba(148,163,184,0.18))] group music-card-lift">
+    <article className="snap-start shrink-0 w-[min(74vw,240px)] sm:w-[210px] aspect-[3/4] rounded-2xl overflow-hidden relative bg-[var(--tl-surface-elevated,#151e30)] border border-[var(--tl-border,rgba(148,163,184,0.18))] group">
+      <button
+        type="button"
+        onClick={onOpen}
+        aria-label={title}
+        className="absolute inset-0 z-10 cursor-pointer rounded-2xl focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--border-focus,#38bdf8)]"
+      />
       <MusicSafeImage
         src={coverUrl}
         alt={title}
@@ -50,16 +59,13 @@ export const MusicEditorialPickCard: React.FC<MusicEditorialPickCardProps> = ({
             <p className="text-base font-extrabold text-white leading-tight line-clamp-2">{title}</p>
             <p className="text-xs text-slate-200 line-clamp-2 mt-0.5">{subtitle}</p>
           </div>
-          <button
-            type="button"
+          <MusicPlayButton
             onClick={onPlay}
-            aria-label={playLabel}
-            className="w-11 h-11 rounded-full bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] flex items-center justify-center shadow-glow-brand cute-press"
-          >
-            <Play size={18} fill="currentColor" className="translate-x-[1px]" />
-          </button>
+            aria-label={`${playLabel}: ${title}`}
+            className="z-20 w-11 h-11"
+          />
         </div>
       </div>
-    </div>
+    </article>
   );
 };

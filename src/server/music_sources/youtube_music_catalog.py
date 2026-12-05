@@ -77,6 +77,7 @@ from .ytmusic_innertube import (
     fetch_innertube_playlist,
     fetch_innertube_radio,
     fetch_innertube_search,
+    fetch_innertube_song,
 )
 
 PROVIDER_ID = "youtube_music"
@@ -280,6 +281,7 @@ class YoutubeMusicCatalogProvider:
                 "search",
                 "artist",
                 "album",
+                "song",
                 "playlist",
                 "radio",
             ],
@@ -1114,6 +1116,32 @@ class YoutubeMusicCatalogProvider:
             partial=bool(classification.issues) or not bool(preview.get("complete", True)),
             issues=classification.issues,
         )
+
+    async def song(self, ctx: Ctx, song_id: str) -> Result[Song]:
+        lib = self._library_factory()
+        track = await run_in_threadpool(lib.find_track, song_id)
+        if track is None:
+            local_id = await run_in_threadpool(lib.get_catalog_alias, PROVIDER_ID, "song", song_id)
+            if local_id:
+                track = await run_in_threadpool(lib.find_track, local_id)
+        if track is not None:
+            _, release_id = await run_in_threadpool(lib.find_track_release_context, track["id"])
+            release = await run_in_threadpool(lib.get_release_edition, release_id) if release_id else None
+            song = self._local_track_to_song(track, cover_art=self._cover_to_art(release.cover_art) if release else None)
+            song.ref = SongRef(provider=PROVIDER_ID, id=song_id)
+            if release:
+                song.album = AlbumRef(provider=PROVIDER_ID, id=release.release_id)
+            return Result[Song](data=song)
+
+        if not self._live_remote_enabled() or not _VIDEO_ID_RE.fullmatch(song_id):
+            raise CatalogNotFoundError("catalog_not_found")
+        try:
+            song = await fetch_innertube_song(ctx, song_id, self._register_art_obj, self._remember_artist)
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
+            raise CatalogProviderUnavailableError("catalog_provider_unavailable") from exc
+        if song is None:
+            raise CatalogNotFoundError("catalog_not_found")
+        return Result[Song](data=song)
 
     async def radio(self, ctx: Ctx, song_id: str, page: PageSpec) -> Result[Radio]:
         lib = self._library_factory()

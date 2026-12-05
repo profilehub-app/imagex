@@ -1271,13 +1271,10 @@ async def fetch_innertube_playlist(
     return detail, classification.issues, bool(classification.issues)
 
 
-async def fetch_innertube_radio(
+async def _fetch_innertube_radio_rows(
     ctx: Ctx,
     video_id: str,
-    limit: int,
-    register_art: ArtRegisterFn,
-    remember_artist: ArtistNameRememberFn | None = None,
-) -> list[Song]:
+) -> list[dict[str, Any]]:
     if not _VIDEO_ID_RE.fullmatch(video_id):
         return []
     data = await _innertube_post(
@@ -1306,47 +1303,78 @@ async def fetch_innertube_radio(
         or []
     )
 
+    return [
+        renderer
+        for row in q_items
+        if isinstance(row, dict) and isinstance(renderer := row.get("playlistPanelVideoRenderer"), dict)
+    ]
+
+
+def _parse_radio_song(
+    renderer: dict[str, Any],
+    video_id: str,
+    register_art: ArtRegisterFn,
+    remember_artist: ArtistNameRememberFn | None,
+) -> Song | None:
+    _, video_type = _extract_watch_info(renderer.get("navigationEndpoint"))
+    title = _runs_text(renderer.get("title"))
+    byline_runs = (
+        renderer.get("longBylineText", {}).get("runs")
+        or renderer.get("shortBylineText", {}).get("runs")
+        or []
+    )
+    credits, album_ref, _, _, _ = _extract_credits_and_album_from_runs(byline_runs, remember_artist)
+    verdict = classify_track_evidence(
+        TrackEvidence(item_id=video_id, has_artist_credit=bool(credits), video_type=video_type)
+    )
+    if not verdict.publish or not verdict.resolved_id or not title:
+        return None
+    return Song(
+        ref=SongRef(provider=PROVIDER_ID, id=verdict.resolved_id),
+        title=title,
+        art=_extract_best_thumb(renderer.get("thumbnail"), "cover", register_art),
+        artists=credits,
+        album=album_ref,
+        duration_ms=_parse_duration_ms(_runs_text(renderer.get("lengthText"))),
+        available=True,
+        can_stream=True,
+        can_save_offline=True,
+        can_export=False,
+    )
+
+
+async def fetch_innertube_song(
+    ctx: Ctx,
+    video_id: str,
+    register_art: ArtRegisterFn,
+    remember_artist: ArtistNameRememberFn | None = None,
+) -> Song | None:
+    for renderer in await _fetch_innertube_radio_rows(ctx, video_id):
+        if str(renderer.get("videoId") or "").strip() == video_id:
+            song = _parse_radio_song(renderer, video_id, register_art, remember_artist)
+            if song and song.ref.id == video_id:
+                return song
+    return None
+
+
+async def fetch_innertube_radio(
+    ctx: Ctx,
+    video_id: str,
+    limit: int,
+    register_art: ArtRegisterFn,
+    remember_artist: ArtistNameRememberFn | None = None,
+) -> list[Song]:
     songs: list[Song] = []
     seen: set[str] = {video_id}
-    for raw in q_items:
-        if not isinstance(raw, dict):
+    for renderer in await _fetch_innertube_radio_rows(ctx, video_id):
+        candidate_id = str(renderer.get("videoId") or "").strip()
+        if candidate_id in seen or not _VIDEO_ID_RE.fullmatch(candidate_id):
             continue
-        rend = raw.get("playlistPanelVideoRenderer")
-        if not isinstance(rend, dict):
+        song = _parse_radio_song(renderer, candidate_id, register_art, remember_artist)
+        if song is None:
             continue
-        vid = str(rend.get("videoId") or "").strip()
-        if not vid or vid in seen or not _VIDEO_ID_RE.fullmatch(vid):
-            continue
-        _, vtype = _extract_watch_info(rend.get("navigationEndpoint"))
-        title = _runs_text(rend.get("title"))
-        byline_runs = (
-            rend.get("longBylineText", {}).get("runs")
-            or rend.get("shortBylineText", {}).get("runs")
-            or []
-        )
-        credits, album_ref, _, _, _ = _extract_credits_and_album_from_runs(byline_runs, remember_artist)
-        duration_ms = _parse_duration_ms(_runs_text(rend.get("lengthText")))
-        verdict = classify_track_evidence(
-            TrackEvidence(item_id=vid, has_artist_credit=bool(credits), video_type=vtype)
-        )
-        if not verdict.publish or not verdict.resolved_id or not title:
-            continue
-        seen.add(vid)
-        art = _extract_best_thumb(rend.get("thumbnail"), "cover", register_art)
-        songs.append(
-            Song(
-                ref=SongRef(provider=PROVIDER_ID, id=verdict.resolved_id),
-                title=title,
-                art=art,
-                artists=credits,
-                album=album_ref,
-                duration_ms=duration_ms,
-                available=True,
-                can_stream=True,
-                can_save_offline=True,
-                can_export=False,
-            )
-        )
+        seen.add(candidate_id)
+        songs.append(song)
         if len(songs) >= limit:
             break
     return songs
