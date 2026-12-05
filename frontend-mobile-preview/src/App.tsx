@@ -467,7 +467,7 @@ export const App: React.FC = () => {
             currentView === 'shorts' || currentView === 'music-lab'
               ? 'overflow-hidden flex flex-col pb-0'
               : currentView === 'timeline-preview' || isTimelineLibraryView
-                ? 'profile-hub-scroll timeline-scroll-surface flex flex-col overflow-y-auto overflow-x-clip touch-scroll pb-0'
+                ? `profile-hub-scroll timeline-scroll-surface flex flex-col overflow-y-auto overflow-x-clip touch-scroll ${currentView === 'timeline-preview' ? 'timeline-safe-viewport' : 'pb-0'}`
                 : currentView === 'profile-hub'
                   ? 'profile-hub-scroll overflow-y-auto overflow-x-clip touch-scroll pb-0'
                   : 'overflow-y-auto touch-scroll pb-6'

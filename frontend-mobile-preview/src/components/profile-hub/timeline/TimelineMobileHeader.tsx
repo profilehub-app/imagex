@@ -77,7 +77,7 @@ export const TimelineMobileHeader: React.FC<TimelineMobileHeaderProps> = ({
         <button
           type="button"
           onClick={() => onOpenMobileMenu?.()}
-          className="tl-pressable relative flex items-center gap-1.5 min-[375px]:gap-2 min-h-[44px] px-0.5 rounded-xl min-w-0 cursor-pointer group focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tl-accent-hover)] shrink-0"
+          className="tl-pressable relative flex items-center justify-center gap-1.5 min-[375px]:gap-2 min-h-[44px] min-w-[44px] px-0.5 rounded-xl cursor-pointer group focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tl-accent-hover)] shrink-0"
           title={isEn ? 'Open navigation menu' : 'Abrir menu de navegação'}
           aria-label={
             isEn
@@ -94,7 +94,7 @@ export const TimelineMobileHeader: React.FC<TimelineMobileHeaderProps> = ({
               className="absolute top-1.5 left-5 min-[375px]:left-6 w-2.5 h-2.5 rounded-full bg-amber-400 ring-2 ring-[var(--tl-surface)]"
             />
           )}
-          <span className="font-extrabold text-[13px] min-[375px]:text-sm text-[var(--tl-text-primary)] tracking-tight whitespace-nowrap">
+          <span className="hidden min-[360px]:inline font-extrabold text-[13px] min-[375px]:text-sm text-[var(--tl-text-primary)] tracking-tight whitespace-nowrap">
             {tBrowse.profileHubTitle || 'Profile Hub'}
           </span>
         </button>
@@ -136,7 +136,7 @@ export const TimelineMobileHeader: React.FC<TimelineMobileHeaderProps> = ({
             <span>{sourcesBtnText}</span>
           </button>
 
-          <SafeModeToggleButton variant="mobile" />
+          <SafeModeToggleButton variant="mobile" className="h-11 w-11" />
 
           <button
             type="button"

@@ -108,6 +108,8 @@ class FixtureHandler(SimpleHTTPRequestHandler):
             self.reply(200, PHOTO_ALBUM)
         elif path == '/api/albums':
             self.reply(200, [PHOTO_ALBUM])
+        elif path == '/api/profile-hub/favorites':
+            self.reply(200, {'favorites': []})
         elif path == '/api/music/metadata/releases':
             self.reply(200, {'releases': list(self.server.saved_releases.values())})
         elif path == '/api/music/playlists/saved-catalog':
@@ -181,6 +183,73 @@ def button_near_top(page, selector, inset):
     assert page.evaluate('([selector, x, y]) => Boolean(document.elementFromPoint(x, y)?.closest(selector))', [selector, x, y])
     page.touchscreen.tap(x, y)
     print(f'{selector}: top {original["y"]} -> {adjusted["y"]}')
+
+
+def check_timeline_safe_area(page, base):
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.goto(base + '/#/timeline-preview')
+    surface = page.locator('main.timeline-scroll-surface')
+    header = surface.locator('[data-timeline-toolbar="mobile"]')
+    menu = header.get_by_role('button', name=re.compile('Open navigation menu|Abrir menu de navegação'))
+    expect(menu).to_be_visible()
+    cdp = page.context.new_cdp_session(page)
+    cdp.send('Emulation.setSafeAreaInsetsOverride', {'insets': {'top': 0, 'bottom': 0, 'left': 0, 'right': 0}})
+    baseline = menu.bounding_box()
+    surface_top = surface.bounding_box()['y']
+
+    for top, bottom in ((20, 0), (47, 34), (62, 34)):
+        cdp.send('Emulation.setSafeAreaInsetsOverride', {'insets': {'top': top, 'bottom': bottom}})
+        expect(surface).to_have_css('margin-top', f'{top}px', timeout=2000)
+        expect(surface).to_have_css('padding-bottom', f'{bottom}px')
+        assert abs(menu.bounding_box()['y'] - baseline['y'] - top) < .5
+        assert abs(surface.bounding_box()['y'] - surface_top - top) < .5
+
+    bounds = menu.bounding_box()
+    page.touchscreen.tap(bounds['x'] + bounds['width'] / 2, bounds['y'] + 3)
+    drawer = page.locator('[aria-hidden="false"]').get_by_role('button', name=re.compile('Music|Música')).first
+    expect(drawer).to_be_visible()
+
+    page.set_viewport_size({'width': 320, 'height': 568})
+    cdp.send('Emulation.setSafeAreaInsetsOverride', {'insets': {'top': 20, 'bottom': 0, 'left': 0, 'right': 0}})
+    page.reload()
+    expect(menu).to_be_visible()
+    assert header.evaluate('node => node.scrollWidth === node.clientWidth')
+    assert header.locator('button:visible').evaluate_all('buttons => buttons.every(button => button.offsetWidth >= 44 && button.offsetHeight === 44)')
+
+    page.set_viewport_size({'width': 844, 'height': 390})
+    cdp.send('Emulation.setSafeAreaInsetsOverride', {'insets': {'top': 0, 'bottom': 21, 'left': 59, 'right': 59}})
+    expect(surface).to_have_css('margin-left', '59px')
+    expect(surface).to_have_css('margin-right', '59px')
+    expect(surface).to_have_css('padding-bottom', '21px')
+    before_dock = surface.bounding_box()
+    assert before_dock['x'] == 59 and before_dock['width'] == 844 - 2 * 59, before_dock
+    assert before_dock['y'] + before_dock['height'] == 390, before_dock
+    assert header.evaluate('node => node.scrollWidth === node.clientWidth')
+    assert header.locator('button:visible').evaluate_all('buttons => new Set(buttons.map(button => button.offsetHeight)).size === 1')
+
+    bounds = menu.bounding_box()
+    page.touchscreen.tap(bounds['x'] + bounds['width'] / 2, bounds['y'] + 3)
+    overlay = page.locator('[data-timeline-sidebar-overlay]')
+    expect(drawer).to_be_visible()
+    expect(overlay.locator('[data-sidebar-panel]')).to_have_css('padding-left', '59px')
+    overlay.get_by_role('button', name=re.compile('Close navigation menu|Fechar menu de navegação')).click()
+    expect(overlay).to_have_attribute('aria-hidden', 'true')
+
+    # Use the dock's public CSS property and a tall fixture to test the scroll end.
+    surface.evaluate('''node => {
+      node.style.setProperty('--music-dock-height', '72px');
+      const last = document.createElement('div');
+      last.style.flex = '0 0 1000px';
+      node.append(last);
+      node.scrollTop = node.scrollHeight;
+    }''')
+    expect(surface).to_have_css('padding-bottom', '93px')
+    assert surface.bounding_box() == before_dock
+    clearance = surface.evaluate('node => node.getBoundingClientRect().bottom - node.lastElementChild.getBoundingClientRect().bottom')
+    assert abs(clearance - 93) <= 1, clearance
+    assert not errors, errors
+    print('Timeline: 20/47/62px top insets, 320px portrait, 844px landscape drawer, and 93px bottom clearance with dock')
 
 
 def wait_for_shell(page):
@@ -331,7 +400,7 @@ def check_offline(open_browser, server, base, *, airplane):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('check', choices=['safe-area', 'offline', 'server-down', 'access-denied', 'download-errors', 'playlist'])
+    parser.add_argument('check', choices=['safe-area', 'timeline-safe-area', 'offline', 'server-down', 'access-denied', 'download-errors', 'playlist'])
     parser.add_argument('--channel', default='chrome')
     parser.add_argument('--profile-root', type=Path)
     args = parser.parse_args()
@@ -389,6 +458,8 @@ def main():
                 page.goto(base + '/#/gallery')
                 button_near_top(page, 'header button[aria-label]', 0)
                 expect(page.locator('[aria-hidden="false"]').get_by_role('button', name=re.compile('Music|Música')).first).to_be_visible()
+            elif args.check == 'timeline-safe-area':
+                check_timeline_safe_area(page, base)
             elif args.check == 'access-denied':
                 wait_for_shell(page)
                 for status in (401, 403):

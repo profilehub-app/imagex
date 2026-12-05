@@ -7,6 +7,7 @@ const rawTranslations: Record<Language, any> = {
     appSubtitle: "Media Suite",
     sidebar: {
       home: "Início",
+      closeMenu: "Fechar menu de navegação",
       profileHub: "Profile Hub",
       hubTimeline: "Timeline",
       hubExplore: "Explorar",
@@ -1838,6 +1839,7 @@ const rawTranslations: Record<Language, any> = {
     appSubtitle: "Media Suite",
     sidebar: {
       home: "Home",
+      closeMenu: "Close navigation menu",
       profileHub: "Profile Hub",
       hubTimeline: "Timeline",
       hubExplore: "Explore",

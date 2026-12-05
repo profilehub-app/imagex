@@ -236,6 +236,10 @@
 .theme-hub-violet .glass-panel-elevated { background: color-mix(in srgb, var(--bg-surface-elevated) 92%, transparent); border-color: var(--border-color); }
 
 /* Global Viewport & Safe Scroll Locks */
+html {
+  background-color: var(--bg-main);
+}
+
 html, body, #root {
   overflow-x: hidden;
   max-width: 100vw;
