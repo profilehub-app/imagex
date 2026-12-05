@@ -145,7 +145,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
     const root = document.documentElement;
     if (visible) {
       const isMobile = typeof window !== 'undefined' && window.innerWidth < 640;
-      root.style.setProperty('--music-dock-height', isMobile ? '72px' : '92px');
+      root.style.setProperty('--music-dock-height', localOnly ? 'calc(128px + env(safe-area-inset-bottom, 0px))' : isMobile ? '72px' : '92px');
     } else {
       root.style.setProperty('--music-dock-height', '0px');
     }
@@ -156,7 +156,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
     return () => {
       root.style.setProperty('--music-dock-height', '0px');
     };
-  }, [visible]);
+  }, [visible, localOnly]);
 
   if (!visible) return null;
 
@@ -212,6 +212,27 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   const displayTitle = currentEntry.version_tag
     ? `${currentEntry.title} (${currentEntry.version_tag})`
     : currentEntry.title;
+
+  if (localOnly) return (
+    <section aria-label={pt.playerRegionLabel} className="music-player shrink-0 fixed z-30 inset-x-0 bottom-0 glass-panel border-t border-border px-3 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]">
+      <div className="max-w-xl mx-auto pt-2">
+        <div className="flex items-center justify-center gap-2">
+          <p className="text-sm font-semibold truncate">{displayTitle}</p>
+          <button type="button" aria-label={labT.closePlayer} onClick={dismissPlayer}
+            className="w-9 h-9 shrink-0 inline-flex items-center justify-center rounded-full hover:bg-surface-hover">
+            <X size={16} aria-hidden="true" />
+          </button>
+        </div>
+        <MusicTransport
+          compact status={status} currentTimeSec={currentTimeSec} durationSec={durationSec}
+          shuffle={shuffle} repeat={repeat} labels={{ ...pt, seek: t.albumDownload.seek }}
+          onTogglePlay={() => setPlaying(!isPlaying)} onPrevious={() => previousTrack(currentTimeSec)}
+          onNext={() => nextTrack(false)} onSeek={requestSeek}
+          onToggleShuffle={toggleShuffle} onCycleRepeat={cycleRepeat}
+        />
+      </div>
+    </section>
+  );
 
   const handleToggleLike = () => {
     if (!recId) return;
@@ -412,7 +433,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
           >
             <div className="w-10 h-10 min-[360px]:w-11 min-[360px]:h-11 rounded-lg overflow-hidden shrink-0">
               <MusicCoverMosaic
-                covers={!localOnly && currentEntry.art?.path ? [currentEntry.art.path] : []}
+                covers={currentEntry.art?.path ? [currentEntry.art.path] : []}
                 alt={displayTitle}
                 roundedClass="rounded-lg"
               />
@@ -482,7 +503,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
             aria-label={pt.expandNowPlaying}
           >
             <MusicCoverMosaic
-              covers={!localOnly && currentEntry.art?.path ? [currentEntry.art.path] : []}
+              covers={currentEntry.art?.path ? [currentEntry.art.path] : []}
               alt={displayTitle}
               roundedClass="rounded-xl"
             />

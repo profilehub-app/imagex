@@ -198,13 +198,15 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
         id: rel.release_id,
         title: rel.album_title,
         artist: rel.album_artist,
-        coverUrl: rel.cover_art ? getCoverUrl(rel.cover_art.cover_id) : null,
+        coverUrl: rel.cover_art ? getCoverUrl(rel.cover_art.cover_id)
+          : Object.values(savedAlbums).find(item => item.release_id === rel.release_id)?.art?.path ?? null,
         scope: 'device',
       });
     }
     for (const sa of Object.values(savedAlbums)) {
       const id = sa.ref?.id || sa.release_id || sa.album_key;
-      if (seen.has(id)) continue;
+      const sharedId = sa.ref && `catalog:${sa.ref.provider}:${sa.ref.id}`;
+      if (seen.has(id) || (sa.release_id && seen.has(sa.release_id)) || (sharedId && seen.has(sharedId))) continue;
       out.push({
         id,
         title: sa.title,

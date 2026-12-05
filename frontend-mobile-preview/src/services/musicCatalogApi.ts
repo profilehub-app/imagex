@@ -27,7 +27,7 @@ import type {
   Search,
 } from '../types/musicCatalog';
 import type { AudioTelemetry, QualityProfile } from '../types/musicLab';
-import { detectSupportedAudioCodecs } from './musicApi';
+import { detectSupportedAudioCodecs, rememberMusicAccess } from './musicApi';
 import {
   clearMusicCatalogCache,
   isMusicCatalogCacheSafeModeLocked,
@@ -186,6 +186,7 @@ async function catalogGet<T>(
           'X-ImageX-Device-Id': getOrCreateMusicDeviceId(),
         },
       });
+      rememberMusicAccess(res.status);
       if (!res.ok) {
         let body: unknown = null;
         try {
@@ -409,6 +410,23 @@ export async function saveCatalogSongOffline(
     throw new MusicCatalogApiError(res.status, decodeCatalogErrorDetail(body, res.status));
   }
   return res.json();
+}
+
+export async function downloadCatalogAudio(provider: string, id: string, quality: QualityProfile, signal?: AbortSignal): Promise<Response> {
+  const response = await fetch(`${CATALOG_BASE}/${encodeURIComponent(provider)}/songs/${encodeURIComponent(id)}/offline`, {
+    method: 'POST',
+    cache: 'no-store',
+    credentials: 'same-origin',
+    signal,
+    headers: { 'Content-Type': 'application/json', 'X-ImageX-Device-Id': getOrCreateMusicDeviceId() },
+    body: JSON.stringify({ quality, supported_audio_codecs: detectSupportedAudioCodecs(), device_only: true }),
+  });
+  rememberMusicAccess(response.status, true);
+  if (response.status !== 200) {
+    const body = await response.json().catch(() => null);
+    throw new MusicCatalogApiError(response.status, decodeCatalogErrorDetail(body, response.status));
+  }
+  return response;
 }
 
 export async function exportCatalogSong(

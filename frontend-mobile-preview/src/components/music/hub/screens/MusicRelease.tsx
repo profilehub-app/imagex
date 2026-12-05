@@ -21,7 +21,7 @@ import {
   Shuffle,
   WifiOff,
 } from 'lucide-react';
-import type { Album, AlbumDetail, Song } from '../../../../types/musicCatalog';
+import { refKey, type Album, type AlbumDetail, type Song } from '../../../../types/musicCatalog';
 import type { MusicQueueContextSource, MusicRouteState } from '../../../../types/musicHub';
 import { useAppStore } from '../../../../store/useAppStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
@@ -33,6 +33,9 @@ import { MusicHero } from '../parts/MusicHero';
 import { MusicTrackList, type TrackListRow } from '../parts/MusicTrackList';
 import { MusicScreenState } from '../parts/MusicScreenState';
 import { MusicBottomSheet } from '../parts/MusicBottomSheet';
+import { albumDownloadId, cancelAlbumDownload, canDownloadAlbumSong, completeAlbum, saveAlbumMetadata, songRecordingId, startAlbumDownload, useAlbumDownload } from '../../../../services/musicAlbumDownload';
+import { playMusicUiSound } from '../parts/musicLivingMotion';
+import { getOfflineSongIds } from '../../../../services/musicActions';
 
 export interface MusicReleaseProps {
   provider?: string;
@@ -44,7 +47,6 @@ export interface MusicReleaseProps {
   onPlaySong: (song: Song, queue?: Song[], source?: MusicQueueContextSource) => void;
   onToggleLikeSong: (song: Song) => void;
   onOpenSongMenu: (song: Song) => void;
-  onSaveSongsOffline?: (songs: Song[], releaseId: string) => void;
   onAtmosphericColor?: (hex: string | null) => void;
   onLanAuthRequired?: () => void;
 }
@@ -59,7 +61,6 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   onPlaySong,
   onToggleLikeSong,
   onOpenSongMenu,
-  onSaveSongsOffline,
   onAtmosphericColor,
   onLanAuthRequired,
 }) => {
@@ -71,11 +72,13 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   const disableAnimations = useAppStore((s) => s.settings.disableAllAnimations);
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
   const dt = t.discovery;
+  const dl = t.albumDownload;
 
   const releases = useMusicStore((s) => s.releases);
   const recordings = useMusicStore((s) => s.recordings);
   const likedTracks = useMusicStore((s) => s.likedTracks);
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
+  const entityAliases = useMusicStore((s) => s.entityAliases);
   const savedAlbums = useMusicStore((s) => s.savedAlbums);
   const currentRecordingId = useMusicStore((s) => s.currentRecordingId);
   const isPlaying = useMusicStore((s) => s.isPlaying);
@@ -83,6 +86,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
 
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
   const density = useMusicPreferencesStore((s) => s.tracklistDensity);
+  const quality = useMusicPreferencesStore((s) => s.preferredQuality);
   const setDensity = useMusicPreferencesStore((s) => s.setTracklistDensity);
   const offlineOnly = isOfflineShell || offlineModeManual;
 
@@ -91,8 +95,14 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   const [filterText, setFilterText] = useState('');
   const [onlyDownloaded, setOnlyDownloaded] = useState(false);
   const [confirmBatchOpen, setConfirmBatchOpen] = useState(false);
+  const [saveError, setSaveError] = useState(false);
+  const [savingMetadata, setSavingMetadata] = useState(false);
 
-  const localRelease = releases[albumId] || null;
+  const downloadId = scope === 'remote' ? albumDownloadId({ provider, kind: 'album', id: albumId }) : albumId;
+  const batch = useAlbumDownload(downloadId);
+  const localRelease = releases[downloadId] || releases[albumId] || null;
+  const sharedRelease = Boolean(localRelease?.release_id.startsWith('catalog:'));
+  const catalogArt = Object.values(savedAlbums).find(item => item.release_id === localRelease?.release_id)?.art;
 
   useEffect(() => {
     if (scope === 'device' || offlineOnly || (localRelease && !provider)) {
@@ -109,25 +119,33 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
           limit: 50,
           signal: ctrl.signal,
         });
-        setRemoteDetail(res.data);
+        if (!ctrl.signal.aborted) {
+          setRemoteDetail(res.data);
+          if (res.data.tracks.next_cursor) {
+            void completeAlbum(res.data, ctrl.signal).then(full => {
+              if (!ctrl.signal.aborted) setRemoteDetail(full);
+            }).catch(() => undefined);
+          }
+        }
       } catch (err) {
+        if (ctrl.signal.aborted) return;
         if (err instanceof MusicCatalogApiError && err.requiresLanPairing) {
           onLanAuthRequired?.();
         }
         setRemoteDetail(null);
       } finally {
-        setLoading(false);
+        if (!ctrl.signal.aborted) setLoading(false);
       }
     })();
     return () => ctrl.abort();
-  }, [provider, scope, albumId, language, offlineOnly, localRelease, onLanAuthRequired]);
+  }, [provider, scope, albumId, language, offlineOnly, onLanAuthRequired]);
 
   const likedIds = useMemo(() => new Set(Object.keys(likedTracks)), [likedTracks]);
-  const offlineIds = useMemo(() => new Set(Object.keys(offlineIndex)), [offlineIndex]);
+  const offlineIds = useMemo(() => getOfflineSongIds(offlineIndex, recordings, entityAliases), [offlineIndex, recordings, entityAliases]);
 
   // Unified AlbumDetail projection (remote or local SQLite/IDB release)
   const detail = useMemo<AlbumDetail | null>(() => {
-    if (remoteDetail) return remoteDetail;
+    if (remoteDetail?.tracks.items.length || !localRelease) return remoteDetail;
     if (!localRelease) return null;
     const coverArt = localRelease.cover_art
       ? {
@@ -136,7 +154,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
           width: localRelease.cover_art.width,
           height: localRelease.cover_art.height,
         }
-      : null;
+      : catalogArt || null;
     const album: Album = {
       ref: { provider: 'device', kind: 'album', id: localRelease.release_id },
       title: localRelease.album_title,
@@ -180,7 +198,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
       alternate_editions: [],
       tracks: { items: tracks, next_cursor: null },
     };
-  }, [remoteDetail, localRelease, recordings, offlineIndex]);
+  }, [remoteDetail, localRelease, catalogArt, recordings, offlineIndex]);
 
   const allRows = useMemo<TrackListRow[]>(() => {
     if (!detail) return [];
@@ -191,8 +209,9 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
       trackNumber: row.track_number,
       song: row.song,
       albumTitle: detail.album.title,
+      downloadStatus: offlineIds.has(row.song.ref.id) ? dl.saved : dl[batch?.states[refKey(row.song.ref)] || ''] || undefined,
     }));
-  }, [detail]);
+  }, [detail, offlineIds, dl, batch]);
 
   const visibleRows = useMemo(() => {
     const q = filterText.trim().toLowerCase();
@@ -205,8 +224,8 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   }, [allRows, filterText, onlyDownloaded, offlineIds]);
 
   const downloadCandidates = useMemo(
-    () => allRows.map((r) => r.song).filter((s) => s.available && s.can_save_offline && !offlineIds.has(s.ref.id)),
-    [allRows, offlineIds],
+    () => allRows.map((r) => r.song).filter((s) => canDownloadAlbumSong(s) && !offlineIds.has(s.ref.id)),
+    [allRows, offlineIds, recordings],
   );
   const estimatedMb = Math.max(1, Math.round(downloadCandidates.length * 6.5));
 
@@ -227,7 +246,9 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   }
 
   const albumKey = `${detail.album.ref.provider}:${detail.album.ref.id}`;
-  const isSaved = Boolean(savedAlbums[albumKey]);
+  const isSaved = Boolean(savedAlbums[albumKey] || sharedRelease);
+  const savedCount = allRows.filter(({ song }) => Boolean(offlineIndex[songRecordingId(song)])).length;
+  const totalCount = Math.max(allRows.length, detail.album.track_count ?? 0);
   const totalDurationMs = allRows.reduce((sum, r) => sum + (r.song.duration_ms || 0), 0);
   const totalMin = totalDurationMs > 0 ? Math.round(totalDurationMs / 60000) : null;
 
@@ -249,6 +270,38 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
       return;
     }
     if (playable[0]) onPlaySong(playable[0], playable, playbackSource);
+  };
+  const download = () => {
+    void startAlbumDownload(detail, quality).then(() => {
+      const index = useMusicStore.getState().offlineIndex;
+      if (downloadCandidates.some(song => index[songRecordingId(song)])) playMusicUiSound('save', true);
+    });
+  };
+  const saveMetadata = async () => {
+    if (sharedRelease && scope === 'remote') {
+      onNavigate({ screen: 'album', scope: 'device', id: downloadId });
+      return;
+    }
+    setSavingMetadata(true);
+    setSaveError(false);
+    try {
+      if (!isSaved && !offlineOnly) await saveAlbumMetadata(detail);
+      await toggleSaveAlbum({
+        album_key: albumKey,
+        ref: detail.album.ref.provider === 'device' ? null : detail.album.ref,
+        release_id: localRelease?.release_id ?? downloadId,
+        title: detail.album.title,
+        artist_display: detail.album.artists.map(a => a.name).join(', '),
+        year: detail.album.year,
+        art: detail.album.art,
+        cover_blob_key: null,
+        saved_at: Date.now(),
+      });
+    } catch {
+      setSaveError(true);
+    } finally {
+      setSavingMetadata(false);
+    }
   };
 
   const handleShuffle = () => {
@@ -335,26 +388,15 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
                 </button>
               </span>
 
-              <span className="music-slot-wrap">
+              {(!sharedRelease || scope === 'remote') && <span className="music-slot-wrap">
                 <MusicActionButton
                   sound="save"
                   icon={<Plus size={18} />}
                   activeIcon={<Check size={18} />}
                   aria-pressed={isSaved}
                   aria-label={isSaved ? dt.savedInLibrary : dt.saveToLibrary}
-                  onClick={() =>
-                    void toggleSaveAlbum({
-                      album_key: albumKey,
-                      ref: detail.album.ref.provider === 'device' ? null : detail.album.ref,
-                      release_id: localRelease?.release_id ?? null,
-                      title: detail.album.title,
-                      artist_display: detail.album.artists.map((a) => a.name).join(', '),
-                      year: detail.album.year,
-                      art: detail.album.art,
-                      cover_blob_key: null,
-                      saved_at: Date.now(),
-                    })
-                  }
+                  disabled={savingMetadata}
+                  onClick={() => void saveMetadata()}
                   className="w-11 h-11"
                   shellClassName={
                     isSaved
@@ -362,19 +404,19 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
                       : 'border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]'
                   }
                 />
-              </span>
+              </span>}
 
               <MusicActionMenu label={t.moreOptions} closeLabel={t.close} dragHandleLabel={t.sheet.dragHandle}>
                 {(close) => (
                   <>
-                    {onSaveSongsOffline && downloadCandidates.length > 0 && !offlineOnly && (
+                    {downloadCandidates.length > 0 && !offlineOnly && !batch?.active && (
                       <MusicActionMenuItem onClick={() => {
                         close();
                         if (downloadCandidates.length > 1) setConfirmBatchOpen(true);
-                        else onSaveSongsOffline(downloadCandidates, detail.album.ref.id);
+                        else download();
                       }}>
                         <Download size={15} />
-                        {dt.saveAllOffline}
+                        {dl.action}
                       </MusicActionMenuItem>
                     )}
                     {detail.alternate_editions.length > 0 && (
@@ -446,6 +488,19 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
         }
       />
 
+      {saveError && <p role="alert" className="px-3 text-sm text-rose-300">{dl.saveFailed}</p>}
+      {totalCount > 0 && <div className="px-3 pb-2 flex flex-wrap items-center gap-2 text-sm">
+        <p role="status" className="text-slate-300">
+          {dl.count.replace('{done}', savedCount).replace('{total}', totalCount)}
+          {!batch?.active && ` · ${savedCount === totalCount ? dl.complete : savedCount ? dl.partial : dl.none}`}
+        </p>
+        {batch?.error && <p role="alert" className="text-rose-300">{dl[batch.error]}</p>}
+        {batch?.active ? <button type="button" onClick={() => cancelAlbumDownload(downloadId)}
+          className="h-10 px-3 rounded-xl border border-border bg-surface-elevated">{dl.cancel}</button>
+          : batch && downloadCandidates.length > 0 && !offlineOnly && <button type="button" onClick={download}
+            className="h-10 px-3 rounded-xl border border-border bg-surface-elevated">{dl.retry}</button>}
+      </div>}
+
       {offlineOnly && (
         <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)]">{dt.offlineUnavailableTracks}</p>
       )}
@@ -477,7 +532,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
       <MusicBottomSheet
         open={confirmBatchOpen}
         onClose={() => setConfirmBatchOpen(false)}
-        title={dt.saveAllOffline}
+        title={dl.action}
         closeLabel={t.close}
         dragHandleLabel={t.sheet.dragHandle}
       >
@@ -492,7 +547,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
               type="button"
               onClick={() => {
                 setConfirmBatchOpen(false);
-                onSaveSongsOffline?.(downloadCandidates, detail.album.ref.id);
+                download();
               }}
               className="flex-1 min-h-[44px] rounded-full text-sm font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]"
             >

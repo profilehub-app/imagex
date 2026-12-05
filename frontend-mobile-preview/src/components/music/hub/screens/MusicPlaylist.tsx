@@ -14,6 +14,7 @@ import {
   BookmarkPlus,
   Check,
   CopyCheck,
+  Download,
   GripVertical,
   MoreHorizontal,
   Pencil,
@@ -24,7 +25,7 @@ import {
   Users,
   WifiOff,
 } from 'lucide-react';
-import type { PlaylistDetail, Song } from '../../../../types/musicCatalog';
+import { refKey, type PlaylistDetail, type Song } from '../../../../types/musicCatalog';
 import type { MusicQueueContextSource, MusicRouteState } from '../../../../types/musicHub';
 import { useAppStore } from '../../../../store/useAppStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
@@ -32,7 +33,9 @@ import { useMusicPlayerStore } from '../../../../store/useMusicPlayerStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
 import { translations } from '../../../../i18n/translations';
 import { getCatalogPlaylist, MusicCatalogApiError } from '../../../../services/musicCatalogApi';
-import { getCoverUrl } from '../../../../services/musicApi';
+import { getCoverUrl, saveCatalogPlaylist } from '../../../../services/musicApi';
+import { getOfflineSongIds } from '../../../../services/musicActions';
+import { cancelAlbumDownload, canDownloadAlbumSong, startPlaylistDownload, useAlbumDownload } from '../../../../services/musicAlbumDownload';
 import { musicPlaylistSync, type PlaylistSyncUiState } from '../../../../services/musicPlaylistSync';
 import { playMusicUiSound } from '../parts/musicLivingMotion';
 import { MusicActionButton, MusicLikeButton, MusicPlayButton } from '../parts/MusicActionButton';
@@ -82,12 +85,14 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
   const lt = t.library;
   const dt = t.discovery;
+  const dl = t.albumDownload;
 
   const playlists = useMusicStore((s) => s.playlists);
   const recordings = useMusicStore((s) => s.recordings);
   const releases = useMusicStore((s) => s.releases);
   const likedTracks = useMusicStore((s) => s.likedTracks);
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
+  const aliases = useMusicStore((s) => s.entityAliases);
   const playlistFolders = useMusicStore((s) => s.playlistFolders);
   const importLinks = useMusicStore((s) => s.importLinks);
   const currentRecordingId = useMusicStore((s) => s.currentRecordingId);
@@ -96,15 +101,14 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
   const queueSource = useMusicPlayerStore((s) => s.contextSource);
   const playerCurrentEntry = useMusicPlayerStore((s) => s.currentEntry);
   const setPlayerPlaying = useMusicPlayerStore((s) => s.setPlaying);
-  const createPlaylist = useMusicStore((s) => s.createPlaylist);
-  const upsertRecordingLocal = useMusicStore((s) => s.upsertRecordingLocal);
+  const adoptSharedCatalogPlaylist = useMusicStore((s) => s.adoptSharedCatalogPlaylist);
   const renamePlaylist = useMusicStore((s) => s.renamePlaylist);
   const reorderPlaylist = useMusicStore((s) => s.reorderPlaylist);
   const removeFromPlaylist = useMusicStore((s) => s.removeFromPlaylist);
   const addToPlaylist = useMusicStore((s) => s.addToPlaylist);
   const deletePlaylist = useMusicStore((s) => s.deletePlaylist);
   const [savingRemotePlaylist, setSavingRemotePlaylist] = useState(false);
-  const [savedRemotePlaylistId, setSavedRemotePlaylistId] = useState<string | null>(null);
+  const [sharedSaveError, setSharedSaveError] = useState(false);
   const [syncUi, setSyncUi] = useState<PlaylistSyncUiState>(() => musicPlaylistSync.getState());
   const [pendingRemoval, setPendingRemoval] = useState<{
     playlistId: string;
@@ -114,6 +118,8 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
 
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
   const density = useMusicPreferencesStore((s) => s.tracklistDensity);
+  const quality = useMusicPreferencesStore((s) => s.preferredQuality);
+  const batch = useAlbumDownload(playlistId);
   const offlineOnly = isOfflineShell || offlineModeManual;
 
   const localPlaylist = useMemo(
@@ -144,6 +150,8 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
   }, [localPlaylist?.playlist_id, linkedImport?.source_url, offlineOnly]);
 
   const [remoteDetail, setRemoteDetail] = useState<PlaylistDetail | null>(null);
+  const sharedId = remoteDetail && `catalog-playlist:${remoteDetail.playlist.ref.provider}:${remoteDetail.playlist.ref.id}`;
+  const savedRemotePlaylistId = sharedId && playlists.some(playlist => playlist.playlist_id === sharedId) ? sharedId : null;
   const [loading, setLoading] = useState(false);
   const [filterText, setFilterText] = useState('');
   const [onlyDownloaded, setOnlyDownloaded] = useState(false);
@@ -181,7 +189,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
   }, [isPersonal, scope, provider, playlistId, language, offlineOnly, onLanAuthRequired]);
 
   const likedIds = useMemo(() => new Set(Object.keys(likedTracks)), [likedTracks]);
-  const offlineIds = useMemo(() => new Set(Object.keys(offlineIndex)), [offlineIndex]);
+  const offlineIds = useMemo(() => getOfflineSongIds(offlineIndex, recordings, aliases), [offlineIndex, recordings, aliases]);
 
   const baseRows = useMemo<TrackListRow[]>(() => {
     if (localPlaylist) {
@@ -208,7 +216,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
               }
             : null;
         const ytId =
-          rec?.source_ref?.provider === 'youtube' && rec.source_ref.external_id
+          rec?.source_ref && ['youtube', 'youtube_music'].includes(rec.source_ref.provider) && rec.source_ref.external_id
             ? rec.source_ref.external_id
             : null;
         const song: Song = {
@@ -228,7 +236,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
           explicit: null,
           available: Boolean(rec),
           can_stream: Boolean(rec),
-          can_save_offline: Boolean(rec && ytId && !offlineIndex[ent.recording_id]),
+          can_save_offline: Boolean(rec && (ytId || rec.track_id) && !offlineIndex[ent.recording_id]),
           can_export: Boolean(rec?.track_id),
         };
         return {
@@ -311,6 +319,13 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
 
   const title = localPlaylist ? localPlaylist.name : remoteDetail!.playlist.title;
   const description = localPlaylist ? localPlaylist.description : remoteDetail!.description;
+  const remaining = baseRows.map(row => row.song).filter(song => canDownloadAlbumSong(song) && !offlineIds.has(song.ref.id));
+  const completed = baseRows.filter(row => offlineIds.has(row.song.ref.id)).length;
+  const statusFor = (song: Song) => offlineIds.has(song.ref.id) ? dl.saved : dl[batch?.states[refKey(song.ref)] || ''];
+  const downloadRemaining = () => {
+    if (!localPlaylist) return;
+    void startPlaylistDownload(localPlaylist.playlist_id, remaining, localPlaylist.cover_url, quality);
+  };
 
   // Automatically skip unavailable / pending_match entries during continuous playback (§5.5)
   const playableSongs = visibleRows
@@ -472,38 +487,51 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                       }
                       void (async () => {
                         setSavingRemotePlaylist(true);
+                        setSharedSaveError(false);
                         try {
-                          const created = await createPlaylist(
-                            remoteDetail.playlist.title,
-                            remoteDetail.description || '',
-                            remoteDetail.playlist.art?.path ?? null,
-                          );
-                          for (const row of playableSongs) {
-                            const recId = `rec:${row.ref.provider}:${row.ref.id}`;
-                            if (!useMusicStore.getState().recordings[recId]) {
-                              await upsertRecordingLocal({
-                                recording_id: recId,
+                          const ref = remoteDetail.playlist.ref;
+                          const rows = [...remoteDetail.entries.items];
+                          const seen = new Set<string>();
+                          let cursor = remoteDetail.entries.next_cursor;
+                          while (cursor) {
+                            if (seen.has(cursor) || rows.length >= 2000) throw new Error('playlist_manifest_incomplete');
+                            seen.add(cursor);
+                            const page = await getCatalogPlaylist(ref.provider, ref.id, { cursor, locale: language, limit: 50, allowPersistentSnapshot: false });
+                            if (page.data.playlist.ref.id !== ref.id || page.data.playlist.ref.provider !== ref.provider) throw new Error('playlist_manifest_changed');
+                            rows.push(...page.data.entries.items);
+                            cursor = page.data.entries.next_cursor;
+                          }
+                          const art = remoteDetail.playlist.art?.path;
+                          const snapshot = await saveCatalogPlaylist({
+                            playlist_id: `catalog-playlist:${ref.provider}:${ref.id}`,
+                            name: remoteDetail.playlist.title,
+                            description: remoteDetail.description?.slice(0, 500) || '',
+                            cover_url: art?.startsWith('/api/music/') ? art : null,
+                            tracks: rows.map(({ song: row }) => ({
+                              release_id: row.album?.id || null,
+                              recording: {
+                                recording_id: `rec:${row.ref.provider}:${row.ref.id}`,
                                 track_id: null,
                                 title: row.title,
                                 version_tag: row.version_tag,
                                 recording_type: 'unknown',
                                 track_artists: row.artists.map((a) => a.name),
                                 featuring_artists: row.featuring.map((a) => a.name),
-                                duration_ms: row.duration_ms,
+                                duration_ms: row.duration_ms || null,
                                 recording_year: null,
                                 isrc: null,
                                 source_ref:
                                   row.ref.provider === 'youtube_music'
                                     ? { provider: 'youtube', external_id: row.ref.id, source_url: null }
                                     : null,
-                                cover_url: row.art?.path ?? null,
                                 manual_override_fields: [],
-                              });
-                            }
-                            await addToPlaylist(created.playlist_id, recId, row.album?.id ?? null);
-                          }
-                          setSavedRemotePlaylistId(created.playlist_id);
+                              },
+                            })),
+                          });
+                          await adoptSharedCatalogPlaylist(snapshot, true);
                           playMusicUiSound('save', true);
+                        } catch {
+                          setSharedSaveError(true);
                         } finally {
                           setSavingRemotePlaylist(false);
                         }
@@ -518,6 +546,11 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                 <MusicActionMenu label={t.moreOptions} closeLabel={t.close} dragHandleLabel={t.sheet.dragHandle}>
                   {(close) => (
                     <>
+                        {remaining.length > 0 && !offlineOnly && !batch?.active && (
+                          <MusicActionMenuItem onClick={() => { close(); downloadRemaining(); }}>
+                            <Download size={14} aria-hidden="true" /><span>{dl.action}</span>
+                          </MusicActionMenuItem>
+                        )}
                         {linkedImport && !offlineOnly && (
                           <MusicActionMenuItem
                             disabled={isSyncing}
@@ -618,6 +651,18 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
           </>
         }
       />
+      {sharedSaveError && <p role="alert" className="px-3 text-sm text-rose-300">{t.albumDownload.playlistSaveFailed}</p>}
+      {isPersonal && (batch || completed > 0) && <div className="px-3 flex flex-wrap items-center gap-2 text-sm">
+        <p role="status" className="text-slate-300">
+          {dl.count.replace('{done}', completed).replace('{total}', baseRows.length)}
+          {!batch?.active && completed > 0 && ` · ${completed === baseRows.length ? dl.playlistComplete : dl.partial}`}
+        </p>
+        {batch?.error && <p role="alert" className="text-rose-300">{dl[batch.error]}</p>}
+        {batch?.active ? <button type="button" className="h-10 px-3 rounded-xl border border-border bg-surface-elevated"
+          onClick={() => cancelAlbumDownload(playlistId)}>{dl.cancel}</button>
+          : batch && remaining.length > 0 && !offlineOnly && <button type="button"
+            className="h-10 px-3 rounded-xl border border-border bg-surface-elevated" onClick={downloadRemaining}>{dl.retry}</button>}
+      </div>}
 
       {dupNotice && (
         <div className="px-3.5 py-2 rounded-xl bg-[var(--tl-accent-soft,rgba(56,189,248,0.14))] text-xs font-semibold text-[var(--music-accent-strong)]">
@@ -670,6 +715,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                   <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
                     {row.song.artists.map((a) => a.name).join(', ')}
                   </p>
+                  {statusFor(row.song) && <p className="truncate text-[11px] text-slate-300">{statusFor(row.song)}</p>}
                 </div>
               </button>
               <div className="flex items-center gap-1 shrink-0">
@@ -720,7 +766,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
         </div>
       ) : (
         <MusicTrackList
-          rows={visibleRows}
+          rows={visibleRows.map(row => ({ ...row, downloadStatus: statusFor(row.song) }))}
           density={density}
           showAlbumColumn
           activeSongId={currentRecordingId}

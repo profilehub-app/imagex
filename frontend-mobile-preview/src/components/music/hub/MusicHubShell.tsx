@@ -499,24 +499,26 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
 
   const handleSaveSongOffline = useCallback(
     async (song: Song, releaseId?: string | null, playConfirmation = true) => {
-      if (!song.available || !song.can_save_offline || song.ref.provider === 'device') return false;
+      if (!song.available || !song.can_save_offline || (song.ref.provider === 'device' && !recordings[song.ref.id]?.track_id)) return false;
       const recId = findLocalRecordingIdForSong(song, recordings, entityAliases) || `rec:${song.ref.provider}:${song.ref.id}`;
+      if (useMusicStore.getState().offlineIndex[recId]) return true;
       setOfflineJobState(recId, 'downloading', {
         releaseId: releaseId ?? song.album?.id ?? null,
         qualityProfile: preferredQuality,
-        progress: 10,
+        progress: 0,
       });
       try {
         const { alias } = await saveDiscoveredSongOffline(song, {
           quality: preferredQuality,
           existingRecordingId: recId,
+          existingRecording: recordings[recId],
           releaseId: releaseId ?? song.album?.id ?? null,
           commitOffline: async (indexRec, audioBlob, rec) => {
             await commitOfflineTrack(indexRec, audioBlob, null, rec);
           },
-          onProgress: (pct) => setOfflineJobState(recId, 'downloading', { progress: pct }),
+          onPersisting: () => setOfflineJobState(recId, 'persisting_client'),
         });
-        await recordEntityAlias(alias);
+        await recordEntityAlias(alias).catch(() => undefined);
         if (playConfirmation) playMusicUiSound('save', true);
         return true;
       } catch (err) {
@@ -657,6 +659,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
       case 'album':
         return (
           <MusicRelease
+            key={`${route.scope}:${route.provider}:${route.id}`}
             provider={route.provider || 'youtube_music'}
             scope={route.scope || 'remote'}
             albumId={route.id || ''}
@@ -666,17 +669,8 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
             onPlaySong={(s, q, source) => void handlePlaySong(s, q, source)}
             onToggleLikeSong={(s) => void handleToggleLikeSong(s)}
             onOpenSongMenu={openSongMenu}
-            onSaveSongsOffline={(songs, relId) => {
-              void (async () => {
-                let saved = false;
-                for (const song of songs) {
-                  if (await handleSaveSongOffline(song, relId, false)) saved = true;
-                }
-                if (saved) playMusicUiSound('save', true);
-              })();
-            }}
             onAtmosphericColor={setAtmosphericHex}
-            onLanAuthRequired={() => setLocalLanPrompt(true)}
+            onLanAuthRequired={handleLanAuthRequired}
           />
         );
       case 'library':
@@ -694,6 +688,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
       case 'playlist':
         return (
           <MusicPlaylist
+            key={`${route.scope}:${route.provider}:${route.id}`}
             provider={route.provider || 'youtube_music'}
             scope={route.scope || (route.provider && route.provider !== 'device' ? 'remote' : 'device')}
             playlistId={route.id || ''}

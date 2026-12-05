@@ -32,6 +32,7 @@ export function OfflineMusicView({ initialRelease }: { initialRelease?: string |
   const hydrate = useMusicStore(s => s.hydrateOfflineLibrary);
   const tracks = useMusicStore(s => s.offlineIndex);
   const releases = useMusicStore(s => s.releases);
+  const playlists = useMusicStore(s => s.playlists);
   const recordings = useMusicStore(s => s.recordings);
   const play = useMusicStore(s => s.playRecording);
   const [albumId, setAlbumId] = useState(initialRelease);
@@ -42,10 +43,16 @@ export function OfflineMusicView({ initialRelease }: { initialRelease?: string |
     const ids = [...new Set(release.tracks.map(track => track.recording_id).filter(id => tracks[id]))];
     const cover = ids.map(id => tracks[id].cover_blob_key).find(Boolean)
       || (release.cover_art ? `cover:${release.cover_art.cover_id}` : `catalog-cover:${release.release_id}`);
-    return { release, ids, cover };
+    return { id: release.release_id, name: release.album_title, artist: release.album_artist, ids, cover };
   }).filter(album => album.ids.length > 0);
-  const selected = albums.find(album => album.release.release_id === albumId);
-  const inAlbum = new Set(albums.flatMap(album => album.ids));
+  const collections = [...albums, ...playlists.map(playlist => {
+    const ids = [...playlist.entries].sort((left, right) => left.playlist_position - right.playlist_position)
+      .map(entry => entry.recording_id).filter(id => tracks[id]);
+    return { id: playlist.playlist_id, name: playlist.name, artist: '',
+      ids, cover: ids.map(id => tracks[id].cover_blob_key).find(Boolean) };
+  }).filter(playlist => playlist.ids.length > 0)];
+  const selected = collections.find(collection => collection.id === albumId);
+  const inAlbum = new Set(collections.flatMap(collection => collection.ids));
   const ids = selected?.ids ?? downloadedIds.filter(id => !inAlbum.has(id));
 
   return <section className="p-4 sm:p-6 mx-auto w-full max-w-5xl space-y-4">
@@ -58,23 +65,23 @@ export function OfflineMusicView({ initialRelease }: { initialRelease?: string |
         <OfflineCover blobKey={selected.cover} />
         <div className="min-w-0">
           <button type="button" className="h-10 px-3 rounded-xl border border-border bg-surface-elevated" onClick={() => setAlbumId(null)}>{t.back}</button>
-          <h2 className="font-bold break-all">{selected.release.album_title}</h2>
-          <p className="text-sm text-slate-300">{selected.release.album_artist}</p>
+          <h2 className="font-bold break-all">{selected.name}</h2>
+          {selected.artist && <p className="text-sm text-slate-300">{selected.artist}</p>}
         </div>
       </div> : <ul className="space-y-2">
-        {albums.map(({ release, cover, ids }) => <li key={release.release_id}>
-          <button type="button" onClick={() => setAlbumId(release.release_id)} className="w-full flex items-center gap-3 p-2 rounded-xl border border-border bg-surface-elevated hover:bg-surface-hover text-left">
+        {collections.map(({ id, name, artist, cover, ids }) => <li key={id}>
+          <button type="button" onClick={() => setAlbumId(id)} className="w-full flex items-center gap-3 p-2 rounded-xl border border-border bg-surface-elevated hover:bg-surface-hover text-left">
             <OfflineCover blobKey={cover} />
             <span className="min-w-0">
-              <strong className="block truncate">{release.album_title}</strong>
-              <span className="block truncate text-sm text-slate-300">{release.album_artist} · {t.trackCount.replace('{count}', ids.length)}</span>
+              <strong className="block truncate">{name}</strong>
+              <span className="block truncate text-sm text-slate-300">{artist && `${artist} · `}{t.trackCount.replace('{count}', ids.length)}</span>
             </span>
           </button>
         </li>)}
       </ul>}
       <ol className="space-y-2">
-        {ids.map((id, index) => <li key={id}>
-          <button type="button" className="w-full min-h-11 inline-flex items-center gap-3 text-left rounded-xl border border-border bg-surface-elevated hover:bg-surface-hover px-3 leading-tight" onClick={() => play(id, ids)}>
+        {ids.map((id, index) => <li key={`${id}:${index}`}>
+          <button type="button" className="w-full min-h-11 inline-flex items-center gap-3 text-left rounded-xl border border-border bg-surface-elevated hover:bg-surface-hover px-3 leading-tight" onClick={() => play(id, ids, null, index)}>
             <Play size={15} className="ml-0.5 shrink-0" aria-hidden="true" />
             <span className="tabular-nums text-slate-400">{index + 1}</span>
             <span className="truncate">{recordings[id]?.title || id}</span>

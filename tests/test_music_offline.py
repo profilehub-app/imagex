@@ -193,6 +193,78 @@ def test_youtube_offline_route_persists_audio_and_playlist(tmp_path, tools, monk
         assert client.post(path, json=youtube, headers=origin).status_code == 403
         assert client.get(media).status_code == 403
 
+
+def test_device_audio_and_shared_album_survive_independent_reopen(tmp_path, tools, monkeypatch):
+    from hashlib import sha256
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from src.server.music_router import create_music_router
+
+    ffmpeg, ffprobe = tools
+    root = tmp_path / "music"
+    locked = False
+    fetched = []
+    external = ["YE7VzlLtp-4", "7YcW25PHnAA", "PcfgP1_CzZQ"]
+
+    def acquire(video_id, stage, *, cancelled):
+        assert not cancelled()
+        fetched.append(video_id)
+        source = stage / "source.wav"
+        source.write_bytes(wave_bytes())
+        return source, {"title": "Fixture"}, "Fixture"
+
+    def app_client():
+        instance = FastAPI()
+        instance.include_router(create_music_router(root, ffprobe, lambda: locked,
+                                ffmpeg_path=lambda: str(ffmpeg), youtube_audio=acquire))
+        return TestClient(instance, base_url="http://127.0.0.1", client=("127.0.0.1", 51001))
+
+    monkeypatch.delenv("IMAGEX_MUSICBRAINZ_USER_AGENT", raising=False)
+    headers = {"Origin": "http://127.0.0.1"}
+    release_id = "catalog:youtube_music:fixture-album"
+    edition = {
+        "release_id": release_id, "album_title": "Fixture album", "album_artist": "Fixture artist",
+        "tracks": [{
+            "release_id": release_id, "track_number": i + 1, "recording_id": f"rec:youtube_music:{video_id}",
+            "recording": {"recording_id": f"rec:youtube_music:{video_id}", "title": f"Track {i + 1}",
+                          "source_ref": {"provider": "youtube_music", "external_id": video_id}},
+        } for i, video_id in enumerate(external)],
+    }
+    playlist = {"playlist_id": "catalog-playlist:youtube_music:fixture", "name": "Fixture playlist",
+                "tracks": [{"recording": track["recording"], "release_id": release_id} for track in reversed(edition["tracks"])]}
+    with app_client() as client:
+        assert client.put("/api/music/metadata/library-albums", json=edition).status_code == 403
+        saved = client.put("/api/music/metadata/library-albums", json=edition, headers=headers)
+        assert saved.status_code == 200, saved.text
+        assert client.put("/api/music/playlists/saved-catalog", json=playlist, headers=headers).status_code == 200
+        assert fetched == []
+        response = client.post(f"/api/music/catalog/v1/youtube_music/songs/{external[0]}/offline",
+                               json={"device_only": True, "quality": "compact"}, headers=headers)
+        assert response.status_code == 200, response.text
+        assert response.headers["X-ImageX-Audio-SHA256"] == sha256(response.content).hexdigest()
+        fixture = tmp_path / "device.mp3"
+        fixture.write_bytes(response.content)
+        subprocess.run([str(ffmpeg), "-v", "error", "-xerror", "-i", str(fixture), "-f", "null", "-"], check=True)
+        assert not list((root / "blobs").glob("*"))
+        assert not list(root.glob(".youtube-*"))
+    with app_client() as client:
+        colliding = dict(edition, album_title="Stale retry", tracks=edition["tracks"][:1])
+        assert client.put("/api/music/metadata/library-albums", json=colliding, headers=headers).status_code == 200
+        releases = client.get("/api/music/metadata/releases").json()["releases"]
+        assert len(releases) == 1
+        assert releases[0]["album_title"] == "Fixture album"
+        assert [track["recording"]["source_ref"]["external_id"] for track in releases[0]["tracks"]] == external
+        assert all(track["recording"]["track_id"] is None for track in releases[0]["tracks"])
+        stale_playlist = dict(playlist, tracks=playlist["tracks"][:1])
+        assert client.put("/api/music/playlists/saved-catalog", json=stale_playlist, headers=headers).status_code == 200
+        shared = client.get("/api/music/playlists/saved-catalog").json()["playlists"]
+        assert [track["recording"]["source_ref"]["external_id"] for track in shared[0]["tracks"]] == external[::-1]
+        locked = True
+        assert client.get("/api/music/metadata/releases").status_code == 403
+        assert client.post(f"/api/music/catalog/v1/youtube_music/songs/{external[0]}/offline",
+                           json={"device_only": True}, headers=headers).status_code == 403
+    assert fetched == [external[0]]
+
 @pytest.mark.parametrize("quality", ["balanced", "high"])
 def test_vbr_preset_writes_playable_mp3(tmp_path, tools, quality):
     ffmpeg, ffprobe = tools

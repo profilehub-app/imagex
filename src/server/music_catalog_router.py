@@ -60,6 +60,10 @@ class CatalogFileActionInput(BaseModel):
     release_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
+class CatalogOfflineInput(CatalogFileActionInput):
+    device_only: bool = False
+
+
 @dataclass
 class MusicRouterDeps:
     data: Path
@@ -72,6 +76,7 @@ class MusicRouterDeps:
     engine: MusicCatalogEngine
     save_youtube_offline_by_id: Callable[[str, QualityProfile, list[str] | None, Request], JSONResponse]
     export_local_track_by_id: Callable[[str, QualityProfile, list[str] | None, str | None, str | None, Request], Response]
+    prepare_youtube_device_audio: Callable[[str, QualityProfile, list[str] | None, Request], Response] | None = None
 
 
 def _raise_catalog_http(exc: CatalogError) -> None:
@@ -601,7 +606,7 @@ def create_music_catalog_router(deps: MusicRouterDeps) -> APIRouter:
     def save_song_offline(
         provider: str,
         song_id: str,
-        payload: CatalogFileActionInput,
+        payload: CatalogOfflineInput,
         request: Request,
     ):
         deps.guard(request)
@@ -612,6 +617,10 @@ def create_music_catalog_router(deps: MusicRouterDeps) -> APIRouter:
             _raise_catalog_http(exc)
         if pid != "youtube_music":
             raise HTTPException(409, "catalog_capability_unavailable", headers=_HEADERS)
+        if payload.device_only:
+            if deps.prepare_youtube_device_audio is None:
+                raise HTTPException(503, "audio_tools_unavailable", headers=_HEADERS)
+            return deps.prepare_youtube_device_audio(sid, payload.quality, payload.supported_audio_codecs, request)
         resp = deps.save_youtube_offline_by_id(sid, payload.quality, payload.supported_audio_codecs, request)
         # Idempotently persist catalog_alias linking external song_id -> local track id
         try:

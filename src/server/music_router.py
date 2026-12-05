@@ -1,11 +1,12 @@
 """Opt-in loopback music experiment. Never mounted by default."""
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import hmac
 import ipaddress
 import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 from tempfile import SpooledTemporaryFile, TemporaryDirectory
 from threading import BoundedSemaphore
 from typing import Callable
@@ -33,6 +34,8 @@ from .music_metadata_models import (
     CoverUrlInput,
     EditionSearchInput,
     MusicCoverArt,
+    MusicRecording,
+    MusicReleaseEdition,
     ReleasePatchInput,
     TrackMetadataPatchInput,
     format_artist_credit,
@@ -69,6 +72,21 @@ from .music_sources.youtube_music_catalog import YoutubeMusicCatalogProvider
 _LOCAL = {"localhost", "127.0.0.1", "::1"}
 _LAN_COOKIE = "imagex_music_lan"
 _MIN_LAN_TOKEN_LEN = 24
+
+
+class CatalogPlaylistTrack(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    recording: MusicRecording
+    release_id: str | None = Field(default=None, max_length=128)
+
+
+class CatalogPlaylistSnapshot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    playlist_id: str = Field(pattern=r"^catalog-playlist:[a-z0-9_]+:[a-zA-Z0-9_.:-]+$", max_length=192)
+    name: str = Field(min_length=1, max_length=160)
+    description: str = Field(default="", max_length=500)
+    cover_url: str | None = Field(default=None, pattern=r"^/api/music/", max_length=2048)
+    tracks: list[CatalogPlaylistTrack] = Field(max_length=2000)
 _DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
 
@@ -412,7 +430,9 @@ def create_music_router(
         quality: QualityProfile,
         supported_audio_codecs: list[str] | None,
         request: Request,
-    ) -> JSONResponse:
+        *,
+        device_only: bool = False,
+    ) -> Response:
         guard(request)
         ffmpeg = ffmpeg_path() if ffmpeg_path else None
         if not ffmpeg or not ffprobe or not youtube_audio:
@@ -445,6 +465,16 @@ def create_music_router(
                     musicbrainz_user_agent=os.getenv("IMAGEX_MUSICBRAINZ_USER_AGENT", "").strip(),
                 )
                 guard(request)
+                if device_only:
+                    with exported.output_path.open("rb") as result_file:
+                        digest = file_digest(result_file, "sha256").hexdigest()
+                        result_file.seek(0)
+                        content = result_file.read()
+                    guard(request)
+                    return Response(content, media_type=_EXT_TO_MIME.get(exported.output_path.suffix, "application/octet-stream"), headers={
+                        **_HEADERS, "X-ImageX-Audio-SHA256": digest,
+                        "X-ImageX-Audio-Telemetry": exported.telemetry.model_dump_json(),
+                    })
                 with exported.output_path.open("rb") as result_file:
                     track = LocalMusicImport(library(), data / "blobs", ffprobe=ffprobe).import_audio(
                         exported.output_path.name, result_file
@@ -517,6 +547,22 @@ def create_music_router(
             raise HTTPException(404, "playlist_not_found") from None
         except ValueError:
             raise HTTPException(422, "invalid_playlist") from None
+        guard(request)
+        return JSONResponse(saved, headers=_HEADERS)
+
+    @router.get("/playlists/saved-catalog")
+    def list_saved_catalog_playlists(request: Request):
+        guard(request)
+        snapshots = library().list_saved_catalog_playlists()
+        guard(request)
+        return JSONResponse({"playlists": snapshots}, headers=_HEADERS)
+
+    @router.put("/playlists/saved-catalog")
+    def save_catalog_playlist(snapshot: CatalogPlaylistSnapshot, request: Request):
+        guard(request)
+        if any(track.recording.track_id or track.recording.manual_override_fields for track in snapshot.tracks):
+            raise HTTPException(422, "invalid_catalog_playlist", headers=_HEADERS)
+        saved = library().save_catalog_playlist(snapshot.playlist_id, snapshot.model_dump(mode="json"))
         guard(request)
         return JSONResponse(saved, headers=_HEADERS)
 
@@ -693,11 +739,12 @@ def create_music_router(
             header = f.read(16)
         mime = _detect_blob_mime(header)
         guard(request)
+        headers = {**_HEADERS, "X-ImageX-Audio-SHA256": digest}
         if attachment:
             title = re.sub(r'[^\w .-]', "_", track["title"][:140]).strip(". ") or "Audio"
             extension = _MIME_EXTENSIONS[mime]
-            return FileResponse(blob, media_type=mime, filename=title + extension, headers=_HEADERS)
-        return FileResponse(blob, media_type=mime, headers=_HEADERS)
+            return FileResponse(blob, media_type=mime, filename=title + extension, headers=headers)
+        return FileResponse(blob, media_type=mime, headers=headers)
 
     # ---- Stage S3: Zero-Disk Streaming & Isolated Export ----
 
@@ -885,6 +932,25 @@ def create_music_router(
         guard(request)
         editions = library().list_release_editions()
         return JSONResponse({"releases": [ed.model_dump() for ed in editions]}, headers=_HEADERS)
+
+    @router.put("/metadata/library-albums")
+    def save_shared_album(edition: MusicReleaseEdition, request: Request):
+        guard(request)
+        if not edition.release_id.startswith("catalog:") or not edition.tracks:
+            raise HTTPException(422, "invalid_catalog_release", headers=_HEADERS)
+        if edition.cover_art or edition.manual_override_fields or any(
+            track.release_id != edition.release_id or track.recording is None
+            or track.recording.recording_id != track.recording_id or track.recording.track_id is not None
+            or track.recording.manual_override_fields
+            for track in edition.tracks
+        ):
+            raise HTTPException(422, "invalid_catalog_release", headers=_HEADERS)
+        try:
+            saved = library().upsert_release_edition(edition, create_only=True)
+        except (ValueError, sqlite3.IntegrityError):
+            raise HTTPException(422, "invalid_catalog_release", headers=_HEADERS) from None
+        guard(request)
+        return JSONResponse(saved.model_dump(mode="json"), headers=_HEADERS)
 
     @router.get("/metadata/releases/{release_id:path}")
     def get_release(release_id: str, request: Request):
@@ -1164,6 +1230,7 @@ def create_music_router(
         engine=catalog_engine,
         save_youtube_offline_by_id=_save_youtube_offline_by_id,
         export_local_track_by_id=_export_local_track_by_id,
+        prepare_youtube_device_audio=lambda sid, quality, codecs, req: _save_youtube_offline_by_id(sid, quality, codecs, req, device_only=True),
     )
     router.include_router(create_music_catalog_router(router_deps))
     router.include_router(create_music_local_folders_router(router_deps))

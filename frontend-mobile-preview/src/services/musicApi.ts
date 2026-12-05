@@ -12,14 +12,32 @@ import type {
 
 const API_BASE = '/api/music';
 const offlineMusicAccessKey = 'imagex_offline_music_access_v1';
+export const musicAccessChanged = 'imagex:music-access-changed';
+
+export interface SavedCatalogPlaylist {
+  playlist_id: string;
+  name: string;
+  description: string;
+  cover_url: string | null;
+  tracks: Array<{ recording: MusicRecording; release_id: string | null }>;
+}
 
 export function canReadOfflineMusic(): boolean {
   try { return localStorage.getItem(offlineMusicAccessKey) === 'allowed'; } catch { return false; }
 }
 
+export function isMusicAccessDenied(): boolean {
+  try { return localStorage.getItem(offlineMusicAccessKey) === 'denied'; } catch { return false; }
+}
+
 export function rememberMusicAccess(status: number, confirmsAccess = false): void {
   if (![401, 403].includes(status) && !(confirmsAccess && status === 200)) return;
-  try { localStorage.setItem(offlineMusicAccessKey, status === 200 ? 'allowed' : 'denied'); } catch { /* Storage unavailable. */ }
+  const access = status === 200 ? 'allowed' : 'denied';
+  try {
+    if (localStorage.getItem(offlineMusicAccessKey) === access) return;
+    localStorage.setItem(offlineMusicAccessKey, access);
+  } catch { /* A current denial still needs to close the session. */ }
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(musicAccessChanged, { detail: access }));
 }
 
 const CANDIDATE_MIME_PROBES = [
@@ -170,6 +188,18 @@ export function searchMetadataEditions(payload: {
 
 export function listReleasesApi(): Promise<{ releases: MusicReleaseEdition[] }> {
   return apiJson('/metadata/releases');
+}
+
+export function saveSharedAlbum(edition: MusicReleaseEdition, signal?: AbortSignal): Promise<MusicReleaseEdition> {
+  return apiJson('/metadata/library-albums', { method: 'PUT', body: JSON.stringify(edition), signal });
+}
+
+export function listSavedCatalogPlaylists(signal?: AbortSignal): Promise<{ playlists: SavedCatalogPlaylist[] }> {
+  return apiJson('/playlists/saved-catalog', { signal });
+}
+
+export function saveCatalogPlaylist(snapshot: SavedCatalogPlaylist): Promise<SavedCatalogPlaylist> {
+  return apiJson('/playlists/saved-catalog', { method: 'PUT', body: JSON.stringify(snapshot) });
 }
 
 export function patchReleaseApi(

@@ -32,6 +32,7 @@ export interface TrackListRow {
   albumTitle?: string | null;
   addedByName?: string | null;
   addedAt?: number | null;
+  downloadStatus?: string;
 }
 
 export interface MusicTrackListProps {
@@ -278,6 +279,7 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
               <CloudOff size={12} className="shrink-0 text-slate-400" />
             ) : null}
           </div>
+          {row.downloadStatus && <span className="block truncate text-[11px] font-semibold text-slate-300">{row.downloadStatus}</span>}
           {!(density === 'compact' && !isMobileViewport) && artistsText && (
             <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">{artistsText}</p>
           )}

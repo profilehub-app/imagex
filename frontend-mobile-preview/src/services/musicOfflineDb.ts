@@ -6,6 +6,7 @@
  */
 
 import { mergeReleaseEdition, recoverReleaseTracksFromOffline } from './musicReleaseMerge';
+import type { SavedCatalogPlaylist } from './musicApi';
 import type {
   LikedTrackRecord,
   MusicPlaylistEntry,
@@ -467,6 +468,47 @@ export async function listUserPlaylists(): Promise<MusicUserPlaylist[]> {
   const tx = db.transaction(STORE_NAMES.user_playlists, 'readonly');
   const rows: MusicUserPlaylist[] = await reqToPromise(tx.objectStore(STORE_NAMES.user_playlists).getAll());
   return rows.sort((a, b) => b.updated_at - a.updated_at);
+}
+
+export async function adoptCatalogPlaylist(snapshot: SavedCatalogPlaylist): Promise<{
+  playlist: MusicUserPlaylist;
+  recordings: MusicRecording[];
+}> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction([STORE_NAMES.user_playlists, STORE_NAMES.recordings], 'readwrite');
+  const done = txDone(tx);
+  const playlists = tx.objectStore(STORE_NAMES.user_playlists);
+  const tracks = tx.objectStore(STORE_NAMES.recordings);
+  const existing = await reqToPromise<MusicUserPlaylist | undefined>(playlists.get(snapshot.playlist_id));
+  if (existing) { await done; return { playlist: existing, recordings: [] }; }
+  const created = createPlaylistRecord(snapshot.name, snapshot.description, snapshot.cover_url);
+  const playlist = {
+    ...created,
+    playlist_id: snapshot.playlist_id,
+    entries: snapshot.tracks.map(({ recording, release_id }, i) => ({
+      entry_id: `${snapshot.playlist_id}:${i + 1}`,
+      recording_id: recording.recording_id,
+      release_id,
+      playlist_position: i + 1,
+      added_at: created.created_at + i,
+    })),
+  };
+  const recordings: MusicRecording[] = [];
+  try {
+    for (const { recording } of snapshot.tracks) {
+      if (!await reqToPromise(tracks.getKey(recording.recording_id))) {
+        tracks.add(recording);
+        recordings.push(recording);
+      }
+    }
+    playlists.add(playlist);
+  } catch (error) {
+    try { tx.abort(); } catch { /* May have already aborted. */ }
+    await done.catch(() => undefined);
+    throw error;
+  }
+  await done;
+  return { playlist, recordings };
 }
 
 export async function updateUserPlaylist(
@@ -1194,21 +1236,29 @@ export async function saveOfflineTrack(
     STORE_NAMES.recordings,
   ];
   const tx = db.transaction(stores, 'readwrite');
-  tx.objectStore(STORE_NAMES.audio_blobs).put(rawAudio);
-  if (rawCover) {
-    tx.objectStore(STORE_NAMES.cover_blobs).put(rawCover);
+  const committed = txDone(tx);
+  try {
+    tx.objectStore(STORE_NAMES.audio_blobs).put(rawAudio);
+    if (rawCover) tx.objectStore(STORE_NAMES.cover_blobs).put(rawCover);
+    if (recording) tx.objectStore(STORE_NAMES.recordings).put(recording);
+    tx.objectStore(STORE_NAMES.offline_index).put(indexRecord);
+  } catch (error) {
+    tx.abort();
+    await committed.catch(() => undefined);
+    throw error;
   }
-  if (recording) {
-    tx.objectStore(STORE_NAMES.recordings).put(recording);
-  }
-  tx.objectStore(STORE_NAMES.offline_index).put(indexRecord);
-  await txDone(tx);
+  await committed;
 }
 
 export async function listOfflineIndex(): Promise<OfflineIndexRecord[]> {
   const db = await openMusicOfflineDb();
-  const tx = db.transaction(STORE_NAMES.offline_index, 'readonly');
-  return reqToPromise(tx.objectStore(STORE_NAMES.offline_index).getAll());
+  const tx = db.transaction([STORE_NAMES.offline_index, STORE_NAMES.audio_blobs], 'readonly');
+  const [index, keys] = await Promise.all([
+    reqToPromise<OfflineIndexRecord[]>(tx.objectStore(STORE_NAMES.offline_index).getAll()),
+    reqToPromise(tx.objectStore(STORE_NAMES.audio_blobs).getAllKeys()),
+  ]);
+  const available = new Set(keys);
+  return index.filter(record => available.has(record.blob_key));
 }
 
 export async function getAudioBlob(blobKey: string): Promise<StoredAudioBlob | undefined> {
