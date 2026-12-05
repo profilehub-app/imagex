@@ -333,7 +333,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const checkWhileVisible = () => {
       const state = useAppStore.getState();
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && useContentSafetyStore.getState().hydrated) {
         void state.syncServerNotifications();
         if (!state.isCheckingUpdate) {
           void state.checkForUpdates(true, false);

@@ -707,7 +707,9 @@ def sanitize_album_images(album: Album) -> Album:
     for img in album.images:
         orig = img.original_url or ""
         thumb = img.thumbnail_url or ""
-        can_key = get_canonical_media_key(orig)
+        # Uploads share the /api/proxy-image path. Their query value carries
+        # the identity of each original, so stripping it collapses the album.
+        can_key = orig if orig.startswith("/api/proxy-image?url=local://albums/") else get_canonical_media_key(orig)
         file_sz = getattr(img, "file_size", 0) or 0
         is_thumb_indicator = bool(re.search(r'(_\d+x\d+|_thumb\b|-thumb\b|_small\b|_240\b|_190x152\b)', orig, re.I))
 

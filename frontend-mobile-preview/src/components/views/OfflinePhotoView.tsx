@@ -98,7 +98,7 @@ export function OfflinePhotoView({ initialId, onBack }: { initialId?: string | n
   };
 
   return <section className="p-4 sm:p-6 mx-auto w-full max-w-5xl space-y-4">
-    {onBack && <button type="button" className={action} onClick={onBack}>{t.back}</button>}
+    {onBack && !album && <button type="button" className={action} onClick={onBack}>{t.back}</button>}
     <h1 className="text-xl font-bold">{t.photos}</h1>
     {locked ? <p role="status">{t.denied}</p> : error ? <div role="alert" className="space-y-2">
       <p>{t.readError}</p>

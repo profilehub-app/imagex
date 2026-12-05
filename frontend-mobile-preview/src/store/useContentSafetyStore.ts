@@ -278,12 +278,13 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
           return;
         }
         if (typeof evt.enabled === 'boolean') {
+          if (evt.enabled) rememberOfflineAuthorization(false);
           (globalThis as any).__imagexSafeModeLocked = evt.enabled;
           setSafeModeCatalogLocked(evt.enabled);
           set({
             enabled: evt.enabled,
             revision: Math.max(current.revision, incomingRev),
-            ...(evt.enabled ? { overrides: createEmptyOverrides(), learnedDomains: {} } : {}),
+            ...(evt.enabled ? { offlineAuthorized: false, overrides: createEmptyOverrides(), learnedDomains: {} } : {}),
           });
           if (evt.enabled) {
             await runSafeModeTeardown();

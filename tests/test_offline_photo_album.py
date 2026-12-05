@@ -56,3 +56,24 @@ def test_offline_original_manifest_order_cover_and_access(tmp_path, monkeypatch)
     blocked = False
     (directory / "2.png").unlink()
     assert client.get(endpoint).status_code == 404
+
+
+def test_upload_retains_each_proxy_wrapped_original(tmp_path, monkeypatch):
+    albums = tmp_path / "albums"
+    albums.mkdir()
+    monkeypatch.setattr(server, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(server, "ALBUMS_DIR", str(albums))
+    monkeypatch.setattr(server, "ALBUM_FOLDERS_FILE", str(tmp_path / "folders.json"))
+    monkeypatch.setattr(server, "_completed_albums", {})
+    monkeypatch.setattr(server, "is_auto_cloud_sync_enabled", lambda: False)
+    files = []
+    for index in range(3):
+        out = BytesIO()
+        Image.new("RGB", (81 + index, 107), (index * 50, 100, 150)).save(out, "PNG")
+        files.append(("files", (f"{index}.png", out.getvalue(), "image/png")))
+    result = TestClient(server.app).post("/api/albums/upload", data={"title": "Offline upload fixture"}, files=files)
+    assert result.status_code == 200, result.text
+    uploaded = result.json()
+    path = albums / uploaded["session_id"]
+    assert [image["position"] for image in uploaded["album"]["images"]] == [1, 2, 3]
+    assert [(path / f"img_{index + 1}.png").read_bytes() for index in range(3)] == [value[1][1] for value in files]
