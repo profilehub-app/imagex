@@ -1441,6 +1441,25 @@ button.tl-x-metric-pill:active { transform: scale(0.95); }
   color: var(--tl-text-primary);
 }
 
+/* Keep the scrollport origin aligned with the sticky Watch and header positions. */
+.timeline-safe-viewport {
+  margin-top: env(safe-area-inset-top, 0px);
+  margin-right: env(safe-area-inset-right, 0px);
+  margin-left: env(safe-area-inset-left, 0px);
+  padding-bottom: calc(var(--music-dock-height, 0px) + env(safe-area-inset-bottom, 0px));
+}
+
+[data-timeline-sidebar-overlay] [data-sidebar-panel] {
+  padding-left: env(safe-area-inset-left, 0px);
+}
+
+/* Match TimelinePreviewView's mobile toolbar on wider touch screens. */
+@media (min-width: 768px) and (max-width: 1024px) and (any-pointer: coarse) {
+  [data-timeline-sidebar-rail] { display: none; }
+  [data-timeline-sidebar-overlay] { display: block; }
+  [data-timeline-sidebar-overlay] [data-sidebar-close] { display: grid; }
+}
+
 /* Theme-adaptive story active ring (overrides hardcoded purple keyframes in index.css) */
 @keyframes story-pulse {
   0%, 100% {

@@ -7,22 +7,26 @@ Active source integrations are stored locally in gitignored `data/integrated_sou
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import re
 import threading
+from time import monotonic
 from typing import Any
 from urllib.parse import urlparse
 
 from ..core import runtime_paths
 from . import connector_registry
 from . import profile_favorites_service
-from .content_safety_service import get_content_safety_service
+from .content_safety_service import SafeModeBlockedError, get_content_safety_service
 
-_DEFAULT_INTEGRATED_SOURCES_PATH = runtime_paths.get_app_base_dir() / "data" / "integrated_sources.json"
 _STORAGE_LOCK = threading.Lock()
+_DISCOVERY_TASKS: dict[tuple[Path, str], asyncio.Task] = {}
+_DISCOVERY_FAILURES: dict[tuple[Path, str], float] = {}
+_DISCOVERY_RETRY_SECONDS = 300
 _HOSTNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$")
 _EXPLICIT_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 
@@ -163,13 +167,14 @@ def _normalize_source_record(raw: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _atomic_write_payload(path: Path, sources: list[dict[str, Any]]) -> None:
+def _atomic_write_payload(path: Path, sources: list[dict[str, Any]], excluded: set[str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_suffix(".json.tmp")
     payload = {
         "version": 1,
         "updatedAt": _now_iso(),
         "sources": sources,
+        "excludedFavoriteSources": sorted(excluded),
     }
     tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp_path.replace(path)
@@ -189,109 +194,63 @@ def _builtin_lookup() -> dict[str, dict[str, Any]]:
     }
 
 
-def _find_catalog_entry(source_id: str) -> dict[str, Any] | None:
-    sid = (source_id or "").strip().lower()
-    adapter = connector_registry.get_native_adapter(sid)
-    if adapter is not None:
-        return _native_catalog_entry(adapter)
-    builtins = _builtin_lookup()
-    if sid in builtins:
-        return builtins[sid]
-    conn = connector_registry.get_connector_descriptor(sid)
-    if conn is not None:
-        return {
-            "id": conn.id,
-            "displayName": conn.display_name,
-            "originUrl": conn.effective_base_url() or f"https://{conn.id}",
-            "domains": tuple(conn.domains),
-            "kind": "connector",
-            "iconKind": getattr(conn, "icon_kind", "connector"),
-        }
-    return None
+def _record_from_integration(resolved: dict[str, Any], *, integrated_at: str = "") -> dict[str, Any] | None:
+    return _normalize_source_record({
+        "id": resolved["sourceId"],
+        "displayName": resolved["displayName"],
+        "originUrl": resolved["originUrl"],
+        "domains": resolved["domains"],
+        "kind": resolved["kind"],
+        "addedVia": resolved["targetUrl"],
+        "integratedAt": integrated_at,
+    })
 
 
-def _migrate_from_existing_favorites() -> list[dict[str, Any]]:
-    """
-    On local machines upgrading with saved creators in favorite_profiles.json,
-    seed only the sites explicitly referenced by saved profiles (never un-added defaults).
-    Fresh clones without favorite_profiles.json get [].
-    """
-    fav_path = profile_favorites_service.FAVORITES_FILE
-    if not isinstance(fav_path, Path):
-        fav_path = Path(str(fav_path))
-    if not fav_path.exists():
-        return []
+def _read_locked(path: Path) -> tuple[list[dict[str, Any]], set[str]]:
     try:
-        saved = profile_favorites_service.load_favorite_profiles(strict=True)
-    except Exception:
-        return []
-    seen_ids: set[str] = set()
-    migrated: list[dict[str, Any]] = []
-    for entry in saved:
-        if not isinstance(entry, dict):
-            continue
-        raw_site = str(entry.get("site") or "").strip().lower()
-        raw_url = str(entry.get("url") or "").strip()
-        if not raw_site and raw_url:
-            match = resolve_integration_url(raw_url)
-            if match.get("supported"):
-                raw_site = str(match.get("sourceId") or "").strip().lower()
-        if not raw_site or raw_site in seen_ids:
-            continue
-        meta = _find_catalog_entry(raw_site) or {
-            "id": raw_site,
-            "displayName": raw_site.title(),
-            "originUrl": f"https://{raw_site}.com",
-            "domains": (),
-            "kind": "builtin",
-        }
-        norm = _normalize_source_record(
-            {
-                "id": meta["id"],
-                "displayName": meta["displayName"],
-                "originUrl": meta["originUrl"],
-                "domains": list(meta.get("domains") or ()),
-                "kind": meta.get("kind", "builtin"),
-                "addedVia": raw_url or meta["originUrl"],
-                "integratedAt": _now_iso(),
-            }
-        )
-        if norm is not None:
-            seen_ids.add(norm["id"])
-            migrated.append(norm)
-    return migrated
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = {}
+    raw_list = raw.get("sources") if isinstance(raw, dict) else raw
+    raw_excluded = raw.get("excludedFavoriteSources") if isinstance(raw, dict) else None
+    excluded = {value for value in raw_excluded if isinstance(value, str)} if isinstance(raw_excluded, list) else set()
+    sources: dict[str, dict[str, Any]] = {}
+    for item in raw_list if isinstance(raw_list, list) else []:
+        if isinstance(item, dict) and (record := _normalize_source_record(item)):
+            sources.setdefault(record["id"], record)
+    return list(sources.values()), excluded
 
 
-def _read_locked(path: Path) -> list[dict[str, Any]]:
-    if path.exists():
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            return []
-        raw_list = raw.get("sources") if isinstance(raw, dict) else raw
-        if not isinstance(raw_list, list):
-            return []
-        cleaned: list[dict[str, Any]] = []
-        seen: set[str] = set()
-        for item in raw_list:
-            if not isinstance(item, dict):
+def _with_favorite_sources(rows: list[dict[str, Any]], excluded: set[str]) -> list[dict[str, Any]]:
+    sources = {row["id"]: row for row in rows}
+    saved = profile_favorites_service.load_favorite_profiles(include_hidden=not get_content_safety_service().is_enabled())
+    with connector_registry.connector_config_paths_for_scan():
+        for entry in saved:
+            url = entry.get("url") if isinstance(entry, dict) else None
+            if not isinstance(url, str):
                 continue
-            norm = _normalize_source_record(item)
-            if norm and norm["id"] not in seen:
-                seen.add(norm["id"])
-                cleaned.append(norm)
-        return cleaned
-
-    migrated = _migrate_from_existing_favorites()
-    if migrated:
-        _atomic_write_payload(path, migrated)
-    return migrated
+            try:
+                resolved = resolve_integration_url(url)
+            except (SafeModeBlockedError, ValueError):
+                continue
+            sid = resolved.get("sourceId")
+            if sid and sid not in sources and sid not in excluded:
+                added_at = entry.get("added_at")
+                try:
+                    timestamp = datetime.fromtimestamp(added_at, timezone.utc).isoformat()
+                except (TypeError, ValueError, OverflowError, OSError):
+                    timestamp = ""
+                if record := _record_from_integration(resolved, integrated_at=timestamp):
+                    sources[sid] = record
+    # Favorite-derived integrations are projected from the saved URLs. Explicit
+    # integrations and explicit removals are persisted by their own actions.
+    return list(sources.values())
 
 
 def load_integrated_sources() -> list[dict[str, Any]]:
     path = get_integrated_sources_path()
     with _STORAGE_LOCK:
-        rows = _read_locked(path)
+        rows = _with_favorite_sources(*_read_locked(path))
     safety = get_content_safety_service()
     safe_locked = safety.is_enabled()
     out: list[dict[str, Any]] = []
@@ -533,7 +492,8 @@ def integrate_url(raw_url: str) -> dict[str, Any]:
     resolved = resolve_integration_url(raw_url)
     path = get_integrated_sources_path()
     with _STORAGE_LOCK:
-        current = _read_locked(path)
+        current, excluded = _read_locked(path)
+        active = _with_favorite_sources(current, excluded)
         if not resolved.get("ok") or not resolved.get("supported"):
             return {
                 "ok": False,
@@ -541,27 +501,16 @@ def integrate_url(raw_url: str) -> dict[str, Any]:
                 "supported": bool(resolved.get("supported")),
                 "reason": resolved.get("reason", "unsupported_domain"),
                 "host": resolved.get("host"),
-                "sources": current,
+                "sources": active,
             }
 
         source_id = str(resolved["sourceId"]).lower()
-        existing = next((row for row in current if row["id"] == source_id), None)
-        already_integrated = existing is not None
-        if not already_integrated:
-            new_row = _normalize_source_record(
-                {
-                    "id": source_id,
-                    "displayName": resolved["displayName"],
-                    "originUrl": resolved["originUrl"],
-                    "domains": resolved.get("domains") or [],
-                    "kind": resolved.get("kind") or "builtin",
-                    "addedVia": resolved["targetUrl"],
-                    "integratedAt": _now_iso(),
-                }
-            )
-            if new_row is not None:
-                current = [*current, new_row]
-                _atomic_write_payload(path, current)
+        already_integrated = any(row["id"] == source_id for row in active)
+        if not any(row["id"] == source_id for row in current):
+            if new_row := _record_from_integration(resolved):
+                current.append(new_row)
+                excluded.discard(source_id)
+                _atomic_write_payload(path, current, excluded)
 
         integration_payload = {
             **resolved,
@@ -572,22 +521,59 @@ def integrate_url(raw_url: str) -> dict[str, Any]:
             "matched": True,
             "supported": True,
             "integration": integration_payload,
-            "sources": current,
+            "sources": _with_favorite_sources(current, excluded),
         }
+
+
+async def discover_saved_favorite_source(raw_url: str) -> bool:
+    """Try the same discovery as a pasted link, once per unresolved favorite host."""
+    resolved = resolve_integration_url(raw_url)
+    if resolved.get("reason") != "unsupported_domain":
+        return bool(resolved.get("supported"))
+    if not profile_favorites_service.is_saved_favorite_url(raw_url):
+        return False
+
+    key = connector_registry.get_writable_connectors_path(), resolved["host"]
+    now = monotonic()
+    for expired in [item for item, until in _DISCOVERY_FAILURES.items() if until <= now]:
+        del _DISCOVERY_FAILURES[expired]
+    if key in _DISCOVERY_FAILURES:
+        return False
+
+    async def discover() -> bool:
+        from .connector_autodiscover import autodiscover_connector_for_url
+
+        try:
+            result = await autodiscover_connector_for_url(resolved["targetUrl"])
+            if result.get("ok"):
+                return True
+            _DISCOVERY_FAILURES[key] = monotonic() + _DISCOVERY_RETRY_SECONDS
+            return False
+        finally:
+            _DISCOVERY_TASKS.pop(key, None)
+
+    task = _DISCOVERY_TASKS.get(key)
+    if task is None:
+        task = asyncio.create_task(discover())
+        _DISCOVERY_TASKS[key] = task
+    return await asyncio.shield(task)
 
 
 def remove_integrated_source(source_id: str) -> list[dict[str, Any]]:
     sid = (source_id or "").strip().lower()
     path = get_integrated_sources_path()
     with _STORAGE_LOCK:
-        current = _read_locked(path)
+        current, excluded = _read_locked(path)
         updated = [row for row in current if row["id"] != sid]
-        _atomic_write_payload(path, updated)
-        return updated
+        excluded.add(sid)
+        _atomic_write_payload(path, updated, excluded)
+        return _with_favorite_sources(updated, excluded)
 
 
 def clear_integrated_sources() -> list[dict[str, Any]]:
     path = get_integrated_sources_path()
     with _STORAGE_LOCK:
-        _atomic_write_payload(path, [])
+        current, excluded = _read_locked(path)
+        excluded.update(row["id"] for row in _with_favorite_sources(current, excluded))
+        _atomic_write_payload(path, [], excluded)
         return []

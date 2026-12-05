@@ -10,15 +10,16 @@ import { refKey, type MediaAccess, type Song } from '../types/musicCatalog';
 import type { EntityAliasRecord } from '../types/musicHub';
 import type {
   MusicRecording,
+  AudioTelemetry,
   OfflineIndexRecord,
   QualityProfile,
   StoredAudioBlob,
 } from '../types/musicLab';
-import { getTrackAudioUrl } from './musicApi';
+import { getTrackAudioUrl, rememberMusicAccess } from './musicApi';
 import {
   exportCatalogSong,
   getCatalogSongActions,
-  saveCatalogSongOffline,
+  downloadCatalogAudio,
 } from './musicCatalogApi';
 import { putEntityAlias } from './musicOfflineDb';
 
@@ -53,6 +54,20 @@ export function findLocalRecordingIdForSong(
     }
   }
   return null;
+}
+
+export function getOfflineSongIds(
+  offline: Record<string, OfflineIndexRecord>,
+  recordings: Record<string, MusicRecording>,
+  aliases: Record<string, EntityAliasRecord>,
+): ReadonlySet<string> {
+  const ids = new Set(Object.keys(offline));
+  for (const id of ids) {
+    const externalId = recordings[id]?.source_ref?.external_id;
+    if (externalId) ids.add(externalId);
+  }
+  for (const alias of Object.values(aliases)) if (offline[alias.local_id]) ids.add(alias.external_id);
+  return ids;
 }
 
 export async function resolveSongPlaybackTarget(
@@ -107,36 +122,53 @@ export async function saveDiscoveredSongOffline(
   opts: {
     quality: QualityProfile;
     existingRecordingId?: string | null;
+    existingRecording?: MusicRecording | null;
     releaseId?: string | null;
+    coverKey?: string | null;
+    signal?: AbortSignal;
     commitOffline: (
       indexRecord: OfflineIndexRecord,
       audioBlob: StoredAudioBlob,
       recording: MusicRecording,
     ) => Promise<void>;
-    onProgress?: (pct: number) => void;
+    onPersisting?: () => void;
   },
 ): Promise<{ recording: MusicRecording; alias: EntityAliasRecord }> {
-  opts.onProgress?.(10);
-  const serverSaved = await saveCatalogSongOffline(song.ref.provider, song.ref.id, {
-    quality: opts.quality,
-    recording_id: opts.existingRecordingId ?? null,
-    release_id: opts.releaseId ?? null,
-  });
-  opts.onProgress?.(55);
-
-  const audioRes = await fetch(getTrackAudioUrl(serverSaved.id), { credentials: 'same-origin' });
-  if (!audioRes.ok) {
+  const existing = opts.existingRecording;
+  const localTrackId = existing?.track_id;
+  const audioRes = localTrackId
+    ? await fetch(getTrackAudioUrl(localTrackId), { cache: 'no-store', credentials: 'same-origin', signal: opts.signal })
+    : await downloadCatalogAudio(song.ref.provider, song.ref.id, opts.quality, opts.signal);
+  rememberMusicAccess(audioRes.status, true);
+  if (audioRes.status !== 200) {
     throw new Error(`offline_audio_fetch_${audioRes.status}`);
   }
-  const audioBlobData = await audioRes.blob();
-  opts.onProgress?.(85);
-
+  const mime = audioRes.headers.get('Content-Type')?.split(';')[0] || '';
+  const expectedDigest = audioRes.headers.get('X-ImageX-Audio-SHA256') || '';
+  const expectedLength = audioRes.headers.get('Content-Length');
+  const bytes = await audioRes.arrayBuffer();
+  if (!bytes.byteLength || (expectedLength !== null && Number(expectedLength) !== bytes.byteLength) ||
+      !/^[a-f0-9]{64}$/.test(expectedDigest) || !/^(audio\/|video\/(mp4|webm)$)/i.test(mime)) {
+    throw new Error('offline_audio_invalid');
+  }
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
+  if (digest !== expectedDigest) throw new Error('offline_audio_integrity');
+  const rawTelemetry = audioRes.headers.get('X-ImageX-Audio-Telemetry');
+  const effectiveQuality = localTrackId ? 'source_original' : opts.quality;
+  const telemetry: AudioTelemetry = rawTelemetry ? JSON.parse(rawTelemetry) : {
+    quality_profile: effectiveQuality,
+    processing_mode: 'stream_copy',
+    fallback_reason: null,
+    source: { codec: null, container: null, bitrate_kbps: null, bitrate_mode: 'unknown', sample_rate_hz: null, channels: null, size_bytes: bytes.byteLength, is_lossless: /flac|wav/.test(mime) },
+    saved_file: null,
+  };
+  const audioBlobData = new Blob([bytes], { type: mime });
   const recordingId = opts.existingRecordingId || `rec:${song.ref.provider}:${song.ref.id}`;
-  const blobKey = `blob:${serverSaved.source_id}`;
+  const blobKey = `blob:${digest}`;
 
-  const recording: MusicRecording = {
+  const recording: MusicRecording = existing ?? {
     recording_id: recordingId,
-    track_id: serverSaved.id,
+    track_id: null,
     title: song.title,
     version_tag: song.version_tag,
     recording_type: 'unknown',
@@ -156,13 +188,13 @@ export async function saveDiscoveredSongOffline(
   const indexRecord: OfflineIndexRecord = {
     recording_id: recordingId,
     release_id: opts.releaseId ?? (song.album ? song.album.id : null),
-    quality_profile: opts.quality,
+    quality_profile: effectiveQuality,
     blob_key: blobKey,
-    cover_blob_key: null,
-    telemetry: serverSaved.telemetry,
+    cover_blob_key: opts.coverKey ?? null,
+    telemetry,
     saved_at: Date.now(),
     byte_size: audioBlobData.size,
-    integrity_sha256: serverSaved.source_id,
+    integrity_sha256: digest,
   };
 
   const storedAudio: StoredAudioBlob = {
@@ -170,9 +202,11 @@ export async function saveDiscoveredSongOffline(
     blob: audioBlobData,
     mime_type: audioBlobData.type || 'audio/mp4',
     byte_size: audioBlobData.size,
-    sha256: serverSaved.source_id,
+    sha256: digest,
   };
 
+  opts.signal?.throwIfAborted();
+  opts.onPersisting?.();
   await opts.commitOffline(indexRecord, storedAudio, recording);
 
   const alias: EntityAliasRecord = {
@@ -183,9 +217,7 @@ export async function saveDiscoveredSongOffline(
     local_id: recordingId,
     updated_at: Date.now(),
   };
-  await putEntityAlias(alias);
-  opts.onProgress?.(100);
-
+  await putEntityAlias(alias).catch(() => undefined);
   return { recording, alias };
 }
 

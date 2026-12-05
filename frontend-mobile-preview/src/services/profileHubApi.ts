@@ -36,6 +36,7 @@ export interface ProfileScanResponse {
   canonical_gifs?: MediaItemCard[];
   playlist_videos_map?: Record<string, MediaItemCard[]>;
   discovery_errors?: Array<'videos' | 'playlists' | 'albums' | 'gifs'>;
+  timeline_source_discovered?: boolean;
   discovery_pending?: boolean;
   highlights: { status: 'partial'; items: Array<
     { kind: 'playlist' | 'album'; collection_key: string; evidence: string } |

@@ -707,7 +707,9 @@ def sanitize_album_images(album: Album) -> Album:
     for img in album.images:
         orig = img.original_url or ""
         thumb = img.thumbnail_url or ""
-        can_key = get_canonical_media_key(orig)
+        # Uploads share the /api/proxy-image path. Their query value carries
+        # the identity of each original, so stripping it collapses the album.
+        can_key = orig if orig.startswith("/api/proxy-image?url=local://albums/") else get_canonical_media_key(orig)
         file_sz = getattr(img, "file_size", 0) or 0
         is_thumb_indicator = bool(re.search(r'(_\d+x\d+|_thumb\b|-thumb\b|_small\b|_240\b|_190x152\b)', orig, re.I))
 
@@ -1491,11 +1493,11 @@ def _resolve_album_obj_or_404(session_id: str) -> Album:
     return _completed_albums[session_id]
 
 
-def _assert_album_safe_or_block(session_id: str, reason: str = "album_nsfw") -> Album:
+def _assert_album_safe_or_block(session_id: str, reason: str = "album_nsfw", *, offline: bool = False) -> Album:
     from .content_safety_service import is_generic_folder
     album = _resolve_album_obj_or_404(session_id)
     safety = get_content_safety_service()
-    if safety.is_enabled():
+    if offline or safety.is_enabled():
         alb_dict = _album_to_safety_dict(album, session_id)
         nsfw_creators = _load_nsfw_creator_folder_set(safety)
         if safety.classify_album(alb_dict, nsfw_creator_folders=nsfw_creators).is_nsfw:
@@ -7936,6 +7938,88 @@ async def get_album(session_id: str):
     summary["original_title"] = album.original_title
     summary["title_synced"] = getattr(album, "title_synced", False)
     return summary
+
+
+def _offline_photo_manifest(session_id: str):
+    # A copy which can be opened without the server must pass the album and
+    # asset policies even when the online UI is currently unlocked.
+    import hashlib
+
+    album = _assert_album_safe_or_block(session_id, offline=True)
+    safety = get_content_safety_service()
+    if not album.images or any(img.media_type != "image" or img.is_animated or img.video_stream_url for img in album.images):
+        raise HTTPException(422, "offline_photo_album_required")
+    sources = []
+    photos = []
+    cover_index = 0
+    for index, image in enumerate(album.images):
+        original = image.original_url or ""
+        if original.startswith("/api/proxy-image?"):
+            wrapped = urllib.parse.parse_qs(urllib.parse.urlsplit(original).query).get("url", [])
+            if len(wrapped) == 1 and wrapped[0].startswith("local://albums/"):
+                original = wrapped[0]
+        if image.validation_status != "PASS" or not original.startswith(("local://albums/", "https://", "http://")):
+            raise HTTPException(422, "offline_photo_original_unavailable")
+        if original.startswith("local://albums/"):
+            relative = original.removeprefix("local://albums/")
+            parts = relative.split("/")
+            if parts[0] != session_id or len(parts) < 2 or any(part in ("", ".", "..") or "\\" in part or ":" in part for part in parts):
+                raise HTTPException(404, "offline_photo_not_found")
+            target = (Path(ALBUMS_DIR) / relative).resolve()
+            if not target.is_relative_to(Path(ALBUMS_DIR).resolve() / session_id) or not target.is_file():
+                raise HTTPException(404, "offline_photo_not_found")
+        elif safety.classify_url(original, allow_safe_asset_rescue=True).is_nsfw:
+            raise_safe_mode_blocked("album_nsfw")
+        referer = image.source_page or album.source_page
+        if referer.startswith(("https://", "http://")) and safety.classify_url(referer, allow_safe_asset_rescue=True).is_nsfw:
+            raise_safe_mode_blocked("album_nsfw")
+        if album.cover_image_url in (original, image.original_url, image.thumbnail_url):
+            cover_index = index
+        photo_id = hashlib.sha256(f"{session_id}:{index}:{image.id}:{original}".encode()).hexdigest()
+        sources.append((original, referer))
+        photos.append({"id": photo_id, "title": image.title or ""})
+    manifest = {"id": session_id, "title": album.title, "coverIndex": cover_index, "photos": photos}
+    manifest["revision"] = hashlib.sha256(json.dumps([manifest, sources], ensure_ascii=False).encode()).hexdigest()
+    return manifest, sources
+
+
+@app.get("/api/albums/{session_id}/offline")
+def get_offline_photo_album(session_id: str):
+    manifest, _ = _offline_photo_manifest(session_id)
+    return JSONResponse(manifest, headers={"Cache-Control": "private, no-store"})
+
+
+@app.get("/api/albums/{session_id}/offline/{photo_id}")
+async def get_offline_photo_album_image(session_id: str, photo_id: str, revision: str, request: Request):
+    manifest, sources = _offline_photo_manifest(session_id)
+    if revision != manifest["revision"]:
+        raise HTTPException(409, "offline_photo_manifest_changed")
+    for photo, (url, referer) in zip(manifest["photos"], sources):
+        if photo["id"] == photo_id:
+            if url.startswith("local://albums/"):
+                response = await proxy_image(request, url=url, referer=referer, w=None)
+            else:
+                # Read the exact original through the existing image transport and
+                # treat a redirect or provider refusal as an incomplete download.
+                headers = resolve_anti_hotlink_headers(url, referer=referer)
+                try:
+                    result = await get_image_proxy_client().get(url, headers=headers, follow_redirects=False)
+                except httpx.RequestError as exc:
+                    raise HTTPException(502, "offline_photo_origin_unreachable") from exc
+                if result.status_code != 200:
+                    raise HTTPException(result.status_code if result.status_code in (401, 403, 404) else 502, "offline_photo_original_unavailable")
+                valid, media_type = is_valid_image_response(200, result.headers.get("Content-Type", ""), result.content)
+                if not valid:
+                    raise HTTPException(502, "offline_photo_original_invalid")
+                response = Response(result.content, media_type=media_type or "application/octet-stream")
+            if response.status_code == 200:
+                # Recheck after remote I/O and disable even the regular image HTTP cache.
+                fresh, _ = _offline_photo_manifest(session_id)
+                if fresh["revision"] != revision:
+                    raise HTTPException(409, "offline_photo_manifest_changed")
+                response.headers["Cache-Control"] = "private, no-store"
+            return response
+    raise HTTPException(404, "offline_photo_not_found")
 
 
 @app.post("/api/albums/{session_id}/sync-metadata")

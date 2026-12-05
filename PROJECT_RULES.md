@@ -42,6 +42,17 @@
   - Carregamento progressivo, cache por sessão/ordenação, alternador bilíngue `Popular` / `Newest` (`Populares` / `Mais recentes`) exibido somente quando a origem suporta ordenação, exibição de respostas e retry automático para falhas transitórias (`502`/`503`/`504`/`429`).
 - **Cliente de API de Watch & Comentários:** `frontend-mobile-preview/src/services/profileHubWatchApi.ts` e `frontend-mobile-preview/src/services/profileHubComments.ts`
 
+### 🎵 Módulo Music Hub & Backend (Proteção Anti-Regressão)
+- **Protegido contra regressões em 03/12/2026.** Qualquer futura correção de bug, melhoria ou adição no Music DEVE preservar os contratos abaixo e passar na suíte de regressão antes de concluir:
+- **Backend Music:** `src/server/music_router.py`, `src/server/music_library.py`, `src/server/music_import_service.py`, `src/server/music_sources/*`
+- **Frontend Music Hub & Player:** `frontend-mobile-preview/src/components/music/hub/*`, `frontend-mobile-preview/src/components/music/player/*`, `frontend-mobile-preview/src/components/music/music-hub.css`, `frontend-mobile-preview/src/i18n/musicHubTranslations.ts`
+- **Invariantes obrigatórios:**
+  - Ordenação de playlists sempre via `MusicPlaylistSortMenu` (popover ancorado no desktop + `MusicBottomSheet` no mobile), com os 5 modos canônicos (`Ordem personalizada` / `Custom order` como padrão, `Título` / `Title`, `Artista` / `Artist`, `Álbum` / `Album`, `Adicionados recentemente` / `Recently added`). Nunca regredir para `<select>` nativo ou rotular `custom` como `Recentes`.
+  - Paridade 100% bilíngue (`pt-BR` e `en-US`) em `musicHubTranslations.ts`, verificada automaticamente por `tests/test_music_ui_regression.py`.
+- **Gate obrigatório antes de concluir qualquer alteração que toque o Music:**
+  - `python -m pytest tests/test_music_ui_regression.py tests/test_music_library.py tests/test_music_router.py tests/test_music_catalog_router.py -q`
+  - `node frontend-mobile-preview/node_modules/typescript/bin/tsc --noEmit --project frontend-mobile-preview/tsconfig.json`
+
 ---
 
 ## 2. Regra de Não-Destrutividade

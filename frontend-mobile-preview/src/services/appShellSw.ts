@@ -3,7 +3,7 @@
  *
  * Registers /sw.js independently of Web Push notifications whenever the app runs
  * in a secure context (https:// or localhost), enabling offline PWA reopen for
- * Music Library Lab without altering push notification behavior.
+ * the local libraries without altering push notification behavior.
  */
 
 export interface AppShellSwReadiness {
@@ -24,15 +24,6 @@ export function registerAppShellServiceWorker(): void {
   const { supported } = getAppShellOfflineReadiness();
   if (!supported) return;
 
-  const register = () => {
-    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
-      // Never block app boot if SW registration fails
-    });
-  };
-
-  if (document.readyState === 'complete') {
-    register();
-  } else {
-    window.addEventListener('load', register, { once: true });
-  }
+  // External fonts and artwork can keep the load event pending.
+  navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => undefined);
 }

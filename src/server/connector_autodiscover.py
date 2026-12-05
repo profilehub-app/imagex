@@ -55,6 +55,8 @@ _PROFILE_PATH_PREFIXES = frozenset(
         "authors",
         "performer",
         "performers",
+        "pornstar",
+        "pornstars",
         "member",
         "members",
     }
@@ -322,10 +324,18 @@ def _classify_deep_url_level(
     if first in _NETWORK_ROOT_SEGMENTS and len(segments) == 1:
         return "network", None
 
+    if _ITEM_PATH_RE.search(parsed.path):
+        return "item", None
+    # Creator pages commonly embed video cards and even an inline player.
+    # A profile route takes precedence over those page-wide media signals.
+    if first in _PROFILE_PATH_PREFIXES and len(segments) >= 2:
+        handle = segments[1].lstrip("@")
+        return "profile", f"@{handle}" if handle else None
+    if first.startswith("@"):
+        return "profile", first
+
     ld_lower = {t.lower() for t in ld_types}
     if any(t in ld_lower for t in ("videoobject", "imagegallery", "discussionforumposting", "mediaobject")):
-        return "item", None
-    if _ITEM_PATH_RE.search(parsed.path):
         return "item", None
     if target_tree is not None and (
         target_tree.css_first("video, video source") is not None
@@ -336,11 +346,6 @@ def _classify_deep_url_level(
     if any(t in ld_lower for t in ("person", "profilepage")):
         handle = segments[-1].lstrip("@")
         return "profile", f"@{handle}" if handle else None
-    if first in _PROFILE_PATH_PREFIXES and len(segments) >= 2:
-        handle = segments[1].lstrip("@")
-        return "profile", f"@{handle}" if handle else None
-    if first.startswith("@"):
-        return "profile", first
 
     if archetype == "forum_board" and ("thread" in first or "topic" in first):
         return "item", None
@@ -415,6 +420,10 @@ def synthesize_descriptor_from_html(
 
     if is_video_portal:
         level, handle = _classify_deep_url_level(normalized_url, target_tree, ld_types, "video_portal")
+        creator_prefixes = ["/creators/", "/artists/", "/profiles/", "/users/"]
+        prefix = parsed.path.strip("/").split("/", 1)[0].lower()
+        if level == "profile" and prefix in _PROFILE_PATH_PREFIXES and prefix != "channels":
+            creator_prefixes = list(dict.fromkeys([*creator_prefixes, f"/{prefix}/"]))
         descriptor: dict[str, Any] = {
             "id": source_id,
             "displayName": display_name,
@@ -444,12 +453,12 @@ def synthesize_descriptor_from_html(
             "urlHints": {
                 "videoPathRegex": r"^/(?:video|videos|watch|view_video|clip|clips|player)/",
                 "playlistPathRegex": r"^/(?:playlist|playlists|collection|collections)/",
-                "entityPrefixes": ["/creators/", "/channels/", "/artists/", "/profiles/", "/users/"],
+                "entityPrefixes": [*creator_prefixes, "/channels/"],
             },
             "routing": {
                 "videoIdRegex": r"/(?:video|videos|watch|clip|clips)/([A-Za-z0-9_-]+)",
                 "videoPathPrefixes": ["/video/", "/videos/", "/watch/", "/clip/", "/clips/"],
-                "creatorPrefixes": ["/creators/", "/artists/", "/profiles/", "/users/"],
+                "creatorPrefixes": creator_prefixes,
                 "channelPrefixes": ["/channels/"],
             },
             "videoCards": {

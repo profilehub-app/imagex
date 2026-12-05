@@ -62,7 +62,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onOpenMobileMenu }) => {
   }, []);
 
   return (
-    <header className="h-14 border-b border-border glass-panel px-3 sm:px-4 flex items-center justify-between gap-3 select-none relative z-20 max-w-full">
+    <header className="h-[calc(3.5rem+env(safe-area-inset-top,0px))] pt-[env(safe-area-inset-top,0px)] border-b border-border glass-panel pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))] flex items-center justify-between gap-3 select-none relative z-20 max-w-full">
       {/* Left: Mobile Menu & Active Folder Breadcrumb */}
       <div className="flex items-center gap-2 shrink-0">
         {onOpenMobileMenu && (

@@ -310,6 +310,7 @@ class MusicLibrary:
             for statement in _METADATA_SCHEMA.strip().split(";"):
                 if statement.strip():
                     db.execute(statement)
+            db.execute("CREATE TABLE IF NOT EXISTS saved_catalog_playlists (playlist_id TEXT PRIMARY KEY, snapshot_json TEXT NOT NULL)")
             if version == 2:
                 for statement in _V3_SCHEMA.strip().split(";"):
                     if statement.strip():
@@ -377,6 +378,20 @@ class MusicLibrary:
         with self._transaction() as db:
             db.execute("INSERT INTO playlists VALUES (?, ?)", (playlist_id, name))
         return {"id": playlist_id, "name": name}
+
+    def save_catalog_playlist(self, playlist_id: str, snapshot: dict) -> dict:
+        with self._transaction() as db:
+            db.execute(
+                "INSERT INTO saved_catalog_playlists VALUES (?, ?) ON CONFLICT(playlist_id) DO NOTHING",
+                (playlist_id, json.dumps(snapshot, ensure_ascii=False)),
+            )
+            row = db.execute("SELECT snapshot_json FROM saved_catalog_playlists WHERE playlist_id = ?", (playlist_id,)).fetchone()
+            return json.loads(row["snapshot_json"])
+
+    def list_saved_catalog_playlists(self) -> list[dict]:
+        with self._transaction(write=False) as db:
+            rows = db.execute("SELECT snapshot_json FROM saved_catalog_playlists ORDER BY playlist_id")
+            return [json.loads(row["snapshot_json"]) for row in rows]
 
     def add_entry(self, playlist_id: str, track_id: str) -> dict:
         with self._transaction() as db:
@@ -518,12 +533,14 @@ class MusicLibrary:
             row = db.execute("SELECT * FROM recordings WHERE recording_id = ?", (recording_id,)).fetchone()
             return _row_to_recording(row) if row is not None else None
 
-    def upsert_release_edition(self, edition: MusicReleaseEdition, *, manual: bool = False) -> MusicReleaseEdition:
+    def upsert_release_edition(self, edition: MusicReleaseEdition, *, manual: bool = False, create_only: bool = False) -> MusicReleaseEdition:
         """Persist a release edition and its tracks, respecting manual_override_fields."""
         with self._transaction() as db:
             existing_row = db.execute(
                 "SELECT * FROM releases WHERE release_id = ?", (edition.release_id,)
             ).fetchone()
+            if existing_row is not None and create_only:
+                return self.get_release_edition(edition.release_id)  # type: ignore[return-value]
             if existing_row is not None and not manual:
                 existing = _row_to_release(existing_row, [])
                 locked = set(existing.manual_override_fields)
@@ -577,7 +594,10 @@ class MusicLibrary:
                 db.execute("DELETE FROM release_tracks WHERE release_id = ?", (edition.release_id,))
                 for rel_track in edition.tracks:
                     if rel_track.recording is not None:
-                        self._upsert_recording_in_tx(db, rel_track.recording, manual=manual)
+                        if not create_only or not db.execute(
+                            "SELECT 1 FROM recordings WHERE recording_id = ?", (rel_track.recording_id,)
+                        ).fetchone():
+                            self._upsert_recording_in_tx(db, rel_track.recording, manual=manual)
                     db.execute(
                         """INSERT INTO release_tracks (release_id, recording_id, disc_number, track_number)
                            VALUES (?, ?, ?, ?)""",

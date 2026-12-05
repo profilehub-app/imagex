@@ -1,4 +1,4 @@
-/* ImageX Service Worker: Web Push notifications + atomic App Shell cache for offline Music Lab.
+/* ImageX Service Worker: Web Push notifications + atomic App Shell cache for offline libraries.
  *
  * Security & Isolation Rules:
  * - NEVER cache /api/*, /ws/*, cross-origin requests, Range requests, or audio/video streams.
@@ -7,7 +7,7 @@
  *   and a broken install is rejected rather than replacing the active Service Worker.
  */
 
-const APP_SHELL_CACHE = 'imagex-app-shell-v3';
+const APP_SHELL_CACHE = 'imagex-app-shell-v4';
 const AUXILIARY_PRECACHE = ['/manifest.webmanifest', '/icon-192.png'];
 
 function shouldBypassCache(request, url) {
@@ -26,7 +26,7 @@ function isStaticShellAsset(url) {
     url.pathname === '/index.html' ||
     url.pathname === '/manifest.webmanifest' ||
     /^\/icon-\d+\.png$/i.test(url.pathname) ||
-    /\.(?:woff2?|ttf|svg|png|ico)$/i.test(url.pathname)
+    /^\/(?:app-icon(?:-1024)?\.png|apple-touch-icon\.png|favicon(?:-\d+x\d+)?\.(?:png|ico|svg))$/i.test(url.pathname)
   );
 }
 
@@ -55,11 +55,13 @@ async function fetchWithTimeout(request, timeoutMs) {
 
 async function refreshShellFromNetwork(cache) {
   const networkRes = await fetchWithTimeout(new Request('/index.html', { cache: 'no-cache' }), 3500);
+  if (networkRes?.status === 401 || networkRes?.status === 403) return networkRes;
   if (!networkRes || !networkRes.ok) {
     throw new Error(`shell_html_status_${networkRes ? networkRes.status : 'error'}`);
   }
   const htmlText = await networkRes.clone().text();
   const assetPaths = extractShellAssetUrls(htmlText);
+  if (!assetPaths.some(path => /\.js(?:\?|$)/.test(path))) throw new Error('shell_script_missing');
 
   // Fetch and validate EVERY referenced /assets/* file BEFORE writing /index.html to cache
   const fetchedAssets = await Promise.all(
@@ -69,7 +71,8 @@ async function refreshShellFromNetwork(cache) {
         return { assetPath, response: null };
       }
       const assetRes = await fetchWithTimeout(new Request(assetPath), 5000);
-      if (!assetRes || !assetRes.ok) {
+      const contentType = assetRes?.headers?.get('Content-Type') || '';
+      if (!assetRes || !assetRes.ok || contentType.includes('text/html')) {
         throw new Error(`shell_asset_failed:${assetPath}:${assetRes ? assetRes.status : 'error'}`);
       }
       return { assetPath, response: assetRes };
@@ -99,7 +102,8 @@ self.addEventListener('install', (event) => {
           }),
         ),
       );
-      await refreshShellFromNetwork(cache);
+      const shell = await refreshShellFromNetwork(cache);
+      if (!shell.ok) throw new Error(`shell_html_status_${shell.status}`);
       await self.skipWaiting();
     }),
   );

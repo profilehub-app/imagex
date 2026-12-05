@@ -1458,7 +1458,7 @@ export const ShortsView: React.FC = () => {
     >
       {/* Ultra-Clean Social Media Top Overlay Bar (TikTok / Reels Style) */}
       <div
-        className={`absolute top-0 inset-x-0 z-30 pt-2.5 pb-6 px-3 sm:px-5 bg-gradient-to-b from-black/80 via-black/35 to-transparent pointer-events-none transition-all duration-300 ${
+        className={`absolute top-0 inset-x-0 z-30 pt-[calc(0.625rem+env(safe-area-inset-top,0px))] pb-6 pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))] sm:pl-[max(1.25rem,env(safe-area-inset-left,0px))] sm:pr-[max(1.25rem,env(safe-area-inset-right,0px))] bg-gradient-to-b from-black/80 via-black/35 to-transparent pointer-events-none transition-all duration-300 ${
           areControlsVisible || isPaused || showFiltersBar ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-4'
         }`}
       >

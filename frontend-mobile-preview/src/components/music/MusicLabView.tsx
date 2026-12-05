@@ -15,6 +15,8 @@ import {
   ListChecks,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { useContentSafetyStore } from '../../store/useContentSafetyStore';
+import { runMusicSafetyTeardown, unlockMusicSafetySession } from '../../services/musicSafetySession';
 import { useMusicStore } from '../../store/useMusicStore';
 import { translations } from '../../i18n/translations';
 import {
@@ -24,6 +26,9 @@ import {
   getTrackAudioUrl,
   isYoutubePlaylistUrl,
   listReleasesApi,
+  listSavedCatalogPlaylists,
+  isMusicAccessDenied,
+  musicAccessChanged,
   pairLanDevice,
   previewYoutubePlaylist,
   saveYoutubeOffline,
@@ -151,12 +156,27 @@ export const MusicLabView: React.FC<MusicLabViewProps> = ({ onOpenMobileMenu }) 
 
   useEffect(() => {
     let cancelled = false;
+    const onAccessChanged = (event: Event) => {
+      if ((event as CustomEvent).detail === 'denied') runMusicSafetyTeardown();
+    };
+    window.addEventListener(musicAccessChanged, onAccessChanged);
     async function initAndSync() {
-      await hydrateOfflineLibrary();
+      const denied = isMusicAccessDenied();
+      if (!denied) await hydrateOfflineLibrary();
       if (cancelled) return;
       try {
         const res = await listReleasesApi();
         if (cancelled) return;
+        if (denied && !useContentSafetyStore.getState().enabled) {
+          unlockMusicSafetySession();
+          await hydrateOfflineLibrary();
+        }
+        void listSavedCatalogPlaylists().then(async ({ playlists: shared }) => {
+          for (const snapshot of shared || []) {
+            if (cancelled || useContentSafetyStore.getState().enabled) return;
+            await useMusicStore.getState().adoptSharedCatalogPlaylist(snapshot);
+          }
+        }).catch(() => undefined);
         setOfflineBanner(false);
         for (const rel of res.releases || []) {
           await upsertReleaseLocal(rel);
@@ -173,6 +193,7 @@ export const MusicLabView: React.FC<MusicLabViewProps> = ({ onOpenMobileMenu }) 
     initAndSync();
     return () => {
       cancelled = true;
+      window.removeEventListener(musicAccessChanged, onAccessChanged);
     };
   }, [hydrateOfflineLibrary, upsertReleaseLocal]);
 
@@ -910,6 +931,9 @@ export const MusicLabView: React.FC<MusicLabViewProps> = ({ onOpenMobileMenu }) 
         setLanPairRequired(false);
         try {
           const res = await listReleasesApi();
+          if (useContentSafetyStore.getState().enabled) return;
+          unlockMusicSafetySession();
+          await hydrateOfflineLibrary();
           for (const rel of res.releases || []) await upsertReleaseLocal(rel);
         } catch {
           // Best-effort refresh after LAN pairing

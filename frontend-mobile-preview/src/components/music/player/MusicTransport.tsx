@@ -54,6 +54,7 @@ export interface MusicTransportProps {
     mute: string;
     unmute: string;
     toggleRemaining: string;
+    seek?: string;
     rewind15?: string;
     forward30?: string;
   };
@@ -245,8 +246,8 @@ export const MusicTransport: React.FC<MusicTransportProps> = ({
             value={Math.min(clampedCur, Math.max(1, safeDur))}
             disabled={safeDur <= 0}
             onChange={(e) => onSeek(Number(e.target.value))}
-            aria-label="Seek"
-            className="w-full h-1 group-hover:scale-y-150 transition-transform accent-[var(--tl-accent,#38bdf8)] cursor-pointer"
+            aria-label={labels.seek || 'Seek'}
+            className={`w-full ${compact ? 'h-6' : 'h-1 group-hover:scale-y-150'} transition-transform accent-[var(--tl-accent,#38bdf8)] cursor-pointer`}
           />
         </div>
 

@@ -36,10 +36,11 @@ for (const s of screens) {
 assert.ok(navSrc.includes("params.set('p', route.provider)"), 'Must serialize provider as query param p');
 assert.ok(navSrc.includes('export function sanitizeColdMusicRoute'), 'Missing cold route sanitizer');
 
-// 2. index.html viewport-fit=cover without user-scalable=no + black-translucent
+// 2. Keep standalone launch and zoom with system-managed iOS status chrome
 assert.ok(htmlSrc.includes('viewport-fit=cover'), 'index.html must use viewport-fit=cover');
 assert.ok(!htmlSrc.includes('user-scalable=no'), 'index.html must allow WCAG 200% zoom');
-assert.ok(htmlSrc.includes('black-translucent'), 'index.html must use black-translucent status bar');
+assert.ok(htmlSrc.includes('name="apple-mobile-web-app-capable" content="yes"'), 'index.html must support standalone iOS launch');
+assert.ok(!htmlSrc.includes('apple-mobile-web-app-status-bar-style'), 'index.html must let iOS manage status bar appearance');
 
 // 3. Sidebar moved music-lab into t.profileHub without LAB badge
 const profileHubIdx = sidebarSrc.indexOf('title: t.profileHub');

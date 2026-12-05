@@ -187,8 +187,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseM
         {/* Mobile Close Button */}
         {isMobileOpen ? (
           <button
+            type="button"
             onClick={onCloseMobile}
-            className="md:hidden p-2 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-surface-elevated"
+            aria-label={t.closeMenu}
+            data-sidebar-close=""
+            className="md:hidden min-h-[44px] min-w-[44px] grid place-items-center rounded-lg text-slate-400 hover:text-slate-100 hover:bg-surface-elevated"
           >
             <X size={20} />
           </button>
@@ -281,6 +284,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseM
     <>
       {/* Desktop Sidebar */}
       <aside
+        data-timeline-sidebar-rail={currentView === 'timeline-preview' ? '' : undefined}
         className={`hidden md:flex h-[100dvh] flex-col glass-panel border-r border-border transition-all duration-300 relative z-30 ${
           collapsed ? 'w-20' : 'w-64'
         }`}
@@ -290,6 +294,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseM
 
       {/* Mobile Drawer Overlay with Smooth iOS Slide-In & Backdrop Blur */}
       <div
+        data-timeline-sidebar-overlay={currentView === 'timeline-preview' ? '' : undefined}
         className={`fixed inset-0 z-50 md:hidden transition-all duration-300 ease-out ${
           isMobileOpen ? 'visible pointer-events-auto' : 'invisible pointer-events-none delay-200'
         }`}
@@ -302,6 +307,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseM
           onClick={onCloseMobile}
         />
         <div
+          data-sidebar-panel=""
           className={`fixed inset-y-0 left-0 w-72 max-w-[85vw] bg-surface shadow-2xl border-r border-border z-50 flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
             isMobileOpen ? 'translate-x-0' : '-translate-x-full'
           }`}

@@ -6,6 +6,7 @@
 import { create } from 'zustand';
 import {
   addTrackToPlaylist,
+  adoptCatalogPlaylist,
   bulkImportPlaylistTracks as bulkImportPlaylistTracksDb,
   clearListeningHistoryAndEvents,
   clearRecentSearches,
@@ -74,6 +75,7 @@ import {
   updateUserPlaylist,
   upsertListeningHistory,
 } from '../services/musicOfflineDb';
+import type { SavedCatalogPlaylist } from '../services/musicApi';
 import { getCoverUrl } from '../services/musicApi';
 import { mergeReleaseEdition, recoverReleaseTracksFromOffline } from '../services/musicReleaseMerge';
 import { useMusicPreferencesStore } from './useMusicPreferencesStore';
@@ -167,6 +169,7 @@ export interface MusicStoreState {
 
   toggleLike: (recording: MusicRecording, releaseId?: string | null) => Promise<boolean>;
   createPlaylist: (name: string, description?: string, coverUrl?: string | null) => Promise<MusicUserPlaylist>;
+  adoptSharedCatalogPlaylist: (snapshot: SavedCatalogPlaylist, restore?: boolean) => Promise<void>;
   renamePlaylist: (playlistId: string, name: string, description?: string) => Promise<void>;
   addToPlaylist: (playlistId: string, recordingId: string, releaseId?: string | null) => Promise<void>;
   bulkImportPlaylistTracks: (
@@ -212,7 +215,7 @@ export interface MusicStoreState {
   clearOfflineJob: (recordingId: string) => void;
   cacheReleaseCoverOffline: (releaseId: string, coverArt: MusicCoverArt) => Promise<void>;
 
-  playRecording: (recordingId: string, queue?: string[], telemetry?: AudioTelemetry | null) => void;
+  playRecording: (recordingId: string, queue?: string[], telemetry?: AudioTelemetry | null, queueIndex?: number) => void;
   setPlaying: (playing: boolean) => void;
   playNext: () => void;
   playPrevious: () => void;
@@ -531,6 +534,24 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     return created;
   },
 
+  adoptSharedCatalogPlaylist: async (snapshot, restore = false) => {
+    const hiddenKey = `imagex_music_hidden_playlist:${snapshot.playlist_id}`;
+    try {
+      if (!restore && localStorage.getItem(hiddenKey)) return;
+    } catch { /* Storage unavailable. */ }
+    const { playlist, recordings } = await adoptCatalogPlaylist(snapshot);
+    if (restore) {
+      try { localStorage.removeItem(hiddenKey); } catch { /* Storage unavailable. */ }
+    }
+    set((state) => {
+      if (state.playlists.some(item => item.playlist_id === playlist.playlist_id)) return state;
+      return {
+        playlists: [playlist, ...state.playlists],
+        recordings: { ...Object.fromEntries(recordings.map(recording => [recording.recording_id, recording])), ...state.recordings },
+      };
+    });
+  },
+
   renamePlaylist: async (playlistId, name, description) => {
     const updated = await updateUserPlaylist(playlistId, { name, description });
     set((s) => ({
@@ -604,6 +625,9 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
 
   deletePlaylist: async (playlistId) => {
     await deleteUserPlaylist(playlistId);
+    if (playlistId.startsWith('catalog-playlist:')) {
+      try { localStorage.setItem(`imagex_music_hidden_playlist:${playlistId}`, '1'); } catch { /* Storage unavailable. */ }
+    }
     set((s) => ({
       playlists: s.playlists.filter((p) => p.playlist_id !== playlistId),
     }));
@@ -719,10 +743,10 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     get().setOfflineJobState(recordingId, 'queued', { progress: 0, errorCode: null, messageKey: null });
   },
 
-  playRecording: (recordingId, queue, telemetry = null) => {
+  playRecording: (recordingId, queue, telemetry = null, queueIndex) => {
     const s = get();
     const ids = queue && queue.length > 0 ? queue : s.queue.includes(recordingId) ? s.queue : [recordingId];
-    const startIdx = Math.max(0, ids.indexOf(recordingId));
+    const startIdx = queueIndex !== undefined && ids[queueIndex] === recordingId ? queueIndex : Math.max(0, ids.indexOf(recordingId));
     const toEntry = (id: string): MusicQueueEntry => {
       const rec = s.recordings[id];
       const off = s.offlineIndex[id];

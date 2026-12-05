@@ -107,6 +107,7 @@ function rememberEnrichedUrl(url: string): void {
 let lightboxRequestVersion = 0;
 let lightboxAlbumController: AbortController | undefined;
 let timelineBootstrapRequest: Promise<void> | undefined;
+let integratedSourcesRequestVersion = 0;
 let timelineIdentityHints: TimelineSourceIdentityHint[] = [];
 const creatorCatalogControllers = new Map<string, AbortController>();
 let timelineHasBootstrapped = false;
@@ -331,6 +332,9 @@ function subscribeToSavedCreators() {
   timelineFavoritesSubscribed=true;
   useProfileDirectoryLibraryStore.subscribe((state,previous)=>{
     if(state.favorites!==previous.favorites) reconcileSavedCreators();
+    if (state.favoritesSyncStatus === 'ready' && previous.favoritesSyncStatus === 'pending' && !timelineBootstrapRequest) {
+      void useProfileTimelineStore.getState().loadIntegratedSources();
+    }
   });
 }
 
@@ -623,9 +627,8 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
       subscribeToLibraryStore();
       reconcileSavedCreators();
       await Promise.all([
-        useProfileDirectoryLibraryStore.getState().initSync(),
+        useProfileDirectoryLibraryStore.getState().initSync().then(() => get().loadIntegratedSources()),
         useProfileHubLibraryStore.getState().hydrateLibrary(),
-        get().loadIntegratedSources(),
       ]);
       reconcileSavedCreators();
       reconcileLibraryInteractions();
@@ -920,6 +923,9 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
         options?.sort,
       );
       applyScanResult(finalScan);
+      if (finalScan.timeline_source_discovered && !signal.aborted) {
+        void get().loadIntegratedSources();
+      }
       if (!signal?.aborted) {
         const latestCreator = get().creatorProfiles[creatorId] || get().creators.find((c) => c.id === creatorId);
         if (latestCreator?.profileUrl) {
@@ -1453,15 +1459,24 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
   },
 
   loadIntegratedSources: async () => {
-    set({ integratedSourcesStatus: 'loading' });
+    const version = ++integratedSourcesRequestVersion;
+    if (get().integratedSourcesStatus !== 'loaded') set({ integratedSourcesStatus: 'loading' });
     try {
       const res = await fetchIntegratedSourcesApi();
+      if (version !== integratedSourcesRequestVersion) return;
+      const previousIds = new Set(get().integratedSources.map(source => source.id));
+      const sources: IntegratedSourceRecord[] = Array.isArray(res.sources) ? res.sources : [];
       set({
-        integratedSources: Array.isArray(res.sources) ? res.sources : [],
+        integratedSources: sources,
         integratedSourcesStatus: 'loaded',
       });
+      if (sources.some(source => !previousIds.has(source.id))) {
+        await get().hydrateBrowseCapabilities(true);
+      }
     } catch {
-      set({ integratedSourcesStatus: 'unavailable' });
+      if (version === integratedSourcesRequestVersion && get().integratedSourcesStatus !== 'loaded') {
+        set({ integratedSourcesStatus: 'unavailable' });
+      }
     }
   },
 
@@ -1469,6 +1484,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     set({ isIntegratingSource: true });
     try {
       const data = await integrateTimelineUrlApi(rawUrl);
+      ++integratedSourcesRequestVersion;
       const sources: IntegratedSourceRecord[] = Array.isArray(data?.sources) ? data.sources : get().integratedSources;
       const result: IntegrateUrlResult = {
         ok: Boolean(data?.ok),
@@ -1525,6 +1541,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
   removeIntegratedSource: async (sourceId) => {
     try {
       const data = await removeIntegratedSourceApi(sourceId);
+      ++integratedSourcesRequestVersion;
       const sources: IntegratedSourceRecord[] = Array.isArray(data?.sources) ? data.sources : [];
       const sid = String(sourceId || '').trim().toLowerCase();
       set((s) => {
@@ -1546,6 +1563,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
   resetIntegratedSources: async () => {
     try {
       await resetIntegratedSourcesApi();
+      ++integratedSourcesRequestVersion;
       set({
         integratedSources: [],
         integratedSourcesStatus: 'loaded',

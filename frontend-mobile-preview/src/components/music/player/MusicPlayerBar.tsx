@@ -50,11 +50,11 @@ import {
   type ConnectUiState,
 } from '../../../services/musicDeviceHandoff';
 
-export const MusicPlayerBar: React.FC = () => {
+export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = false }) => {
   const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
   const currentView = useAppStore((s) => s.currentView);
   const navigateToView = useAppStore((s) => s.navigateToView);
-  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled && (!localOnly || s.hydrated || !s.offlineAuthorized));
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
   const pt = t.player;
   const labT = translations[language]?.musicLab || translations['pt-BR'].musicLab;
@@ -130,14 +130,14 @@ export const MusicPlayerBar: React.FC = () => {
     connectUi.selfDeviceId,
   );
   const showPullBanner = Boolean(
-    !safeModeEnabled &&
+    !localOnly && !safeModeEnabled &&
       currentView !== 'shorts' &&
       connectMode !== 'remote_controlling' &&
       status !== 'playing' &&
       activeRemoteDevice,
   );
 
-  const visible = Boolean((currentEntry || showPullBanner) && !safeModeEnabled && currentView !== 'shorts');
+  const visible = Boolean((currentEntry || showPullBanner) && !safeModeEnabled && (localOnly || currentView !== 'shorts'));
 
   // Publish --music-dock-height & --music-bottom-offset for MiniTaskDock coexistence (§1.1)
   useEffect(() => {
@@ -145,7 +145,7 @@ export const MusicPlayerBar: React.FC = () => {
     const root = document.documentElement;
     if (visible) {
       const isMobile = typeof window !== 'undefined' && window.innerWidth < 640;
-      root.style.setProperty('--music-dock-height', isMobile ? '72px' : '92px');
+      root.style.setProperty('--music-dock-height', localOnly ? 'calc(128px + env(safe-area-inset-bottom, 0px))' : isMobile ? '72px' : '92px');
     } else {
       root.style.setProperty('--music-dock-height', '0px');
     }
@@ -156,7 +156,7 @@ export const MusicPlayerBar: React.FC = () => {
     return () => {
       root.style.setProperty('--music-dock-height', '0px');
     };
-  }, [visible]);
+  }, [visible, localOnly]);
 
   if (!visible) return null;
 
@@ -212,6 +212,27 @@ export const MusicPlayerBar: React.FC = () => {
   const displayTitle = currentEntry.version_tag
     ? `${currentEntry.title} (${currentEntry.version_tag})`
     : currentEntry.title;
+
+  if (localOnly) return (
+    <section aria-label={pt.playerRegionLabel} className="music-player shrink-0 fixed z-30 inset-x-0 bottom-0 glass-panel border-t border-border px-3 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]">
+      <div className="max-w-xl mx-auto pt-2">
+        <div className="flex items-center justify-center gap-2">
+          <p className="text-sm font-semibold truncate">{displayTitle}</p>
+          <button type="button" aria-label={labT.closePlayer} onClick={dismissPlayer}
+            className="w-9 h-9 shrink-0 inline-flex items-center justify-center rounded-full hover:bg-surface-hover">
+            <X size={16} aria-hidden="true" />
+          </button>
+        </div>
+        <MusicTransport
+          compact status={status} currentTimeSec={currentTimeSec} durationSec={durationSec}
+          shuffle={shuffle} repeat={repeat} labels={{ ...pt, seek: t.albumDownload.seek }}
+          onTogglePlay={() => setPlaying(!isPlaying)} onPrevious={() => previousTrack(currentTimeSec)}
+          onNext={() => nextTrack(false)} onSeek={requestSeek}
+          onToggleShuffle={toggleShuffle} onCycleRepeat={cycleRepeat}
+        />
+      </div>
+    </section>
+  );
 
   const handleToggleLike = () => {
     if (!recId) return;

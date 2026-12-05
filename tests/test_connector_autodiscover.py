@@ -249,13 +249,15 @@ async def test_discovery_does_not_follow_redirects_to_another_site(tmp_path: Pat
 
 
 @pytest.mark.asyncio
-async def test_timeline_pasted_link_registers_clean_install_source(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize(("path", "level"), [("/video/abc1", "item"), ("/pornstar/creator", "profile")])
+async def test_timeline_pasted_link_registers_clean_install_source(tmp_path: Path, monkeypatch, path, level):
     from fastapi import FastAPI
-    from src.server import timeline_omni_service
+    from src.server import profile_favorites_service, timeline_omni_service
     from src.server.video_portal_engine import browse_video_portal
 
     monkeypatch.setenv("IMAGEX_CONNECTORS_FILE", str(tmp_path / "connectors.local.json"))
     monkeypatch.setenv("IMAGEX_INTEGRATED_SOURCES_FILE", str(tmp_path / "sources.json"))
+    monkeypatch.setattr(profile_favorites_service, "FAVORITES_FILE", tmp_path / "favorites.json")
     monkeypatch.delenv("IMAGEX_BUNDLED_CONNECTORS_FILE", raising=False)
     monkeypatch.setenv("IMAGEX_TEST_ALLOW_LOCALHOST", "1")
     monkeypatch.setattr(connector_autodiscover, "check_ytdlp_runtime_support", lambda _: False)
@@ -276,14 +278,17 @@ async def test_timeline_pasted_link_registers_clean_install_source(tmp_path: Pat
     app.include_router(timeline_omni_service.router)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         before = (await client.get("/api/profile-hub/timeline/integrated-sources")).json()["sources"]
+        assert before == []
         response = await client.post(
-            "/api/profile-hub/timeline/integrate-url", json={"url": "https://portal.example/video/abc1"}
+            "/api/profile-hub/timeline/integrate-url", json={"url": f"https://portal.example{path}"}
         )
         assert response.status_code == 200
         data = response.json()
         assert data["ok"] is True
         assert data["integration"]["autoDiscovered"] is True
-        assert data["integration"]["level"] == "item"
+        assert data["integration"]["level"] == level
+        if level == "profile":
+            assert data["integration"]["suggestedHandle"] == "@creator"
         sources = (await client.get("/api/profile-hub/timeline/integrated-sources")).json()["sources"]
         assert [row["id"] for row in sources] == [row["id"] for row in before] + [data["integration"]["sourceId"]]
 
@@ -301,6 +306,57 @@ async def test_timeline_pasted_link_registers_clean_install_source(tmp_path: Pat
     assert visited and all(httpx.URL(url).host == "portal.example" for url in visited)
     assert result.items
     assert any("portal.example/video/abc1" in json.dumps(item) for item in result.items)
+
+
+@pytest.mark.asyncio
+async def test_recent_refresh_discovers_saved_source_with_existing_integrations(tmp_path, monkeypatch):
+    import asyncio
+    from fastapi import FastAPI
+    from src.server import profile_favorites_service, profile_hub_recent, timeline_omni_service
+
+    monkeypatch.setenv("IMAGEX_CONNECTORS_FILE", str(tmp_path / "connectors.local.json"))
+    monkeypatch.setenv("IMAGEX_INTEGRATED_SOURCES_FILE", str(tmp_path / "sources.json"))
+    monkeypatch.setenv("IMAGEX_BUNDLED_CONNECTORS_FILE", str(tmp_path / "none.json"))
+    monkeypatch.setenv("IMAGEX_TEST_ALLOW_LOCALHOST", "1")
+    monkeypatch.setattr(profile_favorites_service, "FAVORITES_FILE", tmp_path / "favorites.json")
+    monkeypatch.setattr(connector_autodiscover, "check_ytdlp_runtime_support", lambda _: False)
+    discover_original = connector_autodiscover.autodiscover_connector_for_url
+    probes = []
+
+    async def discover(url):
+        probes.append(url)
+        await asyncio.sleep(0)
+        return await discover_original(url, transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, text=VIDEO_PORTAL_ROOT_HTML)
+        ))
+
+    async def read_visual(url, connector, **kwargs):
+        return {"source_id": connector.id}
+
+    monkeypatch.setattr(connector_autodiscover, "autodiscover_connector_for_url", discover)
+    monkeypatch.setattr(profile_hub_recent, "_read_recent_visual_profile", read_visual)
+    integrated_sources_service.integrate_url("https://x.com")
+    first = "https://portal.example/users/first"
+    second = "https://portal.example/users/second"
+    profile_favorites_service.save_favorite_profiles([{"url": first}, {"url": second}, {"url": "https://youtube.com/@later"}])
+
+    app = FastAPI()
+    app.include_router(profile_hub_recent.router, prefix="/api/profile-hub")
+    app.include_router(timeline_omni_service.router)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async def recent(url):
+            return await client.post("/api/profile-hub/recent", json={"url": url})
+
+        response = await recent("https://unsaved.example/users/first")
+        assert response.status_code == 422 and probes == []
+        replies = await asyncio.gather(recent(first), recent(second))
+        assert all(reply.status_code == 200 and reply.json()["source_id"] == "portal_example" for reply in replies)
+        assert len(probes) == 1
+        sources = await client.get("/api/profile-hub/timeline/integrated-sources")
+        assert {row["id"] for row in sources.json()["sources"]} == {"x", "youtube", "portal_example"}
+        await client.delete("/api/profile-hub/timeline/integrated-sources/portal_example")
+        sources = await client.get("/api/profile-hub/timeline/integrated-sources")
+        assert {row["id"] for row in sources.json()["sources"]} == {"x", "youtube"}
 
 
 def test_repeated_thumbnail_links_identify_video_without_duration_labels():

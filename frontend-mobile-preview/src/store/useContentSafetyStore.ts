@@ -4,6 +4,7 @@ import { setSafeModeCatalogLocked } from '../services/timelineCatalogCache';
 import { runSafeModeRehydrate, runSafeModeTeardown } from '../services/safeModeTeardown';
 import { useAppStore } from './useAppStore';
 import { translations } from '../i18n/translations';
+import { readOfflineAuthorization, rememberOfflineAuthorization, type SafetyConnection } from '../services/offlineBootPolicy';
 import type {
   ContentSafetyEntityType,
   ContentSafetyLearnedDomainEntry,
@@ -119,6 +120,8 @@ function broadcastSafetyMessage(payload: { type: string; enabled: boolean; revis
 
 export interface ContentSafetyStoreState {
   hydrated: boolean;
+  connection: SafetyConnection;
+  offlineAuthorized: boolean;
   loading: boolean;
   enabled: boolean;
   revision: number;
@@ -175,10 +178,13 @@ export interface ContentSafetyStoreState {
 export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) => {
   const applyStatusPayload = (payload: ContentSafetyStatusPayload) => {
     const enabled = Boolean(payload.enabled);
+    rememberOfflineAuthorization(!enabled);
     (globalThis as any).__imagexSafeModeLocked = enabled;
     setSafeModeCatalogLocked(enabled);
     set({
       hydrated: true,
+      connection: 'ready',
+      offlineAuthorized: !enabled,
       enabled,
       revision: Number(payload.revision || 1),
       startLockedOnBoot: Boolean(payload.startLockedOnBoot),
@@ -194,6 +200,8 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
 
   return {
     hydrated: false,
+    connection: 'checking',
+    offlineAuthorized: readOfflineAuthorization(),
     loading: false,
     enabled: false,
     revision: 0,
@@ -212,26 +220,33 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
 
     hydrate: async (force = false) => {
       if (get().hydrated && !force) return;
-      if (inFlightHydration && !force) return inFlightHydration;
+      if (inFlightHydration) return inFlightHydration;
       const run = (async () => {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 5000);
         set({ loading: true });
         try {
           const prevHydrated = get().hydrated;
           const prevEnabled = get().enabled;
-          const status = await backendApi.fetchContentSafetyStatus();
+          const status = await backendApi.fetchContentSafetyStatus(controller.signal);
           applyStatusPayload(status);
           if (status.enabled) {
             await runSafeModeTeardown({ skipBackendResync: !prevHydrated && !prevEnabled });
           } else {
             await get().loadOverrides();
           }
-        } catch {
+        } catch (error) {
+          const unavailable = error instanceof TypeError || controller.signal.aborted
+            || (error instanceof ContentSafetyApiError && [502, 503, 504].includes(error.status));
+          if (!unavailable) rememberOfflineAuthorization(false);
           // Fail closed when status endpoint is unreachable at startup or on refresh
           (globalThis as any).__imagexSafeModeLocked = true;
           setSafeModeCatalogLocked(true);
           set({
             enabled: true,
             hydrated: false,
+            connection: unavailable ? 'unavailable' : 'denied',
+            ...(unavailable ? {} : { offlineAuthorized: false }),
             overrides: createEmptyOverrides(),
             learnedDomains: {},
           });
@@ -242,6 +257,7 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
             (retryTimer as any)?.unref?.();
           }
         } finally {
+          clearTimeout(timeout);
           set({ loading: false });
         }
       })();
@@ -262,12 +278,13 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
           return;
         }
         if (typeof evt.enabled === 'boolean') {
+          if (evt.enabled) rememberOfflineAuthorization(false);
           (globalThis as any).__imagexSafeModeLocked = evt.enabled;
           setSafeModeCatalogLocked(evt.enabled);
           set({
             enabled: evt.enabled,
             revision: Math.max(current.revision, incomingRev),
-            ...(evt.enabled ? { overrides: createEmptyOverrides(), learnedDomains: {} } : {}),
+            ...(evt.enabled ? { offlineAuthorized: false, overrides: createEmptyOverrides(), learnedDomains: {} } : {}),
           });
           if (evt.enabled) {
             await runSafeModeTeardown();

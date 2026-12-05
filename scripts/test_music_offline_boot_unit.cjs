@@ -11,6 +11,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const ts = require('../frontend-mobile-preview/node_modules/typescript');
 
 const rootDir = path.resolve(__dirname, '..');
 const appSrc = fs.readFileSync(path.join(rootDir, 'frontend-mobile-preview/src/App.tsx'), 'utf8').replace(/\r\n/g, '\n');
@@ -19,24 +20,27 @@ const viewSrc = fs.readFileSync(path.join(rootDir, 'frontend-mobile-preview/src/
 const lanScriptSrc = fs.readFileSync(path.join(rootDir, 'scripts/start_music_lan_https.py'), 'utf8');
 const swSrc = fs.readFileSync(path.join(rootDir, 'frontend-mobile-preview/public/sw.js'), 'utf8');
 
-function shouldEnterOfflineMusicOnlyShell(ctx) {
-  if (ctx.safetyHydrated) return false;
-  return !ctx.isOnline || ctx.safetyTimeoutElapsed;
-}
-
-assert.strictEqual(shouldEnterOfflineMusicOnlyShell({ safetyHydrated: false, isOnline: false, safetyTimeoutElapsed: false }), true);
-assert.strictEqual(shouldEnterOfflineMusicOnlyShell({ safetyHydrated: false, isOnline: true, safetyTimeoutElapsed: true }), true);
-assert.strictEqual(shouldEnterOfflineMusicOnlyShell({ safetyHydrated: false, isOnline: true, safetyTimeoutElapsed: false }), false);
-assert.strictEqual(shouldEnterOfflineMusicOnlyShell({ safetyHydrated: true, isOnline: false, safetyTimeoutElapsed: true }), false);
+const policy = { exports: {} };
+const policySrc = fs.readFileSync(path.join(rootDir, 'frontend-mobile-preview/src/services/offlineBootPolicy.ts'), 'utf8');
+vm.runInNewContext(ts.transpileModule(policySrc, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, policy);
+const { resolveBootSurface, getLocalRoute } = policy.exports;
+assert.strictEqual(resolveBootSurface('checking', false, false), 'offline');
+assert.strictEqual(resolveBootSurface('checking', true, true), 'checking-local');
+assert.strictEqual(resolveBootSurface('checking', true, false), 'waiting');
+assert.strictEqual(resolveBootSurface('ready', true, false), 'app');
+assert.strictEqual(resolveBootSurface('unavailable', true, true), 'offline');
+assert.strictEqual(resolveBootSurface('denied', false, true), 'denied');
+assert.strictEqual(getLocalRoute('#/album-detail?id=abc'), 'gallery');
+assert.strictEqual(getLocalRoute('#/music-lab?screen=library&tab=offline'), 'music-lab');
+assert.strictEqual(getLocalRoute('#/settings'), 'home');
 
 const fallbackIdx = appSrc.lastIndexOf('if (!safetyHydrated)');
 assert(fallbackIdx !== -1, 'App.tsx must keep !safetyHydrated guard');
 const normalShell = /^  return \(\r?\n    <div\b/m.exec(appSrc.slice(fallbackIdx));
 assert(normalShell, 'App.tsx must keep a normal shell after the hydration guard');
 const fallbackBlock = appSrc.slice(fallbackIdx, fallbackIdx + normalShell.index);
-assert(fallbackBlock.includes('shouldEnterOfflineMusicOnlyShell'));
-assert(fallbackBlock.includes('<MusicLabView />'));
-assert(fallbackBlock.includes('<MusicAudioEngine />'));
+assert(fallbackBlock.includes('resolveBootSurface'));
+assert(fallbackBlock.includes('<OfflineLocalShell'));
 assert(!fallbackBlock.includes('<Sidebar'));
 assert(!fallbackBlock.includes('<GalleryView'));
 assert(!fallbackBlock.includes('<VideosView'));

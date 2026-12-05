@@ -5,12 +5,15 @@ import asyncio
 import io
 from pathlib import Path
 
+import httpx
 from PIL import Image
 import pytest
 
-from src.server.music_catalog_engine import Ctx, PageSpec
+from src.server.music_catalog_engine import Ctx, MusicCatalogEngine, MusicCatalogRegistry, PageSpec
+from src.server.music_catalog_models import Mood, MoodRef, Shelf
 from src.server.music_library import MusicLibrary
 from src.server.music_metadata_models import MusicRecording, MusicReleaseEdition, MusicReleaseTrack, MusicSourceRef
+from src.server.music_sources import ytmusic_innertube
 from src.server.music_sources.youtube_music_catalog import (
     CANONICAL_MOOD_SLUGS,
     YoutubeMusicCatalogProvider,
@@ -96,6 +99,74 @@ def test_home_and_explore_fallback_without_api_key(tmp_path: Path, monkeypatch: 
         assert len(moods_shelf.items) == 12
 
     asyncio.run(_run())
+
+
+def test_home_retries_a_transient_connection_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    request = httpx.Request("POST", "https://music.youtube.com")
+    shelf = Shelf(
+        id="fixture",
+        title="Explore",
+        items=[Mood(ref=MoodRef(provider="youtube_music", id="focus"), title="Focus")],
+    )
+    attempts = []
+
+    async def post(endpoint, body, _ctx, **_kwargs):
+        attempts.append((endpoint, body["browseId"]))
+        if len(attempts) == 1:
+            raise httpx.ConnectError("connection unavailable", request=request)
+        return {}
+
+    monkeypatch.setattr(ytmusic_innertube, "_innertube_post", post)
+    monkeypatch.setattr(ytmusic_innertube, "_parse_section_shelves", lambda *_args: [shelf] * 3)
+    result = asyncio.run(ytmusic_innertube.fetch_innertube_home(Ctx(), lambda *_args: None))
+    assert result == [shelf] * 3
+    assert attempts == [("browse", "FEmusic_home")] * 2
+
+
+@pytest.mark.parametrize("status,headers", [(403, {}), (429, {}), (503, {"Retry-After": "5"})])
+def test_home_respects_provider_blocks_and_retry_after(status, headers, monkeypatch: pytest.MonkeyPatch) -> None:
+    request = httpx.Request("POST", "https://music.youtube.com")
+    attempts = []
+
+    async def post(*_args, **_kwargs):
+        attempts.append(request)
+        httpx.Response(status, headers=headers, request=request).raise_for_status()
+
+    monkeypatch.setattr(ytmusic_innertube, "_innertube_post", post)
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(ytmusic_innertube.fetch_innertube_home(Ctx(), lambda *_args: None))
+    assert attempts == [request]
+
+
+def test_search_can_recover_from_a_total_remote_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    library = MusicLibrary(tmp_path / "catalogue.sqlite3")
+    registry = MusicCatalogRegistry()
+    registry.register(YoutubeMusicCatalogProvider(lambda: library, enable_live_remote=True))
+    engine = MusicCatalogEngine(registry)
+    ctx = Ctx(locale="en-US", market="US")
+    request = httpx.Request("POST", "https://music.youtube.com")
+    available = False
+
+    async def post(*_args, **_kwargs):
+        if not available:
+            raise httpx.ConnectError("connection unavailable", request=request)
+        return {}
+
+    monkeypatch.setattr(ytmusic_innertube, "_innertube_post", post)
+
+    async def run() -> None:
+        nonlocal available
+        offline = await engine.search_aggregated(ctx, "beerbongs", "all", PageSpec())
+        assert offline.data.items == []
+        assert offline.partial
+        assert any(issue.section == "search_remote" and issue.retryable for issue in offline.issues)
+
+        available = True
+        online = await engine.search_aggregated(ctx, "beerbongs", "all", PageSpec())
+        assert online.data.items == []
+        assert not online.partial
+
+    asyncio.run(run())
 
 
 def test_search_merges_local_and_filters_remote_evidence(tmp_path: Path) -> None:
