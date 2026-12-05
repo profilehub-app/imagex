@@ -47,6 +47,7 @@ export interface MusicTrackListProps {
   offlineOnlyMode?: boolean;
   sortMode?: 'custom' | 'title' | 'artist' | 'recent' | 'album' | 'duration' | 'most_played';
   disableAnimations?: boolean;
+  useCanvasOnTouch?: boolean;
   labels: {
     index: string;
     title: string;
@@ -82,6 +83,7 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
   offlineOnlyMode = false,
   sortMode = 'custom',
   disableAnimations = false,
+  useCanvasOnTouch = false,
   labels,
   onPlayRow,
   onToggleLike,
@@ -93,6 +95,9 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 640 : false,
   );
+  const [isCoarsePointer, setIsCoarsePointer] = useState(() =>
+    useCanvasOnTouch && typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches,
+  );
   const longPressTimerRef = useRef<number | null>(null);
   const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -103,7 +108,17 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
+  useEffect(() => {
+    if (!useCanvasOnTouch) return;
+    const pointer = window.matchMedia('(pointer: coarse)');
+    const sync = () => setIsCoarsePointer(pointer.matches);
+    sync();
+    pointer.addEventListener('change', sync);
+    return () => pointer.removeEventListener('change', sync);
+  }, [useCanvasOnTouch]);
+
   const shouldVirtualize = rows.length > 80;
+  const scrollWithCanvas = useCanvasOnTouch && (isMobileViewport || isCoarsePointer);
   const estimateSize = isMobileViewport ? 72 : density === 'compact' ? 48 : 60;
 
   const pinnedKeys = useMemo(() => {
@@ -123,11 +138,16 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
     enabled: shouldVirtualize,
     pinnedKeys,
     scrollElementRef: listScrollRef,
+    scrollAncestor: scrollWithCanvas ? '.music-hub-canvas' : undefined,
   });
 
+  const isActiveSong = useCallback(({ ref }: Song) => (
+    activeSongId === ref.id ||
+    (ref.provider !== 'device' && activeSongId === `rec:${ref.provider}:${ref.id}`)
+  ), [activeSongId]);
   const activeIndex = useMemo(
-    () => (activeSongId ? rows.findIndex((r) => r.song.ref.id === activeSongId) : -1),
-    [rows, activeSongId],
+    () => activeSongId ? rows.findIndex(({ song }) => isActiveSong(song)) : -1,
+    [rows, activeSongId, isActiveSong],
   );
   const showJumpChip = shouldVirtualize && activeIndex >= 0 && !virtualizer.isIndexVisible(activeIndex);
 
@@ -157,7 +177,7 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
 
   const renderRow = (row: TrackListRow, style?: React.CSSProperties, measureRef?: (el: HTMLDivElement | null) => void) => {
     const { song } = row;
-    const isActive = activeSongId === song.ref.id;
+    const isActive = isActiveSong(song);
     const isOff = Boolean(offlineIds?.has(song.ref.id));
     const isLiked = Boolean(likedIds?.has(song.ref.id));
     const playable = song.available && (!offlineOnlyMode || isOff);
@@ -176,6 +196,7 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
         ref={measureRef}
         style={style}
         role="row"
+        data-current-track={isActive || undefined}
         onFocus={() => setFocusedEntryId(row.entryId)}
         onBlur={() => setFocusedEntryId((cur) => (cur === row.entryId ? null : cur))}
         onContextMenu={(e) => {
@@ -208,12 +229,12 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
         }}
         onTouchEnd={clearLongPress}
         onTouchCancel={clearLongPress}
-        className={`group flex items-center gap-3 px-2.5 sm:px-3 rounded-xl transition-colors ${
-          density === 'compact' && !isMobileViewport ? 'h-12' : 'min-h-[60px] py-1.5'
+        className={`group flex items-center px-2.5 sm:px-3 rounded-xl border transition-colors ${
+          scrollWithCanvas ? 'music-collection-track-row min-h-14 gap-2 py-1' : density === 'compact' && !isMobileViewport ? 'h-12 gap-3' : 'min-h-[60px] gap-3 py-1.5'
         } ${
-          isActive
-            ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.14))] border border-[var(--tl-accent-border,rgba(56,189,248,0.35))]'
-            : 'hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.1))] border border-transparent'
+          scrollWithCanvas ? 'border-transparent' : isActive
+            ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.14))] border-[var(--tl-accent-border,rgba(56,189,248,0.35))]'
+            : 'hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.1))] border-transparent'
         } ${!playable ? 'opacity-50' : ''}`}
       >
         {/* Column 1: Track Number / Now Playing GPU indicator */}
@@ -222,7 +243,7 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
           disabled={!playable}
           onClick={() => onPlayRow(row, rows)}
           aria-label={displayTitle}
-          className="w-8 h-8 shrink-0 flex items-center justify-center rounded-lg text-xs font-mono tabular-nums text-[var(--tl-text-secondary,#94a3b8)] disabled:cursor-not-allowed"
+          className={`w-8 shrink-0 flex items-center justify-center rounded-lg text-xs font-mono tabular-nums text-[var(--tl-text-secondary,#94a3b8)] disabled:cursor-not-allowed ${scrollWithCanvas ? 'h-11' : 'h-8'}`}
         >
           {isActive ? (
             disableAnimations ? (
@@ -236,8 +257,8 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
             )
           ) : (
             <>
-              <span className="group-hover:hidden">{numLabel}</span>
-              <Play size={14} fill="currentColor" className="hidden group-hover:block text-[var(--tl-text-primary,#f1f5f9)]" />
+              <span className={scrollWithCanvas ? 'music-collection-track-number' : 'group-hover:hidden'}>{numLabel}</span>
+              <Play size={14} fill="currentColor" className={`hidden text-[var(--tl-text-primary,#f1f5f9)] ${scrollWithCanvas ? 'music-collection-track-preview-icon' : 'group-hover:block'}`} />
             </>
           )}
         </button>
@@ -301,7 +322,7 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
                 aria-pressed={isLiked}
                 aria-label={isLiked ? labels.unlike : labels.like}
                 iconSize={15}
-                className="w-10 h-10"
+                className={scrollWithCanvas ? 'music-collection-track-like w-11 h-11' : 'w-10 h-10'}
                 shellClassName={isLiked ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)]'}
               />
             </span>
@@ -320,7 +341,7 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
                   onOpenMenu(song);
                 }}
                 aria-label={`${labels.moreOptions}: ${displayTitle}`}
-                className="music-tier1 w-10 h-10 rounded-full inline-flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+                className={`music-tier1 rounded-full inline-flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] ${scrollWithCanvas ? 'w-11 h-11' : 'w-10 h-10'}`}
               >
                 <span className="music-action-menu-face pointer-events-none inline-flex h-full w-full items-center justify-center rounded-full">
                   <MoreHorizontal size={16} />
@@ -351,10 +372,15 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
 
       {/* Jump to Active Track Chip (§5.5) */}
       {showJumpChip && (
-        <div className="sticky top-2 z-10 flex justify-center pointer-events-none mb-2">
+        <div className={scrollWithCanvas
+          ? 'music-track-jump-anchor sticky z-10 h-0 flex justify-center items-start pointer-events-none'
+          : 'sticky top-2 z-10 flex justify-center pointer-events-none mb-2'}>
           <button
             type="button"
-            onClick={() => virtualizer.scrollToIndex(activeIndex, 'smooth')}
+            onClick={() => virtualizer.scrollToIndex(
+              activeIndex,
+              disableAnimations || window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+            )}
             className="pointer-events-auto px-3.5 py-1.5 rounded-full text-xs font-semibold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] shadow-lg"
           >
             {labels.jumpToActive}
@@ -367,7 +393,7 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
         <div className="relative flex gap-2">
           <div
             ref={listScrollRef}
-            className="flex-1 min-w-0 max-h-[68vh] overflow-y-auto pr-1"
+            className={scrollWithCanvas ? 'flex-1 min-w-0' : 'flex-1 min-w-0 max-h-[68vh] overflow-y-auto pr-1'}
           >
             <div style={{ height: `${virtualizer.totalSize}px`, position: 'relative' }}>
               {virtualizer.virtualItems.map((vi) => {

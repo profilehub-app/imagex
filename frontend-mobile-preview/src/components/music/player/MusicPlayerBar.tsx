@@ -12,7 +12,7 @@
  */
 
 import { MusicPlayButton, MusicLikeButton } from '../hub/parts/MusicActionButton';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Car,
@@ -104,6 +104,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
 
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const dockRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => subscribePlaybackTime(setCurrentTimeSec), []);
   useEffect(() => musicConnectClient.subscribe(setConnectUi), []);
@@ -138,6 +139,45 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   );
 
   const visible = Boolean((currentEntry || showPullBanner) && !safeModeEnabled && (localOnly || currentView !== 'shorts'));
+  const hasCurrentTrack = Boolean(currentEntry);
+  const inMusicHub = currentView === 'music-lab';
+  const dockPosition = inMusicHub ? 'fixed music-player-hub-dock' : 'fixed';
+  const dockBottom = inMusicHub
+    ? 'calc(var(--music-nav-height, 0px) + var(--music-visual-footer-inset, 0px))'
+    : 'env(safe-area-inset-bottom, 0px)';
+
+  useLayoutEffect(() => {
+    const dock = dockRef.current;
+    if (!visible || localOnly || currentView !== 'music-lab' || !dock) return;
+    const viewport = document.querySelector<HTMLElement>('.music-hub-viewport');
+    const hub = viewport?.closest<HTMLElement>('.music-hub');
+    if (!viewport || !hub) return;
+
+    const sync = () => {
+      const dockTop = dock.getBoundingClientRect().top;
+      const viewportInset = Math.max(0, viewport.getBoundingClientRect().bottom - dockTop);
+      const hubInset = Math.max(0, hub.getBoundingClientRect().bottom - dockTop);
+      viewport.style.setProperty('--music-collection-dock-inset', `${viewportInset}px`);
+      hub.style.setProperty('--music-hub-dock-occlusion', `${hubInset}px`);
+    };
+    sync();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(sync);
+    observer?.observe(viewport);
+    observer?.observe(dock);
+    const nav = hub.querySelector('.music-hub-mobile-nav');
+    if (nav) observer?.observe(nav);
+    window.addEventListener('resize', sync);
+    window.visualViewport?.addEventListener('resize', sync);
+    window.visualViewport?.addEventListener('scroll', sync);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', sync);
+      window.visualViewport?.removeEventListener('resize', sync);
+      window.visualViewport?.removeEventListener('scroll', sync);
+      viewport.style.removeProperty('--music-collection-dock-inset');
+      hub.style.removeProperty('--music-hub-dock-occlusion');
+    };
+  }, [currentView, hasCurrentTrack, localOnly, visible]);
 
   // Publish --music-dock-height & --music-bottom-offset for MiniTaskDock coexistence (§1.1)
   useEffect(() => {
@@ -151,7 +191,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
     }
     root.style.setProperty(
       '--music-bottom-offset',
-      'calc(var(--music-nav-height, 0px) + var(--music-dock-height, 0px))',
+      'calc(var(--music-nav-height, 0px) + var(--music-dock-height, 0px) + var(--music-visual-footer-inset, 0px))',
     );
     return () => {
       root.style.setProperty('--music-dock-height', '0px');
@@ -163,15 +203,11 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   if (!currentEntry && showPullBanner && activeRemoteDevice) {
     return (
       <div
+        ref={dockRef}
         role="region"
         aria-label={t.connect.title}
-        className="music-player fixed inset-x-0 z-30 pointer-events-none px-3 pb-2"
-        style={{
-          bottom:
-            currentView === 'music-lab'
-              ? 'var(--music-nav-height, 0px)'
-              : 'env(safe-area-inset-bottom, 0px)',
-        }}
+        className={`music-player ${dockPosition} inset-x-0 z-30 pointer-events-none px-3 pb-2`}
+        style={{ bottom: dockBottom }}
       >
         <div className="pointer-events-auto max-w-xl mx-auto px-3.5 py-2.5 rounded-2xl bg-[var(--tl-surface-elevated,#151e30)]/95 border border-[var(--tl-accent-border,rgba(56,189,248,0.4))] shadow-2xl flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="font-bold text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-2 truncate">
@@ -294,15 +330,11 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
 
   return (
     <div
+      ref={dockRef}
       role="region"
       aria-label={pt.playerRegionLabel}
-      className="music-player fixed inset-x-0 z-30 pointer-events-none"
-      style={{
-        bottom:
-          currentView === 'music-lab'
-            ? 'var(--music-nav-height, 0px)'
-            : 'env(safe-area-inset-bottom, 0px)',
-      }}
+      className={`music-player ${dockPosition} inset-x-0 z-30 pointer-events-none`}
+      style={{ bottom: dockBottom }}
     >
       {/* Remote Control Banner (U8 Connect) */}
       {connectMode === 'remote_controlling' && remoteDeviceName && (
@@ -423,7 +455,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
       <div
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
-        className="pointer-events-auto sm:hidden mx-2 mb-1.5 h-[60px] rounded-2xl bg-[var(--tl-surface-elevated,#151e30)]/95 backdrop-blur-xl border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] shadow-card-elevated overflow-hidden flex flex-col justify-between"
+        className="music-player-mobile-card pointer-events-auto sm:hidden mx-2 mb-1.5 h-[60px] rounded-2xl bg-[var(--tl-surface-elevated,#151e30)]/95 backdrop-blur-xl border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] shadow-card-elevated overflow-hidden flex flex-col justify-between"
       >
         <div className="flex-1 px-2 flex items-center gap-2 min-w-0">
           <button

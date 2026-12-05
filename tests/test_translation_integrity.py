@@ -16,16 +16,22 @@ def _extract_translations_via_node():
     """Extracts parsed translations object from translations.ts using Node.js."""
     script = """
     const fs = require('fs');
-    let content = fs.readFileSync('frontend-mobile-preview/src/i18n/translations.ts', 'utf8');
-    content = content
-      .replace(/import\\s+.*?;/g, '')
-      .replace(/export\\s+type\\s+[\\s\\S]*?;/g, '')
-      .replace(/const\\s+rawTranslations\\s*:\\s*Record<[^>]+>\\s*=\\s*/, 'global.rawTranslations = ')
-      .replace(/export\\s+const\\s+translations\\s*:\\s*Record<[^>]+>\\s*=\\s*/, 'global.translations = ')
-      .replace(/:\\s*ProxyHandler<[^>]+>/g, '')
-      .replace(/:\\s*any/g, '');
-    eval(content);
-    process.stdout.write(JSON.stringify(global.rawTranslations));
+    const path = require('path');
+    const ts = require('./frontend-mobile-preview/node_modules/typescript');
+    function load(filename, sourceSuffix = '') {
+      const source = fs.readFileSync(filename, 'utf8') + sourceSuffix;
+      const { outputText } = ts.transpileModule(source, {
+        compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
+      });
+      const module = { exports: {} };
+      new Function('module', 'exports', 'require', outputText)(
+        module, module.exports, specifier => load(path.resolve(path.dirname(filename), specifier + '.ts')),
+      );
+      return module.exports;
+    }
+    const raw = load('frontend-mobile-preview/src/i18n/translations.ts',
+      '\\nexport { rawTranslations };').rawTranslations;
+    process.stdout.write(JSON.stringify(raw));
     """
     res = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", cwd=os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
     assert res.returncode == 0, f"Node failed to parse translations.ts: {res.stderr}"

@@ -123,7 +123,7 @@ export const MusicBottomSheet: React.FC<MusicBottomSheetProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isMobile) return;
+    if (!isMobile || !e.isPrimary || e.button !== 0) return;
     // Preserve iOS Safari edge swipe-back gesture (< 24px from left edge)
     if (e.clientX < 24) return;
     dragging.current = true;
@@ -136,22 +136,25 @@ export const MusicBottomSheet: React.FC<MusicBottomSheetProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragging.current) return;
-    const dy = e.clientY - dragStartY.current;
-    if (dy > 0) setDragOffset(dy);
+    setDragOffset(Math.max(0, e.clientY - dragStartY.current));
+  };
+
+  const resetDrag = () => {
+    if (!dragging.current) return;
+    dragging.current = false;
+    panelRef.current?.removeAttribute('data-dragging');
+    setDragOffset(0);
   };
 
   const handlePointerUp = () => {
     if (!dragging.current) return;
-    dragging.current = false;
-    panelRef.current?.removeAttribute('data-dragging');
     const elapsed = Math.max(1, performance.now() - dragStartTime.current);
-    const velocityY = currentDragY.current / elapsed;
+    const distance = currentDragY.current;
     const panelH = panelRef.current?.getBoundingClientRect().height || 400;
+    resetDrag();
 
-    if (velocityY > 0.65 || currentDragY.current > panelH * 0.35) {
+    if (distance / elapsed > 0.65 || distance > panelH * 0.35) {
       onClose();
-    } else {
-      setDragOffset(0);
     }
   };
 
@@ -206,7 +209,8 @@ export const MusicBottomSheet: React.FC<MusicBottomSheetProps> = ({
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
-              onPointerCancel={handlePointerUp}
+              onPointerCancel={resetDrag}
+              onLostPointerCapture={resetDrag}
             >
               <span className="w-9 h-1 rounded-full bg-slate-500/60" />
             </div>

@@ -34,8 +34,11 @@ import { translations } from '../../../../i18n/translations';
 import {
   addLocalFolderApi,
   deleteLocalFolderApi,
+  getDesktopMusicLanAccess,
+  getDesktopMusicPairingCode,
   listLocalFoldersApi,
   scanLocalFolderApi,
+  setDesktopMusicLanAccess,
   updateLocalFolderApi,
 } from '../../../../services/musicApi';
 import { MusicEqualizer } from '../../player/MusicEqualizer';
@@ -62,12 +65,53 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
   const [folderBusy, setFolderBusy] = useState(false);
   const [scanningFolderId, setScanningFolderId] = useState<string | null>(null);
   const [folderMsg, setFolderMsg] = useState<string | null>(null);
+  const [pairingCode, setPairingCode] = useState('');
+  const [pairingBusy, setPairingBusy] = useState(false);
+  const [pairingFailed, setPairingFailed] = useState(false);
+  const [requiresPairing, setRequiresPairing] = useState<boolean | null>(null);
+  const [savingLanAccess, setSavingLanAccess] = useState(false);
+  const [lanAccessFailed, setLanAccessFailed] = useState(false);
 
   useEffect(() => {
     void listLocalFoldersApi()
       .then((res) => setFolders(res.folders || []))
       .catch(() => undefined);
+    void getDesktopMusicLanAccess()
+      .then((res) => setRequiresPairing(res.requires_pairing))
+      .catch(() => undefined);
   }, []);
+
+  const updateLanAccess = async (next: boolean) => {
+    setSavingLanAccess(true);
+    setLanAccessFailed(false);
+    try {
+      const { requires_pairing } = await setDesktopMusicLanAccess(next);
+      setRequiresPairing(requires_pairing);
+      setPairingCode('');
+      setPairingFailed(false);
+    } catch {
+      setLanAccessFailed(true);
+    } finally {
+      setSavingLanAccess(false);
+    }
+  };
+
+  const showPairingCode = async () => {
+    if (pairingCode) {
+      setPairingCode('');
+      return;
+    }
+    setPairingBusy(true);
+    setPairingFailed(false);
+    try {
+      const { token } = await getDesktopMusicPairingCode();
+      setPairingCode(token);
+    } catch {
+      setPairingFailed(true);
+    } finally {
+      setPairingBusy(false);
+    }
+  };
 
   const handleAddFolder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -441,17 +485,53 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
         <section id="pref-notif" className="space-y-3">
           <MusicNotificationSettings />
 
-          <div className="rounded-2xl p-4 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.16))] flex items-center justify-between gap-3">
-            <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">
-              {t.connect.title}
-            </span>
-            <button
-              type="button"
-              onClick={() => window.dispatchEvent(new CustomEvent('imagex:music-toggle-devices'))}
-              className="min-h-[38px] px-4 rounded-full text-xs font-bold border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]"
-            >
-              Connect (D)
-            </button>
+          <div className="rounded-2xl p-4 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.16))] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">{t.connect.title}</span>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new CustomEvent('imagex:music-toggle-devices'))}
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-full border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] px-4 text-xs font-bold leading-tight"
+                >
+                  {t.connect.manageDevices}
+                </button>
+                {requiresPairing && (
+                  <button
+                    type="button"
+                    disabled={pairingBusy || savingLanAccess}
+                    aria-expanded={Boolean(pairingCode)}
+                    onClick={() => void showPairingCode()}
+                    className="inline-flex min-h-[44px] items-center justify-center rounded-full border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] px-4 text-xs font-bold leading-tight disabled:opacity-50"
+                  >
+                    {pairingCode ? t.connect.hidePairingCode : t.connect.showPairingCode}
+                  </button>
+                )}
+              </div>
+            </div>
+            {requiresPairing !== null && (
+              <div className="flex min-h-[44px] items-center justify-between gap-4 border-t border-[var(--tl-border,rgba(148,163,184,0.16))] pt-3">
+                <div>
+                  <p className="text-sm font-semibold">{t.connect.requireWifiPairing}</p>
+                  <p className="text-sm text-[var(--tl-text-secondary,#94a3b8)]">{t.connect.requireWifiPairingHelp}</p>
+                </div>
+                <MusicToggleSwitch
+                  checked={requiresPairing}
+                  onChange={(next) => void updateLanAccess(next)}
+                  disabled={savingLanAccess || pairingBusy}
+                  ariaLabel={t.connect.requireWifiPairing}
+                />
+              </div>
+            )}
+            {lanAccessFailed && <p role="alert" className="text-sm text-rose-400">{t.connect.lanAccessSaveError}</p>}
+            {pairingCode && (
+              <label className="block space-y-2 text-sm text-[var(--tl-text-secondary,#94a3b8)]">
+                <span>{t.connect.pairingCodeHelp}</span>
+                <input readOnly value={pairingCode} onFocus={(event) => event.currentTarget.select()}
+                  className="block h-11 w-full rounded-xl border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] bg-[var(--tl-bg,#0b0f19)] px-3 font-mono text-base text-[var(--tl-text-primary,#f1f5f9)]" />
+              </label>
+            )}
+            {pairingFailed && <p role="status" className="text-sm text-rose-400">{t.connect.pairingCodeUnavailable}</p>}
           </div>
 
           <div className="rounded-2xl p-4 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.16))] flex items-center justify-between gap-3">

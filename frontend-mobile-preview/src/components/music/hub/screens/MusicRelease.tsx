@@ -311,7 +311,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   };
 
   return (
-    <div className="space-y-5 pb-6">
+    <div className="music-collection-screen space-y-5 pb-6">
       <MusicHero
         eyebrow={
           detail.album.edition_label
@@ -507,6 +507,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
 
       {/* Full-Width Tracklist */}
       <MusicTrackList
+        useCanvasOnTouch
         rows={visibleRows}
         density={density}
         showCover={false}

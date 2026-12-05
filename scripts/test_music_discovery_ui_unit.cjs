@@ -35,7 +35,7 @@ assert.ok(menuSrc.includes('if (song.can_export && onExportFile)'), 'MusicTrackM
 const heroSrc = read('components/music/hub/parts/MusicHero.tsx');
 assert.ok(heroSrc.includes('extractDominantColors'));
 assert.ok(heroSrc.includes('extractSpatialDualColors'));
-assert.ok(heroSrc.includes('IntersectionObserver'));
+assert.ok(heroSrc.includes('data-music-compact-header'), 'MusicHero must render the compact header when scrolled');
 
 // 5. TrackList virtualizes > 80 rows, supports Jump chip & A-Z index
 const listSrc = read('components/music/hub/parts/MusicTrackList.tsx');

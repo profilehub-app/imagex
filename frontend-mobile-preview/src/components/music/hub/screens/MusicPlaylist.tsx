@@ -64,6 +64,7 @@ export interface MusicPlaylistProps {
   onToggleLikeSong: (song: Song) => void;
   onOpenSongMenu: (song: Song, playlistActions?: MusicPlaylistTrackActions) => void;
   onShowUndoToast?: (message: string, onUndo: () => void) => void;
+  onAtmosphericColor?: (hex: string | null) => void;
   onLanAuthRequired?: () => void;
 }
 
@@ -78,6 +79,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
   onToggleLikeSong,
   onOpenSongMenu,
   onShowUndoToast,
+  onAtmosphericColor,
   onLanAuthRequired,
 }) => {
   const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
@@ -414,7 +416,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
         : linkedImport?.provider || '';
 
   return (
-    <div className="music-screen-enter space-y-5 pb-6">
+    <div className="music-collection-screen music-screen-enter space-y-5 pb-6">
       <MusicHero
         eyebrow={dt.kindLabels.playlist}
         title={title}
@@ -446,6 +448,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
         backLabel={t.back}
         onBack={onBack}
         onPlay={playableSongs.length || isPlaylistPlaying ? handlePlayAll : undefined}
+        onAtmosphericColor={onAtmosphericColor}
         actions={
           <>
             <div className="flex flex-wrap items-center gap-2.5">
@@ -766,6 +769,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
         </div>
       ) : (
         <MusicTrackList
+          useCanvasOnTouch
           rows={visibleRows.map(row => ({ ...row, downloadStatus: statusFor(row.song) }))}
           density={density}
           showAlbumColumn

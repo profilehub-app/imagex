@@ -7,7 +7,7 @@
  * - Touch targets >= 44x44px; labels scale down cleanly at 320px.
  */
 
-import React, { useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
@@ -285,6 +285,37 @@ export const MusicMobileNav: React.FC<{
 }> = ({ route, onNavigate }) => {
   const language = useAppStore((s) => s.settings.language);
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
+  const navRef = useRef<HTMLElement | null>(null);
+
+  useLayoutEffect(() => {
+    const hub = navRef.current?.closest('.music-hub');
+    const viewport = window.visualViewport;
+    if (!hub || !viewport) return;
+
+    const rootStyle = document.documentElement.style;
+    const update = () => {
+      // The fixed layout viewport can be larger than both the app and the visible page.
+      const visibleBottom = viewport.offsetTop + viewport.height;
+      const inset = Math.abs(viewport.scale - 1) < 0.01
+        ? Math.max(0, hub.getBoundingClientRect().bottom - visibleBottom)
+        : 0;
+      rootStyle.setProperty('--music-visual-footer-inset', `${inset}px`);
+    };
+
+    update();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    observer?.observe(hub);
+    viewport.addEventListener('resize', update);
+    viewport.addEventListener('scroll', update);
+    window.addEventListener('resize', update);
+    return () => {
+      observer?.disconnect();
+      viewport.removeEventListener('resize', update);
+      viewport.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+      rootStyle.removeProperty('--music-visual-footer-inset');
+    };
+  }, []);
 
   const tabs: Array<{ id: MusicScreenId; label: string; icon: LucideIcon }> = [
     { id: 'home', label: t.nav.home, icon: Home },
@@ -294,7 +325,7 @@ export const MusicMobileNav: React.FC<{
   ];
 
   return (
-    <nav className="music-hub-mobile-nav" aria-label={t.appName}>
+    <nav ref={navRef} className="music-hub-mobile-nav" aria-label={t.appName}>
       {tabs.map((tab) => {
         const Icon = tab.icon;
         const active =

@@ -82,9 +82,15 @@ def test_isolated_lan_app_serves_pwa_shell_and_enforces_https_pairing_and_safe_m
     assert "httponly" in cookie_hdr
     assert "secure" in cookie_hdr
     assert "samesite=strict" in cookie_hdr
+    assert "max-age=34560000" in cookie_hdr
 
-    # 4. Paired iPhone can now access Music Lab API
-    assert lan.get("/api/music/catalog").status_code == 200
+    # 4. Music Hub renews the persistent cookie when it loads the library.
+    library_res = lan.get("/api/music/metadata/releases")
+    assert library_res.status_code == 200
+    renewed_cookie = library_res.headers["set-cookie"].lower()
+    assert "max-age=34560000" in renewed_cookie
+    assert "secure" in renewed_cookie
+    assert "httponly" in renewed_cookie
 
     # 5. Safe Mode still blocks Music Lab API with 403
     safe_mode["enabled"] = True

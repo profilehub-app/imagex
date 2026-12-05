@@ -292,6 +292,21 @@ export async function exportTrackBlob(payload: {
   };
 }
 
+export function getDesktopMusicPairingCode(): Promise<{ token: string }> {
+  return apiJson('/lan/pairing-code', { method: 'POST' });
+}
+
+export function getDesktopMusicLanAccess(): Promise<{ requires_pairing: boolean }> {
+  return apiJson('/lan/access');
+}
+
+export function setDesktopMusicLanAccess(requiresPairing: boolean): Promise<{ requires_pairing: boolean }> {
+  return apiJson('/lan/access', {
+    method: 'PUT',
+    body: JSON.stringify({ requires_pairing: requiresPairing }),
+  });
+}
+
 export function pairLanDevice(token: string): Promise<{ paired: boolean }> {
   return apiJson('/lan/pair', {
     method: 'POST',

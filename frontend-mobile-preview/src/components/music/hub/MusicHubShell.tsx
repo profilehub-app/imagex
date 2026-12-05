@@ -8,8 +8,8 @@
  * - Handles LAN Pairing sheet (`401 lan_token_required`) and unified `MusicTrackMenu`.
  */
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Compass, Home, Library, Link2, Lock, Music, Settings } from 'lucide-react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, Compass, Home, Library, Link2, Lock, Music, Settings } from 'lucide-react';
 import '../music-hub.css';
 import { useAppStore } from '../../../store/useAppStore';
 import { useContentSafetyStore } from '../../../store/useContentSafetyStore';
@@ -149,6 +149,35 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     typeof window !== 'undefined' ? window.innerWidth : 1280,
   );
 
+  useLayoutEffect(() => {
+    const viewport = canvasRef.current?.parentElement;
+    const nav = shellRef.current?.querySelector('.music-hub-mobile-nav');
+    if (!viewport || !nav) return;
+
+    const sync = () => {
+      const navRect = nav.getBoundingClientRect();
+      const viewportRect = viewport.getBoundingClientRect();
+      const center = (viewportRect.left + viewportRect.right) / 2;
+      const isBottomNav = navRect.height > 0 && navRect.left <= center && navRect.right >= center;
+      const inset = isBottomNav ? Math.max(0, viewportRect.bottom - navRect.top) : 0;
+      viewport.style.setProperty('--music-collection-nav-inset', `${inset}px`);
+    };
+    sync();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(sync);
+    observer?.observe(viewport);
+    observer?.observe(nav);
+    window.addEventListener('resize', sync);
+    window.visualViewport?.addEventListener('resize', sync);
+    window.visualViewport?.addEventListener('scroll', sync);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', sync);
+      window.visualViewport?.removeEventListener('resize', sync);
+      window.visualViewport?.removeEventListener('scroll', sync);
+      viewport.style.removeProperty('--music-collection-nav-inset');
+    };
+  }, []);
+
   // Measure real module width `W_mod` for Rail auto-compaction (1080-1259px -> 72px, Plan 3 §3.2)
   useEffect(() => {
     const el = shellRef.current;
@@ -174,7 +203,12 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   });
 
   const [searchQuery, setSearchQuery] = useState<string>(route.q || '');
-  const [atmosphericHex, setAtmosphericHex] = useState<string | null>(null);
+  const atmosphericRoute = `${route.screen}:${route.scope}:${route.provider}:${route.id}`;
+  const [atmosphericColor, setAtmosphericColor] = useState<{ route: string; hex: string | null } | null>(null);
+  const atmosphericHex = atmosphericColor?.route === atmosphericRoute ? atmosphericColor.hex : null;
+  const setAtmosphericHex = useCallback((hex: string | null) => {
+    setAtmosphericColor({ route: atmosphericRoute, hex });
+  }, [atmosphericRoute]);
   const [trackMenu, setTrackMenu] = useState<{ song: Song; playlistActions?: MusicPlaylistTrackActions } | null>(null);
   const menuSong = trackMenu?.song ?? null;
   const openSongMenu = (song: Song, playlistActions?: MusicPlaylistTrackActions) => setTrackMenu({ song, playlistActions });
@@ -249,17 +283,17 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     if (typeof document === 'undefined') return;
     const root = document.documentElement;
     const hasMobileNav = viewport.isCompactWidth && !viewport.isShortLandscape && !viewport.keyboardOpen;
-    const navHeight = hasMobileNav ? 'calc(56px + env(safe-area-inset-bottom, 0px))' : '0px';
+    const navHeight = hasMobileNav ? 'calc(56px + max(8px, env(safe-area-inset-bottom, 0px)))' : '0px';
     root.style.setProperty('--music-nav-height', navHeight);
     root.style.setProperty(
       '--music-bottom-offset',
-      'calc(var(--music-nav-height, 0px) + var(--music-dock-height, 0px))',
+      'calc(var(--music-nav-height, 0px) + var(--music-dock-height, 0px) + var(--music-visual-footer-inset, 0px))',
     );
     return () => {
       root.style.setProperty('--music-nav-height', '0px');
       root.style.setProperty(
         '--music-bottom-offset',
-        'calc(var(--music-nav-height, 0px) + var(--music-dock-height, 0px))',
+        'calc(var(--music-nav-height, 0px) + var(--music-dock-height, 0px) + var(--music-visual-footer-inset, 0px))',
       );
     };
   }, [viewport.isCompactWidth, viewport.isShortLandscape, viewport.keyboardOpen]);
@@ -297,9 +331,6 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     requestAnimationFrame(() => {
       el.scrollTop = saved;
     });
-    if (route.screen !== 'album' && route.screen !== 'artist') {
-      setAtmosphericHex(null);
-    }
   }, [route]);
 
   const handleNavigate = useCallback(
@@ -699,6 +730,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
             onToggleLikeSong={(s) => void handleToggleLikeSong(s)}
             onOpenSongMenu={openSongMenu}
             onShowUndoToast={showUndoToast}
+            onAtmosphericColor={setAtmosphericHex}
             onLanAuthRequired={() => setLocalLanPrompt(true)}
           />
         );
@@ -772,16 +804,19 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
 
   const contextOpen = Boolean(contextPanelOpen || route.panel === 'context') && !safeModeLocked;
   const autoCompactRail = contextOpen && shellWidth >= 1080 && shellWidth < 1260;
+  const isCollectionDetail = route.screen === 'album' || route.screen === 'playlist';
 
   return (
     <div ref={shellRef} className="music-hub" data-music-screen={route.screen}>
-      <MusicMobileHeader
-        route={route}
-        onNavigate={handleNavigate}
-        onBack={handleBack}
-        onOpenMobileMenu={onOpenMobileMenu}
-        onOpenEqualizer={() => setEqOpen(true)}
-      />
+      {!isCollectionDetail && (
+        <MusicMobileHeader
+          route={route}
+          onNavigate={handleNavigate}
+          onBack={handleBack}
+          onOpenMobileMenu={onOpenMobileMenu}
+          onOpenEqualizer={() => setEqOpen(true)}
+        />
+      )}
 
       <MusicTopBar
         route={route}
@@ -834,9 +869,34 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
           forceCompact={autoCompactRail}
         />
 
-        <div ref={canvasRef} className="music-hub-canvas">
-          <div key={route.screen} className="music-screen-enter max-w-[1440px] mx-auto w-full">
-            {renderScreen()}
+        <div
+          className="music-hub-viewport"
+          data-collection-navbar={isCollectionDetail || undefined}
+          style={{ '--music-collection-atmosphere': atmosphericHex || undefined } as React.CSSProperties}
+        >
+          <div className="music-compact-header-slot" />
+          <div ref={canvasRef} className="music-hub-canvas">
+            {isCollectionDetail && (
+              <div className="music-collection-navbar-anchor">
+                <header
+                  className="music-collection-navbar"
+                  data-music-collection-navbar
+                >
+                  <button
+                    type="button"
+                    onClick={handleBack}
+                    aria-label={t.back}
+                    className="music-tier1 music-collection-navbar-button inline-flex w-11 h-11 items-center justify-center rounded-full"
+                  >
+                    <ArrowLeft size={20} />
+                  </button>
+                  <div className="music-collection-navbar-slot" />
+                </header>
+              </div>
+            )}
+            <div key={route.screen} className="music-hub-canvas-content music-screen-enter max-w-[1440px] mx-auto w-full">
+              {renderScreen()}
+            </div>
           </div>
         </div>
 

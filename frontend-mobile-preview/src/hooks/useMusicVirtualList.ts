@@ -24,6 +24,7 @@ export interface UseMusicVirtualListOptions {
   enabled?: boolean;
   pinnedKeys?: ReadonlySet<string>;
   scrollElementRef: React.RefObject<HTMLElement | null>;
+  scrollAncestor?: string;
 }
 
 export interface UseMusicVirtualListResult {
@@ -55,6 +56,7 @@ export function useMusicVirtualList(opts: UseMusicVirtualListOptions): UseMusicV
     enabled = true,
     pinnedKeys,
     scrollElementRef,
+    scrollAncestor,
   } = opts;
 
   const [scrollTop, setScrollTop] = useState(0);
@@ -64,28 +66,54 @@ export function useMusicVirtualList(opts: UseMusicVirtualListOptions): UseMusicV
   const measuredSizesRef = useRef<Map<string, number>>(new Map());
   const observersRef = useRef<Map<string, ResizeObserver>>(new Map());
 
+  const getScrollViewport = useCallback(() => {
+    const list = scrollElementRef.current;
+    if (!list) return null;
+    const viewport = (scrollAncestor && list.closest<HTMLElement>(scrollAncestor)) || list;
+    const shared = viewport !== list;
+    const style = shared ? getComputedStyle(viewport) : null;
+    return {
+      viewport,
+      list,
+      insetTop: parseFloat(style?.scrollPaddingTop ?? '') || 0,
+      listTop: shared
+        ? list.getBoundingClientRect().top - viewport.getBoundingClientRect().top
+          - viewport.clientTop + viewport.scrollTop
+        : 0,
+    };
+  }, [scrollAncestor, scrollElementRef]);
+
   useEffect(() => {
     if (!enabled) return;
-    const el = scrollElementRef.current;
-    if (!el) return;
+    const initial = getScrollViewport();
+    if (!initial) return;
+    const { viewport, list } = initial;
+    let frame = 0;
+    const sync = () => {
+      frame = 0;
+      const bounds = getScrollViewport();
+      if (!bounds) return;
+      setScrollTop(bounds.viewport.scrollTop - bounds.listTop + bounds.insetTop);
+      setViewportHeight(Math.max(0, (bounds.viewport.clientHeight || 640) - bounds.insetTop));
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(sync);
+    };
 
-    const handleScroll = () => setScrollTop(el.scrollTop);
-    const handleResize = () => setViewportHeight(el.clientHeight || 640);
-
-    handleScroll();
-    handleResize();
-
-    el.addEventListener('scroll', handleScroll, { passive: true });
-    let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(handleResize);
-      ro.observe(el);
+    sync();
+    viewport.addEventListener('scroll', schedule, { passive: true });
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null;
+    observer?.observe(viewport);
+    if (viewport !== list) {
+      observer?.observe(list);
+      if (viewport.firstElementChild) observer?.observe(viewport.firstElementChild);
     }
     return () => {
-      el.removeEventListener('scroll', handleScroll);
-      ro?.disconnect();
+      viewport.removeEventListener('scroll', schedule);
+      observer?.disconnect();
+      cancelAnimationFrame(frame);
     };
-  }, [enabled, scrollElementRef]);
+  }, [enabled, getScrollViewport]);
 
   useEffect(() => {
     const map = observersRef.current;
@@ -198,11 +226,13 @@ export function useMusicVirtualList(opts: UseMusicVirtualListOptions): UseMusicV
 
   const scrollToIndex = useCallback(
     (index: number, behavior: ScrollBehavior = 'smooth') => {
-      const el = scrollElementRef.current;
-      if (!el || index < 0 || index >= count) return;
-      el.scrollTo({ top: Math.max(0, getOffset(index) - 16), behavior });
+      if (index < 0 || index >= count) return;
+      const bounds = getScrollViewport();
+      if (!bounds) return;
+      const { viewport, listTop, insetTop } = bounds;
+      viewport.scrollTo({ top: Math.max(0, listTop + getOffset(index) - insetTop - 16), behavior });
     },
-    [scrollElementRef, count, getOffset],
+    [getScrollViewport, count, getOffset],
   );
 
   const isIndexVisible = useCallback(

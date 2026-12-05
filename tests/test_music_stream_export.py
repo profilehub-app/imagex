@@ -11,6 +11,8 @@ import httpx
 from PIL import Image
 import pytest
 
+from src.server.music_catalog_engine import MusicCatalogRegistry
+from src.server.music_catalog_models import AlbumDetail, PlaylistDetail, Result
 from src.server.music_library import MusicLibrary
 from src.server.music_metadata_models import (
     MusicCoverArt,
@@ -28,6 +30,7 @@ from src.server.music_sources.stream_proxy import (
 )
 from src.server.music_sources.tagger import read_embedded_tags
 from src.server.music_sources.telemetry import AudioStreamMetrics, build_telemetry
+from src.server.music_sources.youtube_music_catalog import YoutubeMusicCatalogProvider
 
 FFMPEG = shutil.which("ffmpeg")
 FFPROBE = shutil.which("ffprobe")
@@ -170,6 +173,88 @@ def test_stream_blocks_ssrf_resolved_url(tmp_path):
     res = client.get("/api/music/stream/dQw4w9WgXcQ")
     assert res.status_code == 502
     assert list(tmp_path.rglob("*")) == []
+
+
+@pytest.mark.parametrize("kind, detail_model, rows_key, order_key", [
+    ("album", AlbumDetail, "tracks", "track_number"),
+    ("playlist", PlaylistDetail, "entries", "position"),
+])
+def test_collection_page_reads_preserve_track_identity_during_range_playback(
+    tmp_path, monkeypatch, kind, detail_model, rows_key, order_key,
+):
+    ids = ["TrackOne123", "TrackTwo123", "TrackOne123", "TrackMax123"]
+    payload = b"test-audio-fragments-123"
+    requests = []
+    pages = []
+    registry = MusicCatalogRegistry()
+    provider = YoutubeMusicCatalogProvider(lambda: MusicLibrary(tmp_path / "catalogue.sqlite3"))
+    registry.register(provider)
+
+    async def fetch_page(_ctx, collection_id, page):
+        pages.append((collection_id, page.cursor, page.limit))
+        start = {None: 0, "fixture-second-page": 2}[page.cursor]
+        items = []
+        for index, song_id in enumerate(ids[start:start + page.limit], start=start):
+            row = {
+                order_key: index + 1,
+                "song": {"ref": {"provider": "youtube_music", "id": song_id}, "title": "Fixture", "can_stream": True},
+            }
+            if kind == "playlist":
+                row["entry_id"] = f"entry-{index}"
+            items.append(row)
+        return Result(data=detail_model.model_validate({
+            kind: {"ref": {"provider": "youtube_music", "id": collection_id}, "title": "Fixture"},
+            rows_key: {"items": items, "next_cursor": "fixture-second-page" if start == 0 else None},
+        }))
+
+    monkeypatch.setattr(provider, kind, fetch_page)
+
+    def upstream(request):
+        header = request.headers["range"]
+        start, end = map(int, header.removeprefix("bytes=").split("-"))
+        requests.append((request.url.path, header))
+        return httpx.Response(206, content=payload[start:end + 1], headers={
+            "Content-Type": "audio/mp4",
+            "Accept-Ranges": "bytes",
+            "Content-Range": f"bytes {start}-{end}/{len(payload)}",
+        })
+
+    app = FastAPI()
+    app.include_router(create_music_router(
+        tmp_path, ffprobe=None, safe_mode_enabled=lambda: False, catalog_registry=registry,
+        stream_resolver=lambda song_id: _make_resolved(f"https://cdn.audio.example/{song_id}.m4a"),
+        stream_client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(upstream)),
+    ))
+    path = f"/api/music/catalog/v1/youtube_music/{kind}s/fixture-collection"
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+        def read_page(**params):
+            response = client.get(path, params={"limit": 2, **params})
+            assert response.status_code == 200
+            return response.json()["data"][rows_key]
+
+        first = read_page()
+        current = first["items"][0]["song"]["ref"]["id"]
+        first_chunk = client.get(f"/api/music/stream/{current}", headers={"Range": "bytes=0-6"})
+        assert first["next_cursor"] == "fixture-second-page"
+        second = read_page(cursor=first["next_cursor"])
+        assert read_page() == first
+        assert read_page(cursor=first["next_cursor"]) == second
+        final_chunk = client.get(f"/api/music/stream/{current}", headers={"Range": f"bytes=7-{len(payload) - 1}"})
+
+    items = first["items"] + second["items"]
+    assert [row["song"]["ref"]["id"] for row in items] == ids
+    assert [row[order_key] for row in items] == [1, 2, 3, 4]
+    if kind == "playlist":
+        assert len({row["entry_id"] for row in items}) == 4
+    assert second["next_cursor"] is None
+    assert pages == [("fixture-collection", None, 2), ("fixture-collection", "fixture-second-page", 2)]
+    assert first_chunk.status_code == final_chunk.status_code == 206
+    assert first_chunk.headers["content-range"] == f"bytes 0-6/{len(payload)}"
+    assert final_chunk.headers["content-range"] == f"bytes 7-{len(payload) - 1}/{len(payload)}"
+    assert first_chunk.headers["accept-ranges"] == final_chunk.headers["accept-ranges"] == "bytes"
+    assert first_chunk.content + final_chunk.content == payload
+    assert requests == [(f"/{ids[0]}.m4a", "bytes=0-6"), (f"/{ids[0]}.m4a", f"bytes=7-{len(payload) - 1}")]
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.skipif(not (FFMPEG and FFPROBE), reason="ffmpeg/ffprobe required")

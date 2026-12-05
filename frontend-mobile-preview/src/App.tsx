@@ -438,7 +438,11 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div data-music-motion={settings.disableAllAnimations ? 'off' : undefined} className="flex h-[100dvh] w-full max-w-full bg-background text-slate-100 overflow-hidden select-none">
+    <div
+      data-music-app={currentView === 'music-lab' || undefined}
+      data-music-motion={settings.disableAllAnimations ? 'off' : undefined}
+      className={`flex h-[100dvh] w-full max-w-full bg-background text-slate-100 overflow-hidden select-none ${currentView === 'music-lab' ? 'relative' : ''}`}
+    >
       {/* Sidebar Navigation with Mobile Drawer Support */}
       <Sidebar isMobileOpen={mobileMenuOpen} onCloseMobile={() => setMobileMenuOpen(false)} />
 

@@ -12502,7 +12502,7 @@ app.include_router(profile_directory_router)
 from .profile_hub_library import router as profile_hub_library_router
 app.include_router(profile_hub_library_router)
 
-# Off by default; the music router additionally denies non-loopback access.
+# The app entrypoint enables Music Hub. Other LAN devices pair with the desktop.
 if os.getenv("IMAGEX_MUSIC_LAB") == "1":
     from .music_router import create_music_router
     from .content_safety_service import get_content_safety_service as _music_safety
@@ -12530,6 +12530,7 @@ if os.getenv("IMAGEX_MUSIC_LAB") == "1":
         downloaded_video=_music_downloaded_video,
         youtube_audio=download_public_youtube_audio,
         youtube_preview_public=public_playlist_preview,
+        desktop_host=True,
     ))
 from .social_timeline import SocialTimeline, social_timeline_router
 _social_timeline = SocialTimeline()

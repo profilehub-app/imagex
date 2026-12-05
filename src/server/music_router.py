@@ -5,10 +5,11 @@ import ipaddress
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import sqlite3
 from tempfile import SpooledTemporaryFile, TemporaryDirectory
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 from typing import Callable
 from urllib.parse import unquote
 
@@ -71,6 +72,7 @@ from .music_sources.youtube_music_catalog import YoutubeMusicCatalogProvider
 
 _LOCAL = {"localhost", "127.0.0.1", "::1"}
 _LAN_COOKIE = "imagex_music_lan"
+_LAN_COOKIE_MAX_AGE = 400 * 24 * 60 * 60
 _MIN_LAN_TOKEN_LEN = 24
 
 
@@ -88,11 +90,6 @@ class CatalogPlaylistSnapshot(BaseModel):
     cover_url: str | None = Field(default=None, pattern=r"^/api/music/", max_length=2048)
     tracks: list[CatalogPlaylistTrack] = Field(max_length=2000)
 _DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
-
-
-def _configured_lan_token() -> str:
-    token = os.getenv("IMAGEX_MUSIC_LAN_TOKEN", "").strip()
-    return token if len(token) >= _MIN_LAN_TOKEN_LEN else ""
 
 
 def _is_private_ip(host: str | None) -> bool:
@@ -185,6 +182,11 @@ class LanPairInput(BaseModel):
     token: str = Field(min_length=_MIN_LAN_TOKEN_LEN, max_length=256)
 
 
+class LanAccessPolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    requires_pairing: bool
+
+
 class AutoCoverInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     album_title: str = Field(min_length=1, max_length=300)
@@ -212,10 +214,45 @@ def create_music_router(
     stream_resolver: Callable[[str], ResolvedAudioStream] | None = None,
     stream_client_factory: Callable[[], httpx.AsyncClient] | None = None,
     catalog_registry: MusicCatalogRegistry | None = None,
+    desktop_host: bool = False,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/music", include_in_schema=False)
 
     export_slot = BoundedSemaphore(1)
+    pairing_lock = Lock()
+    pairing_file = data / "lan-pairing-token"
+    unpaired_lan_file = data / "allow-unpaired-lan"
+
+    def configured_lan_token() -> str:
+        token = os.getenv("IMAGEX_MUSIC_LAN_TOKEN")
+        if token is None and desktop_host:
+            try:
+                token = pairing_file.read_text(encoding="ascii")
+            except (OSError, UnicodeError):
+                pass
+        token = (token or "").strip()
+        return token if len(token) >= _MIN_LAN_TOKEN_LEN else ""
+
+    def lan_requires_pairing() -> bool:
+        return not desktop_host or not unpaired_lan_file.is_file()
+
+    def provided_lan_token(request: Request) -> str:
+        return (request.headers.get("x-imagex-music-token") or request.cookies.get(_LAN_COOKIE) or "").strip()
+
+    def matches_lan_token(request: Request, token: str) -> bool:
+        return bool(token and hmac.compare_digest(provided_lan_token(request).encode(), token.encode()))
+
+    def is_local_request(request: Request) -> bool:
+        if not request.client:
+            return False
+        client_host = request.client.host
+        url_host = request.url.hostname
+        if client_host in _LOCAL and url_host in _LOCAL:
+            return True
+        # Uvicorn reports the accepted socket address, independently of the Host header.
+        server = request.scope.get("server")
+        return bool(desktop_host and server and client_host == server[0] == url_host
+                    and _is_private_ip(client_host))
 
     def _check_network_and_origin(request: Request, *, require_lan_auth: bool = True) -> None:
         if not request.client or any(
@@ -225,19 +262,14 @@ def create_music_router(
 
         client_host = request.client.host
         url_host = request.url.hostname
-        is_loopback = client_host in _LOCAL and url_host in _LOCAL
-
-        if not is_loopback:
-            lan_token = _configured_lan_token()
-            if not lan_token or not (_is_private_ip(client_host) and (_is_private_ip(url_host) or url_host in _LOCAL)):
+        if not is_local_request(request):
+            if not (_is_private_ip(client_host) and (_is_private_ip(url_host) or url_host in _LOCAL)):
                 raise HTTPException(404)
-            if require_lan_auth:
-                provided = (
-                    request.headers.get("x-imagex-music-token")
-                    or request.cookies.get(_LAN_COOKIE)
-                    or ""
-                ).strip()
-                if not provided or not hmac.compare_digest(provided, lan_token):
+            if lan_requires_pairing():
+                lan_token = configured_lan_token()
+                if not lan_token and not desktop_host:
+                    raise HTTPException(404)
+                if require_lan_auth and not matches_lan_token(request, lan_token):
                     raise HTTPException(401, "lan_token_required", headers=_HEADERS)
 
         origin = request.headers.get("origin")
@@ -248,27 +280,46 @@ def create_music_router(
         if safe_mode_enabled():
             raise HTTPException(403, "music_unclassified_in_safe_mode", headers=_HEADERS)
 
-    def _is_loopback_request(request: Request) -> bool:
-        if not request.client:
-            return False
-        return request.client.host in _LOCAL and request.url.hostname in _LOCAL
-
     def _owner_scope_for_request(request: Request) -> str:
         raw_dev = (request.headers.get("x-imagex-device-id") or "").strip()
         device_id = raw_dev if _DEVICE_ID_RE.fullmatch(raw_dev) else "default"
-        if _is_loopback_request(request):
+        if is_local_request(request):
             return f"loopback:{device_id}"
-        lan_token = (
-            request.headers.get("x-imagex-music-token")
-            or request.cookies.get(_LAN_COOKIE)
-            or _configured_lan_token()
-            or ""
-        ).strip()
-        digest = sha256(f"{lan_token}:{device_id}".encode("utf-8")).hexdigest()[:16]
+        lan_token = configured_lan_token()
+        if matches_lan_token(request, lan_token):
+            owner = lan_token
+        else:
+            owner = f"unpaired:{request.client.host if request.client else ''}"
+        digest = sha256(f"{owner}:{device_id}".encode("utf-8")).hexdigest()[:16]
         return f"lan:{digest}"
 
     def guard(request: Request) -> None:
         _check_network_and_origin(request, require_lan_auth=True)
+
+    def require_desktop_settings(request: Request) -> None:
+        if not desktop_host or not is_local_request(request):
+            raise HTTPException(404)
+        guard(request)
+
+    def set_lan_cookie(response: Response, request: Request, token: str) -> None:
+        response.set_cookie(
+            key=_LAN_COOKIE,
+            value=token,
+            httponly=True,
+            secure=(request.url.scheme == "https"),
+            samesite="strict",
+            path="/api/music",
+            max_age=_LAN_COOKIE_MAX_AGE,
+        )
+
+    def renew_lan_cookie(request: Request, response: JSONResponse) -> JSONResponse:
+        """Extend browser pairing on successful library reads, including older cookies."""
+        cookie = request.cookies.get(_LAN_COOKIE)
+        if cookie and not is_local_request(request):
+            token = configured_lan_token()
+            if hmac.compare_digest(cookie.encode(), token.encode()):
+                set_lan_cookie(response, request, token)
+        return response
 
     def library() -> MusicLibrary:
         return MusicLibrary(data / "catalogue.sqlite3")
@@ -369,25 +420,56 @@ def create_music_router(
 
         return tag_data, track_updates, cover_bytes, cover_mime
 
+    @router.get("/lan/access")
+    def get_desktop_lan_access(request: Request):
+        require_desktop_settings(request)
+        return JSONResponse({"requires_pairing": lan_requires_pairing()}, headers=_HEADERS)
+
+    @router.put("/lan/access")
+    def set_desktop_lan_access(policy: LanAccessPolicy, request: Request):
+        require_desktop_settings(request)
+        with pairing_lock:
+            try:
+                if policy.requires_pairing:
+                    unpaired_lan_file.unlink(missing_ok=True)
+                else:
+                    data.mkdir(parents=True, exist_ok=True)
+                    unpaired_lan_file.touch()
+            except OSError:
+                raise HTTPException(503, "lan_settings_unavailable", headers=_HEADERS) from None
+        return JSONResponse(policy.model_dump(), headers=_HEADERS)
+
+    @router.post("/lan/pairing-code")
+    def desktop_pairing_code(request: Request):
+        require_desktop_settings(request)
+        with pairing_lock:
+            token = configured_lan_token()
+            if not token and os.getenv("IMAGEX_MUSIC_LAN_TOKEN") is None:
+                try:
+                    data.mkdir(parents=True, exist_ok=True)
+                    token = secrets.token_urlsafe(24)
+                    fd = os.open(pairing_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                    with os.fdopen(fd, "w", encoding="ascii") as file:
+                        file.write(token)
+                except FileExistsError:
+                    token = configured_lan_token()
+                except OSError:
+                    raise HTTPException(503, "lan_pairing_unavailable", headers=_HEADERS) from None
+        if not token:
+            raise HTTPException(503, "lan_pairing_unavailable", headers=_HEADERS)
+        return JSONResponse({"token": token}, headers=_HEADERS)
+
     @router.post("/lan/pair")
     def lan_pair(payload: LanPairInput, request: Request):
         """Opt-in private-LAN pairing: sets an HttpOnly SameSite=Strict cookie for mobile PWA audio."""
         _check_network_and_origin(request, require_lan_auth=False)
-        lan_token = _configured_lan_token()
+        lan_token = configured_lan_token()
         if not lan_token:
             raise HTTPException(404)
-        if not hmac.compare_digest(payload.token.strip(), lan_token):
+        if not hmac.compare_digest(payload.token.strip().encode(), lan_token.encode()):
             raise HTTPException(401, "invalid_lan_token", headers=_HEADERS)
         res = JSONResponse({"paired": True}, headers=_HEADERS)
-        res.set_cookie(
-            key=_LAN_COOKIE,
-            value=lan_token,
-            httponly=True,
-            secure=(request.url.scheme == "https"),
-            samesite="strict",
-            path="/api/music",
-            max_age=8 * 3600,
-        )
+        set_lan_cookie(res, request, lan_token)
         return res
 
     @router.post("/lan/unpair")
@@ -402,7 +484,7 @@ def create_music_router(
         guard(request)
         catalogue = library().catalogue()
         catalogue["tracks"] = [track_summary(track) for track in catalogue["tracks"]]
-        return JSONResponse(catalogue, headers=_HEADERS)
+        return renew_lan_cookie(request, JSONResponse(catalogue, headers=_HEADERS))
 
     @router.post("/youtube/preview")
     def youtube_preview(payload: YouTubePreviewInput, request: Request):
@@ -931,7 +1013,8 @@ def create_music_router(
     def list_releases(request: Request):
         guard(request)
         editions = library().list_release_editions()
-        return JSONResponse({"releases": [ed.model_dump() for ed in editions]}, headers=_HEADERS)
+        response = JSONResponse({"releases": [ed.model_dump() for ed in editions]}, headers=_HEADERS)
+        return renew_lan_cookie(request, response)
 
     @router.put("/metadata/library-albums")
     def save_shared_album(edition: MusicReleaseEdition, request: Request):
@@ -1224,7 +1307,7 @@ def create_music_router(
         ffprobe=ffprobe,
         safe_mode_enabled=safe_mode_enabled,
         guard=guard,
-        is_loopback_request=_is_loopback_request,
+        is_loopback_request=is_local_request,
         owner_scope_for_request=_owner_scope_for_request,
         library=library,
         engine=catalog_engine,

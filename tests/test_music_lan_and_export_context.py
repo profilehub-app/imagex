@@ -3,6 +3,7 @@ from io import BytesIO
 from pathlib import Path
 import shutil
 import subprocess
+from time import time
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -83,20 +84,120 @@ def test_lan_opt_in_pairing_blocks_public_ips_proxies_unauth_and_safe_mode(tmp_p
     pair_res = lan_client.post("/api/music/lan/pair", json={"token": VALID_TOKEN}, headers=origin)
     assert pair_res.status_code == 200
     assert pair_res.json() == {"paired": True}
-    assert "httponly" in pair_res.headers.get("set-cookie", "").lower()
+    cookie_header = pair_res.headers["set-cookie"].lower()
+    assert "httponly" in cookie_header
+    assert "max-age=34560000" in cookie_header
+    assert "secure" not in cookie_header
 
-    # 6. Cookie-authenticated mobile client can now access catalog without header token
+    # 6. Opening the app upgrades a still-valid cookie from the previous eight-hour session.
+    old_cookie = next(iter(lan_client.cookies.jar))
+    old_cookie.expires = int(time()) + 8 * 60 * 60
     cat_res = lan_client.get("/api/music/catalog")
     assert cat_res.status_code == 200
+    assert "max-age=34560000" in cat_res.headers["set-cookie"].lower()
+    renewed_cookie = next(iter(lan_client.cookies.jar))
+    assert renewed_cookie.expires > int(time()) + 399 * 24 * 60 * 60
+
+    # A headless client using the explicit token does not receive a browser session.
+    header_client = TestClient(app, base_url="http://192.168.1.10:61084", client=("192.168.1.50", 51001))
+    header_res = header_client.get("/api/music/catalog", headers={"X-ImageX-Music-Token": VALID_TOKEN})
+    assert header_res.status_code == 200
+    assert "set-cookie" not in header_res.headers
 
     # 7. Safe Mode STILL blocks paired LAN client with 403
     safe_mode["enabled"] = True
-    assert lan_client.get("/api/music/catalog").status_code == 403
+    locked = lan_client.get("/api/music/catalog")
+    assert locked.status_code == 403
+    assert "set-cookie" not in locked.headers
 
     # 8. Unpair clears cookie -> back to 401
     safe_mode["enabled"] = False
     assert lan_client.post("/api/music/lan/unpair", headers=origin).status_code == 200
     assert lan_client.get("/api/music/catalog").status_code == 401
+
+
+def test_desktop_music_works_without_setup_and_remembers_lan_pairing(tmp_path, monkeypatch):
+    monkeypatch.delenv("IMAGEX_MUSIC_LAN_TOKEN", raising=False)
+    base_url = "http://192.168.1.10:8100"
+    origin = {"Origin": base_url}
+
+    def app():
+        instance = FastAPI()
+        instance.include_router(create_music_router(tmp_path, None, lambda: False, desktop_host=True))
+        return instance
+
+    instance = app()
+    desktop = TestClient(instance, base_url=base_url, client=("192.168.1.10", 51000))
+    phone = TestClient(instance, base_url=base_url, client=("192.168.1.50", 51001))
+    assert desktop.get("/api/music/metadata/releases").status_code == 200
+    anonymous = phone.get("/api/music/metadata/releases")
+    assert anonymous.status_code == 401 and anonymous.json() == {"detail": "lan_token_required"}
+    assert desktop.get("/api/music/catalog", headers={"X-Forwarded-For": "192.168.1.10"}).status_code == 404
+    assert desktop.post("/api/music/lan/pairing-code").status_code == 403
+    assert phone.post("/api/music/lan/pairing-code", headers=origin).status_code == 404
+    assert phone.post("/api/music/lan/pairing-code", headers={**origin, "Host": "192.168.1.50:8100"}).status_code == 404
+
+    code = desktop.post("/api/music/lan/pairing-code", headers=origin)
+    assert code.status_code == 200 and code.headers["cache-control"] == "no-store"
+    token = code.json()["token"]
+    assert len(token) >= 24
+    assert phone.post("/api/music/lan/pair", json={"token": token}, headers=origin).status_code == 200
+    assert phone.post("/api/music/lan/pairing-code", headers=origin).status_code == 404
+
+    restarted = app()
+    phone_reopened = TestClient(restarted, base_url=base_url, client=("192.168.1.50", 51001), cookies=phone.cookies)
+    assert phone_reopened.get("/api/music/metadata/releases").status_code == 200
+    desktop_reopened = TestClient(restarted, base_url=base_url, client=("192.168.1.10", 51000))
+    assert desktop_reopened.post("/api/music/lan/pairing-code", headers=origin).json() == {"token": token}
+
+
+def test_only_desktop_can_switch_wifi_to_unpaired_and_preference_survives_restart(tmp_path, monkeypatch):
+    monkeypatch.delenv("IMAGEX_MUSIC_LAN_TOKEN", raising=False)
+    safe_mode = {"enabled": False}
+    base_url = "http://192.168.1.10:8100"
+    origin = {"Origin": base_url}
+    access = "/api/music/lan/access"
+    library = "/api/music/metadata/releases"
+
+    def app(desktop_host=True):
+        instance = FastAPI()
+        instance.include_router(create_music_router(
+            tmp_path, None, lambda: safe_mode["enabled"], desktop_host=desktop_host,
+        ))
+        return instance
+
+    def desktop_client(instance):
+        return TestClient(instance, base_url=base_url, client=("192.168.1.10", 51000))
+
+    def lan_client(instance):
+        return TestClient(instance, base_url=base_url, client=("192.168.1.50", 51001))
+
+    instance = app()
+    pc, phone = desktop_client(instance), lan_client(instance)
+    assert pc.get(access).json() == {"requires_pairing": True}
+    assert phone.get(library).status_code == 401
+    assert phone.get(access).status_code == 404
+    assert phone.put(access, headers=origin, json={"requires_pairing": False}).status_code == 404
+    assert pc.put(access, json={"requires_pairing": False}).status_code == 403
+    assert pc.put(access, headers=origin, json={"requires_pairing": "false"}).status_code == 422
+    assert pc.put(access, headers=origin, json={"requires_pairing": False}).json() == {"requires_pairing": False}
+
+    reopened = app()
+    pc, phone = desktop_client(reopened), lan_client(reopened)
+    assert pc.get(access).json() == {"requires_pairing": False}
+    unpaired = phone.get(library)
+    assert unpaired.status_code == 200 and "set-cookie" not in unpaired.headers
+    assert phone.get(library, headers={"X-Forwarded-For": "192.168.1.50"}).status_code == 404
+    internet = TestClient(reopened, base_url=base_url, client=("8.8.8.8", 51002))
+    assert internet.get(library).status_code == 404
+    assert phone.post("/api/music/lan/unpair", headers={"Origin": "https://example.org"}).status_code == 403
+    assert lan_client(app(desktop_host=False)).get(library).status_code == 404
+
+    safe_mode["enabled"] = True
+    assert phone.get(library).status_code == 403
+    safe_mode["enabled"] = False
+    assert pc.put(access, headers=origin, json={"requires_pairing": True}).json() == {"requires_pairing": True}
+    assert phone.get(library).status_code == 401
 
 
 @pytest.mark.skipif(not (FFMPEG and FFPROBE), reason="ffmpeg/ffprobe required")
