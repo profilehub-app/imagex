@@ -99,7 +99,11 @@ try {
     if (Test-Path -LiteralPath $testDir) {
         $resolvedTestDir = (Resolve-Path -LiteralPath $testDir).Path
         if ((Split-Path -Parent $resolvedTestDir) -eq $tempRoot -and (Split-Path -Leaf $resolvedTestDir) -like 'imagex-music-lan-*') {
-            Remove-Item -LiteralPath $resolvedTestDir -Recurse -Force
+            for ($attempt = 0; $attempt -lt 5; $attempt++) {
+                Remove-Item -LiteralPath $resolvedTestDir -Recurse -Force -ErrorAction SilentlyContinue
+                if (-not (Test-Path -LiteralPath $resolvedTestDir)) { break }
+                Start-Sleep -Milliseconds 500
+            }
         }
     }
 }
