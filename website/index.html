@@ -172,23 +172,23 @@
     <section id="install" class="section">
       <div class="container">
         <header class="section-header">
-          <h2 data-i18n="installHeading">Install in 60 seconds (and why SmartScreen appears)</h2>
-          <p data-i18n="installSubheading">Transparent instructions so you know exactly what you are running on Windows.</p>
+          <h2 data-i18n="installHeading">Install in 60 seconds &amp; Verify Every Build</h2>
+          <p data-i18n="installSubheading">Do not take our word for it — verify the GitHub SLSA cryptographic provenance, SHA-256 checksum, and public build logs before running.</p>
         </header>
 
         <div class="cards-grid">
           <article class="card">
-            <h3 data-i18n="step1Title">1. Download &amp; Extract</h3>
-            <p data-i18n="step1Desc">Grab IMAGEX-Windows.zip from GitHub Releases and extract the folder anywhere on your PC.</p>
+            <h3 data-i18n="step1Title">1. Download IMAGEX-Setup</h3>
+            <p data-i18n="step1Desc">Grab IMAGEX-Setup-6.0.0.exe from GitHub Releases and run it — installs per-user in %LocalAppData% with no Admin prompt.</p>
           </article>
           <article class="card">
-            <h3 data-i18n="step2Title">2. Run IMAGEX.exe</h3>
-            <p data-i18n="step2Desc">Windows SmartScreen may warn about an unsigned executable. Check the release checksum and public build logs before deciding whether to run it.</p>
-            <p><a id="ci-build-link" class="inline-link" href="https://github.com/profilehub-app/imagex/actions" target="_blank" rel="noopener noreferrer" data-i18n="step2BuildLogs">View GitHub Actions Build Logs -&gt;</a></p>
+            <h3 data-i18n="step2Title">2. Verify Provenance &amp; SHA-256</h3>
+            <p data-i18n="step2Desc">Every release binary is compiled on GitHub servers with SLSA Build Provenance (gh attestation verify IMAGEX-Setup-6.0.0.exe -R profilehub-app/imagex) plus SHA256SUMS.txt for VirusTotal checking before SmartScreen bypass.</p>
+            <p><a id="ci-build-link" class="inline-link" href="https://github.com/profilehub-app/imagex/actions" target="_blank" rel="noopener noreferrer" data-i18n="step2BuildLogs">View GitHub Actions &amp; Attestations -&gt;</a></p>
           </article>
           <article class="card">
-            <h3 data-i18n="step3Title">3. Optional Python / Chromium</h3>
-            <p data-i18n="step3Desc">Prefer running from source, or need full browser-backed extraction? Run python -m playwright install chromium and python -m src.main directly from the repo.</p>
+            <h3 data-i18n="step3Title">3. Or Run Auditable Python Source</h3>
+            <p data-i18n="step3Desc">Want zero prebuilt binaries? Inspect the repository and run pip install -r requirements.txt &amp;&amp; python -m src.main directly from source.</p>
           </article>
         </div>
 

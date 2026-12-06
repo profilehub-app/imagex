@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   build-windows:
@@ -225,6 +227,32 @@ jobs:
           if (-not (Test-Path $setupExe)) { throw "Expected installer $setupExe was not created." }
           Write-Host "Built Windows installer: $setupExe"
 
+      - name: Gerar SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $targets = @(
+            Get-Item 'dist/installer/IMAGEX-Setup-*.exe' -ErrorAction Stop
+            Get-Item 'dist/IMAGEX.exe' -ErrorAction Stop
+            Get-Item 'IMAGEX-Windows.zip' -ErrorAction Stop
+            Get-Item 'IMAGEX-Windows-Offline.zip' -ErrorAction Stop
+            Get-Item 'FFprobe-Source.zip' -ErrorAction Stop
+          )
+          $lines = foreach ($item in $targets) {
+            $hash = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($item.Name)"
+          }
+          Set-Content -Path 'SHA256SUMS.txt' -Value $lines -Encoding ascii
+          Get-Content 'SHA256SUMS.txt'
+
+      - name: Assinar Build Provenance (GitHub Attestations)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/installer/IMAGEX-Setup-*.exe
+            dist/IMAGEX.exe
+            IMAGEX-Windows.zip
+            IMAGEX-Windows-Offline.zip
+
       - name: Publicar Release no GitHub
         uses: softprops/action-gh-release@v2
         with:
@@ -236,5 +264,6 @@ jobs:
             IMAGEX-Windows-Offline.zip
             FFprobe-Source.zip
             dist/installer/IMAGEX-Setup-*.exe
+            SHA256SUMS.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

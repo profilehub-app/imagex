@@ -29,11 +29,17 @@
   </a>
 </p>
 
-## Timeline in action
+## Timeline in action (Desktop & Mobile)
 
-[![IMAGEX Timeline with sample media in the desktop app](website/assets/timeline-desktop.webp)](website/assets/timeline-desktop.webp)
+[![IMAGEX v6.0.0 Timeline on Desktop](website/assets/timeline-desktop.webp)](website/assets/timeline-desktop.webp)
 
-The desktop Timeline with sample video, saved creators, and integrated sources.
+<p align="center">
+  <a href="website/assets/timeline-mobile.webp">
+    <img src="website/assets/timeline-mobile.webp" alt="IMAGEX v6.0.0 Timeline on Mobile" width="300" />
+  </a>
+</p>
+
+The v6.0.0 Timeline across Windows desktop and mobile Wi-Fi with saved creators, integrated sources, and media previews.
 
 ---
 
@@ -42,6 +48,28 @@ The desktop Timeline with sample video, saved creators, and integrated sources.
 1. Download **`IMAGEX-Setup-6.0.0.exe`** from **[GitHub Releases](https://github.com/profilehub-app/imagex/releases/latest)** (or from the [website](https://profilehub-app.github.io/imagex/)).
 2. Run the installer — it installs cleanly per-user without Admin prompts, creates shortcuts, registers `imagex://`, and keeps your library safe across updates.
 3. Want to listen or browse from your **iPhone or Android**? Keep IMAGEX open on your PC and open `http://<YOUR_PC_IP>:8100` on the same Wi-Fi network.
+
+---
+
+## Security & Verification (Don't Trust — Verify)
+
+Every release binary is compiled publicly in **[GitHub Actions](https://github.com/profilehub-app/imagex/actions)** from this repository's source code — never blindly trust an executable:
+
+1. **Verify GitHub SLSA Build Provenance (cryptographic proof from GitHub):**
+   ```powershell
+   gh attestation verify IMAGEX-Setup-6.0.0.exe -R profilehub-app/imagex
+   ```
+   Browse signed attestations anytime at **[github.com/profilehub-app/imagex/attestations](https://github.com/profilehub-app/imagex/attestations)**.
+2. **Verify `SHA256SUMS.txt` & VirusTotal before running:**
+   ```powershell
+   Get-FileHash IMAGEX-Setup-6.0.0.exe -Algorithm SHA256
+   ```
+   Compare the output hash against `SHA256SUMS.txt` attached to the GitHub Release, or paste the hash into **[VirusTotal](https://www.virustotal.com/gui/home/search)** to inspect 70+ antivirus engines.
+3. **Or run directly from auditable Python source (zero prebuilt binaries):**
+   ```powershell
+   python -m pip install -r requirements.txt
+   python -m src.main
+   ```
 
 ---
 

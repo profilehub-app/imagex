@@ -196,3 +196,7 @@ def test_github_release_workflow_builds_and_attaches_windows_installer():
     assert "IMAGEX_BUILD_MODE" in workflow
     assert "installer\\imagex.iss" in workflow
     assert "dist/installer/IMAGEX-Setup-*.exe" in workflow
+    assert "actions/attest-build-provenance" in workflow
+    assert "attestations: write" in workflow
+    assert "id-token: write" in workflow
+    assert "SHA256SUMS.txt" in workflow
