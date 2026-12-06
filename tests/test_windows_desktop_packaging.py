@@ -203,3 +203,6 @@ def test_github_release_workflow_builds_and_attaches_windows_installer():
     assert "SHA256SUMS.txt" in workflow
     assert "virustotal.com/gui/file/" in workflow
     assert "IMAGEX_RELEASE_BODY_FILE" in workflow
+    import re
+    for rel in re.findall(r"scripts/[A-Za-z0-9_.\-]+", workflow):
+        assert (ROOT / rel).is_file(), f"Missing workflow script: {rel}"
