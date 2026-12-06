@@ -3,6 +3,7 @@ import type { Language } from '../../../types';
 
 export type PlaybackDiagnosticCode =
   | 'resolution_timeout' | 'extraction_failed' | 'no_formats' | 'request_failed'
+  | 'source_unavailable' | 'rate_limited' | 'session_expired'
   | 'network_error' | 'startup_timeout' | 'decode_error' | 'unsupported'
   | 'hls_error' | 'unknown';
 export type PlaybackDiagnostic = {
@@ -13,6 +14,7 @@ export type PlaybackDiagnostic = {
 
 const codes = new Set<PlaybackDiagnosticCode>([
   'resolution_timeout', 'extraction_failed', 'no_formats', 'request_failed',
+  'source_unavailable', 'rate_limited', 'session_expired',
   'network_error', 'startup_timeout', 'decode_error', 'unsupported', 'hls_error', 'unknown',
 ]);
 

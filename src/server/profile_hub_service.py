@@ -54,6 +54,7 @@ from .profile_hub_pagination import (
     extract_next_page_urls,
 )
 from .profile_hub_workers import (
+    detect_structural_profile_platform,
     extract_portal_grid_albums_lexbor,
     extract_portal_grid_playlists_lexbor,
     extract_portal_grid_root_lexbor,
@@ -559,6 +560,25 @@ async def _scan_profile(request: ProfileScanRequest, on_profile=None):
                 else None
             )
             is_video_portal = isinstance(vp_conn, VideoPortalDescriptor)
+            probe_tree = None
+            if not (is_youtube or is_portal_tube or is_portal_state or is_portal_grid) and (
+                not is_video_portal or not (vp_conn.profile or {})
+            ):
+                probe_tree = LexborHTMLParser(html)
+                structural = detect_structural_profile_platform(html, probe_tree)
+                if structural == "portal_state":
+                    is_portal_state = True
+                    is_video_portal = False
+                    vp_conn = None
+                elif structural == "portal_tube":
+                    is_portal_tube = True
+                    is_video_portal = False
+                    vp_conn = None
+                elif structural == "portal_grid":
+                    is_portal_grid = True
+                    is_video_portal = False
+                    vp_conn = None
+
             vp_root_meta = None
             vp_entity_base = final_url
             if is_youtube:
@@ -578,7 +598,7 @@ async def _scan_profile(request: ProfileScanRequest, on_profile=None):
                     "videos": parse_portal_video_cards(html, final_url, vp_conn),
                 }
             else:
-                root_parsed = LexborHTMLParser(html)
+                root_parsed = probe_tree if probe_tree is not None else LexborHTMLParser(html)
                 if (
                     root_parsed.css_first("div[class*=psbio]") is not None
                     or root_parsed.css_first("div.pornstar-video-results-layout") is not None

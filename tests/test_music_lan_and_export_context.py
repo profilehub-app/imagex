@@ -131,6 +131,10 @@ def test_desktop_music_works_without_setup_and_remembers_lan_pairing(tmp_path, m
     phone = TestClient(instance, base_url=base_url, client=("192.168.1.50", 51001))
     assert desktop.get("/api/music/metadata/releases").status_code == 200
     anonymous = phone.get("/api/music/metadata/releases")
+    assert anonymous.status_code == 200 and "set-cookie" not in anonymous.headers
+    assert not (tmp_path / "lan-pairing-token").exists()
+    assert desktop.put("/api/music/lan/access", headers=origin, json={"requires_pairing": True}).status_code == 200
+    anonymous = phone.get("/api/music/metadata/releases")
     assert anonymous.status_code == 401 and anonymous.json() == {"detail": "lan_token_required"}
     assert desktop.get("/api/music/catalog", headers={"X-Forwarded-For": "192.168.1.10"}).status_code == 404
     assert desktop.post("/api/music/lan/pairing-code").status_code == 403
@@ -151,7 +155,7 @@ def test_desktop_music_works_without_setup_and_remembers_lan_pairing(tmp_path, m
     assert desktop_reopened.post("/api/music/lan/pairing-code", headers=origin).json() == {"token": token}
 
 
-def test_only_desktop_can_switch_wifi_to_unpaired_and_preference_survives_restart(tmp_path, monkeypatch):
+def test_only_desktop_can_require_wifi_pairing_and_preference_survives_restart(tmp_path, monkeypatch):
     monkeypatch.delenv("IMAGEX_MUSIC_LAN_TOKEN", raising=False)
     safe_mode = {"enabled": False}
     base_url = "http://192.168.1.10:8100"
@@ -174,21 +178,27 @@ def test_only_desktop_can_switch_wifi_to_unpaired_and_preference_survives_restar
 
     instance = app()
     pc, phone = desktop_client(instance), lan_client(instance)
-    assert pc.get(access).json() == {"requires_pairing": True}
-    assert phone.get(library).status_code == 401
+    assert pc.get(access).json() == {"requires_pairing": False}
+    assert phone.get(library).status_code == 200
     assert phone.get(access).status_code == 404
-    assert phone.put(access, headers=origin, json={"requires_pairing": False}).status_code == 404
-    assert pc.put(access, json={"requires_pairing": False}).status_code == 403
-    assert pc.put(access, headers=origin, json={"requires_pairing": "false"}).status_code == 422
-    assert pc.put(access, headers=origin, json={"requires_pairing": False}).json() == {"requires_pairing": False}
+    assert phone.put(access, headers=origin, json={"requires_pairing": True}).status_code == 404
+    assert pc.put(access, json={"requires_pairing": True}).status_code == 403
+    assert pc.put(access, headers=origin, json={"requires_pairing": "true"}).status_code == 422
+    assert pc.put(access, headers=origin, json={"requires_pairing": True}).json() == {"requires_pairing": True}
 
     reopened = app()
     pc, phone = desktop_client(reopened), lan_client(reopened)
+    assert pc.get(access).json() == {"requires_pairing": True}
+    assert phone.get(library).status_code == 401
+    assert pc.put(access, headers=origin, json={"requires_pairing": False}).json() == {"requires_pairing": False}
+
+    open_again = app()
+    pc, phone = desktop_client(open_again), lan_client(open_again)
     assert pc.get(access).json() == {"requires_pairing": False}
     unpaired = phone.get(library)
     assert unpaired.status_code == 200 and "set-cookie" not in unpaired.headers
     assert phone.get(library, headers={"X-Forwarded-For": "192.168.1.50"}).status_code == 404
-    internet = TestClient(reopened, base_url=base_url, client=("8.8.8.8", 51002))
+    internet = TestClient(open_again, base_url=base_url, client=("8.8.8.8", 51002))
     assert internet.get(library).status_code == 404
     assert phone.post("/api/music/lan/unpair", headers={"Origin": "https://example.org"}).status_code == 403
     assert lan_client(app(desktop_host=False)).get(library).status_code == 404

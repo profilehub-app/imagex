@@ -352,3 +352,50 @@ def test_set_favorite_profile_updates_existing_metadata(tmp_path, monkeypatch):
     assert updated["profile"]["portal_info"]["website"] == "https://studioalpha.example/"
     assert len(fav_svc.load_favorite_profiles()) == 1
 
+
+def test_portal_cards_extract_lazy_srcset_and_picture_and_reject_thumb_og_avatar():
+    from src.server.connector_registry import VideoPortalDescriptor
+    from src.server.video_portal_engine import parse_portal_profile_root, parse_portal_video_cards
+
+    desc = VideoPortalDescriptor(
+        id="vid_portal",
+        display_name="VidPortal",
+        canonical_origin="https://portal.example",
+        domains=("portal.example",),
+        routing={"videoPathPrefixes": ["/videos/"], "creatorPrefixes": ["/users/"]},
+        video_cards={
+            "cardSelector": "div.v-card",
+            "titleLinkSelector": "a[href]",
+            "thumbSelector": "img",
+            "thumbSrcAttrs": ["data-src", "src"],
+        },
+        profile={},
+    )
+    cards_html = """
+    <html>
+      <head><meta property="og:image" content="https://cdn.portal.example/thumbs/first_video.jpg" /></head>
+      <body>
+        <div class="v-card">
+          <a href="/videos/v1" title="Card One">
+            <img src="data:image/gif;base64,R0lGODlhAQAB" data-srcset="https://cdn.portal.example/low1.jpg 320w, https://cdn.portal.example/high1.jpg 1280w" />
+          </a>
+        </div>
+        <div class="v-card">
+          <a href="/videos/v2" title="Card Two">
+            <picture>
+              <source data-srcset="https://cdn.portal.example/pic2.webp 2x, https://cdn.portal.example/pic2-1x.webp 1x" />
+              <img src="blank.gif" />
+            </picture>
+          </a>
+        </div>
+      </body>
+    </html>
+    """
+    cards = parse_portal_video_cards(cards_html, "https://portal.example/users/alice", desc)
+    assert len(cards) == 2
+    assert cards[0]["thumbnailUrl"] == "https://cdn.portal.example/high1.jpg"
+    assert cards[1]["thumbnailUrl"] == "https://cdn.portal.example/pic2.webp"
+
+    meta = parse_portal_profile_root(cards_html, "https://portal.example/users/alice", desc)
+    assert meta["avatarUrl"] == ""
+

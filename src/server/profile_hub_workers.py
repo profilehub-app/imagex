@@ -2002,7 +2002,7 @@ def normalize_portal_state_profile_base_url(url: str) -> str:
         if original_host == canonical.removeprefix("www.") or (original_host.endswith("." + canonical.removeprefix("www.")) and original_host != canonical):
             u = urlunsplit(("https", canonical, configured.path, configured.query, configured.fragment))
     parsed = urlsplit(u)
-    m = re.match(r"^/(pornstars|channels|creators|users)/([a-zA-Z0-9_\-]+)", parsed.path, re.I)
+    m = re.match(r"^/(pornstars|channels|creators|users|models)/([a-zA-Z0-9_\-]+)", parsed.path, re.I)
     if m:
         base_path = f"/{m.group(1).lower()}/{m.group(2)}"
         scheme = parsed.scheme or "https"
@@ -2016,7 +2016,7 @@ def extract_portal_state_max_video_page(html: str | LexborHTMLParser, total_vide
     html_text = html if isinstance(html, str) else (getattr(html, "html", "") or "")
     max_page = 1
     if html_text:
-        matches = re.findall(r"/(?:pornstars|channels|creators|users)/[a-zA-Z0-9_\-]+/(?:videos/)?(\d+)(?:[\"'\s?]|$)", html_text)
+        matches = re.findall(r"/(?:pornstars|channels|creators|users|models)/[a-zA-Z0-9_\-]+/(?:videos/)?(\d+)(?:[\"'\s?]|$)", html_text)
         for m in matches:
             try:
                 p = int(m)
@@ -2033,13 +2033,71 @@ def _extract_window_initials(html_or_tree: str | LexborHTMLParser) -> dict:
     html_text = html_or_tree if isinstance(html_or_tree, str) else (getattr(html_or_tree, "html", "") or "")
     if not html_text:
         return {}
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r"window\.initials\s*=\s*", html_text):
+        idx = match.end()
+        while idx < len(html_text) and html_text[idx].isspace():
+            idx += 1
+        if idx < len(html_text) and html_text[idx] == "{":
+            try:
+                parsed, _ = decoder.raw_decode(html_text, idx)
+                if isinstance(parsed, dict):
+                    return parsed
+            except Exception:
+                pass
     m = re.search(r"window\.initials\s*=\s*(\{.*?\});\s*(?:window\.|\n|<)", html_text, re.DOTALL)
     if m:
         try:
-            return json.loads(m.group(1))
+            parsed = json.loads(m.group(1))
+            if isinstance(parsed, dict):
+                return parsed
         except Exception:
             pass
     return {}
+
+
+_PORTAL_STATE_INITIALS_KEYS = (
+    "infoComponent",
+    "displayUserModel",
+    "channelInfo",
+    "aboutMeComponent",
+    "pornstarSectionComponent",
+    "recentFavoriteGalleriesPhotosSectionComponent",
+    "pagesComponent",
+    "counters",
+    "userInfoComponent",
+    "subscriptionComponent",
+)
+
+
+def _has_nested_video_props(obj: Any, depth: int = 0) -> bool:
+    if depth > 4 or not isinstance(obj, dict):
+        return False
+    if "videoListProps" in obj or "videoThumbProps" in obj:
+        return True
+    for val in obj.values():
+        if isinstance(val, dict) and _has_nested_video_props(val, depth + 1):
+            return True
+    return False
+
+
+def detect_structural_profile_platform(html: str, tree: LexborHTMLParser | None = None) -> str | None:
+    """Detect structural profile platform purely from HTML/DOM/state signals (zero site names)."""
+    html_text = html or ""
+    if "window.initials" in html_text:
+        initials = _extract_window_initials(html_text)
+        if initials and (
+            any(key in initials for key in _PORTAL_STATE_INITIALS_KEYS)
+            or _has_nested_video_props(initials)
+        ):
+            return "portal_state"
+
+    parsed_tree = tree if tree is not None else LexborHTMLParser(html_text)
+    if parsed_tree.css_first("li.videoBox, .pornstarName, #getAvatar") is not None:
+        return "portal_tube"
+    if parsed_tree.css_first("div[class*=psbio], div.pornstar-video-results-layout") is not None:
+        return "portal_grid"
+    return None
 
 
 def extract_portal_state_videos_lexbor(source_url: str, html: str | LexborHTMLParser | dict) -> tuple[list, list]:
@@ -2059,13 +2117,28 @@ def extract_portal_state_videos_lexbor(source_url: str, html: str | LexborHTMLPa
 
     # 1. From window.initials
     v_props = []
-    for k, comp in initials.items():
-        if isinstance(comp, dict):
-            vl = comp.get("videoListProps", {}).get("videoThumbProps", []) or comp.get("videoThumbProps", [])
-            if vl and isinstance(vl, list):
-                v_props.extend(vl)
-        elif isinstance(comp, list) and ("video" in k.lower() or "thumb" in k.lower()):
-            v_props.extend(comp)
+
+    def _collect_video_thumb_props(obj: Any, depth: int = 0) -> None:
+        if depth > 4:
+            return
+        if isinstance(obj, dict):
+            vl_props = obj.get("videoListProps")
+            if isinstance(vl_props, dict):
+                vt = vl_props.get("videoThumbProps")
+                if isinstance(vt, list) and vt:
+                    v_props.extend(vt)
+            vt_direct = obj.get("videoThumbProps")
+            if isinstance(vt_direct, list) and vt_direct:
+                v_props.extend(vt_direct)
+            for key, val in obj.items():
+                if key in ("videoListProps", "videoThumbProps"):
+                    continue
+                if isinstance(val, dict):
+                    _collect_video_thumb_props(val, depth + 1)
+                elif depth == 0 and isinstance(val, list) and ("video" in str(key).lower() or "thumb" in str(key).lower()):
+                    v_props.extend(val)
+
+    _collect_video_thumb_props(initials)
 
     for vp in v_props:
         p_url = vp.get("pageURL") or vp.get("url")
@@ -2536,7 +2609,7 @@ def extract_portal_state_root_lexbor(source_url: str, html: str | LexborHTMLPars
             cover = image_url(source_url, cover_img.attributes)
 
     # 5. Handle
-    m_slug = re.search(r"/(?:pornstars|channels|creators|users)/([a-zA-Z0-9_\-]+)", source_url, re.I)
+    m_slug = re.search(r"/(?:pornstars|channels|creators|users|models)/([a-zA-Z0-9_\-]+)", source_url, re.I)
     clean_slug = (
         (initials.get("channelInfo") or {}).get("slug")
         or (m_slug.group(1) if m_slug else "")

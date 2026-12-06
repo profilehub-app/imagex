@@ -1,10 +1,10 @@
-# ⚡ IMAGEX v6.0.0
+# ⚡ IMAGEX v6.0.1
 
-![Version](https://img.shields.io/badge/version-v6.0.0-6366f1?style=for-the-badge) ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20iOS%20%26%20Android%20LAN-0ea5e9?style=for-the-badge) ![Installer](https://img.shields.io/badge/installer-IMAGEX--Setup--6.0.0.exe-10b981?style=for-the-badge)
+![Version](https://img.shields.io/badge/version-v6.0.1-6366f1?style=for-the-badge) ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20iOS%20%26%20Android%20LAN-0ea5e9?style=for-the-badge) ![Installer](https://img.shields.io/badge/installer-IMAGEX--Setup--6.0.1.exe-10b981?style=for-the-badge)
 
-**Private desktop & mobile media suite** uniting a full-featured **Music Hub**, **Unified Timeline & Profile Hub**, **Smart Shorts**, and a **native Windows installer** (`IMAGEX-Setup-6.0.0.exe`) — 100% local-first, zero subscriptions, and ready across PC and phone Wi-Fi.
+**Private desktop & mobile media suite** uniting a full-featured **Music Hub**, **Unified Timeline & Profile Hub**, **Smart Shorts**, and a **native Windows installer** (`IMAGEX-Setup-6.0.1.exe`) — 100% local-first, zero subscriptions, and ready across PC and phone Wi-Fi.
 
-🌐 **[Website & Official Installer](https://profilehub-app.github.io/imagex/)** • 📦 **[Latest GitHub Release (v6.0.0)](https://github.com/profilehub-app/imagex/releases/latest)** • 💬 **[Discord Community](https://discord.gg/mJdcBcpsd2)** • ☕ **[Support on Ko-fi](https://ko-fi.com/imagexapp)**
+🌐 **[Website & Official Installer](https://profilehub-app.github.io/imagex/)** • 📦 **[Latest GitHub Release (v6.0.1)](https://github.com/profilehub-app/imagex/releases/latest)** • 💬 **[Discord Community](https://discord.gg/mJdcBcpsd2)** • ☕ **[Support on Ko-fi](https://ko-fi.com/imagexapp)**
 
 ---
 
@@ -13,7 +13,7 @@
 | Pillar | What ships in v6.0.0 |
 | :--- | :--- |
 | **🎵 Music Hub (Complete Suite)** | Live YouTube Music & RSS Podcast discovery, full Spotify (`>100` tracks) & YouTube playlist import, smart background sync, **Dual-Deck** crossfade/gapless/LUFS/EQ engine, synced `.lrc` lyrics stage, `.m4b` audiobooks, **IMAGEX Connect** LAN handoff, Jam sessions & offline PC/iPhone persistence. |
-| **🪟 Native Windows Desktop App** | Official per-user **Inno Setup 6 installer** (`IMAGEX-Setup-6.0.0.exe`, no Admin prompt), fast `onedir` startup, user data preserved in `%LocalAppData%\IMAGEX`, `AppUserModelID` taskbar/mixer identity, `imagex://` URL protocol, System Tray mode, Windows media controls (SMTC), and silent auto-updates. |
+| **🪟 Native Windows Desktop App** | Official per-user **Inno Setup 6 installer** (`IMAGEX-Setup-6.0.1.exe`, no Admin prompt), fast `onedir` startup, user data preserved in `%LocalAppData%\IMAGEX`, `AppUserModelID` taskbar/mixer identity, `imagex://` URL protocol, System Tray mode, Windows media controls (SMTC), and silent auto-updates. |
 | **🖼️ Timeline, Profile Hub & Shorts** | Unified creator feeds, original-resolution albums & 0 MB Web Streams, Smart Shorts climax markers, iOS safe-area polish, and instant local Wi-Fi access from iPhone/Android. |
 | **🔒 Privacy-First & Transparent** | All media and playlists stay on your PC. Optional anonymous install/update/daily active count uses only a random local UUID with IP stripping (toggle anytime in **Settings**). |
 
@@ -45,7 +45,7 @@ The v6.0.0 Timeline across Windows desktop and mobile Wi-Fi with saved creators,
 
 ## Quick Install on Windows
 
-1. Download **`IMAGEX-Setup-6.0.0.exe`** from **[GitHub Releases](https://github.com/profilehub-app/imagex/releases/latest)** (or from the [website](https://profilehub-app.github.io/imagex/)).
+1. Download **`IMAGEX-Setup-6.0.1.exe`** from **[GitHub Releases](https://github.com/profilehub-app/imagex/releases/latest)** (or from the [website](https://profilehub-app.github.io/imagex/)).
 2. Run the installer — it installs cleanly per-user without Admin prompts, creates shortcuts, registers `imagex://`, and keeps your library safe across updates.
 3. Want to listen or browse from your **iPhone or Android**? Keep IMAGEX open on your PC and open `http://<YOUR_PC_IP>:8100` on the same Wi-Fi network.
 
@@ -57,12 +57,12 @@ Every release binary is compiled publicly in **[GitHub Actions](https://github.c
 
 1. **Verify GitHub SLSA Build Provenance (cryptographic proof from GitHub):**
    ```powershell
-   gh attestation verify IMAGEX-Setup-6.0.0.exe -R profilehub-app/imagex
+   gh attestation verify IMAGEX-Setup-6.0.1.exe -R profilehub-app/imagex
    ```
    Browse signed attestations anytime at **[github.com/profilehub-app/imagex/attestations](https://github.com/profilehub-app/imagex/attestations)**.
 2. **Verify `SHA256SUMS.txt` & VirusTotal before running:**
    ```powershell
-   Get-FileHash IMAGEX-Setup-6.0.0.exe -Algorithm SHA256
+   Get-FileHash IMAGEX-Setup-6.0.1.exe -Algorithm SHA256
    ```
    Compare the output hash against `SHA256SUMS.txt` attached to the GitHub Release, or paste the hash into **[VirusTotal](https://www.virustotal.com/gui/home/search)** to inspect 70+ antivirus engines.
 3. **Or run directly from auditable Python source (zero prebuilt binaries):**
@@ -73,10 +73,16 @@ Every release binary is compiled publicly in **[GitHub Actions](https://github.c
 
 ---
 
+## What's new in v6.0.1
+
+- **Auto-Update Relaunch & Faster Startup Check:** Silent installer updates (`IMAGEX-Setup-6.0.1.exe`) now reopen IMAGEX automatically when finished, and startup update discovery runs `2.5s` after boot with a 2-minute no-update cache.
+- **Automated CI Releases & 1-Click Security Verification:** Every tag release now attaches the Inno Setup installer, `SHA256SUMS.txt`, SLSA Build Provenance Attestations, and 1-click VirusTotal links automatically.
+- **Playback, Profile Hub & Music Hub Fixes:** Improved video playback diagnostics and universal player recovery, hardened Profile Hub workers/manifests/video portals, and refined Music Hub LAN/export context. [Read the bilingual v6.0.1 release notes](docs/release-notes-v6.0.1.md).
+
 ## What's new in v6.0.0
 
 - **Complete Music Hub (Phases 1–14):** Live YouTube Music & RSS Podcast discovery, full Spotify (`>100` tracks) & local playlist import, background delta auto-sync, Dual-Deck audio engine (crossfade, gapless, LUFS, EQ), synced lyrics, IMAGEX Connect LAN remote/handoff, collaborative playlists & Jam sessions, and offline iPhone persistence.
-- **Native Windows Installer & Desktop Identity:** Switched from ephemeral single-file unpacking to `onedir` + `IMAGEX-Setup-6.0.0.exe`, separated binaries from `%LocalAppData%\IMAGEX` user data, added `AppUserModelID`, PE version metadata, `imagex://` protocol launch, and silent installer auto-updates.
+- **Native Windows Installer & Desktop Identity:** Switched from ephemeral single-file unpacking to `onedir` + `IMAGEX-Setup-6.0.1.exe`, separated binaries from `%LocalAppData%\IMAGEX` user data, added `AppUserModelID`, PE version metadata, `imagex://` protocol launch, and silent installer auto-updates.
 - **Timeline & iOS Polish:** Full iOS notch/home-indicator safe areas, preserved originals for offline gallery uploads, and direct profile/link source integration.
 - **Anonymous Usage Count (Privacy-First):** Optional anonymous install/update/daily count via PostHog (`app_installed`, `app_updated`, `app_active`) with zero personal data or IP storage.
 

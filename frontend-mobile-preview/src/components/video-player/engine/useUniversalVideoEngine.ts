@@ -871,7 +871,15 @@ export function useUniversalVideoEngine(
                   )}&referer=${encodeURIComponent(canonicalReferer || '')}${cacheBust}`,
                   { signal: controller.signal }
                 );
-                if (!res.ok) return { diagnostic: { stage: 'resolution', code: 'request_failed', httpStatus: res.status } };
+                if (!res.ok) {
+                  if (res.status === 403 && (res.headers?.get?.('content-type') || '').includes('text/plain')) {
+                    const bodyText = await res.text().catch(() => '');
+                    if (bodyText.toLowerCase().includes('cloudflare')) {
+                      return { diagnostic: { stage: 'resolution', code: 'session_expired' } };
+                    }
+                  }
+                  return { diagnostic: { stage: 'resolution', code: 'request_failed', httpStatus: res.status } };
+                }
                 try {
                   return await res.json();
                 } catch {
@@ -892,7 +900,12 @@ export function useUniversalVideoEngine(
           const mHls = typeof rawMaster === 'string' && rawMaster ? rawMaster : undefined;
           const progressiveStream = typeof data.progressive_stream_url === 'string' && data.progressive_stream_url
             ? data.progressive_stream_url : undefined;
-          return { qualities: norm, masterHls: mHls, progressiveStream, diagnostic: parsePlaybackDiagnostic(data.diagnostic) };
+          const parsedDiagnostic = parsePlaybackDiagnostic(data.diagnostic) || (
+            !norm.length && !mHls && !progressiveStream
+              ? { stage: 'resolution' as const, code: (data.is_hls ? 'hls_error' : (data.error ? 'extraction_failed' : 'no_formats')) as 'hls_error' | 'extraction_failed' | 'no_formats' }
+              : null
+          );
+          return { qualities: norm, masterHls: mHls, progressiveStream, diagnostic: parsedDiagnostic };
         },
         onApply: (resolved) => {
           if (resolved.qualities.length > 0 || resolved.masterHls || resolved.progressiveStream) {

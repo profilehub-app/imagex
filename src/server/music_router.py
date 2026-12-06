@@ -221,7 +221,7 @@ def create_music_router(
     export_slot = BoundedSemaphore(1)
     pairing_lock = Lock()
     pairing_file = data / "lan-pairing-token"
-    unpaired_lan_file = data / "allow-unpaired-lan"
+    require_lan_pairing_file = data / "require-lan-pairing"
 
     def configured_lan_token() -> str:
         token = os.getenv("IMAGEX_MUSIC_LAN_TOKEN")
@@ -234,7 +234,7 @@ def create_music_router(
         return token if len(token) >= _MIN_LAN_TOKEN_LEN else ""
 
     def lan_requires_pairing() -> bool:
-        return not desktop_host or not unpaired_lan_file.is_file()
+        return not desktop_host or require_lan_pairing_file.is_file()
 
     def provided_lan_token(request: Request) -> str:
         return (request.headers.get("x-imagex-music-token") or request.cookies.get(_LAN_COOKIE) or "").strip()
@@ -431,10 +431,10 @@ def create_music_router(
         with pairing_lock:
             try:
                 if policy.requires_pairing:
-                    unpaired_lan_file.unlink(missing_ok=True)
-                else:
                     data.mkdir(parents=True, exist_ok=True)
-                    unpaired_lan_file.touch()
+                    require_lan_pairing_file.touch()
+                else:
+                    require_lan_pairing_file.unlink(missing_ok=True)
             except OSError:
                 raise HTTPException(503, "lan_settings_unavailable", headers=_HEADERS) from None
         return JSONResponse(policy.model_dump(), headers=_HEADERS)

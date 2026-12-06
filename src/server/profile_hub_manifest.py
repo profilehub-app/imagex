@@ -20,6 +20,7 @@ if __package__:
         parse_portal_video_cards,
     )
     from .profile_hub_workers import (
+        detect_structural_profile_platform,
         extract_portal_grid_albums_lexbor,
         extract_portal_grid_playlists_lexbor,
         extract_portal_grid_root_lexbor,
@@ -62,6 +63,7 @@ else:
         parse_portal_video_cards,
     )
     from src.server.profile_hub_workers import (
+        detect_structural_profile_platform,
         extract_portal_grid_albums_lexbor,
         extract_portal_grid_playlists_lexbor,
         extract_portal_grid_root_lexbor,
@@ -478,8 +480,8 @@ def assemble_video_portal_profile(
 
     slug_tail = urlsplit(source_url).path.strip("/").rsplit("/", 1)[-1] or desc.id
     name = (root_meta.get("name") or slug_tail).strip()
-    avatar = root_meta.get("avatarUrl") or (canon_videos[0].get("thumbnailUrl") if canon_videos else "") or ""
-    banner = root_meta.get("bannerUrl") or (canon_videos[0].get("thumbnailUrl") if canon_videos else "") or ""
+    avatar = root_meta.get("avatarUrl") or ""
+    banner = root_meta.get("bannerUrl") or ""
     bio = (root_meta.get("bio") or "").strip()
     entity_kind = root_meta.get("entityKind") or "creator"
     portal_info = dict(root_meta.get("portalInfo") or {})
@@ -621,27 +623,34 @@ def parse_profile_page(
         root_tree = None
     else:
         converted = _to_lexbor_or_str(html)
-        root_tree = converted if isinstance(converted, LexborHTMLParser) else LexborHTMLParser(converted)
+        root_tree = converted if isinstance(converted, LexborHTMLParser) else LexborHTMLParser(converted if isinstance(converted, str) else "")
+        html_str = html if isinstance(html, str) else (root_tree.html or "")
         netloc = urlsplit(source_url).netloc.lower()
         is_youtube = is_youtube_channel_url(source_url) or (
-            is_youtube_host(source_url) and "ytInitialData" in (html if isinstance(html, str) else "")
+            is_youtube_host(source_url) and "ytInitialData" in html_str
         )
         is_portal_tube = not is_youtube and (
             is_portal_tube_profile_url(source_url)
             or is_portal_tube_host(source_url)
-            or (root_tree.css_first("li.videoBox, .pornstarName, #getAvatar") is not None)
         )
         is_portal_state = not is_youtube and not is_portal_tube and (
             is_portal_state_profile_url(source_url)
             or is_portal_state_host(source_url)
-            or (root_tree.css_first(".landing-info, .channel-header, .video-thumb, [data-video-id]") is not None and "portal_state" in (html if isinstance(html, str) else ""))
         )
         is_portal_grid = not is_youtube and not is_portal_tube and not is_portal_state and (
             native_adapter_matches("portal_grid", source_url)
             or "portal_grid" in netloc
-            or root_tree.css_first("div[class*=psbio]") is not None
-            or root_tree.css_first("div.pornstar-video-results-layout") is not None
         )
+        if not (is_youtube or is_portal_tube or is_portal_state or is_portal_grid):
+            vp_probe = find_connector_for_url(source_url)
+            if not isinstance(vp_probe, VideoPortalDescriptor) or not (vp_probe.profile or {}):
+                structural = detect_structural_profile_platform(html_str, root_tree)
+                if structural == "portal_state":
+                    is_portal_state = True
+                elif structural == "portal_tube":
+                    is_portal_tube = True
+                elif structural == "portal_grid":
+                    is_portal_grid = True
         root_info = None
 
     if not is_youtube and not is_portal_tube and not is_portal_state and not is_portal_grid:

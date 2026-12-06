@@ -598,7 +598,15 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
             canonicalReferer || ''
           )}${force ? `&_t=${Date.now()}` : ''}`, { signal: controller.signal }
         );
-        if (!res.ok) return { qualities: [], diagnostic: { stage: 'resolution', code: 'request_failed', httpStatus: res.status } };
+        if (!res.ok) {
+          if (res.status === 403 && (res.headers?.get?.('content-type') || '').includes('text/plain')) {
+            const bodyText = await res.text().catch(() => '');
+            if (bodyText.toLowerCase().includes('cloudflare')) {
+              return { qualities: [], diagnostic: { stage: 'resolution', code: 'session_expired' } };
+            }
+          }
+          return { qualities: [], diagnostic: { stage: 'resolution', code: 'request_failed', httpStatus: res.status } };
+        }
         let data: any;
         try {
           data = await res.json();
@@ -632,7 +640,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
           masterHlsUrl: mHls,
           videoUrl: norm[0]?.streamUrl || mHls || progressiveStream || post.videoUrl,
         });
-        return { qualities: norm, masterHls: mHls, progressiveStream, diagnostic: parsePlaybackDiagnostic(data?.diagnostic) || (!norm.length && !mHls && !progressiveStream ? { stage: 'resolution', code: data?.error || data?.is_hls ? 'unknown' : 'no_formats' } : null) };
+        return { qualities: norm, masterHls: mHls, progressiveStream, diagnostic: parsePlaybackDiagnostic(data?.diagnostic) || (!norm.length && !mHls && !progressiveStream ? { stage: 'resolution', code: data?.is_hls ? 'hls_error' : (data?.error ? 'extraction_failed' : 'no_formats') } : null) };
       } catch {
         return controller.signal.aborted ? null : { qualities: [], diagnostic: { stage: 'resolution', code: 'network_error' } };
       } finally {

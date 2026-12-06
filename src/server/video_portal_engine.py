@@ -409,12 +409,48 @@ def _pick_image_url(root_node, selector: str, attrs: list[str], base_url: str, d
     img = root_node.css_first(selector) if selector else root_node
     if img is None:
         return ""
-    for attr in attrs:
+
+    from .profile_hub_avatar_extractors import _pick_best_srcset_candidate
+
+    attr_candidates = list(attrs)
+    for extra_attr in ("data-thumb", "data-poster"):
+        if extra_attr not in attr_candidates:
+            attr_candidates.append(extra_attr)
+
+    for attr in attr_candidates:
         raw = img.attributes.get(attr)
         if isinstance(raw, str) and raw.strip():
             resolved = _abs_url(raw.strip(), base_url)
             if resolved and not _is_placeholder(resolved, desc):
                 return resolved
+
+    for srcset_attr in ("data-srcset", "srcset"):
+        raw_srcset = img.attributes.get(srcset_attr)
+        if isinstance(raw_srcset, str) and raw_srcset.strip():
+            for cand in _pick_best_srcset_candidate(raw_srcset):
+                resolved = _abs_url(cand, base_url)
+                if resolved and not _is_placeholder(resolved, desc):
+                    return resolved
+
+    source_nodes = []
+    if img.parent is not None and (img.parent.tag or "").lower() == "picture":
+        source_nodes.extend(img.parent.css("source"))
+    if root_node is not img:
+        source_nodes.extend(root_node.css("picture source"))
+    for src_node in source_nodes:
+        for srcset_attr in ("data-srcset", "srcset"):
+            raw_srcset = src_node.attributes.get(srcset_attr)
+            if isinstance(raw_srcset, str) and raw_srcset.strip():
+                for cand in _pick_best_srcset_candidate(raw_srcset):
+                    resolved = _abs_url(cand, base_url)
+                    if resolved and not _is_placeholder(resolved, desc):
+                        return resolved
+        for attr in ("data-src", "src"):
+            raw = src_node.attributes.get(attr)
+            if isinstance(raw, str) and raw.strip():
+                resolved = _abs_url(raw.strip(), base_url)
+                if resolved and not _is_placeholder(resolved, desc):
+                    return resolved
     return ""
 
 
@@ -789,12 +825,19 @@ def parse_portal_profile_root(html: str, final_url: str, desc: VideoPortalDescri
         if cand_av and not _is_profile_image_placeholder(cand_av, desc):
             avatar_url = cand_av
     if not avatar_url:
+        configured_avatar_sels = prof.get("avatarSelectors") or [".portal-avatar img"]
         avatar_url = _first_selector_image(
             parser,
-            prof.get("avatarSelectors") or [".portal-avatar img", "meta[property='og:image']"],
+            configured_avatar_sels,
             final_url,
             desc,
         )
+    if not avatar_url:
+        from .profile_hub_avatar_extractors import extract_structured_profile_avatar
+
+        cand_av, _ = extract_structured_profile_avatar(html or parser, final_url)
+        if cand_av and not _is_profile_image_placeholder(cand_av, desc):
+            avatar_url = cand_av
 
     banner_url = _first_selector_image(
         parser,

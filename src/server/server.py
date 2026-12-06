@@ -1344,7 +1344,7 @@ def _infer_extension_from_magic_or_mime(raw_bytes: bytes = b"", content_type: st
     return ".jpg" 
 
 
-APP_VERSION = "6.0.0"
+APP_VERSION = "6.0.1"
 
 
 @app.get("/api/health")
@@ -3155,6 +3155,32 @@ def _extract_video_info_from_url_or_albums(stream_url: str, referer: Optional[st
 
 
 async def _re_resolve_video_stream(target_page: str, target_height: Optional[int] = None):
+    """Coalesce concurrent re-resolutions for the same target page and height."""
+    safety = get_content_safety_service()
+    safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
+    inflight_map = globals().get("_reresolve_inflight")
+    cache_key = (target_page, target_height)
+    if isinstance(inflight_map, dict):
+        existing = inflight_map.get(cache_key)
+        if existing is not None and not existing.done():
+            res = await asyncio.shield(existing)
+            safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
+            return res
+        task = asyncio.create_task(_re_resolve_video_stream_impl(target_page, target_height))
+        inflight_map[cache_key] = task
+
+        def _cleanup_reresolve(_t_done):
+            if inflight_map.get(cache_key) is task:
+                inflight_map.pop(cache_key, None)
+            if not _t_done.cancelled():
+                _t_done.exception()
+
+        task.add_done_callback(_cleanup_reresolve)
+        return await asyncio.shield(task)
+    return await _re_resolve_video_stream_impl(target_page, target_height)
+
+
+async def _re_resolve_video_stream_impl(target_page: str, target_height: Optional[int] = None):
     """
     Re-extracts fresh stream URLs via yt-dlp for target_page, updates domain cookies,
     and returns (fresh_stream_url, all_formats_info).
@@ -3177,9 +3203,9 @@ async def _re_resolve_video_stream(target_page: str, target_height: Optional[int
         "no_warnings": True,
         "skip_download": True,
         "http_headers": hdrs,
-        "socket_timeout": 6.0,
-        "retries": 3,
-        "extractor_retries": 3,
+        "socket_timeout": 10.0,
+        "retries": 2,
+        "extractor_retries": 2,
     }
     is_yt = "youtube.com" in target_page.lower() or "youtu.be" in target_page.lower()
     extracted_cookies = {}
@@ -3193,7 +3219,13 @@ async def _re_resolve_video_stream(target_page: str, target_height: Optional[int
             return inf
 
     try:
-        info = normalize_ytdlp_video_info(await asyncio.to_thread(_extract), target_page)
+        sem_fn = globals().get("_get_stream_extract_semaphore")
+        if callable(sem_fn):
+            async with sem_fn():
+                raw_info = await asyncio.to_thread(_extract)
+        else:
+            raw_info = await asyncio.to_thread(_extract)
+        info = normalize_ytdlp_video_info(raw_info, target_page)
         safety.assert_ytdlp_info_allowed(info or {}, url=target_page)
     except SafeModeBlockedError:
         raise
@@ -3750,6 +3782,22 @@ async def proxy_video_stream(
 
 
 _qualities_cache: dict[str, tuple[float, dict]] = {}
+_qualities_inflight: dict[str, asyncio.Task] = {}
+_reresolve_inflight: dict[tuple[str, Optional[int]], asyncio.Task] = {}
+_stream_extract_semaphores: dict[int, asyncio.Semaphore] = {}
+
+
+def _get_stream_extract_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    loop_id = id(loop)
+    sem = _stream_extract_semaphores.get(loop_id)
+    if sem is None:
+        sem = asyncio.Semaphore(4)
+        _stream_extract_semaphores[loop_id] = sem
+        if len(_stream_extract_semaphores) > 32:
+            for old_key in list(_stream_extract_semaphores.keys())[:-16]:
+                _stream_extract_semaphores.pop(old_key, None)
+    return sem
 
 
 async def _resolve_video_portal_stream_fallback(target_page: str) -> dict | None:
@@ -3835,21 +3883,28 @@ async def get_video_stream_qualities(
     if referer:
         safety.assert_url_allowed(referer, allow_safe_asset_rescue=True)
 
-    # If stream is already HLS, Hls.js in the browser inspects the master playlist levels directly
-    is_hls = ".m3u8" in clean_url.lower() or "/hls/" in clean_url.lower() or (referer and (".m3u8" in referer.lower() or "/hls/" in referer.lower()))
-    if is_hls:
+    def _is_hls_url(u: Optional[str]) -> bool:
+        if not u:
+            return False
+        low = u.lower()
+        return ".m3u8" in low or "/hls/" in low
+
+    target_page, deduced_height, _, _ = _extract_video_info_from_url_or_albums(clean_url, referer)
+    if not target_page:
+        if referer and (referer.startswith("http://") or referer.startswith("https://")) and not _is_hls_url(referer):
+            target_page = referer
+        elif clean_url.startswith("http://") or clean_url.startswith("https://"):
+            target_page = clean_url
+
+    # If stream is already HLS without a non-HLS source page to re-extract from,
+    # Hls.js in the browser inspects the master playlist levels directly.
+    is_hls_input = _is_hls_url(clean_url) or _is_hls_url(referer)
+    if is_hls_input and (not target_page or _is_hls_url(target_page)):
         return Response(
             content=json.dumps({"is_hls": True, "qualities": [], "current_height": None}),
             media_type="application/json",
             headers=cors_headers,
         )
-
-    target_page, deduced_height, _, _ = _extract_video_info_from_url_or_albums(clean_url, referer)
-    if not target_page:
-        if referer and (referer.startswith("http://") or referer.startswith("https://")):
-            target_page = referer
-        elif clean_url.startswith("http://") or clean_url.startswith("https://"):
-            target_page = clean_url
 
     if not target_page:
         return Response(
@@ -3880,6 +3935,27 @@ async def get_video_stream_qualities(
         for k in expired_keys:
             _qualities_cache.pop(k, None)
 
+    inflight_map = globals().get("_qualities_inflight")
+    inflight_key = f"{cache_key}|force={int(force_refresh)}"
+    own_future = None
+    if isinstance(inflight_map, dict):
+        existing_future = inflight_map.get(inflight_key)
+        if existing_future is not None and not existing_future.done():
+            try:
+                shared_payload = await asyncio.shield(existing_future)
+            except Exception:
+                shared_payload = None
+            if isinstance(shared_payload, dict):
+                safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
+                return Response(
+                    content=json.dumps(shared_payload),
+                    media_type="application/json",
+                    headers=cors_headers,
+                )
+        own_future = asyncio.get_running_loop().create_future()
+        inflight_map[inflight_key] = own_future
+
+    response_payload = None
     try:
         import yt_dlp
         raw_hdrs = _get_video_download_headers(target_page, target_page)
@@ -3892,9 +3968,9 @@ async def get_video_stream_qualities(
             "quiet": True,
             "no_warnings": True,
             "skip_download": True,
-            "socket_timeout": 6.0,
-            "retries": 3,
-            "extractor_retries": 3,
+            "socket_timeout": 10.0,
+            "retries": 2,
+            "extractor_retries": 2,
             "http_headers": hdrs,
         }
         is_yt = "youtube.com" in target_page.lower() or "youtu.be" in target_page.lower()
@@ -3905,7 +3981,13 @@ async def get_video_stream_qualities(
                     load_cookie_string_into_cookiejar(ydl.cookiejar, cookie_str, target_page)
                 return ydl.extract_info(target_page, download=False)
 
-        info = normalize_ytdlp_video_info(await asyncio.to_thread(_extract), target_page)
+        sem_fn = globals().get("_get_stream_extract_semaphore")
+        if callable(sem_fn):
+            async with sem_fn():
+                raw_info = await asyncio.to_thread(_extract)
+        else:
+            raw_info = await asyncio.to_thread(_extract)
+        info = normalize_ytdlp_video_info(raw_info, target_page)
         safety.assert_ytdlp_info_allowed(info or {}, url=target_page)
         formats = [f for f in info.get("formats", []) if f.get("url") or f.get("manifest_url")]
 
@@ -4082,10 +4164,14 @@ async def get_video_stream_qualities(
             portal_fallback = await _resolve_video_portal_stream_fallback(target_page)
             if portal_fallback is not None:
                 _qualities_cache[cache_key] = (now, portal_fallback)
-                return Response(content=json.dumps(portal_fallback), media_type="application/json", headers=cors_headers)
-            result["diagnostic"] = {"stage": "resolution", "code": "no_formats"}
-        _qualities_cache[cache_key] = (now, result)
-        return Response(content=json.dumps(result), media_type="application/json", headers=cors_headers)
+                response_payload = portal_fallback
+            else:
+                result["diagnostic"] = {"stage": "resolution", "code": "no_formats"}
+                _qualities_cache[cache_key] = (now, result)
+                response_payload = result
+        else:
+            _qualities_cache[cache_key] = (now, result)
+            response_payload = result
     except SafeModeBlockedError:
         # An explicit policy veto must never be treated as an extraction failure.
         raise
@@ -4095,10 +4181,10 @@ async def get_video_stream_qualities(
                 portal_fallback = await _resolve_video_portal_stream_fallback(target_page)
                 if portal_fallback is not None:
                     _qualities_cache[cache_key] = (now, portal_fallback)
-                    return Response(content=json.dumps(portal_fallback), media_type="application/json", headers=cors_headers)
+                    response_payload = portal_fallback
             except Exception:
                 pass
-        if target_page and ("/shorts/" in target_page or "/videos/" in target_page):
+        if response_payload is None and target_page and ("/shorts/" in target_page or "/videos/" in target_page):
             try:
                 import ssl
                 import certifi
@@ -4140,19 +4226,32 @@ async def get_video_stream_qualities(
                                 "current_height": q_list[0]["height"] if q_list else None,
                             }
                             _qualities_cache[cache_key] = (now, res)
-                            return Response(content=json.dumps(res), media_type="application/json", headers=cors_headers)
+                            response_payload = res
             except Exception:
                 pass
-        logger.warning(f"Could not extract video qualities for {target_page}: {exc}")
-        from src.server.video_playback_diagnostics import resolution_failure
-        err_res = {"is_hls": False, "target_page": target_page, "qualities": [], "current_height": deduced_height,
-                   "error": str(exc), "diagnostic": resolution_failure(exc)}
-        # Never cache transient extraction errors so immediate retries recover cleanly.
-        return Response(
-            content=json.dumps(err_res),
-            media_type="application/json",
-            headers=cors_headers,
-        )
+        if response_payload is None:
+            logger.warning(f"Could not extract video qualities for {target_page}: {exc}")
+            from src.server.video_playback_diagnostics import resolution_failure
+            # Never cache transient extraction errors so immediate retries recover cleanly.
+            response_payload = {
+                "is_hls": False,
+                "target_page": target_page,
+                "qualities": [],
+                "current_height": deduced_height,
+                "error": str(exc),
+                "diagnostic": resolution_failure(exc),
+            }
+    finally:
+        if isinstance(inflight_map, dict) and inflight_map.get(inflight_key) is own_future:
+            inflight_map.pop(inflight_key, None)
+        if own_future is not None and not own_future.done():
+            own_future.set_result(response_payload)
+
+    return Response(
+        content=json.dumps(response_payload),
+        media_type="application/json",
+        headers=cors_headers,
+    )
 
 
 @app.get("/api/models")
