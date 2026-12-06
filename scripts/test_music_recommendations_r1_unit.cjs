@@ -28,6 +28,18 @@ new Function('exports', 'module', compiled)(mod.exports, mod);
 
 const { buildTasteAffinity, rankMusicRecommendations } = mod.exports;
 
+const homeSrc = fs.readFileSync(path.join(root, 'frontend-mobile-preview/src/services/musicHome.ts'), 'utf8');
+const homeCompiled = ts.transpileModule(homeSrc, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText;
+const homeModule = { exports: {} };
+new Function('exports', 'require', homeCompiled)(homeModule.exports, (id) => {
+  if (id === '../types/musicCatalog') return { refKey: (ref) => `${ref.provider}:${ref.kind}:${ref.id}` };
+  if (id === './musicApi') return { getCoverUrl: (coverId) => `/api/music/metadata/covers/${coverId}` };
+  throw new Error(`Unexpected dependency ${id}`);
+});
+const { localSongFromRecording, selectMusicRediscovery } = homeModule.exports;
+
 const NOW = Date.UTC(2026, 11, 2, 12, 0, 0);
 const DAY = 86_400_000;
 
@@ -138,6 +150,49 @@ const coldRanked = rankMusicRecommendations(fixture, {
 });
 assert.equal(coldRanked.length, 5);
 assert.equal(coldRanked[0].candidate.genres[0], 'Jazz');
+
+const libraryOnly = { ...makeCandidate(90, 'Local Artist', '', null), fromLibrary: true };
+const unplayable = makeCandidate(91, 'Local Artist', '', null);
+unplayable.song.can_stream = false;
+assert.deepEqual(rankMusicRecommendations([libraryOnly, unplayable], { events: [] })
+  .map(({ candidate, reasonKey }) => [candidate.id, reasonKey]), [['rec_90', 'library_pick']]);
+
+const localRecording = (id) => ({
+  recording_id: id,
+  track_id: `track-${id}`,
+  title: id,
+  track_artists: ['Shared Artist'],
+  featuring_artists: [],
+  version_tag: null,
+  source_ref: { provider: 'youtube', external_id: `yt-${id}` },
+  duration_ms: 210000,
+});
+const recordings = Object.fromEntries(['old', 'replayed', 'hidden', 'less', 'exactly30', 'offline']
+  .map((id) => [id, localRecording(id)]));
+const likedTracks = Object.fromEntries(Object.keys(recordings).map((id) => [id, {
+  recording_id: id,
+  liked_at: NOW - (id === 'exactly30' ? 30 : 45) * DAY,
+  release_id: id === 'old' ? 'unrelated' : null,
+}]));
+const offlineIndex = { offline: { recording_id: 'offline' } };
+const releases = { unrelated: { release_id: 'unrelated', tracks: [{ recording_id: 'elsewhere' }] } };
+const rediscoveryInput = {
+  recordings, likedTracks, releases, offlineIndex,
+  listeningHistory: [{ kind: 'song', recording_id: null, entity_key: 'youtube_music:song:yt-replayed', last_played_at: NOW - DAY }],
+};
+const rediscoveryFeedback = {
+  'device:song:hidden': { action: 'hide' },
+  'youtube_music:song:yt-less': { action: 'show_less' },
+};
+const rediscoveryOptions = { feedback: rediscoveryFeedback, offlineOnly: false, nowMs: NOW };
+const rediscovery = selectMusicRediscovery(rediscoveryInput, rediscoveryOptions);
+assert.deepEqual(rediscovery.map(({ title }) => title), ['offline', 'old', 'less']);
+assert.equal(rediscovery.find(({ title }) => title === 'old').album, null, 'Unrelated artist release must not become a track destination');
+assert.deepEqual(selectMusicRediscovery(rediscoveryInput, { ...rediscoveryOptions, offlineOnly: true }).map(({ title }) => title), ['offline']);
+assert.deepEqual(selectMusicRediscovery(rediscoveryInput, {
+  ...rediscoveryOptions, excludedRefs: new Set(['youtube_music:song:yt-old']),
+}).map(({ title }) => title), ['offline', 'less']);
+assert.equal(localSongFromRecording(recordings.old, undefined, undefined).art, null, 'A track without artwork uses the UI fallback');
 
 // 4. Performance Gate: p95 < 100ms for 500 candidates (Plano 2 §8 R1)
 const bigPool = Array.from({ length: 500 }, (_, i) =>

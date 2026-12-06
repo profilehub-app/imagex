@@ -20,9 +20,11 @@ export interface MusicRecommendationShelfProps {
     showLess: string;
     hide: string;
     play: string;
+    showAll: string;
     reasons: Record<R1ReasonKey, string>;
   };
   onOpenSong: (song: Song) => void;
+  onShowAll: () => void;
   onPlaySong: (song: Song, queue: Song[]) => void;
   onFeedback: (entityKey: string, action: 'show_less' | 'hide') => void;
 }
@@ -33,6 +35,7 @@ export const MusicRecommendationShelf: React.FC<MusicRecommendationShelfProps> =
   items,
   labels,
   onOpenSong,
+  onShowAll,
   onPlaySong,
   onFeedback,
 }) => {
@@ -42,13 +45,22 @@ export const MusicRecommendationShelf: React.FC<MusicRecommendationShelfProps> =
 
   return (
     <section className="space-y-3">
-      <div>
-        {eyebrow && (
-          <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--tl-text-secondary,#94a3b8)]">
-            {eyebrow}
-          </p>
-        )}
-        <h2 className="text-xl font-bold text-[var(--tl-text-primary,#f1f5f9)]">{title}</h2>
+      <div className="flex items-end justify-between gap-3">
+        <div className="min-w-0">
+          {eyebrow && (
+            <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--tl-text-secondary,#94a3b8)]">
+              {eyebrow}
+            </p>
+          )}
+          <h2 className="text-xl font-bold text-[var(--tl-text-primary,#f1f5f9)]">{title}</h2>
+        </div>
+        <button
+          type="button"
+          onClick={onShowAll}
+          className="music-tier1 h-9 shrink-0 inline-flex items-center justify-center leading-tight px-3 rounded-full text-xs font-semibold text-[var(--tl-text-secondary,#94a3b8)] border border-[var(--tl-border-strong,rgba(148,163,184,0.18))] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
+        >
+          {labels.showAll}
+        </button>
       </div>
 
       <div className="flex gap-3 overflow-x-auto pb-2 snap-x snap-mandatory no-scrollbar">

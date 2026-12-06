@@ -77,6 +77,7 @@ import {
 } from '../services/musicOfflineDb';
 import type { SavedCatalogPlaylist } from '../services/musicApi';
 import { getCoverUrl } from '../services/musicApi';
+import { recordMusicListeningEvent } from '../services/musicListeningEvents';
 import { mergeReleaseEdition, recoverReleaseTracksFromOffline } from '../services/musicReleaseMerge';
 import { useMusicPreferencesStore } from './useMusicPreferencesStore';
 import { useMusicPlayerStore, withFreshEntryId } from './useMusicPlayerStore';
@@ -525,6 +526,12 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
       }
       return { likedTracks: next };
     });
+    void recordMusicListeningEvent({
+      localEntityId: recording.recording_id,
+      artistNames: recording.track_artists,
+      kind: liked ? 'like' : 'unlike',
+      context: 'library',
+    });
     return liked;
   },
 
@@ -564,6 +571,13 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     set((s) => ({
       playlists: s.playlists.map((p) => (p.playlist_id === playlistId ? updated : p)),
     }));
+    const recording = get().recordings[recordingId];
+    if (recording) void recordMusicListeningEvent({
+      localEntityId: recordingId,
+      artistNames: recording.track_artists,
+      kind: 'add_to_playlist',
+      context: 'library',
+    });
   },
 
   bulkImportPlaylistTracks: async (playlistId, recordingsToUpsert, orderedRefs) => {
@@ -834,6 +848,12 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
       else delete next[record.album_key];
       return { savedAlbums: next };
     });
+    if (saved) void recordMusicListeningEvent({
+      localEntityId: record.album_key,
+      artistNames: [record.artist_display],
+      kind: 'save_album',
+      context: 'library',
+    });
     return saved;
   },
 
@@ -844,6 +864,12 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
       if (followed) next[record.artist_key] = record;
       else delete next[record.artist_key];
       return { savedArtists: next };
+    });
+    if (followed) void recordMusicListeningEvent({
+      localEntityId: record.artist_key,
+      artistNames: [record.name],
+      kind: 'follow_artist',
+      context: 'library',
     });
     return followed;
   },
@@ -931,6 +957,7 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
   clearHistoryAndEvents: async () => {
     await clearListeningHistoryAndEvents();
     set({ listeningHistory: [] });
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event('imagex:music-listening-event'));
   },
 
   upsertPodcastShowLocal: async (show) => {

@@ -24,6 +24,8 @@ export type R1ReasonKey =
   | 'because_you_listen_genre'
   | 'related_to_library'
   | 'new_discovery'
+  | 'library_pick'
+  | 'catalog_pick'
   | 'editorial_pick';
 
 export interface R1Candidate {
@@ -35,6 +37,8 @@ export interface R1Candidate {
   genres: string[];
   releaseId: string | null;
   explicit: boolean | null;
+  fromLibrary?: boolean;
+  fromCatalogSearch?: boolean;
   editorialRankIndex?: number;
   editorialTotal?: number;
   seedProximityRank?: number;
@@ -205,7 +209,7 @@ export function rankMusicRecommendations(
 
   for (let i = 0; i < candidates.length; i += 1) {
     const cand = candidates[i];
-    if (cand.kind !== 'song' || !cand.song.available) continue;
+    if (cand.kind !== 'song' || !cand.song.available || !cand.song.can_stream) continue;
     if (seenRefs.has(cand.refKey)) continue;
     seenRefs.add(cand.refKey);
 
@@ -285,7 +289,7 @@ export function rankMusicRecommendations(
     }
 
     // Derive honest real reason from strongest positive signal
-    let reasonKey: R1ReasonKey = 'editorial_pick';
+    let reasonKey: R1ReasonKey = cand.fromLibrary ? 'library_pick' : cand.fromCatalogSearch ? 'catalog_pick' : 'editorial_pick';
     let reasonParam: string | null = null;
     if (bestArtistScore >= 0.15 && bestArtistLabel) {
       reasonKey = 'because_you_like_artist';
@@ -326,6 +330,9 @@ export function rankMusicRecommendations(
   if (hasPersonalSignals) {
     for (const item of scored) {
       if (discoveryPicks.length >= 2) break;
+      const { candidate } = item;
+      const feedbackAction = (feedback[candidate.refKey] || feedback[candidate.id])?.action;
+      if (feedbackAction === 'show_less' || listened.has(candidate.id) || listened.has(candidate.refKey)) continue;
       const pa = primaryArtist(item);
       if (!knownArtists.has(pa) && !discoveryArtists.has(pa)) {
         discoveryArtists.add(pa);

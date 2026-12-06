@@ -5,7 +5,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
-import { isSong, type Item, type Song } from '../../../../types/musicCatalog';
+import { isSong, type Item, type Shelf, type Song } from '../../../../types/musicCatalog';
 import type { MusicRouteState } from '../../../../types/musicHub';
 import { useAppStore } from '../../../../store/useAppStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
@@ -19,9 +19,12 @@ export interface MusicCollectionProps {
   provider?: string;
   scope?: 'remote' | 'device';
   collectionId: string;
+  generatedShelf?: Shelf;
+  generatedTitle?: string;
   onNavigate: (next: MusicRouteState) => void;
   onBack: () => void;
-  onPlaySong: (song: Song) => void;
+  onPlaySong: (song: Song, queue?: Song[]) => void;
+  onOpenSong?: (song: Song) => void;
   onLanAuthRequired?: () => void;
 }
 
@@ -50,9 +53,12 @@ export const MusicCollection: React.FC<MusicCollectionProps> = ({
   provider = 'youtube_music',
   scope = 'remote',
   collectionId,
+  generatedShelf,
+  generatedTitle,
   onNavigate,
   onBack,
   onPlaySong,
+  onOpenSong = onPlaySong,
   onLanAuthRequired,
 }) => {
   const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
@@ -68,7 +74,8 @@ export const MusicCollection: React.FC<MusicCollectionProps> = ({
 
   useEffect(() => {
     setTitle(humanizeCollectionId(collectionId, language));
-    if (scope === 'device' && !collectionId.startsWith('local_')) {
+    if (generatedTitle) return;
+    if (scope === 'device') {
       const home = composeMusicHome({
         locale: language,
         listeningHistory: store.listeningHistory,
@@ -79,6 +86,7 @@ export const MusicCollection: React.FC<MusicCollectionProps> = ({
         offlineIndex: store.offlineIndex,
         savedAlbums: Object.values(store.savedAlbums),
         pinnedItems: store.pinnedItems,
+        localShelfLimit: Number.POSITIVE_INFINITY,
       });
       const match = home.shelves.find((s) => s.id === collectionId);
       setItems(match?.items || []);
@@ -113,6 +121,7 @@ export const MusicCollection: React.FC<MusicCollectionProps> = ({
     scope,
     provider,
     collectionId,
+    generatedTitle,
     language,
     store.listeningHistory,
     store.recordings,
@@ -146,7 +155,7 @@ export const MusicCollection: React.FC<MusicCollectionProps> = ({
 
   const handleOpen = (item: Item) => {
     const isDev = item.ref.provider === 'device';
-    if (isSong(item)) onPlaySong(item);
+    if (isSong(item)) onOpenSong(item);
     else if (item.ref.kind === 'album') {
       onNavigate({ screen: 'album', scope: isDev ? 'device' : 'remote', provider: isDev ? undefined : item.ref.provider, id: item.ref.id });
     } else if (item.ref.kind === 'artist') {
@@ -157,6 +166,9 @@ export const MusicCollection: React.FC<MusicCollectionProps> = ({
       onNavigate({ screen: 'podcast', provider: item.ref.provider, id: item.ref.id });
     }
   };
+
+  const displayedItems = generatedTitle ? generatedShelf?.items ?? [] : items;
+  const generatedQueue = generatedShelf?.items.filter(isSong);
 
   return (
     <div className="space-y-5 pb-4">
@@ -170,31 +182,31 @@ export const MusicCollection: React.FC<MusicCollectionProps> = ({
           <ArrowLeft size={18} />
         </button>
         <h1 className="text-2xl font-extrabold text-[var(--tl-text-primary,#f1f5f9)] truncate">
-          {title}
+          {generatedShelf?.title ?? generatedTitle ?? title}
         </h1>
       </div>
 
-      {loading && items.length === 0 ? (
+      {loading && displayedItems.length === 0 ? (
         <MusicScreenState variant="loading" title={t.loading} />
-      ) : error && items.length === 0 ? (
+      ) : error && displayedItems.length === 0 ? (
         <MusicScreenState variant="error" title={t.states.errorTitle} description={error} />
-      ) : items.length === 0 ? (
+      ) : displayedItems.length === 0 ? (
         <MusicScreenState variant="empty" title={t.states.emptyTitle} description={t.states.emptyDesc} />
       ) : (
         <>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
-            {items.map((item) => (
+            {displayedItems.map((item) => (
               <MusicEntityCard
                 key={`${item.ref.provider}:${item.ref.kind}:${item.ref.id}`}
                 item={item}
                 playLabel={dt.menu.playNow}
                 onOpen={handleOpen}
-                onPlay={(it) => (isSong(it) ? onPlaySong(it) : handleOpen(it))}
+                onPlay={(it) => (isSong(it) ? onPlaySong(it, generatedQueue) : handleOpen(it))}
               />
             ))}
           </div>
 
-          {nextCursor && (
+          {!generatedTitle && nextCursor && (
             <div className="flex justify-center pt-2">
               <button
                 type="button"

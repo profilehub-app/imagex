@@ -4,10 +4,11 @@
  * Never makes any remote POST to personalize Home.
  */
 
-import type { Album, Playlist, Shelf, Song } from '../types/musicCatalog';
+import { refKey, type Album, type Playlist, type Shelf, type Song } from '../types/musicCatalog';
 import type {
   ListeningHistoryRecord,
   PinnedItemRecord,
+  RecommendationFeedbackRecord,
   SavedAlbumRecord,
 } from '../types/musicHub';
 import type {
@@ -30,6 +31,7 @@ export interface MusicHomeInput {
   savedAlbums: SavedAlbumRecord[];
   pinnedItems: PinnedItemRecord[];
   remoteShelves?: Shelf[];
+  localShelfLimit?: number;
 }
 
 export interface HomeShortcutCard {
@@ -133,12 +135,11 @@ function resolveReleaseForRecording(
   );
 }
 
-function localSongFromRecording(
+export function localSongFromRecording(
   rec: MusicRecording,
-  releases: Record<string, MusicReleaseEdition>,
+  rel: MusicReleaseEdition | undefined,
   offline: OfflineIndexRecord | undefined,
 ): Song {
-  const rel = resolveReleaseForRecording(rec.recording_id, releases, offline);
   const coverArt = rel?.cover_art
     ? {
         path: getCoverUrl(rel.cover_art.cover_id),
@@ -164,7 +165,7 @@ function localSongFromRecording(
       : { provider: 'device', kind: 'song', id: rec.recording_id },
     title: rec.title,
     art: coverArt,
-    artists: (rec.track_artists.length ? rec.track_artists : ['Unknown Artist']).map((name) => ({
+    artists: rec.track_artists.map((name) => ({
       name,
       artist: null,
     })),
@@ -178,6 +179,67 @@ function localSongFromRecording(
     can_save_offline: !offline,
     can_export: Boolean(rec.track_id),
   };
+}
+
+const REDISCOVERY_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+export function selectMusicRediscovery(
+  { listeningHistory, likedTracks, recordings, releases, offlineIndex }: Pick<
+    MusicHomeInput, 'listeningHistory' | 'likedTracks' | 'recordings' | 'releases' | 'offlineIndex'
+  >,
+  { feedback, offlineOnly, excludedRefs, nowMs = Date.now() }: {
+    feedback: Record<string, RecommendationFeedbackRecord>;
+    offlineOnly: boolean;
+    excludedRefs?: ReadonlySet<string>;
+    nowMs?: number;
+  },
+): Song[] {
+  const lastPlayed = new Map<string, number>();
+  for (const entry of listeningHistory) {
+    if (entry.kind !== 'song') continue;
+    for (const key of [entry.recording_id, entry.entity_key, entry.ref && refKey(entry.ref)]) {
+      if (key) lastPlayed.set(key, Math.max(lastPlayed.get(key) ?? 0, entry.last_played_at));
+    }
+  }
+
+  const candidates: { key: string; song: Song; latestActivity: number; showLess: boolean }[] = [];
+  for (const like of Object.values(likedTracks)) {
+    const recording = recordings[like.recording_id];
+    const offline = offlineIndex[like.recording_id];
+    if (!recording || (offlineOnly && !offline)) continue;
+
+    const likedRelease = like.release_id ? releases[like.release_id] : undefined;
+    const release = likedRelease?.tracks.some((track) => track.recording_id === like.recording_id)
+      ? likedRelease
+      : resolveReleaseForRecording(like.recording_id, releases, offline);
+    const song = localSongFromRecording(recording, release, offline);
+    if (!offline && !recording.track_id && song.ref.provider === 'device') continue;
+
+    const key = refKey(song.ref);
+    if (excludedRefs?.has(key)) continue;
+    const latestActivity = Math.max(
+      like.liked_at,
+      lastPlayed.get(like.recording_id) ?? 0,
+      lastPlayed.get(song.ref.id) ?? 0,
+      lastPlayed.get(key) ?? 0,
+    );
+    if (nowMs - latestActivity <= REDISCOVERY_AGE_MS) continue;
+
+    const feedbackActions = [key, song.ref.id, `device:song:${like.recording_id}`, like.recording_id]
+      .map((id) => feedback[id]?.action);
+    if (feedbackActions.includes('hide')) continue;
+    candidates.push({ key, song, latestActivity, showLess: feedbackActions.includes('show_less') });
+  }
+
+  candidates.sort((a, b) => Number(a.showLess) - Number(b.showLess)
+    || a.latestActivity - b.latestActivity
+    || a.key.localeCompare(b.key));
+  const songs = new Map<string, Song>();
+  for (const { key, song } of candidates) {
+    if (!songs.has(key)) songs.set(key, song);
+    if (songs.size >= 6) break;
+  }
+  return [...songs.values()];
 }
 
 function getSavedAlbumReleaseId(album: SavedAlbumRecord): string | null {
@@ -303,6 +365,7 @@ export function buildQuickAccessShortcuts(input: MusicHomeInput): HomeShortcutCa
 export function composeMusicHome(input: MusicHomeInput): ComposedMusicHome {
   const isPt = input.locale === 'pt-BR';
   const shelves: Shelf[] = [];
+  const localShelfLimit = input.localShelfLimit ?? 20;
 
   // 1. Continue Listening (up to 12 most recent incomplete items; hide when empty)
   const incomplete = input.listeningHistory
@@ -348,9 +411,11 @@ export function composeMusicHome(input: MusicHomeInput): ComposedMusicHome {
           explicit: null,
         });
       } else if (input.recordings[off.recording_id]) {
-        offlineItems.push(localSongFromRecording(input.recordings[off.recording_id], input.releases, off));
+        const recording = input.recordings[off.recording_id];
+        const release = resolveReleaseForRecording(off.recording_id, input.releases, off);
+        offlineItems.push(localSongFromRecording(recording, release, off));
       }
-      if (offlineItems.length >= 20) break;
+      if (offlineItems.length >= localShelfLimit) break;
     }
     if (offlineItems.length > 0) {
       shelves.push({
@@ -358,14 +423,14 @@ export function composeMusicHome(input: MusicHomeInput): ComposedMusicHome {
         title: isPt ? 'Salvos offline' : 'Saved offline',
         eyebrow: isPt ? 'NESTE APARELHO' : 'ON THIS DEVICE',
         items: offlineItems,
-        has_more: offlineRecords.length > 20,
+        has_more: offlineRecords.length > localShelfLimit,
       });
     }
   }
 
   // 3. Your Playlists
   if (input.playlists.length > 0) {
-    const plItems: Playlist[] = input.playlists.slice(0, 20).map((pl) => {
+    const plItems: Playlist[] = input.playlists.slice(0, localShelfLimit).map((pl) => {
       const cover = resolvePlaylistCoverUrl(pl, input.recordings, input.releases, input.offlineIndex);
       return {
         ref: { provider: 'device', kind: 'playlist', id: pl.playlist_id },
@@ -380,7 +445,7 @@ export function composeMusicHome(input: MusicHomeInput): ComposedMusicHome {
       title: isPt ? 'Suas playlists' : 'Your playlists',
       eyebrow: isPt ? 'SUA BIBLIOTECA' : 'YOUR LIBRARY',
       items: plItems,
-      has_more: input.playlists.length > 20,
+      has_more: input.playlists.length > localShelfLimit,
     });
   }
 

@@ -17,7 +17,7 @@ import { useMusicStore } from '../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
 import { useMusicPlayerStore, withFreshEntryId } from '../../../store/useMusicPlayerStore';
 import { translations } from '../../../i18n/translations';
-import { refKey, type Song } from '../../../types/musicCatalog';
+import { refKey, type Shelf, type Song } from '../../../types/musicCatalog';
 import type { MusicQueueContextSource, MusicRouteState } from '../../../types/musicHub';
 import type { MusicRecording } from '../../../types/musicLab';
 import { playMusicUiSound } from './parts/musicLivingMotion';
@@ -149,7 +149,11 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const shellRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const openedSongs = useRef(new Map<string, Song>());
-  useEffect(() => registerMusicSafetyCleanup(() => openedSongs.current.clear()), []);
+  const openedHomeCollections = useRef(new Map<string, Shelf>());
+  useEffect(() => registerMusicSafetyCleanup(() => {
+    openedSongs.current.clear();
+    openedHomeCollections.current.clear();
+  }), []);
   const [shellWidth, setShellWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1280,
   );
@@ -393,6 +397,12 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
       id: song.ref.id,
     });
   }, [handleNavigate, isOfflineShell, safeModeLocked]);
+
+  const handleOpenHomeCollection = (shelf: Shelf) => {
+    if (safeModeLocked) return;
+    openedHomeCollections.current.set(shelf.id, shelf);
+    handleNavigate({ screen: 'collection', scope: 'device', id: shelf.id });
+  };
 
   const handleForward = useCallback(() => {
     if (typeof window !== 'undefined') {
@@ -657,6 +667,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
             isOfflineShell={isOfflineShell}
             onNavigate={handleNavigate}
             onOpenSong={handleOpenSong}
+            onOpenHomeCollection={handleOpenHomeCollection}
             onPlaySong={(s, q) => void handlePlaySong(s, q)}
             onOpenSongMenu={openSongMenu}
             onLanAuthRequired={handleLanAuthRequired}
@@ -702,18 +713,25 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
             onLanAuthRequired={() => setLocalLanPrompt(true)}
           />
         );
-      case 'collection':
+      case 'collection': {
+        const generatedTitle = route.id === 'local_home_station' ? t.recommendations.discoveryStationTitle
+          : route.id === 'local_home_recommendations' ? t.recommendations.discoveryTitle : undefined;
         return (
           <MusicCollection
+            key={`${route.scope}:${route.provider}:${route.id}`}
             provider={route.provider || 'youtube_music'}
             scope={route.scope || 'remote'}
             collectionId={route.id || ''}
+            generatedTitle={generatedTitle}
+            generatedShelf={generatedTitle && !safeModeLocked && route.id ? openedHomeCollections.current.get(route.id) : undefined}
             onNavigate={handleNavigate}
             onBack={handleBack}
-            onPlaySong={(s) => void handlePlaySong(s)}
-            onLanAuthRequired={() => setLocalLanPrompt(true)}
+            onOpenSong={handleOpenSong}
+            onPlaySong={(s, q) => void handlePlaySong(s, q)}
+            onLanAuthRequired={handleLanAuthRequired}
           />
         );
+      }
       case 'artist':
         return (
           <MusicArtist

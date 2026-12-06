@@ -64,6 +64,7 @@ export async function recordMusicListeningEvent(input: RecordMusicEventInput): P
 
   try {
     await appendListeningEvent(record);
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event('imagex:music-listening-event'));
     return true;
   } catch {
     return false;

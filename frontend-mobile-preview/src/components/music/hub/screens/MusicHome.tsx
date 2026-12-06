@@ -9,14 +9,14 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { CalendarClock, FolderPlus, Link2, Play, Radio, Sparkles, WifiOff, X } from 'lucide-react';
+import { CalendarClock, FolderPlus, Link2, Radio, Sparkles, WifiOff, X } from 'lucide-react';
 import { isAlbum, isSong, refKey, type Item, type Shelf, type Song } from '../../../../types/musicCatalog';
 import type { ListeningEventRecord, MusicRouteState } from '../../../../types/musicHub';
 import { useAppStore } from '../../../../store/useAppStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
 import { translations } from '../../../../i18n/translations';
-import { composeMusicHome, type HomeShortcutCard } from '../../../../services/musicHome';
+import { composeMusicHome, localSongFromRecording, selectMusicRediscovery, type HomeShortcutCard } from '../../../../services/musicHome';
 import {
   getCatalogExplore,
   getCatalogHome,
@@ -24,7 +24,7 @@ import {
   MusicCatalogApiError,
   searchCatalogAggregated,
 } from '../../../../services/musicCatalogApi';
-import { getCoverUrl } from '../../../../services/musicApi';
+import { getOfflineSongIds } from '../../../../services/musicActions';
 import { extractDominantColors } from '../../../../services/colorExtractor';
 import { loadRecentListeningEvents } from '../../../../services/musicListeningEvents';
 import { rankMusicRecommendations, type R1Candidate } from '../../../../services/musicRecommendations';
@@ -33,6 +33,7 @@ import { MusicQuickPicksGrid } from '../parts/MusicQuickPicksGrid';
 import { MusicShelf } from '../parts/MusicShelf';
 import { MusicRecommendationShelf } from '../parts/MusicRecommendationShelf';
 import { MusicEditorialPickCard } from '../parts/MusicEditorialPickCard';
+import { MusicPlayButton } from '../parts/MusicActionButton';
 import { CANONICAL_MOOD_CATALOG } from '../parts/MusicCategoryCardGrid';
 import { MusicScreenState } from '../parts/MusicScreenState';
 
@@ -41,6 +42,7 @@ export interface MusicHomeProps {
   onNavigate: (next: MusicRouteState) => void;
   onPlaySong: (song: Song, queue?: Song[]) => void;
   onOpenSong: (song: Song) => void;
+  onOpenHomeCollection: (shelf: Shelf) => void;
   onOpenSongMenu: (song: Song) => void;
   onLanAuthRequired?: () => void;
 }
@@ -50,6 +52,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
   onNavigate,
   onPlaySong,
   onOpenSong,
+  onOpenHomeCollection,
   onOpenSongMenu,
   onLanAuthRequired,
 }) => {
@@ -62,6 +65,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
   const likedTracks = useMusicStore((s) => s.likedTracks);
   const playlists = useMusicStore((s) => s.playlists);
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
+  const entityAliases = useMusicStore((s) => s.entityAliases);
   const listeningHistory = useMusicStore((s) => s.listeningHistory);
   const savedAlbums = useMusicStore((s) => s.savedAlbums);
   const pinnedItems = useMusicStore((s) => s.pinnedItems);
@@ -79,7 +83,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
   const [contextChip, setContextChip] = useState<'all' | 'music' | 'podcasts'>('all');
   const [remoteShelves, setRemoteShelves] = useState<Shelf[]>([]);
   const [podcastShelves, setPodcastShelves] = useState<Shelf[]>([]);
-  const [personalizedSongs, setPersonalizedSongs] = useState<Song[]>([]);
+  const [personalizedSongs, setPersonalizedSongs] = useState<R1Candidate[]>([]);
   const [partialRemote, setPartialRemote] = useState(false);
   const [homeRetry, setHomeRetry] = useState(0);
   const [homeLoading, setHomeLoading] = useState(false);
@@ -88,8 +92,20 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
   const [listeningEvents, setListeningEvents] = useState<ListeningEventRecord[]>([]);
 
   useEffect(() => {
-    void loadRecentListeningEvents().then(setListeningEvents).catch(() => undefined);
-  }, [listeningHistory.length]);
+    let revision = 0;
+    const refresh = () => {
+      const request = ++revision;
+      void loadRecentListeningEvents().then((events) => {
+        if (revision === request) setListeningEvents(events);
+      });
+    };
+    refresh();
+    window.addEventListener('imagex:music-listening-event', refresh);
+    return () => {
+      revision += 1;
+      window.removeEventListener('imagex:music-listening-event', refresh);
+    };
+  }, []);
 
   const offlineOnly = isOfflineShell || offlineModeManual;
 
@@ -145,35 +161,54 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
     return () => ctrl.abort();
   }, [contextChip, language, offlineOnly, podcastShelves.length]);
 
-  // Live Personalized Radio & Taste-Seeded Recommendations (blends user likes/history/genres with live catalog)
-  const tasteSeedKey = useMemo(() => {
-    const likedIds = Object.keys(likedTracks);
-    const likedRec = likedIds.map((id) => recordings[id]).find(Boolean);
-    const histTop = listeningHistory[0];
-    const seedArtist =
-      likedRec?.track_artists?.[0] ||
-      histTop?.artist_display ||
-      Object.values(recordings).find((r) => r.track_artists.length > 0)?.track_artists[0] ||
-      '';
-    const ytSeedId =
-      likedIds.find((id) => /^[A-Za-z0-9_-]{11}$/.test(id)) ||
-      (histTop && /^[A-Za-z0-9_-]{11}$/.test(histTop.entity_key) ? histTop.entity_key : '') ||
-      (likedRec?.source_ref?.external_id && /^[A-Za-z0-9_-]{11}$/.test(likedRec.source_ref.external_id)
-        ? likedRec.source_ref.external_id
-        : '');
-    return `${ytSeedId}|${seedArtist}|${onboardingGenres.slice(0, 3).join(',')}`;
-  }, [likedTracks, recordings, listeningHistory, onboardingGenres]);
+  const { ytSeedId, seedTitle, seedArtist } = useMemo(() => {
+    const recentLike = Object.values(likedTracks).reduce<(typeof likedTracks)[string] | undefined>(
+      (latest, like) => !latest || like.liked_at > latest.liked_at ? like : latest,
+      undefined,
+    );
+    const recentSong = listeningHistory.find((entry) => entry.kind === 'song');
+    const likedSource = recentLike && recordings[recentLike.recording_id]?.source_ref;
+    const historyId = recentSong?.ref?.provider === 'youtube_music' ? recentSong.ref.id : '';
+    const likedId = likedSource?.provider === 'youtube' ? likedSource.external_id ?? '' : '';
+    const ytSeedId = [likedId, historyId].find((id) => /^[A-Za-z0-9_-]{11}$/.test(id)) ?? '';
+    return {
+      ytSeedId,
+      seedTitle: (ytSeedId && ytSeedId === likedId ? recentLike?.snapshot_title : recentSong?.title) ?? '',
+      seedArtist: recentLike?.snapshot_artist || recentSong?.artist_display || '',
+    };
+  }, [likedTracks, recordings, listeningHistory]);
+  const seedGenres = onboardingGenres.slice(0, 2).join(' ');
 
   useEffect(() => {
     if (offlineOnly) {
       setPersonalizedSongs([]);
       return;
     }
-    const [ytSeedId, seedArtist, genresCsv] = tasteSeedKey.split('|');
     const ctrl = new AbortController();
     void (async () => {
       try {
-        const collected: Song[] = [];
+        const collected: R1Candidate[] = [];
+        const addSongs = (songs: Song[], seedLabel?: string) => {
+          songs.forEach((song, index) => collected.push({
+            id: song.ref.id,
+            refKey: refKey(song.ref),
+            kind: 'song',
+            song,
+            artistNames: song.artists.map((artist) => artist.name),
+            genres: [],
+            releaseId: song.album ? refKey(song.album) : null,
+            explicit: song.explicit,
+            ...(seedLabel ? {
+              seedLabel,
+              seedProximityRank: index,
+              seedProximityTotal: songs.length,
+            } : {
+              editorialRankIndex: index,
+              editorialTotal: songs.length,
+              fromCatalogSearch: true,
+            }),
+          }));
+        };
         if (ytSeedId) {
           const radio = await getCatalogRadio('youtube_music', ytSeedId, {
             locale: language,
@@ -181,36 +216,28 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
             signal: ctrl.signal,
           }).catch(() => null);
           if (radio?.data?.items?.length) {
-            collected.push(...radio.data.items.filter(isSong));
+            addSongs(radio.data.items.filter((song) => isSong(song) && song.ref.id !== ytSeedId), seedTitle || undefined);
           }
         }
         if (collected.length < 12) {
-          const queries = [
-            seedArtist ? `${seedArtist} mix` : '',
-            genresCsv.split(',').filter(Boolean).slice(0, 2).join(' '),
-            language === 'pt-BR' ? 'top brasil hits' : 'top hits pop rock',
-          ].filter(Boolean);
-          for (const q of queries.slice(0, 2)) {
+          const queries = [...new Set([seedArtist, seedGenres].filter(Boolean))];
+          const results = await Promise.all(queries.map(async (q) => {
             const sr = await searchCatalogAggregated(q, 'songs', {
               locale: language,
               market: language === 'pt-BR' ? 'BR' : 'US',
               signal: ctrl.signal,
             }).catch(() => null);
-            const srSongs = (sr?.data?.items || []).filter(isSong);
-            if (srSongs.length) {
-              collected.push(...srSongs.slice(0, 10));
-            }
-          }
+            return (sr?.data?.items || []).filter(isSong).slice(0, 10);
+          }));
+          for (const songs of results) addSongs(songs);
         }
-        if (!ctrl.signal.aborted && collected.length > 0) {
-          setPersonalizedSongs(collected);
-        }
+        if (!ctrl.signal.aborted) setPersonalizedSongs(collected);
       } catch {
         // Keep local + remote home fallback
       }
     })();
     return () => ctrl.abort();
-  }, [tasteSeedKey, language, offlineOnly]);
+  }, [ytSeedId, seedTitle, seedArtist, seedGenres, language, offlineOnly]);
 
   const composed = useMemo(
     () =>
@@ -241,7 +268,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
     ],
   );
 
-  const offlineIds = useMemo(() => new Set(Object.keys(offlineIndex)), [offlineIndex]);
+  const offlineIds = useMemo(() => getOfflineSongIds(offlineIndex, recordings, entityAliases), [offlineIndex, recordings, entityAliases]);
 
   const quickPickSongs = useMemo<Song[]>(() => {
     const out: Song[] = [];
@@ -258,7 +285,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
 
     // Online: lead with diverse live personalized & trending songs (with real covers!), then blend local picks
     if (!offlineOnly) {
-      for (const song of personalizedSongs) {
+      for (const { song } of personalizedSongs) {
         if (song.art?.path) pushIfNew(song);
         if (out.length >= 6) break;
       }
@@ -282,188 +309,128 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
     return out;
   }, [composed.shelves, personalizedSongs, remoteShelves, offlineOnly, offlineIds]);
 
-  // R1 Explainable Recommendations (blends real live radio/taste songs + remote home + local library, zero duplicates!)
+  const explicitSongRefs = useMemo(() => {
+    const refs = new Set<string>();
+    if (explicitFilter !== 'hide_strict') return refs;
+    for (const { song } of personalizedSongs) {
+      if (song.explicit === true) refs.add(refKey(song.ref));
+    }
+    for (const shelf of remoteShelves) {
+      for (const item of shelf.items) {
+        if (isSong(item) && item.explicit === true) refs.add(refKey(item.ref));
+      }
+    }
+    return refs;
+  }, [explicitFilter, personalizedSongs, remoteShelves]);
+
+  const rediscoverySongs = useMemo(() => selectMusicRediscovery({
+    listeningHistory, likedTracks, recordings, releases, offlineIndex,
+  }, {
+    feedback: recommendationFeedback, offlineOnly, excludedRefs: explicitSongRefs,
+  }), [listeningHistory, likedTracks, recordings, releases, offlineIndex, recommendationFeedback, offlineOnly, explicitSongRefs]);
+
   const r1Recommendations = useMemo(() => {
     const candidates: R1Candidate[] = [];
-    const seenTitleArtist = new Set<string>();
-    const listenedIds = new Set(listeningHistory.map((h) => h.entity_key));
+    const seenRefs = new Set<string>();
+    const listenedIds = new Set<string>();
+    for (const entry of listeningHistory) {
+      if (entry.kind !== 'song') continue;
+      listenedIds.add(entry.entity_key);
+      if (entry.recording_id) listenedIds.add(entry.recording_id);
+      if (entry.ref) listenedIds.add(refKey(entry.ref));
+    }
+    for (const like of Object.values(likedTracks)) listenedIds.add(like.recording_id);
 
-    const dedupeKey = (title: string, artist: string) =>
-      `${title.toLowerCase().replace(/\s*\([^)]*\)\s*/g, '').trim()}::${artist.toLowerCase().trim()}`;
-
-    const releaseByRecordingId = new Map<string, (typeof releases)[string]>();
-    const releaseByArtist = new Map<string, (typeof releases)[string]>();
-    for (const rel of Object.values(releases)) {
-      if (rel.cover_art?.cover_id && rel.album_artist) {
-        const ak = rel.album_artist.trim().toLowerCase();
-        if (!releaseByArtist.has(ak)) releaseByArtist.set(ak, rel);
-      }
-      for (const tr of rel.tracks || []) {
-        if (!releaseByRecordingId.has(tr.recording_id)) {
-          releaseByRecordingId.set(tr.recording_id, rel);
-        }
+    const releasesByRecording = new Map<string, (typeof releases)[string]>();
+    for (const release of Object.values(releases)) {
+      for (const track of release.tracks) {
+        if (!releasesByRecording.has(track.recording_id)) releasesByRecording.set(track.recording_id, release);
       }
     }
 
-    const withResolvedCover = (song: Song): Song => {
-      if (song.art?.path) return song;
-      const primaryArtist = (song.artists[0]?.name || '').trim().toLowerCase();
-      const rel = releaseByRecordingId.get(song.ref.id) || (primaryArtist ? releaseByArtist.get(primaryArtist) : undefined);
-      if (!rel?.cover_art?.cover_id) return song;
-      return {
-        ...song,
-        art: {
-          path: getCoverUrl(rel.cover_art.cover_id),
-          role: 'cover',
-          width: rel.cover_art.width ?? 300,
-          height: rel.cover_art.height ?? 300,
-        },
-      };
+    const rankedFeedback = { ...recommendationFeedback };
+    const alternateRefs = new Map<string, string>();
+    for (const recording of Object.values(recordings)) {
+      const source = recording.source_ref;
+      if (source?.provider === 'youtube' && source.external_id) {
+        alternateRefs.set(refKey({ provider: 'youtube_music', kind: 'song', id: source.external_id }), recording.recording_id);
+      }
+    }
+    for (const alias of Object.values(entityAliases)) alternateRefs.set(alias.ref_key, alias.local_id);
+
+    const addCandidate = (candidate: R1Candidate) => {
+      const { song } = candidate;
+      const localId = song.ref.provider === 'device' ? song.ref.id : alternateRefs.get(candidate.refKey);
+      const identity = localId ? refKey({ provider: 'device', kind: 'song', id: localId }) : candidate.refKey;
+      const feedback = [candidate.refKey, candidate.id, identity, localId ?? candidate.id]
+        .map((key) => recommendationFeedback[key])
+        .filter((entry) => entry !== undefined)
+        .sort((a, b) => b.updated_at - a.updated_at)[0];
+      if (feedback) rankedFeedback[candidate.refKey] = feedback;
+      if (localId && listenedIds.has(localId)) listenedIds.add(candidate.refKey);
+      if (seenRefs.has(identity) || explicitSongRefs.has(candidate.refKey) || !song.available || !song.can_stream) return;
+      seenRefs.add(identity);
+      candidates.push(candidate);
     };
 
-    // 1. Live personalized radio / taste-seeded songs (always with real cover art when online!)
     if (!offlineOnly) {
-      personalizedSongs.forEach((rawSong, idx) => {
-        const song = withResolvedCover(rawSong);
-        const key = dedupeKey(song.title, song.artists[0]?.name || '');
-        if (seenTitleArtist.has(key)) return;
-        seenTitleArtist.add(key);
-        candidates.push({
+      // The Home and radio feed supply actual editorial candidates. Search results
+      // are used as candidates without treating the search terms as track metadata.
+      for (const candidate of personalizedSongs) addCandidate(candidate);
+      for (const shelf of remoteShelves) {
+        const songs = shelf.items.filter(isSong);
+        songs.forEach((song, index) => addCandidate({
           id: song.ref.id,
           refKey: refKey(song.ref),
           kind: 'song',
           song,
-          artistNames: song.artists.map((a) => a.name),
-          genres: onboardingGenres.slice(0, 2),
-          releaseId: song.album?.id ?? null,
+          artistNames: song.artists.map((artist) => artist.name),
+          genres: [],
+          releaseId: song.album ? refKey(song.album) : null,
           explicit: song.explicit,
-          editorialRankIndex: idx,
-          editorialTotal: Math.max(1, personalizedSongs.length),
-          seedLabel: language === 'pt-BR' ? 'seu gosto musical' : 'your taste profile',
-        });
-      });
-
-      // 2. Remote editorial song candidates from Home shelves
-      remoteShelves.forEach((shelf) => {
-        const songItems = shelf.items.filter(isSong);
-        songItems.forEach((rawSong, idx) => {
-          const song = withResolvedCover(rawSong);
-          const key = dedupeKey(song.title, song.artists[0]?.name || '');
-          if (seenTitleArtist.has(key)) return;
-          seenTitleArtist.add(key);
-          candidates.push({
-            id: song.ref.id,
-            refKey: refKey(song.ref),
-            kind: 'song',
-            song,
-            artistNames: song.artists.map((a) => a.name),
-            genres: [],
-            releaseId: song.album?.id ?? null,
-            explicit: song.explicit,
-            editorialRankIndex: idx,
-            editorialTotal: Math.max(1, songItems.length),
-            seedLabel: shelf.title,
-          });
-        });
-      });
+          editorialRankIndex: index,
+          editorialTotal: songs.length,
+        }));
+      }
     }
 
-    // 3. Local device recordings (inherit real album cover or persisted cover_url!)
-    const localRecs = Object.values(recordings);
-    localRecs.forEach((rec, idx) => {
-      if (offlineOnly && !offlineIndex[rec.recording_id]) return;
-      const key = dedupeKey(rec.title, rec.track_artists[0] || '');
-      if (seenTitleArtist.has(key)) return;
-      seenTitleArtist.add(key);
-      const off = offlineIndex[rec.recording_id];
-      const primaryArtist = (rec.track_artists[0] || '').trim().toLowerCase();
-      const rel =
-        (off?.release_id ? releases[off.release_id] : undefined) ||
-        releaseByRecordingId.get(rec.recording_id) ||
-        (primaryArtist ? releaseByArtist.get(primaryArtist) : undefined);
-      const coverPath = rel?.cover_art
-        ? getCoverUrl(rel.cover_art.cover_id)
-        : rec.cover_url || null;
-      const song: Song = {
-        ref: { provider: 'device', kind: 'song', id: rec.recording_id },
-        title: rec.title,
-        art: coverPath
-          ? {
-              path: coverPath,
-              role: 'cover',
-              width: rel?.cover_art?.width ?? 300,
-              height: rel?.cover_art?.height ?? 300,
-            }
-          : null,
-        artists: (rec.track_artists.length ? rec.track_artists : ['Unknown Artist']).map((name) => ({
-          name,
-          artist: null,
-        })),
-        featuring: rec.featuring_artists.map((name) => ({ name, artist: null })),
-        version_tag: rec.version_tag,
-        album: rel ? { provider: 'device', kind: 'album', id: rel.release_id } : null,
-        duration_ms: rec.duration_ms,
-        explicit: null,
-        available: true,
-        can_stream: true,
-        can_save_offline: !off,
-        can_export: Boolean(rec.track_id),
-      };
-      candidates.push({
-        id: rec.recording_id,
+    for (const recording of Object.values(recordings)) {
+      const offline = offlineIndex[recording.recording_id];
+      if (offlineOnly && !offline) continue;
+      const release = (offline?.release_id ? releases[offline.release_id] : undefined)
+        ?? releasesByRecording.get(recording.recording_id);
+      const song = localSongFromRecording(recording, release, offline);
+      if (!offline && !recording.track_id && song.ref.provider === 'device') continue;
+      addCandidate({
+        id: song.ref.id,
         refKey: refKey(song.ref),
         kind: 'song',
         song,
-        artistNames: rec.track_artists,
+        artistNames: recording.track_artists,
         genres: [],
-        releaseId: rel?.release_id ?? null,
-        explicit: null,
-        editorialRankIndex: idx,
-        editorialTotal: Math.max(1, localRecs.length),
+        releaseId: song.album ? refKey(song.album) : null,
+        explicit: song.explicit,
+        fromLibrary: true,
       });
-    });
+    }
 
-    const ranked = rankMusicRecommendations(candidates, {
+    return rankMusicRecommendations(candidates, {
       events: listeningEvents,
       listenedEntityIds: listenedIds,
-      feedback: recommendationFeedback,
+      feedback: rankedFeedback,
       explicitFilter,
       onboardingGenres,
-      limit: 36,
+      limit: 12,
     });
-
-    // Enforce artist diversity (max 2 per primary artist) and prefer covered tracks when online
-    const ordered = offlineOnly
-      ? ranked
-      : [
-          ...ranked.filter((r) => Boolean(r.candidate.song.art?.path)),
-          ...ranked.filter((r) => !r.candidate.song.art?.path),
-        ];
-    const diversified: typeof ranked = [];
-    const artistCounts = new Map<string, number>();
-    for (const item of ordered) {
-      const primary = (item.candidate.artistNames[0] || '').trim().toLowerCase();
-      const count = artistCounts.get(primary) || 0;
-      if (primary && count >= 2) continue;
-      if (primary) artistCounts.set(primary, count + 1);
-      diversified.push(item);
-      if (diversified.length >= 12) break;
-    }
-    return diversified.length >= 4 ? diversified : ordered.slice(0, 12);
   }, [
-    recordings,
-    releases,
-    offlineIndex,
-    offlineOnly,
-    personalizedSongs,
-    remoteShelves,
-    listeningEvents,
-    listeningHistory,
-    recommendationFeedback,
-    explicitFilter,
-    onboardingGenres,
-    language,
+    recordings, releases, likedTracks, offlineIndex, entityAliases, offlineOnly, personalizedSongs,
+    remoteShelves, listeningEvents, listeningHistory, recommendationFeedback, explicitFilter, explicitSongRefs, onboardingGenres,
   ]);
+
+  const stationSongs = useMemo(() => r1Recommendations.map(({ candidate }) => candidate.song), [r1Recommendations]);
+  const recommendationHasSeed = Boolean(seedArtist || seedGenres || listeningEvents.length);
+  const recommendationsTitle = recommendationHasSeed ? t.recommendations.madeForYouTitle : t.recommendations.discoveryTitle;
+  const stationTitle = recommendationHasSeed ? t.recommendations.personalStationTitle : t.recommendations.discoveryStationTitle;
 
   const handleHoverCover = useCallback((coverUrl: string | null) => {
     if (!coverUrl) {
@@ -534,18 +501,13 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
   );
 
   const visibleShelves = useMemo(() => {
-    if (contextChip === 'podcasts') {
-      const localPodShelves = composed.shelves.filter((s) =>
-        s.items.some((i) => i.ref.kind === 'podcast' || i.ref.kind === 'episode'),
-      );
-      return [...localPodShelves, ...podcastShelves];
-    }
-    if (contextChip === 'music') {
-      return composed.shelves.filter((s) =>
-        s.items.some((i) => i.ref.kind !== 'podcast' && i.ref.kind !== 'episode'),
-      );
-    }
-    return composed.shelves;
+    if (contextChip === 'all') return composed.shelves;
+    const shelves = contextChip === 'podcasts' ? [...composed.shelves, ...podcastShelves] : composed.shelves;
+    return shelves.map((shelf) => ({
+      ...shelf,
+      items: shelf.items.filter(({ ref }) =>
+        (ref.kind === 'podcast' || ref.kind === 'episode') === (contextChip === 'podcasts')),
+    })).filter(({ items }) => items.length > 0);
   }, [composed.shelves, podcastShelves, contextChip]);
 
   const kindLabelFor = (item: Item): string => {
@@ -582,6 +544,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
             key={id}
             type="button"
             onClick={() => setContextChip(id)}
+            aria-pressed={contextChip === id}
             className={`music-tier1 h-9 min-h-[36px] px-3.5 rounded-full inline-flex items-center justify-center text-xs font-semibold leading-tight whitespace-nowrap border transition-colors ${
               contextChip === id
                 ? 'bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] border-transparent'
@@ -738,7 +701,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
       )}
 
       {/* Personal Station Banner (R1 — Plan 3 §3.4 & §5.1) */}
-      {r1Recommendations.length > 0 && contextChip !== 'podcasts' && (
+      {stationSongs.length > 0 && contextChip !== 'podcasts' && (
         <section className="relative z-10 rounded-2xl p-4 sm:p-5 bg-gradient-to-r from-[var(--tl-accent-soft,rgba(56,189,248,0.18))] via-[var(--tl-surface-elevated,rgba(30,41,59,0.75))] to-[var(--tl-surface,#111827)] border border-[var(--tl-accent-border,rgba(56,189,248,0.35))] flex items-center justify-between gap-4">
           <div className="min-w-0 space-y-1">
             <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[var(--music-accent-strong)]">
@@ -746,23 +709,29 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
               {t.recommendations.stationBadge}
             </span>
             <h2 className="text-lg font-extrabold text-[var(--tl-text-primary,#f1f5f9)] truncate">
-              {t.recommendations.personalStationTitle}
+              {stationTitle}
             </h2>
             <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] line-clamp-2">
-              {t.recommendations.personalStationSubtitle}
+              {recommendationHasSeed ? t.recommendations.personalStationSubtitle : t.recommendations.personalStationFromCatalog}
             </p>
           </div>
           <button
             type="button"
+            onClick={() => onOpenHomeCollection({
+              id: 'local_home_station',
+              title: stationTitle,
+              items: stationSongs,
+            })}
+            aria-label={stationTitle}
+            className="absolute inset-0 cursor-pointer rounded-2xl focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--border-focus,#38bdf8)]"
+          />
+          <MusicPlayButton
             onClick={() => {
-              const queue = r1Recommendations.map((r) => r.candidate.song);
-              if (queue[0]) onPlaySong(queue[0], queue);
+              if (stationSongs[0]) onPlaySong(stationSongs[0], stationSongs);
             }}
             aria-label={t.recommendations.personalStationCta}
-            className="w-12 h-12 rounded-full bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] flex items-center justify-center shrink-0 shadow-glow-brand cute-press"
-          >
-            <Play size={20} fill="currentColor" className="translate-x-[1px]" />
-          </button>
+            className="z-10 w-12 h-12 shrink-0"
+          />
         </section>
       )}
 
@@ -770,16 +739,18 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
       {r1Recommendations.length > 0 && contextChip !== 'podcasts' && (
         <div className="relative z-10">
           <MusicRecommendationShelf
-            title={t.recommendations.madeForYouTitle}
+            title={recommendationsTitle}
             eyebrow={t.recommendations.madeForYouEyebrow}
             items={r1Recommendations}
             labels={{
               showLess: t.recommendations.showLess,
               hide: t.recommendations.hide,
               play: dt.menu.playNow,
+              showAll: t.showAll,
               reasons: t.recommendations.reasons,
             }}
             onOpenSong={onOpenSong}
+            onShowAll={() => onOpenHomeCollection({ id: 'local_home_recommendations', title: recommendationsTitle, items: stationSongs })}
             onPlaySong={onPlaySong}
             onFeedback={(entityKey, action) => void setRecommendationFeedback(entityKey, action)}
           />
@@ -787,27 +758,22 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
       )}
 
       {/* Throwback / Rediscover 3:4 Editorial Pick Cards */}
-      {r1Recommendations.length >= 2 && contextChip !== 'podcasts' && (
+      {rediscoverySongs.length >= 4 && contextChip !== 'podcasts' && (
         <section className="relative z-10 space-y-3">
           <h2 className="text-xl font-bold text-[var(--tl-text-primary,#f1f5f9)]">
             {t.recommendations.throwbackTitle}
           </h2>
           <div className="flex gap-3 overflow-x-auto pb-2 snap-x snap-mandatory no-scrollbar">
-            {r1Recommendations.slice(0, 6).map((item) => (
+            {rediscoverySongs.map((song) => (
               <MusicEditorialPickCard
-                key={`pick:${item.candidate.refKey}`}
-                badge={t.recommendations.mixBadge}
-                title={item.candidate.song.title}
-                subtitle={item.candidate.artistNames.join(', ')}
-                coverUrl={item.candidate.song.art?.path}
+                key={refKey(song.ref)}
+                badge={t.recommendations.throwbackBadge}
+                title={song.title}
+                subtitle={song.artists.map((artist) => artist.name).join(', ')}
+                coverUrl={song.art?.path}
                 playLabel={dt.menu.playNow}
-                onOpen={() => onOpenSong(item.candidate.song)}
-                onPlay={() =>
-                  onPlaySong(
-                    item.candidate.song,
-                    r1Recommendations.map((r) => r.candidate.song),
-                  )
-                }
+                onOpen={() => onOpenSong(song)}
+                onPlay={() => onPlaySong(song, rediscoverySongs)}
               />
             ))}
           </div>
