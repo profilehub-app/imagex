@@ -189,3 +189,10 @@ def test_installed_app_update_rejects_bad_download_and_launches_silent_setup(tmp
         exit_mock.assert_called_once_with(0)
     finally:
         shutil.rmtree(staging_dir, ignore_errors=True)
+
+
+def test_github_release_workflow_builds_and_attaches_windows_installer():
+    workflow = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+    assert "IMAGEX_BUILD_MODE" in workflow
+    assert "installer\\imagex.iss" in workflow
+    assert "dist/installer/IMAGEX-Setup-*.exe" in workflow

@@ -156,6 +156,10 @@ jobs:
         shell: pwsh
         run: ./scripts/check_packaged_video_probe.ps1 -Executable dist/IMAGEX.exe
 
+      - name: Verificar acesso inicial do Music Hub
+        shell: pwsh
+        run: ./scripts/check_packaged_music_lan.ps1 -Executable dist/IMAGEX.exe
+
       - name: Montar pacote offline opcional
         env:
           IMAGEX_OFFLINE_BUILD: "1"
@@ -180,11 +184,46 @@ jobs:
           }
           ./scripts/check_packaged_visual_runtime.ps1 -Executable dist-offline/IMAGEX.exe
           ./scripts/check_packaged_video_probe.ps1 -Executable dist-offline/IMAGEX.exe
+          ./scripts/check_packaged_music_lan.ps1 -Executable dist-offline/IMAGEX.exe
           Compress-Archive -Path "dist-offline/IMAGEX.exe" -DestinationPath IMAGEX-Windows-Offline.zip
 
       - name: Compactar para ZIP
         run: |
           Compress-Archive -Path dist/IMAGEX.exe -DestinationPath IMAGEX-Windows.zip
+
+      - name: Compilar Instalador Nativo Windows (Inno Setup)
+        shell: pwsh
+        run: |
+          $versionFile = Join-Path $env:RUNNER_TEMP 'imagex-version-info.py'
+          $appVersion = (python scripts/generate_windows_version_info.py --output $versionFile --print-version).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $appVersion) { throw 'Failed to resolve APP_VERSION for installer.' }
+          $env:IMAGEX_BUILD_MODE = 'onedir'
+          $env:IMAGEX_VERSION_INFO_FILE = $versionFile
+          python -m PyInstaller imagex-build.spec --noconfirm
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path 'dist/IMAGEX/IMAGEX.exe')) { throw 'Expected onedir executable dist/IMAGEX/IMAGEX.exe missing.' }
+          Set-Content -Path 'dist/IMAGEX/.imagex-installed' -Value 'installed' -Encoding ascii
+          $iscc = @(
+            (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe",
+            "$env:LocalAppData\Programs\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to install Inno Setup 6.' }
+            $iscc = @(
+              (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+            ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw 'ISCC.exe was not found after Inno Setup setup.' }
+          & $iscc "/DMyAppVersion=$appVersion" 'installer\imagex.iss'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setupExe = "dist/installer/IMAGEX-Setup-$appVersion.exe"
+          if (-not (Test-Path $setupExe)) { throw "Expected installer $setupExe was not created." }
+          Write-Host "Built Windows installer: $setupExe"
 
       - name: Publicar Release no GitHub
         uses: softprops/action-gh-release@v2
@@ -196,5 +235,6 @@ jobs:
             IMAGEX-Windows.zip
             IMAGEX-Windows-Offline.zip
             FFprobe-Source.zip
+            dist/installer/IMAGEX-Setup-*.exe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
