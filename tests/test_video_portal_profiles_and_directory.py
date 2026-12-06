@@ -399,3 +399,161 @@ def test_portal_cards_extract_lazy_srcset_and_picture_and_reject_thumb_og_avatar
     meta = parse_portal_profile_root(cards_html, "https://portal.example/users/alice", desc)
     assert meta["avatarUrl"] == ""
 
+
+def test_detect_structural_profile_platform_and_nested_window_initials():
+    from src.server.profile_hub_workers import (
+        detect_structural_profile_platform,
+        extract_portal_state_videos_lexbor,
+    )
+
+    state_html = """
+    <html><head><title>Creator Alpha</title></head><body>
+      <script>
+        window.initials = {
+          "displayUserModel": {"name": "Creator Alpha", "thumbURL": ""},
+          "userProfileLayout": {
+            "nestedSection": {
+              "videoListProps": {
+                "videoThumbProps": [
+                  {
+                    "id": 101,
+                    "title": "Clip; with semicolon",
+                    "pageURL": "https://state-portal.example/videos/clip-101",
+                    "thumbURL": "https://cdn.state-portal.example/101.jpg",
+                    "duration": 125
+                  }
+                ]
+              }
+            }
+          }
+        };
+      </script>
+    </body></html>
+    """
+    assert detect_structural_profile_platform(state_html) == "portal_state"
+    canon, _ = extract_portal_state_videos_lexbor("https://state-portal.example/users/creator-alpha", state_html)
+    assert len(canon) == 1
+    assert canon[0]["title"] == "Clip; with semicolon"
+    assert canon[0]["thumbnailUrl"] == "https://cdn.state-portal.example/101.jpg"
+
+    tube_html = '<html><body><div class="pornstarName">Alice</div><ul><li class="videoBox"></li></ul></body></html>'
+    assert detect_structural_profile_platform(tube_html) == "portal_tube"
+
+    grid_html = '<html><body><div class="psbio-card">Bio</div></body></html>'
+    assert detect_structural_profile_platform(grid_html) == "portal_grid"
+
+    generic_html = "<html><body><h1>Plain Page</h1></body></html>"
+    assert detect_structural_profile_platform(generic_html) is None
+
+
+@pytest.mark.asyncio
+async def test_auto_discovered_video_portal_does_not_bypass_structural_state_engine(tmp_path, monkeypatch):
+    from src.server import profile_hub_service
+    from src.server.connector_registry import load_connector_bundle
+    from src.server.profile_hub_manifest import parse_profile_page
+
+    cfg_path = tmp_path / "connectors.local.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "catalogs": [],
+                "forums": [],
+                "videoPortals": [
+                    {
+                        "id": "state_portal_example",
+                        "displayName": "State Portal",
+                        "domains": ["state-portal.example"],
+                        "canonicalOrigin": "https://state-portal.example",
+                        "autoDiscovered": True,
+                        "videoCards": {"cardSelector": "div.home-card", "thumbSelector": "img"},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("IMAGEX_CONNECTORS_FILE", str(cfg_path))
+    load_connector_bundle(force_reload=True)
+
+    user_html = """
+    <html><head><title>Creator Alpha</title></head><body>
+      <script>
+        window.initials = {
+          "displayUserModel": {"name": "Creator Alpha", "thumbURL": "https://cdn.state-portal.example/av.jpg"},
+          "counters": {"videos": 2},
+          "videosSection": {
+            "videoListProps": {
+              "videoThumbProps": [
+                {
+                  "id": 1,
+                  "title": "First Upload",
+                  "pageURL": "https://state-portal.example/videos/first-1",
+                  "thumbURL": "https://cdn.state-portal.example/v1.jpg",
+                  "duration": 90
+                },
+                {
+                  "id": 2,
+                  "title": "Second Upload",
+                  "pageURL": "https://state-portal.example/videos/second-2",
+                  "thumbURL": "https://cdn.state-portal.example/v2.jpg",
+                  "duration": 180
+                }
+              ]
+            }
+          }
+        };
+      </script>
+    </body></html>
+    """
+    parsed_manifest = parse_profile_page("https://state-portal.example/users/creator-alpha", user_html)
+    assert parsed_manifest["name"] == "Creator Alpha"
+    assert parsed_manifest["profile_data"]["avatarUrl"] == "https://cdn.state-portal.example/av.jpg"
+    assert len(parsed_manifest["canonical_videos"]) == 2
+
+    def handler(request):
+        return httpx.Response(200, headers={"content-type": "text/html"}, text=user_html)
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        profile_hub_service.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    scanned = await profile_hub_service.scan_profile(
+        profile_hub_service.ProfileScanRequest(url="https://state-portal.example/users/creator-alpha")
+    )
+    assert scanned["name"] == "Creator Alpha"
+    assert scanned["profile_data"]["avatarUrl"] == "https://cdn.state-portal.example/av.jpg"
+    assert len(scanned["canonical_videos"]) == 2
+    assert scanned["canonical_videos"][1]["thumbnailUrl"] == "https://cdn.state-portal.example/v2.jpg"
+
+
+def test_assemble_video_portal_profile_never_falls_back_to_video_thumbnail_for_avatar_or_banner():
+    from src.server.connector_registry import VideoPortalDescriptor
+    from src.server.profile_hub_manifest import assemble_video_portal_profile
+
+    desc = VideoPortalDescriptor(
+        id="vid_portal",
+        display_name="VidPortal",
+        canonical_origin="https://portal.example",
+        domains=("portal.example",),
+    )
+    manifest = assemble_video_portal_profile(
+        "https://portal.example/users/no-avatar",
+        desc,
+        {"name": "No Avatar", "avatarUrl": "", "bannerUrl": ""},
+        videos=[
+            {
+                "id": "v1",
+                "title": "First Video",
+                "thumbnailUrl": "https://cdn.portal.example/thumbs/v1.jpg",
+                "originalUrl": "https://portal.example/videos/v1",
+            }
+        ],
+    )
+    assert manifest["profile_data"]["avatarUrl"] == ""
+    assert manifest["profile_data"]["bannerUrl"] == ""
+    assert manifest["profile_data"]["coverUrl"] == ""
+    assert manifest["cover_url"] == ""
+
+
