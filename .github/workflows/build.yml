@@ -292,3 +292,32 @@ jobs:
             SHA256SUMS.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Consultar relatórios do VirusTotal
+        shell: pwsh
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+        run: |
+          if (-not $env:VT_API_KEY) {
+            'VirusTotal: configure o secret VT_API_KEY para habilitar a consulta.' >> $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
+
+          '### VirusTotal' >> $env:GITHUB_STEP_SUMMARY
+          $headers = @{ 'x-apikey' = $env:VT_API_KEY }
+          foreach ($file in (Get-Item 'dist/installer/IMAGEX-Setup-*.exe', 'dist/IMAGEX.exe')) {
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $link = "https://www.virustotal.com/gui/file/$hash"
+            try {
+              $response = Invoke-RestMethod -Uri "https://www.virustotal.com/api/v3/files/$hash" -Headers $headers -TimeoutSec 20
+              $stats = $response.data.attributes.last_analysis_stats
+              $result = "Malicioso: $($stats.malicious), suspeito: $($stats.suspicious)"
+              if ($null -eq $stats) { $result = 'Relatório sem estatísticas de análise' }
+            } catch {
+              $status = $_.Exception.Response.StatusCode
+              $result = 'Consulta indisponível'
+              if ($status -eq 404) { $result = 'Sem relatório para este hash' }
+              elseif ($status) { $result = "Consulta indisponível (HTTP $([int]$status))" }
+            }
+            "- [$($file.Name)]($link) — $result" >> $env:GITHUB_STEP_SUMMARY
+          }
