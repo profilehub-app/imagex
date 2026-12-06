@@ -266,19 +266,37 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
             <span className="music-slot-wrap">
               <MusicActionButton
                 aria-pressed={Boolean(savedArtist)}
-              sound="follow"
-              icon={<Plus size={16} />}
-              activeIcon={<Check size={16} />}
-              iconSize={16}
-              label={savedArtist ? dt.following : dt.follow}
-              onClick={() => void toggleFollowArtist(artistRecord)}
-              className="h-11 text-xs font-bold"
-              shellClassName={`px-4 ${
-                savedArtist
-                  ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.18))] border-[var(--tl-accent-border,rgba(56,189,248,0.45))] text-[var(--music-accent-strong)]'
-                  : 'border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]'
-              }`}
-            />
+                sound="follow"
+                icon={<Plus size={16} />}
+                activeIcon={<Check size={16} />}
+                iconSize={16}
+                label={savedArtist ? dt.following : dt.follow}
+                onClick={() => void toggleFollowArtist(artistRecord)}
+                className="h-11 text-xs font-bold"
+                shellClassName={`px-4 ${
+                  savedArtist
+                    ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.18))] border-[var(--tl-accent-border,rgba(56,189,248,0.45))] text-[var(--music-accent-strong)]'
+                    : 'border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]'
+                }`}
+              />
+            </span>
+            <span className="music-slot-wrap">
+              <MusicActionButton
+                sound="bell"
+                aria-pressed={Boolean(savedArtist?.notify_releases)}
+                aria-label={t.topBar.notifications}
+                title={t.topBar.notifications}
+                onClick={() => void toggleArtistNotifications(artistRecord)}
+                icon={<BellOff size={18} />}
+                activeIcon={<Bell size={18} />}
+                iconSize={18}
+                className="w-11 h-11 disabled:opacity-45"
+                shellClassName={
+                  savedArtist?.notify_releases
+                    ? 'bg-amber-500/15 border-amber-400/55 text-amber-300'
+                    : 'border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
+                }
+              />
             </span>
             <MusicActionMenu label={t.moreOptions} closeLabel={t.close} dragHandleLabel={t.sheet.dragHandle}>
               {(close) => (
@@ -289,17 +307,6 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
                   <MusicActionMenuItem disabled={!topSongs.length} onClick={() => { close(); if (topSongs[0]) onPlaySong(topSongs[0], topSongs); }}>
                     <Radio size={16} /> {dt.startRadio}
                   </MusicActionMenuItem>
-                  <MusicActionButton
-                    sound="bell"
-                    aria-pressed={Boolean(savedArtist?.notify_releases)}
-                    onClick={() => void toggleArtistNotifications(artistRecord)}
-                    icon={<BellOff size={16} />}
-                    activeIcon={<Bell size={16} />}
-                    iconSize={16}
-                    label={t.topBar.notifications}
-                    className="h-10 self-start disabled:opacity-45"
-                    shellClassName={savedArtist?.notify_releases ? 'px-3 text-amber-300' : 'px-3'}
-                  />
                 </>
               )}
             </MusicActionMenu>

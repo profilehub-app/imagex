@@ -3,7 +3,8 @@
  * Strictly honors AGENTS.md §4 & §5:
  * - Respects prefers-reduced-motion and global settings.disableAllAnimations.
  * - Auto-mutes UI sounds whenever the Music Player is actively playing audio.
- * - Provides real unscaled Domino Width Push + Wavefront-Synced Contagious Waves.
+ * - Provides real unscaled Domino Width Push + Wavefront-Synced Contagious Waves
+ *   on the outer `.music-slot-wrap` layer (zero conflict with 22° press or hover).
  */
 
 import { soundEffects } from '../../../../services/soundEffects';
@@ -61,7 +62,7 @@ function runSlotAnim(slotEl: Element, keyframes: Keyframe[], options: KeyframeAn
 
 /**
  * Triggers a decaying Domino Shoulder-Bump on right-hand `.music-slot-wrap`
- * siblings when an emotional button changes width (e.g. Seguir -> Seguindo).
+ * siblings on the same horizontal row when a button changes width (e.g. Seguir -> Seguindo).
  */
 export function triggerDominoNeighbors(triggerEl: HTMLElement | null, expanding: boolean, deltaPx = 18): void {
   if (!triggerEl || isMusicMotionDisabled()) return;
@@ -69,18 +70,21 @@ export function triggerDominoNeighbors(triggerEl: HTMLElement | null, expanding:
   const parent = mySlot?.parentElement;
   if (!mySlot || !parent) return;
 
+  const myRect = mySlot.getBoundingClientRect();
   const allSlots = Array.from(parent.children).filter((c): c is HTMLElement =>
     c.classList.contains('music-slot-wrap'),
   );
   const myIdx = allSlots.indexOf(mySlot);
   if (myIdx < 0) return;
 
-  const rightNeighbors = allSlots.slice(myIdx + 1);
+  const rightNeighbors = allSlots.slice(myIdx + 1).filter((neighborSlot) => {
+    const nRect = neighborSlot.getBoundingClientRect();
+    if (nRect.width <= 0 || nRect.height <= 0) return false;
+    return Math.abs(nRect.top - myRect.top) < Math.max(12, myRect.height * 0.6);
+  });
   const pushScale = Math.min(1.12, Math.max(0.55, Math.abs(deltaPx) / 17));
 
   rightNeighbors.forEach((neighborSlot, step) => {
-    const shell = neighborSlot.querySelector('.music-btn-shell, .music-action-menu-face');
-    if (!shell || shell.getBoundingClientRect().top >= mySlot.getBoundingClientRect().bottom) return;
     const decay = step === 0 ? 1.0 : step === 1 ? 0.55 : Math.pow(0.47, step);
     const contactDelay = 40 + step * 80;
 
@@ -90,7 +94,7 @@ export function triggerDominoNeighbors(triggerEl: HTMLElement | null, expanding:
       const squashX = 1 - 0.1 * decay * pushScale;
       const stretchY = 1 + 0.08 * decay * pushScale;
       runSlotAnim(
-        shell,
+        neighborSlot,
         [
           { transform: 'translateX(0px) rotate(0deg) scale(1, 1)' },
           {
@@ -103,19 +107,19 @@ export function triggerDominoNeighbors(triggerEl: HTMLElement | null, expanding:
           },
           { transform: 'translateX(0px) rotate(0deg) scale(1, 1)' },
         ],
-        { duration: 390 + step * 26, delay: contactDelay, easing: 'cubic-bezier(0.25, 1, 0.5, 1)', composite: 'add' },
+        { duration: 390 + step * 26, delay: contactDelay, easing: 'cubic-bezier(0.25, 1, 0.5, 1)' },
       );
     } else {
       const settleTilt = -4.0 * decay * pushScale;
       const settleX = -2.0 * decay * pushScale;
       runSlotAnim(
-        shell,
+        neighborSlot,
         [
           { transform: 'translateX(0px) rotate(0deg)' },
           { transform: `translateX(${settleX.toFixed(2)}px) rotate(${settleTilt.toFixed(2)}deg)`, offset: 0.42 },
           { transform: 'translateX(0px) rotate(0deg)' },
         ],
-        { duration: 290 + step * 24, delay: 25 + step * 52, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', composite: 'add' },
+        { duration: 290 + step * 24, delay: 25 + step * 52, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
       );
     }
   });
@@ -133,6 +137,8 @@ export function animateButtonWidthChange(btn: HTMLElement, startWidthPx: number)
 
   const expanding = deltaW > 0;
   const overshoot = expanding ? 2.5 : -1.5;
+  const shell = btn.querySelector('.music-btn-shell') as HTMLElement | null;
+  if (shell) shell.style.overflow = 'hidden';
 
   const anim = btn.animate(
     [
@@ -143,9 +149,12 @@ export function animateButtonWidthChange(btn: HTMLElement, startWidthPx: number)
     { duration: 340, easing: 'cubic-bezier(0.25, 1, 0.5, 1)' },
   );
   widthAnims.set(btn, anim);
-  anim.onfinish = () => {
+  const cleanup = () => {
+    if (shell) shell.style.overflow = '';
     if (widthAnims.get(btn) === anim) widthAnims.delete(btn);
   };
+  anim.onfinish = cleanup;
+  anim.oncancel = cleanup;
 
   triggerDominoNeighbors(btn, expanding, deltaW);
   return endW;
@@ -164,13 +173,26 @@ export function spawnHeartHalo(originBtn: HTMLElement | null): void {
   window.setTimeout(() => ring.remove(), 480);
 }
 
+function getOrCreateWaveBackdrop(host: HTMLElement): HTMLElement {
+  const existing = Array.from(host.children).find((c): c is HTMLElement =>
+    c.classList.contains('music-wave-backdrop'),
+  );
+  if (existing) return existing;
+  const backdrop = document.createElement('div');
+  backdrop.className = 'music-wave-backdrop';
+  backdrop.setAttribute('aria-hidden', 'true');
+  host.insertBefore(backdrop, host.firstChild);
+  return backdrop;
+}
+
 /**
  * Emits a wavefront-synced contagious Love or Golden Chime wave across sibling
- * `.music-slot-wrap` controls inside the nearest action row.
+ * `.music-slot-wrap` controls inside `[data-music-wave-host]` (or the nearest row).
  */
 export function emitContagiousWave(originBtn: HTMLElement | null, kind: 'love' | 'chime' | 'save'): void {
   if (!originBtn || isMusicMotionDisabled()) return;
   const mySlot = originBtn.closest('.music-slot-wrap') as HTMLElement | null;
+  const waveHost = originBtn.closest('[data-music-wave-host]') as HTMLElement | null;
   const row = mySlot?.parentElement;
   const origRect = originBtn.getBoundingClientRect();
   const originCenterX = origRect.left + origRect.width / 2;
@@ -178,12 +200,13 @@ export function emitContagiousWave(originBtn: HTMLElement | null, kind: 'love' |
   const waveFrontSpeed = kind === 'love' ? 1.05 : 1.15;
   const blushClass = kind === 'love' ? 'music-blush-love' : 'music-blush-chime';
 
-  // Floating micro-hearts anchored to the button itself (zero clipping!)
+  // Floating micro-hearts anchored directly to the origin button (always above!)
   if (kind === 'love') {
     [
-      { ch: '♥', x1: -14, y1: -12, x2: -24, y2: -32, r: -14, r2: -24, d: 0 },
-      { ch: '♥', x1: 14, y1: -14, x2: 24, y2: -34, r: 14, r2: 24, d: 40 },
-      { ch: '✦', x1: -2, y1: -18, x2: -6, y2: -38, r: -8, r2: 10, d: 75 },
+      { ch: '♥', x1: -15, y1: -13, x2: -26, y2: -34, r: -14, r2: -24, d: 0 },
+      { ch: '♥', x1: 15, y1: -15, x2: 26, y2: -36, r: 14, r2: 24, d: 40 },
+      { ch: '✦', x1: -2, y1: -19, x2: -6, y2: -40, r: -8, r2: 10, d: 75 },
+      { ch: '♥', x1: 6, y1: -18, x2: 12, y2: -39, r: 10, r2: -8, d: 105 },
     ].forEach((o) => {
       const h = document.createElement('span');
       h.className = 'music-mini-heart';
@@ -200,56 +223,91 @@ export function emitContagiousWave(originBtn: HTMLElement | null, kind: 'love' |
       h.style.setProperty('--hr2', `${o.r2}deg`);
       h.style.animationDelay = `${o.d}ms`;
       originBtn.appendChild(h);
-      window.setTimeout(() => h.remove(), 800);
+      window.setTimeout(() => h.remove(), 820);
     });
   }
 
-  if (!mySlot || !row) return;
-  const allSlots = Array.from(row.children).filter((c): c is HTMLElement =>
-    c.classList.contains('music-slot-wrap'),
-  );
-  const originIndex = allSlots.indexOf(mySlot);
-  const targets = kind === 'save'
-    ? allSlots.slice(Math.max(0, originIndex - 1), originIndex + 2)
-    : allSlots;
-  if (kind !== 'save') {
-    const radius = Math.max(45, ...targets.map((slot) => {
-      const rect = slot.getBoundingClientRect();
-      return Math.hypot(rect.left + rect.width / 2 - originCenterX, rect.top + rect.height / 2 - originCenterY);
-    }));
+  // Sweeping radial aura across the full `[data-music-wave-host]` surface
+  if (waveHost && kind !== 'save') {
+    const hostRect = waveHost.getBoundingClientRect();
+    const cx = originCenterX - hostRect.left;
+    const cy = originCenterY - hostRect.top;
+    const peakRatio = 0.61;
+    const maxEdgeDist = Math.max(cx, hostRect.width - cx, 180) + 70;
+    const maxRadius = Math.max(maxEdgeDist / peakRatio, 360);
+    const waveDuration = Math.round(maxRadius / waveFrontSpeed);
+
+    const backdrop = getOrCreateWaveBackdrop(waveHost);
     const aura = document.createElement('span');
     aura.className = `music-aura-wave music-aura-${kind}`;
     aura.setAttribute('aria-hidden', 'true');
-    Object.assign(aura.style, { left: '50%', top: '50%', width: `${radius * 2}px`, height: `${radius * 2}px` });
-    originBtn.appendChild(aura);
-    aura.animate([
-      { transform: 'translate(-50%, -50%) scale(0)', opacity: 1 },
-      { transform: 'translate(-50%, -50%) scale(1.25)', opacity: 0 },
-    ], { duration: radius * 1.25 / waveFrontSpeed, easing: 'linear' }).onfinish = () => aura.remove();
+    Object.assign(aura.style, {
+      left: `${cx}px`,
+      top: `${cy}px`,
+      width: `${maxRadius * 2}px`,
+      height: `${maxRadius * 2}px`,
+    });
+    backdrop.appendChild(aura);
+    if (typeof aura.animate === 'function') {
+      const auraAnim = aura.animate(
+        [
+          { transform: 'translate(-50%, -50%) scale(0.03)', opacity: 0.95 },
+          { transform: 'translate(-50%, -50%) scale(0.55)', opacity: 0.72, offset: 0.55 },
+          { transform: 'translate(-50%, -50%) scale(1)', opacity: 0 },
+        ],
+        { duration: waveDuration, easing: 'linear' },
+      );
+      auraAnim.onfinish = () => aura.remove();
+    } else {
+      window.setTimeout(() => aura.remove(), 700);
+    }
+  }
+
+  // Gather targets across the host (for Love/Chime) or immediate parent neighbors (for Save)
+  let targets: HTMLElement[] = [];
+  if (kind === 'save') {
+    if (!mySlot || !row) return;
+    const rowSlots = Array.from(row.children).filter((c): c is HTMLElement =>
+      c.classList.contains('music-slot-wrap'),
+    );
+    const originIndex = rowSlots.indexOf(mySlot);
+    if (originIndex >= 0) {
+      targets = rowSlots.slice(Math.max(0, originIndex - 1), originIndex + 2);
+    }
+  } else if (waveHost) {
+    targets = Array.from(waveHost.querySelectorAll('.music-slot-wrap'));
+  } else if (row) {
+    targets = Array.from(row.children).filter((c): c is HTMLElement =>
+      c.classList.contains('music-slot-wrap'),
+    );
   }
 
   targets.forEach((slotEl) => {
     if (slotEl === mySlot) return;
+    if (mySlot && slotEl.contains(mySlot)) return;
+
+    const r = slotEl.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return;
+
     const targetVisual =
-      (slotEl.querySelector('.music-btn-shell, .music-action-menu-face') as HTMLElement | null) ||
+      (slotEl.querySelector('.music-btn-shell, .music-tier1, .music-action-menu-face') as HTMLElement | null) ||
       (slotEl.querySelector('button') as HTMLElement | null);
     if (!targetVisual) return;
 
-    const r = slotEl.getBoundingClientRect();
     const centerX = r.left + r.width / 2;
-    const distPx = Math.hypot(centerX - originCenterX, r.top + r.height / 2 - originCenterY);
+    const centerY = r.top + r.height / 2;
+    const distPx = Math.hypot(centerX - originCenterX, centerY - originCenterY);
     const dir = centerX >= originCenterX ? 1 : -1;
 
-    const hitDelay = Math.round(distPx / waveFrontSpeed);
-    const energy = Math.max(0.22, 1 / (1 + distPx / 150));
+    const hitDelay = Math.max(25, Math.round(distPx / waveFrontSpeed));
+    const energy = Math.max(0.22, 1 / (1 + distPx / 160));
     const pushX = dir * 5.2 * energy;
     const liftY = -3.8 * energy;
     const tilt = dir * 7.2 * energy;
 
-    const neighborShell = targetVisual.matches('.music-btn-shell, .music-action-menu-face');
-    if (neighborShell && kind !== 'love') {
+    if (kind === 'chime') {
       runSlotAnim(
-        targetVisual,
+        slotEl,
         [
           { transform: 'translate(0px, 0px) rotate(0deg)' },
           {
@@ -262,11 +320,24 @@ export function emitContagiousWave(originBtn: HTMLElement | null, kind: 'love' |
           },
           { transform: 'translate(0px, 0px) rotate(0deg)' },
         ],
-        { duration: 360, delay: hitDelay, easing: 'ease-out', composite: 'add' },
+        { duration: 360, delay: hitDelay, easing: 'ease-out' },
       );
-    } else if (neighborShell) {
+    } else if (kind === 'save') {
       runSlotAnim(
-        targetVisual,
+        slotEl,
+        [
+          { transform: 'translate(0px, 0px) rotate(0deg)' },
+          {
+            transform: `translate(${(dir * 3.2 * energy).toFixed(2)}px, ${(-2.2 * energy).toFixed(2)}px) rotate(${(dir * 5.2 * energy).toFixed(2)}deg)`,
+            offset: 0.4,
+          },
+          { transform: 'translate(0px, 0px) rotate(0deg)' },
+        ],
+        { duration: 310, delay: 85, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+      );
+    } else {
+      runSlotAnim(
+        slotEl,
         [
           { transform: 'translate(0px, 0px) rotate(0deg) scale(1)' },
           {
@@ -279,7 +350,7 @@ export function emitContagiousWave(originBtn: HTMLElement | null, kind: 'love' |
           },
           { transform: 'translate(0px, 0px) rotate(0deg) scale(1)' },
         ],
-        { duration: 420, delay: hitDelay, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', composite: 'add' },
+        { duration: 420, delay: hitDelay, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
       );
     }
 
@@ -299,7 +370,7 @@ export function emitContagiousWave(originBtn: HTMLElement | null, kind: 'love' |
       targetVisual.classList.remove(blushClass);
       targetVisual.style.removeProperty('--blush-a');
       blushTimers.delete(targetVisual);
-    }, hitDelay + 330);
+    }, hitDelay + 340);
     blushTimers.set(targetVisual, { start, end });
   });
 }

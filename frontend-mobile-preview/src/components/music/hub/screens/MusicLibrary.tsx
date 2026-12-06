@@ -425,9 +425,9 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
               <button
                 type="button"
                 onClick={() => likedSongs[0] && onPlaySong(likedSongs[0], likedSongs)}
-                className="min-h-[38px] px-4 rounded-full text-xs font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] inline-flex items-center gap-1.5"
+                className="music-tier1 border border-transparent min-h-[38px] px-4 rounded-full text-xs font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] inline-flex items-center gap-1.5"
               >
-                <Play size={14} fill="currentColor" />
+                <Play size={14} fill="currentColor" className="translate-x-[1px]" />
                 {dt.playAll}
               </button>
             </div>

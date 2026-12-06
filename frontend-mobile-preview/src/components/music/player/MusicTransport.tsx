@@ -106,100 +106,124 @@ export const MusicTransport: React.FC<MusicTransportProps> = ({
       {/* Control Row */}
       <div className={`flex items-center justify-center ${compact ? 'gap-2' : 'gap-3'}`}>
         {!isSpoken && (
-          <button
-            type="button"
-            onClick={onToggleShuffle}
-            aria-pressed={shuffle}
-            aria-label={labels.shuffle}
-            title={labels.shuffle}
-            className={`w-10 h-10 rounded-full music-tier1 inline-flex items-center justify-center transition-colors ${
-              shuffle
-                ? 'text-[var(--music-accent-strong)]'
-                : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
-            }`}
-          >
-            <Shuffle size={16} />
-          </button>
+          <span className="music-slot-wrap">
+            <button
+              type="button"
+              onClick={onToggleShuffle}
+              aria-pressed={shuffle}
+              aria-label={labels.shuffle}
+              title={labels.shuffle}
+              className={`relative w-10 h-10 rounded-full music-tier1 border border-transparent inline-flex items-center justify-center transition-colors ${
+                shuffle
+                  ? 'text-[var(--music-accent-strong)]'
+                  : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
+              }`}
+            >
+              <Shuffle size={16} />
+              {shuffle && (
+                <span
+                  aria-hidden="true"
+                  className="absolute bottom-1 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-[var(--tl-accent,#38bdf8)]"
+                />
+              )}
+            </button>
+          </span>
         )}
 
-        {isSpoken && onSkipOffset ? (
-          <button
-            type="button"
-            onClick={() => onSkipOffset(-15)}
-            aria-label={labels.rewind15 || '-15s'}
-            className="w-11 h-11 rounded-full music-tier1 inline-flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
-          >
-            <RotateCcw size={18} />
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={onPrevious}
-            aria-label={labels.previous}
-            title={labels.previous}
-            className="w-10 h-10 rounded-full music-tier1 inline-flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
-          >
-            <SkipBack size={18} />
-          </button>
-        )}
+        <span className="music-slot-wrap">
+          {isSpoken && onSkipOffset ? (
+            <button
+              type="button"
+              onClick={() => onSkipOffset(-15)}
+              aria-label={labels.rewind15 || '-15s'}
+              className="w-11 h-11 rounded-full music-tier1 border border-transparent inline-flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
+            >
+              <RotateCcw size={18} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onPrevious}
+              aria-label={labels.previous}
+              title={labels.previous}
+              className="w-10 h-10 rounded-full music-tier1 border border-transparent inline-flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
+            >
+              <SkipBack size={18} />
+            </button>
+          )}
+        </span>
 
-        <MusicPlayButton
-          onClick={onTogglePlay}
-          aria-label={isPlaying ? labels.pause : labels.play}
-          className={largePlayButton ? 'w-16 h-16' : isSpoken ? 'w-11 h-11' : 'w-10 h-10'}
-          iconSize={largePlayButton ? 28 : 18}
-          aria-pressed={isPlaying}
-          busy={isBusy}
-        />
+        <span className="music-slot-wrap">
+          <MusicPlayButton
+            onClick={onTogglePlay}
+            aria-label={isPlaying ? labels.pause : labels.play}
+            className={largePlayButton ? 'w-16 h-16' : isSpoken ? 'w-11 h-11' : 'w-10 h-10'}
+            iconSize={largePlayButton ? 28 : 18}
+            aria-pressed={isPlaying}
+            busy={isBusy}
+          />
+        </span>
 
-        {isSpoken && onSkipOffset ? (
-          <button
-            type="button"
-            onClick={() => onSkipOffset(30)}
-            aria-label={labels.forward30 || '+30s'}
-            className="w-11 h-11 rounded-full music-tier1 inline-flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
-          >
-            <RotateCw size={18} />
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={onNext}
-            aria-label={labels.next}
-            title={labels.next}
-            className="w-10 h-10 rounded-full music-tier1 inline-flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
-          >
-            <SkipForward size={18} />
-          </button>
-        )}
+        <span className="music-slot-wrap">
+          {isSpoken && onSkipOffset ? (
+            <button
+              type="button"
+              onClick={() => onSkipOffset(30)}
+              aria-label={labels.forward30 || '+30s'}
+              className="w-11 h-11 rounded-full music-tier1 border border-transparent inline-flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
+            >
+              <RotateCw size={18} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onNext}
+              aria-label={labels.next}
+              title={labels.next}
+              className="w-10 h-10 rounded-full music-tier1 border border-transparent inline-flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
+            >
+              <SkipForward size={18} />
+            </button>
+          )}
+        </span>
 
         {!isSpoken && (
-          <button
-            type="button"
-            onClick={onCycleRepeat}
-            aria-pressed={repeat !== 'off'}
-            aria-label={`${labels.repeat} (${repeat})`}
-            title={`${labels.repeat} (${repeat})`}
-            className={`w-10 h-10 rounded-full music-tier1 inline-flex items-center justify-center transition-colors ${
-              repeat !== 'off'
-                ? 'text-[var(--music-accent-strong)]'
-                : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
-            }`}
-          >
-            {repeat === 'one' ? <Repeat1 size={16} /> : <Repeat size={16} />}
-          </button>
+          <span className="music-slot-wrap">
+            <button
+              type="button"
+              onClick={onCycleRepeat}
+              aria-pressed={repeat !== 'off'}
+              aria-label={`${labels.repeat} (${repeat})`}
+              title={`${labels.repeat} (${repeat})`}
+              className={`relative w-10 h-10 rounded-full music-tier1 border border-transparent inline-flex items-center justify-center transition-colors ${
+                repeat !== 'off'
+                  ? 'text-[var(--music-accent-strong)]'
+                  : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
+              }`}
+            >
+              {repeat === 'one' ? <Repeat1 size={16} /> : <Repeat size={16} />}
+              {repeat !== 'off' && (
+                <span
+                  aria-hidden="true"
+                  className="absolute bottom-1 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-[var(--tl-accent,#38bdf8)]"
+                />
+              )}
+            </button>
+          </span>
         )}
 
         {showVolume && onToggleMute && onVolumeChange && (
           <div className="hidden md:flex items-center gap-1.5 ml-2">
-            <button
-              type="button"
-              onClick={onToggleMute}
-              aria-label={muted ? labels.unmute : labels.mute}
-              className="w-8 h-8 rounded-full music-tier1 inline-flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
-            >
-              {muted || volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
-            </button>
+            <span className="music-slot-wrap">
+              <button
+                type="button"
+                onClick={onToggleMute}
+                aria-label={muted ? labels.unmute : labels.mute}
+                className="w-8 h-8 rounded-full music-tier1 border border-transparent inline-flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+              >
+                {muted || volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
+              </button>
+            </span>
             <input
               type="range"
               min={0}

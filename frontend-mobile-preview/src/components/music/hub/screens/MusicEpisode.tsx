@@ -10,6 +10,7 @@
  */
 
 import { MusicSafeImage } from '../parts/MusicSafeImage';
+import { MusicPlayButton } from '../parts/MusicActionButton';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -19,8 +20,6 @@ import {
   ListOrdered,
   Loader2,
   Mic2,
-  Pause,
-  Play,
   RotateCcw,
   RotateCw,
   Trash2,
@@ -500,38 +499,46 @@ export const MusicEpisode: React.FC<MusicEpisodeProps> = ({
         </div>
 
         {/* Main Spoken Controls */}
-        <div className="flex items-center justify-center gap-4">
-          <button
-            type="button"
-            disabled={!audioSrc}
-            onClick={() => handleSkip(-15)}
-            aria-label={pt.rewind15}
-            className="min-w-[48px] min-h-[48px] px-3 rounded-full border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1 text-xs font-mono font-bold disabled:opacity-40"
-          >
-            <RotateCcw size={16} />
-            15s
-          </button>
+        <div
+          data-music-wave-host="episode-transport"
+          className="relative flex items-center justify-center gap-4"
+        >
+          <span className="music-slot-wrap relative z-10">
+            <button
+              type="button"
+              disabled={!audioSrc}
+              onClick={() => handleSkip(-15)}
+              aria-label={pt.rewind15}
+              className="music-tier1 min-w-[48px] min-h-[48px] px-3 rounded-full border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1 text-xs font-mono font-bold disabled:opacity-40"
+            >
+              <RotateCcw size={16} />
+              15s
+            </button>
+          </span>
 
-          <button
-            type="button"
-            disabled={!audioSrc}
-            onClick={() => void handleTogglePlay()}
-            aria-label={playing ? 'Pause' : 'Play'}
-            className="w-14 h-14 rounded-full bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] flex items-center justify-center shadow-glow-brand disabled:opacity-40 cute-press"
-          >
-            {playing ? <Pause size={24} fill="currentColor" /> : <Play size={24} fill="currentColor" />}
-          </button>
+          <span className="music-slot-wrap relative z-10">
+            <MusicPlayButton
+              disabled={!audioSrc}
+              onClick={() => void handleTogglePlay()}
+              aria-label={playing ? 'Pause' : 'Play'}
+              aria-pressed={playing}
+              iconSize={24}
+              className="w-14 h-14 disabled:opacity-40"
+            />
+          </span>
 
-          <button
-            type="button"
-            disabled={!audioSrc}
-            onClick={() => handleSkip(30)}
-            aria-label={pt.forward30}
-            className="min-w-[48px] min-h-[48px] px-3 rounded-full border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1 text-xs font-mono font-bold disabled:opacity-40"
-          >
-            30s
-            <RotateCw size={16} />
-          </button>
+          <span className="music-slot-wrap relative z-10">
+            <button
+              type="button"
+              disabled={!audioSrc}
+              onClick={() => handleSkip(30)}
+              aria-label={pt.forward30}
+              className="music-tier1 min-w-[48px] min-h-[48px] px-3 rounded-full border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1 text-xs font-mono font-bold disabled:opacity-40"
+            >
+              30s
+              <RotateCw size={16} />
+            </button>
+          </span>
         </div>
 
         {/* Speed Selector (Presets + 0.05x fine step) */}

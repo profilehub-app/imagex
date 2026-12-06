@@ -64,7 +64,7 @@ export function MusicActionButton({
         if (sound === 'heart') spawnHeartHalo(button);
         if (sound === 'heart' || sound === 'bell' || sound === 'save') {
           emitContagiousWave(button, sound === 'heart' ? 'love' : sound === 'bell' ? 'chime' : 'save');
-          const visual = button.querySelector('.music-btn-icon-upright');
+          const visual = button.querySelector('.music-fx-layer');
           const animationClass = {
             heart: 'heart-pop',
             bell: 'music-bell-swing',
@@ -79,17 +79,27 @@ export function MusicActionButton({
         }
       }}
     >
-      <span className={`music-btn-shell rounded-full border border-transparent ${primary ? 'is-primary bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]' : ''} ${shellClassName}`}>
+      <span
+        className={`music-btn-shell rounded-full border border-transparent ${
+          primary
+            ? 'is-primary bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]'
+            : /\bbg-/.test(shellClassName)
+              ? ''
+              : 'is-sculpted'
+        } ${shellClassName}`}
+      >
         <span className="music-btn-face-3d leading-tight">
           <span className="music-btn-icon-upright" aria-hidden="true">
-            <span className="music-morph-box" style={{ width: iconSize, height: iconSize }}>
-              <span className="music-morph-layer" data-on={!busy && (!activeIcon || !pressed)}>{icon}</span>
-              {activeIcon && <span className="music-morph-layer is-bloom" data-on={!busy && pressed}>{activeIcon}</span>}
-              {busy !== undefined && (
-                <span className="music-morph-layer is-bloom" data-on={busy}>
-                  <Loader2 size={iconSize} className="music-action-spinner" />
-                </span>
-              )}
+            <span className="music-fx-layer">
+              <span className="music-morph-box" style={{ width: iconSize, height: iconSize }}>
+                <span className="music-morph-layer" data-on={!busy && (!activeIcon || !pressed)}>{icon}</span>
+                {activeIcon && <span className="music-morph-layer is-bloom" data-on={!busy && pressed}>{activeIcon}</span>}
+                {busy !== undefined && (
+                  <span className="music-morph-layer is-bloom" data-on={busy}>
+                    <Loader2 size={iconSize} className="music-action-spinner" />
+                  </span>
+                )}
+              </span>
             </span>
           </span>
           {label}
@@ -110,9 +120,16 @@ export function MusicPlayButton({ iconSize = 18, ...props }: MusicPlayButtonProp
 
 type MusicLikeButtonProps = Omit<MusicActionButtonProps, 'icon' | 'activeIcon' | 'sound'>;
 
-export function MusicLikeButton({ iconSize = 16, ...props }: MusicLikeButtonProps) {
-  return <MusicActionButton {...props} sound="heart" iconSize={iconSize}
-    icon={<Heart size={iconSize} />}
-    activeIcon={<Heart size={iconSize} fill="currentColor" />}
-  />;
+export function MusicLikeButton({ iconSize = 16, shellClassName = '', ...props }: MusicLikeButtonProps) {
+  const liked = props['aria-pressed'] === true;
+  return (
+    <MusicActionButton
+      {...props}
+      sound="heart"
+      iconSize={iconSize}
+      shellClassName={`${liked ? 'is-liked-active ' : ''}${shellClassName}`.trim()}
+      icon={<Heart size={iconSize} />}
+      activeIcon={<Heart size={iconSize} fill="currentColor" />}
+    />
+  );
 }

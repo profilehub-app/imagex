@@ -267,8 +267,11 @@ export const MusicPodcast: React.FC<MusicPodcastProps> = ({
   return (
     <div className="space-y-6 pb-8">
       {/* Podcast Hero (Square Artwork 1:1) */}
-      <section className="rounded-2xl p-5 sm:p-6 bg-gradient-to-b from-[var(--tl-surface-elevated,rgba(30,41,59,0.85))] to-[var(--tl-surface,#111827)] border border-[var(--tl-border,rgba(148,163,184,0.16))] flex flex-col sm:flex-row gap-5 items-center sm:items-end">
-        <div className="w-44 h-44 sm:w-52 sm:h-52 rounded-xl overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border,rgba(148,163,184,0.18))] flex items-center justify-center shadow-card-elevated">
+      <section
+        data-music-wave-host="podcast-hero"
+        className="relative rounded-2xl p-5 sm:p-6 bg-gradient-to-b from-[var(--tl-surface-elevated,rgba(30,41,59,0.85))] to-[var(--tl-surface,#111827)] border border-[var(--tl-border,rgba(148,163,184,0.16))] flex flex-col sm:flex-row gap-5 items-center sm:items-end"
+      >
+        <div className="relative z-10 w-44 h-44 sm:w-52 sm:h-52 rounded-xl overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border,rgba(148,163,184,0.18))] flex items-center justify-center shadow-card-elevated">
           <MusicSafeImage
             src={showArtSrc}
             alt={show.title}
@@ -279,7 +282,7 @@ export const MusicPodcast: React.FC<MusicPodcastProps> = ({
           />
         </div>
 
-        <div className="flex-1 min-w-0 text-center sm:text-left space-y-2">
+        <div className="relative z-10 flex-1 min-w-0 text-center sm:text-left space-y-2">
           <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--music-accent-strong)]">
             {show.category || t.discovery.kindLabels.podcast}
           </p>
@@ -295,22 +298,24 @@ export const MusicPodcast: React.FC<MusicPodcastProps> = ({
 
           <div className="pt-2 flex flex-wrap items-center justify-center sm:justify-start gap-2.5">
             {continueEpisode && (
-              <button
-                type="button"
-                onClick={() =>
-                  onNavigate({
-                    screen: 'episode',
-                    provider: continueEpisode.provider,
-                    id: continueEpisode.episode_id,
-                  })
-                }
-                className="music-tier1 h-11 px-5 rounded-full font-bold text-sm bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] inline-flex items-center justify-center leading-tight gap-2"
-              >
-                <Play size={16} fill="currentColor" />
-                {podcastProgress[continueEpisode.episode_id]?.position_ms
-                  ? pt.continueEpisode
-                  : pt.latestEpisode}
-              </button>
+              <span className="music-slot-wrap">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onNavigate({
+                      screen: 'episode',
+                      provider: continueEpisode.provider,
+                      id: continueEpisode.episode_id,
+                    })
+                  }
+                  className="music-tier1 border border-transparent h-11 px-5 rounded-full font-bold text-sm bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] inline-flex items-center justify-center leading-tight gap-2"
+                >
+                  <Play size={16} fill="currentColor" className="translate-x-[1px]" />
+                  {podcastProgress[continueEpisode.episode_id]?.position_ms
+                    ? pt.continueEpisode
+                    : pt.latestEpisode}
+                </button>
+              </span>
             )}
 
             <span className="music-slot-wrap">

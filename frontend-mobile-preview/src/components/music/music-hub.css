@@ -919,6 +919,21 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
     transform 340ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
+.music-btn-shell.is-sculpted {
+  background: var(--tl-surface-elevated, rgba(30, 41, 59, 0.92));
+  border-color: var(--tl-border-strong, rgba(148, 163, 184, 0.28));
+  --music-relief-rim: rgba(2, 6, 23, 0.78);
+  --music-relief-wall: var(--tl-surface, rgba(15, 23, 42, 0.95));
+}
+
+.music-btn-shell.is-liked-active {
+  background: rgba(244, 63, 94, 0.15);
+  border-color: rgba(251, 113, 133, 0.72);
+  color: #fb7185;
+  --music-relief-rim: rgba(136, 19, 55, 0.72);
+  --music-relief-wall: rgba(76, 5, 25, 0.85);
+}
+
 .music-btn-shell.is-primary {
   --music-relief-rim: color-mix(in srgb, var(--tl-accent, #38bdf8) 54%, #020617 46%);
   --music-relief-wall: color-mix(in srgb, var(--tl-accent, #38bdf8) 62%, #020617 38%);
@@ -955,6 +970,12 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
   align-items: center;
   justify-content: center;
   transition: transform 280ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.music-fx-layer {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 @media (hover: hover) {
@@ -1098,6 +1119,15 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
   animation: music-halo-sparkle 460ms ease-out forwards;
 }
 
+.music-wave-backdrop {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  border-radius: inherit;
+  z-index: 0;
+}
+
 .music-aura-wave {
   position: absolute;
   border-radius: 9999px;
@@ -1111,8 +1141,8 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
   background: radial-gradient(
     circle closest-side,
     transparent 36%,
-    rgba(251, 113, 133, 0.28) 58%,
-    rgba(244, 63, 94, 0.14) 72%,
+    rgba(251, 113, 133, 0.32) 58%,
+    rgba(244, 63, 94, 0.16) 72%,
     rgba(244, 63, 94, 0.04) 85%,
     transparent 100%
   );
@@ -1122,8 +1152,8 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
   background: radial-gradient(
     circle closest-side,
     transparent 38%,
-    rgba(251, 191, 36, 0.26) 60%,
-    rgba(245, 158, 11, 0.12) 74%,
+    rgba(251, 191, 36, 0.3) 60%,
+    rgba(245, 158, 11, 0.14) 74%,
     rgba(245, 158, 11, 0.04) 86%,
     transparent 100%
   );
@@ -1135,30 +1165,30 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
   font-size: 12px;
   line-height: 1;
   color: #fb7185;
-  z-index: 30;
+  z-index: 40;
   animation: music-float-heart 680ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-.music-blush-love {
+:is(.music-btn-shell, .music-tier1, .music-action-menu-face).music-blush-love {
   box-shadow:
     inset 0 1.5px 0 rgba(255, 255, 255, 0.22),
     0 3.5px 0 var(--music-relief-rim, rgba(2, 6, 23, 0.72)),
-    0 0 0 2px color-mix(in srgb, #fb7185 calc(70% * var(--blush-a, 1)), transparent),
-    0 0 18px color-mix(in srgb, #f43f5e calc(45% * var(--blush-a, 1)), transparent) !important;
-  border-color: color-mix(in srgb, #fb7185 calc(82% * var(--blush-a, 1)), transparent) !important;
+    0 0 0 2px color-mix(in srgb, #fb7185 calc(72% * var(--blush-a, 1)), transparent),
+    0 0 20px color-mix(in srgb, #f43f5e calc(48% * var(--blush-a, 1)), transparent) !important;
+  border-color: color-mix(in srgb, #fb7185 calc(84% * var(--blush-a, 1)), transparent) !important;
 }
 
-.music-blush-chime {
+:is(.music-btn-shell, .music-tier1, .music-action-menu-face).music-blush-chime {
   box-shadow:
     inset 0 1.5px 0 rgba(255, 255, 255, 0.22),
     0 3.5px 0 var(--music-relief-rim, rgba(2, 6, 23, 0.72)),
-    0 0 0 2px color-mix(in srgb, #fbbf24 calc(64% * var(--blush-a, 1)), transparent),
-    0 0 16px color-mix(in srgb, #f59e0b calc(40% * var(--blush-a, 1)), transparent) !important;
-  border-color: color-mix(in srgb, #fbbf24 calc(76% * var(--blush-a, 1)), transparent) !important;
+    0 0 0 2px color-mix(in srgb, #fbbf24 calc(66% * var(--blush-a, 1)), transparent),
+    0 0 18px color-mix(in srgb, #f59e0b calc(42% * var(--blush-a, 1)), transparent) !important;
+  border-color: color-mix(in srgb, #fbbf24 calc(78% * var(--blush-a, 1)), transparent) !important;
 }
 
 /* The outer button keeps its layout and pointer target in either motion mode. */
-[data-music-motion='off'] :is(.music-tier1, .music-btn-shell, .music-btn-icon-upright, .music-morph-layer, .music-action-spinner, .music-switch-thumb, .music-screen-enter, .music-sort-popover[popover], .music-sheet-panel, .music-eq-bar, .heart-pop) {
+[data-music-motion='off'] :is(.music-tier1, .music-btn-shell, .music-btn-icon-upright, .music-fx-layer, .music-morph-layer, .music-action-spinner, .music-switch-thumb, .music-screen-enter, .music-sort-popover[popover], .music-sheet-panel, .music-eq-bar, .heart-pop) {
   animation: none !important;
   transition: none !important;
 }
@@ -1178,7 +1208,7 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :is(.music-tier1, .music-btn-shell, .music-btn-icon-upright, .music-morph-layer, .music-action-spinner, .music-switch-thumb, .music-halo-ring, .music-mini-heart) {
+  :is(.music-tier1, .music-btn-shell, .music-btn-icon-upright, .music-fx-layer, .music-morph-layer, .music-action-spinner, .music-switch-thumb, .music-halo-ring, .music-mini-heart) {
     animation: none !important;
     transition: none !important;
   }

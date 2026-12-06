@@ -124,57 +124,70 @@ export const MusicDriveMode: React.FC = () => {
       </div>
 
       {/* Closed Drive Mode Button Layout: [♡ 56px] [⏮ 60px] [▶/⏸ 72px] [⏭ 60px] [Fila 56px] */}
-      <div className="-mx-6 flex items-center justify-center gap-[3px] min-[360px]:gap-3 min-[400px]:mx-0 sm:gap-5">
-        <MusicLikeButton
-          onClick={() => {
-            if (!recId) return;
-            const rec = recordings[recId];
-            if (rec) void toggleLike(rec, currentEntry.release_id);
-          }}
-          aria-pressed={isLiked}
-          aria-label={isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}
-          iconSize={26}
-          className="w-[56px] h-[56px]"
-          shellClassName={isLiked ? 'bg-white/15 text-rose-400' : 'bg-white/15 text-white'}
-        />
+      <div
+        data-music-wave-host="drive-mode"
+        className="relative rounded-3xl px-2 py-4 -mx-6 flex items-center justify-center gap-[3px] min-[360px]:gap-3 min-[400px]:mx-0 sm:gap-5"
+      >
+        <span className="music-slot-wrap relative z-10">
+          <MusicLikeButton
+            onClick={() => {
+              if (!recId) return;
+              const rec = recordings[recId];
+              if (rec) void toggleLike(rec, currentEntry.release_id);
+            }}
+            aria-pressed={isLiked}
+            aria-label={isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}
+            iconSize={26}
+            className="w-[56px] h-[56px]"
+            shellClassName={isLiked ? 'bg-white/15 text-rose-400' : 'bg-white/15 text-white'}
+          />
+        </span>
 
-        <button
-          type="button"
-          onClick={() => previousTrack(getPlaybackTimeSec())}
-          aria-label={pt.previous}
-          className="music-tier1 w-[60px] h-[60px] rounded-full inline-flex items-center justify-center bg-white/15 text-white"
-        >
-          <SkipBack size={28} />
-        </button>
+        <span className="music-slot-wrap relative z-10">
+          <button
+            type="button"
+            onClick={() => previousTrack(getPlaybackTimeSec())}
+            aria-label={pt.previous}
+            className="music-tier1 border border-transparent w-[60px] h-[60px] rounded-full inline-flex items-center justify-center bg-white/15 text-white"
+          >
+            <SkipBack size={28} />
+          </button>
+        </span>
 
-        <MusicPlayButton
-          onClick={() => setPlaying(!isPlaying)}
-          aria-label={isPlaying ? pt.pause : pt.play}
-          className="w-[72px] h-[72px]"
-          iconSize={34}
-          aria-pressed={isPlaying}
-        />
+        <span className="music-slot-wrap relative z-10">
+          <MusicPlayButton
+            onClick={() => setPlaying(!isPlaying)}
+            aria-label={isPlaying ? pt.pause : pt.play}
+            className="w-[72px] h-[72px]"
+            iconSize={34}
+            aria-pressed={isPlaying}
+          />
+        </span>
 
-        <button
-          type="button"
-          onClick={() => nextTrack(false)}
-          aria-label={pt.next}
-          className="music-tier1 w-[60px] h-[60px] rounded-full inline-flex items-center justify-center bg-white/15 text-white"
-        >
-          <SkipForward size={28} />
-        </button>
+        <span className="music-slot-wrap relative z-10">
+          <button
+            type="button"
+            onClick={() => nextTrack(false)}
+            aria-label={pt.next}
+            className="music-tier1 border border-transparent w-[60px] h-[60px] rounded-full inline-flex items-center justify-center bg-white/15 text-white"
+          >
+            <SkipForward size={28} />
+          </button>
+        </span>
 
-        <button
-          type="button"
-          onClick={() => {
-            setDriveModeOpen(false);
-            setNowPlayingOpen(true);
-          }}
-          aria-label={pt.tabQueue}
-          className="music-tier1 w-[56px] h-[56px] rounded-full inline-flex items-center justify-center bg-white/15 text-white"
-        >
-          <ListMusic size={26} />
-        </button>
+        <span className="music-slot-wrap relative z-10">
+          <button
+            type="button"
+            onClick={() => {
+              setDriveModeOpen(false);
+              setNowPlayingOpen(true);
+            }}
+            aria-label={pt.tabQueue}
+            className="music-tier1 border border-transparent w-[56px] h-[56px] rounded-full inline-flex items-center justify-center bg-white/15 text-white"
+          >
+            <ListMusic size={26} />
+          </button>
+        </span>
       </div>
     </div>
   );
