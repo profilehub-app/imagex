@@ -163,6 +163,25 @@ export const SettingsView: React.FC = () => {
     }
   };
 
+  const [telemetryEnabled, setTelemetryEnabled] = React.useState(true);
+  const [telemetryConfigured, setTelemetryConfigured] = React.useState(false);
+  const [telemetrySaving, setTelemetrySaving] = React.useState(false);
+
+  React.useEffect(() => {
+    let active = true;
+    fetch('/api/telemetry/config', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        if (typeof data.enabled === 'boolean') setTelemetryEnabled(data.enabled);
+        if (typeof data.configured === 'boolean') setTelemetryConfigured(data.configured);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   React.useEffect(() => {
     checkOllamaHealth(settings.ollamaBaseUrl || 'http://localhost:11434');
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -507,6 +526,59 @@ export const SettingsView: React.FC = () => {
             className={`shrink-0 rounded-xl border px-3 py-2 text-xs font-semibold text-[var(--text-primary)] transition-colors ${settings.automaticErrorReports !== false ? 'bg-brand-500/20 border-brand-500' : 'bg-surface-elevated border-border'}`}
           >
             {settings.automaticErrorReports !== false ? (isEn ? 'On' : 'Ativado') : (isEn ? 'Off' : 'Desativado')}
+          </button>
+        </div>
+
+        <div className="flex items-start justify-between gap-4 border-t border-border/60 pt-4">
+          <div>
+            <h3 className="font-bold text-sm text-[var(--text-primary)] flex items-center gap-2">
+              <IconBadge icon={<Sparkles size={14} />} variant="gold" size="sm" />
+              <span>{isEn ? 'Anonymous install and usage count' : 'Contagem anônima de instalações e uso'}</span>
+            </h3>
+            <p className="text-xs text-[var(--text-secondary)] mt-2">
+              {isEn
+                ? 'Counts unique installations, version updates, and active days (at most once per day) using a random local ID, app version, and OS. No personal data, IP, links, or library content is sent.'
+                : 'Conta instalações únicas, atualizações de versão e dias ativos (no máximo 1x por dia) usando apenas um ID aleatório local, versão do app e sistema. Nenhum dado pessoal, IP, link ou conteúdo da biblioteca é enviado.'}
+            </p>
+            {!telemetryConfigured && <p className="text-xs text-[var(--text-secondary)] mt-2">
+              {isEn ? 'The counting service is not configured yet; no counts are sent.' : 'O serviço de contagem ainda não está configurado; nenhuma contagem é enviada.'}
+            </p>}
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={telemetryEnabled}
+            aria-label={isEn ? 'Anonymous install and usage count' : 'Contagem anônima de instalações e uso'}
+            disabled={telemetrySaving}
+            onClick={async () => {
+              const prev = telemetryEnabled;
+              const next = !prev;
+              setTelemetryEnabled(next);
+              setTelemetrySaving(true);
+              try {
+                const res = await fetch('/api/telemetry/config', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ enabled: next }),
+                });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const data = await res.json();
+                if (typeof data?.enabled === 'boolean') setTelemetryEnabled(data.enabled);
+                if (typeof data?.configured === 'boolean') setTelemetryConfigured(data.configured);
+              } catch (_) {
+                setTelemetryEnabled(prev);
+                addNotification({
+                  type: 'warning',
+                  title: isEn ? 'Preference not saved' : 'Preferência não salva',
+                  message: isEn ? 'Could not save the anonymous usage count preference.' : 'Não foi possível salvar a preferência de contagem anônima.',
+                });
+              } finally {
+                setTelemetrySaving(false);
+              }
+            }}
+            className={`inline-flex items-center justify-center h-9 shrink-0 rounded-xl border px-3 text-xs font-semibold leading-tight text-[var(--text-primary)] transition-colors ${telemetryEnabled ? 'bg-brand-500/20 border-brand-500' : 'bg-surface-elevated border-border'} ${telemetrySaving ? 'opacity-60 cursor-wait' : ''}`}
+          >
+            {telemetryEnabled ? (isEn ? 'On' : 'Ativado') : (isEn ? 'Off' : 'Desativado')}
           </button>
         </div>
       </div>

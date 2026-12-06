@@ -1,14 +1,58 @@
-# ⚡ IMAGEX v5.10.6
+# ⚡ IMAGEX v6.0.0
 
-Autonomous platform for intelligent extraction, organization, and inspection of web albums and videos in their original maximum resolution. 🚀🔍
+![Version](https://img.shields.io/badge/version-v6.0.0-6366f1?style=for-the-badge) ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20iOS%20%26%20Android%20LAN-0ea5e9?style=for-the-badge) ![Installer](https://img.shields.io/badge/installer-IMAGEX--Setup--6.0.0.exe-10b981?style=for-the-badge)
 
-🌐 **[Website & Download](https://profilehub-app.github.io/imagex/)** • 💬 **[Discord Community](https://discord.gg/mJdcBcpsd2)** • ☕ **[Support on Ko-fi](https://ko-fi.com/imagexapp)**
+**Private desktop & mobile media suite** uniting a full-featured **Music Hub**, **Unified Timeline & Profile Hub**, **Smart Shorts**, and a **native Windows installer** (`IMAGEX-Setup-6.0.0.exe`) — 100% local-first, zero subscriptions, and ready across PC and phone Wi-Fi.
+
+🌐 **[Website & Official Installer](https://profilehub-app.github.io/imagex/)** • 📦 **[Latest GitHub Release (v6.0.0)](https://github.com/profilehub-app/imagex/releases/latest)** • 💬 **[Discord Community](https://discord.gg/mJdcBcpsd2)** • ☕ **[Support on Ko-fi](https://ko-fi.com/imagexapp)**
+
+---
+
+## Highlights in v6.0.0
+
+| Pillar | What ships in v6.0.0 |
+| :--- | :--- |
+| **🎵 Music Hub (Complete Suite)** | Live YouTube Music & RSS Podcast discovery, full Spotify (`>100` tracks) & YouTube playlist import, smart background sync, **Dual-Deck** crossfade/gapless/LUFS/EQ engine, synced `.lrc` lyrics stage, `.m4b` audiobooks, **IMAGEX Connect** LAN handoff, Jam sessions & offline PC/iPhone persistence. |
+| **🪟 Native Windows Desktop App** | Official per-user **Inno Setup 6 installer** (`IMAGEX-Setup-6.0.0.exe`, no Admin prompt), fast `onedir` startup, user data preserved in `%LocalAppData%\IMAGEX`, `AppUserModelID` taskbar/mixer identity, `imagex://` URL protocol, System Tray mode, Windows media controls (SMTC), and silent auto-updates. |
+| **🖼️ Timeline, Profile Hub & Shorts** | Unified creator feeds, original-resolution albums & 0 MB Web Streams, Smart Shorts climax markers, iOS safe-area polish, and instant local Wi-Fi access from iPhone/Android. |
+| **🔒 Privacy-First & Transparent** | All media and playlists stay on your PC. Optional anonymous install/update/daily active count uses only a random local UUID with IP stripping (toggle anytime in **Settings**). |
+
+---
+
+## Music Hub in action (Desktop & Mobile)
+
+[![IMAGEX v6.0.0 Music Hub on Desktop](website/assets/music-hub-desktop.webp)](website/assets/music-hub-desktop.webp)
+
+<p align="center">
+  <a href="website/assets/music-hub-mobile.webp">
+    <img src="website/assets/music-hub-mobile.webp" alt="IMAGEX v6.0.0 Music Hub on Mobile" width="300" />
+  </a>
+</p>
 
 ## Timeline in action
 
 [![IMAGEX Timeline with sample media in the desktop app](website/assets/timeline-desktop.webp)](website/assets/timeline-desktop.webp)
 
-The desktop Timeline in v5.9.0 with a sample video, saved creators, and integrated sources.
+The desktop Timeline with sample video, saved creators, and integrated sources.
+
+---
+
+## Quick Install on Windows
+
+1. Download **`IMAGEX-Setup-6.0.0.exe`** from **[GitHub Releases](https://github.com/profilehub-app/imagex/releases/latest)** (or from the [website](https://profilehub-app.github.io/imagex/)).
+2. Run the installer — it installs cleanly per-user without Admin prompts, creates shortcuts, registers `imagex://`, and keeps your library safe across updates.
+3. Want to listen or browse from your **iPhone or Android**? Keep IMAGEX open on your PC and open `http://<YOUR_PC_IP>:8100` on the same Wi-Fi network.
+
+---
+
+## What's new in v6.0.0
+
+- **Complete Music Hub (Phases 1–14):** Live YouTube Music & RSS Podcast discovery, full Spotify (`>100` tracks) & local playlist import, background delta auto-sync, Dual-Deck audio engine (crossfade, gapless, LUFS, EQ), synced lyrics, IMAGEX Connect LAN remote/handoff, collaborative playlists & Jam sessions, and offline iPhone persistence.
+- **Native Windows Installer & Desktop Identity:** Switched from ephemeral single-file unpacking to `onedir` + `IMAGEX-Setup-6.0.0.exe`, separated binaries from `%LocalAppData%\IMAGEX` user data, added `AppUserModelID`, PE version metadata, `imagex://` protocol launch, and silent installer auto-updates.
+- **Timeline & iOS Polish:** Full iOS notch/home-indicator safe areas, preserved originals for offline gallery uploads, and direct profile/link source integration.
+- **Anonymous Usage Count (Privacy-First):** Optional anonymous install/update/daily count via PostHog (`app_installed`, `app_updated`, `app_active`) with zero personal data or IP storage.
+
+[Read the full bilingual v6.0.0 release notes (EN / PT-BR)](docs/release-notes-v6.0.0.md).
 
 ---
 

@@ -200,6 +200,11 @@ async def on_app_startup():
             _notifications_scheduler.start()
     except Exception as e_notif:
         logger.warning(f"Could not start notifications scheduler: {e_notif}")
+    try:
+        from src.core.telemetry_service import get_telemetry_service
+        get_telemetry_service().ping_on_startup_async(APP_VERSION)
+    except Exception as e_tel:
+        logger.warning(f"Could not start anonymous telemetry ping: {e_tel}")
 
 
 @app.on_event("shutdown")
@@ -1339,7 +1344,7 @@ def _infer_extension_from_magic_or_mime(raw_bytes: bytes = b"", content_type: st
     return ".jpg" 
 
 
-APP_VERSION = "5.10.6"
+APP_VERSION = "6.0.0"
 
 
 @app.get("/api/health")
@@ -1374,6 +1379,24 @@ async def apply_update():
 async def trigger_restart(delay: float = 2.0, port: int = 8100):
     """Triggers a clean restart of the server process."""
     return restart_server(delay_seconds=delay, port=port)
+
+
+class TelemetryConfigUpdate(BaseModel):
+    enabled: bool = True
+
+
+@app.get("/api/telemetry/config")
+async def get_telemetry_config():
+    """Return anonymous install/usage count preference and configuration status."""
+    from src.core.telemetry_service import get_telemetry_service
+    return get_telemetry_service().get_config()
+
+
+@app.post("/api/telemetry/config")
+async def update_telemetry_config(payload: TelemetryConfigUpdate):
+    """Enable or disable anonymous install/usage count pings."""
+    from src.core.telemetry_service import get_telemetry_service
+    return get_telemetry_service().set_enabled(bool(payload.enabled))
 
 
 @app.get("/api/debug-probe")

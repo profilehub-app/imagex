@@ -79,7 +79,7 @@ function renderReleaseMetadata() {
   if (headerDownload) headerDownload.href = latestReleaseInfo.downloadUrl || defaultReleasesUrl;
 
   if (versionBadge) {
-    versionBadge.textContent = latestReleaseInfo.version || 'v5.8+';
+    versionBadge.textContent = latestReleaseInfo.version || 'v6.0.0';
   }
 
   if (metaText) {
