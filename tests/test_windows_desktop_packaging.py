@@ -200,3 +200,5 @@ def test_github_release_workflow_builds_and_attaches_windows_installer():
     assert "attestations: write" in workflow
     assert "id-token: write" in workflow
     assert "SHA256SUMS.txt" in workflow
+    assert "virustotal.com/gui/file/" in workflow
+    assert "IMAGEX_RELEASE_BODY_FILE" in workflow

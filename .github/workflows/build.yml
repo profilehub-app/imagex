@@ -227,7 +227,7 @@ jobs:
           if (-not (Test-Path $setupExe)) { throw "Expected installer $setupExe was not created." }
           Write-Host "Built Windows installer: $setupExe"
 
-      - name: Gerar SHA256SUMS.txt
+      - name: Gerar SHA256SUMS.txt e Links de Verificação em 1 Clique
         shell: pwsh
         run: |
           $targets = @(
@@ -237,12 +237,37 @@ jobs:
             Get-Item 'IMAGEX-Windows-Offline.zip' -ErrorAction Stop
             Get-Item 'FFprobe-Source.zip' -ErrorAction Stop
           )
-          $lines = foreach ($item in $targets) {
+          $entries = foreach ($item in $targets) {
             $hash = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $($item.Name)"
+            [PSCustomObject]@{ Name = $item.Name; Hash = $hash }
           }
+          $lines = $entries | ForEach-Object { "$($_.Hash)  $($_.Name)" }
           Set-Content -Path 'SHA256SUMS.txt' -Value $lines -Encoding ascii
           Get-Content 'SHA256SUMS.txt'
+          $repo = $env:GITHUB_REPOSITORY
+          $runUrl = "https://github.com/$repo/actions/runs/$($env:GITHUB_RUN_ID)"
+          $attUrl = "https://github.com/$repo/attestations"
+          $notesFile = "docs/release-notes-$($env:GITHUB_REF_NAME).md"
+          $baseBody = if (Test-Path $notesFile) { Get-Content -Raw -Encoding utf8 $notesFile } else { "# IMAGEX $($env:GITHUB_REF_NAME)" }
+          $tableRows = $entries | Where-Object { $_.Name -ne 'FFprobe-Source.zip' } | ForEach-Object {
+            "| ``$($_.Name)`` | [Check on VirusTotal](https://www.virustotal.com/gui/file/$($_.Hash)) | ``$($_.Hash.Substring(0, 16))...`` |"
+          }
+          $verifyLines = @(
+            '',
+            '---',
+            '',
+            '## 1-Click Security Verification / Verificação em 1 Clique',
+            '',
+            "- **GitHub SLSA Build Provenance:** [View cryptographic proof]($attUrl) (proves binaries were built on GitHub servers directly from this public repo)",
+            "- **Public CI Build Log:** [View exact GitHub Actions run]($runUrl)",
+            '- **SHA-256 Checksums:** attached as `SHA256SUMS.txt` below',
+            '',
+            '| File | VirusTotal (70+ Engines) | SHA-256 |',
+            '| :--- | :--- | :--- |'
+          ) + $tableRows
+          $bodyPath = Join-Path $env:RUNNER_TEMP 'release-body.md'
+          Set-Content -Path $bodyPath -Value ($baseBody.TrimEnd() + "`n" + ($verifyLines -join "`n")) -Encoding utf8
+          "IMAGEX_RELEASE_BODY_FILE=$bodyPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Assinar Build Provenance (GitHub Attestations)
         uses: actions/attest-build-provenance@v2
@@ -256,7 +281,7 @@ jobs:
       - name: Publicar Release no GitHub
         uses: softprops/action-gh-release@v2
         with:
-          body_path: docs/release-notes-${{ github.ref_name }}.md
+          body_path: ${{ env.IMAGEX_RELEASE_BODY_FILE }}
           fail_on_unmatched_files: true
           files: |
             dist/IMAGEX.exe
