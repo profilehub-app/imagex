@@ -21,6 +21,8 @@ import tempfile
 import struct
 from typing import Dict, Any, Optional, Tuple
 
+from src.core.runtime_paths import is_installed_app
+
 logger = logging.getLogger("imagex_updater")
 if not logger.handlers:
     handler = logging.StreamHandler()
@@ -138,17 +140,34 @@ def check_for_updates(current_version: str, force: bool = False) -> Dict[str, An
         lat_v = parse_version(latest_tag)
         update_available = lat_v > cur_v
 
-        # Check for binary .exe asset in the release
+        # Check for binary .exe and Inno Setup installer assets in the release
         exe_asset_url = None
         exe_asset_name = None
         exe_asset_size = 0
+        installer_asset_url = None
+        installer_asset_name = None
+        installer_asset_size = 0
+        first_exe = None
         for asset in data.get("assets", []):
-            name = asset.get("name", "").lower()
-            if name.endswith(".exe"):
+            name = asset.get("name", "")
+            lower_name = name.lower()
+            if not lower_name.endswith(".exe"):
+                continue
+            if first_exe is None:
+                first_exe = asset
+            if "setup" in lower_name or "installer" in lower_name:
+                if installer_asset_url is None:
+                    installer_asset_url = asset.get("browser_download_url")
+                    installer_asset_name = name
+                    installer_asset_size = asset.get("size", 0)
+            elif exe_asset_url is None:
                 exe_asset_url = asset.get("browser_download_url")
-                exe_asset_name = asset.get("name")
+                exe_asset_name = name
                 exe_asset_size = asset.get("size", 0)
-                break
+        if exe_asset_url is None and first_exe is not None:
+            exe_asset_url = first_exe.get("browser_download_url")
+            exe_asset_name = first_exe.get("name")
+            exe_asset_size = first_exe.get("size", 0)
 
         result = {
             "update_available": update_available,
@@ -160,10 +179,15 @@ def check_for_updates(current_version: str, force: bool = False) -> Dict[str, An
             "html_url": html_url,
             "is_git_repo": is_git_repo(),
             "is_frozen": is_frozen(),
+            "is_installed_app": is_installed_app(),
             "has_exe_asset": bool(exe_asset_url),
             "exe_asset_url": exe_asset_url,
             "exe_asset_name": exe_asset_name,
             "exe_asset_size": exe_asset_size,
+            "has_installer_asset": bool(installer_asset_url),
+            "installer_asset_url": installer_asset_url,
+            "installer_asset_name": installer_asset_name,
+            "installer_asset_size": installer_asset_size,
             "repository": repo,
             "checked_at": now,
             "error": None
@@ -187,7 +211,9 @@ def check_for_updates(current_version: str, force: bool = False) -> Dict[str, An
             "html_url": "",
             "is_git_repo": is_git_repo(),
             "is_frozen": is_frozen(),
+            "is_installed_app": is_installed_app(),
             "has_exe_asset": False,
+            "has_installer_asset": False,
             "repository": repo,
             "checked_at": now,
             "error": f"HTTP {e.code}: {e.reason}"
@@ -204,7 +230,9 @@ def check_for_updates(current_version: str, force: bool = False) -> Dict[str, An
             "html_url": "",
             "is_git_repo": is_git_repo(),
             "is_frozen": is_frozen(),
+            "is_installed_app": is_installed_app(),
             "has_exe_asset": False,
+            "has_installer_asset": False,
             "repository": repo,
             "checked_at": now,
             "error": str(e)
@@ -348,6 +376,83 @@ def _collect_safe_relaunch_args(argv: list[str]) -> str:
     return " ".join(tokens)
 
 
+def _download_and_validate_executable(
+    download_url: str,
+    dest_path: str,
+    expected_size: int,
+    step_name: str,
+    start_message: str,
+) -> None:
+    """Download a Windows PE binary and validate its byte count and headers before launch."""
+    _log_state(step_name, start_message, 15, f"Baixando de: {download_url}")
+    req = urllib.request.Request(download_url, headers={"User-Agent": "IMAGEX-App-AutoUpdater"})
+    if not isinstance(expected_size, int) or expected_size <= 0:
+        raise ValueError("update_invalid_download")
+    with urllib.request.urlopen(req, timeout=30) as response, open(dest_path, "wb") as out_file:
+        content_length = int(response.getheader("Content-Length", 0) or 0)
+        downloaded = 0
+        while True:
+            buffer = response.read(65536)
+            if not buffer:
+                break
+            downloaded += len(buffer)
+            if downloaded > expected_size:
+                raise ValueError("update_invalid_download")
+            out_file.write(buffer)
+            if content_length > 0:
+                pct = min(90, 15 + int((downloaded / content_length) * 75))
+                _log_state(
+                    step_name,
+                    f"Baixando executável ({downloaded // (1024 * 1024)}MB / {content_length // (1024 * 1024)}MB)...",
+                    pct,
+                )
+        out_file.flush()
+        os.fsync(out_file.fileno())
+    if content_length > 0 and downloaded != content_length:
+        raise ValueError("update_invalid_download")
+    _validate_downloaded_executable(dest_path, downloaded, expected_size)
+
+
+def _execute_installed_app_update(installer_url: str, expected_size: int = 0) -> None:
+    """Download and run the silent Inno Setup installer to update an installed desktop build."""
+    staging_dir = tempfile.mkdtemp(prefix="imagex-setup-update-")
+    installer_path = os.path.join(staging_dir, "IMAGEX-Setup.exe")
+    try:
+        _download_and_validate_executable(
+            installer_url,
+            installer_path,
+            expected_size,
+            "installer_download",
+            "Iniciando download do instalador de atualização...",
+        )
+    except Exception:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        raise
+
+    _log_state(
+        "installer_launch",
+        "Aplicando atualização e reiniciando automaticamente...",
+        92,
+        "Executando instalador oficial do IMAGEX em modo silencioso...",
+    )
+    env = _clean_relaunch_env()
+    subprocess.Popen(
+        [
+            installer_path,
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART",
+            "/CLOSEAPPLICATIONS",
+            "/RESTARTAPPLICATIONS",
+        ],
+        cwd=staging_dir,
+        env=env,
+        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "DETACHED_PROCESS", 0x00000008),
+    )
+    time.sleep(1.0)
+    os._exit(0)
+
+
 def _execute_frozen_exe_update(exe_url: str, expected_size: int = 0):
     """
     Download and validate a new executable into an isolated system temp folder,
@@ -361,31 +466,14 @@ def _execute_frozen_exe_update(exe_url: str, expected_size: int = 0):
     backup_exe = os.path.join(staging_dir, "previous.exe")
     bat_file = os.path.join(staging_dir, "apply_update.bat")
 
-    _log_state("exe_download", "Iniciando download do novo executável...", 15, f"Baixando de: {exe_url}")
-
-    req = urllib.request.Request(exe_url, headers={"User-Agent": "IMAGEX-App-AutoUpdater"})
     try:
-        if not isinstance(expected_size, int) or expected_size <= 0:
-            raise ValueError("update_invalid_download")
-        with urllib.request.urlopen(req, timeout=30) as response, open(new_exe, "wb") as out_file:
-            content_length = int(response.getheader("Content-Length", 0) or 0)
-            downloaded = 0
-            while True:
-                buffer = response.read(65536)
-                if not buffer:
-                    break
-                downloaded += len(buffer)
-                if downloaded > expected_size:
-                    raise ValueError("update_invalid_download")
-                out_file.write(buffer)
-                if content_length > 0:
-                    pct = min(90, 15 + int((downloaded / content_length) * 75))
-                    _log_state("exe_download", f"Baixando executável ({downloaded // (1024*1024)}MB / {content_length // (1024*1024)}MB)...", pct)
-            out_file.flush()
-            os.fsync(out_file.fileno())
-        if content_length > 0 and downloaded != content_length:
-            raise ValueError("update_invalid_download")
-        _validate_downloaded_executable(new_exe, downloaded, expected_size)
+        _download_and_validate_executable(
+            exe_url,
+            new_exe,
+            expected_size,
+            "exe_download",
+            "Iniciando download do novo executável...",
+        )
     except Exception:
         shutil.rmtree(staging_dir, ignore_errors=True)
         raise
@@ -475,6 +563,12 @@ def _execute_update_sequence():
         # Case A: Executable Mode (sys.frozen)
         if is_frozen():
             check_data = _cached_check or {}
+            if is_installed_app() and check_data.get("installer_asset_url"):
+                _execute_installed_app_update(
+                    check_data["installer_asset_url"],
+                    check_data.get("installer_asset_size") or 0,
+                )
+                return
             exe_url = check_data.get("exe_asset_url")
             if not exe_url:
                 raise RuntimeError(

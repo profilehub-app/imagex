@@ -11,7 +11,7 @@ import argparse
 import asyncio
 import socket
 import uvicorn
-from src.core.runtime_paths import get_app_base_dir
+from src.core.runtime_paths import WINDOWS_APP_USER_MODEL_ID, get_app_base_dir
 
 if sys.platform == "win32":
     # PyInstaller's windowed launcher can leave both streams unset. Uvicorn's
@@ -98,6 +98,23 @@ async def run_cli_investigation(
         await engine.close()
 
 
+def _is_protocol_launch(url: str | None) -> bool:
+    """Return True when launched via the registered ``imagex://`` Windows URL protocol."""
+    return bool(url and url.strip().lower().startswith("imagex://"))
+
+
+def _configure_windows_app_identity() -> None:
+    """Register the Windows AppUserModelID so taskbar pins, tray, and volume mixer stay unified."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(WINDOWS_APP_USER_MODEL_ID)
+    except Exception:
+        pass
+
+
 def main():
     parser = argparse.ArgumentParser(description="IMAGEX Browser Agent for Media Discovery")
     parser.add_argument("url", nargs="?", help="Target album or gallery URL to investigate")
@@ -163,7 +180,7 @@ def main():
         Path(args.check_chromium).write_text(json.dumps(result), encoding="utf-8")
         raise SystemExit(0 if result["ok"] else 1)
 
-    if args.server or not args.url:
+    if args.server or not args.url or _is_protocol_launch(args.url):
         local_ips = _get_local_ips()
         print("\n" + "=" * 65)
         print(" IMAGEX Media Suite Server Running")
@@ -395,6 +412,7 @@ def main():
                 def is_fullscreen(self) -> bool:
                     return self._is_fullscreen
 
+            _configure_windows_app_identity()
             desktop_api = DesktopApi()
 
             win = webview.create_window(

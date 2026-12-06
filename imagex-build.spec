@@ -86,24 +86,59 @@ a.datas = [entry for entry in a.datas if not entry[0].replace(chr(92), '/').star
 a.binaries = [entry for entry in a.binaries if not entry[0].replace(chr(92), '/').startswith(_auto_browser_prefix)]
 pyz = PYZ(a.pure)
 
-exe = EXE(
-    pyz,
-    a.scripts,
-    a.binaries,
-    a.datas,
-    [],
-    name='IMAGEX',
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=False,
-    upx=True,
-    upx_exclude=[],
-    runtime_tmpdir=None,
-    console=False,
-    disable_windowed_traceback=False,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
-    icon='assets/app-icon.ico',
-)
+_BUILD_MODE = os.environ.get('IMAGEX_BUILD_MODE', 'onefile').strip().lower()
+_VERSION_FILE = os.environ.get('IMAGEX_VERSION_INFO_FILE', '').strip()
+_VERSION_ARG = _VERSION_FILE if (_VERSION_FILE and os.path.isfile(_VERSION_FILE)) else None
+
+if _BUILD_MODE == 'onedir':
+    exe = EXE(
+        pyz,
+        a.scripts,
+        [],
+        exclude_binaries=True,
+        name='IMAGEX',
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=True,
+        console=False,
+        disable_windowed_traceback=False,
+        argv_emulation=False,
+        target_arch=None,
+        codesign_identity=None,
+        entitlements_file=None,
+        icon='assets/app-icon.ico',
+        version=_VERSION_ARG,
+    )
+    coll = COLLECT(
+        exe,
+        a.binaries,
+        a.datas,
+        strip=False,
+        upx=True,
+        upx_exclude=[],
+        name='IMAGEX',
+    )
+else:
+    exe = EXE(
+        pyz,
+        a.scripts,
+        a.binaries,
+        a.datas,
+        [],
+        name='IMAGEX',
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=True,
+        upx_exclude=[],
+        runtime_tmpdir=None,
+        console=False,
+        disable_windowed_traceback=False,
+        argv_emulation=False,
+        target_arch=None,
+        codesign_identity=None,
+        entitlements_file=None,
+        icon='assets/app-icon.ico',
+        version=_VERSION_ARG,
+    )
