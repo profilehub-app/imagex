@@ -38,6 +38,7 @@ _update_lock = threading.Lock()
 _cached_check: Optional[Dict[str, Any]] = None
 _last_check_time: float = 0.0
 CHECK_CACHE_TTL: float = 900.0  # 15 minutes
+NO_UPDATE_CACHE_TTL: float = 120.0  # 2 minutes
 
 _update_state: Dict[str, Any] = {
     "status": "idle",       # "idle", "in_progress", "completed", "error"
@@ -111,8 +112,10 @@ def check_for_updates(current_version: str, force: bool = False) -> Dict[str, An
     now = time.time()
 
     with _update_lock:
-        if not force and _cached_check is not None and (now - _last_check_time < CHECK_CACHE_TTL):
-            return dict(_cached_check)
+        if not force and _cached_check is not None:
+            cache_ttl = CHECK_CACHE_TTL if _cached_check.get("update_available") else NO_UPDATE_CACHE_TTL
+            if now - _last_check_time < cache_ttl:
+                return dict(_cached_check)
 
     repo = get_repo_name()
     api_url = f"https://api.github.com/repos/{repo}/releases/latest"

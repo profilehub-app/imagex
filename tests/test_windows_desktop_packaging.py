@@ -107,6 +107,7 @@ def test_inno_setup_manifest_and_installer_builder_exist():
         r"App Paths\{#MyAppExeName}",
         "CloseApplications=force",
         "RestartApplications=yes",
+        "skipifnotsilent",
     ):
         assert required in iss
 

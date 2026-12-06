@@ -331,6 +331,17 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    if (!safetyHydrated) return;
+    const startupTimer = window.setTimeout(() => {
+      const state = useAppStore.getState();
+      if (!state.isCheckingUpdate) {
+        void state.checkForUpdates(true, false);
+      }
+    }, 2500);
+    return () => window.clearTimeout(startupTimer);
+  }, [safetyHydrated]);
+
+  useEffect(() => {
     const checkWhileVisible = () => {
       const state = useAppStore.getState();
       if (document.visibilityState === 'visible' && useContentSafetyStore.getState().hydrated) {
