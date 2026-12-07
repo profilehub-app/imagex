@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
@@ -46,6 +46,7 @@ import { useProfileHubLibraryStore } from '../../../store/useProfileHubLibrarySt
 import { normalizeTimelinePostToLibraryItem } from '../../../services/profileHubLibraryModel';
 import { useAppStore } from '../../../store/useAppStore';
 import { translations } from '../../../i18n/translations';
+import { handleProxiedImageError } from '../../../services/profileHubImageFallback';
 
 export type VideoPortalProfileTab =
   | 'videos'
@@ -124,8 +125,12 @@ const PortalCinemaVideoCard: React.FC<CinemaVideoCardProps> = ({
 }) => {
   const mediaWrapRef = useRef<HTMLButtonElement | null>(null);
   const [hoverPreviewActive, setHoverPreviewActive] = useState(false);
+  const [thumbExhausted, setThumbExhausted] = useState(false);
 
   const thumbUrl = post.thumbnail || creator.avatar || '';
+  useEffect(() => {
+    setThumbExhausted(false);
+  }, [thumbUrl]);
   const formattedViews = formatPortalMetric(post.views, locale);
   const metaParts = [formattedViews ? `${formattedViews}` : '', post.date].filter(Boolean);
   const watchTarget = post.originalUrl || post.videoUrl;
@@ -164,13 +169,28 @@ const PortalCinemaVideoCard: React.FC<CinemaVideoCardProps> = ({
         aria-label={post.title}
         className={`tl-vp-card-media${isShortCard ? ' tl-vp-card-media--short' : ''}`}
       >
-        {thumbUrl ? (
+        {thumbUrl && !thumbExhausted ? (
           <img
             src={thumbUrl}
             alt={post.title}
             loading="lazy"
             referrerPolicy="no-referrer"
             className="tl-vp-card-thumb"
+            onError={(e) => {
+              const imgEl = e.currentTarget;
+              const alreadyProxied = Boolean(imgEl.dataset.proxiedFor);
+              if (alreadyProxied) {
+                setThumbExhausted(true);
+                return;
+              }
+              handleProxiedImageError(e, {
+                rawUrl: thumbUrl,
+                referer: watchTarget || creator.profileUrl || thumbUrl,
+              });
+              if (!imgEl.dataset.proxiedFor) {
+                setThumbExhausted(true);
+              }
+            }}
           />
         ) : (
           <div className="tl-vp-card-thumb-fallback">
@@ -1275,6 +1295,13 @@ export const VideoPortalProfileView: React.FC<VideoPortalProfileViewProps> = ({
                         alt={pl.title}
                         referrerPolicy="no-referrer"
                         className="h-14 w-24 rounded-lg object-cover bg-[var(--tl-surface-elevated)] shrink-0"
+                        onError={(e) =>
+                          handleProxiedImageError(e, {
+                            rawUrl: pl.thumbnailUrl,
+                            referer: pl.url || creator.profileUrl,
+                            hideOnExhausted: true,
+                          })
+                        }
                       />
                     ) : (
                       <div className="h-14 w-24 rounded-lg bg-[var(--tl-surface-elevated)] flex items-center justify-center shrink-0">
@@ -1352,6 +1379,13 @@ export const VideoPortalProfileView: React.FC<VideoPortalProfileViewProps> = ({
                     loading="lazy"
                     referrerPolicy="no-referrer"
                     className="h-full w-full object-cover"
+                    onError={(e) =>
+                      handleProxiedImageError(e, {
+                        rawUrl: alb.thumbnail,
+                        referer: alb.albumUrl || alb.originalUrl || creator.profileUrl,
+                        hideOnExhausted: true,
+                      })
+                    }
                   />
                 ) : (
                   <Layers className="h-6 w-6 text-[var(--tl-text-muted)]" aria-hidden="true" />

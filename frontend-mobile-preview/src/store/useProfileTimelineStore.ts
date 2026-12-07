@@ -759,6 +759,14 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     if (!creator || !creator.profileUrl || !creator.profileUrl.startsWith('http')) {
       return;
     }
+    const hadCreatorHistoryAtStart = Boolean(
+      state.creatorRefreshedAt[creatorId] ||
+        state.posts.some((p) => p.creatorId === creatorId),
+    );
+    const normalizedSort = (options?.sort || '').trim().toLowerCase();
+    const isDefaultRecentSort =
+      !normalizedSort || normalizedSort === 'recent' || normalizedSort === 'latest';
+    const allowIncrementalDiscovery = hadCreatorHistoryAtStart && isDefaultRecentSort;
     const creatorSite = resolveTimelinePlatform(creator.profileUrl, creator.site);
     // Live-connector social networks (X, Instagram, Pinterest, Imgur, Slack) do not use
     // the video-catalog /api/profile-hub/recent endpoint. Refresh X profiles via x-profile-info
@@ -979,16 +987,50 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
 
         const shouldDeferFresh = Boolean(options?.deferToFreshBatch && s.freshBootState === 'skeleton');
         const shouldBufferBackground = Boolean(options?.backgroundBuffer && s.freshBootState === 'ready');
-        discoveredForCallback = mergedCreatorPosts;
+        const scanObservedNow = Date.now();
+        const existingPoolById = new Map<string, TimelinePost>();
+        for (const p of currentPostsWithCleanHandle) existingPoolById.set(p.id, p);
+        for (const p of s.pendingNewPosts) {
+          if (!existingPoolById.has(p.id)) existingPoolById.set(p.id, p);
+        }
+        const stampedCreatorPosts = mergedCreatorPosts.map((post) => {
+          const prev = existingPoolById.get(post.id);
+          if (prev) {
+            const prevFirst = typeof prev.firstSeenAt === 'number' && Number.isFinite(prev.firstSeenAt) ? prev.firstSeenAt : undefined;
+            const nextFirst = typeof post.firstSeenAt === 'number' && Number.isFinite(post.firstSeenAt) ? post.firstSeenAt : undefined;
+            const immutableFirst =
+              prevFirst !== undefined && nextFirst !== undefined
+                ? Math.min(prevFirst, nextFirst)
+                : prevFirst ?? nextFirst;
+            return {
+              ...post,
+              firstSeenAt: immutableFirst,
+              isIncrementalDiscovery:
+                prev.isIncrementalDiscovery === false
+                  ? false
+                  : (prev.isIncrementalDiscovery ?? post.isIncrementalDiscovery),
+            };
+          }
+          return {
+            ...post,
+            firstSeenAt: typeof post.firstSeenAt === 'number' && Number.isFinite(post.firstSeenAt) ? post.firstSeenAt : scanObservedNow,
+            isIncrementalDiscovery:
+              post.isIncrementalDiscovery !== undefined ? post.isIncrementalDiscovery : allowIncrementalDiscovery,
+          };
+        });
+        discoveredForCallback = stampedCreatorPosts;
 
         let nextPosts = currentPostsWithCleanHandle;
         let nextPending = s.pendingNewPosts;
         if (!shouldDeferFresh && !shouldBufferBackground) {
-          nextPosts = mergeRefreshedTimelinePosts(currentPostsWithCleanHandle, mergedCreatorPosts);
+          nextPosts = mergeRefreshedTimelinePosts(currentPostsWithCleanHandle, stampedCreatorPosts, {
+            markIncremental: allowIncrementalDiscovery,
+            observedAt: scanObservedNow,
+          });
         } else if (shouldBufferBackground) {
           const unseen = computePendingNewPosts(
             [...currentPostsWithCleanHandle, ...s.pendingNewPosts],
-            mergedCreatorPosts,
+            stampedCreatorPosts,
           );
           if (unseen.length > 0) {
             nextPending = sortTimelinePostsByPublication([...unseen, ...s.pendingNewPosts]);

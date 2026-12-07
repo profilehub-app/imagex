@@ -227,6 +227,12 @@ export interface TimelinePost {
   dateObservedAt?: string;
   publicationDateRaw?: string;
   publicationDatePrecision?: 'day';
+  // Client-side immutable discovery timestamp (ms) used only for ranking, never shown as upload date.
+  firstSeenAt?: number;
+  // True only when discovered as a new item during a subsequent default recent refresh.
+  isIncrementalDiscovery?: boolean;
+  // 0-based ordinal position within its media section on the creator's source page.
+  sourceOrdinal?: number;
 }
 
 export interface TimelineDataPayload {
@@ -280,6 +286,9 @@ export function isTimelineDataPayload(value: unknown): value is TimelineDataPayl
     && (item.relation === undefined || isRelation(item.relation))
     && (item.metrics === undefined || isMetrics(item.metrics))
     && (item.publicationDatePrecision === undefined || item.publicationDatePrecision === 'day')
+    && (item.firstSeenAt === undefined || (typeof item.firstSeenAt === 'number' && Number.isFinite(item.firstSeenAt)))
+    && (item.isIncrementalDiscovery === undefined || typeof item.isIncrementalDiscovery === 'boolean')
+    && (item.sourceOrdinal === undefined || (typeof item.sourceOrdinal === 'number' && Number.isFinite(item.sourceOrdinal) && item.sourceOrdinal >= 0))
     && (item.qualities === undefined || (Array.isArray(item.qualities) && item.qualities.every(isQuality)))
     && (item.playlistVideos === undefined || (Array.isArray(item.playlistVideos) && item.playlistVideos.every(sub => isPost(sub, depth + 1))))
     && (item.comments === undefined || (Array.isArray(item.comments) && item.comments.every(comment => isComment(comment))))
@@ -765,7 +774,7 @@ export function mapScanResponseToTimelinePosts(
     name: creator.name,
     profileUrl: creator.profileUrl,
   });
-  const claimSource = (url: string, date = '', publicationDateRaw?: string, publicationDatePrecision?: 'day', aliases: string[] = [], streamResolverUrl?: string) => {
+  const claimSource = (url: string, date = '', publicationDateRaw?: string, publicationDatePrecision?: 'day', aliases: string[] = [], streamResolverUrl?: string, sectionOrdinal?: number) => {
     const key = sourceKey(url);
     // Without source identity, discovery cannot safely add or deduplicate it.
     if (!key || seenUrls.has(key)) return false;
@@ -798,6 +807,9 @@ export function mapScanResponseToTimelinePosts(
       ) {
         updated = { ...updated, creatorHandle: nextHandle, creatorName: nextName, creatorAvatar: nextAvatar };
       }
+      if (typeof sectionOrdinal === 'number' && Number.isFinite(sectionOrdinal) && updated.sourceOrdinal !== sectionOrdinal) {
+        updated = { ...updated, sourceOrdinal: sectionOrdinal };
+      }
       if (!retained.has(existing)) result.push(updated);
       retained.add(existing);
       return false;
@@ -810,6 +822,7 @@ export function mapScanResponseToTimelinePosts(
   // Optional frontend contract: adapters may supply normalized social posts.
   // Without it, existing media catalogs are unchanged; nothing is fabricated.
   const socialTypes = new Set<TimelinePost['type']>(['text', 'photo_grid', 'video', 'gif']);
+  let socialSectionOrdinal = 0;
   if (Array.isArray(scan.canonical_posts)) {
     for (const candidate of scan.canonical_posts) {
       const payload = { creators: [], posts: [candidate] };
@@ -830,6 +843,9 @@ export function mapScanResponseToTimelinePosts(
       result.push({
         ...existing,
         ...post,
+        sourceOrdinal: socialSectionOrdinal++,
+        firstSeenAt: existing?.firstSeenAt,
+        isIncrementalDiscovery: existing?.isIncrementalDiscovery,
         // Preserve local flags across refresh. The wrapper identity and nested
         // referenced author are separate, and may legitimately be different.
         id: existing?.id || hintedId(post.originalUrl) || `disc-social-${creator.id}-${encodeURIComponent(key)}`,
@@ -854,9 +870,11 @@ export function mapScanResponseToTimelinePosts(
     ...((scan.canonical_videos || []).map((item) => ({ item, forceShort: false }))),
     ...((((scan as unknown as Record<string, any>).canonical_shorts as any[]) || []).map((item) => ({ item, forceShort: true }))),
   ];
+  let videoSectionOrdinal = 0;
   for (const { item: v, forceShort } of rawScanVideos) {
     const origUrl = (v.originalUrl || v.pageUrl || v.url || '').trim();
-    if (!claimSource(origUrl, v.timeAgo || v.uploadedAt || '', v.publicationDateRaw, v.publicationDatePrecision)) continue;
+    const currentVideoOrdinal = videoSectionOrdinal++;
+    if (!claimSource(origUrl, v.timeAgo || v.uploadedAt || '', v.publicationDateRaw, v.publicationDatePrecision, [], undefined, currentVideoOrdinal)) continue;
 
     let ytId: string | undefined;
     if (origUrl.includes('youtube.com/watch') || origUrl.includes('youtu.be/') || origUrl.includes('youtube.com/shorts/')) {
@@ -902,15 +920,18 @@ export function mapScanResponseToTimelinePosts(
       dateObservedAt: scan.source_checked_at,
       publicationDateRaw: v.publicationDateRaw,
       publicationDatePrecision: v.publicationDatePrecision,
+      sourceOrdinal: currentVideoOrdinal,
     });
   }
 
   // 2. Map canonical_albums
+  let albumSectionOrdinal = 0;
   for (const a of scan.canonical_albums || []) {
     const albUrl = (a.url || a.source_url || '').trim();
     const aliases = Array.isArray(a.source_aliases) ? a.source_aliases.filter((url: unknown): url is string => typeof url === 'string') : [];
+    const currentAlbumOrdinal = albumSectionOrdinal++;
     if (!claimSource(albUrl, a.updatedAt || a.lastAddedDate || '', undefined, undefined,
-      aliases)) continue;
+      aliases, undefined, currentAlbumOrdinal)) continue;
 
     // A grid cover stays small. The lightbox resolves originals on demand;
     // a creator avatar is not an album photograph.
@@ -972,14 +993,17 @@ export function mapScanResponseToTimelinePosts(
       saved: false,
       date: a.updatedAt || a.lastAddedDate || '',
       dateObservedAt: scan.source_checked_at,
+      sourceOrdinal: currentAlbumOrdinal,
     });
   }
 
   // 3. Map canonical_gifs
+  let gifSectionOrdinal = 0;
   for (const g of scan.canonical_gifs || []) {
     const origUrl = (g.originalUrl || g.previewVideoUrl || g.url || '').trim();
     const streamResolverUrl = typeof g.streamResolverUrl === 'string' && isTimelineGifStreamUrl(g.streamResolverUrl) ? g.streamResolverUrl : undefined;
-    if (!claimSource((g.url || g.pageUrl || origUrl).trim(), g.timeAgo || '',undefined,undefined,[],streamResolverUrl)) continue;
+    const currentGifOrdinal = gifSectionOrdinal++;
+    if (!claimSource((g.url || g.pageUrl || origUrl).trim(), g.timeAgo || '',undefined,undefined,[],streamResolverUrl,currentGifOrdinal)) continue;
 
     const mediaPath = origUrl.split(/[?#]/,1)[0].toLowerCase();
     const isVideoClip = mediaPath.endsWith('.webm') || mediaPath.endsWith('.mp4');
@@ -1024,10 +1048,24 @@ export function mapScanResponseToTimelinePosts(
       saved: false,
       date: g.timeAgo || '',
       dateObservedAt: scan.source_checked_at,
+      sourceOrdinal: currentGifOrdinal,
     });
   }
 
-  return [...result, ...creatorExisting.filter(post => !retained.has(post))];
+  const maxActiveOrdinal = Math.max(
+    socialSectionOrdinal,
+    videoSectionOrdinal,
+    albumSectionOrdinal,
+    gifSectionOrdinal,
+  );
+  const offPageExisting = creatorExisting
+    .filter((post) => !retained.has(post))
+    .map((post, idx) => ({
+      ...post,
+      sourceOrdinal: maxActiveOrdinal + idx,
+    }));
+
+  return [...result, ...offPageExisting];
 }
 
 const publicationTimeCache = new WeakMap<TimelinePost, number | null>();
@@ -1058,22 +1096,33 @@ function computeTimelinePublicationTime(post: TimelinePost): number | null {
   const DAYS_PER_WEEK = 7; // Calendar unit conversion, not a recency window.
   const raw = post.date?.trim();
   if (!raw) return null;
-  const relative = raw.match(/^(\d+)\s+(second|minute|hour|day|week|month|year)s?\s+ago$/i);
+  const lowerRaw = raw.toLowerCase();
+  if (lowerRaw === 'today' || lowerRaw === 'hoje' || lowerRaw === 'yesterday' || lowerRaw === 'ontem') {
+    if (!post.dateObservedAt) return null;
+    const date = new Date(post.dateObservedAt);
+    if (!Number.isFinite(date.getTime())) return null;
+    if (lowerRaw === 'yesterday' || lowerRaw === 'ontem') {
+      date.setUTCDate(date.getUTCDate() - 1);
+    }
+    return Number.isFinite(date.getTime()) ? date.getTime() : null;
+  }
+  const relative =
+    raw.match(/^(\d+)\s*(s|sec|second|m|min|minute|h|hr|hour|d|day|w|wk|week|mo|month|y|yr|year)s?\s+ago$/i) ||
+    raw.match(/^h[aá]\s+(\d+)\s+(segundo|minuto|hora|dia|semana|m[eê]s|meses|ano)s?$/i);
   if (relative) {
     if (!post.dateObservedAt) return null;
     const date = new Date(post.dateObservedAt);
     if (!Number.isFinite(date.getTime())) return null;
     const count = Number(relative[1]);
     if (!Number.isSafeInteger(count)) return null;
-    switch (relative[2].toLowerCase()) {
-      case 'second': date.setUTCSeconds(date.getUTCSeconds()-count); break;
-      case 'minute': date.setUTCMinutes(date.getUTCMinutes()-count); break;
-      case 'hour': date.setUTCHours(date.getUTCHours()-count); break;
-      case 'day': date.setUTCDate(date.getUTCDate()-count); break;
-      case 'week': date.setUTCDate(date.getUTCDate()-count*DAYS_PER_WEEK); break;
-      case 'month': date.setUTCMonth(date.getUTCMonth()-count); break;
-      case 'year': date.setUTCFullYear(date.getUTCFullYear()-count); break;
-    }
+    const unit = relative[2].toLowerCase();
+    if (unit === 's' || unit === 'sec' || unit === 'second' || unit === 'segundo') date.setUTCSeconds(date.getUTCSeconds() - count);
+    else if (unit === 'm' || unit === 'min' || unit === 'minute' || unit === 'minuto') date.setUTCMinutes(date.getUTCMinutes() - count);
+    else if (unit === 'h' || unit === 'hr' || unit === 'hour' || unit === 'hora') date.setUTCHours(date.getUTCHours() - count);
+    else if (unit === 'd' || unit === 'day' || unit === 'dia') date.setUTCDate(date.getUTCDate() - count);
+    else if (unit === 'w' || unit === 'wk' || unit === 'week' || unit === 'semana') date.setUTCDate(date.getUTCDate() - count * DAYS_PER_WEEK);
+    else if (unit === 'mo' || unit === 'month' || unit === 'mes' || unit === 'mês' || unit === 'meses') date.setUTCMonth(date.getUTCMonth() - count);
+    else if (unit === 'y' || unit === 'yr' || unit === 'year' || unit === 'ano') date.setUTCFullYear(date.getUTCFullYear() - count);
     return Number.isFinite(date.getTime()) ? date.getTime() : null;
   }
   // Source date-only ISO and timezone-qualified ISO timestamps. Arbitrary labels
@@ -1167,14 +1216,55 @@ export function shouldAutoRefreshTimeline(params: {
  * Other creators keep their slots; source-ordered posts reuse their objects/IDs.
  * Publication ordering is applied afterward and unknowns never gain fake dates.
  */
-export function mergeRefreshedTimelinePosts(current: TimelinePost[], refreshed: TimelinePost[]): TimelinePost[] {
-  const existingIds = new Set(current.map(post => post.id));
-  const refreshedIds = new Set(refreshed.map(post => post.id));
-  let next = 0;
-  return sortTimelinePostsByPublication([
-    ...refreshed.filter(post => !existingIds.has(post.id)),
-    ...current,
-  ].map(post => refreshedIds.has(post.id) ? refreshed[next++] : post));
+export interface MergeRefreshedPostsOptions {
+  /** Only true on a default recent refresh of an already-initialized creator (never pagination or sort switch). */
+  markIncremental?: boolean;
+  observedAt?: number;
+}
+
+export function mergeRefreshedTimelinePosts(
+  current: TimelinePost[],
+  refreshed: TimelinePost[],
+  options: MergeRefreshedPostsOptions = {},
+): TimelinePost[] {
+  const observedAt =
+    typeof options.observedAt === 'number' && Number.isFinite(options.observedAt)
+      ? options.observedAt
+      : Date.now();
+  const markIncremental = Boolean(options.markIncremental);
+  const currentById = new Map(current.map((post) => [post.id, post]));
+  const refreshedById = new Map<string, TimelinePost>();
+
+  for (const post of refreshed) {
+    const prev = currentById.get(post.id);
+    if (prev) {
+      const prevFirst = typeof prev.firstSeenAt === 'number' && Number.isFinite(prev.firstSeenAt) ? prev.firstSeenAt : undefined;
+      const nextFirst = typeof post.firstSeenAt === 'number' && Number.isFinite(post.firstSeenAt) ? post.firstSeenAt : undefined;
+      const immutableFirstSeen =
+        prevFirst !== undefined && nextFirst !== undefined
+          ? Math.min(prevFirst, nextFirst)
+          : prevFirst ?? nextFirst;
+      refreshedById.set(post.id, {
+        ...post,
+        firstSeenAt: immutableFirstSeen,
+        isIncrementalDiscovery: prev.isIncrementalDiscovery ?? post.isIncrementalDiscovery,
+      });
+    } else {
+      refreshedById.set(post.id, {
+        ...post,
+        firstSeenAt: typeof post.firstSeenAt === 'number' && Number.isFinite(post.firstSeenAt) ? post.firstSeenAt : observedAt,
+        isIncrementalDiscovery:
+          post.isIncrementalDiscovery !== undefined ? post.isIncrementalDiscovery : markIncremental,
+      });
+    }
+  }
+
+  const newItems = refreshed
+    .filter((post) => !currentById.has(post.id))
+    .map((post) => refreshedById.get(post.id)!);
+
+  const retained = current.map((post) => refreshedById.get(post.id) || post);
+  return sortTimelinePostsByPublication([...newItems, ...retained]);
 }
 
 const UNNAMED_CREATOR_LABELS = new Set([

@@ -60,7 +60,10 @@ export function isTimelineCatalogSnapshot(value: unknown): value is TimelineCata
       && typeof hint.type === 'string' && [hint.originalUrl,hint.albumUrl].every(url => url === undefined || typeof url === 'string'))
     && candidate.posts!.every(post => typeof post.date === 'string' && Array.isArray(post.comments)
       && (post.dateObservedAt === undefined || typeof post.dateObservedAt === 'string')
-      && (post.publicationDatePrecision === undefined || post.publicationDatePrecision === 'day'))
+      && (post.publicationDatePrecision === undefined || post.publicationDatePrecision === 'day')
+      && (post.firstSeenAt === undefined || (typeof post.firstSeenAt === 'number' && Number.isFinite(post.firstSeenAt)))
+      && (post.isIncrementalDiscovery === undefined || typeof post.isIncrementalDiscovery === 'boolean')
+      && (post.sourceOrdinal === undefined || (typeof post.sourceOrdinal === 'number' && Number.isFinite(post.sourceOrdinal) && post.sourceOrdinal >= 0)))
     && candidate.creators!.every(creator => typeof creator.verified === 'boolean' && creator.stats !== null
       && typeof creator.stats === 'object' && !Array.isArray(creator.stats))
     && !!candidate.creatorRefreshedAt && typeof candidate.creatorRefreshedAt === 'object'
@@ -78,9 +81,31 @@ export function mergeCatalogSnapshots(previous: TimelineCatalogSnapshot, incomin
   const posts = new Map(newer.posts.map(post => [post.id,post]));
   for (const post of older.posts) {
     const current = posts.get(post.id);
+    if (!current) {
+      posts.set(post.id, post);
+      continue;
+    }
     const observed = Date.parse(post.dateObservedAt || '');
-    const existingObserved = Date.parse(current?.dateObservedAt || '');
-    if (!current || (Number.isFinite(observed) && (!Number.isFinite(existingObserved) || observed > existingObserved))) posts.set(post.id,post);
+    const existingObserved = Date.parse(current.dateObservedAt || '');
+    const winner =
+      Number.isFinite(observed) && (!Number.isFinite(existingObserved) || observed > existingObserved)
+        ? post
+        : current;
+    const olderFirst = typeof post.firstSeenAt === 'number' && Number.isFinite(post.firstSeenAt) ? post.firstSeenAt : undefined;
+    const newerFirst = typeof current.firstSeenAt === 'number' && Number.isFinite(current.firstSeenAt) ? current.firstSeenAt : undefined;
+    const minFirstSeen =
+      olderFirst !== undefined && newerFirst !== undefined
+        ? Math.min(olderFirst, newerFirst)
+        : olderFirst ?? newerFirst;
+    posts.set(post.id, {
+      ...winner,
+      firstSeenAt: minFirstSeen,
+      isIncrementalDiscovery:
+        post.isIncrementalDiscovery === false || current.isIncrementalDiscovery === false
+          ? false
+          : (winner.isIncrementalDiscovery ?? post.isIncrementalDiscovery),
+      sourceOrdinal: current.sourceOrdinal ?? post.sourceOrdinal,
+    });
   }
   const creators = new Map(older.creators.map(creator => [creator.id,creator]));
   for (const creator of newer.creators) creators.set(creator.id,creator);

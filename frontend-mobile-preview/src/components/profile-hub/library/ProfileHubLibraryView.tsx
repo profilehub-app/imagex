@@ -40,6 +40,7 @@ import {
   libraryItemToTimelinePost,
 } from '../../../services/profileHubLibraryModel';
 import { TimelineWatchSession, TimelineWatchView } from '../timeline/TimelineWatchView';
+import { TimelineSaveVideoButton } from '../timeline/TimelineSaveVideoButton';
 import { TimelineLightboxState } from '../timeline/timelineModel';
 import { PhotoLightboxModal } from '../timeline/PhotoLightboxModal';
 import { SourceAvatar } from '../common/SourceAvatar';
@@ -1145,6 +1146,18 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
                         </div>
 
                         <div className="flex items-center gap-1 shrink-0">
+                          {item.kind === 'video' && (
+                            <TimelineSaveVideoButton
+                              videoUrl={item.sourceUrl || item.videoUrl}
+                              videoId={item.id || item.key}
+                              title={item.title || ''}
+                              profileUrl={item.creatorUrl}
+                              profileName={creatorDisplay || 'Creator'}
+                              thumbnailUrl={item.thumbnailUrl}
+                              streamUrl={item.masterHlsUrl || item.qualities?.[0]?.streamUrl || item.videoUrl}
+                              variant="library"
+                            />
+                          )}
                           {item.kind !== 'playlist' && (
                             <button
                               type="button"

@@ -30,6 +30,7 @@ import {handleProxiedImageError} from '../../../services/profileHubImageFallback
 import {fetchProfileHubRelated, ProfileHubRelatedResponse, ProfileHubRelatedVideo} from '../../../services/profileHubRelated';
 import {fetchWatchVideoDetails, WatchVideoArtist, WatchVideoDetails} from '../../../services/profileHubWatchApi';
 import {WatchArtistsRow} from './WatchArtistsRow';
+import {TimelineSaveVideoButton} from './TimelineSaveVideoButton';
 
 export interface TimelineWatchSession {post: TimelinePost; handoff: TimelinePlaybackHandoff; authorUrl?: string;}
 export interface WatchCreatorSeed {name?: string; avatar?: string | null;}
@@ -877,6 +878,22 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
                   aria-hidden="true"
                 />
               </button>
+              <TimelineSaveVideoButton
+                videoUrl={sourceUrl || session.post.originalUrl || session.post.videoUrl}
+                videoId={session.post.id}
+                title={data?.title || session.post.title || ''}
+                profileUrl={creatorUrl || session.authorUrl || session.post.sourcePage}
+                profileName={creatorName || session.post.creatorName || session.post.creatorHandle || 'Creator'}
+                thumbnailUrl={session.post.thumbnail}
+                streamUrl={
+                  effectiveHandoff.masterHlsUrl ||
+                  effectiveHandoff.qualities?.[0]?.streamUrl ||
+                  (session.post.videoUrl && !isWatchPageOnlyUrl(session.post.videoUrl)
+                    ? session.post.videoUrl
+                    : undefined)
+                }
+                variant="watch"
+              />
               {watchLibraryItem && (
                 <button
                   type="button"

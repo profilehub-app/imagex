@@ -121,6 +121,7 @@ import { useProfileHubLibraryStore } from '../../../store/useProfileHubLibrarySt
 import { useMiniPlayerStore } from '../../../store/useMiniPlayerStore';
 import { usePersistentPlayerStore } from '../../../store/usePersistentPlayerStore';
 import { rankForYouPosts } from '../../../services/timelineRecommendation';
+import { rankFollowingPosts } from '../../../services/timelineFollowingRanker';
 import {
   fetchForYouRanking,
   resetTimelineAlgoProfile,
@@ -1587,6 +1588,13 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     }
     return out;
   }, [combinedFeed.creators, creatorSites, source]);
+  const [mountRankAnchor] = useState<number>(() => Date.now());
+  const followingRankAnchorNow = useMemo(() => {
+    const stamps = Object.values(creatorRefreshedAt).filter(
+      (v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0,
+    );
+    return stamps.length > 0 ? Math.max(...stamps) : mountRankAnchor;
+  }, [creatorRefreshedAt, mountRankAnchor]);
   const unfilteredDisplayedPosts = useMemo(() => {
     const livePosts: TimelinePost[] = xItems.map(item => ({
       id: xPostId(item), creatorId: `x:${item.handle.toLowerCase()}`, creatorName: item.name,
@@ -1655,6 +1663,13 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
         algoOverridesById,
       });
     }
+    if (navDestination === 'following') {
+      return rankFollowingPosts(searchedPosts, {
+        activeSource: source,
+        creatorSites,
+        now: followingRankAnchorNow,
+      });
+    }
     return sortTimelinePostsByPublication(searchedPosts);
   }, [
     catalogMode,
@@ -1678,6 +1693,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     dislikedCreatorIds,
     algoOverridesById,
     navDestination,
+    followingRankAnchorNow,
   ]);
   const displayedPosts = useMemo(() => {
     if (mediaTypeFilter === 'all' || source === 'x') return unfilteredDisplayedPosts;

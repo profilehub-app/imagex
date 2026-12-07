@@ -4379,7 +4379,59 @@ button.tl-x-metric-pill:active { transform: scale(0.95); }
   background: var(--tl-surface);
   min-width: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.tl-nav-rail:hover {
+  scrollbar-color: color-mix(in srgb, var(--tl-text-muted) 32%, transparent) transparent;
+}
+
+.tl-nav-rail::-webkit-scrollbar {
+  width: 5px;
+}
+
+.tl-nav-rail::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.tl-nav-rail::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 9999px;
+}
+
+.tl-nav-rail:hover::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--tl-text-muted) 32%, transparent);
+}
+
+.tl-rail-header-count {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--tl-text-primary) 7%, transparent);
+  color: var(--tl-text-muted);
+  flex-shrink: 0;
+}
+
+.tl-rail-count {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--tl-text-primary) 6%, transparent);
+  color: var(--tl-text-muted);
+  flex-shrink: 0;
+}
+
+.tl-rail-count--active {
+  background: color-mix(in srgb, var(--tl-accent) 20%, transparent);
+  color: var(--tl-accent-text-strong);
 }
 
 .tl-hub-shell[data-rail-collapsed="true"] .tl-nav-rail,
