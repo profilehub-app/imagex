@@ -130,7 +130,7 @@ export const TimelineNavigationRail: React.FC<TimelineNavigationRailProps> = ({
           onClick={onToggleCollapsed}
           aria-label={collapsed ? tl.expandRail : tl.collapseRail}
           title={collapsed ? tl.expandRail : tl.collapseRail}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-[var(--tl-text-muted)] hover:border-[var(--tl-border)] hover:bg-[var(--tl-surface-elevated)] hover:text-[var(--tl-text-primary)] cursor-pointer transition-colors ml-auto"
+          className="tl-tier1 inline-flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-[var(--tl-text-muted)] hover:border-[var(--tl-border)] hover:bg-[var(--tl-surface-elevated)] hover:text-[var(--tl-text-primary)] cursor-pointer transition-colors ml-auto"
         >
           {collapsed ? <PanelLeftOpen size={16} aria-hidden="true" /> : <PanelLeftClose size={16} aria-hidden="true" />}
         </button>
@@ -148,7 +148,7 @@ export const TimelineNavigationRail: React.FC<TimelineNavigationRailProps> = ({
               aria-current={isActive ? 'page' : undefined}
               title={collapsed ? item.label : undefined}
               onClick={() => onSelectDestination(item.id)}
-              className={`h-9 w-full rounded-xl border px-2.5 text-xs font-semibold leading-tight inline-flex items-center ${
+              className={`tl-tier1 h-9 w-full rounded-xl border px-2.5 text-xs font-semibold leading-tight inline-flex items-center ${
                 collapsed ? 'justify-center' : 'justify-start gap-2.5'
               } cursor-pointer transition-colors ${
                 isActive
@@ -235,7 +235,7 @@ export const TimelineNavigationRail: React.FC<TimelineNavigationRailProps> = ({
             aria-pressed={activeSource === 'all'}
             title={collapsed ? tl.allSources : undefined}
             onClick={() => onSelectSource('all')}
-            className={`h-9 w-full rounded-xl border px-2 text-xs font-semibold leading-tight inline-flex items-center ${
+            className={`tl-tier1 h-9 w-full rounded-xl border px-2 text-xs font-semibold leading-tight inline-flex items-center ${
               collapsed ? 'justify-center' : 'justify-between gap-2'
             } cursor-pointer transition-colors ${
               activeSource === 'all'
@@ -262,7 +262,7 @@ export const TimelineNavigationRail: React.FC<TimelineNavigationRailProps> = ({
                   aria-pressed={isSelected}
                   title={collapsed ? src.name : undefined}
                   onClick={() => onSelectSource(src.id)}
-                  className={`h-9 flex-1 min-w-0 rounded-xl border px-2 text-xs font-medium leading-tight inline-flex items-center ${
+                  className={`tl-tier1 h-9 flex-1 min-w-0 rounded-xl border px-2 text-xs font-medium leading-tight inline-flex items-center ${
                     collapsed ? 'justify-center' : 'justify-between gap-2'
                   } cursor-pointer transition-colors ${
                     isSelected
@@ -288,7 +288,7 @@ export const TimelineNavigationRail: React.FC<TimelineNavigationRailProps> = ({
                       e.stopPropagation();
                       onEnterPortalMode(src.id);
                     }}
-                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-transparent text-[var(--tl-text-muted)] opacity-70 group-hover:opacity-100 hover:border-[var(--tl-accent-border)] hover:bg-[var(--tl-surface-elevated)] hover:text-[var(--tl-accent-text-strong)] cursor-pointer transition-colors"
+                    className="tl-tier1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-transparent text-[var(--tl-text-muted)] opacity-70 group-hover:opacity-100 hover:border-[var(--tl-accent-border)] hover:bg-[var(--tl-surface-elevated)] hover:text-[var(--tl-accent-text-strong)] cursor-pointer transition-colors"
                   >
                     <ArrowUpRight size={13} aria-hidden="true" />
                   </button>
@@ -318,7 +318,7 @@ export const TimelineNavigationRail: React.FC<TimelineNavigationRailProps> = ({
                   type="button"
                   title={collapsed ? creator.name : undefined}
                   onClick={(e) => onSelectCreator(creator.id, e.currentTarget)}
-                  className={`h-9 w-full rounded-xl border border-transparent px-2 text-xs font-medium leading-tight text-[var(--tl-text-secondary)] hover:bg-[var(--tl-surface-elevated)] hover:text-[var(--tl-text-primary)] inline-flex items-center ${
+                  className={`tl-tier1 h-9 w-full rounded-xl border border-transparent px-2 text-xs font-medium leading-tight text-[var(--tl-text-secondary)] hover:bg-[var(--tl-surface-elevated)] hover:text-[var(--tl-text-primary)] inline-flex items-center ${
                     collapsed ? 'justify-center' : 'justify-start gap-2'
                   } cursor-pointer transition-colors`}
                 >

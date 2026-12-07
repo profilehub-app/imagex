@@ -24,7 +24,7 @@ export const TimelineMobileNav: React.FC<TimelineMobileNavProps> = ({
   const tl = translations[isEn ? 'en-US' : 'pt-BR'].profileTimeline;
 
   const btnClass = (isActive: boolean) =>
-    `min-h-[44px] flex-1 rounded-xl border inline-flex flex-col items-center justify-center gap-0.5 px-2 py-1 text-[11px] font-semibold leading-tight cursor-pointer transition-colors ${
+    `tl-tier1 min-h-[44px] flex-1 rounded-xl border inline-flex flex-col items-center justify-center gap-0.5 px-2 py-1 text-[11px] font-semibold leading-tight cursor-pointer transition-colors ${
       isActive
         ? 'border-[var(--tl-accent-border)] bg-[var(--tl-accent-soft)] text-[var(--tl-accent-text-strong)]'
         : 'border-transparent text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)]'

@@ -170,6 +170,9 @@ export async function runSafeModeTeardown(options?: TeardownOptions): Promise<vo
           useProfileDirectoryLibraryStore.getState().initSync?.(),
           useSavedDirectoriesStore.getState().initSync?.(),
         ]);
+        await useProfileTimelineStore.getState().loadIntegratedSources?.();
+        await useProfileTimelineStore.getState().hydrateBrowseCapabilities?.(true);
+        await useProfileTimelineStore.getState().loadTimelineData?.();
       } catch {}
     }
 

@@ -17,6 +17,7 @@ import {
   type IntegratedSourceRecord,
   type IntegrateUrlResult,
 } from './timelineOptIn';
+import { evaluateSheetSwipeDismiss } from './timelineTouchGestures';
 
 export interface SheetCreatorEntry {
   id: string;
@@ -548,10 +549,17 @@ export const TimelineSourcesSheet: React.FC<TimelineSourcesSheetProps> = ({
     if (!swipeRef.current) return;
     const elapsed = Math.max(1, performance.now() - swipeRef.current.startTime);
     const velocity = dragY / elapsed;
-    const check = computeBottomSheetDismiss(dragY, velocity, scrollBodyRef.current?.scrollTop ?? 0);
+    const scrollTop = scrollBodyRef.current?.scrollTop ?? 0;
+    const sheetHeightPx = dialogRef.current?.getBoundingClientRect().height || 480;
+    const optInCheck = computeBottomSheetDismiss(dragY, velocity, scrollTop);
+    const heightCheck = evaluateSheetSwipeDismiss({
+      deltaY: dragY,
+      velocityPxPerMs: velocity,
+      sheetHeightPx,
+    });
     swipeRef.current = null;
     setIsDragging(false);
-    if (check.shouldDismiss) {
+    if (scrollTop <= 0 && (optInCheck.shouldDismiss || heightCheck.shouldDismiss)) {
       requestDismiss();
     } else {
       setDragY(0);

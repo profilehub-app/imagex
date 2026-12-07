@@ -89,7 +89,7 @@ export const TimelineTopBar: React.FC<TimelineTopBarProps> = ({
           aria-label={tl.historyBack}
           title={tl.historyBack}
           data-timeline-history-back="true"
-          className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-transparent bg-[var(--tl-surface-elevated)] text-[var(--tl-text-secondary)] hover:border-[var(--tl-border-strong)] hover:text-[var(--tl-text-primary)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+          className="tl-tier1 inline-flex h-9 w-9 items-center justify-center rounded-full border border-transparent bg-[var(--tl-surface-elevated)] text-[var(--tl-text-secondary)] hover:border-[var(--tl-border-strong)] hover:text-[var(--tl-text-primary)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
         >
           <ChevronLeft size={17} aria-hidden="true" />
         </button>
@@ -100,7 +100,7 @@ export const TimelineTopBar: React.FC<TimelineTopBarProps> = ({
           aria-label={tl.historyForward}
           title={tl.historyForward}
           data-timeline-history-forward="true"
-          className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-transparent bg-[var(--tl-surface-elevated)] text-[var(--tl-text-secondary)] hover:border-[var(--tl-border-strong)] hover:text-[var(--tl-text-primary)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+          className="tl-tier1 inline-flex h-9 w-9 items-center justify-center rounded-full border border-transparent bg-[var(--tl-surface-elevated)] text-[var(--tl-text-secondary)] hover:border-[var(--tl-border-strong)] hover:text-[var(--tl-text-primary)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
         >
           <ChevronRight size={17} aria-hidden="true" />
         </button>
@@ -110,7 +110,7 @@ export const TimelineTopBar: React.FC<TimelineTopBarProps> = ({
           aria-label={tl.mobileNavHome}
           title={tl.mobileNavHome}
           data-timeline-home-btn="true"
-          className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-transparent bg-[var(--tl-surface-elevated)] text-[var(--tl-text-secondary)] hover:border-[var(--tl-border-strong)] hover:text-[var(--tl-text-primary)] transition-colors cursor-pointer"
+          className="tl-tier1 inline-flex h-9 w-9 items-center justify-center rounded-full border border-transparent bg-[var(--tl-surface-elevated)] text-[var(--tl-text-secondary)] hover:border-[var(--tl-border-strong)] hover:text-[var(--tl-text-primary)] transition-colors cursor-pointer"
         >
           <Home size={16} aria-hidden="true" />
         </button>
@@ -169,7 +169,7 @@ export const TimelineTopBar: React.FC<TimelineTopBarProps> = ({
             aria-busy={isRefreshing}
             aria-label={isEn ? 'Refresh' : 'Atualizar'}
             title={isEn ? 'Refresh' : 'Atualizar'}
-            className="tl-workspace-refresh inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--tl-border)] bg-[var(--tl-surface-elevated)] text-[var(--tl-text-secondary)] hover:border-[var(--tl-accent-border)] hover:text-[var(--tl-text-primary)] disabled:opacity-50 cursor-pointer transition-colors"
+            className="tl-tier1 tl-workspace-refresh inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--tl-border)] bg-[var(--tl-surface-elevated)] text-[var(--tl-text-secondary)] hover:border-[var(--tl-accent-border)] hover:text-[var(--tl-text-primary)] disabled:opacity-50 cursor-pointer transition-colors"
           >
             <RefreshCw size={15} aria-hidden="true" className={isRefreshing ? 'animate-spin' : ''} />
           </button>
@@ -183,7 +183,7 @@ export const TimelineTopBar: React.FC<TimelineTopBarProps> = ({
           aria-label={isEn ? 'Timeline options' : 'Opções da Timeline'}
           title={isEn ? 'Timeline options' : 'Opções da Timeline'}
           onClick={() => setMenuOpen((prev) => !prev)}
-          className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--tl-border)] bg-[var(--tl-surface-elevated)] text-[var(--tl-text-secondary)] hover:border-[var(--tl-accent-border)] hover:text-[var(--tl-text-primary)] cursor-pointer transition-colors"
+          className="tl-tier1 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--tl-border)] bg-[var(--tl-surface-elevated)] text-[var(--tl-text-secondary)] hover:border-[var(--tl-accent-border)] hover:text-[var(--tl-text-primary)] cursor-pointer transition-colors"
         >
           <MoreHorizontal size={16} aria-hidden="true" />
         </button>

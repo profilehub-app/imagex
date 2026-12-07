@@ -71,6 +71,11 @@ import './timeline-save-feedback.css';
 import { TimelineSocialBody, TimelineSocialCarousel, TimelineSocialMetricsRow } from './TimelineSocialContent';
 import { TimelinePostIdentity } from './TimelinePostIdentity';
 import { translations } from '../../../i18n/translations';
+import {
+  emitTimelineContagiousWave,
+  playTimelineUiSound,
+  spawnTimelineHeartHalo,
+} from './timelineLivingMotion';
 
 const useIsomorphicLayoutEffect =
   typeof document !== 'undefined' ? useLayoutEffect : useEffect;
@@ -2338,32 +2343,38 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
         isEn={isEn} />}
 
       {/* Barra de Ações Adaptativa por Plataforma (X, Instagram, YouTube e Estúdios/Catálogos) */}
-      <div className={`tl-post-footer tl-post-native-actions tl-post-footer--${sourcePlatform || 'generic'}`} data-footer-platform={sourcePlatform || 'generic'}>
-        <div className="tl-post-actions-primary flex items-center gap-1">
+      <div className={`tl-post-footer tl-post-native-actions tl-post-footer--${sourcePlatform || 'generic'}`} data-footer-platform={sourcePlatform || 'generic'} data-tl-wave-host="true">
+        <div className="tl-post-actions-primary flex items-center gap-1.5">
           {sourcePlatform === 'x' ? (
             <>
               {/* X: Responder / Comentários */}
+              <span className="tl-slot-wrap">
               <button
                 type="button"
                 onClick={() => onOpenComments(post.id)}
-                className="tl-action-btn tl-action-btn--reply flex items-center gap-1.5 text-[var(--tl-text-muted)] hover:text-sky-400 active:scale-95 smooth-transition"
+                className="tl-action-btn tl-action-btn--reply tl-btn-3d text-[var(--tl-text-muted)] hover:text-sky-400"
                 title={isEn ? 'View replies & comments' : 'Ver respostas e comentários'}
                 aria-label={isEn ? 'View comments' : 'Ver comentários'}
               >
+                <span className="tl-btn-shell"><span className="tl-btn-face-3d"><span className="tl-btn-icon-upright">
                 <MessageSquare className="w-4 h-4" />
+                </span>
                 {post.metrics?.replies != null && (
                   <span className="text-[11px] font-mono">{post.metrics.replies}</span>
                 )}
+                </span></span>
               </button>
+              </span>
 
               {/* X Exclusivo: Repost / Retweet */}
+              <span className="tl-slot-wrap">
               {post.originalUrl ? (
                 <a
                   href={post.originalUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   data-x-repost-action
-                  className="tl-action-btn tl-action-btn--repost inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg px-2 text-[var(--tl-text-muted)] hover:bg-emerald-500/10 hover:text-emerald-400 active:scale-95 smooth-transition"
+                  className="tl-action-btn tl-action-btn--repost tl-tier1 inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg px-2 text-[var(--tl-text-muted)] hover:bg-emerald-500/10 hover:text-emerald-400"
                   title={isEn ? 'Repost / Quote on X' : 'Republicar / Retweetar no X'}
                   aria-label={isEn ? 'Repost on X' : 'Republicar no X'}
                 >
@@ -2377,33 +2388,58 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
                   type="button"
                   data-x-repost-action
                   onClick={handleShare}
-                  className="tl-action-btn tl-action-btn--repost flex items-center gap-1.5 text-[var(--tl-text-muted)] hover:text-emerald-400 active:scale-95 smooth-transition"
+                  className="tl-action-btn tl-action-btn--repost tl-btn-3d text-[var(--tl-text-muted)] hover:text-emerald-400"
                   title={isEn ? 'Copy link to repost' : 'Copiar link para republicar'}
                   aria-label={isEn ? 'Copy link to repost' : 'Copiar link para republicar'}
                 >
+                  <span className="tl-btn-shell"><span className="tl-btn-face-3d"><span className="tl-btn-icon-upright">
                   <Repeat2 className="w-4 h-4" />
+                  </span>
                   {post.metrics?.reposts != null && (
                     <span className="text-[11px] font-mono">{post.metrics.reposts}</span>
                   )}
+                  </span></span>
                 </button>
               )}
+              </span>
 
               {/* X: Curtir */}
+              <span className="tl-slot-wrap">
               <button
                 type="button"
-                onClick={() => toggleLike(post.id, post)}
-                className={`tl-action-btn tl-action-btn--like flex items-center gap-1.5 smooth-transition active:scale-95 ${
+                onClick={(e) => {
+                  const nextLiked = !isLiked;
+                  toggleLike(post.id, post);
+                  playTimelineUiSound('heart', nextLiked);
+                  if (nextLiked) {
+                    spawnTimelineHeartHalo(e.currentTarget);
+                    emitTimelineContagiousWave(e.currentTarget, 'love');
+                  }
+                }}
+                className={`tl-action-btn tl-action-btn--like tl-btn-3d ${
                   isLiked ? 'text-rose-500 fill-rose-500' : 'text-[var(--tl-text-muted)] hover:text-rose-400'
                 }`}
                 title={isLiked ? (isEn ? 'Remove local like mark' : 'Remover marcação local de curtida') : isEn ? 'Mark as liked on this device' : 'Marcar curtida neste dispositivo'}
                 aria-label={isLiked ? (isEn ? 'Remove local like mark' : 'Remover marcação local de curtida') : isEn ? 'Mark as liked on this device' : 'Marcar curtida neste dispositivo'}
                 aria-pressed={isLiked}
               >
-                <Heart className={`w-4 h-4 ${isLiked ? `fill-rose-500 text-rose-500${disableMotion ? '' : ' heart-pop'}` : ''}`} />
-                {(post.metrics?.likes != null || typeof post.likes === 'number') && (
-                  <span className="text-[11px] font-mono">{post.metrics?.likes ?? post.likes}</span>
-                )}
+                <span className="tl-btn-shell"><span className="tl-btn-face-3d">
+                  <span className="tl-btn-icon-upright">
+                    <span className="tl-morph-box">
+                      <span className="tl-morph-layer" data-on={!isLiked ? 'true' : 'false'}>
+                        <Heart className="w-4 h-4" />
+                      </span>
+                      <span className="tl-morph-layer" data-on={isLiked ? 'true' : 'false'}>
+                        <Heart className={`w-4 h-4 fill-rose-500 text-rose-500${disableMotion ? '' : ' heart-pop'}`} />
+                      </span>
+                    </span>
+                  </span>
+                  {(post.metrics?.likes != null || typeof post.likes === 'number') && (
+                    <span className="text-[11px] font-mono">{post.metrics?.likes ?? post.likes}</span>
+                  )}
+                </span></span>
               </button>
+              </span>
 
               {/* X: Visualizações */}
               {(post.metrics?.views != null || post.views) && (
@@ -2416,119 +2452,176 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
           ) : (
             <>
               {/* Curtir (Instagram / YouTube / Catálogos) */}
+              <span className="tl-slot-wrap">
               <button
                 type="button"
-                onClick={() => toggleLike(post.id, post)}
-                className={`tl-action-btn tl-action-btn--like flex items-center gap-1.5 smooth-transition active:scale-95 ${
+                onClick={(e) => {
+                  const nextLiked = !isLiked;
+                  toggleLike(post.id, post);
+                  playTimelineUiSound('heart', nextLiked);
+                  if (nextLiked) {
+                    spawnTimelineHeartHalo(e.currentTarget);
+                    emitTimelineContagiousWave(e.currentTarget, 'love');
+                  }
+                }}
+                className={`tl-action-btn tl-action-btn--like tl-btn-3d ${
                   isLiked ? 'text-rose-500 fill-rose-500' : 'text-[var(--tl-text-muted)] hover:text-rose-400'
                 }`}
                 title={isLiked ? (isEn ? 'Remove local like mark' : 'Remover marcação local de curtida') : isEn ? 'Mark as liked on this device' : 'Marcar curtida neste dispositivo'}
                 aria-label={isLiked ? (isEn ? 'Remove local like mark' : 'Remover marcação local de curtida') : isEn ? 'Mark as liked on this device' : 'Marcar curtida neste dispositivo'}
                 aria-pressed={isLiked}
               >
-                <Heart className={`w-4 h-4 ${isLiked ? `fill-rose-500 text-rose-500${disableMotion ? '' : ' heart-pop'}` : ''}`} />
-                {!isSocial && sourceCaps.supportsSourceLikes && <span data-source-like-count className="text-[11px] font-mono" title={sourceLikeCount == null ? engagementMessage || unknownCountLabel : undefined}>
-                  {engagementLoading && sourceLikeCount == null
-                    ? <Loader2 aria-hidden="true" className="w-3 h-3 animate-spin motion-reduce:animate-none" />
-                    : sourceLikeCount ?? '—'}
-                </span>}
+                <span className="tl-btn-shell"><span className="tl-btn-face-3d">
+                  <span className="tl-btn-icon-upright">
+                    <span className="tl-morph-box">
+                      <span className="tl-morph-layer" data-on={!isLiked ? 'true' : 'false'}>
+                        <Heart className="w-4 h-4" />
+                      </span>
+                      <span className="tl-morph-layer" data-on={isLiked ? 'true' : 'false'}>
+                        <Heart className={`w-4 h-4 fill-rose-500 text-rose-500${disableMotion ? '' : ' heart-pop'}`} />
+                      </span>
+                    </span>
+                  </span>
+                  {!isSocial && sourceCaps.supportsSourceLikes && <span data-source-like-count className="text-[11px] font-mono" title={sourceLikeCount == null ? engagementMessage || unknownCountLabel : undefined}>
+                    {engagementLoading && sourceLikeCount == null
+                      ? <Loader2 aria-hidden="true" className="w-3 h-3 animate-spin motion-reduce:animate-none" />
+                      : sourceLikeCount ?? '—'}
+                  </span>}
+                </span></span>
               </button>
+              </span>
 
               {/* Comentários */}
               {sourceCaps.supportsComments && (
+                <span className="tl-slot-wrap">
                 <button
                   type="button"
                   onClick={() => onOpenComments(post.id)}
-                  className="tl-action-btn tl-action-btn--comment flex items-center gap-1.5 text-[var(--tl-text-muted)] hover:text-[var(--tl-accent-text)] active:text-[var(--tl-accent-text-strong)] smooth-transition active:scale-95"
+                  className="tl-action-btn tl-action-btn--comment tl-btn-3d text-[var(--tl-text-muted)] hover:text-[var(--tl-accent-text)] active:text-[var(--tl-accent-text-strong)]"
                   title={isEn ? 'View comments' : 'Ver comentários'}
                   aria-label={isEn ? 'View comments' : 'Ver comentários'}
                 >
+                  <span className="tl-btn-shell"><span className="tl-btn-face-3d"><span className="tl-btn-icon-upright">
                   <MessageSquare className="w-4 h-4" />
+                  </span>
                   {!isSocial && <span data-source-comment-count className="text-[11px] font-mono" title={sourceCommentCount == null ? engagementMessage || unknownCountLabel : undefined}>
                     {engagementLoading && sourceCommentCount == null
                       ? <Loader2 aria-hidden="true" className="w-3 h-3 animate-spin motion-reduce:animate-none" />
                       : sourceCommentCount ?? '—'}
                   </span>}
+                  </span></span>
                 </button>
+                </span>
               )}
 
               {/* Instagram: Ícone de Compartilhar fica no grupo primário à esquerda */}
               {sourcePlatform === 'instagram' && (
+                <span className="tl-slot-wrap">
                 <button
                   type="button"
                   onClick={handleShare}
-                  className="tl-action-btn tl-action-btn--share p-1 text-[var(--tl-text-muted)] hover:text-[var(--tl-text-primary)] active:text-[var(--tl-text-primary)] smooth-transition cute-press"
+                  className="tl-action-btn tl-action-btn--share tl-btn-3d text-[var(--tl-text-muted)] hover:text-[var(--tl-text-primary)] active:text-[var(--tl-text-primary)]"
                   title={isEn ? 'Share post' : 'Compartilhar post'}
                   aria-label={isEn ? 'Share post' : 'Compartilhar post'}
                 >
+                  <span className="tl-btn-shell"><span className="tl-btn-face-3d"><span className="tl-btn-icon-upright">
                   <Share2 className="w-4 h-4" />
+                  </span></span></span>
                 </button>
+                </span>
               )}
             </>
           )}
         </div>
 
         {/* Salvar, Favoritar e Compartilhar */}
-        <div className="tl-post-actions-secondary flex items-center gap-0.5">
+        <div className="tl-post-actions-secondary flex items-center gap-1.5">
           {/* Favoritar */}
+          <span className="tl-slot-wrap">
           <button
             type="button"
-            onClick={() => toggleFavorite(post.id, post)}
-            className={`p-1 smooth-transition cute-press ${
+            onClick={(e) => {
+              const nextFav = !isFav;
+              toggleFavorite(post.id, post);
+              playTimelineUiSound('save', nextFav);
+              if (nextFav) emitTimelineContagiousWave(e.currentTarget, 'save');
+            }}
+            className={`tl-btn-3d ${
               isFav ? 'text-[var(--tl-accent-text)] fill-current' : 'text-[var(--tl-text-muted)] hover:text-[var(--tl-accent-text)]'
             }`}
             title={isEn ? 'Favorite post' : 'Favoritar post'}
             aria-label={isEn ? 'Favorite post' : 'Favoritar post'}
             aria-pressed={isFav}
           >
-            <Bookmark className={`w-4 h-4 ${isFav ? 'fill-current bookmark-boing' : ''}`} />
+            <span className="tl-btn-shell"><span className="tl-btn-face-3d"><span className="tl-btn-icon-upright">
+              <span className="tl-morph-box">
+                <span className="tl-morph-layer" data-on={!isFav ? 'true' : 'false'}>
+                  <Bookmark className="w-4 h-4" />
+                </span>
+                <span className="tl-morph-layer" data-on={isFav ? 'true' : 'false'}>
+                  <Bookmark className={`w-4 h-4 fill-current${disableMotion ? '' : ' bookmark-boing'}`} />
+                </span>
+              </span>
+            </span></span></span>
           </button>
+          </span>
 
           {/* Salvar na Biblioteca */}
-          {post.type === 'video' && sourceCaps.supportsNativePlayback && <button
+          {post.type === 'video' && sourceCaps.supportsNativePlayback && <span className="tl-slot-wrap"><button
             ref={saveButtonRef}
             type="button"
-            onClick={handleSaveVideo}
+            onClick={() => {
+              playTimelineUiSound('save', true);
+              handleSaveVideo();
+            }}
             disabled={isSavingVideo}
-            className={`p-1 smooth-transition cute-press ${
+            className={`tl-btn-3d ${
               savedVideo ? 'text-blue-400 fill-blue-400' : 'text-[var(--tl-text-muted)] hover:text-blue-400'
             }`}
             title={isSavingVideo ? (isEn ? 'Saving video…' : 'Salvando vídeo…') : savedVideo ? (isEn ? `Saved in ${savedVideo.folder}` : `Salvo em ${savedVideo.folder}`) : (isEn ? 'Save to video gallery' : 'Salvar na galeria de vídeos')}
             aria-label={isSavingVideo ? (isEn ? 'Saving video…' : 'Salvando vídeo…') : savedVideo ? (isEn ? `Saved in ${savedVideo.folder}` : `Salvo em ${savedVideo.folder}`) : (isEn ? 'Save to video gallery' : 'Salvar na galeria de vídeos')}
             aria-busy={isSavingVideo}
           >
+            <span className="tl-btn-shell"><span className="tl-btn-face-3d"><span className="tl-btn-icon-upright">
             <span className="timeline-save-icon" data-saved={Boolean(savedVideo)} data-animate={saveConfirmedMotion && !disableMotion}>
               <Save aria-hidden="true" className="timeline-save-disk w-4 h-4" />
               <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" onAnimationEnd={() => setSaveConfirmedMotion(false)} className={`timeline-save-happy w-4 h-4 ${saveConfirmedMotion && !disableMotion ? 'bookmark-boing' : ''}`}><path d="M3 6.5a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /><path d="M8 12.5h.01M15 12.5h.01M8.5 16c.9 1.4 4.1 1.4 5 0M16.5 9.5l1 1 2-2" /></svg>
             </span>
-          </button>}
+            </span></span></span>
+          </button></span>}
 
           {/* Adicionar à Playlist */}
-          {post.type !== 'text' && sourceCaps.supportsPlaylists && <button
+          {post.type !== 'text' && sourceCaps.supportsPlaylists && <span className="tl-slot-wrap"><button
             type="button"
             data-post-playlist
             onClick={() => {
               const item = normalizeTimelinePostToLibraryItem(post);
               if (item) openPlaylistModal(item);
             }}
-            className="group/pl p-1 text-[var(--tl-text-muted)] hover:text-[var(--tl-accent-text)] active:text-[var(--tl-accent-text-strong)] smooth-transition cute-press"
+            className="tl-btn-3d text-[var(--tl-text-muted)] hover:text-[var(--tl-accent-text)] active:text-[var(--tl-accent-text-strong)]"
             title={isEn ? 'Add to playlist' : 'Adicionar à playlist'}
             aria-label={isEn ? 'Add to playlist' : 'Adicionar à playlist'}
           >
-            <ListPlus className="w-4 h-4 transition-transform duration-200 group-hover/pl:-rotate-6 group-hover/pl:-translate-y-0.5 motion-reduce:transform-none" />
-          </button>}
+            <span className="tl-btn-shell"><span className="tl-btn-face-3d"><span className="tl-btn-icon-upright">
+            <ListPlus className="w-4 h-4" />
+            </span></span></span>
+          </button></span>}
 
           {/* Compartilhar (exceto quando já renderizado à esquerda no Instagram) */}
           {sourcePlatform !== 'instagram' && (
+            <span className="tl-slot-wrap">
             <button
               type="button"
               onClick={handleShare}
-              className="p-1 text-[var(--tl-text-muted)] hover:text-[var(--tl-text-primary)] active:text-[var(--tl-text-primary)] smooth-transition cute-press"
+              className="tl-btn-3d text-[var(--tl-text-muted)] hover:text-[var(--tl-text-primary)] active:text-[var(--tl-text-primary)]"
               title={isEn ? 'Share post' : 'Compartilhar post'}
               aria-label={isEn ? 'Share post' : 'Compartilhar post'}
             >
+              <span className="tl-btn-shell"><span className="tl-btn-face-3d"><span className="tl-btn-icon-upright">
               <Share2 className="w-4 h-4" />
+              </span></span></span>
             </button>
+            </span>
           )}
 
           {/* Atalho Direto para o Post no X quando for fonte X */}

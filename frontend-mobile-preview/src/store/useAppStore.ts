@@ -1811,6 +1811,8 @@ export const useAppStore = create<AppState>((set, get) => {
       );
 
       const sensitiveViews = SAFE_MODE_SENSITIVE_VIEWS as ReadonlySet<ViewId>;
+      const isEvictedSensitiveView = (viewId: ViewId): boolean =>
+        viewId !== 'timeline-preview' && sensitiveViews.has(viewId);
 
       const preserveSafeView = Boolean(options?.preserveSafeView);
       const keepTab = (t: SessionTab): boolean => {
@@ -1823,7 +1825,7 @@ export const useAppStore = create<AppState>((set, get) => {
           }
           return true;
         }
-        if (!preserveSafeView && sensitiveViews.has(t.viewId)) {
+        if (!preserveSafeView && isEvictedSensitiveView(t.viewId)) {
           return false;
         }
         return true;
@@ -1849,8 +1851,8 @@ export const useAppStore = create<AppState>((set, get) => {
         (!nextAlbumId ||
           hiddenAlbumIds.has(nextAlbumId) ||
           (!preserveSafeView && !state.albums.some(a => a.id === nextAlbumId && !a.contentSafety?.isNsfw)));
-      if (currentAlbumUnsafe || (!preserveSafeView && sensitiveViews.has(nextView))) {
-        nextView = nextTabs[0].viewId === 'album-detail' || sensitiveViews.has(nextTabs[0].viewId) ? 'home' : nextTabs[0].viewId;
+      if (currentAlbumUnsafe || (!preserveSafeView && isEvictedSensitiveView(nextView))) {
+        nextView = nextTabs[0].viewId === 'album-detail' || isEvictedSensitiveView(nextTabs[0].viewId) ? 'home' : nextTabs[0].viewId;
         nextActiveTabId = nextTabs[0].id;
         nextAlbumId = null;
       }

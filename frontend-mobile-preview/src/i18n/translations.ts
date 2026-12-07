@@ -4173,6 +4173,8 @@ rawTranslations["pt-BR"].profileTimeline = {
   loadingFreshFeed: 'Buscando publicações mais recentes...',
   pendingNewPostsSingle: '↑ 1 novo post',
   pendingNewPostsMany: '↑ {count} novos posts',
+  pullToRefresh: 'Puxe para atualizar',
+  releaseToRefresh: 'Solte para atualizar',
 };
 
 rawTranslations["en-US"].profileTimeline = {
@@ -4255,6 +4257,8 @@ rawTranslations["en-US"].profileTimeline = {
   loadingFreshFeed: 'Loading latest posts...',
   pendingNewPostsSingle: '↑ 1 new post',
   pendingNewPostsMany: '↑ {count} new posts',
+  pullToRefresh: 'Pull to refresh',
+  releaseToRefresh: 'Release to refresh',
 };
 
 rawTranslations["pt-BR"].profileHubLibrary = {
