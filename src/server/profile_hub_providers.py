@@ -24,7 +24,7 @@ from .connector_registry import (
 from .profile_hub_execution import https_url
 
 _GENERIC_PROFILE_PATH_RE = re.compile(
-    r"/(?:profile|user|users|channel|channels|creator|creators|artist|artists|model|models|"
+    r"/(?:profile|user|users/profiles|users|channel|channels|creator|creators|artist|artists|model|models|"
     r"performer|performers|pornstar|pornstars|star|studio|studios|u|c|p)/[^/?#\s]+/?|/@[^/?#\s]+/?",
     re.IGNORECASE,
 )
@@ -185,6 +185,14 @@ def _spec_from_connector(conn: CatalogDescriptor | ForumDescriptor | VideoPortal
                 if d and d.strip()
             )
         )
+        def _portal_path_ok(path: str, _desc: VideoPortalDescriptor = conn) -> bool:
+            norm = path or "/"
+            if any(norm.lower().startswith(bad) for bad in _GENERIC_DENIED_PREFIXES):
+                return False
+            if allows_portal_profile_path(norm, _desc):
+                return True
+            return bool(_GENERIC_PROFILE_PATH_RE.fullmatch(norm))
+
         return ProfileProviderSpec(
             provider_id=conn.id,
             domains=clean_domains,
@@ -194,7 +202,7 @@ def _spec_from_connector(conn: CatalogDescriptor | ForumDescriptor | VideoPortal
             ),
             profile_meta_fallback_allowed=True,
             video_identity_resolver=lambda url, _desc=conn: extract_portal_video_id(url, _desc),
-            custom_path_matcher=lambda path, _desc=conn: allows_portal_profile_path(path, _desc),
+            custom_path_matcher=_portal_path_ok,
         )
     if isinstance(conn, ForumDescriptor):
         return ProfileProviderSpec(

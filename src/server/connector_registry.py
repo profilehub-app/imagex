@@ -93,6 +93,35 @@ class SourceCapabilitiesSpec:
         }
 
 
+_GENERIC_DISPLAY_SEO_WORDS = frozenset({
+    "free", "video", "videos", "tube", "clip", "clips", "movie", "movies",
+    "pic", "pics", "photo", "photos", "image", "images", "gallery", "galleries",
+    "categories", "category", "watch", "online", "best", "hd", "4k", "full",
+    "new", "hot", "sex", "porn", "porno", "xxx", "adult", "cam", "cams", "live",
+    "and", "the", "for", "with", "of", "in", "on", "to",
+})
+_RAW_HOST_DISPLAY_RE = re.compile(r"^[A-Za-z0-9_-]+\.(?:com|net|org|tv|io|xxx|cc|co|me)$", re.IGNORECASE)
+
+
+def sanitize_connector_display_name(raw_name: str, host: str = "") -> str:
+    """Reject SEO-stuffed or raw-domain connector titles and fall back to a clean short label."""
+    text = re.sub(r"\s+", " ", str(raw_name or "")).strip()
+    clean_host = _clean_host(host)
+    if text:
+        low = text.lower()
+        looks_like_raw_host = bool(_RAW_HOST_DISPLAY_RE.fullmatch(text)) or (clean_host and low == clean_host)
+        words = [w for w in re.split(r"[^A-Za-z0-9]+", low) if w]
+        alpha_words = [w for w in words if any(c.isalpha() for c in w)]
+        has_seo_punctuation = any(sep in text for sep in (",", "&", "|", "::", "—", "·"))
+        is_all_generic = bool(alpha_words) and all(w in _GENERIC_DISPLAY_SEO_WORDS for w in alpha_words)
+        is_too_long = len(text) > 28 or len(words) > 3
+        if not looks_like_raw_host and not has_seo_punctuation and not is_all_generic and not is_too_long:
+            return text
+    root_label = (clean_host.split(".", 1)[0] if clean_host else "") or ""
+    cleaned_root = root_label.replace("-", " ").replace("_", " ").strip()
+    return cleaned_root.title() if cleaned_root else (text[:28].strip() or "Custom Source")
+
+
 @dataclass(frozen=True)
 class CatalogDescriptor:
     id: str
@@ -111,6 +140,7 @@ class CatalogDescriptor:
     browse: dict[str, Any] = field(default_factory=dict)
     selectors: dict[str, Any] = field(default_factory=dict)
     content_rating: str = "auto"
+    auto_discovered: bool = False
 
     def effective_base_url(self) -> str:
         if self.base_url_env:
@@ -152,6 +182,7 @@ class ForumDescriptor:
     )
     forum: dict[str, Any] = field(default_factory=dict)
     content_rating: str = "auto"
+    auto_discovered: bool = False
 
     def effective_base_url(self) -> str:
         if self.base_url_env:
@@ -210,6 +241,7 @@ class VideoPortalDescriptor:
     stream_fallback: dict[str, Any] = field(default_factory=dict)
     scraper: dict[str, Any] = field(default_factory=dict)
     content_rating: str = "auto"
+    auto_discovered: bool = False
 
     @property
     def base_url(self) -> str:
@@ -649,17 +681,66 @@ def load_connector_bundle(force_reload: bool = False) -> ConnectorBundle:
     payload = _merge_connector_payloads(payloads)
     mtime = 0.0
 
+    native_adapters = _read_native_adapters(payload.get("nativeAdapters") or [])
+
+    def _raw_hosts(raw_row: dict[str, Any], origin_str: str) -> set[str]:
+        hosts_out: set[str] = set()
+        for d in (raw_row.get("domains") or []):
+            ch = _clean_host(str(d or "").removeprefix("*."))
+            if ch:
+                hosts_out.add(ch)
+        if origin_str:
+            oh = _clean_host(origin_str)
+            if oh:
+                hosts_out.add(oh)
+        return hosts_out
+
+    owned_domains: set[str] = set()
+    for adapter in native_adapters:
+        for d in adapter.domains:
+            ch = _clean_host(d)
+            if ch:
+                owned_domains.add(ch)
+        oh = _clean_host(adapter.origin_url)
+        if oh:
+            owned_domains.add(oh)
+    for section_key in ("catalogs", "forums", "videoPortals"):
+        for raw in payload.get(section_key) or []:
+            if not isinstance(raw, dict) or raw.get("enabled") is False:
+                continue
+            if raw.get("autoDiscovered"):
+                continue
+            origin_str = str(raw.get("canonicalOrigin") or raw.get("baseUrl") or "").strip()
+            owned_domains.update(_raw_hosts(raw, origin_str))
+
+    def _is_shadowed_auto_connector(raw_row: dict[str, Any], origin_str: str) -> bool:
+        if not raw_row.get("autoDiscovered"):
+            return False
+        hosts_set = _raw_hosts(raw_row, origin_str)
+        if not hosts_set:
+            return False
+        if any(adapter.matches_url(f"https://{h}/") for adapter in native_adapters for h in hosts_set):
+            return True
+        return hosts_set.issubset(owned_domains)
+
     catalogs: list[CatalogDescriptor] = []
     for raw in payload.get("catalogs") or []:
         if not isinstance(raw, dict) or not raw.get("id") or not raw.get("baseUrl"):
             continue
+        base_str = str(raw["baseUrl"]).rstrip("/")
+        if _is_shadowed_auto_connector(raw, base_str):
+            continue
+        is_auto = bool(raw.get("autoDiscovered", False))
+        raw_dname = str(raw.get("displayName") or raw["id"])
+        primary_host = next((str(d) for d in (raw.get("domains") or []) if d), base_str)
+        display_name = sanitize_connector_display_name(raw_dname, primary_host) if is_auto else raw_dname
         root_mode = str(raw.get("rootMode") or "api_list")
         default_layout = "category_showcase" if root_mode == "category_first" else "editorial_wall"
         catalogs.append(
             CatalogDescriptor(
                 id=str(raw["id"]).strip().lower(),
-                display_name=str(raw.get("displayName") or raw["id"]),
-                base_url=str(raw["baseUrl"]).rstrip("/"),
+                display_name=display_name,
+                base_url=base_str,
                 domains=tuple(str(d) for d in (raw.get("domains") or [])),
                 domain_patterns=tuple(str(p) for p in (raw.get("domainPatterns") or [])),
                 base_url_env=str(raw.get("baseUrlEnv") or ""),
@@ -677,6 +758,7 @@ def load_connector_bundle(force_reload: bool = False) -> ConnectorBundle:
                 browse=dict(raw.get("browse") or {}),
                 selectors=dict(raw.get("selectors") or {}),
                 content_rating=normalize_content_rating(raw.get("contentRating")),
+                auto_discovered=is_auto,
             )
         )
 
@@ -684,11 +766,18 @@ def load_connector_bundle(force_reload: bool = False) -> ConnectorBundle:
     for raw in payload.get("forums") or []:
         if not isinstance(raw, dict) or not raw.get("id") or not raw.get("baseUrl"):
             continue
+        base_str = str(raw["baseUrl"]).rstrip("/")
+        if _is_shadowed_auto_connector(raw, base_str):
+            continue
+        is_auto = bool(raw.get("autoDiscovered", False))
+        raw_dname = str(raw.get("displayName") or raw["id"])
+        primary_host = next((str(d) for d in (raw.get("domains") or []) if d), base_str)
+        display_name = sanitize_connector_display_name(raw_dname, primary_host) if is_auto else raw_dname
         forums.append(
             ForumDescriptor(
                 id=str(raw["id"]).strip().lower(),
-                display_name=str(raw.get("displayName") or raw["id"]),
-                base_url=str(raw["baseUrl"]).rstrip("/"),
+                display_name=display_name,
+                base_url=base_str,
                 domains=tuple(str(d) for d in (raw.get("domains") or [])),
                 domain_patterns=tuple(str(p) for p in (raw.get("domainPatterns") or [])),
                 base_url_env=str(raw.get("baseUrlEnv") or ""),
@@ -706,6 +795,7 @@ def load_connector_bundle(force_reload: bool = False) -> ConnectorBundle:
                 ),
                 forum=dict(raw.get("forum") or {}),
                 content_rating=normalize_content_rating(raw.get("contentRating")),
+                auto_discovered=is_auto,
             )
         )
 
@@ -744,10 +834,16 @@ def load_connector_bundle(force_reload: bool = False) -> ConnectorBundle:
             origin = f"https://{domains[0].removeprefix('*.')}"
         if not origin:
             continue
+        if _is_shadowed_auto_connector(raw, origin):
+            continue
+        is_auto = bool(raw.get("autoDiscovered", False))
+        raw_dname = str(raw.get("displayName") or raw["id"])
+        primary_host = domains[0] if domains else origin
+        display_name = sanitize_connector_display_name(raw_dname, primary_host) if is_auto else raw_dname
         video_portals.append(
             VideoPortalDescriptor(
                 id=str(raw["id"]).strip().lower(),
-                display_name=str(raw.get("displayName") or raw["id"]),
+                display_name=display_name,
                 canonical_origin=origin,
                 domains=domains,
                 domain_patterns=tuple(str(p) for p in (raw.get("domainPatterns") or [])),
@@ -779,6 +875,7 @@ def load_connector_bundle(force_reload: bool = False) -> ConnectorBundle:
                 stream_fallback=dict(raw.get("streamFallback") or {}),
                 scraper=dict(raw["scraper"]) if isinstance(raw.get("scraper"), dict) else {},
                 content_rating=normalize_content_rating(raw.get("contentRating")),
+                auto_discovered=is_auto,
             )
         )
 
@@ -786,7 +883,7 @@ def load_connector_bundle(force_reload: bool = False) -> ConnectorBundle:
         catalogs=tuple(catalogs),
         forums=tuple(forums),
         video_portals=tuple(video_portals),
-        native_adapters=_read_native_adapters(payload.get("nativeAdapters") or []),
+        native_adapters=native_adapters,
         image_hosts=tuple(hosts),
     )
     with _BUNDLE_LOCK:

@@ -1533,6 +1533,66 @@ def _extract_isolated_link_name(anchor_node, name_selector: str | None) -> str:
     return _clean_text(" ".join(parts)) if parts else _clean_text(anchor_node.text(separator=" "))
 
 
+_WATCH_PROFILE_PATH_RE = re.compile(
+    r"^/(?:profile|user|users/profiles|users|channel|channels|creator|creators|artist|artists|model|models|"
+    r"performer|performers|pornstar|pornstars)/[^/?#\s]+/?$|^/@[^/?#\s]+/?$",
+    re.IGNORECASE,
+)
+
+
+def _extract_jsonld_author(
+    ld_obj: dict[str, Any],
+    base_url: str,
+    desc: VideoPortalDescriptor,
+) -> tuple[str | None, str | None, str | None]:
+    """Extract (author_name, author_url, author_avatar_url) from VideoObject JSON-LD author/creator/publisher."""
+    if not isinstance(ld_obj, dict):
+        return None, None, None
+
+    def _read_entry(entry: Any) -> tuple[str | None, str | None, str | None]:
+        if isinstance(entry, str):
+            name = _clean_text(entry)
+            return (name or None), None, None
+        if isinstance(entry, list):
+            for item in entry:
+                res = _read_entry(item)
+                if res[0] or res[1]:
+                    return res
+            return None, None, None
+        if isinstance(entry, dict):
+            name = _clean_text(entry.get("name") or entry.get("alternateName")) or None
+            raw_url = entry.get("url") or entry.get("@id") or entry.get("sameAs")
+            if isinstance(raw_url, list):
+                raw_url = next((u for u in raw_url if isinstance(u, str) and u.strip()), None)
+            author_url: str | None = None
+            if isinstance(raw_url, str) and raw_url.strip():
+                cand = canonicalize_portal_url(_abs_url(raw_url, base_url), desc)
+                if cand:
+                    cand_host = (urlsplit(cand).hostname or "").lower()
+                    if desc.matches_host(cand_host):
+                        author_url = normalize_portal_entity_base_url(cand, desc) or cand
+            raw_img = entry.get("image") or entry.get("thumbnailUrl") or entry.get("logo")
+            if isinstance(raw_img, dict):
+                raw_img = raw_img.get("url") or raw_img.get("contentUrl")
+            elif isinstance(raw_img, list):
+                raw_img = next((u for u in raw_img if isinstance(u, str) and u.strip()), None)
+            avatar_url: str | None = None
+            if isinstance(raw_img, str) and raw_img.strip():
+                abs_img = _abs_url(raw_img, base_url)
+                if abs_img and not _is_profile_image_placeholder(abs_img, desc):
+                    avatar_url = abs_img
+            if name or author_url:
+                return name, author_url, avatar_url
+        return None, None, None
+
+    for key in ("author", "creator", "publisher"):
+        if key in ld_obj:
+            name, url, av = _read_entry(ld_obj.get(key))
+            if name or url:
+                return name, url, av
+    return None, None, None
+
+
 def extract_portal_watch_data(
     html: str,
     final_url: str,
@@ -1594,6 +1654,7 @@ def extract_portal_watch_data(
     exclude_chrome = tuple(watch_cfg.get("excludeChromeTokens") or ())
     author_name = None
     author_url = None
+    author_avatar_url = None
     audience_count_text = None
     audience_kind = None
     up_sel = watch_cfg.get("uploaderLinkSelector") or ".portal-uploader a"
@@ -1606,6 +1667,13 @@ def extract_portal_watch_data(
         raw_href = up_node.attributes.get("href") or ""
         if raw_href:
             author_url = normalize_portal_entity_base_url(canonicalize_portal_url(raw_href, desc), desc) or None
+        up_img = up_node.css_first("img") or (up_node.parent.css_first("img") if up_node.parent is not None else None)
+        if up_img is not None:
+            raw_av = _first_node_attr(up_img, ("data-src", "data-original", "src"))
+            if raw_av:
+                cand_av = _abs_url(raw_av, canon_url)
+                if cand_av and not _is_profile_image_placeholder(cand_av, desc):
+                    author_avatar_url = cand_av
         subs_node = up_node.css_first(subs_sel)
         if subs_node is None and up_node.parent is not None:
             subs_node = up_node.parent.css_first(subs_sel)
@@ -1615,6 +1683,71 @@ def extract_portal_watch_data(
             subs_txt = _clean_text(subs_node.text())
             if subs_txt:
                 audience_count_text, audience_kind = format_audience_label(subs_txt, "subscribers")
+
+    # Fallback 2a: JSON-LD VideoObject author / creator / publisher
+    if not author_name or not author_url or not author_avatar_url:
+        ld_name, ld_url, ld_avatar = _extract_jsonld_author(ld_obj, canon_url, desc)
+        if not author_name and ld_name:
+            author_name = ld_name
+        if not author_url and ld_url:
+            author_url = ld_url
+        if not author_avatar_url and ld_avatar:
+            author_avatar_url = ld_avatar
+
+    # Fallback 2b: Semantic HTML author / profile links outside global nav chrome
+    if not author_name or not author_url:
+        for sem_node in parser.css('[itemprop="author"] a[href], a[rel="author"][href], [itemprop="author"]'):
+            if _is_inside_nav_chrome(sem_node, exclude_chrome):
+                continue
+            sem_href = sem_node.attributes.get("href") or ""
+            sem_name = _extract_isolated_link_name(sem_node, ".name") if sem_node.tag == "a" else _clean_dom_text(sem_node)
+            if not author_name and sem_name:
+                author_name = sem_name
+            if not author_url and sem_href:
+                author_url = normalize_portal_entity_base_url(canonicalize_portal_url(sem_href, desc), desc) or None
+            if not author_avatar_url:
+                sem_img = sem_node.css_first("img")
+                if sem_img is not None:
+                    raw_av = _first_node_attr(sem_img, ("data-src", "data-original", "src"))
+                    if raw_av:
+                        cand_av = _abs_url(raw_av, canon_url)
+                        if cand_av and not _is_profile_image_placeholder(cand_av, desc):
+                            author_avatar_url = cand_av
+            if author_name and author_url:
+                break
+
+    if not author_name or not author_url:
+        for a_node in parser.css("main a[href], article a[href], #video-info a[href], .video-info a[href], a[href]"):
+            if _is_inside_nav_chrome(a_node, exclude_chrome):
+                continue
+            ahref = a_node.attributes.get("href") or ""
+            if not ahref:
+                continue
+            cand_url = canonicalize_portal_url(ahref, desc)
+            if not cand_url:
+                continue
+            parsed_cand = urlsplit(cand_url)
+            if not desc.matches_host(parsed_cand.hostname or ""):
+                continue
+            if not (_WATCH_PROFILE_PATH_RE.match(parsed_cand.path or "") or detect_portal_entity_kind(cand_url, desc) in ("creator", "channel")):
+                continue
+            cand_name = _extract_isolated_link_name(a_node, ".name")
+            if not cand_name:
+                continue
+            if not author_name:
+                author_name = cand_name
+            if not author_url:
+                author_url = normalize_portal_entity_base_url(cand_url, desc) or cand_url
+            if not author_avatar_url:
+                a_img = a_node.css_first("img")
+                if a_img is not None:
+                    raw_av = _first_node_attr(a_img, ("data-src", "data-original", "src"))
+                    if raw_av:
+                        cand_av = _abs_url(raw_av, canon_url)
+                        if cand_av and not _is_profile_image_placeholder(cand_av, desc):
+                            author_avatar_url = cand_av
+            break
+
     if not audience_count_text and isinstance(ld_obj, dict):
         audience_count_text, audience_kind = _jsonld_audience_from_node(ld_obj.get("author"))
 
@@ -1728,7 +1861,7 @@ def extract_portal_watch_data(
         "description": description or None,
         "author_name": author_name,
         "author_url": author_url,
-        "author_avatar_url": None,
+        "author_avatar_url": author_avatar_url,
         "audience_count_text": audience_count_text,
         "audience_kind": audience_kind,
         "reaction_kind": "like_dislike",

@@ -22,6 +22,7 @@ import httpx
 from selectolax.lexbor import LexborHTMLParser
 
 from . import connector_registry
+from .connector_registry import sanitize_connector_display_name
 from .content_safety_service import SafeModeBlockedError, get_content_safety_service
 from .content_safety_signals import inspect_html_safety, score_metadata_heuristics
 
@@ -206,18 +207,19 @@ def _infer_display_name(tree: LexborHTMLParser, host: str) -> str:
     og_site = tree.css_first('meta[property="og:site_name"]')
     if og_site is not None:
         val = (og_site.attributes.get("content") or "").strip()
-        if 1 <= len(val) <= 48:
-            return val
+        if val:
+            cleaned = sanitize_connector_display_name(val, host)
+            if cleaned:
+                return cleaned
     title_node = tree.css_first("title")
     if title_node is not None:
         raw_title = re.sub(r"\s+", " ", title_node.text(strip=True))
         for sep in (" - ", " | ", " :: ", " — ", " · "):
             if sep in raw_title:
                 raw_title = raw_title.split(sep)[-1].strip()
-        if 2 <= len(raw_title) <= 40:
-            return raw_title
-    base = host.removeprefix("www.").removeprefix("m.").split(".")[0]
-    return base.replace("-", " ").replace("_", " ").title() or "Custom Source"
+        if raw_title:
+            return sanitize_connector_display_name(raw_title, host)
+    return sanitize_connector_display_name("", host)
 
 
 def _infer_accent_color(tree: LexborHTMLParser) -> str:
@@ -420,9 +422,25 @@ def synthesize_descriptor_from_html(
 
     if is_video_portal:
         level, handle = _classify_deep_url_level(normalized_url, target_tree, ld_types, "video_portal")
-        creator_prefixes = ["/creators/", "/artists/", "/profiles/", "/users/"]
+        creator_prefixes = [
+            "/profile/",
+            "/profiles/",
+            "/creator/",
+            "/creators/",
+            "/artist/",
+            "/artists/",
+            "/model/",
+            "/models/",
+            "/performer/",
+            "/performers/",
+            "/pornstar/",
+            "/pornstars/",
+            "/user/",
+            "/users/",
+        ]
+        channel_prefixes = ["/channel/", "/channels/"]
         prefix = parsed.path.strip("/").split("/", 1)[0].lower()
-        if level == "profile" and prefix in _PROFILE_PATH_PREFIXES and prefix != "channels":
+        if level == "profile" and prefix in _PROFILE_PATH_PREFIXES and prefix not in ("channel", "channels"):
             creator_prefixes = list(dict.fromkeys([*creator_prefixes, f"/{prefix}/"]))
         descriptor: dict[str, Any] = {
             "id": source_id,
@@ -453,13 +471,13 @@ def synthesize_descriptor_from_html(
             "urlHints": {
                 "videoPathRegex": r"^/(?:video|videos|watch|view_video|clip|clips|player)/",
                 "playlistPathRegex": r"^/(?:playlist|playlists|collection|collections)/",
-                "entityPrefixes": [*creator_prefixes, "/channels/"],
+                "entityPrefixes": [*creator_prefixes, *channel_prefixes],
             },
             "routing": {
                 "videoIdRegex": r"/(?:video|videos|watch|clip|clips)/([A-Za-z0-9_-]+)",
                 "videoPathPrefixes": ["/video/", "/videos/", "/watch/", "/clip/", "/clips/"],
                 "creatorPrefixes": creator_prefixes,
-                "channelPrefixes": ["/channels/"],
+                "channelPrefixes": channel_prefixes,
             },
             "videoCards": {
                 "cardSelector": card_selector,
@@ -773,6 +791,23 @@ async def autodiscover_connector_for_url(
 
     safety = get_content_safety_service()
     safety.assert_url_allowed(normalized)
+
+    existing_native = connector_registry.native_adapter_for_url(normalized)
+    if existing_native is not None:
+        safety.assert_source_allowed(existing_native.id, domains=tuple(existing_native.domains))
+        level, suggested_handle = _classify_deep_url_level(normalized, None, [], "video_portal")
+        return {
+            "ok": True,
+            "autoDiscovered": False,
+            "sourceId": existing_native.id,
+            "displayName": existing_native.display_name,
+            "originUrl": existing_native.origin_url,
+            "domains": list(existing_native.domains),
+            "level": level,
+            "targetUrl": normalized,
+            "suggestedHandle": suggested_handle,
+            "iconKind": "connector",
+        }
 
     parsed = urlsplit(normalized)
     origin_url = f"{parsed.scheme}://{parsed.netloc}/"

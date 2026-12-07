@@ -145,17 +145,74 @@ def get_builtin_source(source_id: str) -> dict[str, Any] | None:
     return next((entry for entry in _BUILTIN_PLATFORMS if entry["id"] == source_id), None)
 
 
+def _record_domain_keys(record: dict[str, Any]) -> set[str]:
+    keys: set[str] = set()
+    for raw_dom in record.get("domains") or []:
+        ch = _clean_host(str(raw_dom or "").removeprefix("*."))
+        if ch:
+            keys.add(ch)
+    origin = str(record.get("originUrl") or "").strip()
+    if origin:
+        oh = _clean_host(urlparse(origin).hostname or "")
+        if oh:
+            keys.add(oh)
+    return keys
+
+
 def _normalize_source_record(raw: dict[str, Any]) -> dict[str, Any] | None:
     sid = str(raw.get("id") or raw.get("sourceId") or "").strip().lower()
     if not sid:
         return None
+    raw_origin = str(raw.get("originUrl") or raw.get("addedVia") or "").strip()
+    raw_domains = [str(d).strip().lower() for d in (raw.get("domains") or []) if str(d).strip()]
     adapter = connector_registry.get_native_adapter(sid)
+    if adapter is None:
+        for candidate_url in (
+            raw_origin,
+            *(f"https://{d.removeprefix('*.')}/" for d in raw_domains),
+        ):
+            if candidate_url:
+                adapter = connector_registry.native_adapter_for_url(candidate_url)
+                if adapter is not None:
+                    break
     if adapter is not None:
         sid = adapter.id
-    display_name = adapter.display_name if adapter else str(raw.get("displayName") or sid.title()).strip() or sid
-    origin_url = adapter.origin_url if adapter else str(raw.get("originUrl") or f"https://{sid}.com").strip()
-    kind = "builtin" if adapter else str(raw.get("kind") or "builtin").strip() or "builtin"
-    domains = list(adapter.domains) if adapter else [str(d).strip().lower() for d in (raw.get("domains") or []) if str(d).strip()]
+    conn = None if adapter is not None or get_builtin_source(sid) is not None else (
+        connector_registry.get_connector_descriptor(sid)
+        or (connector_registry.find_connector_for_url(raw_origin) if raw_origin else None)
+    )
+    if conn is not None:
+        sid = conn.id
+    display_name = (
+        adapter.display_name
+        if adapter
+        else (
+            conn.display_name
+            if conn is not None
+            else str(raw.get("displayName") or sid.title()).strip() or sid
+        )
+    )
+    origin_url = (
+        adapter.origin_url
+        if adapter
+        else (
+            conn.effective_base_url()
+            if conn is not None
+            else str(raw.get("originUrl") or f"https://{sid}.com").strip()
+        )
+    )
+    kind = "builtin" if adapter else (
+        "connector" if conn is not None else (str(raw.get("kind") or "builtin").strip() or "builtin")
+    )
+    domains = (
+        list(adapter.domains)
+        if adapter
+        else (
+            list(conn.domains) or raw_domains
+            if conn is not None
+            else raw_domains
+        )
+    )
     return {
         "id": sid,
         "displayName": display_name,
@@ -215,14 +272,23 @@ def _read_locked(path: Path) -> tuple[list[dict[str, Any]], set[str]]:
     raw_excluded = raw.get("excludedFavoriteSources") if isinstance(raw, dict) else None
     excluded = {value for value in raw_excluded if isinstance(value, str)} if isinstance(raw_excluded, list) else set()
     sources: dict[str, dict[str, Any]] = {}
+    seen_domains: set[str] = set()
     for item in raw_list if isinstance(raw_list, list) else []:
         if isinstance(item, dict) and (record := _normalize_source_record(item)):
-            sources.setdefault(record["id"], record)
+            doms = _record_domain_keys(record)
+            if record["id"] in sources or (doms and doms.issubset(seen_domains)):
+                continue
+            sources[record["id"]] = record
+            seen_domains.update(doms)
     return list(sources.values()), excluded
 
 
 def _with_favorite_sources(rows: list[dict[str, Any]], excluded: set[str]) -> list[dict[str, Any]]:
-    sources = {row["id"]: row for row in rows}
+    sources: dict[str, dict[str, Any]] = {}
+    seen_domains: set[str] = set()
+    for row in rows:
+        sources[row["id"]] = row
+        seen_domains.update(_record_domain_keys(row))
     saved = profile_favorites_service.load_favorite_profiles(include_hidden=not get_content_safety_service().is_enabled())
     with connector_registry.connector_config_paths_for_scan():
         for entry in saved:
@@ -241,7 +307,10 @@ def _with_favorite_sources(rows: list[dict[str, Any]], excluded: set[str]) -> li
                 except (TypeError, ValueError, OverflowError, OSError):
                     timestamp = ""
                 if record := _record_from_integration(resolved, integrated_at=timestamp):
-                    sources[sid] = record
+                    doms = _record_domain_keys(record)
+                    if not (doms and doms.issubset(seen_domains)):
+                        sources[sid] = record
+                        seen_domains.update(doms)
     # Favorite-derived integrations are projected from the saved URLs. Explicit
     # integrations and explicit removals are persisted by their own actions.
     return list(sources.values())
