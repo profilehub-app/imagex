@@ -81,6 +81,10 @@ import { TimelinePlaybackHandoff, TimelinePostCard } from './TimelinePostCard';
 import { AdaptiveProfileHeader } from './AdaptiveProfileHeader';
 import { AdaptiveProfileContent } from './AdaptiveProfileContent';
 import { TimelineWatchSession, TimelineWatchView } from './TimelineWatchView';
+import {
+  registerTimelineSafetyCleanup,
+  registerTimelineSafetyRehydrateListener,
+} from '../../../services/timelineSafetySync';
 import { createTimelineWatchHistory } from '../../../services/timelineWatchHistory';
 import { loadTimelineCreatorProfile, TimelineCreatorProfileSnapshot } from '../../../services/timelineCreatorProfile';
 import { engagementSourceUrl } from '../../../services/profileHubEngagement';
@@ -217,6 +221,8 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
   const lastRefreshAtRef = useRef<number | null>(null);
   const isRefreshingFeedRef = useRef(false);
   const isEn = useAppStore(state => state.settings?.language === 'en-US');
+  const [isSafetyTransitioning, setIsSafetyTransitioning] = useState(false);
+  const safetyFadeTimerRef = useRef<number | null>(null);
   const disableAllAnimations = useAppStore(state => state.settings?.disableAllAnimations);
 
   const {
@@ -945,6 +951,67 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
       setSearchSources(srcs);
     });
   }, []);
+
+  useEffect(() => {
+    const clearTimer = () => {
+      if (safetyFadeTimerRef.current !== null) {
+        window.clearTimeout(safetyFadeTimerRef.current);
+        safetyFadeTimerRef.current = null;
+      }
+    };
+
+    const unsubCleanup = registerTimelineSafetyCleanup(() => {
+      clearTimer();
+      const reducedMotion =
+        Boolean(disableAllAnimations) ||
+        (typeof window !== 'undefined' &&
+          Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches));
+      if (!reducedMotion) {
+        setIsSafetyTransitioning(true);
+        safetyFadeTimerRef.current = window.setTimeout(() => {
+          safetyFadeTimerRef.current = null;
+          setIsSafetyTransitioning(false);
+        }, 180);
+      } else {
+        setIsSafetyTransitioning(false);
+      }
+
+      setWatchSession(null);
+      setCreatorEntry(null);
+      creatorEntryRef.current = null;
+      setGalleryStack([]);
+      setPortalModeSource(null);
+      setSource('all');
+      setNavDestination('for_you');
+      setSearchQuery('');
+      setSearchOptionsBySource({});
+      setAlgoOverridesById({});
+      setDislikedItemIds({});
+      setDislikedCreatorIds({});
+      setYtRecommendedPosts([]);
+      setActivePlaylistPost(null);
+      setXProfile(undefined);
+      setXPostStack([]);
+      setXPhotoModal(null);
+      searchCoordinatorRef.current?.clear();
+      searchCoordinatorRef.current?.invalidateSources();
+    });
+
+    const unsubRehydrate = registerTimelineSafetyRehydrateListener(() => {
+      clearTimer();
+      setIsSafetyTransitioning(false);
+      searchCoordinatorRef.current?.invalidateSources();
+      if (activeRef.current) {
+        void searchCoordinatorRef.current?.initSources().catch(() => {});
+      }
+    });
+
+    return () => {
+      clearTimer();
+      unsubCleanup();
+      unsubRehydrate();
+    };
+  }, [disableAllAnimations, setSearchQuery]);
 
   useEffect(() => {
     if (!active) return;
@@ -2425,7 +2492,8 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     <div
       ref={timelineRef}
       data-disable-animations={disableAllAnimations ? 'true' : undefined}
-      className={`w-full max-w-full min-w-0 text-[var(--tl-text-primary)] flex flex-col space-y-4 ${watchSession && !creatorEntry && !activeThreadView && !activeGallery ? 'max-w-7xl mx-auto' : 'tl-workspace mx-auto'}`}
+      data-safety-transitioning={isSafetyTransitioning ? 'true' : 'false'}
+      className={`w-full max-w-full min-w-0 text-[var(--tl-text-primary)] flex flex-col space-y-4 ${watchSession && !creatorEntry && !activeThreadView && !activeGallery ? 'max-w-7xl mx-auto' : 'tl-workspace mx-auto'}${isSafetyTransitioning ? ' tl-safety-transitioning' : ''}`}
     >
       {activeThreadView && !watchSession && (
         <ForumThreadReaderView

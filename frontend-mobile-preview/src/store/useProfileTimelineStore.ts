@@ -49,7 +49,12 @@ import type {
   IntegrateUrlResult,
 } from '../components/profile-hub/timeline/timelineOptIn';
 import { loadTimelineCreatorProfile } from '../services/timelineCreatorProfile';
-import { registerDynamicOrigin } from '../components/profile-hub/timeline/timelineSourceCapabilities';
+import { clearDynamicSources, registerDynamicOrigin } from '../components/profile-hub/timeline/timelineSourceCapabilities';
+import {
+  getTimelineSafetyGeneration,
+  isTimelineSafetyGenerationCurrent,
+  registerTimelineStoreHandlers,
+} from '../services/timelineSafetySync';
 import { useAppStore } from './useAppStore';
 import { readTimelineCatalog, writeTimelineCatalog, catalogSnapshot } from '../services/timelineCatalogCache';
 import {useProfileDirectoryLibraryStore} from './useProfileDirectoryLibraryStore';
@@ -224,6 +229,7 @@ interface ProfileTimelineState {
   stagePendingNewPosts: (incomingPosts: TimelinePost[]) => void;
   flushPendingNewPosts: () => number;
   suspendRequests: () => void;
+  resetForSafeMode: () => void;
   toggleLike: (postId: string, postSnapshot?: TimelinePost, creatorSnapshot?: Partial<TimelineCreator> | null) => void;
   toggleSave: (postId: string) => void;
   toggleFavorite: (postId: string, postSnapshot?: TimelinePost, creatorSnapshot?: Partial<TimelineCreator> | null) => void;
@@ -612,6 +618,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
 
   loadTimelineData: () => {
     if (timelineBootstrapRequest) return timelineBootstrapRequest;
+    const safetyGen = getTimelineSafetyGeneration();
     const request = (async () => {
     set({ isLoading: true, error: null });
     const isEn = useAppStore.getState().settings?.language === 'en-US';
@@ -620,6 +627,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     try {
       if(!timelineHasBootstrapped) {
         const cached = await readTimelineCatalog();
+        if (!isTimelineSafetyGenerationCurrent(safetyGen)) return;
         if(cached) {
           timelineIdentityHints=cached.identityHints;
           const cleanCachedCreators = cached.creators.map((creator) => {
@@ -669,6 +677,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
         useProfileDirectoryLibraryStore.getState().initSync().then(() => get().loadIntegratedSources()),
         useProfileHubLibraryStore.getState().hydrateLibrary(),
       ]);
+      if (!isTimelineSafetyGenerationCurrent(safetyGen)) return;
       reconcileSavedCreators();
       reconcileLibraryInteractions();
       const library=useProfileDirectoryLibraryStore.getState();
@@ -687,6 +696,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
       set({isLoading:false,error:!library.favoritesHydrated && !get().creators.length
         ? (isEn ? 'Could not load saved creators. Try again.' : 'Não foi possível carregar os criadores salvos. Tente novamente.') : null});
     } catch (err: any) {
+      if (!isTimelineSafetyGenerationCurrent(safetyGen)) return;
       const backfill = get().cachedBackfillPosts;
       if (backfill.length > 0) {
         set((s) => ({
@@ -740,6 +750,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
       onDiscoveredPosts?: (discovered: TimelinePost[]) => void;
     }
   ) => {
+    const safetyGen = getTimelineSafetyGeneration();
     const state = get();
     if (parentSignal?.aborted || (state.isDiscoveringCreator[creatorId] && !options?.force)) {
       return;
@@ -761,6 +772,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
             const resp = await fetch(`/api/profile-hub/timeline/x-profile-info?handle=${encodeURIComponent(handle)}`, {
               signal: parentSignal,
             });
+            if (!isTimelineSafetyGenerationCurrent(safetyGen)) return;
             if (resp.ok && !parentSignal?.aborted) {
               const data = await resp.json();
               const prof = data?.profile;
@@ -817,7 +829,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     }));
 
     const applyScanResult = (scanData: any) => {
-      if (!scanData || signal?.aborted) return;
+      if (!scanData || signal?.aborted || !isTimelineSafetyGenerationCurrent(safetyGen)) return;
       let discoveredForCallback: TimelinePost[] | null = null;
       set((s) => {
         const targetCreator = s.creators.find((c) => c.id === creatorId) || s.creatorProfiles[creatorId];
@@ -1010,6 +1022,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
         undefined,
         options?.sort,
       );
+      if (!isTimelineSafetyGenerationCurrent(safetyGen)) return;
       applyScanResult(finalScan);
       if (finalScan.timeline_source_discovered && !signal.aborted) {
         void get().loadIntegratedSources();
@@ -1034,6 +1047,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
         set(s => ({isDiscoveringCreator:{...s.isDiscoveringCreator,[creatorId]:false}}));
         return;
       }
+      if (!isTimelineSafetyGenerationCurrent(safetyGen)) return;
       set((s) => {
         if (!(s.creators.find(c=>c.id===creatorId) || s.creatorProfiles[creatorId]) || (s.creators.find(c=>c.id===creatorId) || s.creatorProfiles[creatorId]).profileUrl!==creator.profileUrl) {
           return {isDiscoveringCreator:{...s.isDiscoveringCreator,[creatorId]:false}};
@@ -1047,11 +1061,12 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
         discoveredCreatorIds: { ...s.discoveredCreatorIds, [creatorId]: true },
       };
       });
-      if (!signal?.aborted && (get().creators.find(c=>c.id===creatorId) || get().creatorProfiles[creatorId])?.profileUrl===creator.profileUrl) {
+      if (!signal?.aborted && isTimelineSafetyGenerationCurrent(safetyGen) && (get().creators.find(c=>c.id===creatorId) || get().creatorProfiles[creatorId])?.profileUrl===creator.profileUrl) {
         const current = get();
         void writeTimelineCatalog(catalogSnapshot({...current,creators:Object.values(current.creatorProfiles)},timelineIdentityHints,current.creatorRefreshedAt));
       }
     } catch {
+      if (!isTimelineSafetyGenerationCurrent(safetyGen)) return;
       set((s) => ({
         creatorRefreshErrors: { ...s.creatorRefreshErrors, [creatorId]: !signal?.aborted },
         isDiscoveringCreator: { ...s.isDiscoveringCreator, [creatorId]: false },
@@ -1072,6 +1087,58 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     lightboxAlbumController = undefined;
     lightboxRequestVersion++;
     set(state => state.lightbox.isLoadingAlbum ? {lightbox:{...state.lightbox,isLoadingAlbum:false}} : state);
+  },
+
+  resetForSafeMode: () => {
+    get().suspendRequests();
+    get().closeLightbox();
+    albumPhotosMemoryCache.clear();
+    enrichedCatalogUrls.clear();
+    enrichingCatalogUrls.clear();
+    timelineIdentityHints = [];
+    timelineHasBootstrapped = false;
+    timelineBootstrapRequest = undefined;
+    integratedSourcesRequestVersion += 1;
+    clearDynamicSources();
+    set({
+      creators: [],
+      creatorProfiles: {},
+      posts: [],
+      cachedBackfillPosts: [],
+      pendingNewPosts: [],
+      freshBootState: 'idle',
+      isLoading: false,
+      error: null,
+      selectedCreatorId: null,
+      activeAutoplayPostId: null,
+      activeCommentsPostId: null,
+      browseCapabilities: {},
+      browseFeedsBySource: {},
+      enrichedCatalogByUrl: {},
+      dynamicSubfiltersBySource: {},
+      directoriesByKey: {},
+      forumBoardsBySource: {},
+      activeThreadView: null,
+      isLoadingMoreProfile: false,
+      integratedSources: [],
+      integratedSourcesStatus: 'idle',
+      isIntegratingSource: false,
+      lastIntegrationResult: null,
+      isDiscoveringCreator: {},
+      discoveredCreatorIds: {},
+      creatorRefreshErrors: {},
+      creatorRefreshedAt: {},
+      likedPostIds: {},
+      savedPostIds: {},
+      favoritedPostIds: {},
+      followedCreatorIds: {},
+      userComments: {},
+      pendingCreatorProfileUrl: null,
+      pendingCreatorSeed: null,
+      pendingCreatorReturn: null,
+      pendingLibraryWatchRestore: null,
+      searchQuery: '',
+    });
   },
 
   commitFreshFirstBatch: (freshPosts) => {
@@ -1615,8 +1682,10 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
 
   hydrateBrowseCapabilities: async (force = false) => {
     if (!force && Object.keys(get().browseCapabilities).length > 0) return;
+    const safetyGen = getTimelineSafetyGeneration();
     try {
       const caps = await fetchBrowseSources();
+      if (!isTimelineSafetyGenerationCurrent(safetyGen)) return;
       const map: Record<string, TimelineBrowseSourceCapability> = {};
       for (const c of caps) {
         if (c?.source_id) map[c.source_id] = c;
@@ -1628,11 +1697,12 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
   },
 
   loadIntegratedSources: async () => {
+    const safetyGen = getTimelineSafetyGeneration();
     const version = ++integratedSourcesRequestVersion;
     if (get().integratedSourcesStatus !== 'loaded') set({ integratedSourcesStatus: 'loading' });
     try {
       const res = await fetchIntegratedSourcesApi();
-      if (version !== integratedSourcesRequestVersion) return;
+      if (version !== integratedSourcesRequestVersion || !isTimelineSafetyGenerationCurrent(safetyGen)) return;
       const previousIds = new Set(get().integratedSources.map(source => source.id));
       const sources: IntegratedSourceRecord[] = Array.isArray(res.sources) ? res.sources : [];
       set({
@@ -1643,6 +1713,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
         await get().hydrateBrowseCapabilities(true);
       }
     } catch {
+      if (!isTimelineSafetyGenerationCurrent(safetyGen)) return;
       if (version === integratedSourcesRequestVersion && get().integratedSourcesStatus !== 'loaded') {
         set({ integratedSourcesStatus: 'unavailable' });
       }
@@ -1766,6 +1837,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
 
     browseControllers.get(sid)?.abort();
     browseLoadMoreControllers.get(sid)?.abort();
+    const safetyGen = getTimelineSafetyGeneration();
     const controller = new AbortController();
     browseControllers.set(sid, controller);
 
@@ -1795,7 +1867,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
         cursor: null,
         signal: controller.signal,
       });
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || !isTimelineSafetyGenerationCurrent(safetyGen)) return;
       const incomingDynamicSubs = Array.isArray(res.dynamicSubfilters) && res.dynamicSubfilters.length > 0
         ? res.dynamicSubfilters
         : undefined;
@@ -1821,7 +1893,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
         },
       }));
     } catch (err: any) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || !isTimelineSafetyGenerationCurrent(safetyGen)) return;
       set((s) => ({
         browseFeedsBySource: {
           ...s.browseFeedsBySource,
@@ -1849,6 +1921,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     if (!slice || slice.isLoading || slice.isLoadingMore || !slice.hasMore || !slice.cursor) {
       return;
     }
+    const safetyGen = getTimelineSafetyGeneration();
     browseLoadMoreControllers.get(sid)?.abort();
     const controller = new AbortController();
     browseLoadMoreControllers.set(sid, controller);
@@ -1904,7 +1977,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
         };
       });
     } catch (err: any) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || !isTimelineSafetyGenerationCurrent(safetyGen)) return;
       set((s) => {
         const cur = s.browseFeedsBySource[sid];
         if (
@@ -2004,6 +2077,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     if (existing && (existing.isLoading || (!append && page === 1 && existing.items.length > 0 && !existing.error))) {
       return;
     }
+    const safetyGen = getTimelineSafetyGeneration();
     set((s) => ({
       directoriesByKey: {
         ...s.directoriesByKey,
@@ -2022,6 +2096,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
       const res = await fetchTimelineDirectory({
         source: sid, kind: k, page, pageUrl: append ? existing?.nextPageUrl : null,
       });
+      if (!isTimelineSafetyGenerationCurrent(safetyGen)) return;
       if (res.error) throw new Error(res.error);
       set((s) => {
         const prevItems = append && s.directoriesByKey[key]?.items ? s.directoriesByKey[key].items : [];
@@ -2050,6 +2125,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
         };
       });
     } catch (err: any) {
+      if (!isTimelineSafetyGenerationCurrent(safetyGen)) return;
       set((s) => ({
         directoriesByKey: {
           ...s.directoriesByKey,
@@ -2123,6 +2199,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
   loadForumBoards: async (source) => {
     const sid = String(source || '').trim().toLowerCase();
     if (!sid) return;
+    const safetyGen = getTimelineSafetyGeneration();
     const existing = get().forumBoardsBySource[sid];
     if (existing && !existing.isLoading && existing.sections.length > 0 && !existing.error) {
       return;
@@ -2135,6 +2212,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     }));
     try {
       const res = await fetchForumBoards(sid);
+      if (!isTimelineSafetyGenerationCurrent(safetyGen)) return;
       set((s) => ({
         forumBoardsBySource: {
           ...s.forumBoardsBySource,
@@ -2142,6 +2220,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
         },
       }));
     } catch (err: any) {
+      if (!isTimelineSafetyGenerationCurrent(safetyGen)) return;
       set((s) => ({
         forumBoardsBySource: {
           ...s.forumBoardsBySource,
@@ -2156,6 +2235,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
   },
 
   openThreadView: async (postOrUrl, title, source) => {
+    const safetyGen = getTimelineSafetyGeneration();
     const threadUrl = typeof postOrUrl === 'string'
       ? postOrUrl.trim()
       : String(postOrUrl.originalUrl || postOrUrl.albumUrl || '').trim();
@@ -2177,7 +2257,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     });
     try {
       const data = await fetchForumThreadPage({ url: threadUrl, page: 1, signal: controller.signal });
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || !isTimelineSafetyGenerationCurrent(safetyGen)) return;
       set((s) => (
         s.activeThreadView?.threadUrl === threadUrl
           ? {
@@ -2192,7 +2272,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
           : s
       ));
     } catch (err: any) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || !isTimelineSafetyGenerationCurrent(safetyGen)) return;
       set((s) => (
         s.activeThreadView?.threadUrl === threadUrl
           ? {
@@ -2210,6 +2290,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
   loadThreadPage: async (pageOrUrl) => {
     const current = get().activeThreadView;
     if (!current || current.isLoading) return;
+    const safetyGen = getTimelineSafetyGeneration();
     threadViewController?.abort();
     const controller = new AbortController();
     threadViewController = controller;
@@ -2224,7 +2305,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
           ? { url: current.threadUrl, page: pageOrUrl, signal: controller.signal }
           : { url: current.threadUrl, pageUrl: pageOrUrl, signal: controller.signal }
       );
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || !isTimelineSafetyGenerationCurrent(safetyGen)) return;
       set((s) => (
         s.activeThreadView?.threadUrl === current.threadUrl
           ? {
@@ -2239,7 +2320,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
           : s
       ));
     } catch (err: any) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || !isTimelineSafetyGenerationCurrent(safetyGen)) return;
       set((s) => (
         s.activeThreadView
           ? { activeThreadView: { ...s.activeThreadView, isLoading: false, error: err?.message || 'Failed to load thread page' } }
@@ -2337,3 +2418,18 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
 
   toggleGlobalMute: () => set((state) => ({ isGlobalMuted: !state.isGlobalMuted })),
 }));
+
+registerTimelineStoreHandlers({
+  resetForSafeMode: () => useProfileTimelineStore.getState().resetForSafeMode(),
+  rehydrateTimeline: async () => {
+    const st = useProfileTimelineStore.getState();
+    const gen = getTimelineSafetyGeneration();
+    await st.loadIntegratedSources();
+    if (!isTimelineSafetyGenerationCurrent(gen)) return;
+    await st.hydrateBrowseCapabilities(true);
+    if (!isTimelineSafetyGenerationCurrent(gen)) return;
+    await st.loadTimelineData();
+    if (!isTimelineSafetyGenerationCurrent(gen)) return;
+    void st.refreshTimeline(undefined, { force: true, flushImmediately: true });
+  },
+});

@@ -37,8 +37,12 @@ export interface WatchCreatorSeed {name?: string; avatar?: string | null;}
 const WATCH_SIDEBAR_MIN_WIDTH = 768;
 // Existing app entrance easing from index.css; duration comes from its motion settings.
 const WATCH_OPEN_EASING = 'cubic-bezier(0.16, 1, 0.3, 1)';
+import { registerTimelineSafetyCleanup } from '../../../services/timelineSafetySync';
 interface Props {onOpenCreator: (url: string, seed?: WatchCreatorSeed) => void; initialSection?: 'comments'|'related'; onSectionChange?: (value:'comments'|'related') => void; active?: boolean; registerPlaybackSnapshot?: (snapshot: (() => TimelinePlaybackHandoff) | null) => void; session: TimelineWatchSession; onClose: () => void; onChangeVideo: (session: TimelineWatchSession) => void;}
 const watchMetadataCache = new Map<string, { related?: ProfileHubRelatedResponse; details?: WatchVideoDetails }>();
+registerTimelineSafetyCleanup(() => {
+  watchMetadataCache.clear();
+});
 
 export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVideo, onOpenCreator, active = true, registerPlaybackSnapshot, initialSection = 'related', onSectionChange}) => {
   const isEn = useAppStore(state => state.settings.language === 'en-US');

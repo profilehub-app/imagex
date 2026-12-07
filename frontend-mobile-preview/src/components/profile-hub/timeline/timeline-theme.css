@@ -4333,6 +4333,22 @@ button.tl-x-metric-pill:active { transform: scale(0.95); }
   animation: tlSkeletonPulse 1.35s ease-in-out infinite;
 }
 
+.tl-safety-transitioning {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tl-safety-transitioning {
+    transition: none;
+  }
+}
+
+[data-disable-animations="true"] .tl-safety-transitioning {
+  transition: none;
+}
+
 @keyframes tlSkeletonPulse {
   0%, 100% { opacity: 0.92; }
   50% { opacity: 0.52; }

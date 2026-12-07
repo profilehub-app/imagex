@@ -2,6 +2,7 @@ import { clearAllMediaSessions } from '../components/video-player/engine/useMedi
 import { clearTimelineCatalog, setSafeModeCatalogLocked } from './timelineCatalogCache';
 import { clearConnectorSessionCache } from './connectorSessionCache';
 import { runMusicSafetyTeardown } from './musicSafetySession';
+import { runTimelineSafetyRehydrate, runTimelineSafetyTeardown } from './timelineSafetySync';
 import { useAppStore } from '../store/useAppStore';
 import { useMiniPlayerStore } from '../store/useMiniPlayerStore';
 import { usePersistentPlayerStore } from '../store/usePersistentPlayerStore';
@@ -75,6 +76,7 @@ export async function runSafeModeTeardown(options?: TeardownOptions): Promise<vo
     (globalThis as any).__imagexSafeModeLocked = true;
     setSafeModeCatalogLocked(true);
     runMusicSafetyTeardown();
+    runTimelineSafetyTeardown();
 
     // 1. OS Media Session & active hardware player metadata
     clearAllMediaSessions();
@@ -112,31 +114,7 @@ export async function runSafeModeTeardown(options?: TeardownOptions): Promise<vo
 
     // 5. Reset Profile Hub / Timeline / Directory / Execution / Avatar stores in RAM
     try {
-      useProfileTimelineStore.getState().suspendRequests?.();
-      useProfileTimelineStore.getState().closeLightbox?.();
-      useProfileTimelineStore.setState({
-        creators: [],
-        creatorProfiles: {},
-        posts: [],
-        isLoading: false,
-        error: null,
-        selectedCreatorId: null,
-        activeAutoplayPostId: null,
-        activeCommentsPostId: null,
-        browseFeedsBySource: {},
-        enrichedCatalogByUrl: {},
-        dynamicSubfiltersBySource: {},
-        directoriesByKey: {},
-        forumBoardsBySource: {},
-        activeThreadView: null,
-        integratedSources: [],
-        lastIntegrationResult: null,
-        pendingCreatorProfileUrl: null,
-        pendingCreatorSeed: null,
-        pendingCreatorReturn: null,
-        pendingLibraryWatchRestore: null,
-        searchQuery: '',
-      });
+      useProfileTimelineStore.getState().resetForSafeMode?.();
     } catch {}
 
     try {
@@ -218,7 +196,9 @@ export async function runSafeModeRehydrate(): Promise<void> {
       useProfileHubLibraryStore.getState().hydrateLibrary?.(true),
       useProfileDirectoryLibraryStore.getState().initSync?.(),
       useSavedDirectoriesStore.getState().initSync?.(),
-      useProfileTimelineStore.getState().loadTimelineData?.(),
     ]);
+  } catch {}
+  try {
+    await runTimelineSafetyRehydrate();
   } catch {}
 }
