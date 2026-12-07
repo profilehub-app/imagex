@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .profile_hub_execution import ExecutionError, https_url
 from .profile_directory_manifest import recognize_profile_input
-from .profile_hub_providers import resolve_provider
+from .profile_hub_providers import match_ytdlp_video_id, resolve_provider
 from .profile_directory_transport import directory_pool
 from .connector_registry import connector_config_paths_for_scan
 from .content_safety_service import get_content_safety_service
@@ -23,10 +23,12 @@ from src.core.network_profiles import codec_compatibility_rank
 
 
 def select_playable_format(info):
-    """Select a self-contained progressive MP4 with audio and video."""
-    formats = info.get('formats') if isinstance(info, dict) else None
+    """Select a self-contained progressive video with audio and video."""
+    formats = (info.get('formats') if isinstance(info, dict) else None) or (
+        [info] if isinstance(info, dict) and info.get('url') else []
+    )
     candidates = []
-    for fmt in formats or []:
+    for fmt in formats:
         if not isinstance(fmt, dict) or fmt.get('has_drm'):
             continue
         if fmt.get('manifest_url') or fmt.get('protocol') not in (None, 'http', 'https'):
@@ -55,7 +57,7 @@ def select_playable_format(info):
             and vcodec is None
             and (fmt_id.startswith('mp4') or path_lower.endswith('.mp4'))
         )
-        if not ((ext == 'mp4' and has_explicit_codecs) or is_progressive_mp4_hint):
+        if not ((ext in ('mp4', 'webm', 'mov', 'm4v') and has_explicit_codecs) or is_progressive_mp4_hint):
             continue
         candidates.append(fmt)
     if not candidates:
@@ -76,9 +78,9 @@ async def resolve_progressive_video(video_id, page_url, get_headers, load_cookie
     import yt_dlp
     safety = get_content_safety_service()
     safety.assert_url_allowed(page_url, allow_safe_asset_rescue=True)
-    headers = get_headers(page_url, page_url)
-    cookies = headers.get('Cookie') or headers.get('cookie')
-    headers = {key: value for key, value in headers.items()
+    raw_headers = get_headers(page_url, page_url)
+    cookies = raw_headers.get('Cookie') or raw_headers.get('cookie')
+    headers = {key: value for key, value in raw_headers.items()
                if key.lower() not in ('cookie', 'sec-fetch-dest', 'sec-fetch-mode')}
     headers['Accept'] = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
     options = {'quiet': True, 'no_warnings': True, 'skip_download': True, 'socket_timeout': 6.0,
@@ -88,18 +90,30 @@ async def resolve_progressive_video(video_id, page_url, get_headers, load_cookie
             if cookies:
                 load_cookies(ydl.cookiejar, cookies, page_url)
             return ydl.extract_info(page_url, download=False)
-    info = await asyncio.to_thread(extract)
-    safety.assert_ytdlp_info_allowed(info or {}, url=page_url)
+    info = await asyncio.to_thread(extract) or {}
+    safety.assert_ytdlp_info_allowed(info, url=page_url)
     try:
         return select_playable_format(info)
     except ExecutionError:
         pass
     # Some providers expose audio and video through an HLS master only.
-    masters = dict.fromkeys(fmt.get('manifest_url') for fmt in info.get('formats', [])
-                            if isinstance(fmt, dict) and fmt.get('manifest_url') and not fmt.get('has_drm'))
+    hls_candidates = []
+    for fmt in info.get('formats') or []:
+        if not isinstance(fmt, dict) or fmt.get('has_drm'):
+            continue
+        if fmt.get('manifest_url'):
+            hls_candidates.append(fmt['manifest_url'])
+        fmt_url = fmt.get('url')
+        proto = str(fmt.get('protocol') or '').lower()
+        if isinstance(fmt_url, str) and fmt_url:
+            if proto in ('m3u8', 'm3u8_native') or '.m3u8' in urlsplit(fmt_url).path.lower():
+                hls_candidates.append(fmt_url)
+    if info.get('manifest_url'):
+        hls_candidates.append(info['manifest_url'])
+    masters = dict.fromkeys(hls_candidates)
     for candidate in masters:
         try:
-            final, text = await fetch_hls_master(candidate)
+            final, text = await fetch_hls_master(candidate, headers=raw_headers)
             if hls_master_has_audio_video(text, final):
                 return {'stream_url': final, 'duration_seconds': info.get('duration'), 'thumbnail_url': info.get('thumbnail')}
         except Exception:
@@ -157,13 +171,18 @@ def hls_master_has_audio_video(text, base_url):
     return found
 
 
-async def fetch_hls_master(url):
+async def fetch_hls_master(url, headers=None):
     """Read a bounded manifest through the existing DNS-pinned HTTPS transport."""
     current = https_url(url)
+    req_headers = {'Accept-Encoding': 'identity'}
+    if isinstance(headers, dict):
+        for key, value in headers.items():
+            if isinstance(key, str) and isinstance(value, str) and key.lower() in ('user-agent', 'referer', 'origin', 'cookie'):
+                req_headers[key] = value
     async with asyncio.timeout(20):
         async with directory_pool() as pool:
             for _ in range(4):
-                async with pool.stream('GET', current, headers={'Accept-Encoding': 'identity'},
+                async with pool.stream('GET', current, headers=req_headers,
                                        extensions={'timeout': {'connect': 10, 'read': 10, 'write': 10, 'pool': 5}}) as response:
                     headers = {key.decode('ascii').lower(): value.decode('latin-1') for key, value in response.headers}
                     if response.status in (301, 302, 303, 307, 308):
@@ -180,6 +199,24 @@ async def fetch_hls_master(url):
     raise ValueError('manifest_redirect_limit')
 
 
+_REGIONAL_HOST_PREFIXES = frozenset({'pt', 'es', 'fr', 'de', 'it', 'br', 'en', 'ru', 'jp', 'nl', 'pl'})
+_HOST_ALIASES = {
+    'twitter.com': 'x.com',
+    'youtu.be': 'youtube.com',
+}
+
+
+def _canonical_source_host(value: str) -> str:
+    host = (urlsplit(https_url(value)).hostname or '').lower().rstrip('.')
+    for prefix in ('www.', 'm.', 'mobile.'):
+        if host.startswith(prefix):
+            host = host[len(prefix):]
+    labels = host.split('.')
+    if len(labels) >= 3 and labels[0] in _REGIONAL_HOST_PREFIXES:
+        host = '.'.join(labels[1:])
+    return _HOST_ALIASES.get(host, host)
+
+
 def identity_url(value: str) -> str:
     parts = urlsplit(https_url(value))
     host = parts.hostname.lower().rstrip('.')
@@ -189,11 +226,30 @@ def identity_url(value: str) -> str:
 
 
 def video_identity(value: str) -> tuple[str, str] | None:
-    """Resolve the provider's registered, case-sensitive media identity."""
-    https_url(value)
-    provider = resolve_provider(value)
-    identity = provider.video_identity(value)
-    return (provider.provider_id, identity) if identity else None
+    """Resolve a collision-free, case-sensitive media identity across all sources."""
+    clean = https_url(value)
+    provider = resolve_provider(clean)
+    identity = provider.video_identity(clean)
+    if provider.provider_id != 'generic' and identity:
+        return (provider.provider_id, identity)
+    host = _canonical_source_host(clean)
+    parts = urlsplit(clean)
+    if not identity:
+        identity = match_ytdlp_video_id(clean)
+    if not identity:
+        for candidate_host in (host, f'www.{host}'):
+            if candidate_host == (parts.hostname or '').lower():
+                continue
+            identity = match_ytdlp_video_id(urlunsplit(('https', candidate_host, parts.path, parts.query, '')))
+            if identity:
+                break
+    if identity:
+        return (f'host:{host}', identity)
+    path = parts.path.rstrip('/') or '/'
+    if path == '/' and not parts.query:
+        return None
+    route = f'url:{path}?{parts.query}' if parts.query else f'url:{path}'
+    return (f'host:{host}', route)
 
 
 class TimelineVideoInput(BaseModel):
@@ -204,8 +260,9 @@ class TimelineVideoInput(BaseModel):
     video_id: str = Field(min_length=1, max_length=512)
     title: str = Field(default='', max_length=1000)
     thumbnail_url: str | None = None
+    stream_url: str | None = None
 
-    @field_validator('profile_url', 'video_url', 'thumbnail_url')
+    @field_validator('profile_url', 'video_url', 'thumbnail_url', 'stream_url')
     @classmethod
     def valid_url(cls, value):
         return https_url(value) if value is not None else None
@@ -222,19 +279,10 @@ class TimelineVideoSaver:
         self.folder_db = Path(folder_db)
 
     def validate(self, item):
-        provider = resolve_provider(item.profile_url)
-        target = resolve_provider(item.video_url)
-        if provider.provider_id == 'generic' or provider.provider_id != target.provider_id or not target.video_identity(item.video_url):
-            raise ExecutionError('unsupported_execution_source')
-        if provider.allows_profile_path(urlsplit(item.profile_url).path):
-            return
-        try:
-            adapter, kind = recognize_profile_input(item.profile_url)
-        except ValueError:
-            adapter, kind = None, None
-        if adapter and adapter.adapter_id == provider.provider_id and kind == 'profile':
-            return
-        raise ExecutionError('unsupported_execution_source')
+        https_url(item.profile_url)
+        https_url(item.video_url)
+        if not video_identity(item.video_url):
+            raise ExecutionError('unsupported_media_route')
 
     def read_metadata(self):
         path = Path(self.service.metadata_file)
@@ -351,12 +399,12 @@ class TimelineVideoSaver:
                     continue
                 try:
                     if pending_providers is not None:
-                        https_url(src_url)
-                        provider = resolve_provider(src_url)
-                        if provider.provider_id not in pending_providers:
+                        clean_src = https_url(src_url)
+                        provider = resolve_provider(clean_src)
+                        host_key = f'host:{_canonical_source_host(clean_src)}'
+                        if provider.provider_id not in pending_providers and host_key not in pending_providers:
                             continue
-                        ident = provider.video_identity(src_url)
-                        key = (provider.provider_id, ident) if ident else None
+                        key = video_identity(clean_src)
                     else:
                         key = video_identity(src_url)
                 except (ValueError, TypeError):
@@ -374,6 +422,8 @@ class TimelineVideoSaver:
         safety = get_content_safety_service()
         safety.assert_url_allowed(item.video_url, title=getattr(item, "title", "") or "", allow_safe_asset_rescue=True)
         safety.assert_url_allowed(item.profile_url, title=getattr(item, "profile_name", "") or "", allow_safe_asset_rescue=True)
+        if item.stream_url:
+            safety.assert_url_allowed(item.stream_url, title=getattr(item, "title", "") or "", allow_safe_asset_rescue=True)
         source_key, profile_key = video_identity(item.video_url), identity_url(item.profile_url)
         if not source_key:
             raise ExecutionError('unsupported_media_route')
@@ -383,8 +433,18 @@ class TimelineVideoSaver:
         if found:
             return found
 
-        metadata = await self.resolve(source_key[1], item.video_url)
+        metadata = None
+        try:
+            metadata = await self.resolve(source_key[1], item.video_url)
+        except ExecutionError as exc:
+            if str(exc) == 'video_stream_unresolved' and item.stream_url and item.stream_url != item.video_url:
+                metadata = {'stream_url': item.stream_url}
+            else:
+                raise
         stream = metadata.get('stream_url') if isinstance(metadata, dict) else None
+        if (not stream or stream == item.video_url) and item.stream_url and item.stream_url != item.video_url:
+            metadata = {'stream_url': item.stream_url}
+            stream = item.stream_url
         if not stream or stream == item.video_url:
             raise ExecutionError('video_stream_unresolved')
         https_url(stream)

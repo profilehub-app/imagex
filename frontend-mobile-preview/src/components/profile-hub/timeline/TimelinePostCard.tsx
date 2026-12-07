@@ -43,6 +43,7 @@ import {
   normalizeTimelineQualities,
   resolveCreatorHandle,
   resolveTimelinePlatform,
+  unwrapProxiedVideoUrl,
   upgradePhotoUrlFast,
 } from './timelineModel';
 import { getSourceCapabilities } from './timelineSourceCapabilities';
@@ -200,7 +201,19 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
     likedPostIds[post.id] ||
     (postLibKey && libraryLiked.some((entry) => entry.key === postLibKey || entry.id === post.id))
   );
-  const videoIdentityKey = timelineVideoIdentity(post.originalUrl);
+  const cleanOriginalVideoUrl = (() => {
+    const raw = (post.originalUrl || (post.youtubeId ? `https://www.youtube.com/watch?v=${post.youtubeId}` : '')).trim();
+    if (!raw) return null;
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== 'https:' || parsed.username || parsed.password || (parsed.port && parsed.port !== '443')) return null;
+      parsed.hash = '';
+      return parsed.toString();
+    } catch {
+      return null;
+    }
+  })();
+  const videoIdentityKey = timelineVideoIdentity(cleanOriginalVideoUrl || undefined);
   const galleryVideos = useAppStore((state) => state.videos);
   const [savedVideo, setSavedVideo] = useState<{id: string; folder: string} | null>(null);
   const [isSavingVideo, setIsSavingVideo] = useState(false);
@@ -215,15 +228,15 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
   activeVideoIdentity.current = videoIdentityKey;
   useEffect(() => {
     const version = ++savedStatusVersion.current;
-    if (post.type === 'video' && post.originalUrl && videoIdentityKey) {
-      void readTimelineSavedVideo(post.originalUrl).then(status => {
+    if (post.type === 'video' && cleanOriginalVideoUrl && videoIdentityKey) {
+      void readTimelineSavedVideo(cleanOriginalVideoUrl).then(status => {
         if (status === undefined || savedStatusVersion.current !== version) return;
         setSavedVideo(status);
         if (status === null && (feedbackKindRef.current === 'saved' || feedbackKindRef.current === 'already')) clearFeedbackRef.current?.();
       });
     }
     return () => { if (savedStatusVersion.current === version) savedStatusVersion.current++; };
-  }, [post.type, post.originalUrl, videoIdentityKey, galleryVideos]);
+  }, [post.type, cleanOriginalVideoUrl, videoIdentityKey, galleryVideos]);
   const isFav = Boolean(
     favoritedPostIds[post.id] ||
     (postLibKey && libraryFavorites.some((entry) => entry.key === postLibKey || entry.id === post.id))
@@ -1305,6 +1318,24 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
     } else showManualCopy();
   };
 
+  const normalizeHttpsSaveUrl = (raw?: string): string | null => {
+    if (!raw) return null;
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const { innerUrl } = unwrapProxiedVideoUrl(trimmed);
+    const candidate = (innerUrl || trimmed).trim();
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol !== 'https:' || parsed.username || parsed.password || (parsed.port && parsed.port !== '443')) {
+        return null;
+      }
+      parsed.hash = '';
+      return parsed.toString();
+    } catch {
+      return null;
+    }
+  };
+
   const creatorProfileUrl = useProfileTimelineStore(
     (state) => state.creatorProfiles[post.creatorId]?.profileUrl || state.creators.find((c) => c.id === post.creatorId)?.profileUrl || null
   );
@@ -1316,18 +1347,53 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
         message: isEn ? `Folder: ${savedVideo.folder}.` : `Pasta: ${savedVideo.folder}.` });
       return;
     }
-    if (!creatorProfileUrl || !post.originalUrl || !videoIdentityKey) {
+    const cleanVideoUrl = cleanOriginalVideoUrl;
+    const rawProfileCandidate =
+      creatorProfileUrl ||
+      post.sourcePage ||
+      post.artists?.[0]?.url ||
+      post.channels?.[0]?.url ||
+      undefined;
+    let effectiveProfileUrl = normalizeHttpsSaveUrl(rawProfileCandidate);
+    if (!effectiveProfileUrl && cleanVideoUrl) {
+      try {
+        const videoOrigin = new URL(cleanVideoUrl).origin;
+        const fallbackSlug = encodeURIComponent((post.creatorHandle || post.creatorName || post.creatorId || 'creator').replace(/^@+/, '') || 'creator');
+        effectiveProfileUrl = `${videoOrigin}/@${fallbackSlug}`;
+      } catch {
+        effectiveProfileUrl = null;
+      }
+    }
+    if (!effectiveProfileUrl || !cleanVideoUrl || !videoIdentityKey) {
       updateSaveFeedback({kind: 'error', code: 'missing_source'});
       addNotification({ type: 'error', title: isEn ? 'Could not save video' : 'Não foi possível salvar o vídeo',
         message: isEn ? 'The original video or profile address is unavailable.' : 'O endereço original do vídeo ou do perfil não está disponível.' });
       return;
     }
+    const qualityWithAudio = qualities.find((q) => (q as TimelineVideoQuality & { has_audio?: boolean | null }).has_audio !== false);
+    const rawStreamCandidate =
+      masterHlsUrl ||
+      qualityWithAudio?.streamUrl ||
+      (post.videoUrl && !isWatchPageOnlyUrl(post.videoUrl) ? post.videoUrl : undefined);
+    const unwrappedStream = normalizeHttpsSaveUrl(rawStreamCandidate);
+    const fallbackStreamUrl =
+      unwrappedStream && timelineVideoIdentity(unwrappedStream) && unwrappedStream !== cleanVideoUrl
+        ? unwrappedStream
+        : undefined;
+    const cleanThumbnailUrl = normalizeHttpsSaveUrl(post.thumbnail);
     savedStatusVersion.current++;
     setIsSavingVideo(true);
     updateSaveFeedback({kind: 'saving'});
     try {
-      const result = await saveTimelineVideo({ profile_url: creatorProfileUrl, profile_name: post.creatorName,
-        video_url: post.originalUrl, video_id: post.id, title: post.title, ...(timelineVideoIdentity(post.thumbnail) ? { thumbnail_url: post.thumbnail } : {}) });
+      const result = await saveTimelineVideo({
+        profile_url: effectiveProfileUrl,
+        profile_name: post.creatorName || post.creatorHandle || 'Creator',
+        video_url: cleanVideoUrl,
+        video_id: post.id,
+        title: post.title || '',
+        ...(cleanThumbnailUrl ? { thumbnail_url: cleanThumbnailUrl } : {}),
+        ...(fallbackStreamUrl ? { stream_url: fallbackStreamUrl } : {}),
+      });
       if (activeVideoIdentity.current === videoIdentityKey) {
         setSavedVideo({ id: result.id, folder: result.folder });
         updateSaveFeedback({kind: result.already_saved ? 'already' : 'saved', folder: result.folder});

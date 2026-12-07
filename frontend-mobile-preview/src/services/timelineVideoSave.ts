@@ -5,6 +5,7 @@ export interface TimelineVideoSaveInput {
   video_id: string;
   title: string;
   thumbnail_url?: string;
+  stream_url?: string;
 }
 
 export interface TimelineVideoSaveResult {

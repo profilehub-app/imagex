@@ -14227,14 +14227,29 @@ async def _timeline_video_resolve(video_id, page_url):
     try:
         response = await get_video_stream_qualities(url=page_url, referer=page_url, _t=None)
         payload = json.loads(response.body)
-        options = [payload.get('master_hls_url')] + [entry.get('streamUrl') for entry in payload.get('qualities', []) if isinstance(entry, dict) and entry.get('has_audio') is not False]
-        for option in options:
+        candidates = [
+            (payload.get('master_hls_url'), payload.get('current_height')),
+            (payload.get('progressive_stream_url'), payload.get('current_height')),
+        ]
+        for entry in payload.get('qualities', []):
+            if isinstance(entry, dict) and entry.get('has_audio') is not False:
+                candidates.append((entry.get('streamUrl'), entry.get('height')))
+        for option, height in candidates:
             if not isinstance(option, str) or not option:
                 continue
             parsed = urllib.parse.urlsplit(option)
             candidate = urllib.parse.parse_qs(parsed.query).get('url', [None])[0] if parsed.path == '/api/proxy-video-stream' else option
             if candidate and candidate != page_url and candidate.startswith('https://'):
-                return {'stream_url': candidate}
+                result = {'stream_url': candidate}
+                if isinstance(height, (int, float)) and not isinstance(height, bool) and height > 0:
+                    result['height'] = int(height)
+                return result
+    except SafeModeBlockedError:
+        raise
+    except HTTPException as exc:
+        if exc.status_code == 403:
+            raise
+        logger.debug('Timeline player quality lookup failed; trying source extraction', exc_info=True)
     except Exception:
         logger.debug('Timeline player quality lookup failed; trying source extraction', exc_info=True)
     return await resolve_progressive_video(video_id, page_url, _get_video_download_headers, load_cookie_string_into_cookiejar)

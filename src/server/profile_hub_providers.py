@@ -42,7 +42,11 @@ _GENERIC_DENIED_PREFIXES = (
     "/signup",
     "/register",
 )
-_YOUTUBE_HANDLE_RE = re.compile(r"/(?:@[^/?#\s]+|channel/UC[A-Za-z0-9_-]{22}|(?:c|user)/[^/?#\s]+)/?")
+_YOUTUBE_HANDLE_RE = re.compile(
+    r"/(?:@[^/?#\s]+|channel/UC[A-Za-z0-9_-]{22}|(?:c|user)/[^/?#\s]+)"
+    r"(?:/(?:videos|shorts|streams|live|playlists|featured|releases|podcasts|community|posts|about))?/?",
+    re.IGNORECASE,
+)
 _YOUTUBE_CHANNEL_ID_RE = re.compile(r"UC[A-Za-z0-9_-]{22}")
 
 
