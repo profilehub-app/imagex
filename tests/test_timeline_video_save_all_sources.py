@@ -356,7 +356,7 @@ def test_select_playable_format_single_dict_and_hls_url_extraction(monkeypatch):
                 ],
             }
 
-    async def fake_fetch_hls(url, headers=None):
+    async def fake_fetch_hls(url, headers=None, *, cookie_origin=None):
         seen_headers.update(headers or {})
         return url, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=1280x720,CODECS=\"avc1.4d401f,mp4a.40.2\"\nseg.m3u8\n"
 
@@ -379,3 +379,20 @@ def test_select_playable_format_single_dict_and_hls_url_extraction(monkeypatch):
     assert resolved["stream_url"] == "https://cdn.example/hls/master.m3u8"
     assert seen_headers.get("User-Agent") == "TestUA/1.0"
     assert seen_headers.get("Referer") == "https://portal.example/"
+
+def test_hls_headers_keep_cookie_on_its_origin_only():
+    from src.server.timeline_video_save import _hls_request_headers
+
+    headers = {'Cookie': 'session=fixture', 'User-Agent': 'Fixture', 'Authorization': 'fixture'}
+    origin = 'https://media.example/watch'
+    assert _hls_request_headers('https://media.example:443/index.m3u8', headers, origin) == {
+        'Accept-Encoding': 'identity', 'User-Agent': 'Fixture', 'Cookie': 'session=fixture',
+    }
+    for url, scope in (
+        ('https://cdn.example/index.m3u8', origin),
+        ('https://media.example:8443/index.m3u8', origin),
+        ('https://media.example/index.m3u8', None),
+    ):
+        assert _hls_request_headers(url, headers, scope) == {
+            'Accept-Encoding': 'identity', 'User-Agent': 'Fixture',
+        }

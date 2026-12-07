@@ -113,7 +113,7 @@ async def resolve_progressive_video(video_id, page_url, get_headers, load_cookie
     masters = dict.fromkeys(hls_candidates)
     for candidate in masters:
         try:
-            final, text = await fetch_hls_master(candidate, headers=raw_headers)
+            final, text = await fetch_hls_master(candidate, headers=raw_headers, cookie_origin=page_url)
             if hls_master_has_audio_video(text, final):
                 return {'stream_url': final, 'duration_seconds': info.get('duration'), 'thumbnail_url': info.get('thumbnail')}
         except Exception:
@@ -171,17 +171,30 @@ def hls_master_has_audio_video(text, base_url):
     return found
 
 
-async def fetch_hls_master(url, headers=None):
+def _hls_request_headers(url, headers, cookie_origin):
+    request_headers = {'Accept-Encoding': 'identity'}
+    if not isinstance(headers, dict):
+        return request_headers
+    def authority(value):
+        parts = urlsplit(value)
+        return (parts.scheme, parts.hostname, parts.port or 443)
+    same_origin = bool(cookie_origin) and authority(url) == authority(cookie_origin)
+    for key, value in headers.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            continue
+        name = key.lower()
+        if name in ('user-agent', 'referer', 'origin') or (name == 'cookie' and same_origin):
+            request_headers[key] = value
+    return request_headers
+
+
+async def fetch_hls_master(url, headers=None, *, cookie_origin=None):
     """Read a bounded manifest through the existing DNS-pinned HTTPS transport."""
     current = https_url(url)
-    req_headers = {'Accept-Encoding': 'identity'}
-    if isinstance(headers, dict):
-        for key, value in headers.items():
-            if isinstance(key, str) and isinstance(value, str) and key.lower() in ('user-agent', 'referer', 'origin', 'cookie'):
-                req_headers[key] = value
     async with asyncio.timeout(20):
         async with directory_pool() as pool:
             for _ in range(4):
+                req_headers = _hls_request_headers(current, headers, cookie_origin)
                 async with pool.stream('GET', current, headers=req_headers,
                                        extensions={'timeout': {'connect': 10, 'read': 10, 'write': 10, 'pool': 5}}) as response:
                     headers = {key.decode('ascii').lower(): value.decode('latin-1') for key, value in response.headers}
