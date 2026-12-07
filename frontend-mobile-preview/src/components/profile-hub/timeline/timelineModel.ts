@@ -1604,7 +1604,7 @@ export function mapBrowseItemToTimelinePost(
     creatorId: String(item.creatorId || item.sourcePage || `${source}:discover`),
     creatorName,
     creatorHandle: String(item.creatorHandle || `@${source}`),
-    creatorAvatar: String(item.creatorAvatar || thumb || ''),
+    creatorAvatar: String(item.creatorAvatar || ''),
     creatorVerified: Boolean(item.creatorVerified),
     type,
     mediaType: typeof item.mediaType === 'string' ? item.mediaType : (type === 'gif' ? 'gif' : (type === 'video' ? 'video' : 'album')),

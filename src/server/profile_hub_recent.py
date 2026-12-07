@@ -845,9 +845,6 @@ async def _read_recent_video_portal(
                 except Exception:
                     pass
 
-    if not avatar_url and videos:
-        avatar_url = videos[0].get("thumbnailUrl") or ""
-
     handle = "@" + re.sub(r"[^a-zA-Z0-9_.-]+", "", urlsplit(entity_base).path.strip("/").split("/")[-1] or name.lower())
     reported_videos = max(
         int(total_videos_reported or 0),

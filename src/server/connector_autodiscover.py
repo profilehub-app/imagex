@@ -521,13 +521,13 @@ def synthesize_descriptor_from_html(
                 "directoryKinds": [],
             },
             "urlHints": {
-                "videoPathRegex": r"^/(?:video|videos|watch|view_video|clip|clips|player)/",
+                "videoPathRegex": r"^/(?:video|videos|watch|view_video|clip|clips|player)(?:[./]|$)",
                 "playlistPathRegex": r"^/(?:playlist|playlists|collection|collections)/",
                 "entityPrefixes": [*creator_prefixes, *channel_prefixes],
             },
             "routing": {
-                "videoIdRegex": r"/(?:video|videos|watch|clip|clips)/([A-Za-z0-9_-]+)",
-                "videoPathPrefixes": ["/video/", "/videos/", "/watch/", "/clip/", "/clips/"],
+                "videoIdRegex": r"/(?:video|videos|watch|clip|clips)[./]([A-Za-z0-9_-]+)",
+                "videoPathPrefixes": ["/video/", "/video.", "/videos/", "/watch/", "/clip/", "/clips/"],
                 "creatorPrefixes": creator_prefixes,
                 "channelPrefixes": channel_prefixes,
             },

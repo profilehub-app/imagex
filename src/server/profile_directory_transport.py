@@ -187,10 +187,16 @@ def directory_pool(*, ssl_context: ssl.SSLContext | None = None):
 def solve_js_challenge(html: str) -> dict[str, str]:
     import re
     from .profile_cookie_runtime import calculate_cookie_script
-    m = re.search(r"<script[^>]*>(.*?)</script>", html, re.DOTALL)
-    if not m or "leastFactor" not in m.group(1):
+    if not html:
         return {}
-    return calculate_cookie_script(m.group(1))
+    for m in re.finditer(r"<script[^>]*>(.*?)</script>", html, re.DOTALL | re.IGNORECASE):
+        script = m.group(1) or ""
+        if "leastFactor" not in script and not ("go()" in script and "document.cookie" in script):
+            continue
+        cookies = calculate_cookie_script(script)
+        if cookies:
+            return cookies
+    return {}
 
 
 DEFAULT_TRANSPORT_HEADERS = {

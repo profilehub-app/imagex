@@ -500,7 +500,7 @@ def extract_portal_max_page(html: str, desc: VideoPortalDescriptor) -> int:
 
 _CARD_DURATION_RE = re.compile(r"^(?:\d{1,2}:\d{2}(?::\d{2})?)$")
 _CARD_DURATION_SEARCH_RE = re.compile(r"\b(\d{1,2}:\d{2}(?::\d{2})?)\b")
-_CARD_QUALITY_ONLY_RE = re.compile(r"^(?:4k|8k|hd|uhd|fhd|sd|\d{3,4}p|\d{2}fps)$", re.IGNORECASE)
+_CARD_QUALITY_ONLY_RE = re.compile(r"^(?:4k|8k|hd|uhd|fhd|sd|cc|vr|3d|\d{3,4}p|\d{2}fps)$", re.IGNORECASE)
 _CARD_QUALITY_SEARCH_RE = re.compile(r"\b(4K|8K|2160p|1440p|1080p|720p|HD|UHD|FHD)\b", re.IGNORECASE)
 _CARD_VIEWS_ONLY_RE = re.compile(r"^\d+(?:[.,]\d+)?\s*[kmb]?\s*views?$", re.IGNORECASE)
 _CARD_PROFILE_PATH_RE = re.compile(

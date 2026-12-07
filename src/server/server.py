@@ -3815,7 +3815,19 @@ async def _resolve_video_portal_stream_fallback(target_page: str) -> dict | None
         resp = await client.get(target_page)
         if resp.status_code != 200 or not resp.text:
             return None
-        parsed = extract_portal_stream_fallback(resp.text, str(resp.url), conn)
+        html_text = resp.text
+        final_url = str(resp.url)
+        if 'leastFactor' in html_text or ('go()' in html_text and 'document.cookie' in html_text):
+            from .challenge_solver import solve_challenge_cookie_with_runtime
+            solved = solve_challenge_cookie_with_runtime(html_text)
+            if solved:
+                for ck, cv in solved.items():
+                    client.cookies.set(ck, cv)
+                retry_resp = await client.get(final_url)
+                if retry_resp.status_code == 200 and retry_resp.text:
+                    html_text = retry_resp.text
+                    final_url = str(retry_resp.url)
+        parsed = extract_portal_stream_fallback(html_text, final_url, conn)
     hls_url = parsed.get("master_hls_url") or ""
     q_list = []
     for item in parsed.get("qualities") or []:

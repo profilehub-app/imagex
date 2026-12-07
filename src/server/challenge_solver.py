@@ -46,15 +46,16 @@ def solve_challenge_cookie_with_runtime(html: str) -> Dict[str, str]:
     """Evaluate bounded JS cookie challenge via QuickJS and return resulting cookies."""
     if not html:
         return {}
-    m = re.search(r"<script[^>]*>(.*?)</script>", html, re.DOTALL)
-    if not m:
-        return {}
-    script = m.group(1)
-    if "go()" not in script and "document.cookie" not in script:
-        return {}
-
     from .profile_cookie_runtime import calculate_cookie_script
-    return calculate_cookie_script(script)
+
+    for m in re.finditer(r"<script[^>]*>(.*?)</script>", html, re.DOTALL | re.IGNORECASE):
+        script = m.group(1) or ""
+        if "go()" not in script and "document.cookie" not in script and "leastFactor" not in script:
+            continue
+        cookies = calculate_cookie_script(script)
+        if cookies:
+            return cookies
+    return {}
 
 
 _CHALLENGE_PATTERNS = (
@@ -227,6 +228,12 @@ def apply_ytdlp_challenge_patch():
         from yt_dlp.networking.common import Request
 
         ol_module.PhantomJSwrapper = HeadlessChromePhantomWrapper
+        try:
+            import yt_dlp.extractor.pornhub as ph_module
+
+            ph_module.PhantomJSwrapper = HeadlessChromePhantomWrapper
+        except Exception:
+            pass
         orig_download_handle = common_module.InfoExtractor._download_webpage_handle
 
         def patched_download_webpage_handle(self, *args, **kwargs):

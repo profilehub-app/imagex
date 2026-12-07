@@ -152,7 +152,16 @@ async def _fetch_public_profile_html(canonical_url: str) -> tuple[str, str]:
                     if remaining <= 0:
                         break
                     chunks.extend(chunk[:remaining])
-                return current, bytes(chunks).decode("utf-8", errors="replace")
+                html_text = bytes(chunks).decode("utf-8", errors="replace")
+                if "leastFactor" in html_text or ("go()" in html_text and "document.cookie" in html_text):
+                    from .profile_directory_transport import solve_js_challenge
+
+                    solved = solve_js_challenge(html_text)
+                    if solved:
+                        for ck, cv in solved.items():
+                            client.cookies.set(ck, cv)
+                        continue
+                return current, html_text
 
     raise AvatarFetchError("unavailable")
 
