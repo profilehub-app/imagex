@@ -7,9 +7,9 @@
  * - TopResultBanner (exact unambiguous match) + "Featuring [Artist]" shelf + Mixed List with Type column & inline +/-
  */
 
-import { MusicActionButton, MusicLikeButton } from '../parts/MusicActionButton';
+import { MusicActionButton, MusicLikeButton, MusicPlayButton } from '../parts/MusicActionButton';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Clock, MoreHorizontal, Play, Plus, Trash2, X } from 'lucide-react';
+import { Check, Clock, MoreHorizontal, Plus, Trash2, X } from 'lucide-react';
 import {
   isAlbum,
   isArtist,
@@ -561,11 +561,14 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
                   <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--tl-text-secondary,#94a3b8)]">
                     {dt.topResult}
                   </p>
-                  <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-[var(--tl-surface-elevated,rgba(30,41,59,0.82))] border border-[var(--tl-border,rgba(148,163,184,0.18))]">
+                  <div
+                    data-music-wave-host="search-top"
+                    className="relative flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-[var(--tl-surface-elevated,rgba(30,41,59,0.82))] border border-[var(--tl-border,rgba(148,163,184,0.18))]"
+                  >
                     <button
                       type="button"
                       onClick={() => handleOpenItem(topResult)}
-                      className="flex items-center gap-3.5 min-w-0 flex-1 text-left"
+                      className="relative z-10 flex items-center gap-3.5 min-w-0 flex-1 text-left"
                     >
                       <MusicCoverMosaic
                         covers={topResult.art?.path ? [topResult.art.path] : []}
@@ -584,39 +587,41 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
                       </div>
                     </button>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="relative z-10 flex items-center gap-2 shrink-0">
                       {isArtist(topResult) && (
-                        <MusicActionButton
-                          sound="follow"
-                          icon={<Plus size={16} />}
-                          activeIcon={<Check size={16} />}
-                          iconSize={16}
-                          aria-pressed={Boolean(savedArtists[`${topResult.ref.provider}:${topResult.ref.id}`])}
-                          label={savedArtists[`${topResult.ref.provider}:${topResult.ref.id}`] ? dt.following : dt.follow}
-                          onClick={() =>
-                            void toggleFollowArtist({
-                              artist_key: `${topResult.ref.provider}:${topResult.ref.id}`,
-                              ref: topResult.ref,
-                              name: topResult.title,
-                              art: topResult.art,
-                              notify_releases: false,
-                              followed_at: Date.now(),
-                            })
-                          }
-                          className="h-11 text-xs font-bold"
-                          shellClassName={savedArtists[`${topResult.ref.provider}:${topResult.ref.id}`]
-                            ? 'px-3 bg-[var(--tl-accent-soft)] text-[var(--music-accent-strong)]'
-                            : 'px-3 border-[var(--tl-border-strong)]'}
-                        />
+                        <span className="music-slot-wrap">
+                          <MusicActionButton
+                            sound="follow"
+                            icon={<Plus size={16} />}
+                            activeIcon={<Check size={16} />}
+                            iconSize={16}
+                            aria-pressed={Boolean(savedArtists[`${topResult.ref.provider}:${topResult.ref.id}`])}
+                            label={savedArtists[`${topResult.ref.provider}:${topResult.ref.id}`] ? dt.following : dt.follow}
+                            onClick={() =>
+                              void toggleFollowArtist({
+                                artist_key: `${topResult.ref.provider}:${topResult.ref.id}`,
+                                ref: topResult.ref,
+                                name: topResult.title,
+                                art: topResult.art,
+                                notify_releases: false,
+                                followed_at: Date.now(),
+                              })
+                            }
+                            className="h-11 text-xs font-bold"
+                            shellClassName={savedArtists[`${topResult.ref.provider}:${topResult.ref.id}`]
+                              ? 'px-3 bg-[var(--tl-accent-soft)] text-[var(--music-accent-strong)]'
+                              : 'px-3 border-[var(--tl-border-strong)]'}
+                          />
+                        </span>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => handleOpenItem(topResult)}
-                        aria-label={dt.menu.playNow}
-                        className="w-11 h-11 rounded-full flex items-center justify-center bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] shadow-md"
-                      >
-                        <Play size={18} fill="currentColor" className="ml-0.5" />
-                      </button>
+                      <span className="music-slot-wrap">
+                        <MusicPlayButton
+                          onClick={() => handleOpenItem(topResult)}
+                          aria-label={dt.menu.playNow}
+                          className="w-11 h-11"
+                          iconSize={18}
+                        />
+                      </span>
                     </div>
                   </div>
                 </section>
@@ -673,12 +678,13 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
                     return (
                       <div
                         key={`${item.ref.provider}:${item.ref.kind}:${item.ref.id}`}
-                        className="flex items-center gap-3 p-2 rounded-xl hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors"
+                        data-music-wave-host="search-row"
+                        className="relative flex items-center gap-3 p-2 rounded-xl hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors"
                       >
                         <button
                           type="button"
                           onClick={() => handleOpenItem(item)}
-                          className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                          className="relative z-10 flex items-center gap-3 min-w-0 flex-1 text-left"
                         >
                           <MusicCoverMosaic
                             covers={item.art?.path ? [item.art.path] : []}
@@ -705,12 +711,12 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
                         </button>
 
                         {/* Explicit Type Column (§5.3) */}
-                        <span className="hidden sm:inline-block px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--tl-surface-elevated,rgba(30,41,59,0.7))] text-[var(--tl-text-secondary,#cbd5e1)] shrink-0">
+                        <span className="relative z-10 hidden sm:inline-block px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--tl-surface-elevated,rgba(30,41,59,0.7))] text-[var(--tl-text-secondary,#cbd5e1)] shrink-0">
                           {kindText}
                         </span>
 
                         {song && (
-                          <div className="flex items-center gap-1 shrink-0">
+                          <div className="relative z-10 flex items-center gap-1 shrink-0">
                             <span className="music-slot-wrap">
                               <MusicLikeButton
                                 onClick={() => onToggleLikeSong(item)}
@@ -721,14 +727,16 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
                                 shellClassName={liked ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)]'}
                               />
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => onOpenSongMenu(item)}
-                              aria-label={t.moreOptions}
-                              className="min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)]"
-                            >
-                              <MoreHorizontal size={16} />
-                            </button>
+                            <span className="music-slot-wrap">
+                              <button
+                                type="button"
+                                onClick={() => onOpenSongMenu(item)}
+                                aria-label={t.moreOptions}
+                                className="music-tier1 border border-transparent min-w-[36px] min-h-[36px] rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]"
+                              >
+                                <MoreHorizontal size={16} />
+                              </button>
+                            </span>
                           </div>
                         )}
                       </div>

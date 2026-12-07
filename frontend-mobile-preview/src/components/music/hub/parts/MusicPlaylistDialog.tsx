@@ -9,6 +9,7 @@ import { Trash2 } from 'lucide-react';
 import type { MusicUserPlaylist } from '../../../../types/musicLab';
 import type { PlaylistFolderRecord } from '../../../../types/musicHub';
 import { MusicBottomSheet } from './MusicBottomSheet';
+import { MusicToggleSwitch } from './MusicToggleSwitch';
 
 export interface MusicPlaylistDialogProps {
   open: boolean;
@@ -152,14 +153,8 @@ export const MusicPlaylistDialog: React.FC<MusicPlaylistDialogProps> = ({
           </label>
         )}
 
-        <label className="flex items-start gap-3 p-3 rounded-xl bg-[var(--tl-surface,#111827)] border border-[var(--tl-border,rgba(148,163,184,0.16))] cursor-pointer">
-          <input
-            type="checkbox"
-            checked={excludeFromTaste}
-            onChange={(e) => setExcludeFromTaste(e.target.checked)}
-            className="mt-1 h-4 w-4 accent-[var(--tl-accent,#38bdf8)]"
-          />
-          <span className="space-y-0.5">
+        <div className="flex items-start justify-between gap-3 p-3 rounded-xl bg-[var(--tl-surface,#111827)] border border-[var(--tl-border,rgba(148,163,184,0.16))]">
+          <span className="space-y-0.5 min-w-0 flex-1">
             <span className="block text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">
               {labels.excludeFromTaste}
             </span>
@@ -167,7 +162,13 @@ export const MusicPlaylistDialog: React.FC<MusicPlaylistDialogProps> = ({
               {labels.excludeFromTasteHint}
             </span>
           </span>
-        </label>
+          <MusicToggleSwitch
+            checked={excludeFromTaste}
+            onChange={setExcludeFromTaste}
+            ariaLabel={labels.excludeFromTaste}
+            className="mt-0.5"
+          />
+        </div>
 
         <div className="flex gap-2 pt-1">
           <button

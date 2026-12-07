@@ -168,3 +168,41 @@ def test_music_has_no_unsupported_tailwind_classes():
     unsupported = re.compile(r"(?<![\w-])(?:[wh]-13|outline-inset)(?![\w-])|\bxs:|/12(?=[\s\"'])")
     for path in music_dir.rglob("*.tsx"):
         assert not unsupported.search(path.read_text(encoding="utf-8")), str(path)
+
+
+def test_music_hibrida_viva_ecosystem_contracts():
+    """Ensures living wave hosts, neighbor slot wrappers, 3D relief & Harpa Doce stay wired."""
+    music_dir = Path(MUSIC_HUB_CSS_PATH).parent
+    css = Path(MUSIC_HUB_CSS_PATH).read_text(encoding="utf-8")
+    for token in (
+        ".music-btn-3d",
+        ".music-btn-shell.is-sculpted",
+        ".music-wave-backdrop",
+        ".music-aura-love",
+        ".music-blush-love",
+        "rotateX(22deg)",
+    ):
+        assert token in css, f"Missing CSS token {token} in music-hub.css"
+
+    for rel in (
+        "player/MusicPlayerBar.tsx",
+        "player/MusicNowPlaying.tsx",
+        "player/MusicDriveMode.tsx",
+        "hub/parts/MusicHero.tsx",
+        "hub/parts/MusicTrackList.tsx",
+        "hub/screens/MusicSearch.tsx",
+    ):
+        code = (music_dir / rel).read_text(encoding="utf-8")
+        assert "data-music-wave-host" in code, f"{rel} missing data-music-wave-host"
+        if rel != "hub/parts/MusicHero.tsx":
+            assert "music-slot-wrap" in code, f"{rel} missing music-slot-wrap"
+
+    for screen_rel in ("hub/screens/MusicPlaylist.tsx", "hub/screens/MusicRelease.tsx", "hub/screens/MusicArtist.tsx"):
+        screen_code = (music_dir / screen_rel).read_text(encoding="utf-8")
+        assert "music-slot-wrap" in screen_code, f"{screen_rel} missing music-slot-wrap"
+
+    artist_code = (music_dir / "hub/screens/MusicArtist.tsx").read_text(encoding="utf-8")
+    assert 'sound="bell"' in artist_code and "music-slot-wrap" in artist_code
+
+    sound_ts = Path(REPO_ROOT, "frontend-mobile-preview", "src", "services", "soundEffects.ts").read_text(encoding="utf-8")
+    assert "heartLike(" in sound_ts and "523.25" in sound_ts and "1567.98" in sound_ts

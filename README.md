@@ -81,6 +81,12 @@ Every release binary is compiled publicly in **[GitHub Actions](https://github.c
 - **Fresh-First Skeletons & Pinned Viewport:** Shows crisp skeleton placeholders while fetching latest updates first (throttled safely for 100+ sources), stages background arrivals behind a top pill, and pins scroll at `0px`.
 - **Cross-View Safe Mode & "Híbrida Viva" Tactile Motion:** Trigger Safe Mode anywhere for immediate RAM cleanup and live reload-free restoration, paired with 3D stationary-hitbox reaction buttons, *Harpa Doce* audio cues, and natural mobile swipe gestures. [Read the bilingual v6.1.0 release notes](docs/release-notes-v6.1.0.md).
 
+## What's new in v6.0.2
+
+- **Music Hub motion:** Híbrida Viva motion refinements for playback and music actions across desktop and mobile views.
+- **Release checks:** GitHub Actions adds VirusTotal hash lookup results to the build summary.
+- [Read the bilingual release notes](docs/release-notes-v6.0.2.md).
+
 ## What's new in v6.0.1
 
 - **Auto-Update Relaunch & Faster Startup Check:** Silent installer updates (`IMAGEX-Setup-6.0.1.exe`) now reopen IMAGEX automatically when finished, and startup update discovery runs `2.5s` after boot with a 2-minute no-update cache.

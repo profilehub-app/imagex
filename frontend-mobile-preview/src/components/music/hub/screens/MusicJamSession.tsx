@@ -222,9 +222,9 @@ export const MusicJamSession: React.FC<MusicJamSessionProps> = () => {
                       is_playing: !jam.is_playing,
                     }).then(setJam)
                   }
-                  className="min-h-[38px] px-4 rounded-full text-xs font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] inline-flex items-center gap-1.5"
+                  className="music-tier1 min-h-[38px] px-4 rounded-full text-xs font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] inline-flex items-center gap-1.5"
                 >
-                  {jam.is_playing ? <Pause size={14} /> : <Play size={14} />}
+                  {jam.is_playing ? <Pause size={14} /> : <Play size={14} className="translate-x-[1px]" />}
                   {jam.is_playing ? t.player.pause : t.player.play}
                 </button>
                 <button

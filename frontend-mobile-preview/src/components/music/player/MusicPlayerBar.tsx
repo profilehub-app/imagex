@@ -453,11 +453,12 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
 
       {/* MOBILE FLOATING MINI-PLAYER (< 640px, 60px tall, `[♡ 44px]` in >= 360px + Close ×) */}
       <div
+        data-music-wave-host="player-mobile"
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
-        className="music-player-mobile-card pointer-events-auto sm:hidden mx-2 mb-1.5 h-[60px] rounded-2xl bg-[var(--tl-surface-elevated,#151e30)]/95 backdrop-blur-xl border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] shadow-card-elevated overflow-hidden flex flex-col justify-between"
+        className="music-player-mobile-card relative pointer-events-auto sm:hidden mx-2 mb-1.5 h-[60px] rounded-2xl bg-[var(--tl-surface-elevated,#151e30)]/95 backdrop-blur-xl border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] shadow-card-elevated flex flex-col justify-between"
       >
-        <div className="flex-1 px-2 flex items-center gap-2 min-w-0">
+        <div className="relative z-10 flex-1 px-2 flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={() => setNowPlayingOpen(true)}
@@ -482,41 +483,47 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
 
           {/* [♡ 44px] visible at >= 360px (hidden on 320-359px ultra-compact, Plan 3 §3.3) */}
           {!isSpoken && (
-            <MusicLikeButton
-              onClick={handleToggleLike}
-              aria-pressed={isLiked}
-              aria-label={isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}
-              iconSize={18}
-              className="w-11 h-11 !hidden min-[360px]:!inline-flex"
-              shellClassName={isLiked ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)]'}
-            />
+            <span className="music-slot-wrap hidden min-[360px]:inline-flex">
+              <MusicLikeButton
+                onClick={handleToggleLike}
+                aria-pressed={isLiked}
+                aria-label={isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}
+                iconSize={18}
+                className="w-11 h-11 !hidden min-[360px]:!inline-flex"
+                shellClassName={isLiked ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)]'}
+              />
+            </span>
           )}
 
-          <MusicPlayButton
-            onClick={() => setPlaying(!isPlaying)}
-            aria-label={isPlaying ? pt.pause : pt.play}
-            className="w-11 h-11"
-            iconSize={20}
-            aria-pressed={isPlaying}
-          />
+          <span className="music-slot-wrap">
+            <MusicPlayButton
+              onClick={() => setPlaying(!isPlaying)}
+              aria-label={isPlaying ? pt.pause : pt.play}
+              className="w-11 h-11"
+              iconSize={20}
+              aria-pressed={isPlaying}
+            />
+          </span>
 
-          <button
-            type="button"
-            onClick={() => {
-              setShowMoreMenu(false);
-              setShowTelemetry(false);
-              dismissPlayer();
-            }}
-            aria-label={labT.closePlayer}
-            title={labT.closePlayer}
-            className="w-11 h-11 rounded-full inline-flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-rose-400 shrink-0 transition-colors"
-          >
-            <X size={16} />
-          </button>
+          <span className="music-slot-wrap">
+            <button
+              type="button"
+              onClick={() => {
+                setShowMoreMenu(false);
+                setShowTelemetry(false);
+                dismissPlayer();
+              }}
+              aria-label={labT.closePlayer}
+              title={labT.closePlayer}
+              className="music-tier1 border border-transparent w-11 h-11 rounded-full inline-flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-rose-400 shrink-0 transition-colors"
+            >
+              <X size={16} />
+            </button>
+          </span>
         </div>
 
         {/* 2px progress hairline */}
-        <div className="h-[2px] w-full bg-[var(--tl-surface-hover,rgba(148,163,184,0.2))]">
+        <div className="relative z-10 h-[2px] w-full overflow-hidden rounded-b-2xl bg-[var(--tl-surface-hover,rgba(148,163,184,0.2))]">
           <div
             className="h-full bg-[var(--tl-accent,#38bdf8)] transition-[width] duration-150"
             style={{ width: `${progressPct}%` }}
@@ -525,9 +532,12 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
       </div>
 
       {/* DESKTOP FLOATING DOCK (>= 640px, 78px, balanced 3-zone Spotify layout + Dismiss ×) */}
-      <div className="pointer-events-auto hidden sm:grid grid-cols-[minmax(0,1fr)_minmax(250px,1.5fr)_minmax(0,1fr)] items-center gap-4 h-[78px] mx-3 mb-2 px-4 rounded-2xl bg-[var(--tl-surface-elevated,#111827)]/95 backdrop-blur-2xl border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] shadow-[0_14px_38px_rgba(0,0,0,0.55)]">
+      <div
+        data-music-wave-host="player-desktop"
+        className="relative pointer-events-auto hidden sm:grid grid-cols-[minmax(0,1fr)_minmax(250px,1.5fr)_minmax(0,1fr)] items-center gap-4 h-[78px] mx-3 mb-2 px-4 rounded-2xl bg-[var(--tl-surface-elevated,#111827)]/95 backdrop-blur-2xl border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] shadow-[0_14px_38px_rgba(0,0,0,0.55)]"
+      >
         {/* Left: Cover + Title/Artist + adjacent Like heart */}
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="relative z-10 flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={() => setNowPlayingOpen(true)}
@@ -571,19 +581,21 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
           </div>
 
           {!isSpoken && (
-            <MusicLikeButton
-              onClick={handleToggleLike}
-              aria-pressed={isLiked}
-              aria-label={isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}
-              iconSize={17}
-              className="w-10 h-10"
-              shellClassName={isLiked ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)]'}
-            />
+            <span className="music-slot-wrap">
+              <MusicLikeButton
+                onClick={handleToggleLike}
+                aria-pressed={isLiked}
+                aria-label={isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}
+                iconSize={17}
+                className="w-10 h-10"
+                shellClassName={isLiked ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)]'}
+              />
+            </span>
           )}
         </div>
 
         {/* Center: Transport + Magnetic Scrubber */}
-        <div className="w-full max-w-[540px] mx-auto">
+        <div className="relative z-10 w-full max-w-[540px] mx-auto">
           <MusicTransport
             status={status}
             isSpoken={isSpoken}
@@ -617,56 +629,64 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
         </div>
 
         {/* Right: Decluttered primary controls + More popover + Expand + Close × */}
-        <div className="flex items-center justify-end gap-1">
+        <div className="relative z-10 flex items-center justify-end gap-1">
           {!isSpoken && (
-            <button
-              type="button"
-              onClick={() =>
-                window.dispatchEvent(
-                  new CustomEvent('imagex:music-open-lyrics', { detail: { immersive: true } }),
-                )
-              }
-              aria-label={pt.tabLyrics}
-              title={pt.tabLyrics}
-              className="hidden md:flex w-8 h-8 rounded-full items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors"
-            >
-              <Mic2 size={15} />
-            </button>
+            <span className="music-slot-wrap hidden md:inline-flex">
+              <button
+                type="button"
+                onClick={() =>
+                  window.dispatchEvent(
+                    new CustomEvent('imagex:music-open-lyrics', { detail: { immersive: true } }),
+                  )
+                }
+                aria-label={pt.tabLyrics}
+                title={pt.tabLyrics}
+                className="music-tier1 border border-transparent flex w-8 h-8 rounded-full items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors"
+              >
+                <Mic2 size={15} />
+              </button>
+            </span>
           )}
 
-          <button
-            type="button"
-            onClick={() => setNowPlayingOpen(true)}
-            aria-label={pt.tabQueue}
-            title={pt.tabQueue}
-            className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors"
-          >
-            <ListMusic size={16} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => window.dispatchEvent(new CustomEvent('imagex:music-toggle-devices'))}
-            aria-label={t.connect.title}
-            title={t.connect.title}
-            className={`hidden lg:flex w-8 h-8 rounded-full items-center justify-center transition-colors ${
-              connectMode === 'remote_controlling'
-                ? 'text-[var(--music-accent-strong)] bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
-                : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]'
-            }`}
-          >
-            <Laptop2 size={16} />
-          </button>
-
-          <div className="hidden md:flex items-center gap-1 px-1">
+          <span className="music-slot-wrap">
             <button
               type="button"
-              onClick={toggleMute}
-              aria-label={muted ? pt.unmute : pt.mute}
-              className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors"
+              onClick={() => setNowPlayingOpen(true)}
+              aria-label={pt.tabQueue}
+              title={pt.tabQueue}
+              className="music-tier1 border border-transparent w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors"
             >
-              {muted || volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
+              <ListMusic size={16} />
             </button>
+          </span>
+
+          <span className="music-slot-wrap hidden lg:inline-flex">
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('imagex:music-toggle-devices'))}
+              aria-label={t.connect.title}
+              title={t.connect.title}
+              className={`music-tier1 border border-transparent flex w-8 h-8 rounded-full items-center justify-center transition-colors ${
+                connectMode === 'remote_controlling'
+                  ? 'text-[var(--music-accent-strong)] bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
+                  : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]'
+              }`}
+            >
+              <Laptop2 size={16} />
+            </button>
+          </span>
+
+          <div className="hidden md:flex items-center gap-1 px-1">
+            <span className="music-slot-wrap">
+              <button
+                type="button"
+                onClick={toggleMute}
+                aria-label={muted ? pt.unmute : pt.mute}
+                className="music-tier1 border border-transparent w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors"
+              >
+                {muted || volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
+              </button>
+            </span>
             <input
               type="range"
               min={0}
@@ -681,20 +701,22 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
 
           {/* Compact More Controls Popover (Context, EQ, Sleep Timer, PiP, Telemetry) */}
           <div ref={moreMenuRef} className="relative">
-            <button
-              type="button"
-              onClick={() => setShowMoreMenu((v) => !v)}
-              aria-expanded={showMoreMenu}
-              aria-label={t.moreOptions}
-              title={t.moreOptions}
-              className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
-                showMoreMenu || contextPanelOpen || sleepTimerMode !== 'off'
-                  ? 'text-[var(--music-accent-strong)] bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
-                  : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]'
-              }`}
-            >
-              <MoreHorizontal size={16} />
-            </button>
+            <span className="music-slot-wrap">
+              <button
+                type="button"
+                onClick={() => setShowMoreMenu((v) => !v)}
+                aria-expanded={showMoreMenu}
+                aria-label={t.moreOptions}
+                title={t.moreOptions}
+                className={`music-tier1 border border-transparent w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
+                  showMoreMenu || contextPanelOpen || sleepTimerMode !== 'off'
+                    ? 'text-[var(--music-accent-strong)] bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
+                    : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]'
+                }`}
+              >
+                <MoreHorizontal size={16} />
+              </button>
+            </span>
 
             {showMoreMenu && (
               <div className="absolute right-0 bottom-11 w-52 rounded-xl bg-[var(--tl-surface-elevated,#151e30)] border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] shadow-2xl p-1.5 z-50 text-xs">
@@ -790,31 +812,35 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => setNowPlayingOpen(true)}
-            aria-label={pt.expandNowPlaying}
-            title={pt.expandNowPlaying}
-            className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors"
-          >
-            <Maximize2 size={15} />
-          </button>
+          <span className="music-slot-wrap">
+            <button
+              type="button"
+              onClick={() => setNowPlayingOpen(true)}
+              aria-label={pt.expandNowPlaying}
+              title={pt.expandNowPlaying}
+              className="music-tier1 border border-transparent w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors"
+            >
+              <Maximize2 size={15} />
+            </button>
+          </span>
 
           <span className="w-px h-5 bg-[var(--tl-border,rgba(148,163,184,0.22))] mx-0.5" aria-hidden="true" />
 
-          <button
-            type="button"
-            onClick={() => {
-              setShowMoreMenu(false);
-              setShowTelemetry(false);
-              dismissPlayer();
-            }}
-            aria-label={labT.closePlayer}
-            title={labT.closePlayer}
-            className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
-          >
-            <X size={16} />
-          </button>
+          <span className="music-slot-wrap">
+            <button
+              type="button"
+              onClick={() => {
+                setShowMoreMenu(false);
+                setShowTelemetry(false);
+                dismissPlayer();
+              }}
+              aria-label={labT.closePlayer}
+              title={labT.closePlayer}
+              className="music-tier1 border border-transparent w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+            >
+              <X size={16} />
+            </button>
+          </span>
         </div>
       </div>
 

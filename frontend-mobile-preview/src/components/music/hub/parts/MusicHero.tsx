@@ -173,6 +173,7 @@ export const MusicHero: React.FC<MusicHeroProps> = ({
       {/* Full-Width Atmospheric Hero (overflow-hidden isolated to backdrop so hero dropdowns never clip!) */}
       <section
         ref={heroRef}
+        data-music-wave-host="hero"
         className="music-collection-hero relative -mx-3 sm:-mx-6 -mt-3 sm:-mt-5 px-4 sm:px-6 pt-5 pb-6 rounded-t-2xl"
       >
         <div

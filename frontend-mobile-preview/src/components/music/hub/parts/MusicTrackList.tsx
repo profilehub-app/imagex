@@ -196,6 +196,7 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
         ref={measureRef}
         style={style}
         role="row"
+        data-music-wave-host="track-row"
         data-current-track={isActive || undefined}
         onFocus={() => setFocusedEntryId(row.entryId)}
         onBlur={() => setFocusedEntryId((cur) => (cur === row.entryId ? null : cur))}
@@ -229,7 +230,7 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
         }}
         onTouchEnd={clearLongPress}
         onTouchCancel={clearLongPress}
-        className={`group flex items-center px-2.5 sm:px-3 rounded-xl border transition-colors ${
+        className={`group relative flex items-center px-2.5 sm:px-3 rounded-xl border transition-colors ${
           scrollWithCanvas ? 'music-collection-track-row min-h-14 gap-2 py-1' : density === 'compact' && !isMobileViewport ? 'h-12 gap-3' : 'min-h-[60px] gap-3 py-1.5'
         } ${
           scrollWithCanvas ? 'border-transparent' : isActive
@@ -243,7 +244,7 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
           disabled={!playable}
           onClick={() => onPlayRow(row, rows)}
           aria-label={displayTitle}
-          className={`w-8 shrink-0 flex items-center justify-center rounded-lg text-xs font-mono tabular-nums text-[var(--tl-text-secondary,#94a3b8)] disabled:cursor-not-allowed ${scrollWithCanvas ? 'h-11' : 'h-8'}`}
+          className={`relative z-10 w-8 shrink-0 flex items-center justify-center rounded-lg text-xs font-mono tabular-nums text-[var(--tl-text-secondary,#94a3b8)] disabled:cursor-not-allowed ${scrollWithCanvas ? 'h-11' : 'h-8'}`}
         >
           {isActive ? (
             disableAnimations ? (
@@ -265,13 +266,15 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
 
         {/* Optional Cover */}
         {showCover && (
-          <MusicCoverMosaic
-            covers={song.art?.path ? [song.art.path] : []}
-            alt={song.title}
-            sizeClass={density === 'compact' && !isMobileViewport ? 'w-9 h-9' : 'w-11 h-11'}
-            roundedClass="rounded-lg"
-            iconSize={16}
-          />
+          <div className="relative z-10 shrink-0">
+            <MusicCoverMosaic
+              covers={song.art?.path ? [song.art.path] : []}
+              alt={song.title}
+              sizeClass={density === 'compact' && !isMobileViewport ? 'w-9 h-9' : 'w-11 h-11'}
+              roundedClass="rounded-lg"
+              iconSize={16}
+            />
+          </div>
         )}
 
         {/* Column 2: Title & Artists */}
@@ -279,7 +282,7 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
           type="button"
           disabled={!playable}
           onClick={() => onPlayRow(row, rows)}
-          className="flex-1 min-w-0 text-left disabled:cursor-not-allowed"
+          className="relative z-10 flex-1 min-w-0 text-left disabled:cursor-not-allowed"
         >
           <div className="flex items-center gap-1.5 min-w-0">
             <span
@@ -308,13 +311,13 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
 
         {/* Column 3: Optional Album / Collaborator */}
         {showAlbumColumn && (
-          <div className="hidden lg:block w-44 min-w-0 text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
+          <div className="relative z-10 hidden lg:block w-44 min-w-0 text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
             {row.addedByName || row.albumTitle || ''}
           </div>
         )}
 
         {/* Column 4: Like + Duration + Context Menu */}
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="relative z-10 flex items-center gap-1 shrink-0">
           {onToggleLike && (
             <span className="music-slot-wrap">
               <MusicLikeButton

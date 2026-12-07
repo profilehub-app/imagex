@@ -693,16 +693,17 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                   void reorderPlaylist(localPlaylist!.playlist_id, idx, idx + 1);
                 }
               }}
-              className="flex items-center gap-2 p-2 rounded-xl bg-[var(--tl-surface-elevated,rgba(30,41,59,0.45))] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
+              data-music-wave-host="playlist-row"
+              className="relative flex items-center gap-2 p-2 rounded-xl bg-[var(--tl-surface-elevated,rgba(30,41,59,0.45))] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
             >
-              <span className="text-[var(--tl-text-secondary,#94a3b8)] touch-none" aria-hidden="true">
+              <span className="relative z-10 text-[var(--tl-text-secondary,#94a3b8)] touch-none" aria-hidden="true">
                 <GripVertical size={15} />
               </span>
               <button
                 type="button"
                 disabled={!row.song.available}
                 onClick={() => onPlaySong(row.song, playableSongs, playbackSource)}
-                className="flex-1 min-w-0 flex items-center gap-3 text-left disabled:opacity-50"
+                className="relative z-10 flex-1 min-w-0 flex items-center gap-3 text-left disabled:opacity-50"
               >
                 <MusicCoverMosaic
                   covers={row.song.art?.path ? [row.song.art.path] : []}
@@ -721,7 +722,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                   {statusFor(row.song) && <p className="truncate text-[11px] text-slate-300">{statusFor(row.song)}</p>}
                 </div>
               </button>
-              <div className="flex items-center gap-1 shrink-0">
+              <div className="relative z-10 flex items-center gap-1 shrink-0">
                 {row.song.duration_ms && row.song.duration_ms > 0 ? (
                   <span className="hidden sm:inline text-xs font-mono tabular-nums text-[var(--tl-text-secondary,#94a3b8)] mr-1">
                     {`${Math.floor(row.song.duration_ms / 60000)}:${String(Math.floor((row.song.duration_ms % 60000) / 1000)).padStart(2, '0')}`}

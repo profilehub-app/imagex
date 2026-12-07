@@ -368,11 +368,12 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
         <div className="flex-1 min-h-0 grid grid-cols-1 sm:grid-cols-[minmax(300px,1fr)_minmax(340px,1.1fr)] overflow-hidden">
           {/* Left / Mobile State 1: Live Cover + Transport + Quick Actions */}
           <div
-            className={`${
+            data-music-wave-host="now-playing"
+            className={`relative ${
               mobileState2 ? 'hidden sm:flex' : 'flex'
             } flex-col justify-between p-5 sm:p-6 overflow-y-auto`}
           >
-            <div className="flex-1 flex items-center justify-center py-2">
+            <div className="relative z-10 flex-1 flex items-center justify-center py-2">
               <div
                 className="w-[min(80vw,36dvh,340px)] sm:w-[min(100%,340px)] aspect-square rounded-2xl overflow-hidden bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border,rgba(148,163,184,0.18))] flex items-center justify-center transition-transform duration-300"
                 style={{
@@ -394,7 +395,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
               </div>
             </div>
 
-            <div className="space-y-4">
+            <div className="relative z-10 space-y-4">
               {/* Title + Like */}
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0 flex-1">
@@ -406,14 +407,16 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
                   </p>
                 </div>
                 {!isSpoken && (
-                  <MusicLikeButton
-                    onClick={handleToggleLike}
-                    aria-pressed={isLiked}
-                    aria-label={isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}
-                    iconSize={22}
-                    className="w-11 h-11"
-                    shellClassName={isLiked ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)]'}
-                  />
+                  <span className="music-slot-wrap">
+                    <MusicLikeButton
+                      onClick={handleToggleLike}
+                      aria-pressed={isLiked}
+                      aria-label={isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}
+                      iconSize={22}
+                      className="w-11 h-11"
+                      shellClassName={isLiked ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)]'}
+                    />
+                  </span>
                 )}
               </div>
 
@@ -453,40 +456,46 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
               {/* Quick Actions Bar (Swaps EQ for Speed 1x on Spoken Audio, §3.4) */}
               <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                 {isSpoken ? (
-                  <button
-                    type="button"
-                    onClick={cycleSpokenSpeed}
-                    className="music-tier1 h-10 px-3 rounded-full text-xs font-mono font-bold bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5"
-                  >
-                    <Gauge size={14} />
-                    {t.podcasts.speedLabel} ({currentSpeed}×)
-                  </button>
+                  <span className="music-slot-wrap">
+                    <button
+                      type="button"
+                      onClick={cycleSpokenSpeed}
+                      className="music-tier1 border border-transparent h-10 px-3 rounded-full text-xs font-mono font-bold bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5"
+                    >
+                      <Gauge size={14} />
+                      {t.podcasts.speedLabel} ({currentSpeed}×)
+                    </button>
+                  </span>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (typeof window !== 'undefined') {
-                        window.dispatchEvent(new CustomEvent('imagex:music-open-eq'));
-                      } else {
-                        setNowPlayingOpen(false);
-                        onNavigate?.({ screen: 'preferences' });
-                      }
-                    }}
-                    className="music-tier1 h-10 px-3 rounded-full text-xs font-semibold text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5"
-                  >
-                    <SlidersHorizontal size={14} />
-                    EQ
-                  </button>
+                  <span className="music-slot-wrap">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (typeof window !== 'undefined') {
+                          window.dispatchEvent(new CustomEvent('imagex:music-open-eq'));
+                        } else {
+                          setNowPlayingOpen(false);
+                          onNavigate?.({ screen: 'preferences' });
+                        }
+                      }}
+                      className="music-tier1 border border-transparent h-10 px-3 rounded-full text-xs font-semibold text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5"
+                    >
+                      <SlidersHorizontal size={14} />
+                      EQ
+                    </button>
+                  </span>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => window.dispatchEvent(new CustomEvent('imagex:music-toggle-devices'))}
-                  aria-label={t.connect.title}
-                  className="music-tier1 h-10 w-10 shrink-0 rounded-full text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center justify-center"
-                >
-                  <Laptop2 size={17} />
-                </button>
+                <span className="music-slot-wrap">
+                  <button
+                    type="button"
+                    onClick={() => window.dispatchEvent(new CustomEvent('imagex:music-toggle-devices'))}
+                    aria-label={t.connect.title}
+                    className="music-tier1 border border-transparent h-10 w-10 shrink-0 rounded-full text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center justify-center"
+                  >
+                    <Laptop2 size={17} />
+                  </button>
+                </span>
                 <MusicActionMenu label={t.moreOptions} closeLabel={t.close} dragHandleLabel={t.sheet.dragHandle} className="w-10 h-10">
                   {(close) => (
                     <>
