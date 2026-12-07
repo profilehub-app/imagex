@@ -4175,6 +4175,21 @@ rawTranslations["pt-BR"].profileTimeline = {
   pendingNewPostsMany: '↑ {count} novos posts',
   pullToRefresh: 'Puxe para atualizar',
   releaseToRefresh: 'Solte para atualizar',
+  searchPlaceholderAll: 'Buscar vídeos, criadores ou tópicos...',
+  searchPlaceholderSource: 'Buscar em {source}...',
+  mediaAll: 'Tudo',
+  mediaVideos: 'Vídeos',
+  mediaShorts: 'Shorts',
+  mediaAlbums: 'Álbuns',
+  mediaPosts: 'Posts',
+  layoutGrid: 'Grade',
+  layoutFeed: 'Feed',
+  itemsLabel: '{count} itens',
+  dismissNotice: 'Dispensar aviso',
+  featuredCreators: 'Criadores em destaque',
+  feedSnapshot: 'Resumo do feed',
+  quickTuning: 'Ajuste do Para você',
+  openPortalCta: 'Abrir Portal',
 };
 
 rawTranslations["en-US"].profileTimeline = {
@@ -4259,6 +4274,21 @@ rawTranslations["en-US"].profileTimeline = {
   pendingNewPostsMany: '↑ {count} new posts',
   pullToRefresh: 'Pull to refresh',
   releaseToRefresh: 'Release to refresh',
+  searchPlaceholderAll: 'Search videos, creators, or topics...',
+  searchPlaceholderSource: 'Search in {source}...',
+  mediaAll: 'All',
+  mediaVideos: 'Videos',
+  mediaShorts: 'Shorts',
+  mediaAlbums: 'Albums',
+  mediaPosts: 'Posts',
+  layoutGrid: 'Grid',
+  layoutFeed: 'Feed',
+  itemsLabel: '{count} items',
+  dismissNotice: 'Dismiss notice',
+  featuredCreators: 'Featured creators',
+  feedSnapshot: 'Feed snapshot',
+  quickTuning: 'For you tuning',
+  openPortalCta: 'Open Portal',
 };
 
 rawTranslations["pt-BR"].profileHubLibrary = {

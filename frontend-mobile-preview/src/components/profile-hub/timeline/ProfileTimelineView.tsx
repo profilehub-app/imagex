@@ -19,6 +19,8 @@ import {
   Trash2,
   X,
   Layers,
+  LayoutGrid,
+  List,
   ListVideo,
   Play,
   ExternalLink,
@@ -330,6 +332,40 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
   const [sourceModes, setSourceModes] = useState<Partial<Record<TimelineSource, CatalogMode>>>({});
   const [visualScopeMode, setVisualScopeMode] = useState<'discover' | 'followed'>('followed');
   const [navDestination, setNavDestination] = useState<TimelineNavDestination>('for_you');
+  const [mediaTypeFilter, setMediaTypeFilter] = useState<'all' | 'videos' | 'shorts' | 'albums' | 'posts'>('all');
+  const [feedLayoutPref, setFeedLayoutPref] = useState<'auto' | 'grid' | 'stream'>(() => {
+    if (typeof window === 'undefined') return 'auto';
+    try {
+      const saved = window.localStorage?.getItem('imagex_timeline_layout_pref_v1');
+      return saved === 'grid' || saved === 'stream' ? saved : 'auto';
+    } catch {
+      return 'auto';
+    }
+  });
+  const handleSelectFeedLayout = useCallback((nextLayout: 'grid' | 'stream') => {
+    setFeedLayoutPref(nextLayout);
+    try {
+      window.localStorage?.setItem('imagex_timeline_layout_pref_v1', nextLayout);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+  const [xNoticeDismissed, setXNoticeDismissed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.sessionStorage?.getItem('imagex_tl_x_notice_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const handleDismissXNotice = useCallback(() => {
+    setXNoticeDismissed(true);
+    try {
+      window.sessionStorage?.setItem('imagex_tl_x_notice_dismissed', '1');
+    } catch {
+      // Ignore sessionStorage errors
+    }
+  }, []);
   const [portalModeSource, setPortalModeSource] = useState<string | null>(null);
   const [railCollapsed, setRailCollapsed] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -957,9 +993,33 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
       }])
     : {creators, posts}, [creators, posts, publishedImports]);
   const query = (searchQuery || '').trim().toLowerCase();
+  const deduplicatedCreators = useMemo(() => {
+    const out: TimelineCreator[] = [];
+    const seenIds = new Set<string>();
+    const byName = new Map<string, number>();
+    const hasRealAvatar = (c: TimelineCreator) =>
+      Boolean(c.avatar && !c.avatar.startsWith('data:image/gif') && c.avatar.length > 50);
+    for (const c of creators) {
+      const cid = (c.id || '').trim().toLowerCase();
+      if (cid && seenIds.has(cid)) continue;
+      if (cid) seenIds.add(cid);
+      const nameKey = (c.name || c.handle || '').trim().toLowerCase();
+      if (nameKey && byName.has(nameKey)) {
+        const existingIdx = byName.get(nameKey)!;
+        const existing = out[existingIdx];
+        if (!hasRealAvatar(existing) && hasRealAvatar(c)) {
+          out[existingIdx] = c;
+        }
+        continue;
+      }
+      if (nameKey) byName.set(nameKey, out.length);
+      out.push(c);
+    }
+    return out;
+  }, [creators]);
   const displayedCreators = query
-    ? creators.filter(creator => [creator.name, creator.handle].some(value => value?.toLowerCase().includes(query)))
-    : creators;
+    ? deduplicatedCreators.filter(creator => [creator.name, creator.handle].some(value => value?.toLowerCase().includes(query)))
+    : deduplicatedCreators;
   const creatorSites = useMemo(() => new Map(
     combinedFeed.creators.map(creator => [creator.id, resolveTimelinePlatform(creator.profileUrl, creator.site)]),
   ), [combinedFeed.creators]);
@@ -1417,12 +1477,29 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
   const activeLayoutMode = isVisualBrowseSource && visualScopeMode === 'discover'
     ? (activeSourceCaps?.layoutMode || 'standard')
     : 'standard';
+  const effectiveFeedLayout: 'grid' | 'stream' = useMemo(() => {
+    if (isMobileOnly) return 'stream';
+    if (feedLayoutPref === 'grid' || feedLayoutPref === 'stream') return feedLayoutPref;
+    return source === 'x' || activeLayoutMode === 'forum_index' ? 'stream' : 'grid';
+  }, [isMobileOnly, feedLayoutPref, source, activeLayoutMode]);
   const mediaGrid = xProfile ? xProfileMode === 'media'
     : activeLayoutMode === 'forum_index'
       ? false
-      : (isVisualBrowseSource
-          ? catalogMode !== 'posts'
-          : Boolean(catalogMode && ['videos', 'shorts', 'playlists', 'photos', 'reels', 'albums', 'gifs'].includes(catalogMode)));
+      : effectiveFeedLayout === 'grid'
+        ? true
+        : (isVisualBrowseSource
+            ? catalogMode !== 'posts'
+            : Boolean(catalogMode && ['videos', 'shorts', 'playlists', 'photos', 'reels', 'albums', 'gifs'].includes(catalogMode)));
+  useEffect(() => {
+    setMediaTypeFilter('all');
+  }, [source]);
+  useEffect(() => {
+    if (navDestination === 'for_you') {
+      setActiveFilter('para_voce');
+    } else if (navDestination === 'following') {
+      setActiveFilter('recentes');
+    }
+  }, [navDestination, setActiveFilter]);
   useEffect(() => {
     if (active) {
       void loadIntegratedSources();
@@ -1464,8 +1541,13 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     }
   }, [active, query.length, source, activeSourceCaps?.searchOptions?.supportsBoardFilter, loadForumBoards]);
   const useSourceMode = (mode: CatalogMode) => {
-    if (source === 'all') setActiveFilter(mode === 'recommended' ? 'para_voce' : 'recentes');
-    else setSourceModes(current => ({...current, [source]: mode}));
+    if (source === 'all') {
+      const nextFilter = mode === 'recommended' ? 'para_voce' : 'recentes';
+      setActiveFilter(nextFilter);
+      setNavDestination(mode === 'recommended' ? 'for_you' : 'following');
+    } else {
+      setSourceModes(current => ({...current, [source]: mode}));
+    }
   };
   const xItems = useMemo(() => canShowX
     ? (xFeed?.items ?? []).filter((item): item is XPost => 'id' in item &&
@@ -1504,7 +1586,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     }
     return out;
   }, [combinedFeed.creators, creatorSites, source]);
-  const displayedPosts = useMemo(() => {
+  const unfilteredDisplayedPosts = useMemo(() => {
     const livePosts: TimelinePost[] = xItems.map(item => ({
       id: xPostId(item), creatorId: `x:${item.handle.toLowerCase()}`, creatorName: item.name,
       creatorHandle: item.handle, creatorAvatar: item.avatar || '', title: item.text || item.name,
@@ -1596,6 +1678,24 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     algoOverridesById,
     navDestination,
   ]);
+  const displayedPosts = useMemo(() => {
+    if (mediaTypeFilter === 'all' || source === 'x') return unfilteredDisplayedPosts;
+    return unfilteredDisplayedPosts.filter((post) => {
+      if (mediaTypeFilter === 'videos') return matchesCatalogMode(post, 'videos');
+      if (mediaTypeFilter === 'shorts') return matchesCatalogMode(post, 'shorts');
+      if (mediaTypeFilter === 'albums') {
+        return matchesCatalogMode(post, 'albums') || matchesCatalogMode(post, 'photos');
+      }
+      return (
+        post.type === 'text' ||
+        matchesCatalogMode(post, 'community') ||
+        (!matchesCatalogMode(post, 'videos') &&
+          !matchesCatalogMode(post, 'shorts') &&
+          !matchesCatalogMode(post, 'albums') &&
+          !matchesCatalogMode(post, 'photos'))
+      );
+    });
+  }, [unfilteredDisplayedPosts, mediaTypeFilter, source]);
 
   const handleNotInterested = useCallback((post: TimelinePost) => {
     setDislikedItemIds((prev) => ({ ...prev, [post.id]: true }));
@@ -2018,14 +2118,17 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     setDirectoryInitialFilter('');
     setGalleryStack([]);
     closeThreadView();
+    setMediaTypeFilter('all');
     if (dest === 'explore') {
       setSearchQuery('');
       searchCoordinatorRef.current?.clear();
     } else if (dest === 'for_you') {
       setVisualScopeMode('followed');
+      setActiveFilter('para_voce');
       setSourceModes((prev) => ({ ...prev, [source]: 'recommended' }));
     } else if (dest === 'following') {
       setVisualScopeMode('followed');
+      setActiveFilter('recentes');
       setSourceModes((prev) => ({ ...prev, [source]: 'recent' }));
     } else if (dest === 'library') {
       setVisualScopeMode('followed');
@@ -2070,6 +2173,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
   const handleGoHome = useCallback(() => {
     setSource('all');
     setNavDestination('for_you');
+    setMediaTypeFilter('all');
     setPortalModeSource(null);
     setVisualScopeMode('followed');
     setActiveDirectoryKind(null);
@@ -2078,6 +2182,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     closeThreadView();
     setSearchQuery('');
     searchCoordinatorRef.current?.clear();
+    setActiveFilter('para_voce');
     setSourceModes((prev) => ({ ...prev, all: 'recommended' }));
     pushNavHistory({
       navDestination: 'for_you',
@@ -2172,15 +2277,27 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
           ? (isEn ? 'Sign in to X in the browser window and try again.' : 'Entre no X na janela do navegador e tente novamente.')
           : (isEn ? 'Could not read this view on X.' : 'Não foi possível ler esta tela do X.')
     : null;
+  const tlStrings = translations[isEn ? 'en-US' : 'pt-BR'].profileTimeline;
   const xPageError = Boolean(xError && hasEntries && xFeed && xFeed.offset > 0);
   const xNotice = xError && <TimelineFeedNotice kind="error" action={
-    <button type="button" className={`${refreshButtonClass} min-h-11`}
-      onClick={() => {
-        feedListRef.current?.focus({preventScroll: true});
-        void loadX(xTarget, false, xConnectionRequired);
-      }}>
-      {xConnectionRequired ? (isEn ? 'Connect X' : 'Conectar X') : (isEn ? 'Try again' : 'Tentar novamente')}
-    </button>
+    <div className="inline-flex items-center gap-1.5">
+      <button type="button" className={`${refreshButtonClass} h-9 min-h-9`}
+        onClick={() => {
+          feedListRef.current?.focus({preventScroll: true});
+          void loadX(xTarget, false, xConnectionRequired);
+        }}>
+        {xConnectionRequired ? (isEn ? 'Connect X' : 'Conectar X') : (isEn ? 'Try again' : 'Tentar novamente')}
+      </button>
+      <button
+        type="button"
+        onClick={handleDismissXNotice}
+        aria-label={tlStrings.dismissNotice}
+        title={tlStrings.dismissNotice}
+        className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-transparent text-[var(--tl-text-muted)] hover:bg-[var(--tl-surface-hover)] hover:text-[var(--tl-text-primary)] cursor-pointer transition-colors"
+      >
+        <X size={15} aria-hidden="true" />
+      </button>
+    </div>
   }>{xError}</TimelineFeedNotice>;
   const moreLabel = xAccounts ? (isEn ? 'Load more accounts' : 'Carregar mais perfis')
     : (isEn ? 'Load more posts' : 'Carregar mais publicações');
@@ -2190,15 +2307,10 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     || creatorEntry?.value.snapshot?.posts.find(post => post.id === activeCommentsPostId)
     || null;
 
-  const tlStrings = translations[isEn ? 'en-US' : 'pt-BR'].profileTimeline;
   const searchPlaceholderText =
     source !== 'all'
-      ? (isEn
-          ? `Search in ${getTimelineSourceDisplayName(source, 'en')}…`
-          : `Pesquisar em ${getTimelineSourceDisplayName(source, 'pt')}…`)
-      : (isEn
-          ? 'Search any artist, album, video, or topic across all integrated sources…'
-          : 'Pesquisar qualquer artista, álbum, vídeo ou tema em todas as fontes…');
+      ? tlStrings.searchPlaceholderSource.replace('{source}', getTimelineSourceDisplayName(source, isEn ? 'en' : 'pt'))
+      : tlStrings.searchPlaceholderAll;
 
   const handleOmniSearchQueryChange = (val: string) => {
     skipNextDebounceQueryRef.current = null;
@@ -2585,54 +2697,180 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
           <TimelineSourceLinks source={source} isEn={isEn} />
         </div>
       ) : navDestination !== 'explore' ? (
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          {source === 'x' ? (
-            <nav aria-label={isEn ? 'X feed' : 'Feed do X'} className="tl-mode-bar">
-              {X_TABS.map((tab) => (
-                <button
-                  key={tab.scope}
-                  type="button"
-                  aria-pressed={xTab === tab.scope}
-                  onClick={() => setXTab(tab.scope)}
-                >
-                  {isEn ? tab.en : tab.pt}
-                </button>
-              ))}
-            </nav>
-          ) : (
-            <nav aria-label={isEn ? 'Feed views' : 'Visualizações do feed'} className="tl-mode-bar">
-              {catalogModes(source).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  aria-pressed={catalogMode === mode}
-                  onClick={() => useSourceMode(mode)}
-                >
-                  {CATALOG_MODE_LABELS[mode]?.[isEn ? 'en' : 'pt'] || mode}
-                </button>
-              ))}
-            </nav>
-          )}
-          {source !== 'all' && isVisualBrowseSource && (
-            <button
-              type="button"
-              data-enter-portal-mode={source}
-              onClick={() => handleEnterPortalMode(source)}
-              className="h-9 px-3.5 rounded-full border border-[var(--tl-accent-border)] bg-[var(--tl-accent-soft)] text-[var(--tl-accent-text-strong)] text-xs font-semibold leading-tight inline-flex items-center justify-center gap-1.5 hover:bg-[var(--tl-accent)] hover:text-[var(--tl-accent-contrast)] transition-colors cursor-pointer shrink-0"
-            >
-              <Compass size={14} aria-hidden="true" />
-              <span>
-                {tlStrings.exploreSourceCta.replace(
-                  '{source}',
-                  getTimelineSourceDisplayName(source, isEn ? 'en' : 'pt'),
+        <>
+          {/* Desktop Unified Sticky Context Strip (strict h-9 parity, zero duplicate Recent/For You clutter) */}
+          {!isMobileOnly && (
+            <div className="tl-context-strip" data-timeline-context-strip="true">
+              <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto no-scrollbar py-0.5">
+                {source === 'x' ? (
+                  <nav aria-label={isEn ? 'X feed' : 'Feed do X'} className="flex items-center gap-1.5">
+                    {X_TABS.map((tab) => {
+                      const activeTab = xTab === tab.scope;
+                      return (
+                        <button
+                          key={tab.scope}
+                          type="button"
+                          aria-pressed={activeTab}
+                          onClick={() => setXTab(tab.scope)}
+                          className={`h-9 px-3.5 rounded-full border text-xs font-semibold leading-tight inline-flex items-center justify-center whitespace-nowrap cursor-pointer transition-colors ${
+                            activeTab
+                              ? 'border-[var(--tl-accent-border)] bg-[var(--tl-accent-soft)] text-[var(--tl-accent-text-strong)]'
+                              : 'border-transparent bg-transparent text-[var(--tl-text-secondary)] hover:bg-[var(--tl-surface-elevated)] hover:text-[var(--tl-text-primary)]'
+                          }`}
+                        >
+                          {isEn ? tab.en : tab.pt}
+                        </button>
+                      );
+                    })}
+                  </nav>
+                ) : (
+                  <nav aria-label={isEn ? 'Media filters' : 'Filtros de mídia'} className="flex items-center gap-1.5">
+                    {([
+                      { id: 'all', label: tlStrings.mediaAll },
+                      { id: 'videos', label: tlStrings.mediaVideos },
+                      { id: 'shorts', label: tlStrings.mediaShorts },
+                      { id: 'albums', label: tlStrings.mediaAlbums },
+                      { id: 'posts', label: tlStrings.mediaPosts },
+                    ] as const).map((pill) => {
+                      const isActivePill = mediaTypeFilter === pill.id;
+                      return (
+                        <button
+                          key={pill.id}
+                          type="button"
+                          data-media-filter={pill.id}
+                          aria-pressed={isActivePill}
+                          onClick={() => setMediaTypeFilter(pill.id)}
+                          className={`h-9 px-3.5 rounded-full border text-xs font-semibold leading-tight inline-flex items-center justify-center whitespace-nowrap cursor-pointer transition-colors ${
+                            isActivePill
+                              ? 'border-[var(--tl-accent-border)] bg-[var(--tl-accent-soft)] text-[var(--tl-accent-text-strong)]'
+                              : 'border-transparent bg-transparent text-[var(--tl-text-secondary)] hover:bg-[var(--tl-surface-elevated)] hover:text-[var(--tl-text-primary)]'
+                          }`}
+                        >
+                          {pill.label}
+                        </button>
+                      );
+                    })}
+                  </nav>
                 )}
-              </span>
-            </button>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {navDestination === 'library' && (
+                  <span className="text-xs text-[var(--tl-text-muted)] hidden xl:inline">{tlStrings.libraryViewHint}</span>
+                )}
+                <span className="h-9 inline-flex items-center px-2 text-xs font-medium tabular-nums text-[var(--tl-text-muted)]">
+                  {tlStrings.itemsLabel.replace(
+                    '{count}',
+                    displayedPosts.length.toLocaleString(isEn ? 'en-US' : 'pt-BR'),
+                  )}
+                </span>
+                {source !== 'all' && isVisualBrowseSource && (
+                  <button
+                    type="button"
+                    data-enter-portal-mode={source}
+                    onClick={() => handleEnterPortalMode(source)}
+                    className="h-9 px-3.5 rounded-full border border-[var(--tl-accent-border)] bg-[var(--tl-accent-soft)] text-[var(--tl-accent-text-strong)] text-xs font-semibold leading-tight inline-flex items-center justify-center gap-1.5 hover:bg-[var(--tl-accent)] hover:text-[var(--tl-accent-contrast)] transition-colors cursor-pointer shrink-0"
+                  >
+                    <Compass size={14} aria-hidden="true" />
+                    <span>
+                      {tlStrings.exploreSourceCta.replace(
+                        '{source}',
+                        getTimelineSourceDisplayName(source, isEn ? 'en' : 'pt'),
+                      )}
+                    </span>
+                  </button>
+                )}
+                <div
+                  role="group"
+                  data-timeline-layout-toggle="true"
+                  aria-label={isEn ? 'Feed layout' : 'Layout do feed'}
+                  className="inline-flex h-9 items-center rounded-full border border-[var(--tl-border)] bg-[var(--tl-surface-elevated)] p-0.5 shrink-0"
+                >
+                  <button
+                    type="button"
+                    data-layout-choice="grid"
+                    aria-pressed={effectiveFeedLayout === 'grid'}
+                    onClick={() => handleSelectFeedLayout('grid')}
+                    className={`h-8 px-2.5 rounded-full border border-transparent text-xs font-semibold leading-tight inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                      effectiveFeedLayout === 'grid'
+                        ? 'bg-[var(--tl-accent-soft)] text-[var(--tl-accent-text-strong)] border-[var(--tl-accent-border)]'
+                        : 'text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)]'
+                    }`}
+                  >
+                    <LayoutGrid size={13} aria-hidden="true" />
+                    <span>{tlStrings.layoutGrid}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-layout-choice="stream"
+                    aria-pressed={effectiveFeedLayout === 'stream'}
+                    onClick={() => handleSelectFeedLayout('stream')}
+                    className={`h-8 px-2.5 rounded-full border border-transparent text-xs font-semibold leading-tight inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                      effectiveFeedLayout === 'stream'
+                        ? 'bg-[var(--tl-accent-soft)] text-[var(--tl-accent-text-strong)] border-[var(--tl-accent-border)]'
+                        : 'text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)]'
+                    }`}
+                  >
+                    <List size={13} aria-hidden="true" />
+                    <span>{tlStrings.layoutFeed}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
           )}
-          {navDestination === 'library' && (
-            <span className="text-xs text-[var(--tl-text-muted)] px-1">{tlStrings.libraryViewHint}</span>
+
+          {/* Mobile Compact Feed Mode Bar */}
+          {isMobileOnly && (
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              {source === 'x' ? (
+                <nav aria-label={isEn ? 'X feed' : 'Feed do X'} className="tl-mode-bar">
+                  {X_TABS.map((tab) => (
+                    <button
+                      key={tab.scope}
+                      type="button"
+                      aria-pressed={xTab === tab.scope}
+                      onClick={() => setXTab(tab.scope)}
+                    >
+                      {isEn ? tab.en : tab.pt}
+                    </button>
+                  ))}
+                </nav>
+              ) : (
+                <nav aria-label={isEn ? 'Feed views' : 'Visualizações do feed'} className="tl-mode-bar">
+                  {catalogModes(source).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      aria-pressed={catalogMode === mode}
+                      onClick={() => useSourceMode(mode)}
+                    >
+                      {CATALOG_MODE_LABELS[mode]?.[isEn ? 'en' : 'pt'] || mode}
+                    </button>
+                  ))}
+                </nav>
+              )}
+              {source !== 'all' && isVisualBrowseSource && (
+                <button
+                  type="button"
+                  data-enter-portal-mode={source}
+                  onClick={() => handleEnterPortalMode(source)}
+                  className="h-9 px-3.5 rounded-full border border-[var(--tl-accent-border)] bg-[var(--tl-accent-soft)] text-[var(--tl-accent-text-strong)] text-xs font-semibold leading-tight inline-flex items-center justify-center gap-1.5 hover:bg-[var(--tl-accent)] hover:text-[var(--tl-accent-contrast)] transition-colors cursor-pointer shrink-0"
+                >
+                  <Compass size={14} aria-hidden="true" />
+                  <span>
+                    {tlStrings.exploreSourceCta.replace(
+                      '{source}',
+                      getTimelineSourceDisplayName(source, isEn ? 'en' : 'pt'),
+                    )}
+                  </span>
+                </button>
+              )}
+              {navDestination === 'library' && (
+                <span className="text-xs text-[var(--tl-text-muted)] px-1">{tlStrings.libraryViewHint}</span>
+              )}
+            </div>
           )}
-        </div>
+        </>
       ) : null}
     </>
   ) : null;
@@ -3323,9 +3561,9 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
             />
           ) : (
             <>
-              {/* Stories de Criadores (exibido no feed e 100% contido na coluna dos cards) */}
-              {!xProfile && source === 'all' && displayedCreators.length > 0 && (
-                <div className="tl-stories-section min-w-0">
+              {/* Stories de Criadores: mobile apenas (desktop vive na Rail esquerda e Painel Direito, sem duplicação) */}
+              {isMobileOnly && !xProfile && source === 'all' && displayedCreators.length > 0 && (
+                <div className="tl-stories-section lg:hidden min-w-0">
                   <TimelineStoriesBar
                     creators={displayedCreators}
                     selectedCreatorId={selectedCreatorId}
@@ -3438,7 +3676,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
                             : ''
                 }`}
               >
-            {!xPageError && xNotice}
+            {source === 'x' && !xNoticeDismissed && !xPageError && xNotice}
             {catalogError && <TimelineFeedNotice kind="error" action={
               <button type="button" className={`${refreshButtonClass} min-h-11`}
                 onClick={() => {

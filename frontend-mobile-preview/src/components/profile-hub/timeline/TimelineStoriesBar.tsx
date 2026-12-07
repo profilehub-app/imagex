@@ -67,14 +67,7 @@ export const TimelineStoriesBar: React.FC<TimelineStoriesBarProps> = ({
     : creators.filter((c, idx) => idx < visibleLimit || c.id === selectedCreatorId);
 
   return (
-    <div className="w-full max-w-full min-w-0 overflow-hidden bg-[var(--tl-surface)] border border-[var(--tl-border)] rounded-2xl p-3.5 shadow-xl">
-      <div className="flex items-center justify-between pb-2 text-[10px] font-bold text-[var(--tl-text-muted)] uppercase tracking-wider px-1">
-        <span>{isEn ? 'Saved creators' : 'Criadores salvos'}</span>
-        <span id="creators-count-badge" className="text-[var(--tl-accent-text)] font-mono">
-          {creators.length}
-        </span>
-      </div>
-
+    <div className="w-full max-w-full min-w-0 overflow-hidden py-1">
       {(favoritesSyncStatus === 'pending' || favoritesSyncStatus === 'unavailable') && (
         <p role="status" className="px-1 pb-2 text-[10px] text-[var(--tl-text-muted)]">
           {favoritesSyncStatus === 'pending'
@@ -84,7 +77,7 @@ export const TimelineStoriesBar: React.FC<TimelineStoriesBarProps> = ({
         </p>
       )}
 
-      <div onScroll={handleTrackScroll} className="tl-stories-track flex items-center gap-3.5 overflow-x-auto py-1.5 px-2 no-scrollbar">
+      <div onScroll={handleTrackScroll} className="tl-stories-track flex items-center gap-3 overflow-x-auto py-1 px-0.5 no-scrollbar">
         {/* Botão Todos / Feed Geral */}
         <button
           type="button"

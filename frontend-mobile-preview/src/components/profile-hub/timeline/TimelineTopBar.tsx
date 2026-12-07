@@ -120,9 +120,9 @@ export const TimelineTopBar: React.FC<TimelineTopBarProps> = ({
       <form
         role="search"
         onSubmit={onSearchSubmit}
-        className="flex-1 min-w-0 max-w-[560px] mx-auto flex items-center"
+        className="flex-1 min-w-0 max-w-[540px] mx-auto flex items-center"
       >
-        <div className="tl-top-search-pill flex h-10 w-full items-center gap-2 rounded-full border border-[var(--tl-border)] bg-[var(--tl-surface)] px-3.5 focus-within:border-[var(--tl-accent-border)] transition-colors">
+        <div className="tl-top-search-pill flex h-9 w-full items-center gap-2 rounded-full border border-transparent bg-[var(--tl-surface-elevated)] px-3.5 focus-within:border-[var(--tl-accent-border)] focus-within:bg-[var(--tl-surface)] transition-colors">
           <Search size={15} aria-hidden="true" className="text-[var(--tl-text-muted)] shrink-0" />
           <input
             type="search"
@@ -138,9 +138,9 @@ export const TimelineTopBar: React.FC<TimelineTopBarProps> = ({
               type="button"
               onClick={onSearchClear}
               aria-label={isEn ? 'Clear search' : 'Limpar busca'}
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--tl-text-muted)] hover:bg-[var(--tl-surface-hover)] hover:text-[var(--tl-text-primary)] cursor-pointer"
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--tl-text-muted)] hover:bg-[var(--tl-surface-hover)] hover:text-[var(--tl-text-primary)] cursor-pointer"
             >
-              <X size={14} aria-hidden="true" />
+              <X size={13} aria-hidden="true" />
             </button>
           )}
           <button
@@ -148,7 +148,7 @@ export const TimelineTopBar: React.FC<TimelineTopBarProps> = ({
             data-omni-search-submit="true"
             aria-label={isEn ? 'Search all sources' : 'Pesquisar em todas as fontes'}
             title={isEn ? 'Search all sources' : 'Pesquisar em todas as fontes'}
-            className="inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-full bg-[var(--tl-accent-soft)] border border-[var(--tl-accent-border)] px-2.5 text-[11px] font-semibold leading-tight text-[var(--tl-accent-text-strong)] hover:bg-[var(--tl-accent)] hover:text-[var(--tl-accent-contrast)] transition-colors cursor-pointer"
+            className="inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-full bg-[var(--tl-accent-soft)] border border-[var(--tl-accent-border)] px-3 text-[11px] font-semibold leading-tight text-[var(--tl-accent-text-strong)] hover:bg-[var(--tl-accent)] hover:text-[var(--tl-accent-contrast)] transition-colors cursor-pointer"
           >
             {omniSearchLoading ? (
               <Loader2 size={13} aria-hidden="true" className="animate-spin" />
@@ -169,7 +169,7 @@ export const TimelineTopBar: React.FC<TimelineTopBarProps> = ({
             aria-busy={isRefreshing}
             aria-label={isEn ? 'Refresh' : 'Atualizar'}
             title={isEn ? 'Refresh' : 'Atualizar'}
-            className="tl-tier1 tl-workspace-refresh inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--tl-border)] bg-[var(--tl-surface-elevated)] text-[var(--tl-text-secondary)] hover:border-[var(--tl-accent-border)] hover:text-[var(--tl-text-primary)] disabled:opacity-50 cursor-pointer transition-colors"
+            className="tl-tier1 tl-workspace-refresh inline-flex h-9 w-9 items-center justify-center rounded-full border border-transparent bg-[var(--tl-surface-elevated)] text-[var(--tl-text-secondary)] hover:border-[var(--tl-border-strong)] hover:text-[var(--tl-text-primary)] disabled:opacity-50 cursor-pointer transition-colors"
           >
             <RefreshCw size={15} aria-hidden="true" className={isRefreshing ? 'animate-spin' : ''} />
           </button>
@@ -183,7 +183,7 @@ export const TimelineTopBar: React.FC<TimelineTopBarProps> = ({
           aria-label={isEn ? 'Timeline options' : 'Opções da Timeline'}
           title={isEn ? 'Timeline options' : 'Opções da Timeline'}
           onClick={() => setMenuOpen((prev) => !prev)}
-          className="tl-tier1 inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--tl-border)] bg-[var(--tl-surface-elevated)] text-[var(--tl-text-secondary)] hover:border-[var(--tl-accent-border)] hover:text-[var(--tl-text-primary)] cursor-pointer transition-colors"
+          className="tl-tier1 inline-flex h-9 w-9 items-center justify-center rounded-full border border-transparent bg-[var(--tl-surface-elevated)] text-[var(--tl-text-secondary)] hover:border-[var(--tl-border-strong)] hover:text-[var(--tl-text-primary)] cursor-pointer transition-colors"
         >
           <MoreHorizontal size={16} aria-hidden="true" />
         </button>
