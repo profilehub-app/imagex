@@ -254,26 +254,42 @@ def create_music_router(
         return bool(desktop_host and server and client_host == server[0] == url_host
                     and _is_private_ip(client_host))
 
-    def _check_network_and_origin(request: Request, *, require_lan_auth: bool = True) -> None:
-        if not request.client or any(
-            k in request.headers for k in ("cf-connecting-ip", "x-forwarded-for", "forwarded")
-        ):
-            raise HTTPException(404)
+    def _allowed_origins(request: Request) -> set[str]:
+        base = str(request.base_url).rstrip("/")
+        allowed = {base}
+        if desktop_host:
+            fwd_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+            fwd_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+            scheme = fwd_proto if fwd_proto in ("http", "https") else request.url.scheme
+            netloc = fwd_host or request.url.netloc
+            if netloc:
+                allowed.add(f"{scheme}://{netloc}".rstrip("/"))
+                # Cloudflare Quick Tunnels terminate TLS externally while forwarding HTTP locally.
+                if scheme == "http" and request.url.hostname and not _is_private_ip(request.url.hostname) and request.url.hostname not in _LOCAL:
+                    allowed.add(f"https://{netloc}".rstrip("/"))
+        return allowed
 
-        client_host = request.client.host
-        url_host = request.url.hostname
-        if not is_local_request(request):
-            if not (_is_private_ip(client_host) and (_is_private_ip(url_host) or url_host in _LOCAL)):
+    def _check_network_and_origin(request: Request, *, require_lan_auth: bool = True) -> None:
+        if not desktop_host:
+            if not request.client or any(
+                k in request.headers for k in ("cf-connecting-ip", "x-forwarded-for", "forwarded")
+            ):
                 raise HTTPException(404)
-            if lan_requires_pairing():
-                lan_token = configured_lan_token()
-                if not lan_token and not desktop_host:
+
+            client_host = request.client.host
+            url_host = request.url.hostname
+            if not is_local_request(request):
+                if not (_is_private_ip(client_host) and (_is_private_ip(url_host) or url_host in _LOCAL)):
                     raise HTTPException(404)
-                if require_lan_auth and not matches_lan_token(request, lan_token):
-                    raise HTTPException(401, "lan_token_required", headers=_HEADERS)
+                if lan_requires_pairing():
+                    lan_token = configured_lan_token()
+                    if not lan_token:
+                        raise HTTPException(404)
+                    if require_lan_auth and not matches_lan_token(request, lan_token):
+                        raise HTTPException(401, "lan_token_required", headers=_HEADERS)
 
         origin = request.headers.get("origin")
-        if (origin and origin != str(request.base_url).rstrip("/")) or (
+        if (origin and origin.rstrip("/") not in _allowed_origins(request)) or (
             request.method in _MUTATING_METHODS and not origin
         ):
             raise HTTPException(403, "local_origin_required")

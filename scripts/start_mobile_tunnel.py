@@ -82,11 +82,6 @@ class MobileGate:
                 )
                 return await respond(response)
 
-        cookie = request.cookies.get(COOKIE_NAME, "")
-        if not cookie.isascii() or not hmac.compare_digest(cookie, self.session_key):
-            return await respond(PlainTextResponse(
-                "Abra o link completo mostrado na janela do Cloudflare.", 403, PRIVATE_HEADERS,
-            ))
         if request.method not in {"GET", "HEAD", "OPTIONS"} and (
             request.headers.get("origin") not in (None, "https://" + host)
             or request.headers.get("sec-fetch-site") == "cross-site"
@@ -97,8 +92,8 @@ class MobileGate:
         query = scope["query_string"].decode("ascii")
         url = UPSTREAM + path + ("?" + query if query else "")
         translate_music_origin = (
-            request.method == "POST"
-            and path in MUSIC_IMPORT_POST_PATHS
+            request.method in {"POST", "PUT", "PATCH", "DELETE"}
+            and path.startswith("/api/music/")
             and request.headers.getlist("origin") == ["https://" + host]
             and request.headers.get("sec-fetch-site") in (None, "same-origin")
         )
