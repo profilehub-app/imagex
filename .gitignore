@@ -130,3 +130,7 @@ docs/superpowers/
 *[xX][xX][xX]*
 
 /config/connectors.defaults.json
+
+# Local backup folders
+/backups/
+/_backup_*/
