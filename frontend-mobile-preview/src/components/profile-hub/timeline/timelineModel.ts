@@ -167,6 +167,7 @@ export interface TimelinePost {
   creatorName: string;
   creatorHandle: string;
   creatorAvatar: string;
+  creatorAttribution?: 'verified' | 'source_only';
   creatorVerified?: boolean;
   type: 'video' | 'photo_grid' | 'album' | 'gif' | 'playlist' | 'text';
   text?: string;

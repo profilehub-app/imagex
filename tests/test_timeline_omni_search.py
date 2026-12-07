@@ -76,6 +76,7 @@ async def test_youtube_provider_extracts_channels_playlists_shorts_and_page2_con
                                         "shortViewCountText": {"simpleText": "1M views"},
                                         "publishedTimeText": {"simpleText": "3 years ago"},
                                         "thumbnail": {"thumbnails": [{"url": "https://i.ytimg.com/vi/vid11111111/hqdefault.jpg"}]},
+                                        "channelThumbnailSupportedRenderers": {"channelThumbnailWithLinkRenderer": {"thumbnail": {"thumbnails": [{"url": "https://yt3.googleusercontent.com/lunavevo-avatar=s88"}]}}},
                                     }},
                                     {"shortsLockupViewModel": {
                                         "onTap": {"innertubeCommand": {"reelWatchEndpoint": {"videoId": "shrt2222222"}}},
@@ -157,13 +158,14 @@ async def test_youtube_provider_extracts_channels_playlists_shorts_and_page2_con
 
     assert len(p_vid.items) == 1 and p_vid.items[0]["creatorName"] == "LunaVEVO"
     assert isinstance(p_vid.items[0]["thumbnail"], str) and p_vid.items[0]["thumbnail"].startswith("https://")
-    assert isinstance(p_vid.items[0]["creatorAvatar"], str) and p_vid.items[0]["creatorAvatar"].startswith("https://")
+    assert isinstance(p_vid.items[0]["creatorAvatar"], str) and p_vid.items[0]["creatorAvatar"] == "https://yt3.googleusercontent.com/lunavevo-avatar=s88"
+    assert p_vid.items[0]["creatorAvatar"] != p_vid.items[0]["thumbnail"]
     assert p_vid.has_more and p_vid.next_cursor is not None
     assert len(p_shr.items) == 1 and p_shr.items[0]["creatorName"] == "YouTube Shorts" and p_shr.items[0]["isShort"] is True
     assert len(p_ch.profiles) == 1 and p_ch.profiles[0]["verified"] is True
     assert len(p_pl.items) == 2 and p_pl.items[0]["type"] == "playlist" and p_pl.items[0]["videoCount"] == 24 and p_pl.items[0]["creatorName"] == "MusicFan"
     assert isinstance(p_pl.items[1]["thumbnail"], str) and p_pl.items[1]["thumbnail"].startswith("https://")
-    assert isinstance(p_pl.items[1]["creatorAvatar"], str) and p_pl.items[1]["creatorAvatar"].startswith("https://")
+    assert p_pl.items[1]["creatorAvatar"] == ""
     assert len(p_vid2.items) == 1 and p_vid2.items[0]["youtubeId"] == "vid22222222" and p_vid2.has_more
 
 

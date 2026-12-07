@@ -498,6 +498,51 @@ def extract_portal_max_page(html: str, desc: VideoPortalDescriptor) -> int:
     return max_page
 
 
+_CARD_DURATION_RE = re.compile(r"^(?:\d{1,2}:\d{2}(?::\d{2})?)$")
+_CARD_DURATION_SEARCH_RE = re.compile(r"\b(\d{1,2}:\d{2}(?::\d{2})?)\b")
+_CARD_QUALITY_ONLY_RE = re.compile(r"^(?:4k|8k|hd|uhd|fhd|sd|\d{3,4}p|\d{2}fps)$", re.IGNORECASE)
+_CARD_QUALITY_SEARCH_RE = re.compile(r"\b(4K|8K|2160p|1440p|1080p|720p|HD|UHD|FHD)\b", re.IGNORECASE)
+_CARD_VIEWS_ONLY_RE = re.compile(r"^\d+(?:[.,]\d+)?\s*[kmb]?\s*views?$", re.IGNORECASE)
+_CARD_PROFILE_PATH_RE = re.compile(
+    r"^/(?:profile|user|users/profiles|users|channel|channels|creator|creators|artist|artists|model|models|"
+    r"performer|performers|pornstar|pornstars)/[^/?#\s]+/?$|^/@[^/?#\s]+/?$",
+    re.IGNORECASE,
+)
+
+
+def _is_non_title_badge_text(text: str) -> bool:
+    clean = _clean_text(text)
+    if not clean:
+        return True
+    if _CARD_DURATION_RE.fullmatch(clean):
+        return True
+    if _CARD_QUALITY_ONLY_RE.fullmatch(clean):
+        return True
+    if _CARD_VIEWS_ONLY_RE.fullmatch(clean):
+        return True
+    tokens = clean.split()
+    if tokens and all(
+        _CARD_DURATION_RE.fullmatch(tok) or _CARD_QUALITY_ONLY_RE.fullmatch(tok) or tok.lower() in ("views", "view")
+        for tok in tokens
+    ):
+        return True
+    return False
+
+
+def _title_from_url_slug(url: str) -> str:
+    try:
+        segs = [s for s in urlsplit(url).path.split("/") if s]
+    except Exception:
+        return ""
+    for seg in reversed(segs):
+        cleaned = re.sub(r"\.[A-Za-z0-9]{2,5}$", "", seg)
+        cleaned = re.sub(r"^(?:video|watch|clip)[._-]*[A-Za-z0-9]{4,12}[._-]*", "", cleaned, flags=re.IGNORECASE) or cleaned
+        words = [w for w in re.split(r"[-_+]+", cleaned) if w]
+        if len(words) >= 2 or (len(words) == 1 and len(words[0]) >= 5 and not words[0].isdigit()):
+            return " ".join(words).strip().title()
+    return ""
+
+
 def parse_portal_video_cards(html: str, base_url: str, desc: VideoPortalDescriptor) -> list[dict[str, Any]]:
     """Extract normalized video card dictionaries from an HTML video grid."""
     if not html:
@@ -539,28 +584,95 @@ def parse_portal_video_cards(html: str, base_url: str, desc: VideoPortalDescript
         vid_num = (card.attributes.get(id_attr) or "").strip() if id_attr else ""
         vid_id = vid_eid or extract_portal_video_id(canon_url, desc) or vid_num
 
-        title = ""
-        if title_node is not None:
-            title = _clean_text(title_node.attributes.get("title") or title_node.text())
-
         thumb_url = _pick_image_url(card, thumb_sel, thumb_attrs, base_url, desc)
         preview_url = _pick_preview_video_url(card, preview_attrs, base_url)
 
+        title_candidates: list[str] = []
+        if title_node is not None:
+            for attr_name in ("title", "aria-label"):
+                attr_val = _clean_text(title_node.attributes.get(attr_name))
+                if attr_val:
+                    title_candidates.append(attr_val)
+            node_txt = _clean_text(title_node.text(separator=" "))
+            if node_txt:
+                title_candidates.append(node_txt)
+        for heading in card.css('h1, h2, h3, h4, .title, [class*="title"]'):
+            h_txt = _clean_text(heading.attributes.get("title") or heading.text(separator=" "))
+            if h_txt:
+                title_candidates.append(h_txt)
+        for alt_a in card.css("a[href]"):
+            alt_href = canonicalize_portal_url(alt_a.attributes.get("href") or "", desc)
+            if alt_href == canon_url:
+                for cand_str in (
+                    _clean_text(alt_a.attributes.get("title")),
+                    _clean_text(alt_a.attributes.get("aria-label")),
+                    _clean_text(alt_a.text(separator=" ")),
+                ):
+                    if cand_str:
+                        title_candidates.append(cand_str)
+        img_node = card.css_first(thumb_sel) if thumb_sel else card.css_first("img")
+        if img_node is not None:
+            for attr_name in ("alt", "title"):
+                img_txt = _clean_text(img_node.attributes.get(attr_name))
+                if img_txt:
+                    title_candidates.append(img_txt)
+
+        title = next((cand for cand in title_candidates if not _is_non_title_badge_text(cand)), "")
+        if not title:
+            title = _title_from_url_slug(canon_url)
+
         dur_node = card.css_first(dur_sel) if dur_sel else None
         duration = normalize_portal_duration(dur_node.text() if dur_node else "")
+        if not duration:
+            card_txt_all = _clean_text(card.text(separator=" "))
+            dm = _CARD_DURATION_SEARCH_RE.search(card_txt_all)
+            if dm:
+                duration = normalize_portal_duration(dm.group(1))
 
         qual_node = card.css_first(qual_sel) if qual_sel else None
         resolution = _clean_text(qual_node.text()) if qual_node else ""
+        if not resolution:
+            card_txt_all = _clean_text(card.text(separator=" "))
+            qm = _CARD_QUALITY_SEARCH_RE.search(card_txt_all)
+            if qm:
+                resolution = qm.group(1)
 
         author_node = card.css_first(author_link_sel) if author_link_sel else None
         author_name = ""
         author_url = ""
+        author_avatar = ""
         if author_node is not None:
-            name_child = author_node.css_first(author_name_sel) if author_name_sel else None
-            author_name = _clean_text(name_child.text() if name_child else author_node.text())
             raw_ahref = author_node.attributes.get("href") or ""
-            if raw_ahref:
-                author_url = canonicalize_portal_url(raw_ahref, desc)
+            cand_author_url = canonicalize_portal_url(raw_ahref, desc) if raw_ahref else ""
+            if cand_author_url and cand_author_url != canon_url:
+                name_child = author_node.css_first(author_name_sel) if author_name_sel else None
+                cand_name = _clean_text(name_child.text() if name_child else author_node.text())
+                if cand_name and not _is_non_title_badge_text(cand_name):
+                    author_name = cand_name
+                    author_url = cand_author_url
+        if not author_name:
+            for a_cand in card.css("a[href]"):
+                raw_ahref = a_cand.attributes.get("href") or ""
+                if not raw_ahref:
+                    continue
+                cand_aurl = canonicalize_portal_url(raw_ahref, desc)
+                if not cand_aurl or cand_aurl == canon_url:
+                    continue
+                parsed_a = urlsplit(cand_aurl)
+                if not desc.matches_host(parsed_a.hostname or ""):
+                    continue
+                if not (_CARD_PROFILE_PATH_RE.match(parsed_a.path or "") or detect_portal_entity_kind(cand_aurl, desc) in ("creator", "channel")):
+                    continue
+                cand_name = _clean_text(a_cand.attributes.get("title") or a_cand.text())
+                if cand_name and not _is_non_title_badge_text(cand_name):
+                    author_name = cand_name
+                    author_url = cand_aurl
+                    a_img = a_cand.css_first("img")
+                    if a_img is not None:
+                        cand_av = _pick_image_url(a_cand, "img", thumb_attrs, base_url, desc)
+                        if cand_av and cand_av != thumb_url and not _is_profile_image_placeholder(cand_av, desc):
+                            author_avatar = cand_av
+                    break
 
         views_node = card.css_first(views_sel) if views_sel else None
         views = ""
@@ -582,6 +694,7 @@ def parse_portal_video_cards(html: str, base_url: str, desc: VideoPortalDescript
             "timeAgo": "",
             "authorName": author_name,
             "authorUrl": author_url,
+            "authorAvatar": author_avatar,
             "type": "video",
             "originalUrl": canon_url,
             "streamUrl": f"/api/proxy-video-stream?url={canon_url}",
@@ -1893,6 +2006,7 @@ def _video_card_to_timeline_item(desc: VideoPortalDescriptor, card: dict[str, An
         original_url=card.get("originalUrl") or "",
         thumbnail=card.get("thumbnailUrl") or "",
         creator_name=card.get("authorName") or "",
+        creator_avatar=card.get("authorAvatar") or "",
         source_page=card.get("authorUrl") or "",
         video_url=card.get("streamUrl") or "",
         duration=card.get("duration") or "",

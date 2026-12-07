@@ -1493,7 +1493,13 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
     }
     onOpenProfile?.(post.creatorId, trigger);
   };
-  const canOpenProfile = Boolean(onOpenProfile || (primaryArtist?.url && onOpenEntity));
+  const isSourceOnlyAttribution =
+    post.creatorAttribution === 'source_only' ||
+    (!post.sourcePage &&
+      !post.creatorAvatar &&
+      Boolean(sourceLabel) &&
+      post.creatorName.trim().toLowerCase() === String(sourceLabel || '').trim().toLowerCase());
+  const canOpenProfile = !isSourceOnlyAttribution && Boolean(onOpenProfile || (primaryArtist?.url && onOpenEntity));
 
   return (
     <article
@@ -1510,21 +1516,21 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
       {!watchPresentation && <div className="tl-post-header">
         <TimelinePostIdentity
           name={post.creatorName}
-          handle={resolveCreatorHandle({handle: post.creatorHandle, name: post.creatorName})}
+          handle={isSourceOnlyAttribution ? undefined : resolveCreatorHandle({handle: post.creatorHandle, name: post.creatorName})}
           platform={sourcePlatform}
           sourceLabel={sourceLabel}
           dateLabel={formatTimelineDate(post, isEn ? 'en-US' : 'pt-BR')}
           dateTime={post.date || undefined}
           creatorId={post.creatorId}
-          profileLabel={isEn ? `View ${post.creatorName}'s profile` : `Ver perfil de ${post.creatorName}`}
-          verifiedLabel={post.creatorVerified === true ? (isEn ? 'Verified creator' : 'Criador verificado') : undefined}
+          profileLabel={isSourceOnlyAttribution ? undefined : (isEn ? `View ${post.creatorName}'s profile` : `Ver perfil de ${post.creatorName}`)}
+          verifiedLabel={!isSourceOnlyAttribution && post.creatorVerified === true ? (isEn ? 'Verified creator' : 'Criador verificado') : undefined}
           onOpenProfile={canOpenProfile ? (event => openCreatorOrArtist(event.currentTarget)) : undefined}
           avatar={<SourceAvatar
             name={post.creatorName}
             src={hasValidAvatar ? post.creatorAvatar : null}
-            profileUrl={creatorProfileUrl}
+            profileUrl={isSourceOnlyAttribution ? undefined : creatorProfileUrl}
             referer={creatorProfileUrl || post.originalUrl}
-            hydrate={!hasValidAvatar && Boolean(creatorProfileUrl)}
+            hydrate={!isSourceOnlyAttribution && !hasValidAvatar && Boolean(creatorProfileUrl)}
             alt=""
             className="h-full w-full object-cover"
           />}

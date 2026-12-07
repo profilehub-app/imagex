@@ -231,6 +231,12 @@ def _infer_accent_color(tree: LexborHTMLParser) -> str:
     return "#3b82f6"
 
 
+_CARD_BADGE_ONLY_RE = re.compile(
+    r"^(?:\d{1,2}:\d{2}(?::\d{2})?|4k|8k|hd|uhd|fhd|sd|\d{3,4}p|\d{2}fps|\s)+$",
+    re.IGNORECASE,
+)
+
+
 def _infer_search_template(tree: LexborHTMLParser, base_url: str) -> str:
     for form in tree.css("form"):
         action = (form.attributes.get("action") or "").strip()
@@ -251,12 +257,34 @@ def _infer_search_template(tree: LexborHTMLParser, base_url: str) -> str:
             parsed = urlsplit(target)
             path = parsed.path or "/search"
             return f"{path}?{param}={{query}}&page={{page}}"
+    for a in tree.css('a[href*="/search"]'):
+        href = (a.attributes.get("href") or "").strip()
+        parsed = urlsplit(urljoin(base_url + "/", href))
+        path = parsed.path or ""
+        if re.fullmatch(r"/search/?", path, re.IGNORECASE) and not parsed.query:
+            return "/search/{query_path}/?page={page}"
     return "/search?q={query}&page={page}"
 
 
+def _node_has_descriptive_title(node) -> bool:
+    for el in node.css("h1, h2, h3, h4, p.title, .title, [class*='title'] a, [class*='title']"):
+        txt = re.sub(r"\s+", " ", el.text(separator=" ", strip=True)).strip()
+        if len(txt) >= 10 and not _CARD_BADGE_ONLY_RE.fullmatch(txt):
+            return True
+    for a in node.css("a[href]"):
+        if a.css_first("img") is not None:
+            continue
+        txt = re.sub(r"\s+", " ", (a.attributes.get("title") or a.text(separator=" ", strip=True))).strip()
+        if len(txt) >= 10 and not _CARD_BADGE_ONLY_RE.fullmatch(txt):
+            return True
+    return False
+
+
 def _infer_card_selector(tree: LexborHTMLParser) -> tuple[str, int, int]:
-    """Infer the most frequent repeated media card container selector and count duration cues."""
-    class_counter: Counter[str] = Counter()
+    """Infer the most frequent repeated full-card container selector and count duration cues."""
+    selector_counts: Counter[str] = Counter()
+    selector_title_hits: Counter[str] = Counter()
+    selector_link_hits: Counter[str] = Counter()
     total_image_anchors = 0
     duration_cards = 0
 
@@ -264,29 +292,53 @@ def _infer_card_selector(tree: LexborHTMLParser) -> tuple[str, int, int]:
         if anchor.css_first("img") is None:
             continue
         total_image_anchors += 1
-        parent = anchor.parent
-        grand = parent.parent if parent is not None else None
-        container = parent
-        for candidate in (parent, grand):
-            if candidate is None:
-                continue
-            cls = (candidate.attributes.get("class") or "").strip()
-            if cls:
-                container = candidate
+        ancestors = []
+        cur = anchor.parent
+        for _ in range(3):
+            if cur is None or (cur.tag or "").lower() in ("body", "html", "main"):
                 break
-        if container is not None:
-            tag = (container.tag or "div").lower()
-            classes = [c for c in (container.attributes.get("class") or "").split() if re.fullmatch(r"[A-Za-z0-9_-]{2,40}", c)]
-            if classes:
-                class_counter[f"{tag}.{classes[0]}"] += 1
-            text_sample = container.text(strip=True)
+            ancestors.append(cur)
+            cur = cur.parent
+
+        chosen_container = ancestors[0] if ancestors else None
+        seen_for_anchor: set[str] = set()
+        for cand in ancestors:
+            tag = (cand.tag or "div").lower()
+            classes = [
+                c
+                for c in (cand.attributes.get("class") or "").split()
+                if re.fullmatch(r"[A-Za-z0-9_-]{2,40}", c)
+            ]
+            if not classes:
+                continue
+            sel = f"{tag}.{classes[0]}"
+            if sel in seen_for_anchor:
+                continue
+            seen_for_anchor.add(sel)
+            selector_counts[sel] += 1
+            if _node_has_descriptive_title(cand):
+                selector_title_hits[sel] += 1
+                chosen_container = cand
+            if len(cand.css("a[href]")) >= 2:
+                selector_link_hits[sel] += 1
+
+        if chosen_container is not None:
+            text_sample = chosen_container.text(separator=" ", strip=True)
             if _DURATION_TEXT_RE.search(text_sample):
                 duration_cards += 1
 
-    if class_counter:
-        best_sel, best_count = class_counter.most_common(1)[0]
-        if best_count >= 2:
-            return best_sel, total_image_anchors, duration_cards
+    repeated = [(sel, cnt) for sel, cnt in selector_counts.items() if cnt >= 2]
+    if repeated:
+        # Prefer repeated card containers that carry descriptive titles & multiple links
+        best_sel, _ = max(
+            repeated,
+            key=lambda kv: (
+                selector_title_hits.get(kv[0], 0) * 4
+                + selector_link_hits.get(kv[0], 0) * 2
+                + kv[1]
+            ),
+        )
+        return best_sel, total_image_anchors, duration_cards
     return "article, li, div", total_image_anchors, duration_cards
 
 

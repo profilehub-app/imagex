@@ -269,6 +269,7 @@ def make_item_entry(
     clean_creator = (creator_name or "").strip()
     clean_handle = (creator_handle or "").strip()
     clean_source_page = (source_page or "").strip()
+    has_real_creator = bool(clean_creator)
     if not clean_creator:
         clean_creator, clean_handle = _neutral_attribution(source_id, neutral_label)
         clean_source_page = ""
@@ -284,13 +285,14 @@ def make_item_entry(
         creator_id = f"{source_id}:search"
 
     clean_thumb = _as_str_url(thumbnail)
-    clean_avatar = _as_str_url(creator_avatar) or clean_thumb
+    clean_avatar = _as_str_url(creator_avatar)
     payload: dict[str, Any] = {
         "id": item_id,
         "creatorId": creator_id,
         "creatorName": clean_creator,
-        "creatorHandle": clean_handle if clean_handle.startswith("@") else f"@{clean_handle}",
+        "creatorHandle": (clean_handle if clean_handle.startswith("@") else f"@{clean_handle}") if has_real_creator else "",
         "creatorAvatar": clean_avatar,
+        "creatorAttribution": "verified" if has_real_creator else "source_only",
         "creatorVerified": bool(creator_verified),
         "type": item_type,
         "source": source_id,
@@ -559,6 +561,13 @@ def parse_youtube_search_payload(
                     owner_name, owner_url = _yt_owner_from_runs(vr.get("longBylineText"))
                 best_thumb, _, _ = _best_yt_thumbnail(vr.get("thumbnail"))
                 thumb = best_thumb or f"https://i.ytimg.com/vi/{v_id}/hqdefault.jpg"
+                ch_thumb_r = (
+                    ((vr.get("channelThumbnailSupportedRenderers") or {}).get("channelThumbnailWithLinkRenderer") or {}).get("thumbnail")
+                    or {}
+                )
+                owner_avatar, _, _ = _best_yt_thumbnail(ch_thumb_r)
+                if owner_avatar and owner_avatar.startswith("//"):
+                    owner_avatar = f"https:{owner_avatar}"
                 dur = _yt_text(vr.get("lengthText")).strip()
                 views = (_yt_text(vr.get("shortViewCountText")) or _yt_text(vr.get("viewCountText"))).strip()
                 date_str = _normalize_yt_relative_date(_yt_text(vr.get("publishedTimeText")).strip())
@@ -572,7 +581,7 @@ def parse_youtube_search_payload(
                         original_url=f"https://www.youtube.com/shorts/{v_id}" if is_short else f"https://www.youtube.com/watch?v={v_id}",
                         thumbnail=thumb,
                         creator_name=owner_name,
-                        creator_avatar=thumb,
+                        creator_avatar=owner_avatar or "",
                         creator_verified="VERIFIED" in badges,
                         source_page=owner_url,
                         youtube_id=v_id,
@@ -628,7 +637,7 @@ def parse_youtube_search_payload(
                             original_url=f"https://www.youtube.com/playlist?list={pl_id}",
                             thumbnail=thumb,
                             creator_name=owner_name,
-                            creator_avatar=thumb,
+                            creator_avatar="",
                             source_page=owner_url,
                             video_count=v_count,
                         )
@@ -654,7 +663,7 @@ def parse_youtube_search_payload(
                         original_url=f"https://www.youtube.com/playlist?list={pl_id}",
                         thumbnail=thumb,
                         creator_name=owner_name,
-                        creator_avatar=thumb,
+                        creator_avatar="",
                         source_page=owner_url,
                         video_count=v_count,
                     )
@@ -961,7 +970,7 @@ class PortalGridSearchProvider:
                             original_url=orig,
                             thumbnail=str(v.get("thumbnailUrl") or ""),
                             creator_name=up_name,
-                            creator_avatar=str(v.get("thumbnailUrl") or ""),
+                            creator_avatar="",
                             source_page=up_url,
                             duration=str(v.get("duration") or ""),
                             views=str(v.get("views") or ""),
@@ -1281,7 +1290,7 @@ class PortalTubeSearchProvider:
                             original_url=orig,
                             thumbnail=str(v.get("thumbnailUrl") or ""),
                             creator_name=up_name,
-                            creator_avatar=str(v.get("thumbnailUrl") or ""),
+                            creator_avatar="",
                             source_page=up_url,
                             duration=str(v.get("duration") or ""),
                             views=str(v.get("views") or ""),
@@ -1608,7 +1617,7 @@ class PortalStateSearchProvider:
                                 photos=[cover] if cover else [],
                                 photo_count=int(pcount) if isinstance(pcount, int) else None,
                                 creator_name=a_name,
-                                creator_avatar=a_img or cover,
+                                creator_avatar=a_img,
                                 source_page=a_link,
                                 views=_format_xh_views(g.get("views")),
                                 neutral_label="PortalState",
@@ -1743,7 +1752,7 @@ class PortalStateSearchProvider:
                             original_url=orig,
                             thumbnail=thumb_u,
                             creator_name=c_name,
-                            creator_avatar=c_logo or thumb_u,
+                            creator_avatar=c_logo,
                             source_page=c_link,
                             duration=dur_str,
                             views=_format_xh_views(raw_v.get("views")),
@@ -1793,7 +1802,7 @@ class PortalStateSearchProvider:
                             original_url=orig,
                             thumbnail=str(v.get("thumbnailUrl") or ""),
                             creator_name=c_name,
-                            creator_avatar=c_logo or str(v.get("thumbnailUrl") or ""),
+                            creator_avatar=c_logo,
                             source_page=c_link,
                             duration=str(v.get("duration") or ""),
                             views=_format_xh_views(v.get("views")),
