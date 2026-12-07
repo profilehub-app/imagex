@@ -20,7 +20,6 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 
 UPSTREAM = "http://127.0.0.1:8100"
-MUSIC_IMPORT_POST_PATHS = {"/api/music/imports/preview", "/api/music/imports"}
 COOKIE_NAME = "__Host-imagex_tunnel"
 HOST_RE = re.compile(r"[a-z0-9-]+\.trycloudflare\.com")
 URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
@@ -236,28 +235,23 @@ def main():
             print("[ERRO] O Cloudflare não confirmou a conexão.", flush=True)
             return 1
 
-        link = f"{public_url}/abrir/{gate.link_key}"
         ready = False
         with httpx.Client(timeout=3, trust_env=False) as check:
             for _ in range(12):
                 try:
-                    denied = check.get(public_url + "/api/health")
-                    entry = check.get(link)
-                    if denied.status_code == 403 and entry.status_code == 200:
-                        health = check.get(public_url + "/api/health")
-                        home = check.get(public_url + "/")
-                        if health.status_code == 200 and home.status_code == 200 and "IMAGEX" in home.text.upper():
-                            ready = True
-                            break
+                    health = check.get(public_url + "/api/health")
+                    home = check.get(public_url + "/")
+                    if health.status_code == 200 and home.status_code == 200 and "IMAGEX" in home.text.upper():
+                        ready = True
+                        break
                 except httpx.HTTPError:
                     pass
-                check.cookies.clear()
                 time.sleep(0.5)
         if not ready:
             print("[ERRO] Não foi possível confirmar o link pela internet.", flush=True)
             return 1
-        print("\nLink para abrir a Timeline no celular (sem senha ou código):", flush=True)
-        print(link, flush=True)
+        print("\nLink direto para abrir o IMAGEX no celular (sem senha, sem certificado):", flush=True)
+        print(public_url, flush=True)
         print("\nNão compartilhe o link. Ctrl+C ou fechar a janela desliga o túnel.", flush=True)
         return child.wait()
     except KeyboardInterrupt:

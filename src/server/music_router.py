@@ -883,10 +883,13 @@ def create_music_router(
         if not re.fullmatch(r"[A-Za-z0-9_-]{11}", item_id):
             raise HTTPException(422, "invalid_stream_id")
 
-        resolver = stream_resolver or resolve_public_youtube_audio_stream
         try:
             status_code, resp_headers, iterator, _ = await open_proxied_audio_stream(
-                lambda: resolver(item_id),
+                lambda: (
+                    stream_resolver(item_id)
+                    if stream_resolver is not None
+                    else resolve_public_youtube_audio_stream(item_id, prefer_aac=True)
+                ),
                 range_header=request.headers.get("range"),
                 method=request.method,
                 client_factory=stream_client_factory,

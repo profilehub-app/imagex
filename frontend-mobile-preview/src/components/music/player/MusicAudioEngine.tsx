@@ -894,8 +894,9 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         const nextEntry = userQueue[0] || contextQueue[0] || null;
         const remainingSec = dur > 0 ? Math.max(0, dur - cur) : Infinity;
 
-        // T-15s Pre-Resolution of Next Track (§4.2)
+        // T-15s Pre-Resolution of Next Track (§4.2) — skipped in offline localOnly mode
         if (
+          !localOnly &&
           nextEntry &&
           remainingSec <= PRE_RESOLVE_LEAD_SECONDS &&
           preResolvedNextIdRef.current !== nextEntry.entry_id
@@ -905,7 +906,9 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         }
 
         // Pre-buffer Standby Deck for Gapless / Dual-Deck Crossfade
+        // Disabled on iOS WebKit: lock-screen play() on an untouched secondary <audio> throws NotAllowedError.
         if (
+          !isIosWebKit() &&
           nextEntry &&
           (gaplessEnabled || crossfadeSeconds > 0) &&
           shouldStartPreloadDeckB(remainingSec, crossfadeSeconds) &&
@@ -914,8 +917,9 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           void preloadNextOnStandby(nextEntry);
         }
 
-        // Evaluate Dual-Deck Crossfade trigger
+        // Evaluate Dual-Deck Crossfade trigger (skipped on iOS WebKit for lock-screen continuity)
         if (
+          !isIosWebKit() &&
           nextEntry &&
           crossfadingEntryIdRef.current !== nextEntry.entry_id &&
           standbyStateRef.current?.entryId === nextEntry.entry_id
@@ -1001,6 +1005,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         // Gapless handoff when standby deck is already buffered & ready (skip if sleep end_of_item or repeat=one)
         const nextEntry = userQueue[0] || contextQueue[0] || null;
         if (
+          !isIosWebKit() &&
           gaplessEnabled &&
           repeat !== 'one' &&
           sleepTimerMode !== 'end_of_item' &&

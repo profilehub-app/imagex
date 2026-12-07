@@ -229,6 +229,7 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
           const prevHydrated = get().hydrated;
           const prevEnabled = get().enabled;
           const status = await backendApi.fetchContentSafetyStatus(controller.signal);
+          (globalThis as any).__imagexSafetyRetryCount = 0;
           applyStatusPayload(status);
           if (status.enabled) {
             await runSafeModeTeardown({ skipBackendResync: !prevHydrated && !prevEnabled });
@@ -236,8 +237,17 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
             await get().loadOverrides();
           }
         } catch (error) {
-          const unavailable = error instanceof TypeError || controller.signal.aborted
-            || (error instanceof ContentSafetyApiError && [502, 503, 504].includes(error.status));
+          const isExplicitDenied =
+            error instanceof ContentSafetyApiError && (error.status === 401 || error.status === 403);
+          const unavailable =
+            !isExplicitDenied &&
+            (error instanceof TypeError ||
+              error instanceof SyntaxError ||
+              controller.signal.aborted ||
+              (typeof error === 'object' && error !== null && (error as { name?: string }).name === 'AbortError') ||
+              (error instanceof ContentSafetyApiError &&
+                (error.status >= 500 || error.status === 404 || error.status === 408)) ||
+              (error instanceof Error && /Invalid content safety status/i.test(error.message)));
           if (!unavailable) rememberOfflineAuthorization(false);
           // Fail closed when status endpoint is unreachable at startup or on refresh
           (globalThis as any).__imagexSafeModeLocked = true;
@@ -250,10 +260,15 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
             overrides: createEmptyOverrides(),
             learnedDomains: {},
           });
-          if (typeof window !== 'undefined' && typeof EventSource !== 'undefined') {
+          const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+          if (isOnline && typeof window !== 'undefined' && typeof EventSource !== 'undefined') {
+            const retryCount = ((globalThis as any).__imagexSafetyRetryCount || 0) + 1;
+            (globalThis as any).__imagexSafetyRetryCount = retryCount;
+            const delayMs = retryCount <= 1 ? 1500 : retryCount === 2 ? 5000 : retryCount === 3 ? 15000 : 30000;
             const retryTimer = window.setTimeout(() => {
+              if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
               void get().hydrate(true);
-            }, 1500);
+            }, delayMs);
             (retryTimer as any)?.unref?.();
           }
         } finally {
