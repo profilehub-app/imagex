@@ -21,6 +21,7 @@ import {
   getCatalogSongActions,
   downloadCatalogAudio,
 } from './musicCatalogApi';
+import { cacheRemoteCoverBlob } from './musicCoverBlobCache';
 import { putEntityAlias } from './musicOfflineDb';
 
 export interface ResolvedPlaybackTarget {
@@ -166,31 +167,43 @@ export async function saveDiscoveredSongOffline(
   const recordingId = opts.existingRecordingId || `rec:${song.ref.provider}:${song.ref.id}`;
   const blobKey = `blob:${digest}`;
 
-  const recording: MusicRecording = existing ?? {
-    recording_id: recordingId,
-    track_id: null,
-    title: song.title,
-    version_tag: song.version_tag,
-    recording_type: 'unknown',
-    track_artists: song.artists.map((a) => a.name),
-    featuring_artists: song.featuring.map((a) => a.name),
-    duration_ms: song.duration_ms,
-    recording_year: null,
-    isrc: null,
-    source_ref: {
-      provider: song.ref.provider,
-      external_id: song.ref.id,
-      source_url: null,
-    },
-    manual_override_fields: [],
-  };
+  const coverUrl = existing?.cover_url || song.art?.path || null;
+  const recording: MusicRecording = existing
+    ? (existing.cover_url || !coverUrl ? existing : { ...existing, cover_url: coverUrl })
+    : {
+        recording_id: recordingId,
+        track_id: null,
+        title: song.title,
+        version_tag: song.version_tag,
+        recording_type: 'unknown',
+        track_artists: song.artists.map((a) => a.name),
+        featuring_artists: song.featuring.map((a) => a.name),
+        duration_ms: song.duration_ms,
+        recording_year: null,
+        isrc: null,
+        source_ref: {
+          provider: song.ref.provider,
+          external_id: song.ref.id,
+          source_url: null,
+        },
+        cover_url: coverUrl,
+        manual_override_fields: [],
+      };
+
+  let resolvedCoverKey = opts.coverKey ?? null;
+  if (!resolvedCoverKey && song.art?.path && song.art.path.startsWith('/api/music/') && !song.art.path.startsWith('//')) {
+    const cachedCover = await cacheRemoteCoverBlob(song.art.path, `track-cover:${recordingId}`, {
+      signal: opts.signal,
+    }).catch(() => null);
+    if (cachedCover?.coverKey) resolvedCoverKey = cachedCover.coverKey;
+  }
 
   const indexRecord: OfflineIndexRecord = {
     recording_id: recordingId,
     release_id: opts.releaseId ?? (song.album ? song.album.id : null),
     quality_profile: effectiveQuality,
     blob_key: blobKey,
-    cover_blob_key: opts.coverKey ?? null,
+    cover_blob_key: resolvedCoverKey,
     telemetry,
     saved_at: Date.now(),
     byte_size: audioBlobData.size,

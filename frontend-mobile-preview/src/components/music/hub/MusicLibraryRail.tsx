@@ -25,7 +25,10 @@ import { useAppStore } from '../../../store/useAppStore';
 import { useMusicStore } from '../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
 import { translations } from '../../../i18n/translations';
-import { getCoverUrl } from '../../../services/musicApi';
+import {
+  resolvePlaylistCoverCandidates,
+  resolveReleaseCoverCandidates,
+} from '../../../services/musicCoverArt';
 import { MusicCoverMosaic } from './parts/MusicCoverMosaic';
 
 export interface MusicLibraryRailProps {
@@ -54,7 +57,10 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
   const recordings = useMusicStore((s) => s.recordings);
   const pinnedItems = useMusicStore((s) => s.pinnedItems);
   const playlistFolders = useMusicStore((s) => s.playlistFolders);
-  const offlineCount = useMusicStore((s) => Object.keys(s.offlineIndex).length);
+  const offlineIndex = useMusicStore((s) => s.offlineIndex);
+  const offlineCount = Object.keys(offlineIndex).length;
+  const savedAlbums = useMusicStore((s) => s.savedAlbums);
+  const listeningHistory = useMusicStore((s) => s.listeningHistory);
   const podcastSubsCount = useMusicStore((s) => Object.keys(s.podcastSubscriptions).length);
   const podcastEpisodesCount = useMusicStore((s) => Object.keys(s.podcastEpisodes).length);
 
@@ -337,25 +343,13 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
 
         {/* User Playlists */}
         {filteredPlaylists.map((pl) => {
-          const plCovers: string[] = [];
-          if (pl.cover_url) {
-            plCovers.push(pl.cover_url);
-          } else {
-            for (const ent of pl.entries) {
-              const rec = recordings[ent.recording_id];
-              if (rec?.cover_url) {
-                plCovers.push(rec.cover_url);
-              } else {
-                const rel =
-                  (ent.release_id ? releases[ent.release_id] : undefined) ||
-                  Object.values(releases).find((r) =>
-                    r.tracks.some((tr) => tr.recording_id === ent.recording_id),
-                  );
-                if (rel?.cover_art?.cover_id) plCovers.push(getCoverUrl(rel.cover_art.cover_id));
-              }
-              if (plCovers.length >= 4) break;
-            }
-          }
+          const plCovers = resolvePlaylistCoverCandidates(pl, {
+            recordings,
+            releases,
+            offlineIndex,
+            savedAlbums,
+            listeningHistory,
+          });
           return (
             <button
               key={pl.playlist_id}
@@ -396,7 +390,14 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
         })}
 
         {/* Local Releases */}
-        {filteredReleases.map((rel) => (
+        {filteredReleases.map((rel) => {
+          const relCovers = resolveReleaseCoverCandidates(rel, {
+            savedAlbums,
+            recordings,
+            offlineIndex,
+            listeningHistory,
+          });
+          return (
           <button
             key={rel.release_id}
             type="button"
@@ -408,9 +409,9 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
                 : 'hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
             }`}
           >
-            {rel.cover_art?.cover_id ? (
+            {relCovers.length > 0 ? (
               <MusicCoverMosaic
-                covers={[getCoverUrl(rel.cover_art.cover_id)]}
+                covers={relCovers}
                 alt={rel.album_title}
                 sizeClass="w-11 h-11"
                 roundedClass="rounded-lg"
@@ -432,7 +433,8 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
               </div>
             )}
           </button>
-        ))}
+          );
+        })}
       </div>
 
       {/* Footer: Import & Preferences */}

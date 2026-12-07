@@ -19,6 +19,14 @@ import type {
   OfflineIndexRecord,
 } from '../types/musicLab';
 import { getCoverUrl } from './musicApi';
+import {
+  findReleaseForRecording,
+  pickArtworkFromCandidates,
+  resolvePlaylistCoverCandidates,
+  resolveRecordingCoverCandidates,
+  resolveReleaseCoverCandidates,
+  toIdbCoverUri,
+} from './musicCoverArt';
 
 export interface MusicHomeInput {
   locale: 'pt-BR' | 'en-US';
@@ -58,17 +66,18 @@ function resolvePlaylistCoverUrl(
   recordings: Record<string, MusicRecording>,
   releases: Record<string, MusicReleaseEdition>,
   offlineIndex: Record<string, OfflineIndexRecord>,
+  savedAlbums?: SavedAlbumRecord[],
+  listeningHistory?: ListeningHistoryRecord[],
 ): string | null {
-  if (pl.cover_url) return pl.cover_url;
-  for (const ent of pl.entries) {
-    const rec = recordings[ent.recording_id];
-    if (rec?.cover_url) return rec.cover_url;
-    const rel =
-      (ent.release_id ? releases[ent.release_id] : undefined) ||
-      resolveReleaseForRecording(ent.recording_id, releases, offlineIndex[ent.recording_id]);
-    if (rel?.cover_art?.cover_id) return getCoverUrl(rel.cover_art.cover_id);
-  }
-  return null;
+  return (
+    resolvePlaylistCoverCandidates(pl, {
+      recordings,
+      releases,
+      offlineIndex,
+      savedAlbums,
+      listeningHistory,
+    })[0] ?? null
+  );
 }
 
 function localSongFromHistory(
@@ -76,35 +85,57 @@ function localSongFromHistory(
   offlineIndex: Record<string, OfflineIndexRecord>,
   recordings: Record<string, MusicRecording>,
   releases: Record<string, MusicReleaseEdition>,
+  savedAlbums?: SavedAlbumRecord[],
+  listeningHistory?: ListeningHistoryRecord[],
 ): Song {
   const recId = rec.recording_id || rec.entity_key;
-  const isOffline = Boolean(rec.recording_id && offlineIndex[rec.recording_id]);
+  const off = rec.recording_id ? offlineIndex[rec.recording_id] : offlineIndex[recId];
+  const isOffline = Boolean(off);
   let art = rec.art;
   if (!art) {
     const localRec = recordings[recId];
-    const normArtist = (rec.artist_display || '').trim().toLowerCase();
-    const rel =
-      (rec.release_id ? releases[rec.release_id] : undefined) ||
-      resolveReleaseForRecording(recId, releases, offlineIndex[recId]) ||
-      (normArtist
+    const rel = findReleaseForRecording(recId, releases, off, rec.release_id);
+    if (localRec) {
+      art = pickArtworkFromCandidates(
+        resolveRecordingCoverCandidates(localRec, {
+          release: rel,
+          offline: off,
+          savedAlbums,
+          listeningHistory,
+        }),
+        rel?.cover_art ?? undefined,
+      );
+    }
+    if (!art && rel) {
+      art = pickArtworkFromCandidates(
+        resolveReleaseCoverCandidates(rel, {
+          savedAlbums,
+          recordings,
+          offlineIndex,
+          listeningHistory,
+        }),
+        rel.cover_art ?? undefined,
+      );
+    }
+    if (!art && rec.cover_blob_key) {
+      const idbUri = toIdbCoverUri(rec.cover_blob_key);
+      if (idbUri) art = pickArtworkFromCandidates([idbUri]);
+    }
+    if (!art) {
+      const normArtist = (rec.artist_display || '').trim().toLowerCase();
+      const artistRel = normArtist
         ? Object.values(releases).find(
             (r) => r.cover_art?.cover_id && r.album_artist.trim().toLowerCase() === normArtist,
           )
-        : undefined);
-    if (rel?.cover_art?.cover_id) {
-      art = {
-        path: getCoverUrl(rel.cover_art.cover_id),
-        role: 'cover',
-        width: rel.cover_art.width,
-        height: rel.cover_art.height,
-      };
-    } else if (localRec?.cover_url) {
-      art = {
-        path: localRec.cover_url,
-        role: 'cover',
-        width: 544,
-        height: 544,
-      };
+        : undefined;
+      if (artistRel?.cover_art?.cover_id) {
+        art = {
+          path: getCoverUrl(artistRel.cover_art.cover_id),
+          role: 'cover',
+          width: artistRel.cover_art.width,
+          height: artistRel.cover_art.height,
+        };
+      }
     }
   }
   return {
@@ -129,32 +160,27 @@ function resolveReleaseForRecording(
   releases: Record<string, MusicReleaseEdition>,
   offline?: OfflineIndexRecord,
 ): MusicReleaseEdition | undefined {
-  if (offline?.release_id && releases[offline.release_id]) return releases[offline.release_id];
-  return Object.values(releases).find((r) =>
-    r.tracks.some((tr) => tr.recording_id === recordingId),
-  );
+  return findReleaseForRecording(recordingId, releases, offline);
 }
 
 export function localSongFromRecording(
   rec: MusicRecording,
   rel: MusicReleaseEdition | undefined,
   offline: OfflineIndexRecord | undefined,
+  extra?: {
+    savedAlbums?: Record<string, SavedAlbumRecord> | SavedAlbumRecord[];
+    listeningHistory?: ListeningHistoryRecord[];
+  },
 ): Song {
-  const coverArt = rel?.cover_art
-    ? {
-        path: getCoverUrl(rel.cover_art.cover_id),
-        role: 'cover' as const,
-        width: rel.cover_art.width,
-        height: rel.cover_art.height,
-      }
-    : rec.cover_url
-      ? {
-          path: rec.cover_url,
-          role: 'cover' as const,
-          width: 544,
-          height: 544,
-        }
-      : null;
+  const coverArt = pickArtworkFromCandidates(
+    resolveRecordingCoverCandidates(rec, {
+      release: rel,
+      offline,
+      savedAlbums: extra?.savedAlbums,
+      listeningHistory: extra?.listeningHistory,
+    }),
+    rel?.cover_art ?? undefined,
+  );
   const ytId =
     rec.source_ref?.provider === 'youtube' && rec.source_ref.external_id
       ? rec.source_ref.external_id
@@ -304,13 +330,21 @@ export function buildQuickAccessShortcuts(input: MusicHomeInput): HomeShortcutCa
     const k = `playlist:${pl.playlist_id}`;
     if (seen.has(k)) continue;
     seen.add(k);
-    const plCover = resolvePlaylistCoverUrl(pl, input.recordings, input.releases, input.offlineIndex);
+    const plCover = resolvePlaylistCoverUrl(
+      pl,
+      input.recordings,
+      input.releases,
+      input.offlineIndex,
+      input.savedAlbums,
+      input.listeningHistory,
+    );
     shortcuts.push({
       id: `shortcut:${k}`,
       kind: 'playlist',
       title: pl.name,
       subtitle: `${pl.entries.length}`,
       coverUrl: plCover,
+      fallbackCoverUrl: toIdbCoverUri(pl.cover_blob_key),
       coverBlobKey: pl.cover_blob_key,
       entityId: pl.playlist_id,
       scope: 'device',
@@ -322,13 +356,19 @@ export function buildQuickAccessShortcuts(input: MusicHomeInput): HomeShortcutCa
     const k = `album:${rel.release_id}`;
     if (seen.has(k)) continue;
     seen.add(k);
+    const relCovers = resolveReleaseCoverCandidates(rel, {
+      savedAlbums: input.savedAlbums,
+      recordings: input.recordings,
+      offlineIndex: input.offlineIndex,
+      listeningHistory: input.listeningHistory,
+    });
     shortcuts.push({
       id: `shortcut:${k}`,
       kind: 'album',
       title: rel.album_title,
       subtitle: rel.album_artist,
-      coverUrl: rel.cover_art ? getCoverUrl(rel.cover_art.cover_id) : savedArtwork.get(rel.release_id) ?? null,
-      fallbackCoverUrl: rel.cover_art ? savedArtwork.get(rel.release_id) ?? null : null,
+      coverUrl: relCovers[0] ?? savedArtwork.get(rel.release_id) ?? null,
+      fallbackCoverUrl: relCovers[1] ?? (relCovers[0] ? savedArtwork.get(rel.release_id) ?? null : null),
       coverBlobKey: null,
       entityId: rel.release_id,
       scope: 'device',
@@ -351,7 +391,8 @@ export function buildQuickAccessShortcuts(input: MusicHomeInput): HomeShortcutCa
       kind: 'album',
       title: alb.title,
       subtitle: alb.artist_display,
-      coverUrl: alb.art?.path ?? null,
+      coverUrl: alb.art?.path ?? toIdbCoverUri(alb.cover_blob_key),
+      fallbackCoverUrl: toIdbCoverUri(alb.cover_blob_key),
       coverBlobKey: alb.cover_blob_key,
       entityId,
       scope: remoteRef ? 'remote' : 'device',
@@ -378,7 +419,16 @@ export function composeMusicHome(input: MusicHomeInput): ComposedMusicHome {
       id: 'local_continue_listening',
       title: isPt ? 'Continuar ouvindo' : 'Continue listening',
       eyebrow: isPt ? 'RETOMAR' : 'RESUME',
-      items: incomplete.map((h) => localSongFromHistory(h, input.offlineIndex, input.recordings, input.releases)),
+      items: incomplete.map((h) =>
+        localSongFromHistory(
+          h,
+          input.offlineIndex,
+          input.recordings,
+          input.releases,
+          input.savedAlbums,
+          input.listeningHistory,
+        ),
+      ),
       has_more: false,
     });
   }
@@ -389,31 +439,40 @@ export function composeMusicHome(input: MusicHomeInput): ComposedMusicHome {
     const offlineItems: Array<Song | Album> = [];
     const addedReleases = new Set<string>();
     for (const off of offlineRecords) {
-      if (off.release_id && input.releases[off.release_id] && !addedReleases.has(off.release_id)) {
-        const rel = input.releases[off.release_id];
-        addedReleases.add(off.release_id);
+      const matchedRel = off.release_id
+        ? (input.releases[off.release_id] ?? input.releases[`catalog:youtube_music:${off.release_id}`])
+        : undefined;
+      if (matchedRel && !addedReleases.has(matchedRel.release_id)) {
+        addedReleases.add(matchedRel.release_id);
+        const albumArt = pickArtworkFromCandidates(
+          resolveReleaseCoverCandidates(matchedRel, {
+            savedAlbums: input.savedAlbums,
+            recordings: input.recordings,
+            offlineIndex: input.offlineIndex,
+            listeningHistory: input.listeningHistory,
+          }),
+          matchedRel.cover_art ?? undefined,
+        );
         offlineItems.push({
-          ref: { provider: 'device', kind: 'album', id: rel.release_id },
-          title: rel.album_title,
-          art: rel.cover_art
-            ? {
-                path: getCoverUrl(rel.cover_art.cover_id),
-                role: 'cover',
-                width: rel.cover_art.width,
-                height: rel.cover_art.height,
-              }
-            : null,
-          artists: [{ name: rel.album_artist, artist: null }],
+          ref: { provider: 'device', kind: 'album', id: matchedRel.release_id },
+          title: matchedRel.album_title,
+          art: albumArt,
+          artists: [{ name: matchedRel.album_artist, artist: null }],
           release_type: 'album',
-          edition_label: rel.edition_label,
-          year: rel.release_year,
-          track_count: rel.total_tracks ?? rel.tracks.length,
+          edition_label: matchedRel.edition_label,
+          year: matchedRel.release_year,
+          track_count: matchedRel.total_tracks ?? matchedRel.tracks.length,
           explicit: null,
         });
       } else if (input.recordings[off.recording_id]) {
         const recording = input.recordings[off.recording_id];
         const release = resolveReleaseForRecording(off.recording_id, input.releases, off);
-        offlineItems.push(localSongFromRecording(recording, release, off));
+        offlineItems.push(
+          localSongFromRecording(recording, release, off, {
+            savedAlbums: input.savedAlbums,
+            listeningHistory: input.listeningHistory,
+          }),
+        );
       }
       if (offlineItems.length >= localShelfLimit) break;
     }
@@ -431,7 +490,14 @@ export function composeMusicHome(input: MusicHomeInput): ComposedMusicHome {
   // 3. Your Playlists
   if (input.playlists.length > 0) {
     const plItems: Playlist[] = input.playlists.slice(0, localShelfLimit).map((pl) => {
-      const cover = resolvePlaylistCoverUrl(pl, input.recordings, input.releases, input.offlineIndex);
+      const cover = resolvePlaylistCoverUrl(
+        pl,
+        input.recordings,
+        input.releases,
+        input.offlineIndex,
+        input.savedAlbums,
+        input.listeningHistory,
+      );
       return {
         ref: { provider: 'device', kind: 'playlist', id: pl.playlist_id },
         title: pl.name,

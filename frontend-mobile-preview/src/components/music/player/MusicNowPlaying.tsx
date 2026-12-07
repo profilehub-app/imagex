@@ -33,6 +33,7 @@ import { useMusicPlayerStore, withFreshEntryId } from '../../../store/useMusicPl
 import { useMusicStore } from '../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
 import { translations } from '../../../i18n/translations';
+import { toIdbCoverUri } from '../../../services/musicCoverArt';
 import { getCatalogRadio } from '../../../services/musicCatalogApi';
 import { MusicTransport } from './MusicTransport';
 import { MusicQueue } from './MusicQueue';
@@ -340,6 +341,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
               <div className="w-11 h-11 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
                 <MusicSafeImage
                   src={currentEntry.art?.path ? currentEntry.art.path : null}
+                  fallbackSrc={toIdbCoverUri(currentEntry.cover_blob_key)}
                   alt={displayTitle}
                   className="w-full h-full object-cover"
                   fallback={(
@@ -386,6 +388,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
               >
                 <MusicSafeImage
                   src={currentEntry.art?.path ? currentEntry.art.path : null}
+                  fallbackSrc={toIdbCoverUri(currentEntry.cover_blob_key)}
                   alt={displayTitle}
                   className="w-full h-full object-cover"
                   fallback={(

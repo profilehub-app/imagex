@@ -18,7 +18,10 @@ import { useAppStore } from '../../../../store/useAppStore';
 import { useMusicPlayerStore } from '../../../../store/useMusicPlayerStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
 import { translations } from '../../../../i18n/translations';
-import { getCoverUrl } from '../../../../services/musicApi';
+import {
+  resolveReleaseCoverCandidates,
+  toIdbCoverUri,
+} from '../../../../services/musicCoverArt';
 
 export interface MusicContextPanelProps {
   onNavigate: (next: MusicRouteState) => void;
@@ -43,6 +46,9 @@ export const MusicContextPanel: React.FC<MusicContextPanelProps> = ({
   const recordings = useMusicStore((s) => s.recordings);
   const releases = useMusicStore((s) => s.releases);
   const likedTracks = useMusicStore((s) => s.likedTracks);
+  const offlineIndex = useMusicStore((s) => s.offlineIndex);
+  const savedAlbums = useMusicStore((s) => s.savedAlbums);
+  const listeningHistory = useMusicStore((s) => s.listeningHistory);
   const savedArtists = useMusicStore((s) => s.savedArtists);
   const toggleLike = useMusicStore((s) => s.toggleLike);
   const toggleFollowArtist = useMusicStore((s) => s.toggleFollowArtist);
@@ -137,6 +143,7 @@ export const MusicContextPanel: React.FC<MusicContextPanelProps> = ({
           <div className="w-full aspect-square rounded-xl overflow-hidden bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border,rgba(148,163,184,0.16))] flex items-center justify-center">
             <MusicSafeImage
               src={currentEntry.art?.path ? currentEntry.art.path : null}
+              fallbackSrc={toIdbCoverUri(currentEntry.cover_blob_key)}
               alt={currentEntry.title}
               className="w-full h-full object-cover"
               fallback={(
@@ -219,7 +226,14 @@ export const MusicContextPanel: React.FC<MusicContextPanelProps> = ({
 
             {artistReleases.length > 0 && (
               <div className="space-y-1.5 pt-1">
-                {artistReleases.map((rel) => (
+                {artistReleases.map((rel) => {
+                  const [primaryCover, fallbackCover] = resolveReleaseCoverCandidates(rel, {
+                    savedAlbums,
+                    recordings,
+                    offlineIndex,
+                    listeningHistory,
+                  });
+                  return (
                   <button
                     key={rel.release_id}
                     type="button"
@@ -228,7 +242,8 @@ export const MusicContextPanel: React.FC<MusicContextPanelProps> = ({
                   >
                     <div className="w-8 h-8 rounded overflow-hidden bg-[var(--tl-bg,#0b0f19)] shrink-0 flex items-center justify-center">
                       <MusicSafeImage
-                        src={rel.cover_art?.cover_id ? getCoverUrl(rel.cover_art.cover_id) : null}
+                        src={primaryCover ?? null}
+                        fallbackSrc={fallbackCover ?? null}
                         alt={rel.album_title}
                         className="w-full h-full object-cover"
                         fallback={(
@@ -247,7 +262,8 @@ export const MusicContextPanel: React.FC<MusicContextPanelProps> = ({
                       )}
                     </div>
                   </button>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
@@ -299,6 +315,7 @@ export const MusicContextPanel: React.FC<MusicContextPanelProps> = ({
               <div className="w-11 h-11 rounded-lg overflow-hidden bg-[var(--tl-bg,#0b0f19)] shrink-0 flex items-center justify-center">
                 <MusicSafeImage
                   src={nextUp.art?.path ? nextUp.art.path : null}
+                  fallbackSrc={toIdbCoverUri(nextUp.cover_blob_key)}
                   alt={nextUp.title}
                   className="w-full h-full object-cover"
                   fallback={(

@@ -9,6 +9,7 @@
 import React from 'react';
 import { Heart, Play } from 'lucide-react';
 import type { HomeShortcutCard } from '../../../../services/musicHome';
+import { dedupeCoverCandidates, toIdbCoverUri } from '../../../../services/musicCoverArt';
 import { MusicCoverMosaic } from './MusicCoverMosaic';
 
 export interface MusicQuickAccessGridProps {
@@ -52,7 +53,11 @@ export const MusicQuickAccessGrid: React.FC<MusicQuickAccessGridProps> = ({
             ) : (
               <div className="w-[52px] sm:w-14 h-full shrink-0">
                 <MusicCoverMosaic
-                  covers={[card.coverUrl, card.fallbackCoverUrl].filter((url): url is string => Boolean(url))}
+                  covers={dedupeCoverCandidates([
+                    card.coverUrl,
+                    card.fallbackCoverUrl,
+                    toIdbCoverUri(card.coverBlobKey),
+                  ])}
                   alt=""
                   sizeClass="w-full h-full"
                   roundedClass="rounded-none"

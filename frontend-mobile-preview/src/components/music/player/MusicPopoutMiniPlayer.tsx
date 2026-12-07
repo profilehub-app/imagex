@@ -26,6 +26,7 @@ import { useMusicPlayerStore } from '../../../store/useMusicPlayerStore';
 import { useMusicStore } from '../../../store/useMusicStore';
 import { translations } from '../../../i18n/translations';
 import { registerMusicSafetyCleanup } from '../../../services/musicSafetySession';
+import { toIdbCoverUri } from '../../../services/musicCoverArt';
 import { getPlaybackTimeSec, subscribePlaybackTime } from './MusicAudioEngine';
 
 interface DocumentPictureInPictureApi {
@@ -193,6 +194,7 @@ export const MusicPopoutMiniPlayer: React.FC = () => {
         <div className="w-14 h-14 rounded-xl overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
           <MusicSafeImage
             src={currentEntry.art?.path ? currentEntry.art.path : null}
+            fallbackSrc={toIdbCoverUri(currentEntry.cover_blob_key)}
             alt={currentEntry.title}
             className="w-full h-full object-cover"
             fallback={(

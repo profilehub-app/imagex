@@ -17,7 +17,12 @@ import { useMusicPlayerStore } from '../../../../store/useMusicPlayerStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
 import { translations } from '../../../../i18n/translations';
 import { getCatalogArtist, MusicCatalogApiError } from '../../../../services/musicCatalogApi';
-import { getCoverUrl } from '../../../../services/musicApi';
+import {
+  findReleaseForRecording,
+  pickArtworkFromCandidates,
+  resolveRecordingCoverCandidates,
+  resolveReleaseCoverCandidates,
+} from '../../../../services/musicCoverArt';
 import { MusicHero } from '../parts/MusicHero';
 import { MusicActionButton, MusicPlayButton } from '../parts/MusicActionButton';
 import { MusicActionMenu, MusicActionMenuItem } from '../parts/MusicActionMenu';
@@ -61,6 +66,8 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
   const releases = useMusicStore((s) => s.releases);
   const likedTracks = useMusicStore((s) => s.likedTracks);
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
+  const savedAlbums = useMusicStore((s) => s.savedAlbums);
+  const listeningHistory = useMusicStore((s) => s.listeningHistory);
   const savedArtists = useMusicStore((s) => s.savedArtists);
   const currentRecordingId = useMusicStore((s) => s.currentRecordingId);
   const isPlaying = useMusicStore((s) => s.isPlaying);
@@ -117,14 +124,15 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
       .map((rel) => ({
         ref: { provider: 'device', kind: 'album' as const, id: rel.release_id },
         title: rel.album_title,
-        art: rel.cover_art
-          ? {
-              path: getCoverUrl(rel.cover_art.cover_id),
-              role: 'cover' as const,
-              width: rel.cover_art.width,
-              height: rel.cover_art.height,
-            }
-          : null,
+        art: pickArtworkFromCandidates(
+          resolveReleaseCoverCandidates(rel, {
+            savedAlbums,
+            recordings,
+            offlineIndex,
+            listeningHistory,
+          }),
+          rel.cover_art ?? undefined,
+        ),
         artists: [{ name: rel.album_artist, artist: null }],
         release_type: 'album' as const,
         edition_label: rel.edition_label,
@@ -132,7 +140,7 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
         track_count: rel.total_tracks ?? rel.tracks.length,
         explicit: null,
       }));
-  }, [releases, artistNameLow]);
+  }, [releases, savedAlbums, recordings, offlineIndex, listeningHistory, artistNameLow]);
 
   const likedByArtistCount = useMemo(() => {
     return Object.keys(likedTracks).filter((recId) => {
@@ -146,22 +154,34 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
     return Object.values(recordings)
       .filter((r) => r.track_artists.some((a) => a.toLowerCase() === artistNameLow))
       .slice(0, 10)
-      .map((r) => ({
-        ref: { provider: 'device', kind: 'song', id: r.recording_id },
-        title: r.title,
-        art: null,
-        artists: r.track_artists.map((name) => ({ name, artist: null })),
-        featuring: r.featuring_artists.map((name) => ({ name, artist: null })),
-        version_tag: r.version_tag,
-        album: null,
-        duration_ms: r.duration_ms,
-        explicit: null,
-        available: true,
-        can_stream: true,
-        can_save_offline: !offlineIndex[r.recording_id],
-        can_export: Boolean(r.track_id),
-      }));
-  }, [remoteDetail, recordings, artistNameLow, offlineIndex]);
+      .map((r) => {
+        const off = offlineIndex[r.recording_id];
+        const rel = findReleaseForRecording(r.recording_id, releases, off);
+        return {
+          ref: { provider: 'device', kind: 'song', id: r.recording_id },
+          title: r.title,
+          art: pickArtworkFromCandidates(
+            resolveRecordingCoverCandidates(r, {
+              release: rel,
+              offline: off,
+              savedAlbums,
+              listeningHistory,
+            }),
+            rel?.cover_art ?? undefined,
+          ),
+          artists: r.track_artists.map((name) => ({ name, artist: null })),
+          featuring: r.featuring_artists.map((name) => ({ name, artist: null })),
+          version_tag: r.version_tag,
+          album: rel ? { provider: 'device', kind: 'album', id: rel.release_id } : null,
+          duration_ms: r.duration_ms,
+          explicit: null,
+          available: true,
+          can_stream: true,
+          can_save_offline: !off,
+          can_export: Boolean(r.track_id),
+        };
+      });
+  }, [remoteDetail, recordings, releases, savedAlbums, listeningHistory, artistNameLow, offlineIndex]);
 
   const topRows = useMemo<TrackListRow[]>(
     () =>

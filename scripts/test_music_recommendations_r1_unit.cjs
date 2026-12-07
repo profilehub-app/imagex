@@ -28,6 +28,16 @@ new Function('exports', 'module', compiled)(mod.exports, mod);
 
 const { buildTasteAffinity, rankMusicRecommendations } = mod.exports;
 
+const coverArtSrc = fs.readFileSync(path.join(root, 'frontend-mobile-preview/src/services/musicCoverArt.ts'), 'utf8');
+const coverArtCompiled = ts.transpileModule(coverArtSrc, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText;
+const coverArtModule = { exports: {} };
+new Function('exports', 'require', coverArtCompiled)(coverArtModule.exports, (id) => {
+  if (id === './musicApi') return { getCoverUrl: (coverId) => `/api/music/metadata/covers/${coverId}` };
+  throw new Error(`Unexpected dependency ${id}`);
+});
+
 const homeSrc = fs.readFileSync(path.join(root, 'frontend-mobile-preview/src/services/musicHome.ts'), 'utf8');
 const homeCompiled = ts.transpileModule(homeSrc, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
@@ -36,6 +46,7 @@ const homeModule = { exports: {} };
 new Function('exports', 'require', homeCompiled)(homeModule.exports, (id) => {
   if (id === '../types/musicCatalog') return { refKey: (ref) => `${ref.provider}:${ref.kind}:${ref.id}` };
   if (id === './musicApi') return { getCoverUrl: (coverId) => `/api/music/metadata/covers/${coverId}` };
+  if (id === './musicCoverArt') return coverArtModule.exports;
   throw new Error(`Unexpected dependency ${id}`);
 });
 const { localSongFromRecording, selectMusicRediscovery } = homeModule.exports;

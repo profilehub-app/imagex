@@ -15,6 +15,7 @@ import { useContentSafetyStore } from '../../../store/useContentSafetyStore';
 import { useMusicPlayerStore } from '../../../store/useMusicPlayerStore';
 import { useMusicStore } from '../../../store/useMusicStore';
 import { translations } from '../../../i18n/translations';
+import { toIdbCoverUri } from '../../../services/musicCoverArt';
 import { getPlaybackTimeSec } from './MusicAudioEngine';
 
 export const MusicDriveMode: React.FC = () => {
@@ -105,6 +106,7 @@ export const MusicDriveMode: React.FC = () => {
         <div className="w-28 h-28 mx-auto rounded-2xl overflow-hidden bg-slate-900 border border-white/15 flex items-center justify-center">
           <MusicSafeImage
             src={currentEntry.art?.path ? currentEntry.art.path : null}
+            fallbackSrc={toIdbCoverUri(currentEntry.cover_blob_key)}
             alt={currentEntry.title}
             className="w-full h-full object-cover"
             fallback={(

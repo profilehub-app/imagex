@@ -1,8 +1,16 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { Disc3, Headphones, Music, User } from 'lucide-react';
+import { isIdbCoverUri } from '../../../../services/musicCoverArt';
+import {
+  getCachedResolvedCoverUrl,
+  getCoverBlobCacheVersion,
+  resolveCoverUri,
+  subscribeCoverBlobCache,
+} from '../../../../services/musicCoverBlobCache';
 
 export interface MusicSafeImageProps extends Omit<React.ImgHTMLAttributes<HTMLImageElement>, 'src'> {
   src?: string | null;
+  fallbackSrc?: string | null;
   fallback?: React.ReactNode;
   fallbackKind?: 'music' | 'user' | 'podcast' | 'disc' | 'none';
   fallbackClassName?: string;
@@ -12,14 +20,15 @@ export interface MusicSafeImageProps extends Omit<React.ImgHTMLAttributes<HTMLIm
 /**
  * Resilient media image for the Music Hub & Player (AGENTS.md §7).
  * Guarantees zero broken-image icons (naturalWidth === 0) by falling back cleanly
- * on missing/failed URLs and resetting error state whenever `src` changes.
+ * on missing/failed URLs, resolving `idb-cover:*` offline blobs, and resetting state on `src` change.
  */
 export const MusicSafeImage: React.FC<MusicSafeImageProps> = (props) => (
-  <MusicImageSource key={props.src ?? ''} {...props} />
+  <MusicImageSource key={`${props.src ?? ''}::${props.fallbackSrc ?? ''}`} {...props} />
 );
 
 const MusicImageSource: React.FC<MusicSafeImageProps> = ({
   src,
+  fallbackSrc,
   alt = '',
   className = '',
   fallbackKind = 'music',
@@ -29,9 +38,57 @@ const MusicImageSource: React.FC<MusicSafeImageProps> = ({
   onError,
   ...rest
 }) => {
-  const [failed, setFailed] = useState(false);
+  const cacheVersion = useSyncExternalStore(
+    subscribeCoverBlobCache,
+    getCoverBlobCacheVersion,
+    getCoverBlobCacheVersion,
+  );
+  const [primaryFailed, setPrimaryFailed] = useState(false);
+  const [fallbackFailed, setFallbackFailed] = useState(false);
 
-  if (!src || failed) {
+  const activeRawSrc = !primaryFailed && src ? src : !fallbackFailed ? (fallbackSrc ?? null) : null;
+  const usingFallback = Boolean(activeRawSrc && activeRawSrc === fallbackSrc && (primaryFailed || !src));
+
+  const [resolvedUrl, setResolvedUrl] = useState<string | null>(() => {
+    if (!activeRawSrc) return null;
+    if (!isIdbCoverUri(activeRawSrc)) return activeRawSrc;
+    return getCachedResolvedCoverUrl(activeRawSrc) ?? null;
+  });
+
+  useEffect(() => {
+    if (!activeRawSrc) {
+      setResolvedUrl(null);
+      return;
+    }
+    if (!isIdbCoverUri(activeRawSrc)) {
+      setResolvedUrl(activeRawSrc);
+      return;
+    }
+    const hit = getCachedResolvedCoverUrl(activeRawSrc);
+    if (hit) {
+      setResolvedUrl(hit);
+      return;
+    }
+    let cancelled = false;
+    setResolvedUrl(null);
+    void resolveCoverUri(activeRawSrc).then((blobUrl) => {
+      if (cancelled) return;
+      if (blobUrl) {
+        setResolvedUrl(blobUrl);
+      } else if (usingFallback) {
+        setFallbackFailed(true);
+      } else {
+        setPrimaryFailed(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRawSrc, usingFallback, cacheVersion]);
+
+  const allExhausted = (!src || primaryFailed) && (!fallbackSrc || fallbackFailed || fallbackSrc === src);
+
+  if (allExhausted || !resolvedUrl) {
     if (fallback !== undefined) return <>{fallback}</>;
     if (fallbackKind === 'none') return null;
     const Icon =
@@ -59,11 +116,15 @@ const MusicImageSource: React.FC<MusicSafeImageProps> = ({
 
   return (
     <img
-      src={src}
+      src={resolvedUrl}
       alt={alt}
       className={className}
       onError={(e) => {
-        setFailed(true);
+        if (usingFallback || fallbackSrc === activeRawSrc) {
+          setFallbackFailed(true);
+        } else {
+          setPrimaryFailed(true);
+        }
         onError?.(e);
       }}
       {...rest}

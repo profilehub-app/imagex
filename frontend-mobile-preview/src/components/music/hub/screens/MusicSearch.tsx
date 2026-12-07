@@ -28,7 +28,13 @@ import { useMusicStore } from '../../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
 import { translations } from '../../../../i18n/translations';
 import { MusicCatalogApiError, searchCatalogAggregated } from '../../../../services/musicCatalogApi';
-import { getCoverUrl } from '../../../../services/musicApi';
+import {
+  findReleaseForRecording,
+  pickArtworkFromCandidates,
+  resolvePlaylistCoverCandidates,
+  resolveRecordingCoverCandidates,
+  resolveReleaseCoverCandidates,
+} from '../../../../services/musicCoverArt';
 import { findLyricsMatchSnippet } from '../../../../services/musicLyricsService';
 import { MusicSearchBar } from '../MusicSearchBar';
 import { MusicCategoryCardGrid } from '../parts/MusicCategoryCardGrid';
@@ -71,6 +77,8 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
   const playlists = useMusicStore((s) => s.playlists);
   const likedTracks = useMusicStore((s) => s.likedTracks);
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
+  const savedAlbums = useMusicStore((s) => s.savedAlbums);
+  const listeningHistory = useMusicStore((s) => s.listeningHistory);
   const recentSearches = useMusicStore((s) => s.recentSearches);
   const savedArtists = useMusicStore((s) => s.savedArtists);
   const podcastShows = useMusicStore((s) => s.podcastShows);
@@ -110,9 +118,16 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
   const sampleCovers = useMemo(
     () =>
       Object.values(releases)
-        .filter((r) => r.cover_art?.cover_id)
-        .map((r) => getCoverUrl(r.cover_art!.cover_id)),
-    [releases],
+        .map((r) =>
+          resolveReleaseCoverCandidates(r, {
+            savedAlbums,
+            recordings,
+            offlineIndex,
+            listeningHistory,
+          })[0],
+        )
+        .filter((u): u is string => Boolean(u)),
+    [releases, savedAlbums, recordings, offlineIndex, listeningHistory],
   );
 
   // Lyrics snippet map for local cached tracks matching query (`Letra: "…"`, Plan 3 §5.3)
@@ -138,22 +153,32 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
       for (const rec of Object.values(recordings)) {
         const hay = `${rec.title} ${rec.version_tag || ''} ${rec.track_artists.join(' ')}`.toLowerCase();
         if (hay.includes(q) || Boolean(lyricsSnippetBySongId[rec.recording_id])) {
+          const off = offlineIndex[rec.recording_id];
+          const rel = findReleaseForRecording(rec.recording_id, releases, off);
           out.push({
             ref: { provider: 'device', kind: 'song', id: rec.recording_id },
             title: rec.title,
-            art: null,
+            art: pickArtworkFromCandidates(
+              resolveRecordingCoverCandidates(rec, {
+                release: rel,
+                offline: off,
+                savedAlbums,
+                listeningHistory,
+              }),
+              rel?.cover_art ?? undefined,
+            ),
             artists: (rec.track_artists.length ? rec.track_artists : ['Unknown Artist']).map((name) => ({
               name,
               artist: null,
             })),
             featuring: rec.featuring_artists.map((name) => ({ name, artist: null })),
             version_tag: rec.version_tag,
-            album: null,
+            album: rel ? { provider: 'device', kind: 'album', id: rel.release_id } : null,
             duration_ms: rec.duration_ms,
             explicit: null,
             available: true,
             can_stream: true,
-            can_save_offline: !offlineIndex[rec.recording_id],
+            can_save_offline: !off,
             can_export: Boolean(rec.track_id),
           });
         }
@@ -169,14 +194,15 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
           out.push({
             ref: { provider: 'device', kind: 'album', id: rel.release_id },
             title: rel.album_title,
-            art: rel.cover_art
-              ? {
-                  path: getCoverUrl(rel.cover_art.cover_id),
-                  role: 'cover',
-                  width: rel.cover_art.width,
-                  height: rel.cover_art.height,
-                }
-              : null,
+            art: pickArtworkFromCandidates(
+              resolveReleaseCoverCandidates(rel, {
+                savedAlbums,
+                recordings,
+                offlineIndex,
+                listeningHistory,
+              }),
+              rel.cover_art ?? undefined,
+            ),
             artists: [{ name: rel.album_artist, artist: null }],
             release_type: 'album',
             edition_label: rel.edition_label,
@@ -206,7 +232,15 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
           out.push({
             ref: { provider: 'device', kind: 'playlist', id: pl.playlist_id },
             title: pl.name,
-            art: null,
+            art: pickArtworkFromCandidates(
+              resolvePlaylistCoverCandidates(pl, {
+                recordings,
+                releases,
+                offlineIndex,
+                savedAlbums,
+                listeningHistory,
+              }),
+            ),
             owner_name: language === 'pt-BR' ? 'Você' : 'You',
             track_count: pl.entries.length,
           });
@@ -253,7 +287,7 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
     }
 
     return out;
-  }, [route.q, activeFilter, recordings, releases, playlists, offlineIndex, podcastShows, podcastEpisodes, lyricsSnippetBySongId, language]);
+  }, [route.q, activeFilter, recordings, releases, playlists, offlineIndex, savedAlbums, listeningHistory, podcastShows, podcastEpisodes, lyricsSnippetBySongId, language]);
 
   // Remote aggregated catalog search with 300ms debounce & AbortController
   useEffect(() => {

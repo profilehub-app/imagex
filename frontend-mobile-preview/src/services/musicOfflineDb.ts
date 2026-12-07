@@ -1284,6 +1284,21 @@ export async function getAudioBlob(blobKey: string): Promise<StoredAudioBlob | u
   };
 }
 
+export async function putCoverBlob(coverBlob: StoredCoverBlob): Promise<void> {
+  const coverBuffer = await coverBlob.blob.arrayBuffer();
+  const rawCover: RawStoredCoverRecord = {
+    cover_key: coverBlob.cover_key,
+    data: coverBuffer,
+    mime_type: coverBlob.mime_type,
+    width: coverBlob.width,
+    height: coverBlob.height,
+  };
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.cover_blobs, 'readwrite');
+  tx.objectStore(STORE_NAMES.cover_blobs).put(rawCover);
+  await txDone(tx);
+}
+
 export async function getCoverBlob(coverKey: string): Promise<StoredCoverBlob | undefined> {
   const db = await openMusicOfflineDb();
   const tx = db.transaction(STORE_NAMES.cover_blobs, 'readonly');

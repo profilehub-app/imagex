@@ -399,7 +399,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
       if (offlineOnly && !offline) continue;
       const release = (offline?.release_id ? releases[offline.release_id] : undefined)
         ?? releasesByRecording.get(recording.recording_id);
-      const song = localSongFromRecording(recording, release, offline);
+      const song = localSongFromRecording(recording, release, offline, { savedAlbums, listeningHistory });
       if (!offline && !recording.track_id && song.ref.provider === 'device') continue;
       addCandidate({
         id: song.ref.id,
@@ -423,7 +423,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
       limit: 12,
     });
   }, [
-    recordings, releases, likedTracks, offlineIndex, entityAliases, offlineOnly, personalizedSongs,
+    recordings, releases, likedTracks, offlineIndex, savedAlbums, entityAliases, offlineOnly, personalizedSongs,
     remoteShelves, listeningEvents, listeningHistory, recommendationFeedback, explicitFilter, explicitSongRefs, onboardingGenres,
   ]);
 

@@ -33,7 +33,13 @@ import { useMusicPlayerStore } from '../../../../store/useMusicPlayerStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
 import { translations } from '../../../../i18n/translations';
 import { getCatalogPlaylist, MusicCatalogApiError } from '../../../../services/musicCatalogApi';
-import { getCoverUrl, saveCatalogPlaylist } from '../../../../services/musicApi';
+import { saveCatalogPlaylist } from '../../../../services/musicApi';
+import {
+  findReleaseForRecording,
+  pickArtworkFromCandidates,
+  resolvePlaylistCoverCandidates,
+  resolveRecordingCoverCandidates,
+} from '../../../../services/musicCoverArt';
 import { getOfflineSongIds } from '../../../../services/musicActions';
 import { cancelAlbumDownload, canDownloadAlbumSong, startPlaylistDownload, useAlbumDownload } from '../../../../services/musicAlbumDownload';
 import { musicPlaylistSync, type PlaylistSyncUiState } from '../../../../services/musicPlaylistSync';
@@ -94,6 +100,8 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
   const releases = useMusicStore((s) => s.releases);
   const likedTracks = useMusicStore((s) => s.likedTracks);
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
+  const savedAlbums = useMusicStore((s) => s.savedAlbums);
+  const listeningHistory = useMusicStore((s) => s.listeningHistory);
   const aliases = useMusicStore((s) => s.entityAliases);
   const playlistFolders = useMusicStore((s) => s.playlistFolders);
   const importLinks = useMusicStore((s) => s.importLinks);
@@ -197,26 +205,19 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
     if (localPlaylist) {
       return localPlaylist.entries.map((ent, idx) => {
         const rec = recordings[ent.recording_id];
-        const rel =
-          (ent.release_id ? releases[ent.release_id] : undefined) ||
-          Object.values(releases).find((r) =>
-            r.tracks.some((tr) => tr.recording_id === ent.recording_id),
-          );
-        const cover = rel?.cover_art
-          ? {
-              path: getCoverUrl(rel.cover_art.cover_id),
-              role: 'cover' as const,
-              width: rel.cover_art.width,
-              height: rel.cover_art.height,
-            }
-          : rec?.cover_url
-            ? {
-                path: rec.cover_url,
-                role: 'cover' as const,
-                width: 544,
-                height: 544,
-              }
-            : null;
+        const off = offlineIndex[ent.recording_id];
+        const rel = findReleaseForRecording(ent.recording_id, releases, off, ent.release_id);
+        const cover = rec
+          ? pickArtworkFromCandidates(
+              resolveRecordingCoverCandidates(rec, {
+                release: rel,
+                offline: off,
+                savedAlbums,
+                listeningHistory,
+              }),
+              rel?.cover_art ?? undefined,
+            )
+          : null;
         const ytId =
           rec?.source_ref && ['youtube', 'youtube_music'].includes(rec.source_ref.provider) && rec.source_ref.external_id
             ? rec.source_ref.external_id
@@ -298,10 +299,18 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
   }, [baseRows, filterText, onlyDownloaded, offlineIds, sortMode]);
 
   const covers = useMemo(() => {
-    if (localPlaylist?.cover_url) return [localPlaylist.cover_url];
-    if (!localPlaylist && remoteDetail?.playlist.art?.path) return [remoteDetail.playlist.art.path];
+    if (localPlaylist) {
+      return resolvePlaylistCoverCandidates(localPlaylist, {
+        recordings,
+        releases,
+        offlineIndex,
+        savedAlbums,
+        listeningHistory,
+      });
+    }
+    if (remoteDetail?.playlist.art?.path) return [remoteDetail.playlist.art.path];
     return baseRows.map((r) => r.song.art?.path).filter((u): u is string => Boolean(u)).slice(0, 4);
-  }, [localPlaylist, remoteDetail, baseRows]);
+  }, [localPlaylist, recordings, releases, offlineIndex, savedAlbums, listeningHistory, remoteDetail, baseRows]);
 
   if (loading && !localPlaylist && !remoteDetail) {
     return <MusicScreenState variant="loading" title={t.loading} />;

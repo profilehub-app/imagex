@@ -7,7 +7,7 @@ import { useContentSafetyStore } from '../store/useContentSafetyStore';
 import { findLocalRecordingIdForSong, saveDiscoveredSongOffline } from './musicActions';
 import { getCatalogAlbum, MusicCatalogApiError } from './musicCatalogApi';
 import { saveSharedAlbum } from './musicApi';
-import { getCoverBlob, saveCoverAndLinkReleaseOffline } from './musicOfflineDb';
+import { cacheRemoteCoverBlob } from './musicCoverBlobCache';
 import { registerMusicSafetyCleanup } from './musicSafetySession';
 
 type DownloadState = 'queued' | 'downloading' | 'saved' | 'failed' | 'cancelled';
@@ -66,7 +66,7 @@ export function songRecordingId(song: Song) {
   return findLocalRecordingIdForSong(song, recordings, entityAliases) || `rec:${song.ref.provider}:${song.ref.id}`;
 }
 
-function toRecording(song: Song, recordingId: string): MusicRecording {
+function toRecording(song: Song, recordingId: string, coverUrl?: string | null): MusicRecording {
   return {
     recording_id: recordingId,
     track_id: null,
@@ -79,6 +79,7 @@ function toRecording(song: Song, recordingId: string): MusicRecording {
     recording_year: null,
     isrc: null,
     source_ref: { provider: song.ref.provider, external_id: song.ref.id, source_url: null },
+    ...(coverUrl !== undefined ? { cover_url: coverUrl } : {}),
     manual_override_fields: [],
   };
 }
@@ -104,6 +105,8 @@ async function persistAlbum(detail: AlbumDetail, signal?: AbortSignal): Promise<
   const id = albumDownloadId(detail.album.ref);
   const store = useMusicStore.getState();
   if (detail.album.ref.provider === 'device') return store.releases[id];
+  const albumCoverUrl = detail.album.art?.path ?? null;
+  const trackCoverMap = new Map<string, string | null>();
   const used = new Set<string>();
   const tracks = detail.tracks.items.map(({ song, disc_number, track_number }, index) => {
     const disc = disc_number || 1;
@@ -111,6 +114,7 @@ async function persistAlbum(detail: AlbumDetail, signal?: AbortSignal): Promise<
     while (used.has(`${disc}:${number}`)) number++;
     used.add(`${disc}:${number}`);
     const recordingId = songRecordingId(song);
+    trackCoverMap.set(recordingId, song.art?.path ?? albumCoverUrl);
     return { release_id: id, recording_id: recordingId, disc_number: disc,
       track_number: number, recording: toRecording(song, recordingId) };
   });
@@ -133,33 +137,40 @@ async function persistAlbum(detail: AlbumDetail, signal?: AbortSignal): Promise<
   const shared = await saveSharedAlbum(edition, signal);
   if (shared.release_id !== id || !shared.tracks.length) throw new Error('album_manifest_incomplete');
   signal?.throwIfAborted();
-  await store.upsertReleaseLocal(shared);
-  return shared;
+  const enrichedShared: MusicReleaseEdition = {
+    ...shared,
+    tracks: shared.tracks.map((tr) => {
+      const coverUrl = tr.recording?.cover_url ?? trackCoverMap.get(tr.recording_id) ?? albumCoverUrl;
+      return tr.recording && coverUrl && !tr.recording.cover_url
+        ? { ...tr, recording: { ...tr.recording, cover_url: coverUrl } }
+        : tr;
+    }),
+  };
+  await store.upsertReleaseLocal(enrichedShared);
+  return enrichedShared;
 }
 
-export async function saveAlbumMetadata(detail: AlbumDetail): Promise<void> {
-  await persistAlbum(await completeAlbum(detail));
+export async function saveAlbumMetadata(detail: AlbumDetail): Promise<string | null> {
+  const full = await completeAlbum(detail);
+  await persistAlbum(full);
+  const id = albumDownloadId(full.album.ref);
+  return cacheCover(full.album.art?.path, id).catch(() => null);
 }
 
-async function cacheCover(path: string | null | undefined, id: string, signal: AbortSignal): Promise<string | null> {
+async function cacheCover(path: string | null | undefined, id: string, signal?: AbortSignal): Promise<string | null> {
   const key = `catalog-cover:${id}`;
-  if (await getCoverBlob(key)) return key;
-  if (!path || !path.startsWith('/api/music/') || path.startsWith('//')) return null;
-  const response = await fetch(path, { cache: 'no-store', signal, redirect: 'error' });
-  if (response.status !== 200) return null;
-  const cover = await response.blob();
-  if (!cover.size || !/^image\/(jpeg|png|webp|avif)$/.test(cover.type)) return null;
-  const url = URL.createObjectURL(cover);
-  try {
-    const probe = new Image();
-    probe.src = url;
-    await probe.decode();
-    signal.throwIfAborted();
-    await saveCoverAndLinkReleaseOffline(id, { cover_key: key, blob: cover, mime_type: cover.type, width: probe.naturalWidth, height: probe.naturalHeight });
-  } finally {
-    URL.revokeObjectURL(url);
+  const cached = await cacheRemoteCoverBlob(path, key, { releaseIdToLink: id, signal });
+  if (!cached) return null;
+  if (cached.updatedOfflineRecords.length > 0) {
+    useMusicStore.setState((s) => {
+      const nextIndex = { ...s.offlineIndex };
+      for (const rec of cached.updatedOfflineRecords) {
+        nextIndex[rec.recording_id] = rec;
+      }
+      return { offlineIndex: nextIndex };
+    });
   }
-  return key;
+  return cached.coverKey;
 }
 
 export function canDownloadAlbumSong(song: Song): boolean {

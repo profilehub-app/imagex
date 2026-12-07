@@ -519,6 +519,30 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     [recordings, entityAliases, upsertRecordingLocal],
   );
 
+  const songToQueueEntry = useCallback((s: Song, recId: string) => {
+    const artistDisplay = [
+      s.artists.map((a) => a.name).join(', '),
+      s.featuring.length > 0 ? `feat. ${s.featuring.map((a) => a.name).join(', ')}` : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const off = useMusicStore.getState().offlineIndex[recId];
+    return withFreshEntryId({
+      kind: 'song',
+      ref: s.ref,
+      recording_id: recId,
+      release_id: s.album?.id ?? off?.release_id ?? null,
+      title: s.title,
+      version_tag: s.version_tag,
+      artist_display: artistDisplay,
+      album_title: null,
+      art: s.art ?? null,
+      cover_blob_key: off?.cover_blob_key ?? null,
+      duration_ms: s.duration_ms,
+      explicit: s.explicit,
+    });
+  }, []);
+
   const handlePlaySong = useCallback(
     async (song: Song, queueSongs?: Song[], source?: MusicQueueContextSource) => {
       if (!song.available) return;
@@ -536,27 +560,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
           startIndex = entries.length;
         }
         queueIds.push(recId);
-        const artistDisplay = [
-          s.artists.map((a) => a.name).join(', '),
-          s.featuring.length > 0 ? `feat. ${s.featuring.map((a) => a.name).join(', ')}` : '',
-        ]
-          .filter(Boolean)
-          .join(' ');
-        entries.push(
-          withFreshEntryId({
-            kind: 'song',
-            ref: s.ref,
-            recording_id: recId,
-            release_id: s.album?.id ?? null,
-            title: s.title,
-            version_tag: s.version_tag,
-            artist_display: artistDisplay,
-            album_title: null,
-            art: s.art ?? null,
-            duration_ms: s.duration_ms,
-            explicit: s.explicit,
-          }),
-        );
+        entries.push(songToQueueEntry(s, recId));
       }
 
       if (entries.length === 0) return;
@@ -568,7 +572,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
       });
       useMusicPlayerStore.getState().playEntries(entries, startIndex, source);
     },
-    [ensureRecordingId],
+    [ensureRecordingId, songToQueueEntry],
   );
 
   const handleToggleLikeSong = useCallback(
@@ -1012,40 +1016,12 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         onPlayNow={(s) => void handlePlaySong(s)}
         onPlayNext={(s) => {
           void ensureRecordingId(s).then((recId) => {
-            playNextInQueue(
-              withFreshEntryId({
-                kind: 'song',
-                ref: s.ref,
-                recording_id: recId,
-                release_id: s.album?.id ?? null,
-                title: s.title,
-                version_tag: s.version_tag,
-                artist_display: s.artists.map((a) => a.name).join(', '),
-                album_title: null,
-                art: s.art,
-                duration_ms: s.duration_ms,
-                explicit: s.explicit,
-              }),
-            );
+            playNextInQueue(songToQueueEntry(s, recId));
           });
         }}
         onAddToQueue={(s) => {
           void ensureRecordingId(s).then((recId) => {
-            addToUserQueue(
-              withFreshEntryId({
-                kind: 'song',
-                ref: s.ref,
-                recording_id: recId,
-                release_id: s.album?.id ?? null,
-                title: s.title,
-                version_tag: s.version_tag,
-                artist_display: s.artists.map((a) => a.name).join(', '),
-                album_title: null,
-                art: s.art,
-                duration_ms: s.duration_ms,
-                explicit: s.explicit,
-              }),
-            );
+            addToUserQueue(songToQueueEntry(s, recId));
           });
         }}
         onToggleLike={(s) => void handleToggleLikeSong(s)}

@@ -3,8 +3,15 @@
  * a 2x2 mosaic when four distinct candidates are available.
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { Music } from 'lucide-react';
+import { isIdbCoverUri } from '../../../../services/musicCoverArt';
+import {
+  getCachedResolvedCoverUrl,
+  getCoverBlobCacheVersion,
+  resolveCoverUri,
+  subscribeCoverBlobCache,
+} from '../../../../services/musicCoverBlobCache';
 
 export interface MusicCoverMosaicProps {
   covers: string[];
@@ -26,10 +33,58 @@ const MusicCoverArtwork: React.FC<MusicCoverMosaicProps> = ({
   roundedClass = 'rounded-xl',
   iconSize = 28,
 }) => {
+  const cacheVersion = useSyncExternalStore(
+    subscribeCoverBlobCache,
+    getCoverBlobCacheVersion,
+    getCoverBlobCacheVersion,
+  );
   const [statuses, setStatuses] = useState<ReadonlyMap<string, 'loaded' | 'failed'>>(() => new Map());
+  const [resolvedIdbUrls, setResolvedIdbUrls] = useState<ReadonlyMap<string, string>>(() => {
+    const initial = new Map<string, string>();
+    for (const src of covers) {
+      if (isIdbCoverUri(src)) {
+        const hit = getCachedResolvedCoverUrl(src);
+        if (hit) initial.set(src, hit);
+      }
+    }
+    return initial;
+  });
+
   const setStatus = (src: string, status: 'loaded' | 'failed') => {
     setStatuses((previous) => previous.get(src) === status ? previous : new Map(previous).set(src, status));
   };
+
+  useEffect(() => {
+    const idbUris = covers.filter((src) => isIdbCoverUri(src));
+    if (idbUris.length === 0) return;
+
+    let cancelled = false;
+    for (const uri of idbUris) {
+      const hit = getCachedResolvedCoverUrl(uri);
+      if (hit) {
+        setResolvedIdbUrls((prev) => (prev.get(uri) === hit ? prev : new Map(prev).set(uri, hit)));
+        continue;
+      }
+      void resolveCoverUri(uri).then((blobUrl) => {
+        if (cancelled) return;
+        if (blobUrl) {
+          setResolvedIdbUrls((prev) => (prev.get(uri) === blobUrl ? prev : new Map(prev).set(uri, blobUrl)));
+          setStatuses((prev) => {
+            if (prev.get(uri) !== 'failed') return prev;
+            const next = new Map(prev);
+            next.delete(uri);
+            return next;
+          });
+        } else {
+          setStatus(uri, 'failed');
+        }
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [covers, cacheVersion]);
 
   const available = covers.filter((url) => statuses.get(url) !== 'failed');
   const mosaic = available.length >= 4;
@@ -47,7 +102,10 @@ const MusicCoverArtwork: React.FC<MusicCoverMosaicProps> = ({
     >
       {available.length === 0 && <Music size={iconSize} />}
       {available.slice(0, mosaic ? 4 : 1).map((src) => {
-        const loaded = statuses.get(src) === 'loaded';
+        const effectiveSrc = isIdbCoverUri(src)
+          ? (resolvedIdbUrls.get(src) ?? getCachedResolvedCoverUrl(src) ?? null)
+          : src;
+        const loaded = Boolean(effectiveSrc) && statuses.get(src) === 'loaded';
         return (
           <div
             key={src}
@@ -56,14 +114,16 @@ const MusicCoverArtwork: React.FC<MusicCoverMosaicProps> = ({
             }`}
           >
             {!loaded && <Music size={mosaic ? Math.min(iconSize, 18) : iconSize} />}
-            <img
-              src={src}
-              alt=""
-              loading="lazy"
-              onLoad={(event) => setStatus(src, event.currentTarget.naturalWidth > 0 ? 'loaded' : 'failed')}
-              onError={() => setStatus(src, 'failed')}
-              className={`absolute inset-0 h-full w-full object-cover ${loaded ? '' : 'invisible'}`}
-            />
+            {effectiveSrc && (
+              <img
+                src={effectiveSrc}
+                alt=""
+                loading="lazy"
+                onLoad={(event) => setStatus(src, event.currentTarget.naturalWidth > 0 ? 'loaded' : 'failed')}
+                onError={() => setStatus(src, 'failed')}
+                className={`absolute inset-0 h-full w-full object-cover ${loaded ? '' : 'invisible'}`}
+              />
+            )}
           </div>
         );
       })}

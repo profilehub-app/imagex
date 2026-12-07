@@ -77,6 +77,11 @@ import {
 } from '../services/musicOfflineDb';
 import type { SavedCatalogPlaylist } from '../services/musicApi';
 import { getCoverUrl } from '../services/musicApi';
+import {
+  findReleaseForRecording,
+  pickArtworkFromCandidates,
+  resolveRecordingCoverCandidates,
+} from '../services/musicCoverArt';
 import { recordMusicListeningEvent } from '../services/musicListeningEvents';
 import { mergeReleaseEdition, recoverReleaseTracksFromOffline } from '../services/musicReleaseMerge';
 import { useMusicPreferencesStore } from './useMusicPreferencesStore';
@@ -764,10 +769,7 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     const toEntry = (id: string): MusicQueueEntry => {
       const rec = s.recordings[id];
       const off = s.offlineIndex[id];
-      const rel =
-        (off?.release_id ? s.releases[off.release_id] : null) ||
-        Object.values(s.releases).find((r) => r.tracks.some((tr) => tr.recording_id === id)) ||
-        null;
+      const rel = findReleaseForRecording(id, s.releases, off) ?? null;
       const artists =
         rec && rec.track_artists.length > 0
           ? rec.track_artists
@@ -780,6 +782,24 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
       ]
         .filter(Boolean)
         .join(' ');
+      const resolvedArt = rec
+        ? pickArtworkFromCandidates(
+            resolveRecordingCoverCandidates(rec, {
+              release: rel ?? undefined,
+              offline: off,
+              savedAlbums: s.savedAlbums,
+              listeningHistory: s.listeningHistory,
+            }),
+            rel?.cover_art ?? undefined,
+          )
+        : rel?.cover_art
+          ? {
+              path: getCoverUrl(rel.cover_art.cover_id),
+              role: 'cover' as const,
+              width: rel.cover_art.width,
+              height: rel.cover_art.height,
+            }
+          : null;
       return withFreshEntryId({
         kind: 'song',
         ref: rec?.source_ref?.provider === 'youtube' && rec.source_ref.external_id
@@ -791,14 +811,7 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         version_tag: rec?.version_tag ?? null,
         artist_display: artistDisp,
         album_title: rel?.album_title ?? null,
-        art: rel?.cover_art
-          ? {
-              path: getCoverUrl(rel.cover_art.cover_id),
-              role: 'cover',
-              width: rel.cover_art.width,
-              height: rel.cover_art.height,
-            }
-          : null,
+        art: resolvedArt,
         cover_blob_key: off?.cover_blob_key ?? null,
         duration_ms: rec?.duration_ms ?? null,
         explicit: null,

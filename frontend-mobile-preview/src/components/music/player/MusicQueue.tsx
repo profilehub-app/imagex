@@ -27,6 +27,7 @@ import { useMusicPlayerStore } from '../../../store/useMusicPlayerStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
 import { useMusicStore } from '../../../store/useMusicStore';
 import { translations } from '../../../i18n/translations';
+import { toIdbCoverUri } from '../../../services/musicCoverArt';
 import { formatMusicClock } from './MusicTransport';
 
 export interface MusicQueueProps {
@@ -114,6 +115,7 @@ export const MusicQueue: React.FC<MusicQueueProps> = ({ onShowUndoToast, onSaved
         <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
           <MusicSafeImage
             src={entry.art?.path ? entry.art.path : null}
+            fallbackSrc={toIdbCoverUri(entry.cover_blob_key)}
             alt={entry.title}
             className="w-full h-full object-cover"
             fallback={(
@@ -207,6 +209,7 @@ export const MusicQueue: React.FC<MusicQueueProps> = ({ onShowUndoToast, onSaved
                 <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
                   <MusicSafeImage
                     src={currentEntry.art?.path ? currentEntry.art.path : null}
+                    fallbackSrc={toIdbCoverUri(currentEntry.cover_blob_key)}
                     alt={currentEntry.title}
                     className="w-full h-full object-cover"
                     fallback={(

@@ -41,6 +41,7 @@ import { translations } from '../../../i18n/translations';
 import { navigateMusicRoute } from '../../../services/musicNavigation';
 import { MusicTelemetryBadge } from '../MusicTelemetryBadge';
 import { MusicCoverMosaic } from '../hub/parts/MusicCoverMosaic';
+import { dedupeCoverCandidates, toIdbCoverUri } from '../../../services/musicCoverArt';
 import { MusicTransport } from './MusicTransport';
 import { MusicSleepTimerMenu } from './MusicSleepTimerMenu';
 import { getPlaybackTimeSec, subscribePlaybackTime } from './MusicAudioEngine';
@@ -466,7 +467,10 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
           >
             <div className="w-10 h-10 min-[360px]:w-11 min-[360px]:h-11 rounded-lg overflow-hidden shrink-0">
               <MusicCoverMosaic
-                covers={currentEntry.art?.path ? [currentEntry.art.path] : []}
+                covers={dedupeCoverCandidates([
+                  currentEntry.art?.path,
+                  toIdbCoverUri(currentEntry.cover_blob_key),
+                ])}
                 alt={displayTitle}
                 roundedClass="rounded-lg"
               />
@@ -545,7 +549,10 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
             aria-label={pt.expandNowPlaying}
           >
             <MusicCoverMosaic
-              covers={currentEntry.art?.path ? [currentEntry.art.path] : []}
+              covers={dedupeCoverCandidates([
+                currentEntry.art?.path,
+                toIdbCoverUri(currentEntry.cover_blob_key),
+              ])}
               alt={displayTitle}
               roundedClass="rounded-xl"
             />
