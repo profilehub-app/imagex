@@ -206,3 +206,21 @@ def test_music_hibrida_viva_ecosystem_contracts():
 
     sound_ts = Path(REPO_ROOT, "frontend-mobile-preview", "src", "services", "soundEffects.ts").read_text(encoding="utf-8")
     assert "heartLike(" in sound_ts and "523.25" in sound_ts and "1567.98" in sound_ts
+
+    for play_rel in (
+        "hub/parts/MusicEntityCard.tsx",
+        "hub/parts/MusicQuickAccessGrid.tsx",
+        "hub/parts/MusicRecommendationShelf.tsx",
+        "hub/screens/MusicLibrary.tsx",
+        "hub/screens/MusicPodcast.tsx",
+    ):
+        assert "MusicPlayButton" in (music_dir / play_rel).read_text(encoding="utf-8"), f"{play_rel} missing MusicPlayButton"
+
+    for no_fake_scale_rel in (
+        "hub/parts/MusicEntityCard.tsx",
+        "hub/parts/MusicQuickAccessGrid.tsx",
+        "hub/MusicMobileNav.tsx",
+    ):
+        assert "active:scale-95" not in (music_dir / no_fake_scale_rel).read_text(encoding="utf-8"), (
+            f"{no_fake_scale_rel} must not use active:scale-95"
+        )

@@ -7,7 +7,7 @@
  */
 
 import React from 'react';
-import { Play, Radio, WifiOff } from 'lucide-react';
+import { Radio, WifiOff } from 'lucide-react';
 import {
   isAlbum,
   isArtist,
@@ -18,6 +18,7 @@ import {
   isSong,
   type Item,
 } from '../../../../types/musicCatalog';
+import { MusicPlayButton } from './MusicActionButton';
 import { MusicCoverMosaic } from './MusicCoverMosaic';
 
 export interface MusicEntityCardProps {
@@ -94,17 +95,17 @@ export const MusicEntityCard: React.FC<MusicEntityCardProps> = ({
         </button>
 
         {canPlayCard && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onPlay?.(item);
-            }}
-            aria-label={`${playLabel}: ${item.title}`}
-            className="music-card-play-btn absolute bottom-2 right-2 w-11 h-11 rounded-full flex items-center justify-center bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] shadow-lg opacity-100 md:opacity-0 md:translate-y-2 md:group-hover:opacity-100 md:group-hover:translate-y-0 md:focus-visible:opacity-100 md:focus-visible:translate-y-0 transition-[transform,opacity] duration-200 active:scale-95"
-          >
-            <Play size={18} fill="currentColor" className="ml-0.5" />
-          </button>
+          <span className="music-card-play-btn absolute bottom-2 right-2 z-20 inline-flex opacity-100 md:opacity-0 md:translate-y-2 md:group-hover:opacity-100 md:group-hover:translate-y-0 md:focus-within:opacity-100 md:focus-within:translate-y-0 transition-[transform,opacity] duration-200">
+            <MusicPlayButton
+              onClick={(e) => {
+                e.stopPropagation();
+                onPlay?.(item);
+              }}
+              aria-label={`${playLabel}: ${item.title}`}
+              className="w-11 h-11"
+              iconSize={18}
+            />
+          </span>
         )}
       </div>
 

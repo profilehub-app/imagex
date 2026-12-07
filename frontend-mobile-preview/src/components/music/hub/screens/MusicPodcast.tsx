@@ -8,7 +8,7 @@
  * - Full offline fallback using IDB v3 stores (`podcast_shows`, `podcast_episodes`, `podcast_progress`).
  */
 
-import { MusicActionButton } from '../parts/MusicActionButton';
+import { MusicActionButton, MusicPlayButton } from '../parts/MusicActionButton';
 import { MusicSafeImage } from '../parts/MusicSafeImage';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -20,7 +20,6 @@ import {
   Download,
   Loader2,
   Mic2,
-  Play,
   Plus,
   Trash2,
   WifiOff,
@@ -299,8 +298,7 @@ export const MusicPodcast: React.FC<MusicPodcastProps> = ({
           <div className="pt-2 flex flex-wrap items-center justify-center sm:justify-start gap-2.5">
             {continueEpisode && (
               <span className="music-slot-wrap">
-                <button
-                  type="button"
+                <MusicPlayButton
                   onClick={() =>
                     onNavigate({
                       screen: 'episode',
@@ -308,13 +306,20 @@ export const MusicPodcast: React.FC<MusicPodcastProps> = ({
                       id: continueEpisode.episode_id,
                     })
                   }
-                  className="music-tier1 border border-transparent h-11 px-5 rounded-full font-bold text-sm bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] inline-flex items-center justify-center leading-tight gap-2"
-                >
-                  <Play size={16} fill="currentColor" className="translate-x-[1px]" />
-                  {podcastProgress[continueEpisode.episode_id]?.position_ms
-                    ? pt.continueEpisode
-                    : pt.latestEpisode}
-                </button>
+                  aria-label={
+                    podcastProgress[continueEpisode.episode_id]?.position_ms
+                      ? pt.continueEpisode
+                      : pt.latestEpisode
+                  }
+                  label={
+                    podcastProgress[continueEpisode.episode_id]?.position_ms
+                      ? pt.continueEpisode
+                      : pt.latestEpisode
+                  }
+                  className="h-11 text-sm font-bold"
+                  shellClassName="px-5"
+                  iconSize={16}
+                />
               </span>
             )}
 

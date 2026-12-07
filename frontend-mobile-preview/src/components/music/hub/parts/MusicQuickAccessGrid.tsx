@@ -7,9 +7,10 @@
  */
 
 import React from 'react';
-import { Heart, Play } from 'lucide-react';
+import { Heart } from 'lucide-react';
 import type { HomeShortcutCard } from '../../../../services/musicHome';
 import { dedupeCoverCandidates, toIdbCoverUri } from '../../../../services/musicCoverArt';
+import { MusicPlayButton } from './MusicActionButton';
 import { MusicCoverMosaic } from './MusicCoverMosaic';
 
 export interface MusicQuickAccessGridProps {
@@ -71,17 +72,17 @@ export const MusicQuickAccessGrid: React.FC<MusicQuickAccessGridProps> = ({
           </button>
 
           {onPlay && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onPlay(card);
-              }}
-              aria-label={`${playLabel}: ${card.title}`}
-              className="absolute right-2 w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] shadow-md opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 transition-opacity active:scale-95"
-            >
-              <Play size={15} fill="currentColor" className="ml-0.5" />
-            </button>
+            <span className="absolute right-2 z-20 inline-flex opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100 transition-opacity">
+              <MusicPlayButton
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onPlay(card);
+                }}
+                aria-label={`${playLabel}: ${card.title}`}
+                className="w-8 h-8 sm:w-9 sm:h-9"
+                iconSize={15}
+              />
+            </span>
           )}
         </div>
       ))}

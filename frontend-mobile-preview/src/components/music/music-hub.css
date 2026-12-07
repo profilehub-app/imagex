@@ -766,13 +766,11 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
     box-shadow: 0 12px 26px rgba(2, 6, 23, 0.35);
   }
 
-  .music-card-lift:hover .music-play-fab,
-  .music-entity-card:hover .music-card-play-btn {
+  .music-card-lift:hover .music-play-fab {
     box-shadow: 0 8px 20px rgba(56, 189, 248, 0.38);
   }
 
-  .music-play-fab:hover,
-  .music-card-play-btn:hover {
+  .music-play-fab:hover {
     transform: scale(1.07);
   }
 }

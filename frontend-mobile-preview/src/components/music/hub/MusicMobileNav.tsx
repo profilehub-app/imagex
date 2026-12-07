@@ -94,7 +94,7 @@ export const MusicMobileHeader: React.FC<MusicMobileNavProps> = ({
               type="button"
               onClick={onOpenMobileMenu}
               aria-label={t.openImagexMenu}
-              className="min-h-[44px] pr-2 flex items-center gap-2 rounded-xl text-[var(--tl-text-primary,#f1f5f9)] active:scale-95 transition-transform"
+              className="music-tier1 min-h-[44px] pr-2 flex items-center gap-2 rounded-xl text-[var(--tl-text-primary,#f1f5f9)]"
             >
               <ImagexAppMark size={28} />
               <span className="text-base font-extrabold tracking-tight truncate">{screenTitle}</span>

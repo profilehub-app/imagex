@@ -7,6 +7,7 @@
  * - Works 100% offline for liked songs, playlists, saved releases, and offline tracks.
  */
 
+import { MusicPlayButton } from '../parts/MusicActionButton';
 import { MusicActionMenu, MusicActionMenuItem } from '../parts/MusicActionMenu';
 import { MusicSafeImage } from '../parts/MusicSafeImage';
 import React, { useMemo, useState } from 'react';
@@ -22,7 +23,6 @@ import {
   Loader2,
   Mic2,
   Pin,
-  Play,
   Plus,
   Rss,
   Search,
@@ -441,14 +441,14 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
         ) : (
           <div className="space-y-2">
             <div className="flex justify-end">
-              <button
-                type="button"
+              <MusicPlayButton
                 onClick={() => likedSongs[0] && onPlaySong(likedSongs[0], likedSongs)}
-                className="music-tier1 border border-transparent min-h-[38px] px-4 rounded-full text-xs font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] inline-flex items-center gap-1.5"
-              >
-                <Play size={14} fill="currentColor" className="translate-x-[1px]" />
-                {dt.playAll}
-              </button>
+                aria-label={dt.playAll}
+                label={dt.playAll}
+                className="h-10 text-xs font-bold"
+                shellClassName="px-4"
+                iconSize={14}
+              />
             </div>
             <div className="space-y-1">
               {likedSongs.map((song) => {
