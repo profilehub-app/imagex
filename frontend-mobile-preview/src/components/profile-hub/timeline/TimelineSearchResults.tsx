@@ -149,14 +149,34 @@ export const TimelineSearchResults: React.FC<TimelineSearchResultsProps> = ({
 
   const sourcePills = useMemo(() => {
     const map = new Map<string, SearchSourceDescriptor>();
+    const seenLabels = new Set<string>();
+    const registerSource = (sidRaw: string, candidate?: SearchSourceDescriptor) => {
+      const sid = sidRaw.trim().toLowerCase();
+      if (!sid || map.has(sid)) return;
+      const label = (candidate?.name || sourceDisplayLabel(sid, availableSources, isEn)).trim();
+      const labelKey = label.toLowerCase();
+      if (labelKey && seenLabels.has(labelKey)) return;
+      if (labelKey) seenLabels.add(labelKey);
+      map.set(
+        sid,
+        candidate
+          ? { ...candidate, id: sid, name: label || candidate.name }
+          : {
+              id: sid,
+              name: label,
+              categories: ['posts', 'videos', 'albums'],
+              supportsLiveConnector: false,
+            },
+      );
+    };
     for (const s of availableSources) {
-      map.set(s.id.toLowerCase(), s);
+      registerSource(s.id, s);
     }
     if (snapshot) {
       for (const prof of snapshot.profiles) {
         const sid = profileSourceId(prof);
-        if (sid && !map.has(sid)) {
-          map.set(sid, {
+        if (sid) {
+          registerSource(sid, {
             id: sid,
             name: sourceDisplayLabel(sid, availableSources, isEn),
             categories: ['profiles', 'posts'],
@@ -166,14 +186,7 @@ export const TimelineSearchResults: React.FC<TimelineSearchResultsProps> = ({
       }
       for (const item of getDeduplicatedAllItems(snapshot)) {
         const sid = postSourceId(item);
-        if (sid && !map.has(sid)) {
-          map.set(sid, {
-            id: sid,
-            name: sourceDisplayLabel(sid, availableSources, isEn),
-            categories: ['posts', 'videos', 'albums'],
-            supportsLiveConnector: false,
-          });
-        }
+        if (sid) registerSource(sid);
       }
     }
     return [...map.values()];
@@ -214,16 +227,22 @@ export const TimelineSearchResults: React.FC<TimelineSearchResultsProps> = ({
       { id: 'gifs', label: t.categoryGifs, count: sourceScoped?.gifs.length || 0, icon: <FolderHeart size={14} aria-hidden /> },
       { id: 'posts', label: t.categoryPosts, count: sourceScoped?.posts.length || 0, icon: <MessageSquare size={14} aria-hidden /> },
     ];
-    if (!activeSource || activeSource === 'all') return allTabs;
-    const caps = getSourceCapabilities(activeSource);
-    const allowed = new Set((caps.searchCategories || []).map((c) => c.toLowerCase()));
-    return allTabs.filter((tab) => {
-      if (tab.id === 'all') return true;
-      if (tab.id === 'profiles') return allowed.has('users') || allowed.has('profiles');
-      if (tab.id === 'albums') return allowed.has('albums') || allowed.has('photos');
-      return allowed.has(tab.id);
-    });
-  }, [t, allTotalCount, sourceScoped, activeSource]);
+    const capFiltered = (!activeSource || activeSource === 'all')
+      ? allTabs
+      : (() => {
+          const caps = getSourceCapabilities(activeSource);
+          const allowed = new Set((caps.searchCategories || []).map((c) => c.toLowerCase()));
+          return allTabs.filter((tab) => {
+            if (tab.id === 'all') return true;
+            if (tab.id === 'profiles') return allowed.has('users') || allowed.has('profiles');
+            if (tab.id === 'albums') return allowed.has('albums') || allowed.has('photos');
+            return allowed.has(tab.id);
+          });
+        })();
+    return capFiltered.filter(
+      (tab) => tab.id === 'all' || tab.id === activeCategory || tab.count > 0,
+    );
+  }, [t, allTotalCount, sourceScoped, activeSource, activeCategory]);
 
   const normSource = (activeSource || 'all').toLowerCase();
   const hasMoreForActiveView = useMemo(
@@ -741,13 +760,50 @@ export const TimelineSearchResults: React.FC<TimelineSearchResultsProps> = ({
               </>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {onChangeSearchOptions && (
+              <div
+                role="group"
+                aria-label={t.sortLabel}
+                data-search-sort-group="true"
+                className="inline-flex h-8 items-center gap-0.5 rounded-lg border border-[var(--tl-border)] bg-[var(--tl-surface-elevated)] p-0.5"
+              >
+                {(['relevance', 'recent', 'popular'] as const).map((sortMode) => {
+                  const currentSort = (currentOpts.sortBy || 'relevance').toLowerCase();
+                  const isActive = currentSort === sortMode;
+                  const label =
+                    sortMode === 'recent'
+                      ? t.sortRecent
+                      : sortMode === 'popular'
+                        ? t.sortPopular
+                        : t.sortRelevance;
+                  return (
+                    <button
+                      key={sortMode}
+                      type="button"
+                      data-search-sort-option={sortMode}
+                      aria-pressed={isActive}
+                      onClick={() =>
+                        updateSearchOpt({ sortBy: sortMode === 'relevance' ? undefined : sortMode })
+                      }
+                      className={`inline-flex h-full items-center justify-center rounded-md border px-2 text-[11px] font-semibold leading-tight cursor-pointer transition-colors ${
+                        isActive
+                          ? 'border-[var(--tl-accent-border)] bg-[var(--tl-accent-soft)] text-[var(--tl-accent-text-strong)]'
+                          : 'border-transparent text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             {hasActiveSearchOptions && onChangeSearchOptions && (
               <button
                 type="button"
                 data-search-reset-options="true"
                 onClick={resetSearchOpts}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--tl-border)] bg-[var(--tl-surface-elevated)] px-2.5 py-1 text-[11px] font-semibold text-[var(--tl-text-secondary)] hover:border-[var(--tl-accent-border)] hover:text-[var(--tl-text-primary)] cursor-pointer transition-colors"
+                className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-[var(--tl-border)] bg-[var(--tl-surface-elevated)] px-2.5 text-[11px] font-semibold leading-tight text-[var(--tl-text-secondary)] hover:border-[var(--tl-accent-border)] hover:text-[var(--tl-text-primary)] cursor-pointer transition-colors"
               >
                 <RotateCcw size={11} aria-hidden="true" />
                 <span>{isEn ? 'Reset filters' : 'Limpar filtros'}</span>

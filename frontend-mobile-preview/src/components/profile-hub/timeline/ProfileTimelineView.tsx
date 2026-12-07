@@ -892,8 +892,8 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     const seq = ++omniSearchSeqRef.current;
     setSearchLoadingInitial(true);
     try {
-      const activeSrc = sourceRef.current;
-      const activeOpts = activeSrc && activeSrc !== 'all' ? searchOptionsRef.current[activeSrc] : undefined;
+      const activeSrc = sourceRef.current || 'all';
+      const activeOpts = searchOptionsRef.current[activeSrc];
       await coord.search(clean, activeSrc, activeOpts);
     } catch {
       // Aborted or stale search cleanup
@@ -905,12 +905,18 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
   }, []);
 
   const handleChangeSearchOptions = useCallback((nextOpts: SearchFilterOptions) => {
-    const activeSrc = sourceRef.current;
-    if (!activeSrc || activeSrc === 'all') return;
+    const activeSrc = sourceRef.current || 'all';
     searchOptionsRef.current = { ...searchOptionsRef.current, [activeSrc]: nextOpts };
     setSearchOptionsBySource(searchOptionsRef.current);
+    if (activeSrc === 'all') {
+      const cleanQuery = searchQuery.trim();
+      if (cleanQuery.length >= 2) {
+        void searchCoordinatorRef.current?.search(cleanQuery, 'all', nextOpts);
+      }
+      return;
+    }
     void searchCoordinatorRef.current?.refetchSource(activeSrc, nextOpts);
-  }, []);
+  }, [searchQuery]);
 
   const handleOpenDirectoryFromSearch = useCallback((dirKind: string, initialFilter: string) => {
     setSearchQuery('');
@@ -2586,7 +2592,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
               }}
               onOpenThread={post => void openThreadView(post, post.title, sourceOf(post))}
               onOpenPlaylist={pl => void openSearchPlaylist(pl)}
-              activeSearchOptions={source !== 'all' ? searchOptionsBySource[source] : undefined}
+              activeSearchOptions={searchOptionsBySource[source]}
               onChangeSearchOptions={handleChangeSearchOptions}
               activeSourceSubfilters={activeBrowseSubfilters}
               forumBoardSections={source !== 'all' ? forumBoardsBySource[source]?.sections : undefined}

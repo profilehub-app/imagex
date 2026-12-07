@@ -71,6 +71,7 @@ from .timeline_search_providers import (
     ForumSearchProvider,
     VideoPortalSearchProvider,
 )
+from .timeline_search_ranking import filter_and_rank_search_items
 from .profile_hub_workers import (
     _best_yt_thumbnail,
     _extract_yt_initial_data,
@@ -797,22 +798,64 @@ async def omni_search_timeline(req: OmniSearchRequest):
                 seen_post_union.add(i_key)
                 posts_by_src.setdefault(src_id, []).append(item)
 
-    interleaved_profiles = _interleave_round_robin(profiles_by_src)
-    sections: dict[str, list[dict[str, Any]]] = {
+    sort_by = str((req.options or {}).get("sortBy") or "relevance").strip().lower()
+    interleaved_profiles, filtered_profile_noise = filter_and_rank_search_items(
+        profiles_by_src,
+        q,
+        sort_by=sort_by,
+        is_profile=True,
+    )
+    sections_and_noise = {
         cat: (
-            interleaved_profiles
+            (interleaved_profiles, filtered_profile_noise)
             if cat == "profiles"
-            else _interleave_round_robin(cat_items_by_src[cat])
+            else filter_and_rank_search_items(
+                cat_items_by_src[cat],
+                q,
+                sort_by=sort_by,
+                is_profile=False,
+            )
         )
         for cat in ALL_SEARCH_CATEGORIES
     }
+    sections: dict[str, list[dict[str, Any]]] = {
+        cat: vals[0] for cat, vals in sections_and_noise.items()
+    }
     creators = list(interleaved_profiles)
-    posts = _interleave_round_robin(posts_by_src)
+    posts, filtered_post_noise = filter_and_rank_search_items(
+        posts_by_src,
+        q,
+        sort_by=sort_by,
+        is_profile=False,
+    )
+    filtered_noise_total = filtered_profile_noise + filtered_post_noise
+
+    surviving_profile_keys = {
+        str(p.get("profileUrl") or p.get("id") or "").strip().lower()
+        for p in interleaved_profiles
+    }
+    surviving_post_keys = {
+        str(i.get("originalUrl") or i.get("id") or "").strip().lower()
+        for i in posts
+    }
+    surviving_count_by_src: dict[str, int] = {}
+    for src_id, plist in profiles_by_src.items():
+        surviving_count_by_src[src_id] = surviving_count_by_src.get(src_id, 0) + sum(
+            1
+            for p in plist
+            if str(p.get("profileUrl") or p.get("id") or "").strip().lower() in surviving_profile_keys
+        )
+    for src_id, ilist in posts_by_src.items():
+        surviving_count_by_src[src_id] = surviving_count_by_src.get(src_id, 0) + sum(
+            1
+            for i in ilist
+            if str(i.get("originalUrl") or i.get("id") or "").strip().lower() in surviving_post_keys
+        )
 
     source_status = {
         src_id: {
             "ok": bool(st["ok_count"] > 0 or st["err_count"] == 0),
-            "count": st["count"],
+            "count": surviving_count_by_src.get(src_id, 0),
             "hasMore": st["hasMore"],
             "error": None if st["ok_count"] > 0 else st["error"],
         }
@@ -829,6 +872,8 @@ async def omni_search_timeline(req: OmniSearchRequest):
         "cursors": cursors,
         "sourceStatus": source_status,
         "hasMore": has_more,
+        "filteredNoise": filtered_noise_total,
+        "sortBy": sort_by,
     }
     if posts or creators:
         _cache_put(_OMNI_SEARCH_CACHE, cache_key, payload, 180.0)

@@ -4344,6 +4344,10 @@ rawTranslations["pt-BR"].timelineSearch = {
   entityCategoryLabel: 'Categoria',
   entityChannelLabel: 'Canal',
   entityCreatorLabel: 'Criador',
+  sortLabel: 'Ordenar',
+  sortRelevance: 'Relevância',
+  sortRecent: 'Recentes',
+  sortPopular: 'Populares',
 };
 
 rawTranslations["en-US"].timelineSearch = {
@@ -4381,6 +4385,10 @@ rawTranslations["en-US"].timelineSearch = {
   entityCategoryLabel: 'Category',
   entityChannelLabel: 'Channel',
   entityCreatorLabel: 'Creator',
+  sortLabel: 'Sort',
+  sortRelevance: 'Relevance',
+  sortRecent: 'Recent',
+  sortPopular: 'Popular',
 };
 
 rawTranslations["pt-BR"].timelineBrowse = {
