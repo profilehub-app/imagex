@@ -30,6 +30,14 @@ import { XPhotoThreadModal, XPostDetailView, XRelevantPeopleCard, useXPostThread
 import { renderSourceIcon, TimelineSourceBar, TimelineSourceLinks } from './TimelineSourceBar';
 import { TimelineSearchResults } from './TimelineSearchResults';
 import { TimelineSourcesSheet, type SheetCreatorEntry } from './TimelineSourcesSheet';
+import { TimelineTopBar } from './TimelineTopBar';
+import {
+  TimelineNavigationRail,
+  type TimelineNavDestination,
+  type TimelineRailSourceItem,
+} from './TimelineNavigationRail';
+import { TimelineExploreHub } from './TimelineExploreHub';
+import { TimelineMobileNav } from './TimelineMobileNav';
 import { computeMobileChromeCollapsed, deriveActiveTimelineSources } from './timelineOptIn';
 import { AppDialog } from '../../common/AppDialog';
 import { SafeModeToggleButton } from '../../common/SafeModeToggleButton';
@@ -102,6 +110,7 @@ import { usePersistentPlayerStore } from '../../../store/usePersistentPlayerStor
 import { rankForYouPosts } from '../../../services/timelineRecommendation';
 import {
   fetchForYouRanking,
+  resetTimelineAlgoProfile,
   sendTimelineAlgoEvent,
   sendTimelineAlgoFeedback,
   type TimelineAlgoReason,
@@ -198,8 +207,10 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     if (onMobileChromeCollapsedChange) onMobileChromeCollapsedChange(collapsed);
     else setLocalChromeCollapsed(collapsed);
   }, [onMobileChromeCollapsedChange]);
-  void onMobileSearchOpenChange;
-  void setLocalMobileSearchOpen;
+  const setEffectiveMobileSearchOpen = useCallback((open: boolean) => {
+    if (onMobileSearchOpenChange) onMobileSearchOpenChange(open);
+    else setLocalMobileSearchOpen(open);
+  }, [onMobileSearchOpenChange]);
   const activeRef = useRef(active);
   activeRef.current = active;
   const lastRefreshAtRef = useRef<number | null>(null);
@@ -299,7 +310,43 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
   const timelineRef = useRef<HTMLDivElement | null>(null);
   const [source, setSource] = useState<TimelineSource>('all');
   const [sourceModes, setSourceModes] = useState<Partial<Record<TimelineSource, CatalogMode>>>({});
-  const [visualScopeMode, setVisualScopeMode] = useState<'discover' | 'followed'>('discover');
+  const [visualScopeMode, setVisualScopeMode] = useState<'discover' | 'followed'>('followed');
+  const [navDestination, setNavDestination] = useState<TimelineNavDestination>('for_you');
+  const [portalModeSource, setPortalModeSource] = useState<string | null>(null);
+  const [railCollapsed, setRailCollapsed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.localStorage?.getItem('imagex_timeline_rail_collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  type NavHistoryEntry = {
+    navDestination: TimelineNavDestination;
+    source: TimelineSource;
+    portalModeSource: string | null;
+  };
+  const [navHistory, setNavHistory] = useState<NavHistoryEntry[]>([
+    { navDestination: 'for_you', source: 'all', portalModeSource: null },
+  ]);
+  const [navHistoryIdx, setNavHistoryIdx] = useState<number>(0);
+  const pushNavHistory = useCallback((entry: NavHistoryEntry) => {
+    setNavHistory((prev) => {
+      const sliced = prev.slice(0, navHistoryIdx + 1);
+      const top = sliced[sliced.length - 1];
+      if (
+        top &&
+        top.navDestination === entry.navDestination &&
+        top.source === entry.source &&
+        top.portalModeSource === entry.portalModeSource
+      ) {
+        return sliced;
+      }
+      const next = [...sliced, entry].slice(-25);
+      setNavHistoryIdx(next.length - 1);
+      return next;
+    });
+  }, [navHistoryIdx]);
   const [browseSubfilters, setBrowseSubfilters] = useState<Partial<Record<TimelineSource, string | null>>>({});
   const [searchOptionsBySource, setSearchOptionsBySource] = useState<Record<string, SearchFilterOptions>>({});
   const searchOptionsRef = useRef<Record<string, SearchFilterOptions>>({});
@@ -971,10 +1018,22 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
 
   const handleSelectSource = useCallback((nextSource: TimelineSource) => {
     setSource(nextSource);
+    setPortalModeSource(null);
+    setVisualScopeMode('followed');
     setActiveDirectoryKind(null);
     setDirectoryInitialFilter('');
     setGalleryStack([]);
     closeThreadView();
+    const resolvedDest: TimelineNavDestination =
+      navDestination === 'explore' ? 'for_you' : navDestination;
+    if (navDestination === 'explore') {
+      setNavDestination(resolvedDest);
+    }
+    pushNavHistory({
+      navDestination: resolvedDest,
+      source: nextSource,
+      portalModeSource: null,
+    });
     if (nextSource !== 'all') {
       const nextCaps = getSourceCapabilities(nextSource);
       const allowed = new Set((nextCaps.searchCategories || []).map((c) => c.toLowerCase()));
@@ -990,7 +1049,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
       const nextOpts = nextSource !== 'all' ? searchOptionsRef.current[nextSource] : undefined;
       void searchCoordinatorRef.current?.ensureSourceFetched(nextSource, nextOpts);
     }
-  }, [query.length, closeThreadView]);
+  }, [query.length, closeThreadView, navDestination, pushNavHistory]);
 
   const handleSelectSearchCategory = useCallback((nextCategory: SearchCategoryTab) => {
     setSearchCategory(nextCategory);
@@ -1370,10 +1429,19 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
       : (isVisualBrowseSource && visualScopeMode === 'discover')
         ? discoverPosts
         : [...savedPosts, ...ytDiscoveryExtras, ...livePosts];
-    const searchedPosts = query && !scopedToX
+    const baseFiltered = query && !scopedToX
       ? candidates.filter(post => [post.title, post.caption, post.text, post.creatorName, post.creatorHandle]
         .some(value => value?.toLowerCase().includes(query)))
       : candidates;
+    const searchedPosts =
+      navDestination === 'library'
+        ? baseFiltered.filter(
+            (post) =>
+              Boolean(likedPostIds[post.id]) ||
+              Boolean(favoritedPostIds[post.id]) ||
+              Boolean(savedPostIds[post.id]),
+          )
+        : baseFiltered;
     if (scopedToX || source === 'x' || (isVisualBrowseSource && visualScopeMode === 'discover')) return searchedPosts;
     if (catalogMode === 'popular') {
       return sortTimelinePostsByPublication(searchedPosts).sort((a, b) => sourceViewCount(b) - sourceViewCount(a));
@@ -1415,6 +1483,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     dislikedItemIds,
     dislikedCreatorIds,
     algoOverridesById,
+    navDestination,
   ]);
 
   const handleNotInterested = useCallback((post: TimelinePost) => {
@@ -1788,6 +1857,160 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     handleSelectSource('all');
   }, [resetIntegratedSources, handleSelectSource]);
 
+  const handleToggleRailCollapsed = useCallback(() => {
+    setRailCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage?.setItem('imagex_timeline_rail_collapsed', next ? '1' : '0');
+      } catch {
+        // Ignore storage quota / private mode
+      }
+      return next;
+    });
+  }, []);
+
+  const handleEnterPortalMode = useCallback((sid: string, initialDirKind: string | null = null) => {
+    const cleanSid = (sid || '').trim().toLowerCase() as TimelineSource;
+    if (!cleanSid || cleanSid === 'all') return;
+    setSource(cleanSid);
+    setPortalModeSource(cleanSid);
+    setVisualScopeMode('discover');
+    setActiveDirectoryKind(initialDirKind);
+    setDirectoryInitialFilter('');
+    setGalleryStack([]);
+    closeThreadView();
+    setSearchQuery('');
+    searchCoordinatorRef.current?.clear();
+    pushNavHistory({
+      navDestination,
+      source: cleanSid,
+      portalModeSource: cleanSid,
+    });
+  }, [closeThreadView, navDestination, pushNavHistory, setSearchQuery]);
+
+  const handleExitPortalMode = useCallback(() => {
+    setPortalModeSource(null);
+    setVisualScopeMode('followed');
+    setActiveDirectoryKind(null);
+    setDirectoryInitialFilter('');
+    pushNavHistory({
+      navDestination: navDestination === 'explore' ? 'for_you' : navDestination,
+      source,
+      portalModeSource: null,
+    });
+  }, [navDestination, pushNavHistory, source]);
+
+  const handleSelectDestination = useCallback((dest: TimelineNavDestination) => {
+    setNavDestination(dest);
+    setPortalModeSource(null);
+    setActiveDirectoryKind(null);
+    setDirectoryInitialFilter('');
+    setGalleryStack([]);
+    closeThreadView();
+    if (dest === 'explore') {
+      setSearchQuery('');
+      searchCoordinatorRef.current?.clear();
+    } else if (dest === 'for_you') {
+      setVisualScopeMode('followed');
+      setSourceModes((prev) => ({ ...prev, [source]: 'recommended' }));
+    } else if (dest === 'following') {
+      setVisualScopeMode('followed');
+      setSourceModes((prev) => ({ ...prev, [source]: 'recent' }));
+    } else if (dest === 'library') {
+      setVisualScopeMode('followed');
+    }
+    pushNavHistory({
+      navDestination: dest,
+      source,
+      portalModeSource: null,
+    });
+  }, [closeThreadView, pushNavHistory, setSearchQuery, source]);
+
+  const applyNavEntry = useCallback((entry: NavHistoryEntry) => {
+    setNavDestination(entry.navDestination);
+    setSource(entry.source);
+    setPortalModeSource(entry.portalModeSource);
+    setVisualScopeMode(entry.portalModeSource ? 'discover' : 'followed');
+    setActiveDirectoryKind(null);
+    setDirectoryInitialFilter('');
+    setGalleryStack([]);
+    closeThreadView();
+  }, [closeThreadView]);
+
+  const canGoHistoryBack = navHistoryIdx > 0;
+  const canGoHistoryForward = navHistoryIdx < navHistory.length - 1;
+
+  const handleHistoryBack = useCallback(() => {
+    if (navHistoryIdx <= 0) return;
+    const nextIdx = navHistoryIdx - 1;
+    setNavHistoryIdx(nextIdx);
+    const entry = navHistory[nextIdx];
+    if (entry) applyNavEntry(entry);
+  }, [applyNavEntry, navHistory, navHistoryIdx]);
+
+  const handleHistoryForward = useCallback(() => {
+    if (navHistoryIdx >= navHistory.length - 1) return;
+    const nextIdx = navHistoryIdx + 1;
+    setNavHistoryIdx(nextIdx);
+    const entry = navHistory[nextIdx];
+    if (entry) applyNavEntry(entry);
+  }, [applyNavEntry, navHistory, navHistoryIdx]);
+
+  const handleGoHome = useCallback(() => {
+    setSource('all');
+    setNavDestination('for_you');
+    setPortalModeSource(null);
+    setVisualScopeMode('followed');
+    setActiveDirectoryKind(null);
+    setDirectoryInitialFilter('');
+    setGalleryStack([]);
+    closeThreadView();
+    setSearchQuery('');
+    searchCoordinatorRef.current?.clear();
+    setSourceModes((prev) => ({ ...prev, all: 'recommended' }));
+    pushNavHistory({
+      navDestination: 'for_you',
+      source: 'all',
+      portalModeSource: null,
+    });
+  }, [closeThreadView, pushNavHistory, setSearchQuery]);
+
+  const handleResetAlgorithm = useCallback(async () => {
+    await resetTimelineAlgoProfile();
+    setDislikedItemIds({});
+    setDislikedCreatorIds({});
+    setAlgoOverridesById({});
+    const app = useAppStore.getState();
+    const english = app.settings?.language === 'en-US';
+    const tlDict = translations[english ? 'en-US' : 'pt-BR'].profileTimeline;
+    app.addNotification?.({
+      type: 'success',
+      title: tlDict.resetAlgorithm,
+      message: tlDict.resetAlgorithmDone,
+    });
+  }, []);
+
+  const railSources = useMemo<TimelineRailSourceItem[]>(() => {
+    return platformBreakdown.map((row) => {
+      const sid = row.site.toLowerCase();
+      const caps = getSourceCapabilities(sid);
+      return {
+        id: sid,
+        name: getTimelineSourceDisplayName(sid, isEn ? 'en' : 'pt'),
+        count: row.posts,
+        supportsPortal: sid !== 'x' && (dynamicBrowseSourceIds.includes(sid) || caps.supportsDirectories),
+      };
+    });
+  }, [dynamicBrowseSourceIds, isEn, platformBreakdown]);
+
+  const exploreSources = useMemo(
+    () =>
+      railSources
+        .filter((s) => s.supportsPortal)
+        .map((s) => ({ id: s.id, name: s.name, itemCount: s.count })),
+    [railSources],
+  );
+
   useLayoutEffect(() => {
     if (!active || previousCreatorRef.current === selectedCreatorId) return;
     const container = timelineRef.current?.closest('main');
@@ -1855,6 +2078,328 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     || posts.find(post => post.id === activeCommentsPostId)
     || creatorEntry?.value.snapshot?.posts.find(post => post.id === activeCommentsPostId)
     || null;
+
+  const tlStrings = translations[isEn ? 'en-US' : 'pt-BR'].profileTimeline;
+  const searchPlaceholderText =
+    source !== 'all'
+      ? (isEn
+          ? `Search in ${getTimelineSourceDisplayName(source, 'en')}…`
+          : `Pesquisar em ${getTimelineSourceDisplayName(source, 'pt')}…`)
+      : (isEn
+          ? 'Search any artist, album, video, or topic across all integrated sources…'
+          : 'Pesquisar qualquer artista, álbum, vídeo ou tema em todas as fontes…');
+
+  const handleOmniSearchQueryChange = (val: string) => {
+    skipNextDebounceQueryRef.current = null;
+    if (xProfile) setXProfile(undefined);
+    if (xPostStack.length) setXPostStack([]);
+    if (val.trim().length >= 2 && activeDirectoryKind) {
+      setActiveDirectoryKind(null);
+    }
+    setSearchQuery(val);
+  };
+
+  const handleOmniSearchClear = () => {
+    setSearchQuery('');
+    searchCoordinatorRef.current?.clear();
+  };
+
+  const handleOmniSearchFormSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (xProfile) setXProfile(undefined);
+    if (xPostStack.length) setXPostStack([]);
+    if (activeDirectoryKind) setActiveDirectoryKind(null);
+    const direct = classifyTimelineDirectUrl(searchQuery);
+    if (direct) {
+      const label = getTimelineSourceDisplayName(direct.source, isEn ? 'en' : 'pt');
+      if (direct.kind === 'video') {
+        const directPost: TimelinePost = {
+          id: `direct-${direct.source}-${direct.url}`,
+          creatorId: `${direct.source}:direct`,
+          creatorName: label,
+          creatorHandle: `@${direct.source}`,
+          creatorAvatar: '',
+          type: 'video',
+          source: direct.source,
+          originalUrl: direct.url,
+          videoUrl: `/api/proxy-video-stream?url=${encodeURIComponent(direct.url)}`,
+          title: label,
+          comments: [],
+          likes: null,
+          date: new Date().toISOString(),
+        };
+        openVideo(directPost, {
+          currentTime: 0,
+          isMuted: false,
+          isPlaying: true,
+          volume: 1,
+          playbackRate: 1,
+        });
+        return;
+      }
+      if (direct.kind === 'playlist') {
+        void openSearchPlaylist({
+          id: `direct-pl-${direct.url}`,
+          creatorId: `${direct.source}:direct`,
+          creatorName: label,
+          creatorHandle: `@${direct.source}`,
+          creatorAvatar: '',
+          type: 'playlist',
+          source: direct.source,
+          originalUrl: direct.url,
+          playlistUrl: direct.url,
+          title: label,
+          comments: [],
+          likes: null,
+          date: new Date().toISOString(),
+        });
+        return;
+      }
+      if (direct.kind === 'thread') {
+        void openThreadView(direct.url, label, direct.source);
+        return;
+      }
+      openWatchCreator(direct.url, { name: label });
+      return;
+    }
+    void runOmniSearch(searchQuery, undefined, true);
+  };
+
+  const handleRefreshCurrentScope = async () => {
+    if (source === 'x') await loadX(xTarget, true);
+    else if (source === 'all') {
+      void refreshFeed(refreshControllerRef.current?.signal);
+      if (xFeed?.status === 'ready') void loadX(xTarget, true);
+    } else if (isVisualBrowseSource && (portalModeSource !== null || visualScopeMode === 'discover')) {
+      await loadBrowseFeed(source, catalogMode, currentBrowseSubfilter, true);
+    } else {
+      const signal = refreshControllerRef.current?.signal;
+      for (const creator of refreshCreators) {
+        if (signal?.aborted) break;
+        await discoverCreatorCatalog(creator.id, signal, true);
+      }
+    }
+  };
+
+  const inPortalMode = Boolean(portalModeSource && source !== 'all' && isVisualBrowseSource);
+  const inExploreHub =
+    !selectedCreator &&
+    navDestination === 'explore' &&
+    portalModeSource === null &&
+    query.length < 2 &&
+    !xProfile &&
+    !activeXPost;
+
+  const portalAndBrowseHeaderJSX = !xProfile && !activeXPost && query.length < 2 ? (
+    <>
+      {inPortalMode ? (
+        <div className="space-y-3" data-portal-mode-section="true">
+          <div className="tl-portal-mode-bar" data-portal-mode-header={portalModeSource || source}>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                data-exit-portal-mode="true"
+                onClick={handleExitPortalMode}
+                className="h-9 px-3 rounded-xl border border-[var(--tl-border)] bg-[var(--tl-surface-elevated)] text-xs font-semibold leading-tight text-[var(--tl-text-primary)] hover:border-[var(--tl-accent-border)] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <ChevronLeft size={15} aria-hidden="true" />
+                <span>{tlStrings.backToFeed}</span>
+              </button>
+              <span className="inline-flex items-center gap-2 text-sm font-bold text-[var(--tl-text-primary)] truncate">
+                {renderSourceIcon(source, 16)}
+                <span className="truncate">{getTimelineSourceDisplayName(source, isEn ? 'en' : 'pt')}</span>
+              </span>
+            </div>
+            <span className="h-7 px-2.5 rounded-full border border-[var(--tl-accent-border)] bg-[var(--tl-accent-soft)] text-[var(--tl-accent-text-strong)] text-[11px] font-bold inline-flex items-center">
+              {tlStrings.portalModeBadge}
+            </span>
+          </div>
+
+          <nav aria-label={isEn ? 'Portal views' : 'Visualizações do portal'} className="tl-mode-bar">
+            {catalogModes(source).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={catalogMode === mode}
+                onClick={() => useSourceMode(mode)}
+              >
+                {CATALOG_MODE_LABELS[mode]?.[isEn ? 'en' : 'pt'] || mode}
+              </button>
+            ))}
+          </nav>
+
+          {(() => {
+            const isVideoPortal = activeSourceCaps?.archetype === 'video_portal';
+            const inlineSubfilters = isVideoPortal
+              ? activeBrowseSubfilters.filter((sub) => sub.group !== 'category')
+              : activeBrowseSubfilters;
+            const categoryRibbonSubfilters = isVideoPortal
+              ? activeBrowseSubfilters.filter((sub) => sub.group === 'category')
+              : [];
+            return (
+              <>
+                <div className="tl-subfilter-strip" data-visual-subfilter-strip="true" aria-label={isEn ? 'Source filters' : 'Filtros da fonte'}>
+                  <button
+                    type="button"
+                    aria-pressed={visualScopeMode === 'discover' && !activeDirectoryKind}
+                    onClick={() => {
+                      setVisualScopeMode('discover');
+                      setActiveDirectoryKind(null);
+                    }}
+                    className="tl-subfilter-pill"
+                  >
+                    {tBrowse.discoverTab || (isEn ? 'Discover' : 'Descobrir')}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={visualScopeMode === 'followed' && !activeDirectoryKind}
+                    onClick={() => {
+                      setVisualScopeMode('followed');
+                      setActiveDirectoryKind(null);
+                    }}
+                    className="tl-subfilter-pill"
+                  >
+                    {tBrowse.followedTab || (isEn ? 'Following' : 'Seguidos')}
+                  </button>
+                  {activeSourceCaps?.supportsDirectories && activeSourceCaps.directoryKinds.map((dirKind) => {
+                    const dirLabel =
+                      dirKind === 'categories' ? (tBrowse.dirCategories || (isEn ? 'Categories' : 'Categorias'))
+                      : dirKind === 'artists' ? (tBrowse.dirArtists || (isEn ? 'Artists' : 'Artistas'))
+                      : dirKind === 'channels' ? (tBrowse.dirChannels || (isEn ? 'Channels' : 'Canais'))
+                      : dirKind === 'tags' ? (tBrowse.dirTags || 'Tags')
+                      : (tBrowse.dirBoards || (isEn ? 'Boards' : 'Fóruns'));
+                    const isDirActive = activeDirectoryKind === dirKind;
+                    return (
+                      <button
+                        key={`dir-${dirKind}`}
+                        type="button"
+                        data-directory-kind={dirKind}
+                        aria-pressed={isDirActive}
+                        onClick={() => {
+                          closeThreadView();
+                          setActiveDirectoryKind(isDirActive ? null : dirKind);
+                        }}
+                        className="tl-subfilter-pill"
+                      >
+                        {dirLabel}
+                      </button>
+                    );
+                  })}
+                  {inlineSubfilters.map((sub) => {
+                    const isSubActive = currentBrowseSubfilter === sub.id;
+                    const label = (sub.label_key && tBrowse[sub.label_key]) || sub.fallback_label;
+                    return (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        data-subfilter-id={sub.id}
+                        aria-pressed={isSubActive}
+                        onClick={() => {
+                          setVisualScopeMode('discover');
+                          setActiveDirectoryKind(null);
+                          setBrowseSubfilters((prev) => ({
+                            ...prev,
+                            [source]: isSubActive ? null : sub.id,
+                          }));
+                        }}
+                        className="tl-subfilter-pill"
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {visualScopeMode === 'discover' && !activeDirectoryKind && categoryRibbonSubfilters.length > 0 && (
+                  <div className="tl-category-ribbon" data-category-ribbon="true" aria-label={isEn ? 'Categories' : 'Categorias'}>
+                    {currentBrowseSubfilter && (
+                      <button
+                        type="button"
+                        onClick={() => setBrowseSubfilters((prev) => ({ ...prev, [source]: null }))}
+                        className="tl-category-ribbon-pill is-reset"
+                      >
+                        {isEn ? 'All' : 'Todas'}
+                      </button>
+                    )}
+                    {categoryRibbonSubfilters.map((sub) => {
+                      const isSubActive = currentBrowseSubfilter === sub.id;
+                      const label = (sub.label_key && tBrowse[sub.label_key]) || sub.fallback_label;
+                      return (
+                        <button
+                          key={sub.id}
+                          type="button"
+                          data-subfilter-id={sub.id}
+                          aria-pressed={isSubActive}
+                          onClick={() => {
+                            setBrowseSubfilters((prev) => ({
+                              ...prev,
+                              [source]: isSubActive ? null : sub.id,
+                            }));
+                          }}
+                          className={`tl-category-ribbon-pill${isSubActive ? ' is-active' : ''}`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            );
+          })()}
+          <TimelineSourceLinks source={source} isEn={isEn} />
+        </div>
+      ) : navDestination !== 'explore' ? (
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          {source === 'x' ? (
+            <nav aria-label={isEn ? 'X feed' : 'Feed do X'} className="tl-mode-bar">
+              {X_TABS.map((tab) => (
+                <button
+                  key={tab.scope}
+                  type="button"
+                  aria-pressed={xTab === tab.scope}
+                  onClick={() => setXTab(tab.scope)}
+                >
+                  {isEn ? tab.en : tab.pt}
+                </button>
+              ))}
+            </nav>
+          ) : (
+            <nav aria-label={isEn ? 'Feed views' : 'Visualizações do feed'} className="tl-mode-bar">
+              {catalogModes(source).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={catalogMode === mode}
+                  onClick={() => useSourceMode(mode)}
+                >
+                  {CATALOG_MODE_LABELS[mode]?.[isEn ? 'en' : 'pt'] || mode}
+                </button>
+              ))}
+            </nav>
+          )}
+          {source !== 'all' && isVisualBrowseSource && (
+            <button
+              type="button"
+              data-enter-portal-mode={source}
+              onClick={() => handleEnterPortalMode(source)}
+              className="h-9 px-3.5 rounded-full border border-[var(--tl-accent-border)] bg-[var(--tl-accent-soft)] text-[var(--tl-accent-text-strong)] text-xs font-semibold leading-tight inline-flex items-center justify-center gap-1.5 hover:bg-[var(--tl-accent)] hover:text-[var(--tl-accent-contrast)] transition-colors cursor-pointer shrink-0"
+            >
+              <Compass size={14} aria-hidden="true" />
+              <span>
+                {tlStrings.exploreSourceCta.replace(
+                  '{source}',
+                  getTimelineSourceDisplayName(source, isEn ? 'en' : 'pt'),
+                )}
+              </span>
+            </button>
+          )}
+          {navDestination === 'library' && (
+            <span className="text-xs text-[var(--tl-text-muted)] px-1">{tlStrings.libraryViewHint}</span>
+          )}
+        </div>
+      ) : null}
+    </>
+  ) : null;
 
   const activeWatchIndex = watchEntries.findIndex(entry => entry.token === activeWatchToken);
   const cachedWatchEntries = watchEntries.slice(Math.max(0, activeWatchIndex - WATCH_UI_NEIGHBOR_RADIUS), Math.max(0, activeWatchIndex) + WATCH_UI_NEIGHBOR_RADIUS + 1);
@@ -2069,9 +2614,61 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
       </div>);})}
       <div hidden={!!watchSession || !!creatorEntry || !!activeThreadView || !!activeGallery} className="tl-feed-surface space-y-4"
         data-wide-feed={!selectedCreator || mediaGrid || undefined}>
-      {!selectedCreator && <>
-        <div className={isMobileOnly && effectiveChromeCollapsed ? 'tl-mobile-chrome-strip tl-mobile-chrome-strip--collapsed space-y-2.5' : 'tl-mobile-chrome-strip space-y-2.5'}>
-        <div className={isMobileOnly && !effectiveMobileSearchOpen && query.length < 2 ? 'tl-mobile-search-slot tl-mobile-search-slot--collapsed' : 'tl-mobile-search-slot'}>
+      <div className={!selectedCreator && !isMobileOnly ? 'tl-hub-shell' : 'contents'} data-rail-collapsed={!selectedCreator && !isMobileOnly && railCollapsed ? 'true' : undefined}>
+      {!selectedCreator && !isMobileOnly && (
+        <TimelineNavigationRail
+          isEn={isEn}
+          collapsed={railCollapsed}
+          onToggleCollapsed={handleToggleRailCollapsed}
+          activeDestination={navDestination}
+          onSelectDestination={handleSelectDestination}
+          activeSource={source}
+          sources={railSources}
+          onSelectSource={(sid) => handleSelectSource(sid as TimelineSource)}
+          onEnterPortalMode={(sid) => handleEnterPortalMode(sid, null)}
+          onIntegrateUrl={handleIntegrateOptionA}
+          isIntegratingSource={isIntegratingSource}
+          integrationFeedback={
+            lastIntegrationResult
+              ? lastIntegrationResult.ok
+                ? (lastIntegrationResult.integration?.level === 'profile'
+                    ? tBrowse.integrationMatchedProfile
+                    : tBrowse.integrationMatchedNetwork) || null
+                : (lastIntegrationResult.reason === 'unsupported_domain'
+                    ? tBrowse.integrationUnsupported
+                    : tBrowse.integrationInvalidUrl) || null
+              : null
+          }
+          creators={displayedCreators}
+          onSelectCreator={(cid, trig) => openCreator(cid, trig)}
+        />
+      )}
+      <div className={!selectedCreator && !isMobileOnly ? 'tl-hub-main min-w-0 flex-1 space-y-4' : 'contents'}>
+      {!selectedCreator && !isMobileOnly && (
+        <TimelineTopBar
+          isEn={isEn}
+          canGoBack={canGoHistoryBack}
+          canGoForward={canGoHistoryForward}
+          onGoBack={handleHistoryBack}
+          onGoForward={handleHistoryForward}
+          onGoHome={handleGoHome}
+          searchQuery={searchQuery}
+          searchPlaceholder={searchPlaceholderText}
+          omniSearchLoading={omniSearchLoading}
+          onSearchQueryChange={handleOmniSearchQueryChange}
+          onSearchClear={handleOmniSearchClear}
+          onSearchSubmit={handleOmniSearchFormSubmit}
+          canRefresh={canRefreshSource}
+          isRefreshing={isLoading || isRefreshingScope || Boolean(canShowX && xFeed?.loading)}
+          onRefresh={() => void handleRefreshCurrentScope()}
+          toolbarAction={toolbarAction}
+          onResetAlgorithm={() => void handleResetAlgorithm()}
+          onManageSources={() => setEffectiveSourcesSheetOpen(true)}
+        />
+      )}
+      {!selectedCreator && isMobileOnly && <>
+        <div className={effectiveChromeCollapsed ? 'tl-mobile-chrome-strip tl-mobile-chrome-strip--collapsed space-y-2.5' : 'tl-mobile-chrome-strip space-y-2.5'}>
+        <div className={!effectiveMobileSearchOpen && query.length < 2 ? 'tl-mobile-search-slot tl-mobile-search-slot--collapsed' : 'tl-mobile-search-slot'}>
         <header className="tl-workspace-header">
           <div className="tl-workspace-title-group">
             <h2>Timeline</h2>
@@ -2091,70 +2688,10 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
             )}
           </div>
 
-          {/* YouTube-Style Top Omni-Search Bar across ALL integrated sources */}
           <form
             role="search"
             className="tl-omni-search-bar"
-            onSubmit={e => {
-              e.preventDefault();
-              if (xProfile) setXProfile(undefined);
-              if (xPostStack.length) setXPostStack([]);
-              if (activeDirectoryKind) setActiveDirectoryKind(null);
-              const direct = classifyTimelineDirectUrl(searchQuery);
-              if (direct) {
-                const label = getTimelineSourceDisplayName(direct.source, isEn ? 'en' : 'pt');
-                if (direct.kind === 'video') {
-                  const directPost: TimelinePost = {
-                    id: `direct-${direct.source}-${direct.url}`,
-                    creatorId: `${direct.source}:direct`,
-                    creatorName: label,
-                    creatorHandle: `@${direct.source}`,
-                    creatorAvatar: '',
-                    type: 'video',
-                    source: direct.source,
-                    originalUrl: direct.url,
-                    videoUrl: `/api/proxy-video-stream?url=${encodeURIComponent(direct.url)}`,
-                    title: label,
-                    comments: [],
-                    likes: null,
-                    date: new Date().toISOString(),
-                  };
-                  openVideo(directPost, {
-                    currentTime: 0,
-                    isMuted: false,
-                    isPlaying: true,
-                    volume: 1,
-                    playbackRate: 1,
-                  });
-                  return;
-                }
-                if (direct.kind === 'playlist') {
-                  void openSearchPlaylist({
-                    id: `direct-pl-${direct.url}`,
-                    creatorId: `${direct.source}:direct`,
-                    creatorName: label,
-                    creatorHandle: `@${direct.source}`,
-                    creatorAvatar: '',
-                    type: 'playlist',
-                    source: direct.source,
-                    originalUrl: direct.url,
-                    playlistUrl: direct.url,
-                    title: label,
-                    comments: [],
-                    likes: null,
-                    date: new Date().toISOString(),
-                  });
-                  return;
-                }
-                if (direct.kind === 'thread') {
-                  void openThreadView(direct.url, label, direct.source);
-                  return;
-                }
-                openWatchCreator(direct.url, { name: label });
-                return;
-              }
-              void runOmniSearch(searchQuery, undefined, true);
-            }}
+            onSubmit={handleOmniSearchFormSubmit}
           >
             <div className="tl-omni-search-field">
               <Search size={16} aria-hidden="true" className="tl-omni-search-leading-icon" />
@@ -2162,38 +2699,15 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
                 type="search"
                 data-omni-search-input="true"
                 value={searchQuery}
-                onChange={e => {
-                  skipNextDebounceQueryRef.current = null;
-                  if (xProfile) setXProfile(undefined);
-                  if (xPostStack.length) setXPostStack([]);
-                  if (e.target.value.trim().length >= 2 && activeDirectoryKind) {
-                    setActiveDirectoryKind(null);
-                  }
-                  setSearchQuery(e.target.value);
-                }}
-                placeholder={
-                  source !== 'all'
-                    ? (isEn
-                        ? `Search in ${getTimelineSourceDisplayName(source, 'en')}…`
-                        : `Pesquisar em ${getTimelineSourceDisplayName(source, 'pt')}…`)
-                    : (isEn
-                        ? 'Search any artist, album, video, or topic across all integrated sources…'
-                        : 'Pesquisar qualquer artista, álbum, vídeo ou tema em todas as fontes…')
-                }
-                aria-label={
-                  isEn
-                    ? 'Search across all integrated sources'
-                    : 'Pesquisar em todas as fontes integradas'
-                }
+                onChange={e => handleOmniSearchQueryChange(e.target.value)}
+                placeholder={searchPlaceholderText}
+                aria-label={isEn ? 'Search across all integrated sources' : 'Pesquisar em todas as fontes integradas'}
                 className="tl-omni-search-input"
               />
               {searchQuery && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setSearchQuery('');
-                    searchCoordinatorRef.current?.clear();
-                  }}
+                  onClick={handleOmniSearchClear}
                   aria-label={isEn ? 'Clear search' : 'Limpar busca'}
                   className="tl-omni-search-clear"
                 >
@@ -2222,172 +2736,37 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
               disabled={isLoading || isRefreshingScope || (canShowX && xFeed?.loading)}
               aria-busy={isRefreshingScope || (canShowX && xFeed?.loading)}
               aria-label={isEn ? 'Refresh' : 'Atualizar'} title={isEn ? 'Refresh' : 'Atualizar'}
-              onClick={async () => {
-                if (source === 'x') await loadX(xTarget, true);
-                else if (source === 'all') {
-                  void refreshFeed(refreshControllerRef.current?.signal);
-                  if (xFeed?.status === 'ready') void loadX(xTarget, true);
-                } else if (isVisualBrowseSource && visualScopeMode === 'discover') {
-                  await loadBrowseFeed(source, catalogMode, currentBrowseSubfilter, true);
-                } else {
-                  const signal = refreshControllerRef.current?.signal;
-                  for (const creator of refreshCreators) {
-                    if (signal?.aborted) break;
-                    await discoverCreatorCatalog(creator.id, signal, true);
-                  }
-                }
-              }}><RefreshCw aria-hidden className={refreshIconClass} /></button>}
+              onClick={() => void handleRefreshCurrentScope()}><RefreshCw aria-hidden className={refreshIconClass} /></button>}
             <SafeModeToggleButton variant="toolbar" className="min-h-11" />
             {toolbarAction}
           </div>
         </header>
         </div>
-        {!xProfile && !activeXPost && <>
-          {(integratedSources.length > 0 || availableSources.size > 1) && (
-            <TimelineSourceBar
-              source={source}
-              available={availableSources}
-              dynamicSources={searchSources}
-              isEn={isEn}
-              isMobile={isMobileOnly}
-              disableAnimations={Boolean(disableAllAnimations)}
-              onChange={handleSelectSource}
-            />
-          )}
-          {query.length < 2 && (
-            <>
-              <nav aria-label={source === 'x' ? (isEn ? 'X feed' : 'Feed do X') : (isEn ? 'Feed views' : 'Visualizações do feed')} className="tl-mode-bar">
-                {source === 'x' ? X_TABS.map(tab => <button key={tab.scope} type="button" aria-pressed={xTab === tab.scope}
-                  onClick={() => setXTab(tab.scope)}>{isEn ? tab.en : tab.pt}</button>)
-                  : catalogModes(source).map(mode => <button key={mode} type="button" aria-pressed={catalogMode === mode}
-                    onClick={() => useSourceMode(mode)}>{CATALOG_MODE_LABELS[mode]?.[isEn ? 'en' : 'pt'] || mode}</button>)}
-              </nav>
-              {isVisualBrowseSource && (() => {
-                const isVideoPortal = activeSourceCaps?.archetype === 'video_portal';
-                const inlineSubfilters = isVideoPortal
-                  ? activeBrowseSubfilters.filter((sub) => sub.group !== 'category')
-                  : activeBrowseSubfilters;
-                const categoryRibbonSubfilters = isVideoPortal
-                  ? activeBrowseSubfilters.filter((sub) => sub.group === 'category')
-                  : [];
-                return (
-                <>
-                <div className="tl-subfilter-strip" data-visual-subfilter-strip="true" aria-label={isEn ? 'Source filters' : 'Filtros da fonte'}>
-                  <button
-                    type="button"
-                    aria-pressed={visualScopeMode === 'discover' && !activeDirectoryKind}
-                    onClick={() => {
-                      setVisualScopeMode('discover');
-                      setActiveDirectoryKind(null);
-                    }}
-                    className="tl-subfilter-pill"
-                  >
-                    {tBrowse.discoverTab || (isEn ? 'Discover' : 'Descobrir')}
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={visualScopeMode === 'followed' && !activeDirectoryKind}
-                    onClick={() => {
-                      setVisualScopeMode('followed');
-                      setActiveDirectoryKind(null);
-                    }}
-                    className="tl-subfilter-pill"
-                  >
-                    {tBrowse.followedTab || (isEn ? 'Following' : 'Seguidos')}
-                  </button>
-                  {activeSourceCaps?.supportsDirectories && activeSourceCaps.directoryKinds.map((dirKind) => {
-                    const dirLabel =
-                      dirKind === 'categories' ? (tBrowse.dirCategories || (isEn ? 'Categories' : 'Categorias'))
-                      : dirKind === 'artists' ? (tBrowse.dirArtists || (isEn ? 'Artists' : 'Artistas'))
-                      : dirKind === 'channels' ? (tBrowse.dirChannels || (isEn ? 'Channels' : 'Canais'))
-                      : dirKind === 'tags' ? (tBrowse.dirTags || 'Tags')
-                      : (tBrowse.dirBoards || (isEn ? 'Boards' : 'Fóruns'));
-                    const isDirActive = activeDirectoryKind === dirKind;
-                    return (
-                      <button
-                        key={`dir-${dirKind}`}
-                        type="button"
-                        data-directory-kind={dirKind}
-                        aria-pressed={isDirActive}
-                        onClick={() => {
-                          closeThreadView();
-                          setActiveDirectoryKind(isDirActive ? null : dirKind);
-                        }}
-                        className="tl-subfilter-pill"
-                      >
-                        {dirLabel}
-                      </button>
-                    );
-                  })}
-                  {inlineSubfilters.map((sub) => {
-                    const isSubActive = currentBrowseSubfilter === sub.id;
-                    const label = (sub.label_key && tBrowse[sub.label_key]) || sub.fallback_label;
-                    return (
-                      <button
-                        key={sub.id}
-                        type="button"
-                        data-subfilter-id={sub.id}
-                        aria-pressed={isSubActive}
-                        onClick={() => {
-                          setVisualScopeMode('discover');
-                          setActiveDirectoryKind(null);
-                          setBrowseSubfilters((prev) => ({
-                            ...prev,
-                            [source]: isSubActive ? null : sub.id,
-                          }));
-                        }}
-                        className="tl-subfilter-pill"
-                      >
-                        {label}
-                      </button>
-                    );
-                  })}
-                </div>
-                {visualScopeMode === 'discover' && !activeDirectoryKind && categoryRibbonSubfilters.length > 0 && (
-                  <div className="tl-category-ribbon" data-category-ribbon="true" aria-label={isEn ? 'Categories' : 'Categorias'}>
-                    {currentBrowseSubfilter && (
-                      <button
-                        type="button"
-                        onClick={() => setBrowseSubfilters((prev) => ({ ...prev, [source]: null }))}
-                        className="tl-category-ribbon-pill is-reset"
-                      >
-                        {isEn ? 'All' : 'Todas'}
-                      </button>
-                    )}
-                    {categoryRibbonSubfilters.map((sub) => {
-                      const isSubActive = currentBrowseSubfilter === sub.id;
-                      const label = (sub.label_key && tBrowse[sub.label_key]) || sub.fallback_label;
-                      return (
-                        <button
-                          key={sub.id}
-                          type="button"
-                          data-subfilter-id={sub.id}
-                          aria-pressed={isSubActive}
-                          onClick={() => {
-                            setBrowseSubfilters((prev) => ({
-                              ...prev,
-                              [source]: isSubActive ? null : sub.id,
-                            }));
-                          }}
-                          className={`tl-category-ribbon-pill${isSubActive ? ' is-active' : ''}`}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-                </>
-                );
-              })()}
-              <TimelineSourceLinks source={source} isEn={isEn} />
-            </>
-          )}
-        </>}
+        {!xProfile && !activeXPost && (integratedSources.length > 0 || availableSources.size > 1) && (
+          <TimelineSourceBar
+            source={source}
+            available={availableSources}
+            dynamicSources={searchSources}
+            isEn={isEn}
+            isMobile={true}
+            disableAnimations={Boolean(disableAllAnimations)}
+            onChange={handleSelectSource}
+          />
+        )}
         </div>
       </>}
+      {!selectedCreator && portalAndBrowseHeaderJSX}
 
-      <div className={selectedCreator ? undefined : 'tl-feed-layout tl-feed-with-context'}>
+      {inExploreHub ? (
+        <TimelineExploreHub
+          isEn={isEn}
+          sources={exploreSources}
+          onEnterPortalMode={handleEnterPortalMode}
+          onIntegrateUrl={handleIntegrateOptionA}
+          isIntegratingSource={isIntegratingSource}
+        />
+      ) : (
+      <div className={selectedCreator ? undefined : (activeXPost && xPostThread ? 'tl-feed-layout tl-feed-with-context' : 'tl-feed-layout')}>
       {/* Perfil Adaptativo Selecionado */}
       {selectedCreator ? (() => {
         const selSite = resolveTimelinePlatform(selectedCreator.profileUrl, selectedCreator.site);
@@ -2999,471 +3378,43 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
           )}
         </div>
       )}
-      {!selectedCreator && (
-        <aside className="tl-source-context" aria-label={isEn ? 'Timeline context and filters' : 'Contexto e filtros da timeline'}>
-          {/* X Relevant People Card when viewing an X Post Detail thread */}
-          {activeXPost && xPostThread && (
-            <XRelevantPeopleCard
-              focalPost={xPostThread.focalPost}
-              authorProfile={xPostThread.authorProfile}
-              replies={xPostThread.replies}
-              relevantPeople={xPostThread.relevantPeople}
-              relatedFeedAccounts={[...(xFeed?.relevantPeople ?? []), ...followedXAccounts, ...xItems]}
-              xFollowedHandles={xFollowedHandles}
-              isEn={isEn}
-              onOpenProfile={openXProfile}
-            />
-          )}
-
-          {source === 'x' && !xAccounts && !activeXPost && followedXAccounts.length > 0 && (
-            <div className="tl-context-card">
-              <h3><UsersRound size={17} aria-hidden />{isEn ? 'Followed accounts' : 'Perfis seguidos'}</h3>
-              {followedXAccounts.slice(0, 4).map(account => <button key={account.handle} type="button"
-                data-x-entry={account.handle.toLowerCase()} className="tl-source-account"
-                onClick={event => openXProfile(account, event.currentTarget)}>
-                {account.avatar ? <img src={account.avatar} alt="" loading="lazy" referrerPolicy="no-referrer" />
-                  : <span aria-hidden className="tl-source-account-initial">{account.name.slice(0, 1)}</span>}
-                <span><strong>{account.name}</strong><small>@{account.handle}</small></span>
-              </button>)}
-              <button type="button" className="tl-source-external" onClick={() => { if (xProfile) setXProfile(undefined); setXTab('accounts'); }}>
-                {isEn ? 'View accounts' : 'Ver perfis'} <ArrowUpRight aria-hidden size={15} />
-              </button>
-            </div>
-          )}
-
-          {isVisualBrowseSource && (
-            <div className="tl-context-card" data-visual-source-context="true">
-              <div className="tl-context-card-header">
-                <h3><Compass size={16} aria-hidden />{getTimelineSourceDisplayName(source, isEn ? 'en' : 'pt')}</h3>
-                {(query.length >= 2
-                  ? Boolean(searchOptionsBySource[source]?.boardId || searchOptionsBySource[source]?.subfilter)
-                  : Boolean(currentBrowseSubfilter)) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (query.length >= 2) {
-                        handleChangeSearchOptions({ ...(searchOptionsBySource[source] || {}), boardId: null, subfilter: null });
-                      } else {
-                        setBrowseSubfilters((prev) => ({ ...prev, [source]: null }));
-                      }
-                    }}
-                    className="tl-context-reset-btn"
-                  >
-                    {isEn ? 'Reset' : 'Limpar'}
-                  </button>
-                )}
-              </div>
-              <form
-                className="flex items-center gap-1.5"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const raw = quickEntityUrl.trim();
-                  if (!raw.startsWith('http')) return;
-                  const direct = classifyTimelineDirectUrl(raw);
-                  const low = raw.toLowerCase();
-                  const label = getTimelineSourceDisplayName(direct?.source || source, isEn ? 'en' : 'pt');
-                  if (direct?.kind === 'video') {
-                    openVideo(
-                      {
-                        id: `quick-${direct.source}-${raw}`,
-                        creatorId: `${direct.source}:direct`,
-                        creatorName: label,
-                        creatorHandle: `@${direct.source}`,
-                        creatorAvatar: '',
-                        type: 'video',
-                        source: direct.source,
-                        originalUrl: raw,
-                        videoUrl: `/api/proxy-video-stream?url=${encodeURIComponent(raw)}`,
-                        title: label,
-                        comments: [],
-                        likes: null,
-                        date: new Date().toISOString(),
-                      },
-                      { currentTime: 0, isMuted: false, isPlaying: true, volume: 1, playbackRate: 1 }
-                    );
-                  } else if (direct?.kind === 'playlist') {
-                    void openSearchPlaylist({
-                      id: `quick-pl-${raw}`,
-                      creatorId: `${direct.source}:direct`,
-                      creatorName: label,
-                      creatorHandle: `@${direct.source}`,
-                      creatorAvatar: '',
-                      type: 'playlist',
-                      source: direct.source,
-                      originalUrl: raw,
-                      playlistUrl: raw,
-                      title: label,
-                      comments: [],
-                      likes: null,
-                      date: new Date().toISOString(),
-                    });
-                  } else if (activeSourceCaps?.supportsThreadReader && low.includes('/threads/')) {
-                    void openThreadView(raw, label, source);
-                  } else if (low.includes('/galleries/') || low.includes('/pics/')) {
-                    openGalleryView(raw);
-                  } else if (low.includes('/threads/')) {
-                    void openThreadView(raw, label, source);
-                  } else {
-                    openWatchCreator(raw, { name: label });
-                  }
-                  setQuickEntityUrl('');
-                }}
-              >
-                <input
-                  type="url"
-                  value={quickEntityUrl}
-                  onChange={(e) => setQuickEntityUrl(e.target.value)}
-                  placeholder={
-                    activeSourceCaps?.archetype === 'video_portal'
-                      ? (tBrowse.quickUrlPlaceholderVideoPortal || (isEn ? 'Paste channel, model, or video URL...' : 'Colar URL de canal, modelo ou vídeo...'))
-                      : (tBrowse.quickUrlPlaceholder || (isEn ? 'Paste gallery or thread URL...' : 'Colar URL de galeria ou tópico...'))
-                  }
-                  className="min-w-0 flex-1 rounded-xl border border-[var(--tl-border)] bg-[var(--tl-surface)] px-2.5 py-1.5 text-xs text-[var(--tl-text-primary)] outline-none focus:border-[var(--tl-accent-hover)]"
-                />
-                <button
-                  type="submit"
-                  className="min-h-9 rounded-xl bg-[var(--tl-accent)] px-3 py-1.5 text-xs font-bold text-[var(--tl-accent-contrast)] hover:bg-[var(--tl-accent-hover)]"
-                >
-                  {tBrowse.quickUrlOpen || (isEn ? 'Open' : 'Abrir')}
-                </button>
-              </form>
-              {activeBrowseSubfilters.length > 0 && activeSourceCaps?.archetype !== 'video_portal' && (
-                <div className="tl-tags-strip">
-                  {activeBrowseSubfilters.map((sub) => {
-                    const isSearching = query.length >= 2;
-                    const activeSearchSub = searchOptionsBySource[source]?.boardId || searchOptionsBySource[source]?.subfilter || null;
-                    const isSubActive = isSearching ? activeSearchSub === sub.id : currentBrowseSubfilter === sub.id;
-                    return (
-                      <button
-                        key={sub.id}
-                        type="button"
-                        onClick={() => {
-                          if (isSearching) {
-                            const nextVal = isSubActive ? null : sub.id;
-                            const isBoard = Boolean(activeSourceCaps?.searchOptions?.supportsBoardFilter);
-                            handleChangeSearchOptions({
-                              ...(searchOptionsBySource[source] || {}),
-                              ...(isBoard ? { boardId: nextVal, subfilter: nextVal } : { subfilter: nextVal }),
-                            });
-                            return;
-                          }
-                          setVisualScopeMode('discover');
-                          setBrowseSubfilters((prev) => ({
-                            ...prev,
-                            [source]: isSubActive ? null : sub.id,
-                          }));
-                        }}
-                        className={`tl-tag-chip ${isSubActive ? 'border-[var(--tl-accent-border)] bg-[var(--tl-accent-soft)] text-[var(--tl-text-primary)]' : ''}`}
-                      >
-                        {(sub.label_key && tBrowse[sub.label_key]) || sub.fallback_label}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Painel de Redes e Fontes Integradas (Opt-In por link no Desktop + Mobile Bottom Sheet) */}
-          <div className="tl-context-card" data-integrated-networks-card="true">
-            <div className="tl-context-card-header">
-              <h3><Layers size={16} aria-hidden />{tBrowse.integratedNetworksTitle || (isEn ? 'Integrated Networks' : 'Redes Integradas')}</h3>
-              <div className="flex items-center gap-1.5">
-                {integratedSources.length > 0 && (
-                  <button
-                    type="button"
-                    data-reset-sources="true"
-                    onClick={() => void handleResetNetworks()}
-                    title={tBrowse.resetSourcesBtn || (isEn ? 'Clear all' : 'Limpar todas')}
-                    className="tl-context-reset-btn tl-pressable inline-flex items-center gap-1"
-                  >
-                    <RotateCcw size={12} aria-hidden />
-                    <span>{tBrowse.resetSourcesBtn || (isEn ? 'Clear all' : 'Limpar todas')}</span>
-                  </button>
-                )}
-                {(source !== 'all' || xProfile || activeXPost) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (xProfile) setXProfile(undefined);
-                      if (xPostStack.length) setXPostStack([]);
-                      handleSelectSource('all');
-                    }}
-                    className="tl-context-reset-btn tl-pressable"
-                  >
-                    {isEn ? 'Show all' : 'Ver tudo'}
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <form
-              className="tl-context-link-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const trimmed = desktopOptInUrl.trim();
-                if (!trimmed) {
-                  setDesktopOptInInvalid(true);
-                  return;
-                }
-                void handleIntegrateOptionA(trimmed);
-              }}
-              noValidate
-            >
-              <div className="tl-context-link-row">
-                <input
-                  type="url"
-                  inputMode="url"
-                  data-desktop-optin-input="true"
-                  value={desktopOptInUrl}
-                  onChange={(e) => {
-                    setDesktopOptInUrl(e.target.value);
-                    if (desktopOptInInvalid) setDesktopOptInInvalid(false);
-                    if (lastIntegrationResult) clearLastIntegrationResult();
-                  }}
-                  placeholder={tBrowse.pasteUrlPlaceholder}
-                  aria-label={tBrowse.pasteUrlPlaceholder || (isEn ? 'Paste source or creator URL' : 'Cole link da rede ou perfil')}
-                  className="tl-context-link-input tl-focus-ring"
-                />
-                <button
-                  type="submit"
-                  disabled={isIntegratingSource}
-                  data-desktop-optin-submit="true"
-                  className="tl-context-link-submit tl-pressable inline-flex items-center gap-1"
-                >
-                  <Plus size={14} aria-hidden />
-                  <span>{isIntegratingSource ? (tBrowse.integratingBtn || (isEn ? 'Integrating...' : 'Integrando...')) : (tBrowse.integrateBtn || (isEn ? 'Integrate' : 'Integrar'))}</span>
-                </button>
-              </div>
-              {desktopOptInInvalid && (
-                <p role="status" className="tl-live-enter text-xs text-rose-400">
-                  {tBrowse.integrationInvalidUrl || (isEn ? 'Enter a valid URL.' : 'Informe uma URL válida.')}
-                </p>
-              )}
-              {!desktopOptInInvalid && lastIntegrationResult && (
-                lastIntegrationResult.ok && lastIntegrationResult.integration ? (
-                  <p role="status" className="tl-integrated-pulse flex items-center gap-1.5 text-xs text-emerald-400">
-                    <CheckCircle2 size={14} className="shrink-0" aria-hidden />
-                    <span>
-                      {lastIntegrationResult.integration.level === 'profile'
-                        ? tBrowse.integrationMatchedProfile
-                        : tBrowse.integrationMatchedNetwork}
-                    </span>
-                  </p>
-                ) : (
-                  <p role="status" className="tl-live-enter text-xs text-rose-400">
-                    {lastIntegrationResult.reason === 'unsupported_domain'
-                      ? tBrowse.integrationUnsupported
-                      : tBrowse.integrationInvalidUrl}
-                  </p>
-                )
-              )}
-            </form>
-
-            {platformBreakdown.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-[var(--tl-border-strong)] bg-[var(--tl-surface-elevated)] p-3 text-center space-y-1">
-                <p className="text-xs font-semibold text-[var(--tl-text-primary)]">
-                  {tBrowse.integratedNetworksEmpty || (isEn ? 'No networks integrated yet.' : 'Nenhuma rede integrada ainda.')}
-                </p>
-                <p className="text-[11px] text-[var(--tl-text-muted)]">
-                  {tBrowse.integratedZeroHint || (isEn ? 'Paste a network or profile link above to activate it locally.' : 'Cole acima o link de uma rede ou perfil para ativar localmente.')}
-                </p>
-              </div>
-            ) : (
-              <div className="tl-context-platform-list">
-                {platformBreakdown.map(({ site, posts: postCount, creators: creatorCount }) => {
-                  const isCurrent = source === site;
-                  const label = getTimelineSourceDisplayName(site, isEn ? 'en' : 'pt');
-                  const isNewlyIntegrated = lastIntegrationResult?.ok && lastIntegrationResult.integration?.sourceId === site;
-                  const removeLabel = String(tBrowse.removeSourceLabel || (isEn ? 'Remove source {name}' : 'Remover fonte {name}')).replace('{name}', label);
-                  return (
-                    <div key={site} className={`tl-context-platform-item tl-live-enter ${isNewlyIntegrated ? 'tl-integrated-pulse' : ''}`}>
-                      <button
-                        type="button"
-                        data-context-source={site}
-                        aria-pressed={isCurrent}
-                        aria-label={`${isEn ? 'Switch to' : 'Alternar para'} ${label} (${postCount} ${isEn ? 'posts' : 'posts'})`}
-                        onClick={() => {
-                          if (xProfile) setXProfile(undefined);
-                          if (xPostStack.length) setXPostStack([]);
-                          handleSelectSource(isCurrent && !xProfile && !activeXPost ? 'all' : site);
-                        }}
-                        className="tl-context-platform-row tl-pressable flex-1 min-w-0"
-                      >
-                        <span className="tl-context-platform-icon" data-platform={site}>
-                          {renderSourceIcon(site, 14)}
-                        </span>
-                        <span className="tl-context-platform-info">
-                          <strong>{label}</strong>
-                          <small>
-                            {creatorCount > 0
-                              ? `${creatorCount} ${creatorCount === 1 ? (isEn ? 'profile' : 'perfil') : (isEn ? 'profiles' : 'perfis')}`
-                              : (isEn ? 'Integrated' : 'Integrada')}
-                          </small>
-                        </span>
-                        <span className="tl-context-platform-count">{postCount}</span>
-                      </button>
-                      {integratedSourceIds.has(site) && (
-                        <button
-                          type="button"
-                          data-remove-context-source={site}
-                          onClick={() => void handleRemoveNetwork(site)}
-                          aria-label={removeLabel}
-                          title={removeLabel}
-                          className="tl-context-platform-remove tl-pressable"
-                        >
-                          <Trash2 size={14} aria-hidden />
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* Criadores Ativos da Fonte — Dinâmico, pesquisável e rolável para TODOS os criadores salvos */}
-          {(() => {
-            const rawList = source === 'all' || source === 'x' ? displayedCreators : refreshCreators;
-            if (rawList.length === 0) return null;
-            const filterNorm = savedCreatorFilter.trim().toLowerCase();
-            const filteredList = filterNorm
-              ? rawList.filter(c => {
-                  const cSite = (creatorSites.get(c.id) || 'generic') as TimelinePlatform;
-                  return (
-                    c.name.toLowerCase().includes(filterNorm) ||
-                    (c.handle || '').toLowerCase().includes(filterNorm) ||
-                    getTimelineSourceDisplayName(cSite, isEn ? 'en' : 'pt').toLowerCase().includes(filterNorm)
-                  );
-                })
-              : rawList;
-            const visibleCreators = showAllSavedCreators || filterNorm ? filteredList : filteredList.slice(0, 10);
-            return (
-              <div className="tl-context-card" data-saved-creators-card>
-                <div className="tl-context-card-header">
-                  <h3>
-                    <UsersRound size={16} aria-hidden />
-                    {source === 'all' || source === 'x'
-                      ? isEn
-                        ? 'Saved Creators'
-                        : 'Criadores Salvos'
-                      : isEn
-                        ? 'Source Profiles'
-                        : 'Perfis desta Fonte'}
-                  </h3>
-                  <span className="tl-context-badge">{rawList.length}</span>
-                </div>
-                {rawList.length > 6 && (
-                  <div className="tl-context-search-box">
-                    <Search size={13} aria-hidden className="shrink-0 text-[var(--tl-text-muted)]" />
-                    <input
-                      type="search"
-                      value={savedCreatorFilter}
-                      onChange={e => setSavedCreatorFilter(e.target.value)}
-                      placeholder={isEn ? `Filter ${rawList.length} creators…` : `Filtrar ${rawList.length} criadores…`}
-                      aria-label={isEn ? 'Filter saved creators' : 'Filtrar criadores salvos'}
-                      className="tl-context-search-input"
-                    />
-                    {savedCreatorFilter && (
-                      <button
-                        type="button"
-                        onClick={() => setSavedCreatorFilter('')}
-                        aria-label={isEn ? 'Clear creator filter' : 'Limpar filtro'}
-                        className="tl-context-search-clear"
-                      >
-                        <X size={12} aria-hidden />
-                      </button>
-                    )}
-                  </div>
-                )}
-                <div className="tl-context-creator-list max-h-[380px] overflow-y-auto pr-0.5">
-                  {visibleCreators.map(creator => {
-                    const cSite = (creatorSites.get(creator.id) || 'generic') as TimelinePlatform;
-                    const cHandle = resolveCreatorHandle({
-                      handle: creator.handle,
-                      name: creator.name,
-                      profileUrl: creator.profileUrl,
-                    });
-                    const hasValidAv = Boolean(
-                      creator.avatar && !creator.avatar.startsWith('data:image/gif') && creator.avatar.length > 20
-                    );
-                    return (
-                      <button
-                        key={creator.id}
-                        type="button"
-                        onClick={event => {
-                          if (cSite === 'x') {
-                            const hMatch = creator.profileUrl?.match(/(?:x|twitter)\.com\/([A-Za-z0-9_]{1,20})/i);
-                            const xHandle = (hMatch?.[1] || cHandle || creator.name).replace(/^@/, '');
-                            openXProfile(
-                              {
-                                handle: xHandle,
-                                name: creator.name,
-                                avatar: hasValidAv ? creator.avatar : undefined,
-                                banner: creator.banner,
-                                verified: creator.verified,
-                                bio: creator.bio,
-                                followers: creator.stats?.followers,
-                                postsCount: creator.stats?.posts,
-                              },
-                              event.currentTarget
-                            );
-                            return;
-                          }
-                          if (xProfile) setXProfile(undefined);
-                          if (xPostStack.length) setXPostStack([]);
-                          openCreator(creator.id, event.currentTarget);
-                        }}
-                        aria-label={`${isEn ? 'Inspect creator' : 'Inspecionar criador'} ${creator.name}`}
-                        className="tl-source-account tl-context-creator-row"
-                      >
-                        <span className="tl-context-creator-avatar">
-                          <SourceAvatar
-                            name={creator.name}
-                            src={hasValidAv ? creator.avatar : null}
-                            profileUrl={creator.profileUrl}
-                            referer={creator.profileUrl}
-                            lazyHydrate={Boolean(creator.profileUrl)}
-                            alt=""
-                            className="w-full h-full object-cover rounded-full"
-                          />
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <strong className="truncate">{creator.name}</strong>
-                          <small className="truncate">{cHandle || getTimelineSourceDisplayName(cSite, isEn ? 'en' : 'pt')}</small>
-                        </span>
-                        <span className="tl-post-source tl-context-mini-source" data-platform={cSite}>
-                          {renderSourceIcon(cSite, 11)}
-                        </span>
-                      </button>
-                    );
-                  })}
-                  {filteredList.length === 0 && (
-                    <p className="py-3 text-center text-xs text-[var(--tl-text-muted)]">
-                      {isEn ? 'No saved creators match that filter.' : 'Nenhum criador salvo corresponde ao filtro.'}
-                    </p>
-                  )}
-                </div>
-                {!filterNorm && filteredList.length > 10 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowAllSavedCreators(prev => !prev)}
-                    className="tl-context-show-all-btn"
-                  >
-                    {showAllSavedCreators
-                      ? isEn
-                        ? 'Show fewer'
-                        : 'Mostrar menos'
-                      : isEn
-                        ? `Show all ${filteredList.length} creators`
-                        : `Ver todos os ${filteredList.length} criadores`}
-                  </button>
-                )}
-              </div>
-            );
-          })()}
+      {!selectedCreator && activeXPost && xPostThread && (
+        <aside className="tl-source-context" aria-label={isEn ? 'Timeline context' : 'Contexto da timeline'}>
+          <XRelevantPeopleCard
+            focalPost={xPostThread.focalPost}
+            authorProfile={xPostThread.authorProfile}
+            replies={xPostThread.replies}
+            relevantPeople={xPostThread.relevantPeople}
+            relatedFeedAccounts={[...(xFeed?.relevantPeople ?? []), ...followedXAccounts, ...xItems]}
+            xFollowedHandles={xFollowedHandles}
+            isEn={isEn}
+            onOpenProfile={openXProfile}
+          />
         </aside>
       )}
+      </div>
+      )}
+
+      {!selectedCreator && isMobileOnly && (
+        <TimelineMobileNav
+          isEn={isEn}
+          activeTab={
+            effectiveSourcesSheetOpen
+              ? 'sources'
+              : effectiveMobileSearchOpen || query.length >= 2
+                ? 'search'
+                : navDestination === 'explore'
+                  ? 'explore'
+                  : 'home'
+          }
+          sourcesCount={integratedSources.length}
+          onSelectHome={handleGoHome}
+          onSelectExplore={() => handleSelectDestination('explore')}
+          onSelectSearch={() => setEffectiveMobileSearchOpen(true)}
+          onOpenSources={() => setEffectiveSourcesSheetOpen(true)}
+        />
+      )}
+      </div>
       </div>
 
       </div>

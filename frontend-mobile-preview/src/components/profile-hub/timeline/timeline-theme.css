@@ -4232,3 +4232,95 @@ button.tl-x-metric-pill:active { transform: scale(0.95); }
   0%, 100% { opacity: 1; }
   50% { opacity: 0.55; }
 }
+
+/* ============================================================
+   MusicHub-Style Timeline Shell (.tl-hub-*) & Mobile Nav
+   ============================================================ */
+.tl-hub-shell {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+  width: min(100%, 1480px);
+  margin-inline: auto;
+  min-width: 0;
+}
+
+.tl-hub-shell[data-rail-collapsed="true"] {
+  grid-template-columns: 72px minmax(0, 1fr);
+}
+
+.tl-nav-rail {
+  position: sticky;
+  top: 12px;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 10px;
+  border-radius: 18px;
+  border: 1px solid var(--tl-border);
+  background: var(--tl-surface-glass);
+  backdrop-filter: blur(14px);
+  min-width: 0;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.tl-nav-rail--collapsed {
+  padding-inline: 8px;
+}
+
+.tl-hub-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.tl-top-bar {
+  position: sticky;
+  top: 8px;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 8px 12px;
+  border-radius: 18px;
+  border: 1px solid var(--tl-border);
+  background: var(--tl-surface-glass);
+  backdrop-filter: blur(16px);
+}
+
+.tl-portal-mode-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 16px;
+  border: 1px solid var(--tl-accent-border);
+  background: var(--tl-surface);
+}
+
+.tl-mobile-bottom-nav {
+  position: sticky;
+  bottom: 8px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  margin-top: 12px;
+  border-radius: 18px;
+  border: 1px solid var(--tl-border-strong);
+  background: var(--tl-surface-glass);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.55);
+}
+
+@media (max-width: 900px) {
+  .tl-hub-shell {
+    grid-template-columns: 1fr;
+  }
+}
