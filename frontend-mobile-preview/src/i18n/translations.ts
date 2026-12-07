@@ -4170,6 +4170,9 @@ rawTranslations["pt-BR"].profileTimeline = {
   manageSources: 'Gerenciar fontes',
   libraryViewHint: 'Seus posts curtidos, favoritados e salvos da Timeline.',
   libraryEmpty: 'Você ainda não curtiu ou salvou publicações na Timeline.',
+  loadingFreshFeed: 'Buscando publicações mais recentes...',
+  pendingNewPostsSingle: '↑ 1 novo post',
+  pendingNewPostsMany: '↑ {count} novos posts',
 };
 
 rawTranslations["en-US"].profileTimeline = {
@@ -4249,6 +4252,9 @@ rawTranslations["en-US"].profileTimeline = {
   manageSources: 'Manage sources',
   libraryViewHint: 'Your liked, favorited, and saved Timeline posts.',
   libraryEmpty: 'You have not liked or saved any Timeline posts yet.',
+  loadingFreshFeed: 'Loading latest posts...',
+  pendingNewPostsSingle: '↑ 1 new post',
+  pendingNewPostsMany: '↑ {count} new posts',
 };
 
 rawTranslations["pt-BR"].profileHubLibrary = {

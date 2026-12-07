@@ -76,6 +76,7 @@ import {
   VisualDirectoryExplorer,
 } from './AdaptiveSourceCards';
 import { TimelineStoriesBar } from './TimelineStoriesBar';
+import { TimelineSkeletonGrid } from './TimelineSkeletonGrid';
 import { TimelinePlaybackHandoff, TimelinePostCard } from './TimelinePostCard';
 import { AdaptiveProfileHeader } from './AdaptiveProfileHeader';
 import { AdaptiveProfileContent } from './AdaptiveProfileContent';
@@ -245,6 +246,9 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     creators,
     creatorProfiles,
     posts,
+    freshBootState,
+    pendingNewPosts,
+    flushPendingNewPosts,
     likedPostIds,
     favoritedPostIds,
     savedPostIds,
@@ -354,6 +358,18 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
   const [activeDirectoryKind, setActiveDirectoryKind] = useState<string | null>(null);
   const [directoryInitialFilter, setDirectoryInitialFilter] = useState<string>('');
   const [quickEntityUrl, setQuickEntityUrl] = useState('');
+  const [cameraPinNonce, setCameraPinNonce] = useState(0);
+  useLayoutEffect(() => {
+    if (cameraPinNonce <= 0 || !active) return;
+    const container = timelineRef.current?.closest('main');
+    if (container) {
+      container.scrollTop = 0;
+    } else if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    }
+    feedScrollRef.current = 0;
+    prevMobileScrollTopRef.current = 0;
+  }, [active, cameraPinNonce]);
   const [dislikedItemIds, setDislikedItemIds] = useState<Record<string, boolean>>({});
   const [dislikedCreatorIds, setDislikedCreatorIds] = useState<Record<string, boolean>>({});
   const [algoOverridesById, setAlgoOverridesById] = useState<
@@ -438,12 +454,12 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
   const pendingFeedFocusRef = useRef<string | null>(null);
   const refreshControllerRef = useRef<AbortController | null>(null);
   const [isRefreshingTimeline, setIsRefreshingTimeline] = useState(false);
-  const refreshFeed = useCallback(async (signal?: AbortSignal) => {
+  const refreshFeed = useCallback(async (signal?: AbortSignal, options?: { force?: boolean; flushImmediately?: boolean }) => {
     if (!activeRef.current || signal?.aborted || isRefreshingFeedRef.current) return;
     isRefreshingFeedRef.current = true;
     setIsRefreshingTimeline(true);
     try {
-      await refreshTimeline(signal);
+      await refreshTimeline(signal, options);
       if (!signal?.aborted) lastRefreshAtRef.current = Date.now();
     } finally {
       isRefreshingFeedRef.current = false;
@@ -2166,9 +2182,10 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
   };
 
   const handleRefreshCurrentScope = async () => {
+    setCameraPinNonce((n) => n + 1);
     if (source === 'x') await loadX(xTarget, true);
     else if (source === 'all') {
-      void refreshFeed(refreshControllerRef.current?.signal);
+      void refreshFeed(refreshControllerRef.current?.signal, { force: true, flushImmediately: true });
       if (xFeed?.status === 'ready') void loadX(xTarget, true);
     } else if (isVisualBrowseSource && (portalModeSource !== null || visualScopeMode === 'discover')) {
       await loadBrowseFeed(source, catalogMode, currentBrowseSubfilter, true);
@@ -2176,7 +2193,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
       const signal = refreshControllerRef.current?.signal;
       for (const creator of refreshCreators) {
         if (signal?.aborted) break;
-        await discoverCreatorCatalog(creator.id, signal, true);
+        await discoverCreatorCatalog(creator.id, signal, true, { force: true });
       }
     }
   };
@@ -3112,6 +3129,42 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
                 </div>
               )}
 
+              {pendingNewPosts.length > 0 &&
+                freshBootState === 'ready' &&
+                !inPortalMode &&
+                !inExploreHub &&
+                query.length < 2 &&
+                !xProfile && (
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      data-pending-new-posts-pill="true"
+                      onClick={() => {
+                        flushPendingNewPosts();
+                        setCameraPinNonce((n) => n + 1);
+                      }}
+                      className="tl-pending-pill tl-pressable"
+                    >
+                      {pendingNewPosts.length === 1
+                        ? tlStrings.pendingNewPostsSingle
+                        : tlStrings.pendingNewPostsMany.replace('{count}', String(pendingNewPosts.length))}
+                    </button>
+                  </div>
+                )}
+
+              {freshBootState === 'skeleton' &&
+                displayedPosts.length === 0 &&
+                !inPortalMode &&
+                !inExploreHub &&
+                query.length < 2 &&
+                !xProfile && (
+                  <TimelineSkeletonGrid
+                    count={6}
+                    isEn={isEn}
+                    disableAnimations={Boolean(disableAllAnimations)}
+                  />
+                )}
+
               <div
                 key="timeline-feed"
                 ref={feedListRef}
@@ -3151,11 +3204,11 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
                 {isEn ? 'Retry' : 'Tentar novamente'}
               </button>
             }>{catalogError}</TimelineFeedNotice>}
-            {initialLoading && <TimelineFeedNotice kind="loading" animate={!disableAllAnimations}>
+            {initialLoading && freshBootState !== 'skeleton' && <TimelineFeedNotice kind="loading" animate={!disableAllAnimations}>
               {xAccounts ? (isEn ? 'Loading followed accounts…' : 'Carregando perfis seguidos…')
                 : (isEn ? 'Loading posts…' : 'Carregando publicações…')}
             </TimelineFeedNotice>}
-            {!hasEntries && !initialLoading && !catalogError && !xError && !omniSearchLoading && (
+            {!hasEntries && !initialLoading && freshBootState !== 'skeleton' && !catalogError && !xError && !omniSearchLoading && (
               integratedSources.length === 0 &&
               integratedSourcesStatus !== 'unavailable' &&
               source === 'all' &&

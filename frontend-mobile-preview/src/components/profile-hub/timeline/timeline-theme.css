@@ -321,7 +321,7 @@
   font-size: .78rem;
   line-height: 1.4;
 }
-.tl-feed-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+.tl-feed-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; overflow-anchor: none; }
 .tl-feed-list > :is(.tl-feed-notice, .tl-feed-pagination) { grid-column: 1 / -1; }
 .tl-post {
   position: relative;
@@ -3332,7 +3332,8 @@ button.tl-x-metric-pill:active { transform: scale(0.95); }
 [data-disable-animations="true"] .tl-mobile-header,
 [data-disable-animations="true"] .tl-mobile-chrome-strip,
 [data-disable-animations="true"] .tl-mobile-search-slot,
-[data-disable-animations="true"] .tl-bottom-sheet-panel {
+[data-disable-animations="true"] .tl-bottom-sheet-panel,
+[data-disable-animations="true"] .tl-skeleton-shimmer {
   animation: none !important;
   transition: none !important;
 }
@@ -3344,7 +3345,8 @@ button.tl-x-metric-pill:active { transform: scale(0.95); }
   .tl-mobile-header,
   .tl-mobile-chrome-strip,
   .tl-mobile-search-slot,
-  .tl-bottom-sheet-panel {
+  .tl-bottom-sheet-panel,
+  .tl-skeleton-shimmer {
     animation: none !important;
     transition: none !important;
   }
@@ -4323,4 +4325,36 @@ button.tl-x-metric-pill:active { transform: scale(0.95); }
   .tl-hub-shell {
     grid-template-columns: 1fr;
   }
+}
+
+.tl-skeleton-shimmer {
+  position: relative;
+  overflow: hidden;
+  animation: tlSkeletonPulse 1.35s ease-in-out infinite;
+}
+
+@keyframes tlSkeletonPulse {
+  0%, 100% { opacity: 0.92; }
+  50% { opacity: 0.52; }
+}
+
+.tl-pending-pill {
+  position: sticky;
+  top: 72px;
+  z-index: 28;
+  margin-inline: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding-inline: 16px;
+  border-radius: 999px;
+  border: 1px solid var(--tl-accent-border);
+  background: var(--tl-accent);
+  color: var(--tl-accent-contrast);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.2;
+  box-shadow: 0 12px 26px -10px rgba(0, 0, 0, 0.55);
+  cursor: pointer;
 }

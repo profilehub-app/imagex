@@ -60,6 +60,13 @@ import {
 } from '../services/profileHubLibraryModel';
 import {projectSavedTimelineCreators} from '../services/timelineSavedCreators';
 import {engagementSourceUrl} from '../services/profileHubEngagement';
+import {
+  TIMELINE_CREATOR_COOLDOWN_MS,
+  TIMELINE_REFRESH_CONCURRENCY,
+  composeFreshFirstFeed,
+  computePendingNewPosts,
+  runPrioritizedRefreshQueue,
+} from '../services/timelineLoadingOrchestrator';
 
 interface CachedAlbumState {
   items: TimelinePhotoItem[];
@@ -150,6 +157,9 @@ interface ProfileTimelineState {
   creators: TimelineCreator[];
   creatorProfiles: Record<string,TimelineCreator>;
   posts: TimelinePost[];
+  cachedBackfillPosts: TimelinePost[];
+  pendingNewPosts: TimelinePost[];
+  freshBootState: 'idle' | 'skeleton' | 'ready';
   isLoading: boolean;
   error: string | null;
 
@@ -197,10 +207,22 @@ interface ProfileTimelineState {
     creatorId: string,
     signal?: AbortSignal,
     streamFull?: boolean,
-    options?: { sort?: string; force?: boolean }
+    options?: {
+      sort?: string;
+      force?: boolean;
+      deferToFreshBatch?: boolean;
+      backgroundBuffer?: boolean;
+      onDiscoveredPosts?: (discovered: TimelinePost[]) => void;
+    }
   ) => Promise<void>;
-  refreshTimeline: (signal?: AbortSignal) => Promise<void>;
+  refreshTimeline: (
+    signal?: AbortSignal,
+    options?: { force?: boolean; flushImmediately?: boolean }
+  ) => Promise<void>;
   refreshMissingCreators: (creatorIds: string[], signal?: AbortSignal) => Promise<void>;
+  commitFreshFirstBatch: (freshPosts: TimelinePost[]) => void;
+  stagePendingNewPosts: (incomingPosts: TimelinePost[]) => void;
+  flushPendingNewPosts: () => number;
   suspendRequests: () => void;
   toggleLike: (postId: string, postSnapshot?: TimelinePost, creatorSnapshot?: Partial<TimelineCreator> | null) => void;
   toggleSave: (postId: string) => void;
@@ -524,6 +546,9 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
   creators: [],
   creatorProfiles: {},
   posts: [],
+  cachedBackfillPosts: [],
+  pendingNewPosts: [],
+  freshBootState: 'idle',
   isLoading: false,
   error: null,
 
@@ -590,6 +615,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     const request = (async () => {
     set({ isLoading: true, error: null });
     const isEn = useAppStore.getState().settings?.language === 'en-US';
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
 
     try {
       if(!timelineHasBootstrapped) {
@@ -605,21 +631,34 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
             return cleanHandle && cleanHandle !== creator.handle ? { ...creator, handle: cleanHandle } : creator;
           });
           const cachedCreatorById = new Map(cleanCachedCreators.map((creator) => [creator.id, creator]));
-          const cleanCachedPosts = cached.posts.map((post) => {
-            if (sanitizeCreatorHandle(post.creatorHandle)) return post;
-            const owner = cachedCreatorById.get(post.creatorId);
-            const cleanHandle = resolveCreatorHandle({
-              handle: owner?.handle || post.creatorHandle,
-              name: owner?.name || post.creatorName,
-              profileUrl: owner?.profileUrl,
-            });
-            return cleanHandle !== post.creatorHandle ? { ...post, creatorHandle: cleanHandle } : post;
-          });
-          set(state=>({
-            creatorProfiles:{...Object.fromEntries(cleanCachedCreators.map(creator=>[creator.id,creator])),...state.creatorProfiles},
-            posts:sortTimelinePostsByPublication(cleanCachedPosts),
-            creatorRefreshedAt:cached.creatorRefreshedAt
-          }));
+          const cleanCachedPosts = sortTimelinePostsByPublication(
+            cached.posts.map((post) => {
+              if (sanitizeCreatorHandle(post.creatorHandle)) return post;
+              const owner = cachedCreatorById.get(post.creatorId);
+              const cleanHandle = resolveCreatorHandle({
+                handle: owner?.handle || post.creatorHandle,
+                name: owner?.name || post.creatorName,
+                profileUrl: owner?.profileUrl,
+              });
+              return cleanHandle !== post.creatorHandle ? { ...post, creatorHandle: cleanHandle } : post;
+            }),
+          );
+          if (cleanCachedPosts.length > 0 && isOnline) {
+            set(state => ({
+              creatorProfiles: { ...Object.fromEntries(cleanCachedCreators.map(creator => [creator.id, creator])), ...state.creatorProfiles },
+              cachedBackfillPosts: cleanCachedPosts,
+              freshBootState: 'skeleton',
+              creatorRefreshedAt: cached.creatorRefreshedAt,
+            }));
+          } else {
+            set(state => ({
+              creatorProfiles: { ...Object.fromEntries(cleanCachedCreators.map(creator => [creator.id, creator])), ...state.creatorProfiles },
+              posts: cleanCachedPosts,
+              cachedBackfillPosts: [],
+              freshBootState: 'ready',
+              creatorRefreshedAt: cached.creatorRefreshedAt,
+            }));
+          }
         }
         timelineHasBootstrapped=true;
       }
@@ -633,9 +672,31 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
       reconcileSavedCreators();
       reconcileLibraryInteractions();
       const library=useProfileDirectoryLibraryStore.getState();
+      if (get().creators.length === 0 || !isOnline) {
+        const backfill = get().cachedBackfillPosts;
+        if (backfill.length > 0 || get().freshBootState === 'skeleton') {
+          set((s) => ({
+            posts: composeFreshFirstFeed([], s.cachedBackfillPosts.length ? s.cachedBackfillPosts : s.posts),
+            cachedBackfillPosts: [],
+            freshBootState: 'ready',
+          }));
+        } else if (get().freshBootState === 'idle') {
+          set({ freshBootState: 'ready' });
+        }
+      }
       set({isLoading:false,error:!library.favoritesHydrated && !get().creators.length
         ? (isEn ? 'Could not load saved creators. Try again.' : 'Não foi possível carregar os criadores salvos. Tente novamente.') : null});
     } catch (err: any) {
+      const backfill = get().cachedBackfillPosts;
+      if (backfill.length > 0) {
+        set((s) => ({
+          posts: composeFreshFirstFeed([], s.cachedBackfillPosts),
+          cachedBackfillPosts: [],
+          freshBootState: 'ready',
+        }));
+      } else {
+        set({ freshBootState: 'ready' });
+      }
       set({
         error: err.message || (isEn ? 'Unknown error' : 'Erro desconhecido'),
         isLoading: false,
@@ -671,7 +732,13 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     creatorId: string,
     parentSignal?: AbortSignal,
     streamFull = false,
-    options?: { sort?: string; force?: boolean }
+    options?: {
+      sort?: string;
+      force?: boolean;
+      deferToFreshBatch?: boolean;
+      backgroundBuffer?: boolean;
+      onDiscoveredPosts?: (discovered: TimelinePost[]) => void;
+    }
   ) => {
     const state = get();
     if (parentSignal?.aborted || (state.isDiscoveringCreator[creatorId] && !options?.force)) {
@@ -751,6 +818,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
 
     const applyScanResult = (scanData: any) => {
       if (!scanData || signal?.aborted) return;
+      let discoveredForCallback: TimelinePost[] | null = null;
       set((s) => {
         const targetCreator = s.creators.find((c) => c.id === creatorId) || s.creatorProfiles[creatorId];
         if (!targetCreator || targetCreator.profileUrl !== creator.profileUrl) return s;
@@ -897,14 +965,34 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
           };
         });
 
+        const shouldDeferFresh = Boolean(options?.deferToFreshBatch && s.freshBootState === 'skeleton');
+        const shouldBufferBackground = Boolean(options?.backgroundBuffer && s.freshBootState === 'ready');
+        discoveredForCallback = mergedCreatorPosts;
+
+        let nextPosts = currentPostsWithCleanHandle;
+        let nextPending = s.pendingNewPosts;
+        if (!shouldDeferFresh && !shouldBufferBackground) {
+          nextPosts = mergeRefreshedTimelinePosts(currentPostsWithCleanHandle, mergedCreatorPosts);
+        } else if (shouldBufferBackground) {
+          const unseen = computePendingNewPosts(
+            [...currentPostsWithCleanHandle, ...s.pendingNewPosts],
+            mergedCreatorPosts,
+          );
+          if (unseen.length > 0) {
+            nextPending = sortTimelinePostsByPublication([...unseen, ...s.pendingNewPosts]);
+          }
+        }
+
         return {
           creators: updatedCreators,
           creatorProfiles:{...s.creatorProfiles,[creatorId]:{...refreshedCreator,playlists:updatedPlaylists}},
-          // Only insert newly discovered identities. Keep all concurrent posts,
-          // player references and local interaction IDs intact.
-          posts: mergeRefreshedTimelinePosts(currentPostsWithCleanHandle, mergedCreatorPosts),
+          posts: nextPosts,
+          pendingNewPosts: nextPending,
         };
       });
+      if (discoveredForCallback && options?.onDiscoveredPosts) {
+        options.onDiscoveredPosts(discoveredForCallback);
+      }
     };
 
     try {
@@ -986,29 +1074,110 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     set(state => state.lightbox.isLoadingAlbum ? {lightbox:{...state.lightbox,isLoadingAlbum:false}} : state);
   },
 
+  commitFreshFirstBatch: (freshPosts) => {
+    set((s) => {
+      const merged = composeFreshFirstFeed(freshPosts, s.cachedBackfillPosts.length ? s.cachedBackfillPosts : s.posts);
+      return {
+        posts: merged,
+        cachedBackfillPosts: [],
+        freshBootState: 'ready',
+        isLoading: false,
+      };
+    });
+  },
+
+  stagePendingNewPosts: (incomingPosts) => {
+    set((s) => {
+      if (s.freshBootState !== 'ready' || incomingPosts.length === 0) return s;
+      const unseen = computePendingNewPosts([...s.posts, ...s.pendingNewPosts], incomingPosts);
+      if (unseen.length === 0) return s;
+      return {
+        pendingNewPosts: sortTimelinePostsByPublication([...unseen, ...s.pendingNewPosts]),
+      };
+    });
+  },
+
+  flushPendingNewPosts: () => {
+    const pending = get().pendingNewPosts;
+    if (pending.length === 0) return 0;
+    const count = pending.length;
+    set((s) => ({
+      posts: composeFreshFirstFeed(s.pendingNewPosts, s.posts),
+      pendingNewPosts: [],
+    }));
+    return count;
+  },
+
   refreshMissingCreators: async (creatorIds: string[], signal?: AbortSignal) => {
     if (signal?.aborted || creatorIds.length === 0) return;
     await get().loadTimelineData();
     const targetSet = new Set(creatorIds);
     const creators = prioritizeCreatorsForDiscovery(get().creators.filter(creator => targetSet.has(creator.id)));
-    for (const creator of creators) {
-      if (signal?.aborted) return;
-      if (get().creators.some(current => current.id === creator.id && current.profileUrl === creator.url)) {
-        await get().discoverCreatorCatalog(creator.id, signal);
-      }
-    }
+    const background = get().freshBootState === 'ready';
+    await runPrioritizedRefreshQueue({
+      items: creators,
+      concurrency: TIMELINE_REFRESH_CONCURRENCY,
+      cooldownMs: TIMELINE_CREATOR_COOLDOWN_MS,
+      force: false,
+      getRefreshedAt: (c) => get().creatorRefreshedAt[c.id],
+      signal,
+      worker: async (creator) => {
+        if (signal?.aborted) return;
+        if (get().creators.some(current => current.id === creator.id && current.profileUrl === creator.url)) {
+          await get().discoverCreatorCatalog(creator.id, signal, false, { backgroundBuffer: background });
+        }
+      },
+    });
   },
 
-  refreshTimeline: async (signal?: AbortSignal) => {
+  refreshTimeline: async (signal?: AbortSignal, options?: { force?: boolean; flushImmediately?: boolean }) => {
     if (signal?.aborted) return;
     await get().loadTimelineData();
-    // Prioritize social/YouTube creators first so YouTube/Instagram tabs are populated immediately.
     const creators = prioritizeCreatorsForDiscovery(get().creators);
-    for (const creator of creators) {
-      if (signal?.aborted) return;
-      if (get().creators.some(current => current.id === creator.id && current.profileUrl === creator.url)) {
-        await get().discoverCreatorCatalog(creator.id, signal);
-      }
+    const isFreshSkeletonBoot = get().freshBootState === 'skeleton';
+    const collectedFresh: TimelinePost[] = [];
+    let batchCommitted = !isFreshSkeletonBoot;
+
+    const commitWindow = () => {
+      if (batchCommitted) return;
+      batchCommitted = true;
+      get().commitFreshFirstBatch(collectedFresh);
+    };
+
+    const windowTimer = isFreshSkeletonBoot
+      ? setTimeout(commitWindow, 2000)
+      : null;
+
+    try {
+      await runPrioritizedRefreshQueue({
+        items: creators,
+        concurrency: TIMELINE_REFRESH_CONCURRENCY,
+        cooldownMs: TIMELINE_CREATOR_COOLDOWN_MS,
+        force: Boolean(options?.force),
+        getRefreshedAt: (c) => get().creatorRefreshedAt[c.id],
+        signal,
+        worker: async (creator) => {
+          if (signal?.aborted) return;
+          if (!get().creators.some(current => current.id === creator.id && current.profileUrl === creator.url)) {
+            return;
+          }
+          const deferNow = !batchCommitted && get().freshBootState === 'skeleton';
+          const bgBuffer = batchCommitted && !options?.flushImmediately && !options?.force && get().freshBootState === 'ready';
+          await get().discoverCreatorCatalog(creator.id, signal, false, {
+            force: Boolean(options?.force),
+            deferToFreshBatch: deferNow,
+            backgroundBuffer: bgBuffer,
+            onDiscoveredPosts: (discovered) => {
+              if (!batchCommitted) {
+                collectedFresh.push(...discovered);
+              }
+            },
+          });
+        },
+      });
+    } finally {
+      if (windowTimer !== null) clearTimeout(windowTimer);
+      commitWindow();
     }
   },
 
