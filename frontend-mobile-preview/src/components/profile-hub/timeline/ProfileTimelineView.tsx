@@ -321,8 +321,11 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     switchCreatorProfileSort,
   } = useProfileTimelineStore();
   const [desktopOptInUrl, setDesktopOptInUrl] = useState('');
-  const [desktopOptInInvalid, setDesktopOptInInvalid] = useState(false);
+  const desktopOptInInvalidState = useState(false);
+  const desktopOptInInvalid = desktopOptInInvalidState[0];
+  const setDesktopOptInInvalid = desktopOptInInvalidState[1];
   const timelineRef = useRef<HTMLDivElement | null>(null);
+  const desktopCanvasScrollRef = useRef<HTMLDivElement | null>(null);
   const [source, setSource] = useState<TimelineSource>('all');
   const [sourceModes, setSourceModes] = useState<Partial<Record<TimelineSource, CatalogMode>>>({});
   const [visualScopeMode, setVisualScopeMode] = useState<'discover' | 'followed'>('followed');
@@ -370,17 +373,6 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
   const [directoryInitialFilter, setDirectoryInitialFilter] = useState<string>('');
   const [quickEntityUrl, setQuickEntityUrl] = useState('');
   const [cameraPinNonce, setCameraPinNonce] = useState(0);
-  useLayoutEffect(() => {
-    if (cameraPinNonce <= 0 || !active) return;
-    const container = timelineRef.current?.closest('main');
-    if (container) {
-      container.scrollTop = 0;
-    } else if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
-      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-    }
-    feedScrollRef.current = 0;
-    prevMobileScrollTopRef.current = 0;
-  }, [active, cameraPinNonce]);
   const [dislikedItemIds, setDislikedItemIds] = useState<Record<string, boolean>>({});
   const [dislikedCreatorIds, setDislikedCreatorIds] = useState<Record<string, boolean>>({});
   const [algoOverridesById, setAlgoOverridesById] = useState<
@@ -421,7 +413,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     if (xPostStack.length > 0) setXPostStack([]);
     if (xProfile?.handle.toLowerCase() === account.handle.toLowerCase()) return;
     if (!xProfile) xProfileReturn.current = {
-      scroll: timelineRef.current?.closest('main')?.scrollTop ?? 0,
+      scroll: getTimelineScrollContainer()?.scrollTop ?? 0,
       top: trigger.getBoundingClientRect().top,
       card: trigger.closest<HTMLElement>('[data-x-entry]')?.dataset.xEntry,
     };
@@ -429,7 +421,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     setXProfile(account);
   };
   const openXPostDetail = (post: XPost) => {
-    const main = timelineRef.current?.closest('main');
+    const main = getTimelineScrollContainer();
     if (xPostStack.length === 0 && main) {
       xPostReturnScrollRef.current = main.scrollTop;
     }
@@ -446,7 +438,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
         xPostReturnScrollRef.current = null;
         if (savedScroll != null) {
           requestAnimationFrame(() => {
-            const main = timelineRef.current?.closest('main');
+            const main = getTimelineScrollContainer();
             if (main) main.scrollTop = savedScroll;
           });
         }
@@ -526,6 +518,37 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
   useEffect(() => { onWatchOpenChange?.(!!watchSession && !creatorEntry); }, [!!watchSession, !!creatorEntry, onWatchOpenChange]);
   useEffect(() => () => onWatchOpenChange?.(false), [onWatchOpenChange]);
   const watchReturnRef = useRef<{scroll: number; trigger: HTMLElement | null}>({scroll:0, trigger:null});
+  const getTimelineScrollContainer = useCallback((): HTMLElement | null => {
+    if (
+      !isMobileOnly &&
+      !watchRef.current &&
+      !creatorEntryRef.current &&
+      desktopCanvasScrollRef.current &&
+      desktopCanvasScrollRef.current.isConnected
+    ) {
+      return desktopCanvasScrollRef.current;
+    }
+    if (!isMobileOnly && timelineRef.current) {
+      const style = typeof window !== 'undefined' ? window.getComputedStyle(timelineRef.current) : null;
+      if (style && (style.overflowY === 'auto' || style.overflowY === 'scroll')) {
+        return timelineRef.current;
+      }
+    }
+    return timelineRef.current?.closest('main') ?? desktopCanvasScrollRef.current ?? null;
+  }, [isMobileOnly]);
+  useLayoutEffect(() => {
+    if (cameraPinNonce <= 0 || !active) return;
+    const container = desktopCanvasScrollRef.current ?? timelineRef.current?.closest('main');
+    if (container) {
+      container.scrollTop = 0;
+    } else if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    }
+    const canvas = desktopCanvasScrollRef.current;
+    if (canvas && canvas !== container) canvas.scrollTop = 0;
+    feedScrollRef.current = 0;
+    prevMobileScrollTopRef.current = 0;
+  }, [active, cameraPinNonce]);
   const snapshotWatch = useCallback(() => {
     const entry = watchHistory.current();
     if (!activeRef.current || creatorEntryRef.current || watchSuspendedRef.current || !entry) return;
@@ -646,7 +669,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
       app.addNotification({type:'error', title:english ? 'Could not open video' : 'Não foi possível abrir o vídeo', message:english ? 'Your browser could not add this video to navigation history. Try again.' : 'O navegador não conseguiu adicionar este vídeo ao histórico de navegação. Tente novamente.'});
       return false;
     }
-    if (!watchRef.current) watchReturnRef.current = {scroll:timelineRef.current?.closest('main')?.scrollTop ?? 0, trigger:document.activeElement instanceof HTMLElement ? document.activeElement : null};
+    if (!watchRef.current) watchReturnRef.current = {scroll:getTimelineScrollContainer()?.scrollTop ?? 0, trigger:document.activeElement instanceof HTMLElement ? document.activeElement : null};
     creatorRequestRef.current?.abort();
     creatorEntryRef.current = null; setCreatorEntry(null); watchSuspendedRef.current = false;
     sectionSnapshotRef.current = 'related';
@@ -726,7 +749,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
   }, [setActiveAutoplayPostId, snapshotWatch, snapshotCreator, watchHistory, creatorHistory]);
   useLayoutEffect(() => {
     if (!active || creatorEntry) return;
-    const container = timelineRef.current?.closest('main');
+    const container = getTimelineScrollContainer();
     if (watchSession && pendingWatchScrollRef.current !== null && container) {
       const target = pendingWatchScrollRef.current;
       const activeView = timelineRef.current?.querySelector<HTMLElement>('[data-watch-active="true"]');
@@ -842,7 +865,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
 
   const openCreator = (id: string | null, trigger?: HTMLElement) => {
     if (id && !knownCreatorIds.has(id)) return;
-    const container = timelineRef.current?.closest('main');
+    const container = getTimelineScrollContainer();
     if (!selectedCreatorId && id && container) {
       feedScrollRef.current = container.scrollTop;
       const control = trigger ?? document.activeElement?.closest<HTMLElement>('[data-creator-id]');
@@ -1685,7 +1708,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     if (!active || watchSession || selectedCreatorId) return;
     const list = feedListRef.current;
     const firstCard = list?.querySelector<HTMLElement>('[data-timeline-post-id]');
-    const main = timelineRef.current?.closest('main');
+    const main = getTimelineScrollContainer();
     if (!list || !firstCard || !main) return;
     const measure = () => {
       const cardHeight = firstCard.getBoundingClientRect().height;
@@ -1705,10 +1728,10 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     const observer = new ResizeObserver(measure);
     observer.observe(main); observer.observe(firstCard);
     return () => observer.disconnect();
-  }, [active, feedWindowKey, mediaGrid, renderedFeedPosts[0]?.id, watchSession, selectedCreatorId]);
+  }, [active, feedWindowKey, mediaGrid, renderedFeedPosts[0]?.id, watchSession, selectedCreatorId, getTimelineScrollContainer]);
 
   useLayoutEffect(() => {
-    const main = timelineRef.current?.closest('main');
+    const main = getTimelineScrollContainer();
     if (!main) return;
     if (xProfile) {
       main.scrollTop = 0;
@@ -1723,11 +1746,11 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     main.scrollTop = trigger ? main.scrollTop + trigger.getBoundingClientRect().top - anchor.top : anchor.scroll;
     trigger?.focus({preventScroll: true});
     xProfileReturn.current = undefined;
-  }, [xProfile]);
+  }, [xProfile, getTimelineScrollContainer]);
 
   useEffect(() => {
     if (!active || (!hasMoreFeedPosts && (!browseXMore || xFeed?.paused) && !hasBrowseMore) || watchSession || selectedCreatorId) return;
-    const main = timelineRef.current?.closest('main');
+    const main = getTimelineScrollContainer();
     const sentinel = feedSentinelRef.current;
     if (!main || !sentinel) return;
     let armed = false;
@@ -1779,7 +1802,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
       main.removeEventListener('touchend', touchEnd);
       main.removeEventListener('scroll', checkEnd);
     };
-  }, [active, hasMoreFeedPosts, browseXMore, hasBrowseMore, xFeed?.paused, watchSession, selectedCreatorId, loadMoreFeed, feedCount]);
+  }, [active, isMobileOnly, hasMoreFeedPosts, browseXMore, hasBrowseMore, xFeed?.paused, watchSession, selectedCreatorId, loadMoreFeed, feedCount, getTimelineScrollContainer]);
 
   useLayoutEffect(() => {
     if (!active) return;
@@ -1812,7 +1835,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
   effectiveChromeCollapsedRef.current = effectiveChromeCollapsed;
   useEffect(() => {
     if (!active) return;
-    const container = timelineRef.current?.closest('main');
+    const container = getTimelineScrollContainer();
     if (!container) return;
     const lockedOpen =
       effectiveMobileSearchOpen ||
@@ -1857,7 +1880,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     onMainScroll();
     container.addEventListener('scroll', onMainScroll, { passive: true });
     return () => container.removeEventListener('scroll', onMainScroll);
-  }, [active, isMobileOnly, effectiveMobileSearchOpen, effectiveSourcesSheetOpen, query.length, watchSession, creatorEntry, setEffectiveChromeCollapsed]);
+  }, [active, isMobileOnly, effectiveMobileSearchOpen, effectiveSourcesSheetOpen, query.length, watchSession, creatorEntry, selectedCreatorId, setEffectiveChromeCollapsed, getTimelineScrollContainer]);
 
   const prevGalleryOpenRef = useRef(Boolean(activeGallery));
   useLayoutEffect(() => {
@@ -2101,7 +2124,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
 
   useLayoutEffect(() => {
     if (!active || previousCreatorRef.current === selectedCreatorId) return;
-    const container = timelineRef.current?.closest('main');
+    const container = getTimelineScrollContainer();
     if (container && !selectedCreatorId) {
       const anchor = catalogProfileReturn.current;
       const control = anchor?.postId
@@ -2287,7 +2310,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     (e: React.TouchEvent<HTMLDivElement>) => {
       if (!active || e.touches.length !== 1) return;
       const t = e.touches[0];
-      const scrollContainer = timelineRef.current?.closest('main');
+      const scrollContainer = getTimelineScrollContainer();
       const scrollTop = scrollContainer
         ? scrollContainer.scrollTop
         : (typeof window !== 'undefined' ? window.scrollY : 0);
@@ -2299,7 +2322,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
         ignoreHoriz: isHorizontalScrollableAncestor(e.target, timelineRef.current),
       };
     },
-    [active],
+    [active, getTimelineScrollContainer],
   );
 
   const handleTimelineTouchMove = useCallback(
@@ -2617,6 +2640,8 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
   const activeWatchIndex = watchEntries.findIndex(entry => entry.token === activeWatchToken);
   const cachedWatchEntries = watchEntries.slice(Math.max(0, activeWatchIndex - WATCH_UI_NEIGHBOR_RADIUS), Math.max(0, activeWatchIndex) + WATCH_UI_NEIGHBOR_RADIUS + 1);
 
+  const isOverlayViewActive = Boolean(watchSession || creatorEntry || activeThreadView || activeGallery || selectedCreator);
+
   return (
     <div
       ref={timelineRef}
@@ -2625,7 +2650,11 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
       onTouchStart={handleTimelineTouchStart}
       onTouchMove={handleTimelineTouchMove}
       onTouchEnd={handleTimelineTouchEnd}
-      className={`w-full max-w-full min-w-0 text-[var(--tl-text-primary)] flex flex-col space-y-4 ${watchSession && !creatorEntry && !activeThreadView && !activeGallery ? 'max-w-7xl mx-auto' : 'tl-workspace mx-auto'}${isSafetyTransitioning ? ' tl-safety-transitioning' : ''}`}
+      className={`w-full max-w-full min-w-0 text-[var(--tl-text-primary)] flex flex-col ${
+        isOverlayViewActive
+          ? `space-y-4 lg:h-full lg:overflow-y-auto lg:px-6 lg:py-4 ${watchSession && !creatorEntry && !activeThreadView && !activeGallery ? 'max-w-7xl mx-auto' : 'tl-workspace mx-auto'}`
+          : 'tl-workspace tl-workspace--hub lg:h-full lg:min-h-0 lg:overflow-hidden'
+      }${isSafetyTransitioning ? ' tl-safety-transitioning' : ''}`}
     >
       {activeThreadView && !watchSession && (
         <ForumThreadReaderView
@@ -2829,7 +2858,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
           />
         </>)}
       </div>);})}
-      <div hidden={!!watchSession || !!creatorEntry || !!activeThreadView || !!activeGallery} className="tl-feed-surface space-y-4"
+      <div hidden={!!watchSession || !!creatorEntry || !!activeThreadView || !!activeGallery} className={`tl-feed-surface flex-1 min-h-0 flex flex-col ${isMobileOnly || selectedCreator ? 'space-y-4' : 'lg:overflow-hidden'}`}
         data-wide-feed={!selectedCreator || mediaGrid || undefined}>
       {pullRefreshState.active && pullRefreshState.pullPx > 8 && (
         <div
@@ -2849,6 +2878,29 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
         </div>
       )}
       <div className={!selectedCreator && !isMobileOnly ? 'tl-hub-shell' : 'contents'} data-rail-collapsed={!selectedCreator && !isMobileOnly && railCollapsed ? 'true' : undefined}>
+      {!selectedCreator && !isMobileOnly && (
+        <TimelineTopBar
+          isEn={isEn}
+          canGoBack={canGoHistoryBack}
+          canGoForward={canGoHistoryForward}
+          onGoBack={handleHistoryBack}
+          onGoForward={handleHistoryForward}
+          onGoHome={handleGoHome}
+          searchQuery={searchQuery}
+          searchPlaceholder={searchPlaceholderText}
+          omniSearchLoading={omniSearchLoading}
+          onSearchQueryChange={handleOmniSearchQueryChange}
+          onSearchClear={handleOmniSearchClear}
+          onSearchSubmit={handleOmniSearchFormSubmit}
+          canRefresh={canRefreshSource}
+          isRefreshing={isLoading || isRefreshingScope || Boolean(canShowX && xFeed?.loading)}
+          onRefresh={() => void handleRefreshCurrentScope()}
+          toolbarAction={toolbarAction}
+          onResetAlgorithm={() => void handleResetAlgorithm()}
+          onManageSources={() => setEffectiveSourcesSheetOpen(true)}
+        />
+      )}
+      <div className={!selectedCreator && !isMobileOnly ? 'tl-hub-body' : 'contents'}>
       {!selectedCreator && !isMobileOnly && (
         <TimelineNavigationRail
           isEn={isEn}
@@ -2877,29 +2929,8 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
           onSelectCreator={(cid, trig) => openCreator(cid, trig)}
         />
       )}
-      <div className={!selectedCreator && !isMobileOnly ? 'tl-hub-main min-w-0 flex-1 space-y-4' : 'contents'}>
-      {!selectedCreator && !isMobileOnly && (
-        <TimelineTopBar
-          isEn={isEn}
-          canGoBack={canGoHistoryBack}
-          canGoForward={canGoHistoryForward}
-          onGoBack={handleHistoryBack}
-          onGoForward={handleHistoryForward}
-          onGoHome={handleGoHome}
-          searchQuery={searchQuery}
-          searchPlaceholder={searchPlaceholderText}
-          omniSearchLoading={omniSearchLoading}
-          onSearchQueryChange={handleOmniSearchQueryChange}
-          onSearchClear={handleOmniSearchClear}
-          onSearchSubmit={handleOmniSearchFormSubmit}
-          canRefresh={canRefreshSource}
-          isRefreshing={isLoading || isRefreshingScope || Boolean(canShowX && xFeed?.loading)}
-          onRefresh={() => void handleRefreshCurrentScope()}
-          toolbarAction={toolbarAction}
-          onResetAlgorithm={() => void handleResetAlgorithm()}
-          onManageSources={() => setEffectiveSourcesSheetOpen(true)}
-        />
-      )}
+      <div className={!selectedCreator && !isMobileOnly ? 'tl-hub-viewport' : 'contents'}>
+      <div ref={desktopCanvasScrollRef} className={!selectedCreator && !isMobileOnly ? 'tl-hub-canvas' : 'contents'}>
       {!selectedCreator && isMobileOnly && <>
         <div className={effectiveChromeCollapsed ? 'tl-mobile-chrome-strip tl-mobile-chrome-strip--collapsed space-y-2.5' : 'tl-mobile-chrome-strip space-y-2.5'}>
         <div className={!effectiveMobileSearchOpen && query.length < 2 ? 'tl-mobile-search-slot tl-mobile-search-slot--collapsed' : 'tl-mobile-search-slot'}>
@@ -3665,6 +3696,10 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
       </div>
       )}
 
+      </div>
+      </div>
+      </div>
+
       {!selectedCreator && isMobileOnly && (
         <TimelineMobileNav
           isEn={isEn}
@@ -3684,7 +3719,6 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
           onOpenSources={() => setEffectiveSourcesSheetOpen(true)}
         />
       )}
-      </div>
       </div>
 
       </div>

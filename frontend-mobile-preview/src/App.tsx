@@ -481,11 +481,13 @@ export const App: React.FC = () => {
           className={`flex-1 relative ${
             currentView === 'shorts' || currentView === 'music-lab'
               ? 'overflow-hidden flex flex-col pb-0'
-              : currentView === 'timeline-preview' || isTimelineLibraryView
-                ? `profile-hub-scroll timeline-scroll-surface flex flex-col overflow-y-auto overflow-x-clip touch-scroll ${currentView === 'timeline-preview' ? 'timeline-safe-viewport' : 'pb-0'}`
-                : currentView === 'profile-hub'
-                  ? 'profile-hub-scroll overflow-y-auto overflow-x-clip touch-scroll pb-0'
-                  : 'overflow-y-auto touch-scroll pb-6'
+              : currentView === 'timeline-preview'
+                ? 'profile-hub-scroll timeline-scroll-surface flex flex-col overflow-y-auto overflow-x-clip touch-scroll timeline-safe-viewport lg:overflow-hidden lg:pb-0'
+                : isTimelineLibraryView
+                  ? 'profile-hub-scroll timeline-scroll-surface flex flex-col overflow-y-auto overflow-x-clip touch-scroll pb-0'
+                  : currentView === 'profile-hub'
+                    ? 'profile-hub-scroll overflow-y-auto overflow-x-clip touch-scroll pb-0'
+                    : 'overflow-y-auto touch-scroll pb-6'
           }`}
         >
           {currentView !== 'profile-hub' && <ErrorBoundary>
@@ -494,9 +496,11 @@ export const App: React.FC = () => {
               className={`${getViewTransitionClass(settings.viewTransitionAnimation || 'fade', settings.disableAllAnimations)} ${getSpeedClass(settings.animationSpeed || 'normal')} ${getDistanceClass(settings.animationDistance || 'normal')} ${
                 currentView === 'shorts' || currentView === 'music-lab'
                   ? 'h-full'
-                  : currentView === 'timeline-preview' || isTimelineLibraryView
-                    ? 'flex-1 shrink-0 flex flex-col'
-                    : 'min-h-full'
+                  : currentView === 'timeline-preview'
+                    ? 'flex-1 shrink-0 flex flex-col lg:h-full lg:min-h-0'
+                    : isTimelineLibraryView
+                      ? 'flex-1 shrink-0 flex flex-col'
+                      : 'min-h-full'
               } w-full`}
             >
               {renderActiveView()}

@@ -66,7 +66,7 @@ export const TimelinePreviewView: React.FC<{active?: boolean; onOpenMobileMenu?:
   };
 
   return (
-    <div ref={surfaceRef} className={`flex-1 tl-themed bg-[var(--tl-bg)] text-[var(--tl-text-primary)] flex flex-col ${isMobileDevice ? 'w-full antialiased' : ''}`}>
+    <div ref={surfaceRef} className={`flex-1 tl-themed bg-[var(--tl-bg)] text-[var(--tl-text-primary)] flex flex-col ${isMobileDevice ? 'w-full antialiased' : 'lg:h-full lg:min-h-0 lg:overflow-hidden'}`}>
       {isMobileDevice && (
         <TimelineMobileHeader
           onOpenMobileMenu={onOpenMobileMenu}
@@ -82,11 +82,11 @@ export const TimelinePreviewView: React.FC<{active?: boolean; onOpenMobileMenu?:
         />
       )}
       {/* Keep the timeline's ancestor path stable across viewport changes. */}
-      <div className={isMobileDevice ? 'contents' : 'flex-1 flex justify-center items-start p-4 sm:p-6 bg-[var(--tl-bg)]'}>
+      <div className={isMobileDevice ? 'contents' : 'flex-1 min-h-0 flex flex-col bg-[var(--tl-bg)] lg:overflow-hidden'}>
         <div className="contents">
           <div className={isMobileDevice
             ? 'w-full max-w-lg mx-auto py-2.5 space-y-3 pb-6 flex-1'
-            : `w-full ${watchOpen ? 'max-w-7xl' : 'max-w-[1520px]'} py-2`}>
+            : `w-full flex-1 min-h-0 flex flex-col ${watchOpen ? 'lg:overflow-y-auto' : 'lg:overflow-hidden'}`}>
             <ProfileTimelineView
               active={active}
               isMobileOnly={isMobileDevice}
