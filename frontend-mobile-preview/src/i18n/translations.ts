@@ -4133,6 +4133,14 @@ rawTranslations["pt-BR"].profileTimeline = {
   creatorPending: 'Aguardando identificação do criador na origem',
   videoLinkCopied: 'Link do vídeo copiado!',
   noDescription: 'Descrição indisponível na origem.',
+  notInterested: 'Não tenho interesse',
+  showLessCreator: 'Mostrar menos deste criador',
+  resetAlgorithm: 'Resetar algoritmo',
+  resetAlgorithmDone: 'Perfil do algoritmo resetado.',
+  algoReasonCreator: 'Porque você acompanha este criador',
+  algoReasonTopic: 'Baseado nos seus interesses',
+  algoReasonRelated: 'Relacionado ao que você assistiu',
+  algoReasonExplore: 'Para descobrir',
 };
 
 rawTranslations["en-US"].profileTimeline = {
@@ -4175,6 +4183,14 @@ rawTranslations["en-US"].profileTimeline = {
   creatorPending: 'Waiting for creator identity from source',
   videoLinkCopied: 'Video link copied!',
   noDescription: 'No description available from the source.',
+  notInterested: 'Not interested',
+  showLessCreator: 'Show less from this creator',
+  resetAlgorithm: 'Reset algorithm',
+  resetAlgorithmDone: 'Algorithm profile reset.',
+  algoReasonCreator: 'Because you follow this creator',
+  algoReasonTopic: 'Based on your interests',
+  algoReasonRelated: 'Related to what you watched',
+  algoReasonExplore: 'Discover something new',
 };
 
 rawTranslations["pt-BR"].profileHubLibrary = {

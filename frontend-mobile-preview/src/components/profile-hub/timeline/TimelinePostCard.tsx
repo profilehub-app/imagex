@@ -70,6 +70,7 @@ import { type PlaybackDiagnostic, fromMediaError, fromHlsError, parsePlaybackDia
 import './timeline-save-feedback.css';
 import { TimelineSocialBody, TimelineSocialCarousel, TimelineSocialMetricsRow } from './TimelineSocialContent';
 import { TimelinePostIdentity } from './TimelinePostIdentity';
+import { translations } from '../../../i18n/translations';
 
 const useIsomorphicLayoutEffect =
   typeof document !== 'undefined' ? useLayoutEffect : useEffect;
@@ -129,6 +130,8 @@ interface TimelinePostCardProps {
   isTheater?: boolean;
   onToggleTheater?: (next: boolean) => void;
   onSelectSubfilter?: (subfilter: string) => void;
+  onNotInterested?: (post: TimelinePost) => void;
+  onShowLessCreator?: (post: TimelinePost) => void;
 }
 
 export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
@@ -153,8 +156,11 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
   isTheater,
   onToggleTheater,
   onSelectSubfilter,
+  onNotInterested,
+  onShowLessCreator,
 }) => {
   const isEn = useAppStore((state) => state.settings?.language === 'en-US');
+  const tlStrings = translations[isEn ? 'en-US' : 'pt-BR'].profileTimeline;
   const disableMotion = useAppStore((state) => Boolean(state.settings?.disableAllAnimations));
   const animationSpeed = useAppStore((state) => state.settings?.animationSpeed);
   const addNotification = useAppStore((state) => state.addNotification);
@@ -1500,6 +1506,17 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
       Boolean(sourceLabel) &&
       post.creatorName.trim().toLowerCase() === String(sourceLabel || '').trim().toLowerCase());
   const canOpenProfile = !isSourceOnlyAttribution && Boolean(onOpenProfile || (primaryArtist?.url && onOpenEntity));
+  const algoReasonText =
+    post.algoReason && post.algoReason.kind !== 'fresh'
+      ? post.algoReason.label ||
+        (post.algoReason.kind === 'creator'
+          ? tlStrings.algoReasonCreator
+          : post.algoReason.kind === 'related'
+            ? tlStrings.algoReasonRelated
+            : post.algoReason.kind === 'explore'
+              ? tlStrings.algoReasonExplore
+              : tlStrings.algoReasonTopic)
+      : '';
 
   return (
     <article
@@ -1512,6 +1529,14 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
       onMouseLeave={() => setIsCardHovered(false)}
       className={watchPresentation ? "relative w-full max-w-full min-w-0 bg-black sm:rounded-2xl overflow-hidden" : `tl-post tl-post--${sourcePlatform || 'generic'}`}
     >
+      {!watchPresentation && post.algoReason && post.algoReason.kind !== 'fresh' && algoReasonText && (
+        <div
+          data-algo-reason-chip={post.algoReason.kind}
+          className="mb-1.5 inline-flex items-center gap-1.5 rounded-full border border-[var(--tl-border)] bg-[var(--tl-surface-elevated)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--tl-text-muted)]"
+        >
+          <span>{algoReasonText}</span>
+        </div>
+      )}
       {/* Topo do Card */}
       {!watchPresentation && <div className="tl-post-header">
         <TimelinePostIdentity
@@ -1593,6 +1618,37 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
                   <Globe className="w-3.5 h-3.5 text-cyan-400" />
                   <span>{isEn ? 'Open original source' : 'Abrir no site original'}</span>
                 </a>
+              )}
+              {(onNotInterested || (!isSourceOnlyAttribution && onShowLessCreator)) && (
+                <div className="my-0.5 h-px bg-[var(--tl-border)]" />
+              )}
+              {onNotInterested && (
+                <button
+                  type="button"
+                  data-post-not-interested="true"
+                  onClick={() => {
+                    setShowOptionsMenu(false);
+                    onNotInterested(post);
+                  }}
+                  className="w-full text-left px-3 py-2 text-xs text-[var(--tl-text-secondary)] hover:bg-[var(--tl-surface-hover)] hover:text-[var(--tl-text-primary)] rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5 opacity-80" />
+                  <span>{tlStrings.notInterested}</span>
+                </button>
+              )}
+              {!isSourceOnlyAttribution && onShowLessCreator && (
+                <button
+                  type="button"
+                  data-post-less-creator="true"
+                  onClick={() => {
+                    setShowOptionsMenu(false);
+                    onShowLessCreator(post);
+                  }}
+                  className="w-full text-left px-3 py-2 text-xs text-[var(--tl-text-secondary)] hover:bg-[var(--tl-surface-hover)] hover:text-[var(--tl-text-primary)] rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  <AlertCircle className="w-3.5 h-3.5 opacity-80" />
+                  <span>{tlStrings.showLessCreator}</span>
+                </button>
               )}
             </div>
           )}

@@ -220,6 +220,8 @@ export interface TimelinePost {
   liked?: boolean;
   favorited?: boolean;
   saved?: boolean;
+  algoScore?: number;
+  algoReason?: { kind: 'creator' | 'topic' | 'related' | 'explore' | 'fresh'; label?: string };
   date: string;
   // When a source-relative label was actually observed. It is not an upload date.
   dateObservedAt?: string;

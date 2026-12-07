@@ -1444,4 +1444,9 @@ async def read_catalog_gallery_detail_route(req: GalleryDetailRequest):
         raise HTTPException(status_code=502, detail=f"Gallery detail unavailable: {exc}") from exc
 
 
+from .timeline_algorithm import router as _timeline_algo_router
+
+router.include_router(_timeline_algo_router)
+
+
 

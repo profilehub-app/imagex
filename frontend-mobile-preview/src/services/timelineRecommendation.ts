@@ -20,6 +20,12 @@ export interface ForYouSignalInput {
   likedPostIds?: Record<string, boolean>;
   favoritedPostIds?: Record<string, boolean>;
   savedPostIds?: Record<string, boolean>;
+  dislikedItemIds?: Record<string, boolean>;
+  dislikedCreatorIds?: Record<string, boolean>;
+  algoOverridesById?: Record<
+    string,
+    { algoScore: number; algoReason?: TimelinePost['algoReason'] }
+  >;
 }
 
 interface CreatorWeightProfile {
@@ -488,16 +494,39 @@ export function rankForYouPosts(
   signals: ForYouSignalInput = {},
   nowMs = Date.now()
 ): TimelinePost[] {
-  if (posts.length <= 1) return [...posts];
+  const dislikedItems = signals.dislikedItemIds;
+  const dislikedCreators = signals.dislikedCreatorIds;
+  const overrides = signals.algoOverridesById;
+
+  const eligible =
+    dislikedItems || dislikedCreators
+      ? posts.filter(
+          (post) => !dislikedItems?.[post.id] && !dislikedCreators?.[post.creatorId],
+        )
+      : posts;
+
+  const decoratePost = (post: TimelinePost): TimelinePost => {
+    const ov = overrides?.[post.id];
+    if (!ov) return post;
+    return {
+      ...post,
+      algoScore: ov.algoScore,
+      algoReason: ov.algoReason ?? post.algoReason,
+    };
+  };
+
+  if (eligible.length <= 1) return eligible.map(decoratePost);
 
   const creatorLookup = new Map<string, TimelineCreator>();
   for (const creator of signals.creators || []) {
     if (creator?.id) creatorLookup.set(creator.id, creator);
   }
 
-  const profile = buildUserTasteProfile(posts, signals, nowMs);
-  const remaining: ScoredCandidate[] = posts.map((post, index) => {
-    const { score, publishedMs } = scoreCandidatePost(post, profile, creatorLookup, nowMs);
+  const profile = buildUserTasteProfile(eligible, signals, nowMs);
+  const remaining: ScoredCandidate[] = eligible.map((post, index) => {
+    const { score: baseScore, publishedMs } = scoreCandidatePost(post, profile, creatorLookup, nowMs);
+    const ov = overrides?.[post.id];
+    const score = baseScore + (ov && Number.isFinite(ov.algoScore) ? ov.algoScore * 0.65 : 0);
     return {
       post,
       index,
@@ -537,5 +566,5 @@ export function rankForYouPosts(
     chosen.push(picked);
   }
 
-  return chosen.map((item) => item.post);
+  return chosen.map((item) => decoratePost(item.post));
 }

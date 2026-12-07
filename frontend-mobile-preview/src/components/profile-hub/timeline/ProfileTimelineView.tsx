@@ -100,6 +100,12 @@ import { useProfileHubLibraryStore } from '../../../store/useProfileHubLibrarySt
 import { useMiniPlayerStore } from '../../../store/useMiniPlayerStore';
 import { usePersistentPlayerStore } from '../../../store/usePersistentPlayerStore';
 import { rankForYouPosts } from '../../../services/timelineRecommendation';
+import {
+  fetchForYouRanking,
+  sendTimelineAlgoEvent,
+  sendTimelineAlgoFeedback,
+  type TimelineAlgoReason,
+} from '../../../services/timelineAlgoClient';
 import { useAppStore } from '../../../store/useAppStore';
 
 interface ProfileTimelineViewProps {
@@ -301,6 +307,11 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
   const [activeDirectoryKind, setActiveDirectoryKind] = useState<string | null>(null);
   const [directoryInitialFilter, setDirectoryInitialFilter] = useState<string>('');
   const [quickEntityUrl, setQuickEntityUrl] = useState('');
+  const [dislikedItemIds, setDislikedItemIds] = useState<Record<string, boolean>>({});
+  const [dislikedCreatorIds, setDislikedCreatorIds] = useState<Record<string, boolean>>({});
+  const [algoOverridesById, setAlgoOverridesById] = useState<
+    Record<string, { algoScore: number; algoReason?: TimelineAlgoReason }>
+  >({});
   const [galleryStack, setGalleryStack] = useState<Array<{ url: string; post?: TimelinePost; source?: string }>>([]);
   const activeGallery = galleryStack.length > 0 ? galleryStack[galleryStack.length - 1] : null;
   const [xProfileMode, setXProfileMode] = useState<'posts' | 'media'>('posts');
@@ -573,7 +584,19 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     pendingWatchScrollRef.current = 0;
     return true;
   };
-  const openVideo = (post: TimelinePost, handoff: TimelinePlaybackHandoff) => openWatchSession({post, handoff, authorUrl:engagementSourceUrl(creatorEntryRef.current?.value.snapshot?.creator.profileUrl || creatorProfiles[post.creatorId]?.profileUrl) || undefined});
+  const openVideo = (post: TimelinePost, handoff: TimelinePlaybackHandoff) => {
+    void sendTimelineAlgoEvent({
+      eventType: 'watch_progress',
+      itemId: post.id,
+      creatorId: post.creatorId,
+      sourceId: post.source,
+      title: post.title,
+      tags: post.tags || [],
+      mediaKind: post.type,
+      dwellMs: 10000,
+    });
+    return openWatchSession({post, handoff, authorUrl:engagementSourceUrl(creatorEntryRef.current?.value.snapshot?.creator.profileUrl || creatorProfiles[post.creatorId]?.profileUrl) || undefined});
+  };
   const pendingExpandHandoff = useMiniPlayerStore(state => state.pendingExpandHandoff);
   const handledExpandAtRef = useRef<number | null>(null);
   useEffect(() => {
@@ -881,6 +904,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     const clean = rawQuery.trim();
     if (immediate && clean.length >= 2) {
       skipNextDebounceQueryRef.current = clean.toLowerCase();
+      void sendTimelineAlgoEvent({ eventType: 'search', queryText: clean });
     }
     if (clean.length < 2) {
       skipNextDebounceQueryRef.current = null;
@@ -1364,6 +1388,9 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
         likedPostIds,
         favoritedPostIds,
         savedPostIds,
+        dislikedItemIds,
+        dislikedCreatorIds,
+        algoOverridesById,
       });
     }
     return sortTimelinePostsByPublication(searchedPosts);
@@ -1385,7 +1412,58 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     likedPostIds,
     favoritedPostIds,
     savedPostIds,
+    dislikedItemIds,
+    dislikedCreatorIds,
+    algoOverridesById,
   ]);
+
+  const handleNotInterested = useCallback((post: TimelinePost) => {
+    setDislikedItemIds((prev) => ({ ...prev, [post.id]: true }));
+    void sendTimelineAlgoFeedback({
+      kind: 'not_interested',
+      itemId: post.id,
+      creatorId: post.creatorId,
+      sourceId: post.source,
+      title: post.title,
+      tags: post.tags || [],
+    });
+  }, []);
+
+  const handleShowLessCreator = useCallback((post: TimelinePost) => {
+    if (post.creatorId) {
+      setDislikedCreatorIds((prev) => ({ ...prev, [post.creatorId]: true }));
+    }
+    void sendTimelineAlgoFeedback({
+      kind: 'less_creator',
+      itemId: post.id,
+      creatorId: post.creatorId,
+      sourceId: post.source,
+    });
+  }, []);
+
+  const forYouCandidateSig = useMemo(() => {
+    if (!active || catalogMode !== 'recommended' || isVisualBrowseSource) return '';
+    return combinedFeed.posts
+      .slice(0, 80)
+      .map((p) => p.id)
+      .join(',');
+  }, [active, catalogMode, isVisualBrowseSource, combinedFeed.posts]);
+
+  useEffect(() => {
+    if (!active || catalogMode !== 'recommended' || isVisualBrowseSource || !forYouCandidateSig) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void fetchForYouRanking(combinedFeed.posts.slice(0, 80)).then((result) => {
+        if (!cancelled && result?.overrides) {
+          setAlgoOverridesById(result.overrides);
+        }
+      });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [active, catalogMode, isVisualBrowseSource, forYouCandidateSig, combinedFeed.posts]);
   const activeIdx = displayedPosts.findIndex(post => post.id === activeAutoplayPostId);
   // Local text cards must not block the existing native prefetch handoff.
   const nextNativePostId = activeIdx < 0 ? undefined
@@ -2886,6 +2964,8 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
                   }}
                   isDesktop={!isMobileOnly}
                   isNextInQueue={isNext}
+                  onNotInterested={handleNotInterested}
+                  onShowLessCreator={handleShowLessCreator}
                 />
               );
             })}
