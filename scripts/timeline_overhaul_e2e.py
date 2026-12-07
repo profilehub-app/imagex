@@ -16,6 +16,7 @@ import functools
 import http.server
 import json
 import math
+import os
 import socketserver
 import threading
 import time
@@ -27,13 +28,31 @@ from playwright.async_api import async_playwright
 ROOT = Path(__file__).resolve().parents[1]
 DIST_DIR = ROOT / "frontend-mobile-preview" / "dist"
 
-SVG_CARD = (
-    'data:image/svg+xml,'
-    '%3Csvg xmlns="http://www.w3.org/2000/svg" width="640" height="360"%3E'
-    '%3Crect width="640" height="360" fill="%231e293b"/%3E'
-    '%3Ctext x="48" y="190" fill="%23e2e8f0" font-size="28" font-family="sans-serif"%3ETimeline%20Fixture%3C/text%3E'
-    '%3C/svg%3E'
-)
+def make_svg_thumb(bg_a: str, bg_b: str, label: str, tag: str) -> str:
+    return (
+        'data:image/svg+xml,'
+        f'%3Csvg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"%3E'
+        f'%3Cdefs%3E%3ClinearGradient id="g" x1="0" y1="0" x2="1" y2="1"%3E'
+        f'%3Cstop offset="0%25" stop-color="{bg_a}"/%3E%3Cstop offset="100%25" stop-color="{bg_b}"/%3E'
+        f'%3C/linearGradient%3E%3C/defs%3E'
+        f'%3Crect width="640" height="360" fill="url(%23g)"/%3E'
+        f'%3Ccircle cx="520" cy="90" r="90" fill="%23ffffff" fill-opacity="0.06"/%3E'
+        f'%3Crect x="36" y="36" width="120" height="28" rx="14" fill="%23000000" fill-opacity="0.35"/%3E'
+        f'%3Ctext x="52" y="55" fill="%23e2e8f0" font-size="14" font-weight="bold" font-family="sans-serif"%3E{tag}%3C/text%3E'
+        f'%3Ctext x="36" y="295" fill="%23ffffff" font-size="26" font-weight="bold" font-family="sans-serif"%3E{label}%3C/text%3E'
+        '%3C/svg%3E'
+    )
+
+
+SVG_THUMBS = [
+    make_svg_thumb("%231e3a8a", "%230f172a", "Orbital%20Flight%20Test", "4K%20HDR"),
+    make_svg_thumb("%237c2d12", "%231c1917", "Midnight%20Jazz%20Session", "LIVE"),
+    make_svg_thumb("%23065f46", "%230f172a", "Pacific%20Coast%20Trail", "CINEMA"),
+    make_svg_thumb("%234c1d95", "%2309090b", "Synthwave%20Architecture", "MIX"),
+    make_svg_thumb("%23881337", "%2318181b", "Studio%20Session%2004", "HD"),
+    make_svg_thumb("%23155e75", "%230b0f19", "Deep%20Ocean%20Expedition", "DOC"),
+]
+SVG_CARD = SVG_THUMBS[0]
 
 SVG_AVATAR = (
     'data:image/svg+xml,'
@@ -236,6 +255,28 @@ async def run_audit():
                         cname = "Creator Beta" if is_beta else "Creator Alpha"
                         site_id = "portal_example" if is_beta else "streamhub"
                         vid_id = f"{site_id}-vid-{state['recent_calls']}"
+                        titles = [
+                            f"{cname}: Horizon Documentary Part 1",
+                            f"{cname}: Midnight Acoustic Session",
+                            f"{cname}: Coastal Architecture Walk",
+                            f"{cname}: Sound Design Breakdown",
+                            f"{cname}: Studio Lighting Masterclass",
+                            f"{cname}: Live Hardware Jam",
+                        ]
+                        videos = [
+                            {
+                                "id": f"{vid_id}-{idx}",
+                                "title": titles[idx % len(titles)],
+                                "thumbnailUrl": SVG_THUMBS[(idx + (1 if is_beta else 0)) % len(SVG_THUMBS)],
+                                "originalUrl": f"{target_url}/watch/{vid_id}-{idx}",
+                                "streamUrl": f"{target_url}/watch/{vid_id}-{idx}.mp4",
+                                "publicationDateRaw": f"2026-12-06T{18 - idx:02d}:00:00Z",
+                                "publicationDatePrecision": "second",
+                                "duration": f"{4 + idx * 3:02d}:{12 + idx * 7:02d}",
+                                "views": f"{8.4 + idx * 4.2:.1f}K",
+                            }
+                            for idx in range(5)
+                        ]
                         await reqroute.fulfill(
                             json={
                                 "name": cname,
@@ -246,21 +287,9 @@ async def run_audit():
                                     "avatarUrl": SVG_AVATAR,
                                     "site": site_id,
                                     "verified": True,
-                                    "stats": {"videos": 1, "followers": "12K"},
+                                    "stats": {"videos": len(videos), "followers": "12K"},
                                 },
-                                "canonical_videos": [
-                                    {
-                                        "id": vid_id,
-                                        "title": f"{cname} Premiere Release",
-                                        "thumbnailUrl": SVG_CARD,
-                                        "originalUrl": f"{target_url}/watch/{vid_id}",
-                                        "streamUrl": f"{target_url}/watch/{vid_id}.mp4",
-                                        "publicationDateRaw": "2026-12-06T18:00:00Z",
-                                        "publicationDatePrecision": "second",
-                                        "duration": "04:20",
-                                        "views": "8.4K",
-                                    }
-                                ],
+                                "canonical_videos": videos,
                                 "canonical_albums": [],
                                 "canonical_gifs": [],
                                 "discovery_errors": [],
@@ -318,6 +347,16 @@ async def run_audit():
             await page.locator('[data-timeline-rail="true"]').wait_for(timeout=12000)
             await page.locator('[data-timeline-topbar="true"]').wait_for(timeout=12000)
             await page.locator("article").first.wait_for(timeout=12000)
+            await page.evaluate(
+                """() => {
+                    document.querySelectorAll('[role="dialog"], .fixed.top-4.right-4, [data-toast-id]').forEach((el) => {
+                        const txt = (el.textContent || '').toLowerCase();
+                        if (txt.includes('sentry') || txt.includes('relatórios automáticos')) {
+                            el.querySelector('button[aria-label]')?.click();
+                        }
+                    });
+                }"""
+            )
             await asyncio.sleep(0.4)
 
             assert len(page_errors) == 0, f"Page errors on desktop: {page_errors}"
@@ -347,7 +386,73 @@ async def run_audit():
             assert layout_metrics["brokenCount"] == 0, f"Broken images found: {layout_metrics['broken']}"
             assert layout_metrics["overflow"] <= 1, f"Horizontal overflow on desktop: {layout_metrics['overflow']}px"
             assert layout_metrics["maxDelta"] == 0, f"TopBar sibling button height delta must be 0px: {layout_metrics}"
-            print(f"[OK] Desktop layout/images/parity: overflow={layout_metrics['overflow']}px, heights={layout_metrics['heights']}")
+
+            # 1b. Full-Viewport Flagship Layout & Cinema Grid Geometry (1440px -> >= 3 cols)
+            redesign_metrics = await page.evaluate(
+                """() => {
+                    const shell = document.querySelector('.tl-hub-shell');
+                    const shellW = shell ? shell.getBoundingClientRect().width : 0;
+                    const feedList = document.querySelector('.tl-feed-list');
+                    const cols = feedList ? getComputedStyle(feedList).gridTemplateColumns.split(' ').filter(Boolean).length : 0;
+                    const storiesDesktop = document.querySelector('.tl-stories-section');
+                    const storiesVisible = storiesDesktop ? getComputedStyle(storiesDesktop).display !== 'none' : false;
+                    const ctxStrip = document.querySelector('[data-timeline-context-strip="true"]');
+                    const ctxBtns = ctxStrip ? Array.from(ctxStrip.querySelectorAll('nav button')) : [];
+                    const ctxHeights = ctxBtns.map(el => el.getBoundingClientRect().height);
+                    const ctxDelta = ctxHeights.length > 1 ? Math.max(...ctxHeights) - Math.min(...ctxHeights) : 0;
+                    const cinemaCards = document.querySelectorAll('article[data-card-layout="cinema"]').length;
+                    return {
+                      shellRatio: window.innerWidth > 0 ? shellW / window.innerWidth : 0,
+                      cols,
+                      storiesVisible,
+                      ctxDelta,
+                      cinemaCards,
+                    };
+                }"""
+            )
+            assert redesign_metrics["shellRatio"] >= 0.80, f"Shell failed full-viewport fill: {redesign_metrics}"
+            assert redesign_metrics["cols"] >= 3, f"Expected >= 3 Cinema Grid cols at 1440px, got {redesign_metrics}"
+            assert not redesign_metrics["storiesVisible"], "Desktop must NOT show duplicate Saved Creators bar"
+            assert redesign_metrics["ctxDelta"] == 0, f"Context strip button height delta != 0px: {redesign_metrics}"
+            assert redesign_metrics["cinemaCards"] >= 4, f"Expected Cinema cards in feed: {redesign_metrics}"
+            print(f"[OK] Desktop layout/images/parity + Cinema Grid ({redesign_metrics['cols']} cols, shell={redesign_metrics['shellRatio']:.2f}): overflow={layout_metrics['overflow']}px")
+
+            screenshot_dir = os.environ.get("TIMELINE_AUDIT_SCREENSHOT_DIR", "").strip()
+            if screenshot_dir:
+                out_dir = Path(screenshot_dir)
+                out_dir.mkdir(parents=True, exist_ok=True)
+                await page.set_viewport_size({"width": 1920, "height": 1080})
+                await asyncio.sleep(0.35)
+                cols_1920 = await page.evaluate(
+                    "() => getComputedStyle(document.querySelector('.tl-feed-list')).gridTemplateColumns.split(' ').filter(Boolean).length"
+                )
+                assert cols_1920 >= 4, f"Expected >= 4 Cinema Grid cols at 1920x1080, got {cols_1920}"
+                await page.screenshot(path=str(out_dir / "timeline_1920_cinema_dark.png"))
+
+                # Switch to Stream Mode -> verify Right Context Panel at 1920x1080
+                await page.locator('[data-layout-choice="stream"]').click()
+                await page.locator('[data-timeline-right-panel="true"]').wait_for(timeout=5000)
+                await asyncio.sleep(0.25)
+                await page.screenshot(path=str(out_dir / "timeline_1920_stream_dark.png"))
+
+                # Switch back to Grid, test Clean Light at 1440x900
+                await page.locator('[data-layout-choice="grid"]').click()
+                await page.set_viewport_size({"width": 1440, "height": 900})
+                await page.evaluate(
+                    """() => {
+                        document.documentElement.classList.remove('theme-dark-slate');
+                        document.documentElement.classList.add('theme-clean-light');
+                    }"""
+                )
+                await asyncio.sleep(0.3)
+                await page.screenshot(path=str(out_dir / "timeline_1440_cinema_light.png"))
+                await page.evaluate(
+                    """() => {
+                        document.documentElement.classList.remove('theme-clean-light');
+                        document.documentElement.classList.add('theme-dark-slate');
+                    }"""
+                )
+                await asyncio.sleep(0.2)
 
             # 2. Source filter vs Portal Explore separation
             await page.locator('[data-timeline-rail-source="streamhub"]').click()
@@ -434,6 +539,16 @@ async def run_audit():
             await mpage.goto(base_url, wait_until="domcontentloaded")
             await mpage.locator('[data-timeline-mobile-nav="true"]').wait_for(timeout=12000)
             await mpage.locator("article").first.wait_for(timeout=12000)
+            await mpage.evaluate(
+                """() => {
+                    document.querySelectorAll('[role="dialog"], .fixed.top-4.right-4, [data-toast-id]').forEach((el) => {
+                        const txt = (el.textContent || '').toLowerCase();
+                        if (txt.includes('sentry') || txt.includes('relatórios automáticos')) {
+                            el.querySelector('button[aria-label]')?.click();
+                        }
+                    });
+                }"""
+            )
             await asyncio.sleep(0.35)
 
             assert len(m_errors) == 0, f"Page errors on mobile: {m_errors}"
@@ -448,6 +563,8 @@ async def run_audit():
             )
             assert mob_metrics["broken"] == 0, "Broken images on mobile"
             assert mob_metrics["overflow"] <= 1, f"Horizontal overflow on mobile: {mob_metrics['overflow']}px"
+            if screenshot_dir:
+                await mpage.screenshot(path=str(Path(screenshot_dir) / "timeline_390_mobile_dark.png"))
 
             # Verify touch swipe left on feed switches to 'following' / stays responsive
             await mpage.evaluate(

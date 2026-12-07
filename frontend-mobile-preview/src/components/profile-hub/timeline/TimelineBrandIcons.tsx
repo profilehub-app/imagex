@@ -213,9 +213,9 @@ export function DynamicSourceMonogramIcon({
       style={{
         width: `${boxPx}px`,
         height: `${boxPx}px`,
-        backgroundColor: `hsla(${hue}, 78%, 54%, 0.18)`,
-        borderColor: `hsla(${hue}, 78%, 58%, 0.34)`,
-        color: `hsl(${hue}, 82%, 62%)`,
+        backgroundColor: `hsla(${hue}, 78%, 52%, 0.17)`,
+        borderColor: `hsla(${hue}, 78%, 54%, 0.34)`,
+        color: `color-mix(in srgb, hsl(${hue}, 82%, 52%) 78%, var(--tl-text-primary))`,
       }}
       className={`inline-flex items-center justify-center rounded-md border text-[10px] font-extrabold leading-none select-none ${className}`}
     >

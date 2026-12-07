@@ -18,6 +18,8 @@ const bundle = esbuild.buildSync({
       import { TimelineNavigationRail } from './src/components/profile-hub/timeline/TimelineNavigationRail';
       import { TimelineExploreHub } from './src/components/profile-hub/timeline/TimelineExploreHub';
       import { TimelineMobileNav } from './src/components/profile-hub/timeline/TimelineMobileNav';
+      import { TimelineRightContextPanel } from './src/components/profile-hub/timeline/TimelineRightContextPanel';
+      import { DynamicSourceMonogramIcon } from './src/components/profile-hub/timeline/TimelineBrandIcons';
       import { registerDynamicSources } from './src/components/profile-hub/timeline/timelineSourceCapabilities';
       import { translations } from './src/i18n/translations';
 
@@ -111,6 +113,44 @@ const bundle = esbuild.buildSync({
         );
       }
 
+      export function renderRightPanel() {
+        return renderToStaticMarkup(
+          <TimelineRightContextPanel
+            isEn={false}
+            creators={[
+              { id: 'c1', name: 'Creator Alpha', handle: '@alpha', avatar: '', site: 'streamhub', profileUrl: 'https://streamhub.example/@alpha' },
+            ]}
+            posts={[
+              {
+                id: 'p1',
+                creatorId: 'c1',
+                creatorName: 'Creator Alpha',
+                creatorAvatar: '',
+                type: 'video',
+                source: 'streamhub',
+                title: 'Sample Video',
+                comments: [],
+                likes: null,
+                date: '2026-12-06T18:00:00Z',
+              },
+            ]}
+            activeSource="all"
+            navDestination="for_you"
+            isVisualBrowseSource={false}
+            onSelectCreator={noop}
+            onSelectDestination={noop}
+            onEnterPortalMode={noop}
+            onResetAlgorithm={noop}
+          />
+        );
+      }
+
+      export function renderMonogram() {
+        return renderToStaticMarkup(
+          <DynamicSourceMonogramIcon sourceId="streamhub" iconKind="video_portal" size={15} />
+        );
+      }
+
       export function getDicts() {
         return {
           pt: translations['pt-BR'].profileTimeline,
@@ -130,7 +170,7 @@ const bundle = esbuild.buildSync({
 
 const runner = new Module('phase5-musichub-ui-fixture');
 runner._compile(bundle.outputFiles[0].text, path.join(front, 'phase5-musichub-ui-fixture.cjs'));
-const { renderRail, renderTopBar, renderExplore, renderMobileNav, getDicts } = runner.exports;
+const { renderRail, renderTopBar, renderExplore, renderMobileNav, renderRightPanel, renderMonogram, getDicts } = runner.exports;
 
 test('TimelineNavigationRail renders 4 destinations, dedupes sources, separates source click from portal entry, and collapses cleanly', () => {
   const expanded = renderRail(false);
@@ -191,6 +231,17 @@ test('ProfileTimelineView enforces source filter vs portal separation and 100% b
   const selectBlock = viewSrc.slice(viewSrc.indexOf('const handleSelectSource'), viewSrc.indexOf('const handleSelectSearchCategory'));
   assert.ok(selectBlock.includes('setPortalModeSource(null)'), 'handleSelectSource must clear portalModeSource');
   assert.ok(selectBlock.includes("setVisualScopeMode('followed')"), "handleSelectSource must keep visualScopeMode in 'followed'");
+  assert.ok(viewSrc.includes('data-timeline-context-strip="true"'), 'Sticky context strip missing');
+  assert.ok(viewSrc.includes('data-timeline-layout-toggle="true"'), 'Cinema Grid / Stream segmented toggle missing');
+  assert.ok(viewSrc.includes('isMobileOnly && !xProfile'), 'Saved Creators mobile strip must not clutter desktop canvas');
+
+  const panelHtml = renderRightPanel();
+  assert.ok(panelHtml.includes('data-timeline-right-panel="true"'), 'Right Context Panel missing');
+  assert.ok(panelHtml.includes('data-right-panel-creator="c1"'), 'Right Context Panel featured creator missing');
+
+  const monogramHtml = renderMonogram();
+  assert.ok(monogramHtml.includes('data-source-monogram="streamhub"'), 'Deterministic source monogram missing');
+  assert.ok(monogramHtml.includes('>S<'), 'Source monogram initial missing');
 
   const { pt, en } = getDicts();
   assert.deepEqual(Object.keys(pt).sort(), Object.keys(en).sort());
@@ -207,6 +258,12 @@ test('ProfileTimelineView enforces source filter vs portal separation and 100% b
     'mobileNavExplore',
     'mobileNavSearch',
     'mobileNavSources',
+    'searchPlaceholderAll',
+    'mediaAll',
+    'mediaVideos',
+    'layoutGrid',
+    'layoutFeed',
+    'featuredCreators',
   ]) {
     assert.ok(pt[key] && en[key], `Missing bilingual key profileTimeline.${key}`);
   }

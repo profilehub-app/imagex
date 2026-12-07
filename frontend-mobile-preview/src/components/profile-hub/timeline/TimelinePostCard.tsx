@@ -1514,6 +1514,8 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
       post.creatorName.trim().toLowerCase() === String(sourceLabel || '').trim().toLowerCase());
   const canOpenProfile = !isSourceOnlyAttribution && Boolean(onOpenProfile || (primaryArtist?.url && onOpenEntity));
   const isCinemaCard = !watchPresentation && cardLayout === 'cinema';
+  const rawDateLabel = formatTimelineDate(post, isEn ? 'en-US' : 'pt-BR');
+  const displayDateLabel = rawDateLabel && rawDateLabel !== '—' && rawDateLabel !== '-' ? rawDateLabel : '';
   const algoReasonText =
     post.algoReason && post.algoReason.kind !== 'fresh'
       ? post.algoReason.label ||
@@ -1682,7 +1684,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
             handle={isSourceOnlyAttribution ? undefined : resolveCreatorHandle({handle: post.creatorHandle, name: post.creatorName})}
             platform={sourcePlatform}
             sourceLabel={sourceLabel}
-            dateLabel={formatTimelineDate(post, isEn ? 'en-US' : 'pt-BR')}
+            dateLabel={displayDateLabel || undefined}
             dateTime={post.date || undefined}
             creatorId={post.creatorId}
             profileLabel={isSourceOnlyAttribution ? undefined : (isEn ? `View ${post.creatorName}'s profile` : `Ver perfil de ${post.creatorName}`)}
@@ -2306,24 +2308,21 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
                   {post.title}
                 </h4>
               )}
-              <div className="tl-cinema-subline">
+              <div className="tl-cinema-creator-row">
                 <span className="truncate font-medium text-[var(--tl-text-secondary)]">{post.creatorName}</span>
+              </div>
+              <div className="tl-cinema-subline">
                 {post.views && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="shrink-0 tabular-nums">{post.views}</span>
-                  </>
+                  <span className="shrink-0 tabular-nums">{post.views}</span>
                 )}
-                {formatTimelineDate(post, isEn ? 'en-US' : 'pt-BR') && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="shrink-0">{formatTimelineDate(post, isEn ? 'en-US' : 'pt-BR')}</span>
-                  </>
+                {post.views && displayDateLabel && <span aria-hidden="true">·</span>}
+                {displayDateLabel && (
+                  <span className="shrink-0">{displayDateLabel}</span>
                 )}
                 {sourceLabel && (
                   <>
-                    <span aria-hidden="true">·</span>
-                    <span className="shrink-0 text-[11px] font-medium text-[var(--tl-text-muted)]">{sourceLabel}</span>
+                    {(post.views || displayDateLabel) && <span aria-hidden="true">·</span>}
+                    <span className="truncate text-[11px] font-medium text-[var(--tl-text-muted)]">{sourceLabel}</span>
                   </>
                 )}
               </div>
