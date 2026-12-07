@@ -216,19 +216,19 @@ export const TimelineNavigationRail: React.FC<TimelineNavigationRailProps> = ({
 
         {!collapsed && dedupedSources.length >= 5 && (
           <div className="relative px-1">
-            <Search size={12} aria-hidden="true" className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--tl-text-muted)] pointer-events-none" />
+            <Search size={12} aria-hidden="true" className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--tl-text-muted)] pointer-events-none" />
             <input
               type="search"
               value={sourceFilter}
               onChange={(e) => setSourceFilter(e.target.value)}
               placeholder={tl.filterSourcesPlaceholder}
               aria-label={tl.filterSourcesPlaceholder}
-              className="h-8 w-full rounded-lg border border-[var(--tl-border)] bg-[var(--tl-bg)] pl-7 pr-2 text-xs text-[var(--tl-text-primary)] placeholder:text-[var(--tl-text-muted)] focus:border-[var(--tl-accent-border)] focus:outline-none"
+              className="h-8 w-full rounded-lg border border-transparent bg-[var(--tl-surface-elevated)] pl-7 pr-2 text-xs text-[var(--tl-text-primary)] placeholder:text-[var(--tl-text-muted)] focus:border-[var(--tl-accent-border)] focus:bg-[var(--tl-bg)] focus:outline-none transition-colors"
             />
           </div>
         )}
 
-        <div className="flex flex-col gap-1 max-h-[260px] overflow-y-auto pr-0.5">
+        <div className="flex flex-col gap-0.5 max-h-[260px] overflow-y-auto pr-0.5">
           <button
             type="button"
             data-timeline-rail-source="all"
@@ -248,14 +248,14 @@ export const TimelineNavigationRail: React.FC<TimelineNavigationRailProps> = ({
               {!collapsed && <span className="truncate">{tl.allSources}</span>}
             </span>
             {!collapsed && totalPostsCount > 0 && (
-              <span className="text-[11px] font-mono opacity-75 shrink-0">{totalPostsCount}</span>
+              <span className="text-[11px] font-mono tabular-nums opacity-75 shrink-0">{totalPostsCount}</span>
             )}
           </button>
 
           {filteredSources.map((src) => {
             const isSelected = activeSource.toLowerCase() === src.id;
             return (
-              <div key={src.id} className="group flex items-center gap-1 min-w-0">
+              <div key={src.id} className="group flex items-center gap-0.5 min-w-0">
                 <button
                   type="button"
                   data-timeline-rail-source={src.id}
@@ -271,11 +271,11 @@ export const TimelineNavigationRail: React.FC<TimelineNavigationRailProps> = ({
                   }`}
                 >
                   <span className="inline-flex items-center gap-2 min-w-0">
-                    <span className="shrink-0">{renderSourceIcon(src.id, 15)}</span>
+                    <span className="shrink-0 inline-flex items-center justify-center">{renderSourceIcon(src.id, 15)}</span>
                     {!collapsed && <span className="truncate">{src.name}</span>}
                   </span>
                   {!collapsed && src.count > 0 && (
-                    <span className="text-[11px] font-mono opacity-70 shrink-0">{src.count}</span>
+                    <span className="text-[11px] font-mono tabular-nums opacity-70 shrink-0">{src.count}</span>
                   )}
                 </button>
                 {src.supportsPortal && !collapsed && (
@@ -288,7 +288,7 @@ export const TimelineNavigationRail: React.FC<TimelineNavigationRailProps> = ({
                       e.stopPropagation();
                       onEnterPortalMode(src.id);
                     }}
-                    className="tl-tier1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-transparent text-[var(--tl-text-muted)] opacity-70 group-hover:opacity-100 hover:border-[var(--tl-accent-border)] hover:bg-[var(--tl-surface-elevated)] hover:text-[var(--tl-accent-text-strong)] cursor-pointer transition-colors"
+                    className="tl-tier1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-transparent text-[var(--tl-text-muted)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 hover:border-[var(--tl-accent-border)] hover:bg-[var(--tl-surface-elevated)] hover:text-[var(--tl-accent-text-strong)] cursor-pointer transition-opacity"
                   >
                     <ArrowUpRight size={13} aria-hidden="true" />
                   </button>
@@ -307,8 +307,8 @@ export const TimelineNavigationRail: React.FC<TimelineNavigationRailProps> = ({
               {tl.pinnedCreators}
             </span>
           )}
-          <div className="flex flex-col gap-1 max-h-[200px] overflow-y-auto pr-0.5">
-            {creators.slice(0, 12).map((creator) => {
+          <div className="flex flex-col gap-0.5 max-h-[200px] overflow-y-auto pr-0.5">
+            {creators.slice(0, 8).map((creator) => {
               const hasValidAv = Boolean(
                 creator.avatar && !creator.avatar.startsWith('data:image/gif') && creator.avatar.length > 16,
               );
@@ -322,7 +322,7 @@ export const TimelineNavigationRail: React.FC<TimelineNavigationRailProps> = ({
                     collapsed ? 'justify-center' : 'justify-start gap-2'
                   } cursor-pointer transition-colors`}
                 >
-                  <span className="h-6 w-6 rounded-full overflow-hidden shrink-0 border border-[var(--tl-border)] bg-[var(--tl-surface-elevated)]">
+                  <span className="h-6 w-6 rounded-full overflow-hidden shrink-0 bg-[var(--tl-surface-elevated)]">
                     <SourceAvatar
                       name={creator.name}
                       src={hasValidAv ? creator.avatar : null}

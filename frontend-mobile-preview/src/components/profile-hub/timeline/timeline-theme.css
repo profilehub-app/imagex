@@ -1355,6 +1355,19 @@ button.tl-x-metric-pill:active { transform: scale(0.95); }
   .tl-feed-surface {
     padding-inline: 10px;
   }
+  .tl-hub-viewport {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+  .tl-hub-canvas {
+    padding: 0 0 88px;
+    overflow: visible;
+  }
+  .tl-post--stream {
+    padding: 12px 12px 10px;
+    border-radius: 16px;
+  }
   .tl-feed-surface > :is(.tl-workspace-header, .tl-source-bar, .tl-mode-bar, .tl-source-links, .tl-live-profile, .tl-feed-layout, .tl-stories-section) {
     width: 100%;
   }

@@ -183,6 +183,47 @@ export function VideoPortalBrandIcon({ size = 16, className = '' }: { size?: num
   );
 }
 
+const MONOGRAM_HUES = [346, 212, 266, 162, 28, 192, 316, 238];
+
+export function DynamicSourceMonogramIcon({
+  sourceId,
+  iconKind,
+  size = 16,
+  className = '',
+}: {
+  sourceId?: string;
+  iconKind?: string;
+  size?: number;
+  className?: string;
+}) {
+  const cleanId = String(sourceId || 'source').trim().toLowerCase() || 'source';
+  let hash = 0;
+  for (let i = 0; i < cleanId.length; i += 1) {
+    hash = ((hash * 31) + cleanId.charCodeAt(i)) >>> 0;
+  }
+  const hue = MONOGRAM_HUES[hash % MONOGRAM_HUES.length];
+  const rawInitial = Array.from(cleanId.replace(/^[^a-z0-9]+/i, '') || 'S')[0] || 'S';
+  const initial = rawInitial.toUpperCase();
+  const boxPx = Math.max(16, size + 3);
+  return (
+    <span
+      aria-hidden="true"
+      data-icon-kind={iconKind || 'video_portal'}
+      data-source-monogram={cleanId}
+      style={{
+        width: `${boxPx}px`,
+        height: `${boxPx}px`,
+        backgroundColor: `hsla(${hue}, 78%, 54%, 0.18)`,
+        borderColor: `hsla(${hue}, 78%, 58%, 0.34)`,
+        color: `hsl(${hue}, 82%, 62%)`,
+      }}
+      className={`inline-flex items-center justify-center rounded-md border text-[10px] font-extrabold leading-none select-none ${className}`}
+    >
+      {initial}
+    </span>
+  );
+}
+
 export function renderBrandPlatformIcon(platform?: TimelinePlatform | TimelineSource, size = 15): React.ReactNode {
   switch (platform) {
     case 'all':
@@ -197,11 +238,7 @@ export function renderBrandPlatformIcon(platform?: TimelinePlatform | TimelineSo
       return <ImgurBrandIcon size={size} />;
     default: {
       const iconKind = getDynamicSourceIconKind(platform);
-      if (iconKind === 'video_portal') return <VideoPortalBrandIcon size={size} />;
-      if (iconKind === 'gallery_hd') return <GalleryHdCatalogIcon size={size} />;
-      if (iconKind === 'forum_board') return <ForumBoardIcon size={size} />;
-      if (iconKind === 'gallery_catalog') return <GalleryCatalogIcon size={size} />;
-      return <StudioPlayBrandIcon size={size} />;
+      return <DynamicSourceMonogramIcon sourceId={platform} iconKind={iconKind || undefined} size={size} />;
     }
   }
 }
