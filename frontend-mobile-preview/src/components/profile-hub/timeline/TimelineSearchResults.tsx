@@ -142,7 +142,10 @@ export const TimelineSearchResults: React.FC<TimelineSearchResultsProps> = ({
   forumBoardsLoading = false,
   onOpenDirectoryFromSearch,
 }) => {
-  const lang = useAppStore(state => state.settings?.language || (isEn ? 'en-US' : 'pt-BR'));
+  const storeLang = useAppStore(state => state.settings?.language);
+  const lang = typeof window === 'undefined'
+    ? (isEn ? 'en-US' : 'pt-BR')
+    : (storeLang || (isEn ? 'en-US' : 'pt-BR'));
   const t = translations[lang].timelineSearch;
   const tBrowse = (translations[lang] as any).timelineBrowse || {};
   const sentinelRef = useRef<HTMLDivElement>(null);
