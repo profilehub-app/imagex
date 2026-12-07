@@ -40,6 +40,7 @@ import {
 } from './TimelineNavigationRail';
 import { TimelineExploreHub } from './TimelineExploreHub';
 import { TimelineMobileNav } from './TimelineMobileNav';
+import { TimelineRightContextPanel } from './TimelineRightContextPanel';
 import { computeMobileChromeCollapsed, deriveActiveTimelineSources } from './timelineOptIn';
 import { AppDialog } from '../../common/AppDialog';
 import { SafeModeToggleButton } from '../../common/SafeModeToggleButton';
@@ -1818,7 +1819,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
       const gap = parseFloat(listStyle.rowGap) || parseFloat(getComputedStyle(firstCard.nextElementSibling || firstCard).marginTop) || 0;
       const columns = listStyle.display === 'grid' ? listStyle.gridTemplateColumns.split(' ').length : 1;
       const rawPageSize = Math.max(FEED_UNMEASURED_CARD_COUNT, Math.ceil(viewportHeight * (1 + FEED_BUFFER_VIEWPORTS) / (cardHeight + gap)) * columns);
-      const pageSize = Math.min(mediaGrid ? 8 : 4, rawPageSize);
+      const pageSize = Math.min(effectiveFeedLayout === 'grid' ? 16 : mediaGrid ? 8 : 4, rawPageSize);
       setFeedPageSize(pageSize);
       // Resize can fill the viewport, but never discard cards already reached.
       setFeedWindow(current => ({key: feedWindowKey, count: Math.max(current.key === feedWindowKey ? current.count : 0, pageSize)}));
@@ -1828,7 +1829,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     const observer = new ResizeObserver(measure);
     observer.observe(main); observer.observe(firstCard);
     return () => observer.disconnect();
-  }, [active, feedWindowKey, mediaGrid, renderedFeedPosts[0]?.id, watchSession, selectedCreatorId, getTimelineScrollContainer]);
+  }, [active, feedWindowKey, mediaGrid, effectiveFeedLayout, renderedFeedPosts[0]?.id, watchSession, selectedCreatorId, getTimelineScrollContainer]);
 
   useLayoutEffect(() => {
     const main = getTimelineScrollContainer();
@@ -3645,9 +3646,10 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
                 query.length < 2 &&
                 !xProfile && (
                   <TimelineSkeletonGrid
-                    count={6}
+                    count={effectiveFeedLayout === 'grid' ? 8 : 4}
                     isEn={isEn}
                     disableAnimations={Boolean(disableAllAnimations)}
+                    layout={effectiveFeedLayout}
                   />
                 )}
 
@@ -3656,6 +3658,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
                 ref={feedListRef}
                 tabIndex={-1}
                 data-layout-mode={activeLayoutMode}
+                data-feed-view={effectiveFeedLayout}
                 data-archetype={activeSourceCaps?.archetype}
                 style={
                   getDynamicSourceAccent(source)
@@ -3671,9 +3674,11 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
                         ? 'tl-category-showcase-grid'
                         : activeLayoutMode === 'forum_index'
                           ? 'tl-forum-thread-list'
-                          : mediaGrid
-                            ? 'tl-feed-media'
-                            : ''
+                          : effectiveFeedLayout === 'grid'
+                            ? 'tl-feed-list--cinema'
+                            : mediaGrid
+                              ? 'tl-feed-media tl-feed-list--stream'
+                              : 'tl-feed-list--stream'
                 }`}
               >
             {source === 'x' && !xNoticeDismissed && !xPageError && xNotice}
@@ -3881,6 +3886,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
                     }
                   }}
                   isDesktop={!isMobileOnly}
+                  cardLayout={activeLayoutMode === 'standard' && effectiveFeedLayout === 'grid' ? 'cinema' : 'stream'}
                   isNextInQueue={isNext}
                   onNotInterested={handleNotInterested}
                   onShowLessCreator={handleShowLessCreator}
@@ -3936,6 +3942,25 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
 
       </div>
       </div>
+      {!selectedCreator &&
+        !isMobileOnly &&
+        !inPortalMode &&
+        !inExploreHub &&
+        !activeXPost &&
+        effectiveFeedLayout === 'stream' && (
+          <TimelineRightContextPanel
+            isEn={isEn}
+            creators={displayedCreators}
+            posts={unfilteredDisplayedPosts}
+            activeSource={source}
+            navDestination={navDestination}
+            isVisualBrowseSource={isVisualBrowseSource}
+            onSelectCreator={(cid, trig) => openCreator(cid, trig)}
+            onSelectDestination={handleSelectDestination}
+            onEnterPortalMode={(sid) => handleEnterPortalMode(sid, null)}
+            onResetAlgorithm={() => void handleResetAlgorithm()}
+          />
+        )}
       </div>
 
       {!selectedCreator && isMobileOnly && (

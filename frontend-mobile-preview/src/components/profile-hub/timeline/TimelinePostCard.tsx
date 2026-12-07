@@ -137,6 +137,7 @@ interface TimelinePostCardProps {
   onSelectSubfilter?: (subfilter: string) => void;
   onNotInterested?: (post: TimelinePost) => void;
   onShowLessCreator?: (post: TimelinePost) => void;
+  cardLayout?: 'cinema' | 'stream';
 }
 
 export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
@@ -163,6 +164,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
   onSelectSubfilter,
   onNotInterested,
   onShowLessCreator,
+  cardLayout = 'stream',
 }) => {
   const isEn = useAppStore((state) => state.settings?.language === 'en-US');
   const tlStrings = translations[isEn ? 'en-US' : 'pt-BR'].profileTimeline;
@@ -1511,6 +1513,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
       Boolean(sourceLabel) &&
       post.creatorName.trim().toLowerCase() === String(sourceLabel || '').trim().toLowerCase());
   const canOpenProfile = !isSourceOnlyAttribution && Boolean(onOpenProfile || (primaryArtist?.url && onOpenEntity));
+  const isCinemaCard = !watchPresentation && cardLayout === 'cinema';
   const algoReasonText =
     post.algoReason && post.algoReason.kind !== 'fresh'
       ? post.algoReason.label ||
@@ -1523,18 +1526,147 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
               : tlStrings.algoReasonTopic)
       : '';
 
+  const renderOptionsButton = () => (
+    <div className="relative shrink-0">
+      <button
+        ref={optionsTriggerRef}
+        type="button"
+        aria-expanded={showOptionsMenu}
+        aria-controls={showOptionsMenu ? optionsMenuId : undefined}
+        onClick={() => {
+          setShowQualityMenu(false);
+          setShowOptionsMenu((prev) => !prev);
+        }}
+        className="tl-post-action text-[var(--tl-text-muted)] hover:text-[var(--tl-text-primary)]"
+        title={isEn ? 'Options' : 'Opções'}
+        aria-label={isEn ? 'Options' : 'Opções'}
+      >
+        <MoreHorizontal className="w-5 h-5" />
+      </button>
+      {showOptionsMenu && (
+        <div ref={optionsMenuRef} id={optionsMenuId} className="tl-post-menu absolute right-0 top-full mt-1 w-52 bg-[var(--tl-surface-elevated)] border border-[var(--tl-border-strong)] rounded-xl shadow-2xl p-1 z-30 flex flex-col gap-0.5 animate-in fade-in zoom-in-95 duration-150">
+          {isCinemaCard && post.type === 'video' && sourceCaps.supportsNativePlayback && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowOptionsMenu(false);
+                playTimelineUiSound('save', true);
+                handleSaveVideo();
+              }}
+              disabled={isSavingVideo}
+              className="w-full text-left px-3 py-2 text-xs text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)] rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5 text-[var(--tl-accent-text)]" />
+              <span>{savedVideo ? (isEn ? `Saved in ${savedVideo.folder}` : `Salvo em ${savedVideo.folder}`) : (isEn ? 'Save to video gallery' : 'Salvar na galeria de vídeos')}</span>
+            </button>
+          )}
+          {isCinemaCard && post.type !== 'text' && sourceCaps.supportsPlaylists && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowOptionsMenu(false);
+                const item = normalizeTimelinePostToLibraryItem(post);
+                if (item) openPlaylistModal(item);
+              }}
+              className="w-full text-left px-3 py-2 text-xs text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)] rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <ListPlus className="w-3.5 h-3.5 text-[var(--tl-accent-text)]" />
+              <span>{isEn ? 'Add to playlist' : 'Adicionar à playlist'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setShowOptionsMenu(false);
+              handleShare();
+            }}
+            className="w-full text-left px-3 py-2 text-xs text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)] rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+          >
+            <Share2 className="w-3.5 h-3.5 text-[var(--tl-accent-text)]" />
+            <span>{isEn ? 'Copy post link' : 'Copiar link do post'}</span>
+          </button>
+          {(onOpenProfile || (primaryArtist?.url && onOpenEntity)) && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowOptionsMenu(false);
+                openCreatorOrArtist(optionsTriggerRef.current ?? undefined);
+              }}
+              className="w-full text-left px-3 py-2 text-xs text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)] rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <UserPlus className="w-3.5 h-3.5 text-[var(--tl-accent-text)]" />
+              <span>
+                {primaryArtist
+                  ? (isEn ? `View ${primaryArtist.name}` : `Ver perfil de ${primaryArtist.name}`)
+                  : (isEn ? 'View creator profile' : 'Ver perfil do criador')}
+              </span>
+            </button>
+          )}
+          {post.originalUrl && (
+            <a
+              href={post.originalUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => setShowOptionsMenu(false)}
+              className="w-full text-left px-3 py-2 text-xs text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)] rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <Globe className="w-3.5 h-3.5 text-cyan-400" />
+              <span>{isEn ? 'Open original source' : 'Abrir no site original'}</span>
+            </a>
+          )}
+          {(onNotInterested || (!isSourceOnlyAttribution && onShowLessCreator)) && (
+            <div className="my-0.5 h-px bg-[var(--tl-border)]" />
+          )}
+          {onNotInterested && (
+            <button
+              type="button"
+              data-post-not-interested="true"
+              onClick={() => {
+                setShowOptionsMenu(false);
+                onNotInterested(post);
+              }}
+              className="w-full text-left px-3 py-2 text-xs text-[var(--tl-text-secondary)] hover:bg-[var(--tl-surface-hover)] hover:text-[var(--tl-text-primary)] rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5 opacity-80" />
+              <span>{tlStrings.notInterested}</span>
+            </button>
+          )}
+          {!isSourceOnlyAttribution && onShowLessCreator && (
+            <button
+              type="button"
+              data-post-less-creator="true"
+              onClick={() => {
+                setShowOptionsMenu(false);
+                onShowLessCreator(post);
+              }}
+              className="w-full text-left px-3 py-2 text-xs text-[var(--tl-text-secondary)] hover:bg-[var(--tl-surface-hover)] hover:text-[var(--tl-text-primary)] rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <AlertCircle className="w-3.5 h-3.5 opacity-80" />
+              <span>{tlStrings.showLessCreator}</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <article
       ref={articleRef}
       data-timeline-post-id={post.id}
       data-media-type={post.type}
+      data-card-layout={isCinemaCard ? 'cinema' : 'stream'}
       data-timeline-source={sourcePlatform || 'generic'}
       data-archetype={sourceCaps.archetype}
       onMouseEnter={() => setIsCardHovered(true)}
       onMouseLeave={() => setIsCardHovered(false)}
-      className={watchPresentation ? "relative w-full max-w-full min-w-0 bg-black sm:rounded-2xl overflow-hidden" : `tl-post tl-post--${sourcePlatform || 'generic'}`}
+      className={
+        watchPresentation
+          ? 'relative w-full max-w-full min-w-0 bg-black sm:rounded-2xl overflow-hidden'
+          : `tl-post ${isCinemaCard ? 'tl-post--cinema group/cinema' : 'tl-post--stream'} tl-post--${sourcePlatform || 'generic'}`
+      }
     >
-      {!watchPresentation && post.algoReason && post.algoReason.kind !== 'fresh' && algoReasonText && (
+      {!watchPresentation && !isCinemaCard && post.algoReason && post.algoReason.kind !== 'fresh' && algoReasonText && (
         <div
           data-algo-reason-chip={post.algoReason.kind}
           className="mb-1.5 inline-flex items-center gap-1.5 rounded-full border border-[var(--tl-border)] bg-[var(--tl-surface-elevated)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--tl-text-muted)]"
@@ -1542,126 +1674,34 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
           <span>{algoReasonText}</span>
         </div>
       )}
-      {/* Topo do Card */}
-      {!watchPresentation && <div className="tl-post-header">
-        <TimelinePostIdentity
-          name={post.creatorName}
-          handle={isSourceOnlyAttribution ? undefined : resolveCreatorHandle({handle: post.creatorHandle, name: post.creatorName})}
-          platform={sourcePlatform}
-          sourceLabel={sourceLabel}
-          dateLabel={formatTimelineDate(post, isEn ? 'en-US' : 'pt-BR')}
-          dateTime={post.date || undefined}
-          creatorId={post.creatorId}
-          profileLabel={isSourceOnlyAttribution ? undefined : (isEn ? `View ${post.creatorName}'s profile` : `Ver perfil de ${post.creatorName}`)}
-          verifiedLabel={!isSourceOnlyAttribution && post.creatorVerified === true ? (isEn ? 'Verified creator' : 'Criador verificado') : undefined}
-          onOpenProfile={canOpenProfile ? (event => openCreatorOrArtist(event.currentTarget)) : undefined}
-          avatar={<SourceAvatar
+      {/* Topo do Card (Modo Stream / Social) */}
+      {!watchPresentation && !isCinemaCard && (
+        <div className="tl-post-header">
+          <TimelinePostIdentity
             name={post.creatorName}
-            src={hasValidAvatar ? post.creatorAvatar : null}
-            profileUrl={isSourceOnlyAttribution ? undefined : creatorProfileUrl}
-            referer={creatorProfileUrl || post.originalUrl}
-            hydrate={!isSourceOnlyAttribution && !hasValidAvatar && Boolean(creatorProfileUrl)}
-            alt=""
-            className="h-full w-full object-cover"
-          />}
-        />
-
-        <div className="relative shrink-0">
-          <button
-            ref={optionsTriggerRef}
-            type="button"
-            aria-expanded={showOptionsMenu}
-            aria-controls={showOptionsMenu ? optionsMenuId : undefined}
-            onClick={() => {
-              setShowQualityMenu(false);
-              setShowOptionsMenu((prev) => !prev);
-            }}
-            className="tl-post-action text-[var(--tl-text-muted)] hover:text-[var(--tl-text-primary)]"
-            title={isEn ? 'Options' : 'Opções'}
-            aria-label={isEn ? 'Options' : 'Opções'}
-          >
-            <MoreHorizontal className="w-5 h-5" />
-          </button>
-          {showOptionsMenu && (
-            <div ref={optionsMenuRef} id={optionsMenuId} className="tl-post-menu absolute right-0 top-full mt-1 w-52 bg-[var(--tl-surface-elevated)] border border-[var(--tl-border-strong)] rounded-xl shadow-2xl p-1 z-30 flex flex-col gap-0.5 animate-in fade-in zoom-in-95 duration-150">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowOptionsMenu(false);
-                  handleShare();
-                }}
-                className="w-full text-left px-3 py-2 text-xs text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)] rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
-              >
-                <Share2 className="w-3.5 h-3.5 text-[var(--tl-accent-text)]" />
-                <span>{isEn ? 'Copy post link' : 'Copiar link do post'}</span>
-              </button>
-              {(onOpenProfile || (primaryArtist?.url && onOpenEntity)) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowOptionsMenu(false);
-                    openCreatorOrArtist(optionsTriggerRef.current ?? undefined);
-                  }}
-                  className="w-full text-left px-3 py-2 text-xs text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)] rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
-                >
-                  <UserPlus className="w-3.5 h-3.5 text-[var(--tl-accent-text)]" />
-                  <span>
-                    {primaryArtist
-                      ? (isEn ? `View ${primaryArtist.name}` : `Ver perfil de ${primaryArtist.name}`)
-                      : (isEn ? 'View creator profile' : 'Ver perfil do criador')}
-                  </span>
-                </button>
-              )}
-              {post.originalUrl && (
-                <a
-                  href={post.originalUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={() => setShowOptionsMenu(false)}
-                  className="w-full text-left px-3 py-2 text-xs text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)] rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
-                >
-                  <Globe className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>{isEn ? 'Open original source' : 'Abrir no site original'}</span>
-                </a>
-              )}
-              {(onNotInterested || (!isSourceOnlyAttribution && onShowLessCreator)) && (
-                <div className="my-0.5 h-px bg-[var(--tl-border)]" />
-              )}
-              {onNotInterested && (
-                <button
-                  type="button"
-                  data-post-not-interested="true"
-                  onClick={() => {
-                    setShowOptionsMenu(false);
-                    onNotInterested(post);
-                  }}
-                  className="w-full text-left px-3 py-2 text-xs text-[var(--tl-text-secondary)] hover:bg-[var(--tl-surface-hover)] hover:text-[var(--tl-text-primary)] rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5 opacity-80" />
-                  <span>{tlStrings.notInterested}</span>
-                </button>
-              )}
-              {!isSourceOnlyAttribution && onShowLessCreator && (
-                <button
-                  type="button"
-                  data-post-less-creator="true"
-                  onClick={() => {
-                    setShowOptionsMenu(false);
-                    onShowLessCreator(post);
-                  }}
-                  className="w-full text-left px-3 py-2 text-xs text-[var(--tl-text-secondary)] hover:bg-[var(--tl-surface-hover)] hover:text-[var(--tl-text-primary)] rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
-                >
-                  <AlertCircle className="w-3.5 h-3.5 opacity-80" />
-                  <span>{tlStrings.showLessCreator}</span>
-                </button>
-              )}
-            </div>
-          )}
+            handle={isSourceOnlyAttribution ? undefined : resolveCreatorHandle({handle: post.creatorHandle, name: post.creatorName})}
+            platform={sourcePlatform}
+            sourceLabel={sourceLabel}
+            dateLabel={formatTimelineDate(post, isEn ? 'en-US' : 'pt-BR')}
+            dateTime={post.date || undefined}
+            creatorId={post.creatorId}
+            profileLabel={isSourceOnlyAttribution ? undefined : (isEn ? `View ${post.creatorName}'s profile` : `Ver perfil de ${post.creatorName}`)}
+            verifiedLabel={!isSourceOnlyAttribution && post.creatorVerified === true ? (isEn ? 'Verified creator' : 'Criador verificado') : undefined}
+            onOpenProfile={canOpenProfile ? (event => openCreatorOrArtist(event.currentTarget)) : undefined}
+            avatar={<SourceAvatar
+              name={post.creatorName}
+              src={hasValidAvatar ? post.creatorAvatar : null}
+              profileUrl={isSourceOnlyAttribution ? undefined : creatorProfileUrl}
+              referer={creatorProfileUrl || post.originalUrl}
+              hydrate={!isSourceOnlyAttribution && !hasValidAvatar && Boolean(creatorProfileUrl)}
+              alt=""
+              className="h-full w-full object-cover"
+            />}
+          />
+          {renderOptionsButton()}
         </div>
-      </div>
-
-      }
-      {!watchPresentation && (isSocial || Boolean(post.description && post.originalUrl?.includes('/post/'))) && <TimelineSocialBody
+      )}
+      {!watchPresentation && !isCinemaCard && (isSocial || Boolean(post.description && post.originalUrl?.includes('/post/'))) && <TimelineSocialBody
         key={post.id} text={socialText || post.description} relation={post.relation} isEn={isEn}
         onOpenReferencedMedia={(images, index, title) => onOpenLightbox(images, index, title)}
       />}
@@ -1899,7 +1939,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
           onMouseEnter={handleMouseEnterVideo}
           onMouseLeave={handleMouseLeaveVideo}
           style={watchPresentation ? {'--timeline-watch-aspect': decodedAspect?.identity === videoIdentity ? decodedAspect.ratio : '16 / 9'} as React.CSSProperties : { touchAction: 'pan-y' }}
-          className={`relative overflow-hidden bg-black [&:fullscreen]:max-h-none [&:fullscreen]:w-screen [&:fullscreen]:h-screen [&:fullscreen]:aspect-auto ${watchPresentation ? (isTheater ? "border-y border-[var(--tl-border)] w-full aspect-[var(--timeline-watch-aspect)] max-h-[min(78dvh,720px)]" : "border-y border-[var(--tl-border)] w-full aspect-[var(--timeline-watch-aspect)] max-h-[60dvh]") : "tl-post-media aspect-video w-full cursor-pointer"}`}
+          className={`relative overflow-hidden bg-black [&:fullscreen]:max-h-none [&:fullscreen]:w-screen [&:fullscreen]:h-screen [&:fullscreen]:aspect-auto ${watchPresentation ? (isTheater ? "border-y border-[var(--tl-border)] w-full aspect-[var(--timeline-watch-aspect)] max-h-[min(78dvh,720px)]" : "border-y border-[var(--tl-border)] w-full aspect-[var(--timeline-watch-aspect)] max-h-[60dvh]") : isCinemaCard ? "tl-post-media tl-cinema-media group/media aspect-video w-full cursor-pointer" : "tl-post-media group/media aspect-video w-full cursor-pointer"}`}
         >
           {watchPresentation && post.type !== 'gif' ? (
             hostMounted ? (
@@ -1987,8 +2027,8 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
                   }}
                   className={`absolute inset-0 w-full h-full ${watchPresentation ? 'object-contain' : 'object-cover'} cursor-pointer`}
                 />
-                {/* Tag de Visualização na Esquerda Superior */}
-                {post.views ? (
+                {/* Tag de Visualização na Esquerda Superior (Stream apenas; em Cinema vive limpa abaixo da thumb) */}
+                {!isCinemaCard && (post.views ? (
                   <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 pointer-events-none z-10">
                     {post.source === 'youtube' && (
                       <span className="bg-red-600/90 text-white text-[10px] font-bold px-1.5 py-0.5 rounded flex items-center gap-1 shadow-md">
@@ -2004,11 +2044,11 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
                     <Youtube className="w-3.5 h-3.5 fill-white" />
                     <span>YouTube</span>
                   </div>
-                ) : null}
+                ) : null)}
 
-                {/* Qualidade Máxima do Vídeo na Direita Superior (somente quando conhecida) */}
+                {/* Qualidade Máxima do Vídeo na Direita Superior (discreta no Cinema hover ou Stream) */}
                 {(maxQualityLabel !== '—' || post.type === 'gif') && (
-                  <div className="absolute top-2.5 right-2.5 pointer-events-none z-10">
+                  <div className={`absolute top-2.5 right-2.5 pointer-events-none z-10 transition-opacity duration-200 ${isCinemaCard ? 'opacity-0 group-hover/media:opacity-100' : ''}`}>
                     <span className="px-2 py-0.5 rounded bg-black/75 backdrop-blur-md text-white font-bold text-[10px] font-mono shadow-sm border border-white/10">
                       {maxQualityLabel !== '—' ? maxQualityLabel : 'GIF'}
                     </span>
@@ -2017,8 +2057,8 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
 
                 {/* Duração do Vídeo na Direita Inferior */}
                 {post.duration && (
-                  <div className="absolute bottom-2.5 right-2.5 pointer-events-none z-10">
-                    <span className="px-2 py-0.5 rounded bg-black/80 backdrop-blur-md text-white font-bold text-[10px] font-mono tabular-nums shadow-sm border border-white/10">
+                  <div className="absolute bottom-2 right-2 pointer-events-none z-10">
+                    <span className="px-1.5 py-0.5 rounded-md bg-black/80 backdrop-blur-md text-white font-semibold text-[11px] font-mono tabular-nums shadow-sm">
                       {post.duration}
                     </span>
                   </div>
@@ -2032,7 +2072,11 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
                       ? 'bg-red-600 hover:bg-red-500'
                       : 'bg-[var(--tl-accent)] hover:bg-[var(--tl-accent-hover)]'
                   } text-white flex items-center justify-center shadow-2xl transition-opacity duration-200 ${
-                    isPlaying ? 'opacity-0 pointer-events-none scale-75' : 'opacity-100 scale-100'
+                    isPlaying
+                      ? 'opacity-0 pointer-events-none scale-75'
+                      : isCinemaCard
+                        ? 'opacity-0 group-hover/media:opacity-100 focus-visible:opacity-100 scale-100'
+                        : 'opacity-100 scale-100'
                   }`}
                   title={isEn ? (isPlaying ? 'Pause' : 'Play video') : (isPlaying ? 'Pausar' : 'Reproduzir vídeo')}
                   aria-label={isEn ? (isPlaying ? 'Pause' : 'Play video') : (isPlaying ? 'Pausar' : 'Reproduzir vídeo')}
@@ -2202,7 +2246,98 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
         </div>
       )}
 
-      {!watchPresentation && <>
+      {!watchPresentation && isCinemaCard && (
+        <div className="tl-cinema-meta">
+          <div className="flex items-start gap-2.5 pt-2.5">
+            {canOpenProfile ? (
+              <button
+                type="button"
+                data-post-creator-id={post.creatorId}
+                onClick={(event) => openCreatorOrArtist(event.currentTarget)}
+                aria-label={isEn ? `View ${post.creatorName}'s profile` : `Ver perfil de ${post.creatorName}`}
+                className="h-9 w-9 shrink-0 rounded-full overflow-hidden bg-[var(--tl-surface-elevated)] hover:ring-2 hover:ring-[var(--tl-accent-ring)] transition-shadow cursor-pointer"
+              >
+                <SourceAvatar
+                  name={post.creatorName}
+                  src={hasValidAvatar ? post.creatorAvatar : null}
+                  profileUrl={isSourceOnlyAttribution ? undefined : creatorProfileUrl}
+                  referer={creatorProfileUrl || post.originalUrl}
+                  hydrate={!isSourceOnlyAttribution && !hasValidAvatar && Boolean(creatorProfileUrl)}
+                  alt=""
+                  className="h-full w-full object-cover"
+                />
+              </button>
+            ) : (
+              <span className="h-9 w-9 shrink-0 rounded-full overflow-hidden bg-[var(--tl-surface-elevated)]">
+                <SourceAvatar
+                  name={post.creatorName}
+                  src={hasValidAvatar ? post.creatorAvatar : null}
+                  profileUrl={isSourceOnlyAttribution ? undefined : creatorProfileUrl}
+                  referer={creatorProfileUrl || post.originalUrl}
+                  hydrate={!isSourceOnlyAttribution && !hasValidAvatar && Boolean(creatorProfileUrl)}
+                  alt=""
+                  className="h-full w-full object-cover"
+                />
+              </span>
+            )}
+            <div className="min-w-0 flex-1">
+              {onOpenGallery && sourceCaps.archetype === 'gallery_catalog' && (post.albumUrl || post.originalUrl) ? (
+                <h4 className="tl-cinema-title font-semibold line-clamp-2">
+                  <button
+                    type="button"
+                    onClick={() => onOpenGallery(post)}
+                    className="text-left hover:text-[var(--tl-accent-text)] transition-colors cursor-pointer"
+                  >
+                    {post.title}
+                  </button>
+                </h4>
+              ) : onOpenVideo && sourceCaps.supportsNativePlayback && post.type === 'video' ? (
+                <h4 className="tl-cinema-title font-semibold line-clamp-2">
+                  <button
+                    type="button"
+                    onClick={handleVideoClick}
+                    className="text-left hover:text-[var(--tl-accent-text)] transition-colors cursor-pointer"
+                  >
+                    {post.title}
+                  </button>
+                </h4>
+              ) : (
+                <h4 className="tl-cinema-title font-semibold line-clamp-2">
+                  {post.title}
+                </h4>
+              )}
+              <div className="tl-cinema-subline">
+                <span className="truncate font-medium text-[var(--tl-text-secondary)]">{post.creatorName}</span>
+                {post.views && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="shrink-0 tabular-nums">{post.views}</span>
+                  </>
+                )}
+                {formatTimelineDate(post, isEn ? 'en-US' : 'pt-BR') && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="shrink-0">{formatTimelineDate(post, isEn ? 'en-US' : 'pt-BR')}</span>
+                  </>
+                )}
+                {sourceLabel && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="shrink-0 text-[11px] font-medium text-[var(--tl-text-muted)]">{sourceLabel}</span>
+                  </>
+                )}
+              </div>
+              {(post.type === 'text' || (isSocial && (socialText || post.description))) && (
+                <p className="mt-1.5 text-xs text-[var(--tl-text-secondary)] line-clamp-3 leading-relaxed">
+                  {socialText || post.description}
+                </p>
+              )}
+            </div>
+            {renderOptionsButton()}
+          </div>
+        </div>
+      )}
+      {!watchPresentation && !isCinemaCard && <>
       {/* Título Limpo */}
       {(!isSocial || (!socialText && !post.relation)) && (
         onOpenGallery && sourceCaps.archetype === 'gallery_catalog' && (post.albumUrl || post.originalUrl) ? (
@@ -2342,8 +2477,8 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
         metrics={{ likes: typeof post.likes === 'number' && Number.isSafeInteger(post.likes) && post.likes >= 0 ? post.likes : null, ...post.metrics }}
         isEn={isEn} />}
 
-      {/* Barra de Ações Adaptativa por Plataforma (X, Instagram, YouTube e Estúdios/Catálogos) */}
-      <div className={`tl-post-footer tl-post-native-actions tl-post-footer--${sourcePlatform || 'generic'}`} data-footer-platform={sourcePlatform || 'generic'} data-tl-wave-host="true">
+      {/* Barra de Ações Adaptativa por Plataforma (Híbrida Viva Minimalista Ghost) */}
+      <div className={`tl-post-footer tl-post-actions-ghost tl-post-native-actions tl-post-footer--${sourcePlatform || 'generic'}`} data-footer-platform={sourcePlatform || 'generic'} data-tl-wave-host="true">
         <div className="tl-post-actions-primary flex items-center gap-1.5">
           {sourcePlatform === 'x' ? (
             <>
@@ -2661,6 +2796,113 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
         )}
       </div>
       </>}
+      {!watchPresentation && isCinemaCard && (
+        <div
+          className={`tl-post-footer tl-post-actions-ghost tl-cinema-footer tl-post-footer--${sourcePlatform || 'generic'}`}
+          data-footer-platform={sourcePlatform || 'generic'}
+          data-tl-wave-host="true"
+        >
+          <div className="flex items-center gap-1">
+            <span className="tl-slot-wrap">
+              <button
+                type="button"
+                onClick={(e) => {
+                  const nextLiked = !isLiked;
+                  toggleLike(post.id, post);
+                  playTimelineUiSound('heart', nextLiked);
+                  if (nextLiked) {
+                    spawnTimelineHeartHalo(e.currentTarget);
+                    emitTimelineContagiousWave(e.currentTarget, 'love');
+                  }
+                }}
+                className={`tl-action-btn tl-action-btn--like tl-btn-3d ${
+                  isLiked ? 'text-rose-500 fill-rose-500' : 'text-[var(--tl-text-muted)] hover:text-rose-400'
+                }`}
+                title={isLiked ? (isEn ? 'Remove local like mark' : 'Remover marcação local de curtida') : isEn ? 'Mark as liked on this device' : 'Marcar curtida neste dispositivo'}
+                aria-label={isLiked ? (isEn ? 'Remove local like mark' : 'Remover marcação local de curtida') : isEn ? 'Mark as liked on this device' : 'Marcar curtida neste dispositivo'}
+                aria-pressed={isLiked}
+              >
+                <span className="tl-btn-shell"><span className="tl-btn-face-3d">
+                  <span className="tl-btn-icon-upright">
+                    <span className="tl-morph-box">
+                      <span className="tl-morph-layer" data-on={!isLiked ? 'true' : 'false'}>
+                        <Heart className="w-4 h-4" />
+                      </span>
+                      <span className="tl-morph-layer" data-on={isLiked ? 'true' : 'false'}>
+                        <Heart className={`w-4 h-4 fill-rose-500 text-rose-500${disableMotion ? '' : ' heart-pop'}`} />
+                      </span>
+                    </span>
+                  </span>
+                </span></span>
+              </button>
+            </span>
+
+            <span className="tl-slot-wrap">
+              <button
+                type="button"
+                onClick={(e) => {
+                  const nextFav = !isFav;
+                  toggleFavorite(post.id, post);
+                  playTimelineUiSound('save', nextFav);
+                  if (nextFav) emitTimelineContagiousWave(e.currentTarget, 'save');
+                }}
+                className={`tl-btn-3d ${
+                  isFav ? 'text-[var(--tl-accent-text)] fill-current' : 'text-[var(--tl-text-muted)] hover:text-[var(--tl-accent-text)]'
+                }`}
+                title={isEn ? 'Favorite post' : 'Favoritar post'}
+                aria-label={isEn ? 'Favorite post' : 'Favoritar post'}
+                aria-pressed={isFav}
+              >
+                <span className="tl-btn-shell"><span className="tl-btn-face-3d"><span className="tl-btn-icon-upright">
+                  <span className="tl-morph-box">
+                    <span className="tl-morph-layer" data-on={!isFav ? 'true' : 'false'}>
+                      <Bookmark className="w-4 h-4" />
+                    </span>
+                    <span className="tl-morph-layer" data-on={isFav ? 'true' : 'false'}>
+                      <Bookmark className={`w-4 h-4 fill-current${disableMotion ? '' : ' bookmark-boing'}`} />
+                    </span>
+                  </span>
+                </span></span></span>
+              </button>
+            </span>
+
+            {sourceCaps.supportsComments ? (
+              <span className="tl-slot-wrap">
+                <button
+                  type="button"
+                  onClick={() => onOpenComments(post.id)}
+                  className="tl-action-btn tl-action-btn--comment tl-btn-3d text-[var(--tl-text-muted)] hover:text-[var(--tl-accent-text)]"
+                  title={isEn ? 'View comments' : 'Ver comentários'}
+                  aria-label={isEn ? 'View comments' : 'Ver comentários'}
+                >
+                  <span className="tl-btn-shell"><span className="tl-btn-face-3d"><span className="tl-btn-icon-upright">
+                    <MessageSquare className="w-4 h-4" />
+                  </span></span></span>
+                </button>
+              </span>
+            ) : (
+              <span className="tl-slot-wrap">
+                <button
+                  type="button"
+                  onClick={handleShare}
+                  className="tl-btn-3d text-[var(--tl-text-muted)] hover:text-[var(--tl-text-primary)]"
+                  title={isEn ? 'Share post' : 'Compartilhar post'}
+                  aria-label={isEn ? 'Share post' : 'Compartilhar post'}
+                >
+                  <span className="tl-btn-shell"><span className="tl-btn-face-3d"><span className="tl-btn-icon-upright">
+                    <Share2 className="w-4 h-4" />
+                  </span></span></span>
+                </button>
+              </span>
+            )}
+          </div>
+          {post.algoReason && post.algoReason.kind !== 'fresh' && algoReasonText && (
+            <span className="truncate text-[11px] font-medium text-[var(--tl-text-muted)] px-1.5">
+              {algoReasonText}
+            </span>
+          )}
+        </div>
+      )}
       {!watchPresentation && <span ref={saveOutlineRef} aria-hidden="true" className="timeline-save-outline" />}
     </article>
   );
