@@ -1,3 +1,16 @@
 {
-  "announcements": []
+  "announcements": [
+    {
+      "id": "proximas-atualizacoes-2026-12",
+      "type": "info",
+      "title": {
+        "pt-BR": "Próximas atualizações do ImageX",
+        "en-US": "Upcoming ImageX updates"
+      },
+      "message": {
+        "pt-BR": "As próximas atualizações do ImageX terão como foco melhorar a interface e os recursos que você já usa, com correções no servidor para tornar o aplicativo mais estável. Suas sugestões são bem-vindas: o que poderia ser mais fácil de usar? Sentiu falta de algum recurso?",
+        "en-US": "Upcoming ImageX updates will focus on improving the interface and the features you already use, with server fixes to make the app more stable. Your feedback is welcome: what could be easier to use? Is there a feature you wish ImageX had?"
+      }
+    }
+  ]
 }
