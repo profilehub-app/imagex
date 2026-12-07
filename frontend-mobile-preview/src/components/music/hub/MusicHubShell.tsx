@@ -782,7 +782,10 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
             safeModeLocked={safeModeLocked}
             onNavigate={handleNavigate}
             onBack={handleBack}
-            onPlaySong={handlePlaySong}
+            onPlaySong={(s, q, source) => void handlePlaySong(s, q, source)}
+            onToggleLikeSong={(s) => void handleToggleLikeSong(s)}
+            onSaveSongOffline={(s) => void handleSaveSongOffline(s)}
+            onOpenLyrics={() => setImmersiveLyricsOpen(true)}
             onOpenSongMenu={openSongMenu}
             onAtmosphericColor={setAtmosphericHex}
             onLanAuthRequired={handleLanAuthRequired}
