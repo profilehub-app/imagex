@@ -35,7 +35,7 @@ _HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 _DURATION_TEXT_RE = re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?\b")
 _HLS_OR_MP4_RE = re.compile(r"""https?://[^\s"'<>]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>]*)?""", re.IGNORECASE)
 _ITEM_PATH_RE = re.compile(
-    r"/(?:video|videos|watch|view_video|clip|clips|player|embed|album|albums|gallery|galleries|photo|photos|thread|threads|post|posts|status)/[^/]+",
+    r"^/(?:video\.[a-z0-9]+|video[0-9]+|(?:video|videos|watch|view_video|clip|clips|player|embed|album|albums|gallery|galleries|photo|photos|thread|threads|post|posts|status)/[^/]+)",
     re.IGNORECASE,
 )
 _PROFILE_PATH_PREFIXES = frozenset(
@@ -85,7 +85,7 @@ _NETWORK_ROOT_SEGMENTS = frozenset(
         "tags",
     }
 )
-_ALLOWED_BUNDLE_KEYS = ("catalogs", "forums", "videoPortals", "imageHosts")
+_ALLOWED_BUNDLE_KEYS = ("catalogs", "forums", "videoPortals", "imageHosts", "nativeAdapters")
 
 
 def _allow_insecure_test_origins() -> bool:
@@ -343,7 +343,7 @@ def _infer_card_selector(tree: LexborHTMLParser) -> tuple[str, int, int]:
 
 
 _VIDEO_ITEM_ROUTE_RE = re.compile(
-    r"^/(?:videos?|watch|clips?)(?:[/_-])[^/?#]+", re.IGNORECASE
+    r"^/(?:video\.[a-z0-9]+|video[0-9]+|(?:videos?|clips?)[/_-][^/?#]+|watch/[^/?#]+)", re.IGNORECASE
 )
 
 
@@ -378,15 +378,15 @@ def _classify_deep_url_level(
     if first in _NETWORK_ROOT_SEGMENTS and len(segments) == 1:
         return "network", None
 
-    if _ITEM_PATH_RE.search(parsed.path):
-        return "item", None
-    # Creator pages commonly embed video cards and even an inline player.
-    # A profile route takes precedence over those page-wide media signals.
+    # Creator pages commonly embed video cards, /videos/ sub-tabs, and inline players.
+    # A profile route takes precedence over item-path and page-wide media signals.
     if first in _PROFILE_PATH_PREFIXES and len(segments) >= 2:
         handle = segments[1].lstrip("@")
         return "profile", f"@{handle}" if handle else None
     if first.startswith("@"):
         return "profile", first
+    if _ITEM_PATH_RE.search(parsed.path):
+        return "item", None
 
     ld_lower = {t.lower() for t in ld_types}
     if any(t in ld_lower for t in ("videoobject", "imagegallery", "discussionforumposting", "mediaobject")):
@@ -406,6 +406,478 @@ def _classify_deep_url_level(
 
     return "network", None
 
+
+
+def _infer_ytdlp_extractor_key(url: str) -> str:
+    """Resolve the runtime yt-dlp extractor key (ie_key) for a URL without hardcoding site names."""
+    try:
+        from yt_dlp.extractor import gen_extractors
+
+        for ie in gen_extractors():
+            if ie.IE_NAME == "generic":
+                continue
+            if ie.suitable(url):
+                return str(ie.ie_key() or "")
+    except Exception:
+        pass
+    return ""
+
+
+def _apex_domain(hostname: str) -> str:
+    parts = [p for p in hostname.strip(".").lower().split(".") if p]
+    if len(parts) < 2:
+        return ""
+    if len(parts) >= 3 and parts[-2] in {"co", "com", "org", "net"} and len(parts[-1]) == 2:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
+
+
+def _infer_media_domains_from_html(tree: LexborHTMLParser, own_apex: str) -> list[str]:
+    """Collect up to 4 external CDN apex domains referenced by media tags on the page."""
+    counts: Counter[str] = Counter()
+    for node in tree.css("img[src], img[data-src], video[poster], source[src]"):
+        for attr in ("src", "data-src", "poster"):
+            val = (node.attributes.get(attr) or "").strip()
+            if not val.startswith("https://"):
+                continue
+            host = (urlsplit(val).hostname or "").lower()
+            apex = _apex_domain(host)
+            if apex and apex != own_apex and "." in apex:
+                counts[apex] += 1
+    return [dom for dom, _ in counts.most_common(4)]
+
+
+def _detect_native_adapter_from_html(
+    *,
+    normalized_url: str,
+    host: str,
+    origin: str,
+    clean_domain: str,
+    display_name: str,
+    inferred_rating: str,
+    root_tree: LexborHTMLParser,
+    target_tree: LexborHTMLParser,
+    combined_html: str,
+) -> tuple[str, dict[str, Any], str, str | None] | None:
+    """Structurally fingerprint pages compatible with built-in native adapters (zero hardcoded domains)."""
+    parsed = urlsplit(normalized_url)
+    if parsed.scheme != "https":
+        return None
+
+    low_html = combined_html.lower()
+    own_apex = _apex_domain(clean_domain) or clean_domain
+    alias = own_apex.split(".")[0] if "." in own_apex else ""
+    aliases = [alias] if alias and re.fullmatch(r"[a-z0-9_-]{2,32}", alias) else []
+    media_domains = _infer_media_domains_from_html(root_tree, own_apex)
+    if not media_domains and target_tree is not root_tree:
+        media_domains = _infer_media_domains_from_html(target_tree, own_apex)
+
+    # Structural signature 1: portal_tube (view_video.php?viewkey=, div.phimage / pcVideoListItem / data-video-vkey / flashvars_)
+    tube_signals = 0
+    if "view_video.php?viewkey=" in low_html or "view_video.php?viewkey=" in normalized_url.lower():
+        tube_signals += 1
+    if (
+        root_tree.css_first("div.phimage, li.pcVideoListItem, [data-video-vkey]") is not None
+        or target_tree.css_first("div.phimage, li.pcVideoListItem, [data-video-vkey]") is not None
+    ):
+        tube_signals += 1
+    if "flashvars_" in combined_html or "cmtwrapper" in low_html or "loadcomments" in low_html:
+        tube_signals += 1
+
+    # Structural signature 2: portal_grid (div.mbcontent / div.mb + /video- or /hd-porn/ + profile/pornstar routes)
+    grid_signals = 0
+    if (
+        root_tree.css_first("div.mbcontent, div.mb") is not None
+        or target_tree.css_first("div.mbcontent, div.mb") is not None
+    ):
+        grid_signals += 1
+    if (
+        root_tree.css_first('a[href*="/video-"], a[href*="/hd-porn/"]') is not None
+        or target_tree.css_first('a[href*="/video-"], a[href*="/hd-porn/"]') is not None
+        or "/video-" in normalized_url.lower()
+    ):
+        grid_signals += 1
+    if (
+        root_tree.css_first('a[href*="/pornstar-list/"], a[href*="/profile/"], a[href*="/pornstar/"]') is not None
+        or "mbcontent" in low_html and "mbtit" in low_html
+    ):
+        grid_signals += 1
+
+    # Structural signature 3: portal_state (window.initials state object + videoModel / thumb-list / x-player)
+    state_signals = 0
+    if "window.initials" in combined_html:
+        state_signals += 1
+    if (
+        '"videomodel"' in low_html
+        or '"videolistprops"' in low_html
+        or "thumb-list" in low_html
+        or root_tree.css_first("[data-video-id], .thumb-list, .video-thumb") is not None
+    ):
+        state_signals += 1
+    if "x-player" in low_html or '"xplayer' in low_html or '"userentity"' in low_html:
+        state_signals += 1
+
+    matched_id: str | None = None
+    profile_paths: list[str] = []
+    if tube_signals >= 2:
+        matched_id = "portal_tube"
+        profile_paths = [r"/(?:pornstar|model|channels|users)/[^/?#\s]+/?"]
+    elif grid_signals >= 2:
+        matched_id = "portal_grid"
+        profile_paths = [r"/(?:profile|pornstar|channel)/[^/?#\s]+/?"]
+    elif state_signals >= 2:
+        matched_id = "portal_state"
+        profile_paths = [r"/(?:users/(?:profiles/)?|creators/|pornstars/|channels/)[^/?#\s]+/?"]
+
+    if not matched_id:
+        return None
+
+    # Infer yt-dlp extractor key dynamically from pasted URL or first matching video link
+    sample_url = normalized_url
+    extractor_key = _infer_ytdlp_extractor_key(sample_url)
+    if not extractor_key:
+        for a in root_tree.css("a[href]")[:120]:
+            href = (a.attributes.get("href") or "").strip()
+            if not href:
+                continue
+            cand = urljoin(origin + "/", href)
+            if "view_video.php?viewkey=" in cand or "/video-" in cand or "/videos/" in cand:
+                extractor_key = _infer_ytdlp_extractor_key(cand)
+                if extractor_key:
+                    break
+
+    level, handle = _classify_deep_url_level(normalized_url, target_tree, [], "video_portal")
+    descriptor: dict[str, Any] = {
+        "id": matched_id,
+        "displayName": display_name,
+        "aliases": aliases,
+        "originUrl": origin,
+        "canonicalHost": host,
+        "domains": [own_apex] if own_apex != clean_domain else [clean_domain],
+        "mediaDomains": media_domains,
+        "profilePaths": profile_paths,
+        "extractor": extractor_key,
+        "contentRating": inferred_rating,
+        "autoDiscovered": True,
+    }
+    return "nativeAdapters", descriptor, level, handle
+
+
+
+def _detect_rich_html5_tube_portal(
+    *,
+    normalized_url: str,
+    origin: str,
+    clean_domain: str,
+    source_id: str,
+    display_name: str,
+    accent_color: str,
+    inferred_rating: str,
+    root_tree: LexborHTMLParser,
+    target_tree: LexborHTMLParser,
+    combined_html: str,
+    ld_types: list[str],
+) -> tuple[str, dict[str, Any], str, str | None] | None:
+    """Structurally detect HTML5-player video portals with conf/related/directory architecture.
+
+    Uses strictly generic DOM, script, and route structure signals — zero hardcoded domains.
+    """
+    low_html = combined_html.lower()
+    signals = 0
+
+    # Signal 1: Classic HTML5Player JS setter pattern
+    has_html5_player = bool(
+        "html5player.setvideohls" in low_html
+        or "html5player.setvideourlhigh" in low_html
+        or "html5player.setvideourllow" in low_html
+        or "new html5player(" in low_html
+    )
+    if has_html5_player:
+        signals += 1
+
+    # Signal 2: Inline portal config / related-videos JS state object
+    conf_var_match = re.search(r"\b([A-Za-z]{2,12})\.conf\s*=\s*\{", combined_html)
+    has_related_var = bool(re.search(r"\bvar\s+video_related\s*=\s*\[", combined_html))
+
+    # Signal 3: Mosaic thumb-block card DOM + characteristic directory/feed links
+    has_mozaique = bool(
+        root_tree.css_first("div.mozaique div.thumb-block") is not None
+        or target_tree.css_first("div.mozaique div.thumb-block") is not None
+    )
+    has_thumb_block = has_mozaique or bool(
+        root_tree.css_first("div.thumb-block[data-id], div.thumb-block[data-eid]") is not None
+        or target_tree.css_first("div.thumb-block[data-id], div.thumb-block[data-eid]") is not None
+    )
+    dir_markers = ("/channels-index", "/pornstars-index", "/models-index", "/new/", "/best", "/c/")
+    all_hrefs: set[str] = set()
+    for tree in (root_tree, target_tree):
+        for a in tree.css("a[href]"):
+            href = (a.attributes.get("href") or "").strip()
+            if href.startswith("/"):
+                all_hrefs.add(href.split("?", 1)[0].split("#", 1)[0])
+    matched_dir_markers = sum(1 for m in dir_markers if any(h.startswith(m) for h in all_hrefs))
+
+    has_strong_tube_dom = has_mozaique or (
+        has_thumb_block and ("/video." in low_html or "video-hd-mark" in low_html or "data-pvv=" in low_html)
+    )
+    if has_strong_tube_dom and matched_dir_markers >= 1:
+        signals += 1
+    elif has_thumb_block and matched_dir_markers >= 2:
+        signals += 1
+
+    # Only count Signal 2 when paired with video_related OR strong tube DOM/markers (prevents generic app.conf FP)
+    if has_related_var or (conf_var_match and (has_html5_player or has_strong_tube_dom or matched_dir_markers >= 2)):
+        signals += 1
+
+    # Root-page fallback when conf is loaded externally: mozaique + thumb-block + >=2 characteristic directory links
+    if signals < 2 and has_mozaique and matched_dir_markers >= 2:
+        signals = 2
+
+    if signals < 2:
+        return None
+
+    # Normalize desktop domain/origin if user pasted a mobile subdomain (m. / mobile.)
+    parsed_origin = urlsplit(origin)
+    desktop_domain = re.sub(r"^(?:www|m|mobile)\.", "", clean_domain, flags=re.IGNORECASE) or clean_domain
+    origin_host = (parsed_origin.hostname or "").lower()
+    if origin_host.startswith(("m.", "mobile.")):
+        desktop_host = re.sub(r"^(?:m|mobile)\.", "", origin_host, flags=re.IGNORECASE)
+        port_part = f":{parsed_origin.port}" if parsed_origin.port else ""
+        origin = f"{parsed_origin.scheme}://{desktop_host}{port_part}"
+        source_id = _slug_from_host(desktop_domain)
+
+    shorts_base = ""
+    if any(h.startswith("/quickies") for h in all_hrefs):
+        shorts_base = "/quickies"
+    elif any(h.startswith("/shorts") for h in all_hrefs):
+        shorts_base = "/shorts"
+
+    artists_base = "/pornstars-index"
+    if not any(h.startswith("/pornstars-index") for h in all_hrefs) and any(h.startswith("/models-index") for h in all_hrefs):
+        artists_base = "/models-index"
+
+    conf_prefix = re.escape(conf_var_match.group(1)) if conf_var_match else r"[A-Za-z]{2,12}"
+    catalog_modes = ["videos", "popular", "recent", "playlists"]
+    feeds: dict[str, Any] = {
+        "latest": {"pageOnePath": "/new/0", "pagedPathTemplate": "/new/{page_zero}"},
+        "recent": {"pageOnePath": "/new/0", "pagedPathTemplate": "/new/{page_zero}"},
+        "popular": {"pageOnePath": "/best", "pagedPathTemplate": "/best/{page_zero}"},
+        "videos": {"pageOnePath": "/", "pagedPathTemplate": "/new/{page_zero}"},
+    }
+    if shorts_base:
+        catalog_modes.insert(3, "shorts")
+        feeds["shorts"] = {"pageOnePath": shorts_base, "pagedPathTemplate": f"{shorts_base}/{{page_zero}}"}
+
+    creator_prefixes = ["/models/", "/pornstars/", "/profiles/", "/amateurs/", "/creators/", "/artists/", "/users/"]
+    channel_prefixes = ["/channels/", "/amateur-channels/", "/model-channels/", "/channel/"]
+    directory_kinds = ["categories", "channels", "artists", "tags"]
+
+    level, handle = _classify_deep_url_level(normalized_url, target_tree, ld_types, "video_portal")
+    descriptor: dict[str, Any] = {
+        "id": source_id,
+        "displayName": display_name,
+        "domains": [desktop_domain, f"m.{desktop_domain}"],
+        "canonicalOrigin": origin,
+        "accentColor": accent_color,
+        "enabled": True,
+        "autoDiscovered": True,
+        "contentRating": inferred_rating,
+        "iconKind": "video_portal",
+        "catalogModes": catalog_modes,
+        "defaultCategory": "recent",
+        "searchCategories": ["all", "profiles", "videos"],
+        "capabilities": {
+            "archetype": "video_portal",
+            "layoutMode": "video_wall",
+            "supportsComments": True,
+            "supportsSourceLikes": True,
+            "supportsNativePlayback": True,
+            "supportsVideosTab": True,
+            "supportsPlaylists": True,
+            "supportsArtistProfiles": True,
+            "supportsDirectories": True,
+            "supportsThreadReader": False,
+            "directoryKinds": directory_kinds,
+        },
+        "urlHints": {
+            "videoPathRegex": r"^/(?:video\.[a-z0-9]+|video[0-9]+|(?:video|videos|watch)/[A-Za-z0-9_-]+)",
+            "playlistPathRegex": r"^/(?:favorite|playlist|playlists|collection|collections)/",
+            "entityPrefixes": [*creator_prefixes, *channel_prefixes, "/c/", "/tags/"],
+        },
+        "routing": {
+            "mobileSubdomains": ["m", "mobile"],
+            "stripPrefixes": ["/amp/"],
+            "videoIdRegex": r"/(?:video\.([a-z0-9]+)|video([0-9]+)|(?:video|videos|watch)/([A-Za-z0-9_-]+))",
+            "videoPathPrefixes": ["/video.", "/video/", "/videos/", "/watch/"],
+            "playlistPrefixes": ["/favorite/", "/playlists/", "/playlist/"],
+            "categoryPrefixes": ["/c/", "/categories/"],
+            "tagPrefixes": ["/tags/"],
+            "channelPrefixes": channel_prefixes,
+            "creatorPrefixes": creator_prefixes,
+            "directoryPrefixes": ["/channels-index", "/pornstars-index", "/models-index"],
+            "reservedRootPrefixes": [
+                "/new",
+                "/best",
+                "/verified",
+                "/quickies",
+                "/shorts",
+                "/video",
+                "/videos",
+                "/tags",
+                "/c",
+                "/channels-index",
+                "/pornstars-index",
+                "/models-index",
+                "/favorite",
+                "/playlists",
+                "/search",
+                "/threads",
+                "/lang",
+                "/login",
+                "/logout",
+                "/account",
+                "/terms",
+                "/privacy",
+                "/contact",
+                "/embedframe",
+                "/help",
+                "/legal",
+                "/support",
+                "/about",
+            ],
+            "rootSlugEntityKind": "channel",
+            "rootSlugRegex": r"^/([A-Za-z0-9_.-]{2,})(?:/.*)?$",
+            "stripTrailingTabs": ["videos", "photos", "playlists", "favorites", "best", "new", "quickies", "shorts"],
+        },
+        "videoCards": {
+            "cardSelector": "div.mozaique div.thumb-block:not(.thumb-ad):not(.thumb-cat), div.thumb-block:not(.thumb-ad)",
+            "videoIdAttr": "data-id",
+            "videoEidAttr": "data-eid",
+            "titleLinkSelector": "p.title a",
+            "thumbSelector": "div.thumb img, img",
+            "thumbSrcAttrs": ["data-src", "data-original", "data-lazy-src", "src"],
+            "previewVideoAttrs": ["data-pvv", "data-preview", "data-mediabook"],
+            "durationSelector": "span.duration",
+            "qualitySelector": "span.video-hd-mark",
+            "authorLinkSelector": "p.metadata a",
+            "authorNameSelector": "span.name",
+            "viewsSelector": "p.metadata",
+            "viewsRegex": r"([0-9]+(?:\.[0-9]+)?\s*[KkMm]?\s*Views?)",
+            "paginationSelector": '.pagination a.next-page, .pagination a, a[rel~="next"]',
+            "pageHrefRegex": r"(?:/([0-9]+)|[?&]p=([0-9]+))(?:$|[?#])",
+            "pageBaseZero": True,
+        },
+        "profile": {
+            "confRegex": rf'\b{conf_prefix}\.conf\s*=\s*(\{{\s*".*?\}})(?=\s*(?:;\s*(?:\r?\n|$)|\r?\n|$))',
+            "confPaths": {
+                "userObject": "dyn.user_profile",
+                "displayName": "display_name",
+                "profileUrl": "url",
+                "isChannel": "is_channel",
+                "isCreator": "is_model",
+            },
+            "nameSelectors": [".profile-title .text-danger", "h2.page-title strong", "h2.page-title", ".profile-title"],
+            "avatarSelectors": [".profile-pic img", "meta[property='og:image']"],
+            "bannerSelectors": [".profile-banner img", "#profile-banner img"],
+            "bioSelectors": ["#profile-aboutme p", ".profile-aboutme p", ".about-me p"],
+            "statsContainerSelector": "#profile-aboutme, .profile-aboutme",
+            "subscribersRegex": r"Subscribers:\s*([0-9,.\sKkMm]+)",
+            "totalViewsRegex": r"Total video views:\s*([0-9,.\sKkMm]+)",
+            "relatedLinksSelector": "#profile-aboutme a[href], .profile-aboutme a[href]",
+            "videosJsonPathTemplate": "{entity_base}/videos/{sort}/{page_zero}",
+            **(
+                {"shortsJsonPathTemplate": f"{{entity_base}}{shorts_base}/{{sort}}/{{page_zero}}"}
+                if shorts_base
+                else {}
+            ),
+            "videosJsonKey": "videos",
+            "totalVideosKey": "nb_videos",
+            "perPageKey": "nb_per_page",
+            "pageBaseZero": True,
+        },
+        "watch": {
+            "jsonLdSelector": 'script[type="application/ld+json"]',
+            "titleSelector": "h2.page-title, h1",
+            "uploaderLinkSelector": ".video-metadata li.main-uploader a",
+            "performerLinkSelector": ".video-metadata li.model a",
+            "tagSelector": ".video-metadata a.is-keyword, .video-tags-list a[href^='/tags/']",
+            "categorySelector": ".video-metadata a[href^='/c/']",
+            "likesSelector": "span.rating-good-nbr",
+            "dislikesSelector": "span.rating-bad-nbr",
+            "commentsCountSelector": "button.comments .badge",
+            "numericIdRegex": r'(?:new\s+HTML5Player\([^,]+,\s*[\'"]?(\d+)[\'"]?|"id_video"\s*:\s*(\d+))',
+            "relatedVarRegex": r"var\s+video_related\s*=\s*(\[.*?\])(?=\s*(?:;\s*(?:\r?\n|$)|\r?\n|$))",
+        },
+        "comments": {
+            "listPathTemplate": "/threads/video-comments/get-posts/top/{numeric_id}/0/{page_zero}",
+            "sortPathTemplates": {
+                "popular": "/threads/video-comments/get-posts/top/{numeric_id}/0/{page_zero}",
+                "newest": "/threads/video-comments/get-posts/newest/{numeric_id}/0/{page_zero}",
+            },
+            "pageBaseZero": True,
+        },
+        "browse": {
+            "feeds": feeds,
+            "dynamicSubfilters": {
+                "selector": "#main-cats-sub-list a[href^='/c/'], .sub-list a[href^='/c/'], nav a[href^='/c/']",
+                "excludeHrefRegex": r"/c/[a-z]:",
+                "maxItems": 16,
+            },
+            "pageBaseZero": True,
+            "directories": {
+                "categories": {
+                    "pathTemplate": "/c",
+                    "cardSelector": "ul#main-cats-sub-list li a, .dyn-cat a[href^='/c/'], a[href^='/c/']",
+                    "linkSelector": "a[href]",
+                    "titleSelector": "a[href]",
+                    "excludeHrefRegex": r"/c/[a-z]:",
+                    "coverFromEntryPage": True,
+                    "paginated": False,
+                },
+                "channels": {
+                    "pathTemplate": "/channels-index/{page_zero}",
+                    "cardSelector": "div.thumb-block:not(.thumb-ad)",
+                    "linkSelector": "p.profile-name a, div.thumb a, a[href]",
+                    "titleSelector": "p.profile-name a, p.title a",
+                    "countSelector": "p.profile-counts, span.with-sub",
+                    "scriptImageRegex": r"""(?:data-src|src)=['"]([^'"]+?)['"]""",
+                    "pageBaseZero": True,
+                    "paginated": True,
+                },
+                "artists": {
+                    "pathTemplate": f"{artists_base}/{{page_zero}}",
+                    "cardSelector": "div.thumb-block:not(.thumb-ad)",
+                    "linkSelector": "p.profile-name a, div.thumb a, a[href]",
+                    "titleSelector": "p.profile-name a, p.title a",
+                    "countSelector": "p.profile-counts, span.with-sub",
+                    "scriptImageRegex": r"""(?:data-src|src)=['"]([^'"]+?)['"]""",
+                    "pageBaseZero": True,
+                    "paginated": True,
+                },
+                "tags": {
+                    "pathTemplate": "/tags",
+                    "cardSelector": "ul#tags li, ul.tags-list li",
+                    "linkSelector": "a[href^='/tags/']",
+                    "titleSelector": "a b, a",
+                    "countSelector": "span.navbadge",
+                    "paginated": False,
+                },
+            },
+        },
+        "search": {
+            "videosPathTemplate": "/?k={query}&p={page_zero}",
+            "suggestPathTemplate": "/search-suggest/{query}",
+            "pageBaseZero": True,
+        },
+        "streamFallback": {
+            "hlsRegex": r"""html5player\.setVideoHLS\(['"]([^'"]+)['"]\)""",
+            "hdMp4Regex": r"""html5player\.setVideoUrlHigh\(['"]([^'"]+)['"]\)""",
+            "sdMp4Regex": r"""html5player\.setVideoUrlLow\(['"]([^'"]+)['"]\)""",
+            "thumbRegex": r"""html5player\.setThumbUrl(?:169)?\(['"]([^'"]+)['"]\)""",
+            "titleRegex": r"""html5player\.setVideoTitle\(['"]([^'"]+)['"]\)""",
+        },
+    }
+    return "videoPortals", descriptor, level, handle
 
 def synthesize_descriptor_from_html(
     *,
@@ -472,7 +944,36 @@ def synthesize_descriptor_from_html(
     if not (is_video_portal or is_forum or is_gallery):
         return None
 
+    native_match = _detect_native_adapter_from_html(
+        normalized_url=normalized_url,
+        host=host,
+        origin=origin,
+        clean_domain=clean_domain,
+        display_name=display_name,
+        inferred_rating=inferred_rating,
+        root_tree=root_tree,
+        target_tree=target_tree,
+        combined_html=combined_html,
+    )
+    if native_match is not None:
+        return native_match
+
     if is_video_portal:
+        rich_portal = _detect_rich_html5_tube_portal(
+            normalized_url=normalized_url,
+            origin=origin,
+            clean_domain=clean_domain,
+            source_id=source_id,
+            display_name=display_name,
+            accent_color=accent_color,
+            inferred_rating=inferred_rating,
+            root_tree=root_tree,
+            target_tree=target_tree,
+            combined_html=combined_html,
+            ld_types=ld_types,
+        )
+        if rich_portal is not None:
+            return rich_portal
         level, handle = _classify_deep_url_level(normalized_url, target_tree, ld_types, "video_portal")
         creator_prefixes = [
             "/profile/",
@@ -664,6 +1165,34 @@ def upsert_local_connector(bundle_key: str, descriptor: dict[str, Any]) -> dict[
     path = connector_registry.get_writable_connectors_path()
     with _CONNECTOR_WRITE_LOCK:
         data = _read_raw_connectors_file(path)
+        if bundle_key == "nativeAdapters":
+            prev = next((row for row in data[bundle_key] if str(row.get("id") or "").strip().lower() == sid), None)
+            if prev:
+                merged_domains = list(dict.fromkeys([*(prev.get("domains") or []), *(descriptor.get("domains") or [])]))
+                merged_media = list(dict.fromkeys([*(prev.get("mediaDomains") or []), *(descriptor.get("mediaDomains") or [])]))
+                merged_aliases = list(dict.fromkeys([*(prev.get("aliases") or []), *(descriptor.get("aliases") or [])]))
+                descriptor = {
+                    **prev,
+                    **descriptor,
+                    "domains": merged_domains,
+                    "mediaDomains": merged_media,
+                    "aliases": merged_aliases,
+                    "extractor": descriptor.get("extractor") or prev.get("extractor") or "",
+                }
+            # Prune any stale auto-discovered generic videoPortal for the same domain(s)
+            new_doms = {str(d).strip(".").lower() for d in (descriptor.get("domains") or []) if d}
+            if new_doms:
+                data["videoPortals"] = [
+                    vp for vp in data["videoPortals"]
+                    if not (
+                        vp.get("autoDiscovered")
+                        and any(
+                            str(d).strip(".").lower() in new_doms
+                            or any(str(d).strip(".").lower().endswith("." + nd) for nd in new_doms)
+                            for d in (vp.get("domains") or [])
+                        )
+                    )
+                ]
         existing = [row for row in data[bundle_key] if str(row.get("id") or "").strip().lower() != sid]
         existing.append(descriptor)
         data[bundle_key] = existing
@@ -683,6 +1212,7 @@ def list_local_connectors_summary() -> list[dict[str, Any]]:
         "forums": "forum_board",
         "videoPortals": "video_portal",
         "imageHosts": "image_host",
+        "nativeAdapters": "native_adapter",
     }
     for key in _ALLOWED_BUNDLE_KEYS:
         for row in data[key]:
@@ -700,7 +1230,7 @@ def list_local_connectors_summary() -> list[dict[str, Any]]:
                     "archetype": kind_map[key],
                     "bundleKey": key,
                     "domains": domains,
-                    "origin": str(row.get("canonicalOrigin") or row.get("baseUrl") or ""),
+                    "origin": str(row.get("canonicalOrigin") or row.get("baseUrl") or row.get("originUrl") or ""),
                     "autoDiscovered": bool(row.get("autoDiscovered", False)),
                     "contentRating": str(row.get("contentRating") or "auto"),
                     "contentSafety": {
@@ -803,7 +1333,7 @@ def delete_local_connector(source_id: str) -> dict[str, Any]:
     }
 
 
-async def _bounded_get_html(client: httpx.AsyncClient, url: str) -> str:
+async def _bounded_get_html_with_url(client: httpx.AsyncClient, url: str) -> tuple[str, str]:
     initial = urlsplit(url)
     host = (initial.hostname or "").lower().removeprefix("www.")
     for _ in range(4):
@@ -827,8 +1357,13 @@ async def _bounded_get_html(client: httpx.AsyncClient, url: str) -> str:
                 remaining -= min(len(chunk), remaining)
                 if not remaining:
                     break
-            return b"".join(chunks).decode("utf-8", errors="ignore")
+            return b"".join(chunks).decode("utf-8", errors="ignore"), url
     raise ValueError("too_many_discovery_redirects")
+
+
+async def _bounded_get_html(client: httpx.AsyncClient, url: str) -> str:
+    html, _ = await _bounded_get_html_with_url(client, url)
+    return html
 
 
 async def autodiscover_connector_for_url(
@@ -883,8 +1418,9 @@ async def autodiscover_connector_for_url(
             timeout=_FETCH_TIMEOUT_S,
             headers=headers,
         ) as client:
+            final_root_url = origin_url
             try:
-                root_html = await _bounded_get_html(client, origin_url)
+                root_html, final_root_url = await _bounded_get_html_with_url(client, origin_url)
             except httpx.HTTPStatusError as exc:
                 # A site need not expose a home page. A pasted, public deep link
                 # can still provide evidence. Do not retry access-control errors.
@@ -892,10 +1428,17 @@ async def autodiscover_connector_for_url(
                     raise
             if need_target:
                 try:
-                    target_html = await _bounded_get_html(client, normalized)
+                    target_html, final_target_url = await _bounded_get_html_with_url(client, normalized)
+                    if not root_html:
+                        final_root_url = final_target_url
                 except Exception:
                     if not root_html:
                         raise
+            # Adopt canonical redirected host (e.g. apex -> www.) so canonicalOrigin matches server redirects
+            final_parsed = urlsplit(final_root_url)
+            if final_parsed.netloc and final_parsed.netloc.lower() != parsed.netloc.lower():
+                normalized = parsed._replace(netloc=final_parsed.netloc).geturl()
+                origin_url = f"{final_parsed.scheme}://{final_parsed.netloc}/"
             if not root_html and target_html:
                 root_html = target_html
     except SafeModeBlockedError:
@@ -935,7 +1478,7 @@ async def autodiscover_connector_for_url(
         "descriptor": descriptor,
         "sourceId": descriptor["id"],
         "displayName": descriptor["displayName"],
-        "originUrl": descriptor.get("canonicalOrigin") or descriptor.get("baseUrl") or origin_url.rstrip("/"),
+        "originUrl": descriptor.get("originUrl") or descriptor.get("canonicalOrigin") or descriptor.get("baseUrl") or origin_url.rstrip("/"),
         "domains": list(descriptor.get("domains") or []),
         "level": level,
         "targetUrl": normalized,
