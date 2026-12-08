@@ -25,7 +25,20 @@ logger = logging.getLogger("imagex.tailscale_remote")
 
 TAILSCALE_DOWNLOAD_URL = "https://tailscale.com/download"
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
-_URL_IN_ERR_RE = re.compile(r"https://login\.tailscale\.com/[^\s\"'<>]+", re.IGNORECASE)
+_SERVE_SETUP_URL_RE = re.compile(
+    r"""(?:^|\s)(https://login\.tailscale\.com/f/serve\?node=[A-Za-z0-9_-]{1,128})(?=$|[\s"'<>])"""
+)
+
+
+def _serve_setup_url(*streams: str | bytes | None) -> str | None:
+    """Extract only the official Serve authorization URL, including on timeout."""
+    for stream in streams:
+        output = stream.decode("utf-8", errors="replace") if isinstance(stream, bytes) else stream
+        if output:
+            match = _SERVE_SETUP_URL_RE.search(output)
+            if match:
+                return match.group(1)
+    return None
 
 
 def _default_config_path() -> Path:
@@ -206,6 +219,13 @@ class TailscaleRemoteService:
 
         try:
             proc = self._run_cli(cli, ["serve", "--bg", str(target_port)], timeout=12.0)
+        except subprocess.TimeoutExpired as exc:
+            status = self.get_status(target_port)
+            if not status.get("serve_active"):
+                status["action_url"] = _serve_setup_url(exc.stdout, exc.stderr)
+                if not status["action_url"]:
+                    status["error"] = "Tempo limite ao ativar o Tailscale Serve. Tente novamente."
+            return status
         except Exception as exc:
             status = self.get_status(target_port)
             status["error"] = f"Erro ao ativar tailscale serve: {exc}"
@@ -213,11 +233,9 @@ class TailscaleRemoteService:
 
         updated = self.get_status(target_port)
         if proc.returncode != 0 and not updated.get("serve_active"):
-            raw_err = (proc.stderr or proc.stdout or "").strip()
-            m_url = _URL_IN_ERR_RE.search(raw_err)
-            if m_url:
-                updated["action_url"] = m_url.group(0)
-            updated["error"] = raw_err or "Nao foi possivel ativar o Tailscale Serve."
+            updated["action_url"] = _serve_setup_url(proc.stdout, proc.stderr)
+            if not updated["action_url"]:
+                updated["error"] = (proc.stderr or proc.stdout or "").strip() or "Nao foi possivel ativar o Tailscale Serve."
         return updated
 
     def disable_serve(self, port: int | None = None) -> dict[str, Any]:

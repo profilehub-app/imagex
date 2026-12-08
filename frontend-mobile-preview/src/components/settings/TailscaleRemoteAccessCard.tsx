@@ -59,7 +59,15 @@ export const TailscaleRemoteAccessCard: React.FC<TailscaleRemoteAccessCardProps>
       const res = await fetch('/api/remote-access/tailscale/status', { cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as TailscaleRemoteStatus;
-      setStatus(data);
+      setStatus(previous => {
+        if (
+          data.connected && !data.serve_active &&
+          previous?.dns_name === data.dns_name && previous?.action_url
+        ) {
+          return { ...data, action_url: previous.action_url };
+        }
+        return data;
+      });
     } catch {
       setRequestError(
         isEn
@@ -155,6 +163,12 @@ export const TailscaleRemoteAccessCard: React.FC<TailscaleRemoteAccessCardProps>
         cls: 'border-amber-500/35 bg-amber-500/10 text-amber-300',
       };
     }
+    if (isLocalHost && status.action_url && !status.serve_active) {
+      return {
+        label: isEn ? 'Authorization required' : 'Falta autorizar',
+        cls: 'border-amber-500/35 bg-amber-500/10 text-amber-300',
+      };
+    }
     if (status.serve_active) {
       return {
         label: isEn ? 'Active' : 'Ativo',
@@ -165,7 +179,7 @@ export const TailscaleRemoteAccessCard: React.FC<TailscaleRemoteAccessCardProps>
       label: isEn ? 'Disabled' : 'Desativado',
       cls: 'border-[var(--tl-border,rgba(148,163,184,0.24))] bg-[var(--tl-surface,rgba(15,23,42,0.55))] text-[var(--tl-text-secondary,#94a3b8)]',
     };
-  }, [loading, status, isEn]);
+  }, [loading, status, isEn, isLocalHost]);
 
   const containerCls =
     variant === 'settings'
@@ -173,6 +187,7 @@ export const TailscaleRemoteAccessCard: React.FC<TailscaleRemoteAccessCardProps>
       : 'rounded-2xl p-4 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.16))] space-y-3.5';
 
   const canToggle = Boolean(status?.installed && status?.connected && isLocalHost && !toggling);
+  const setupUrl = isLocalHost && !status?.serve_active ? status?.action_url : null;
   const errorMessage = requestError || status?.error || null;
 
   return (
@@ -227,7 +242,7 @@ export const TailscaleRemoteAccessCard: React.FC<TailscaleRemoteAccessCardProps>
                   ? isEn ? 'Disable Tailscale HTTPS link' : 'Desativar link HTTPS Tailscale'
                   : isEn ? 'Enable Tailscale HTTPS link' : 'Ativar link HTTPS Tailscale'
               }
-              disabled={!canToggle}
+              disabled={!canToggle || Boolean(setupUrl)}
               onClick={() => void handleToggle()}
               className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                 status.serve_active
@@ -275,7 +290,7 @@ export const TailscaleRemoteAccessCard: React.FC<TailscaleRemoteAccessCardProps>
       )}
 
       {/* Fixed URL + Copy + QR Code */}
-      {status?.installed && status.connected && status.url && (
+      {status?.installed && status.connected && status.serve_active && status.url && (
         <div className="space-y-3 pt-1">
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
             <div className="relative flex-1 min-w-0">
@@ -361,21 +376,41 @@ export const TailscaleRemoteAccessCard: React.FC<TailscaleRemoteAccessCardProps>
         </div>
       )}
 
-      {/* Error / Tailnet HTTPS admin action */}
-      {errorMessage && (
-        <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200 space-y-2">
-          <p className="break-words">{errorMessage}</p>
-          {status?.action_url && (
+      {setupUrl && (
+        <div className="rounded-2xl border border-amber-500/25 bg-amber-500/5 p-3 space-y-2">
+          <p role="status" className="text-xs leading-relaxed text-[var(--tl-text-secondary,var(--text-secondary,#94a3b8))]">
+            {isEn
+              ? 'On the Tailscale page, leave Funnel unchecked and enable HTTPS only to keep ImageX private. Then return here and finish setup.'
+              : 'Na página do Tailscale, deixe o Funnel desmarcado e ative só o HTTPS para manter o ImageX privado. Depois, volte aqui e conclua a configuração.'}
+          </p>
+          <div className="flex flex-wrap gap-2">
             <a
-              href={status.action_url}
+              href={setupUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 font-bold text-rose-100 underline hover:text-white"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[var(--tl-accent,#38bdf8)] px-3 text-xs font-bold text-[var(--tl-accent-contrast,#0b0f19)] hover:opacity-90"
             >
-              <span>{isEn ? 'Enable HTTPS / Serve in Tailscale Admin' : 'Habilitar HTTPS / Serve no painel Tailscale'}</span>
+              {isEn ? 'Open Tailscale' : 'Abrir Tailscale'}
               <ExternalLink size={12} aria-hidden="true" />
             </a>
-          )}
+            <button
+              type="button"
+              onClick={() => void handleToggle()}
+              disabled={!canToggle || loading}
+              aria-busy={toggling}
+              className="inline-flex min-h-[40px] items-center rounded-xl border border-[var(--tl-border)] px-3 text-xs font-bold text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)] disabled:opacity-50"
+            >
+              {toggling
+                ? isEn ? 'Checking…' : 'Verificando…'
+                : isEn ? 'Finish setup' : 'Concluir configuração'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {errorMessage && (
+        <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
+          <p className="break-words">{errorMessage}</p>
         </div>
       )}
 
