@@ -1034,7 +1034,7 @@ def synthesize_descriptor_from_html(
             },
             "videoCards": {
                 "cardSelector": card_selector,
-                "titleLinkSelector": "a[href]",
+                "titleLinkSelector": ".thumb-under p.title a, p.title a, .title a, h3 a, h2 a, a[href]",
                 "thumbSelector": "img",
                 "thumbSrcAttrs": ["data-src", "data-original", "data-lazy-src", "src"],
                 "paginationSelector": 'a[rel~="next"], .pagination a, .pager a',

@@ -643,17 +643,45 @@ export function extractPlaylistsFromScan(
   const seenIds = new Set<string>();
   const seenUrls = new Set<string>();
 
-  // 1. Preserve existing creator playlists first
+  // 1. Preserve existing creator playlists first (sanitizing any script artifacts)
+  const indexByUrl = new Map<string, number>();
   for (const existingPl of creator.playlists || []) {
-    result.push(existingPl);
-    seenIds.add(existingPl.id);
-    if (existingPl.url) seenUrls.add(existingPl.url.toLowerCase());
+    const titleDirty = hasScriptArtifactText(existingPl.title);
+    const thumbDirty = hasScriptArtifactText(existingPl.thumbnailUrl);
+    const cleanedExisting = (titleDirty || thumbDirty)
+      ? {
+          ...existingPl,
+          title: titleDirty ? (humanizeTitleFromUrl(existingPl.url) || `${creator.name} Playlist`) : existingPl.title,
+          thumbnailUrl: thumbDirty
+            ? (extractEmbeddedThumbUrl(existingPl.thumbnailUrl) || extractEmbeddedThumbUrl(existingPl.title) || creator.avatar)
+            : (existingPl.thumbnailUrl || extractEmbeddedThumbUrl(existingPl.title) || creator.avatar),
+        }
+      : existingPl;
+    if (cleanedExisting.url) indexByUrl.set(cleanedExisting.url.toLowerCase(), result.length);
+    result.push(cleanedExisting);
+    seenIds.add(cleanedExisting.id);
+    if (cleanedExisting.url) seenUrls.add(cleanedExisting.url.toLowerCase());
   }
 
-  // 2. Merge newly scanned playlists without duplicating existing ones
+  // 2. Merge newly scanned playlists without duplicating existing ones, repairing stale/corrupted metadata
   for (const pl of scan.canonical_playlists) {
     const plUrl = (pl.url || '').toLowerCase();
     if (plUrl && seenUrls.has(plUrl)) {
+      const idx = indexByUrl.get(plUrl);
+      if (idx !== undefined) {
+        const cur = result[idx];
+        const freshTitle = pl.title && !hasScriptArtifactText(pl.title) ? pl.title : '';
+        const freshThumb = pl.thumbnailUrl && !hasScriptArtifactText(pl.thumbnailUrl) ? pl.thumbnailUrl : '';
+        const needsTitleRepair = !cur.title || hasScriptArtifactText(cur.title) || cur.title === `${creator.name} Playlist`;
+        const needsThumbRepair = isBrokenOrEmptyThumb(cur.thumbnailUrl) || cur.thumbnailUrl === creator.avatar;
+        if ((freshTitle && needsTitleRepair) || (freshThumb && needsThumbRepair)) {
+          result[idx] = {
+            ...cur,
+            title: freshTitle && needsTitleRepair ? freshTitle : cur.title,
+            thumbnailUrl: freshThumb && needsThumbRepair ? freshThumb : cur.thumbnailUrl,
+          };
+        }
+      }
       continue;
     }
     const id = pl.id || `pl-${creator.id}-${result.length + 1}`;
@@ -721,6 +749,80 @@ export function extractPlaylistsFromScan(
   return result;
 }
 
+
+const SCRIPT_ARTIFACT_RE = /(?:document\.write|xv\.thumbs|replaceThumbUrl|sfwthumb=|<img\b|<script\b|<picture\b)/i;
+const EMBEDDED_THUMB_URL_RE = /(?:data-src|src|sfwthumb)\s*=\s*(?:\\?['"])((?:https?:)?\/\/[^'"\\\s<>]+?)(?:\\?['"])/gi;
+
+export function hasScriptArtifactText(value?: string | null): boolean {
+  if (!value) return false;
+  return SCRIPT_ARTIFACT_RE.test(value);
+}
+
+export function extractEmbeddedThumbUrl(raw?: string | null): string {
+  if (!raw) return '';
+  EMBEDDED_THUMB_URL_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = EMBEDDED_THUMB_URL_RE.exec(raw)) !== null) {
+    let url = (match[1] || '').trim();
+    if (!url) continue;
+    if (url.startsWith('//')) url = `https:${url}`;
+    const low = url.toLowerCase();
+    if (low.startsWith('data:image/gif') || low.includes('loading.gif') || low.includes('blank.gif') || low.includes('spacer.gif')) {
+      continue;
+    }
+    return url;
+  }
+  return '';
+}
+
+export function humanizeTitleFromUrl(url?: string | null): string {
+  if (!url) return '';
+  try {
+    const parsed = new URL(url);
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    for (let i = segments.length - 1; i >= 0; i -= 1) {
+      const seg = decodeURIComponent(segments[i] || '').trim();
+      if (!seg) continue;
+      if (/^(?:video\.?[a-z0-9]+|\d+|watch|view_video\.php|videos|albums|playlists|photos)$/i.test(seg)) continue;
+      const cleaned = seg.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+      if (cleaned.length >= 3) {
+        return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+      }
+    }
+  } catch { /* ignore malformed URL */ }
+  return '';
+}
+
+function isBrokenOrEmptyThumb(thumb?: string | null): boolean {
+  const val = (thumb || '').trim();
+  if (!val) return true;
+  if (hasScriptArtifactText(val)) return true;
+  if (val.startsWith('data:image/gif')) return true;
+  return false;
+}
+
+export function sanitizeTimelinePost(post: TimelinePost): TimelinePost {
+  const rawTitle = post.title || '';
+  const rawThumb = post.thumbnail || '';
+  const titleCorrupted = hasScriptArtifactText(rawTitle);
+  const thumbCorrupted = hasScriptArtifactText(rawThumb);
+  if (!titleCorrupted && !thumbCorrupted) return post;
+
+  let nextThumb = thumbCorrupted ? extractEmbeddedThumbUrl(rawThumb) : rawThumb;
+  if (isBrokenOrEmptyThumb(nextThumb) && titleCorrupted) {
+    const rescued = extractEmbeddedThumbUrl(rawTitle);
+    if (rescued) nextThumb = rescued;
+  }
+  const nextTitle = titleCorrupted
+    ? (humanizeTitleFromUrl(post.originalUrl || post.albumUrl) || post.creatorName || 'Video')
+    : rawTitle;
+  return {
+    ...post,
+    title: nextTitle,
+    thumbnail: nextThumb,
+  };
+}
+
 /** Stable source identity used by discovery and explicit offline imports. */
 export function timelinePostSourceKey(url: string): string {
   let comparable = url.trim();
@@ -774,7 +876,7 @@ export function mapScanResponseToTimelinePosts(
     name: creator.name,
     profileUrl: creator.profileUrl,
   });
-  const claimSource = (url: string, date = '', publicationDateRaw?: string, publicationDatePrecision?: 'day', aliases: string[] = [], streamResolverUrl?: string, sectionOrdinal?: number) => {
+  const claimSource = (url: string, date = '', publicationDateRaw?: string, publicationDatePrecision?: 'day', aliases: string[] = [], streamResolverUrl?: string, sectionOrdinal?: number, freshMeta?: { title?: string; thumbnail?: string; duration?: string; views?: string; resolution?: string }) => {
     const key = sourceKey(url);
     // Without source identity, discovery cannot safely add or deduplicate it.
     if (!key || seenUrls.has(key)) return false;
@@ -809,6 +911,29 @@ export function mapScanResponseToTimelinePosts(
       }
       if (typeof sectionOrdinal === 'number' && Number.isFinite(sectionOrdinal) && updated.sourceOrdinal !== sectionOrdinal) {
         updated = { ...updated, sourceOrdinal: sectionOrdinal };
+      }
+      // Auto-heal cached posts whose title or thumbnail was previously corrupted or empty
+      const existingWasDirty = hasScriptArtifactText(updated.title) || hasScriptArtifactText(updated.thumbnail);
+      updated = sanitizeTimelinePost(updated);
+      if (freshMeta) {
+        const freshTitle = (freshMeta.title || '').trim();
+        const freshThumb = (freshMeta.thumbnail || '').trim();
+        const canRepairTitle = Boolean(freshTitle && !hasScriptArtifactText(freshTitle)) && (
+          existingWasDirty || !updated.title?.trim() || updated.title === creator.name || updated.title === humanizeTitleFromUrl(updated.originalUrl || updated.albumUrl)
+        );
+        const canRepairThumb = Boolean(freshThumb && !isBrokenOrEmptyThumb(freshThumb) && freshThumb !== creator.avatar) && (
+          existingWasDirty || isBrokenOrEmptyThumb(updated.thumbnail) || updated.thumbnail === creator.avatar
+        );
+        if (canRepairTitle || canRepairThumb || (!updated.duration && freshMeta.duration) || (!updated.views && freshMeta.views) || (!updated.resolution && freshMeta.resolution)) {
+          updated = {
+            ...updated,
+            title: canRepairTitle ? freshTitle : updated.title,
+            thumbnail: canRepairThumb ? freshThumb : updated.thumbnail,
+            duration: updated.duration || freshMeta.duration,
+            views: updated.views || freshMeta.views,
+            resolution: updated.resolution || freshMeta.resolution,
+          };
+        }
       }
       if (!retained.has(existing)) result.push(updated);
       retained.add(existing);
@@ -874,7 +999,7 @@ export function mapScanResponseToTimelinePosts(
   for (const { item: v, forceShort } of rawScanVideos) {
     const origUrl = (v.originalUrl || v.pageUrl || v.url || '').trim();
     const currentVideoOrdinal = videoSectionOrdinal++;
-    if (!claimSource(origUrl, v.timeAgo || v.uploadedAt || '', v.publicationDateRaw, v.publicationDatePrecision, [], undefined, currentVideoOrdinal)) continue;
+    if (!claimSource(origUrl, v.timeAgo || v.uploadedAt || '', v.publicationDateRaw, v.publicationDatePrecision, [], undefined, currentVideoOrdinal, { title: v.title, thumbnail: v.thumbnailUrl, duration: v.duration, views: v.views || v.subtitle, resolution: v.resolution })) continue;
 
     let ytId: string | undefined;
     if (origUrl.includes('youtube.com/watch') || origUrl.includes('youtu.be/') || origUrl.includes('youtube.com/shorts/')) {
@@ -891,7 +1016,7 @@ export function mapScanResponseToTimelinePosts(
       || String(v.duration || '').trim().toLowerCase() === 'shorts';
 
     const streamUrl = buildTimelineStreamUrl(v.streamUrl || origUrl, origUrl, undefined, ytId);
-    result.push({
+    result.push(sanitizeTimelinePost({
       id: hintedId(origUrl) || `disc-vid-${creator.id}-${v.id || encodeURIComponent(origUrl)}`,
       creatorId: creator.id,
       creatorName: creator.name,
@@ -921,7 +1046,7 @@ export function mapScanResponseToTimelinePosts(
       publicationDateRaw: v.publicationDateRaw,
       publicationDatePrecision: v.publicationDatePrecision,
       sourceOrdinal: currentVideoOrdinal,
-    });
+    }));
   }
 
   // 2. Map canonical_albums

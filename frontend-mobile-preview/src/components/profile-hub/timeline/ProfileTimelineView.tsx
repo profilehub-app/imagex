@@ -423,7 +423,6 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
   const [xPostStack, setXPostStack] = useState<XPost[]>([]);
   const [xPhotoModal, setXPhotoModal] = useState<{ post: XPost; index: number } | null>(null);
   const [savedCreatorFilter, setSavedCreatorFilter] = useState('');
-  const [showAllSavedCreators, setShowAllSavedCreators] = useState(false);
   const xPostReturnScrollRef = useRef<number | null>(null);
   const activeXPost = xPostStack.length > 0 ? xPostStack[xPostStack.length - 1] : null;
   const xPostThread = useXPostThread(activeXPost, active && Boolean(activeXPost) && !selectedCreatorId);
@@ -997,23 +996,25 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
   const deduplicatedCreators = useMemo(() => {
     const out: TimelineCreator[] = [];
     const seenIds = new Set<string>();
-    const byName = new Map<string, number>();
+    const byPlatformAndName = new Map<string, number>();
     const hasRealAvatar = (c: TimelineCreator) =>
       Boolean(c.avatar && !c.avatar.startsWith('data:image/gif') && c.avatar.length > 50);
     for (const c of creators) {
       const cid = (c.id || '').trim().toLowerCase();
       if (cid && seenIds.has(cid)) continue;
       if (cid) seenIds.add(cid);
+      const platformKey = (resolveTimelinePlatform(c.profileUrl, c.site) || c.site || '').trim().toLowerCase();
       const nameKey = (c.name || c.handle || '').trim().toLowerCase();
-      if (nameKey && byName.has(nameKey)) {
-        const existingIdx = byName.get(nameKey)!;
+      const compositeKey = nameKey ? `${platformKey}::${nameKey}` : '';
+      if (compositeKey && byPlatformAndName.has(compositeKey)) {
+        const existingIdx = byPlatformAndName.get(compositeKey)!;
         const existing = out[existingIdx];
         if (!hasRealAvatar(existing) && hasRealAvatar(c)) {
           out[existingIdx] = c;
         }
         continue;
       }
-      if (nameKey) byName.set(nameKey, out.length);
+      if (compositeKey) byPlatformAndName.set(compositeKey, out.length);
       out.push(c);
     }
     return out;
@@ -3179,7 +3180,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
                     : tBrowse.integrationInvalidUrl) || null
               : null
           }
-          creators={displayedCreators}
+          creators={deduplicatedCreators}
           onSelectCreator={(cid, trig) => openCreator(cid, trig)}
         />
       )}

@@ -44,8 +44,7 @@ import {
   resolveCreatorHandle,
   resolveTimelinePlatform,
   unwrapProxiedVideoUrl,
-  upgradePhotoUrlFast,
-} from './timelineModel';
+  upgradePhotoUrlFast, sanitizeTimelinePost } from './timelineModel';
 import { getSourceCapabilities } from './timelineSourceCapabilities';
 import { getInitialsAvatar } from './TimelineStoriesBar';
 import { SourceAvatar } from '../common/SourceAvatar';
@@ -143,7 +142,7 @@ interface TimelinePostCardProps {
 }
 
 export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
-  post,
+  post: rawPost,
   sourceLabel,
   inPortalMode = false,
   onOpenProfile,
@@ -169,6 +168,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
   onShowLessCreator,
   cardLayout = 'stream',
 }) => {
+  const post = useMemo(() => sanitizeTimelinePost(rawPost), [rawPost]);
   const isEn = useAppStore((state) => state.settings?.language === 'en-US');
   const tlStrings = translations[isEn ? 'en-US' : 'pt-BR'].profileTimeline;
   const disableMotion = useAppStore((state) => Boolean(state.settings?.disableAllAnimations));

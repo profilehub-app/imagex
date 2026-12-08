@@ -69,6 +69,15 @@ export const TimelineNavigationRail: React.FC<TimelineNavigationRailProps> = ({
   const tl = translations[isEn ? 'en-US' : 'pt-BR'].profileTimeline;
   const [sourceFilter, setSourceFilter] = useState('');
   const [filterOpen, setFilterOpen] = useState(false);
+  const [creatorFilter, setCreatorFilter] = useState('');
+  const [creatorFilterOpen, setCreatorFilterOpen] = useState(false);
+  const creatorFilterInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (creatorFilterOpen && !collapsed) {
+      creatorFilterInputRef.current?.focus();
+    }
+  }, [creatorFilterOpen, collapsed]);
   const [addOpen, setAddOpen] = useState(false);
   const [newUrl, setNewUrl] = useState('');
   const filterInputRef = useRef<HTMLInputElement | null>(null);
@@ -390,48 +399,139 @@ export const TimelineNavigationRail: React.FC<TimelineNavigationRailProps> = ({
         </div>
       </div>
 
-      {/* Pinned Creators (No nested scrollbar, crisp h-9 shrink-0 rows, avatar rings) */}
-      {creators.length > 0 && onSelectCreator && (
-        <div className="pt-3 mt-3 pb-3 border-t border-[var(--tl-border)] flex flex-col gap-1.5 shrink-0" data-timeline-rail-creators="true">
-          {!collapsed && (
-            <div className="flex items-center justify-between gap-1 px-1">
-              <span className="text-[10.5px] font-bold uppercase tracking-[0.08em] text-[var(--tl-text-muted)] truncate">
-                {tl.pinnedCreators}
-              </span>
-              <span className="tl-rail-header-count">{Math.min(creators.length, 8)}</span>
-            </div>
-          )}
-          <div className="flex flex-col gap-0.5">
-            {creators.slice(0, 8).map((creator) => {
-              const hasValidAv = Boolean(
-                creator.avatar && !creator.avatar.startsWith('data:image/gif') && creator.avatar.length > 16,
-              );
-              return (
-                <button
-                  key={creator.id}
-                  type="button"
-                  title={collapsed ? creator.name : undefined}
-                  onClick={(e) => onSelectCreator(creator.id, e.currentTarget)}
-                  className={`tl-tier1 h-9 w-full shrink-0 rounded-xl border border-transparent px-2 text-[12.5px] font-medium leading-tight text-[var(--tl-text-secondary)] hover:bg-[var(--tl-surface-elevated)] hover:text-[var(--tl-text-primary)] inline-flex items-center ${
-                    collapsed ? 'justify-center' : 'justify-start gap-2.5'
-                  } cursor-pointer transition-colors`}
-                >
-                  <span className="h-6 w-6 rounded-full overflow-hidden shrink-0 bg-[var(--tl-surface-elevated)] ring-1 ring-white/10">
-                    <SourceAvatar
-                      name={creator.name}
-                      src={hasValidAv ? creator.avatar : null}
-                      profileUrl={creator.profileUrl}
-                      alt=""
-                      className="h-full w-full object-cover"
-                    />
+      {/* Followed Creators (Full scrollable list, optional quick filter, multi-site disambiguation) */}
+      {creators.length > 0 && onSelectCreator && (() => {
+        const qCreator = creatorFilter.trim().toLowerCase();
+        const filteredCreators = qCreator
+          ? creators.filter((c) =>
+              (c.name || '').toLowerCase().includes(qCreator) ||
+              (c.handle || '').toLowerCase().includes(qCreator) ||
+              (c.site || '').toLowerCase().includes(qCreator),
+            )
+          : creators;
+        const nameCounts = new Map<string, number>();
+        for (const c of creators) {
+          const k = (c.name || '').trim().toLowerCase();
+          if (k) nameCounts.set(k, (nameCounts.get(k) || 0) + 1);
+        }
+        return (
+          <div className="pt-3 mt-3 pb-3 border-t border-[var(--tl-border)] flex flex-col gap-1.5 shrink-0" data-timeline-rail-creators="true">
+            {!collapsed && (
+              <div className="flex items-center justify-between gap-1 px-1">
+                <span className="text-[10.5px] font-bold uppercase tracking-[0.08em] text-[var(--tl-text-muted)] truncate">
+                  {tl.pinnedCreators}
+                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  {creators.length >= 8 && (
+                    <button
+                      type="button"
+                      aria-expanded={creatorFilterOpen || Boolean(creatorFilter)}
+                      aria-label={isEn ? 'Filter creators' : 'Filtrar criadores'}
+                      title={isEn ? 'Filter creators' : 'Filtrar criadores'}
+                      onClick={() => {
+                        if (creatorFilterOpen || creatorFilter) {
+                          setCreatorFilter('');
+                          setCreatorFilterOpen(false);
+                        } else {
+                          setCreatorFilterOpen(true);
+                        }
+                      }}
+                      className={`tl-tier1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+                        creatorFilterOpen || creatorFilter
+                          ? 'border-[var(--tl-accent-border)] bg-[var(--tl-accent-soft)] text-[var(--tl-accent-text-strong)]'
+                          : 'border-transparent text-[var(--tl-text-muted)] hover:border-[var(--tl-border)] hover:bg-[var(--tl-surface-elevated)] hover:text-[var(--tl-text-primary)]'
+                      }`}
+                    >
+                      <Search size={12} aria-hidden="true" />
+                    </button>
+                  )}
+                  <span className="tl-rail-header-count">
+                    {qCreator ? `${filteredCreators.length}/${creators.length}` : creators.length}
                   </span>
-                  {!collapsed && <span className="truncate">{creator.name}</span>}
-                </button>
-              );
-            })}
+                </div>
+              </div>
+            )}
+            {!collapsed && (creatorFilterOpen || creatorFilter) && (
+              <div className="relative px-1 pb-0.5">
+                <input
+                  ref={creatorFilterInputRef}
+                  type="text"
+                  value={creatorFilter}
+                  onChange={(e) => setCreatorFilter(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setCreatorFilter('');
+                      setCreatorFilterOpen(false);
+                    }
+                  }}
+                  placeholder={isEn ? 'Filter creators...' : 'Filtrar criadores...'}
+                  aria-label={isEn ? 'Filter creators' : 'Filtrar criadores'}
+                  className="h-7 w-full rounded-lg border border-[var(--tl-border)] bg-[var(--tl-bg)] pl-2.5 pr-7 text-xs text-[var(--tl-text-primary)] placeholder:text-[var(--tl-text-muted)] focus:border-[var(--tl-accent-border)] focus-visible:ring-1 focus-visible:ring-[var(--tl-accent-border)] focus:outline-none"
+                />
+                {creatorFilter && (
+                  <button
+                    type="button"
+                    aria-label={isEn ? 'Clear filter' : 'Limpar filtro'}
+                    onClick={() => setCreatorFilter('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center rounded text-[var(--tl-text-muted)] hover:text-[var(--tl-text-primary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--tl-accent-border)] cursor-pointer"
+                  >
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            )}
+            <div className="flex flex-col gap-0.5">
+              {filteredCreators.map((creator) => {
+                const hasValidAv = Boolean(
+                  creator.avatar && !creator.avatar.startsWith('data:image/gif') && creator.avatar.length > 16,
+                );
+                const isMultiSiteName = (nameCounts.get((creator.name || '').trim().toLowerCase()) || 0) > 1;
+                const siteHint = (creator.site || '').trim();
+                const buttonTitle = collapsed
+                  ? (siteHint ? `${creator.name} (${siteHint})` : creator.name)
+                  : (isMultiSiteName && siteHint ? `${creator.name} · ${siteHint}` : undefined);
+                return (
+                  <button
+                    key={creator.id}
+                    type="button"
+                    title={buttonTitle}
+                    aria-label={collapsed ? (buttonTitle || creator.name) : undefined}
+                    onClick={(e) => onSelectCreator(creator.id, e.currentTarget)}
+                    className={`tl-tier1 h-9 w-full shrink-0 rounded-xl border border-transparent px-2 text-[12.5px] font-medium leading-tight text-[var(--tl-text-secondary)] hover:bg-[var(--tl-surface-elevated)] hover:text-[var(--tl-text-primary)] inline-flex items-center ${
+                      collapsed ? 'justify-center' : 'justify-start gap-2.5'
+                    } cursor-pointer transition-colors`}
+                  >
+                    <span className="h-6 w-6 rounded-full overflow-hidden shrink-0 bg-[var(--tl-surface-elevated)] ring-1 ring-white/10">
+                      <SourceAvatar
+                        name={creator.name}
+                        src={hasValidAv ? creator.avatar : null}
+                        profileUrl={creator.profileUrl}
+                        alt=""
+                        className="h-full w-full object-cover"
+                      />
+                    </span>
+                    {!collapsed && (
+                      <span className="min-w-0 flex-1 flex items-center justify-between gap-1.5">
+                        <span className="truncate">{creator.name}</span>
+                        {isMultiSiteName && siteHint && (
+                          <span className="shrink-0 text-[10px] font-medium text-[var(--tl-text-muted)] uppercase">
+                            {siteHint}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+              {!collapsed && qCreator && filteredCreators.length === 0 && (
+                <p className="px-2.5 py-2 text-[11px] text-[var(--tl-text-muted)]">
+                  {isEn ? 'No matching creators' : 'Nenhum criador encontrado'}
+                </p>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </aside>
   );
 };

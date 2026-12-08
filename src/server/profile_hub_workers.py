@@ -2768,7 +2768,10 @@ def extract_generic_profile_lexbor(source_url: str, html: str | LexborHTMLParser
 
         if featured and declared_kind in ("video", "photo", "gif") and url not in featured_seen:
             image = anchor.css_first("img")
-            title = re.sub(r"\s+", " ", anchor.text(separator=" ", strip=True)) or (
+            raw_anchor_text = re.sub(r"\s+", " ", anchor.text(separator=" ", strip=True))
+            if re.search(r"(?:document\.write|xv\.thumbs|replaceThumbUrl|<img\b|<script\b)", raw_anchor_text, re.IGNORECASE):
+                raw_anchor_text = ""
+            title = (anchor.attributes.get("title") or "").strip() or raw_anchor_text or (
                 (image.attributes.get("alt") or "").strip() if image is not None else ""
             )
             if title:
@@ -2793,7 +2796,10 @@ def extract_generic_profile_lexbor(source_url: str, html: str | LexborHTMLParser
             continue
 
         image = anchor.css_first("img")
-        title = re.sub(r"\s+", " ", anchor.text(separator=" ", strip=True)) or (
+        raw_anchor_text = re.sub(r"\s+", " ", anchor.text(separator=" ", strip=True))
+        if re.search(r"(?:document\.write|xv\.thumbs|replaceThumbUrl|<img\b|<script\b)", raw_anchor_text, re.IGNORECASE):
+            raw_anchor_text = ""
+        title = (anchor.attributes.get("title") or "").strip() or raw_anchor_text or (
             (image.attributes.get("alt") or "").strip() if image is not None else ""
         )
         if not title:

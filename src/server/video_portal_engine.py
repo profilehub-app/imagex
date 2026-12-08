@@ -20,7 +20,7 @@ from .original_image_resolver import is_placeholder_media_url
 
 
 _SCRIPT_ARTIFACT_RE = re.compile(
-    r"(?:document\.write|<img\b|<script\b|<picture\b)",
+    r"(?:document\.write|xv\.thumbs|replaceThumbUrl|sfwthumb=|<img\b|<script\b|<picture\b)",
     re.IGNORECASE,
 )
 
@@ -403,9 +403,52 @@ def _first_node_attr(node, attrs: list[str] | tuple[str, ...]) -> Optional[str]:
     return None
 
 
+_DEFAULT_SCRIPT_IMG_RE = re.compile(
+    r"""(?:data-src|src|sfwthumb)\s*=\s*(?:\\?['"])((?:https?:)?//[^'"\\\s<>]+?)(?:\\?['"])""",
+    re.IGNORECASE,
+)
+
+
+def _extract_img_url_from_script_nodes(nodes, base_url: str, desc: VideoPortalDescriptor) -> str:
+    custom_re = (desc.video_cards or {}).get("scriptImageRegex")
+    patterns = []
+    if custom_re:
+        patterns.append(custom_re)
+    patterns.append(_DEFAULT_SCRIPT_IMG_RE)
+    for sc in nodes:
+        sc_txt = sc.text() or ""
+        if not sc_txt:
+            continue
+        for pat in patterns:
+            try:
+                it = pat.finditer(sc_txt) if hasattr(pat, "finditer") else re.finditer(pat, sc_txt, re.IGNORECASE)
+                for m in it:
+                    cand = (m.group(1) if m.groups() else m.group(0)).strip()
+                    resolved = _abs_url(cand, base_url)
+                    if resolved and not _is_placeholder(resolved, desc):
+                        return resolved
+            except re.error:
+                pass
+    return ""
+
+
 def _pick_image_url(root_node, selector: str, attrs: list[str], base_url: str, desc: VideoPortalDescriptor) -> str:
     if root_node is None:
         return ""
+
+    # If selector has a specific thumb container followed by a generic img fallback (e.g. "div.thumb img, img"),
+    # check inline <script> inside the primary container before falling back to an unrelated <img> (e.g. avatar/icon).
+    if selector and "," in selector:
+        first_sel = selector.split(",", 1)[0].strip()
+        if first_sel and first_sel.lower().endswith(" img") and root_node.css_first(first_sel) is None:
+            container_sel = first_sel[:-4].strip()
+            if container_sel:
+                container_node = root_node.css_first(container_sel)
+                if container_node is not None:
+                    from_container_script = _extract_img_url_from_script_nodes(container_node.css("script"), base_url, desc)
+                    if from_container_script:
+                        return from_container_script
+
     img = root_node.css_first(selector) if selector else root_node
 
     from .profile_hub_avatar_extractors import _pick_best_srcset_candidate
@@ -451,19 +494,9 @@ def _pick_image_url(root_node, selector: str, attrs: list[str], base_url: str, d
                 if resolved and not _is_placeholder(resolved, desc):
                     return resolved
     # Fallback: extract thumbnail URLs injected via inline <script> (e.g., document.write('<img src="...">'))
-    script_img_re = (desc.video_cards or {}).get("scriptImageRegex") or r"""(?:data-src|src)=['"](https?://[^'"]+?)['"]"""
-    for sc in root_node.css("script"):
-        sc_txt = sc.text() or ""
-        if not sc_txt:
-            continue
-        try:
-            for m in re.finditer(script_img_re, sc_txt, re.IGNORECASE):
-                cand = (m.group(1) if m.groups() else m.group(0)).strip()
-                resolved = _abs_url(cand, base_url)
-                if resolved and not _is_placeholder(resolved, desc):
-                    return resolved
-        except re.error:
-            pass
+    from_script = _extract_img_url_from_script_nodes(root_node.css("script"), base_url, desc)
+    if from_script:
+        return from_script
     return ""
 
 
@@ -663,8 +696,8 @@ def parse_portal_video_cards(html: str, base_url: str, desc: VideoPortalDescript
             cand_author_url = canonicalize_portal_url(raw_ahref, desc) if raw_ahref else ""
             if cand_author_url and cand_author_url != canon_url:
                 name_child = author_node.css_first(author_name_sel) if author_name_sel else None
-                cand_name = _clean_text(name_child.text() if name_child else author_node.text())
-                if cand_name and not _is_non_title_badge_text(cand_name):
+                cand_name = _clean_dom_text(name_child if name_child else author_node)
+                if cand_name and not _has_script_artifact(cand_name) and not _is_non_title_badge_text(cand_name):
                     author_name = cand_name
                     author_url = cand_author_url
         if not author_name:
@@ -680,8 +713,8 @@ def parse_portal_video_cards(html: str, base_url: str, desc: VideoPortalDescript
                     continue
                 if not (_CARD_PROFILE_PATH_RE.match(parsed_a.path or "") or detect_portal_entity_kind(cand_aurl, desc) in ("creator", "channel")):
                     continue
-                cand_name = _clean_text(a_cand.attributes.get("title") or a_cand.text())
-                if cand_name and not _is_non_title_badge_text(cand_name):
+                cand_name = _clean_text(a_cand.attributes.get("title") or "") or _clean_dom_text(a_cand)
+                if cand_name and not _has_script_artifact(cand_name) and not _is_non_title_badge_text(cand_name):
                     author_name = cand_name
                     author_url = cand_aurl
                     a_img = a_cand.css_first("img")
@@ -774,6 +807,8 @@ def parse_portal_video_json_items(
         vid_id = eid or extract_portal_video_id(canon_url, desc) or num_id
 
         title = _clean_text(row.get(f_title) or row.get(f_fallback_title) or "")
+        if _has_script_artifact(title):
+            title = _title_from_url_slug(canon_url)
         thumb = ""
         for tkey in (f_thumb, f_fallback_thumb):
             raw_t = row.get(tkey)
@@ -1280,7 +1315,12 @@ def parse_portal_albums(html: str, base_url: str, desc: VideoPortalDescriptor) -
             continue
         seen.add(canon_url)
 
-        title = _clean_text(link_node.attributes.get("title") or link_node.text()) if link_node else ""
+        raw_title_attr = _clean_text(link_node.attributes.get("title") or "") if link_node else ""
+        title = raw_title_attr if (raw_title_attr and not _has_script_artifact(raw_title_attr)) else (_clean_dom_text(link_node) if link_node else "")
+        if not title or _has_script_artifact(title):
+            img_node = card.css_first(thumb_sel) if thumb_sel else None
+            alt_title = _clean_text(img_node.attributes.get("alt") or "") if img_node is not None else ""
+            title = alt_title if (alt_title and not _has_script_artifact(alt_title)) else _title_from_url_slug(canon_url)
         thumb = _pick_image_url(card, thumb_sel, ["data-src", "src"], base_url, desc)
         cnt_node = card.css_first(count_sel) if count_sel else None
         photo_count = parse_compact_count(cnt_node.text()) if cnt_node else None
@@ -1363,7 +1403,13 @@ def parse_portal_playlists(
             continue
         seen.add(canon_url)
 
-        title = _clean_text((title_node or link_node).text()) if (title_node or link_node) else ""
+        primary_pl_node = title_node or link_node
+        raw_pl_attr = _clean_text(primary_pl_node.attributes.get("title") or "") if primary_pl_node else ""
+        title = raw_pl_attr if (raw_pl_attr and not _has_script_artifact(raw_pl_attr)) else (_clean_dom_text(primary_pl_node) if primary_pl_node else "")
+        if not title or _has_script_artifact(title):
+            img_node = card.css_first(thumb_sel) if thumb_sel else None
+            alt_title = _clean_text(img_node.attributes.get("alt") or "") if img_node is not None else ""
+            title = alt_title if (alt_title and not _has_script_artifact(alt_title)) else _title_from_url_slug(canon_url)
         thumb = _pick_image_url(card, thumb_sel, ["data-src", "src"], base_url, desc) or fallback_avatar
         cnt_node = card.css_first(count_sel) if count_sel else None
         video_count = parse_compact_count(cnt_node.text()) if cnt_node else 0
@@ -1757,7 +1803,7 @@ def extract_portal_watch_data(
     if not title:
         title_sel = watch_cfg.get("titleSelector") or "h1, h2.page-title"
         t_node = parser.css_first(title_sel)
-        title = _clean_text(t_node.text(separator=" ")) if t_node else ""
+        title = _clean_dom_text(t_node) if t_node else ""
     if not title:
         og_t = parser.css_first('meta[property="og:title"]')
         title = _clean_text(og_t.attributes.get("content")) if og_t else ""

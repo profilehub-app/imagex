@@ -1,4 +1,4 @@
-import { buildTimelineStreamUrl, isTimelineDataPayload, sortTimelinePostsByPublication } from '../components/profile-hub/timeline/timelineModel';
+import { buildTimelineStreamUrl, hasScriptArtifactText, isTimelineDataPayload, sanitizeTimelinePost, sortTimelinePostsByPublication } from '../components/profile-hub/timeline/timelineModel';
 import type { TimelineDataPayload, TimelineSourceIdentityHint } from '../components/profile-hub/timeline/timelineModel';
 
 // Separate, versioned read cache. Never writes the personal media library or
@@ -78,8 +78,14 @@ export function isTimelineCatalogSnapshot(value: unknown): value is TimelineCata
  */
 export function mergeCatalogSnapshots(previous: TimelineCatalogSnapshot, incoming: TimelineCatalogSnapshot): TimelineCatalogSnapshot {
   const [newer,older] = Date.parse(incoming.savedAt) >= Date.parse(previous.savedAt) ? [incoming,previous] : [previous,incoming];
-  const posts = new Map(newer.posts.map(post => [post.id,post]));
-  for (const post of older.posts) {
+  const newerDirtyIds = new Set(
+    newer.posts
+      .filter(post => hasScriptArtifactText(post.title) || hasScriptArtifactText(post.thumbnail))
+      .map(post => post.id),
+  );
+  const posts = new Map(newer.posts.map(post => [post.id, sanitizeTimelinePost(post)]));
+  for (const rawPost of older.posts) {
+    const post = sanitizeTimelinePost(rawPost);
     const current = posts.get(post.id);
     if (!current) {
       posts.set(post.id, post);
@@ -87,8 +93,10 @@ export function mergeCatalogSnapshots(previous: TimelineCatalogSnapshot, incomin
     }
     const observed = Date.parse(post.dateObservedAt || '');
     const existingObserved = Date.parse(current.dateObservedAt || '');
+    const rawOldDirty = hasScriptArtifactText(rawPost.title) || hasScriptArtifactText(rawPost.thumbnail);
+    const currentWasDirty = newerDirtyIds.has(post.id);
     const winner =
-      Number.isFinite(observed) && (!Number.isFinite(existingObserved) || observed > existingObserved)
+      !rawOldDirty && (currentWasDirty || (Number.isFinite(observed) && (!Number.isFinite(existingObserved) || observed > existingObserved)))
         ? post
         : current;
     const olderFirst = typeof post.firstSeenAt === 'number' && Number.isFinite(post.firstSeenAt) ? post.firstSeenAt : undefined;
@@ -143,7 +151,11 @@ export async function readTimelineCatalog(): Promise<TimelineCatalogSnapshot | n
     return await new Promise(resolve => {
       const transaction = database.transaction(STORE,'readonly');
       const request = transaction.objectStore(STORE).get(CATALOG_KEY);
-      transaction.oncomplete = () => resolve(isTimelineCatalogSnapshot(request.result) ? request.result : null);
+      transaction.oncomplete = () => {
+        if (!isTimelineCatalogSnapshot(request.result)) { resolve(null); return; }
+        const snap = request.result;
+        resolve({ ...snap, posts: snap.posts.map(sanitizeTimelinePost) });
+      };
       transaction.onerror = transaction.onabort = () => resolve(null);
     });
   } catch { return null; }

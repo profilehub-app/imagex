@@ -18,6 +18,7 @@ import {
   resolveCreatorHandle,
   resolveTimelinePlatform,
   sanitizeCreatorHandle,
+  sanitizeTimelinePost,
   sortTimelinePostsByPublication,
   timelinePublicationTime,
   extractPlaylistsFromScan,
@@ -640,7 +641,8 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
           });
           const cachedCreatorById = new Map(cleanCachedCreators.map((creator) => [creator.id, creator]));
           const cleanCachedPosts = sortTimelinePostsByPublication(
-            cached.posts.map((post) => {
+            cached.posts.map((rawPost) => {
+              const post = sanitizeTimelinePost(rawPost);
               if (sanitizeCreatorHandle(post.creatorHandle)) return post;
               const owner = cachedCreatorById.get(post.creatorId);
               const cleanHandle = resolveCreatorHandle({
