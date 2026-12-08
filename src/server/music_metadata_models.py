@@ -206,6 +206,13 @@ class MusicReleaseEdition(BaseModel):
         return value.strip()
 
 
+class SharedCatalogAlbumInput(MusicReleaseEdition):
+    """Input payload for PUT /metadata/library-albums supporting validated catalog cover persistence."""
+
+    cover_source_url: str | None = Field(default=None, max_length=2048)
+    cover_data_url: str | None = Field(default=None, max_length=12_000_000)
+
+
 class ObservedTrackInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

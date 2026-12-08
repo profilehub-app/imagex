@@ -1,4 +1,5 @@
 """Opt-in loopback music experiment. Never mounted by default."""
+import base64
 from hashlib import file_digest, sha256
 import hmac
 import ipaddress
@@ -12,6 +13,7 @@ from tempfile import SpooledTemporaryFile, TemporaryDirectory
 from threading import BoundedSemaphore, Lock
 from typing import Callable
 from urllib.parse import unquote
+import uuid
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
@@ -38,6 +40,7 @@ from .music_metadata_models import (
     MusicRecording,
     MusicReleaseEdition,
     ReleasePatchInput,
+    SharedCatalogAlbumInput,
     TrackMetadataPatchInput,
     format_artist_credit,
 )
@@ -71,6 +74,27 @@ from .music_sources.youtube import PlaylistLinkError, YouTubePreviewError, playl
 from .music_sources.youtube_music_catalog import YoutubeMusicCatalogProvider
 
 _LOCAL = {"localhost", "127.0.0.1", "::1"}
+_CATALOG_ART_PROXY_RE = re.compile(r"^/api/music/catalog/v1/([a-z0-9_-]+)/art/(ea_[a-f0-9]{20})$")
+_COVER_DATA_URL_RE = re.compile(r"^data:image/(?:jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)$", re.IGNORECASE)
+
+
+def _atomic_write_cover_bytes(target_path: Path, image_bytes: bytes) -> Path:
+    """Write cover bytes atomically via sibling temp file + flush/fsync + os.replace."""
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_path.parent / f".{target_path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+    try:
+        with open(tmp_path, "wb") as handle:
+            handle.write(image_bytes)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target_path)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return target_path
 _LAN_COOKIE = "imagex_music_lan"
 _LAN_COOKIE_MAX_AGE = 400 * 24 * 60 * 60
 _MIN_LAN_TOKEN_LEN = 24
@@ -350,10 +374,9 @@ def create_music_router(
 
     def _save_validated_cover(self_validated, source_label: str, source_url: str | None) -> MusicCoverArt:
         covers_dir = data / "covers"
-        covers_dir.mkdir(parents=True, exist_ok=True)
         ext = ".png" if self_validated.mime_type == "image/png" else ".jpg"
         cover_id = f"{self_validated.sha256}{ext}"
-        (covers_dir / cover_id).write_bytes(self_validated.image_bytes)
+        _atomic_write_cover_bytes(covers_dir / cover_id, self_validated.image_bytes)
         return MusicCoverArt(
             cover_id=cover_id,
             source=source_label,  # type: ignore[arg-type]
@@ -1039,20 +1062,105 @@ def create_music_router(
         response = JSONResponse({"releases": [ed.model_dump() for ed in editions]}, headers=_HEADERS)
         return renew_lan_cookie(request, response)
 
+    def _resolve_catalog_cover_source_url(lib: MusicLibrary, raw_url: str | None) -> str | None:
+        cleaned = (raw_url or "").strip()
+        if not cleaned:
+            return None
+        match = _CATALOG_ART_PROXY_RE.fullmatch(cleaned)
+        if match:
+            provider, art_id = match.group(1), match.group(2)
+            persisted = lib.get_catalog_alias(f"{provider}_art", "art", art_id)
+            if persisted and "|" in persisted:
+                _, resolved_url = persisted.split("|", 1)
+                cleaned = resolved_url.strip()
+            else:
+                return None
+        try:
+            return validate_cover_url(cleaned, require_trusted_host=True)
+        except CoverRejectedError:
+            return None
+
+    def _persist_catalog_album_cover(
+        lib: MusicLibrary,
+        cover_source_url: str | None,
+        cover_data_url: str | None,
+    ) -> MusicCoverArt | None:
+        real_source_url = _resolve_catalog_cover_source_url(lib, cover_source_url)
+
+        # Priority 1: validate cover bytes already fetched by client (e.g. cached to IndexedDB)
+        if cover_data_url:
+            match = _COVER_DATA_URL_RE.fullmatch(cover_data_url.strip())
+            if match:
+                try:
+                    raw_bytes = base64.b64decode(re.sub(r"\s+", "", match.group(1)), validate=True)
+                    if 0 < len(raw_bytes) <= MAX_INPUT_BYTES:
+                        validated = validate_cover_bytes(raw_bytes, source_url=real_source_url)
+                        source_label = "manual_url" if real_source_url else "manual_upload"
+                        return _save_validated_cover(validated, source_label, real_source_url)
+                except Exception:
+                    pass
+
+        # Priority 2: server-side streaming fetch from validated trusted source_url with per-hop SSRF + MAX_INPUT_BYTES cap
+        if real_source_url:
+            try:
+                url = validate_cover_url(real_source_url, require_trusted_host=True)
+                with httpx.Client(timeout=8.0, follow_redirects=False, trust_env=False) as client:
+                    for _ in range(5):
+                        with client.stream("GET", url) as resp:
+                            if resp.next_request is not None:
+                                url = validate_cover_url(str(resp.next_request.url), require_trusted_host=True)
+                                continue
+                            if resp.status_code != 200:
+                                return None
+                            content_len = resp.headers.get("content-length")
+                            if content_len and content_len.isdigit() and int(content_len) > MAX_INPUT_BYTES:
+                                return None
+                            buf = bytearray()
+                            for chunk in resp.iter_bytes():
+                                buf.extend(chunk)
+                                if len(buf) > MAX_INPUT_BYTES:
+                                    return None
+                            if not buf:
+                                return None
+                            final_url = validate_cover_url(str(resp.url), require_trusted_host=True)
+                            validated = validate_cover_bytes(bytes(buf), source_url=final_url)
+                            return _save_validated_cover(validated, "manual_url", final_url)
+            except Exception:
+                return None
+
+        return None
+
     @router.put("/metadata/library-albums")
-    def save_shared_album(edition: MusicReleaseEdition, request: Request):
+    def save_shared_album(payload: SharedCatalogAlbumInput, request: Request):
         guard(request)
-        if not edition.release_id.startswith("catalog:") or not edition.tracks:
+        if not payload.release_id.startswith("catalog:") or not payload.tracks:
             raise HTTPException(422, "invalid_catalog_release", headers=_HEADERS)
-        if edition.cover_art or edition.manual_override_fields or any(
-            track.release_id != edition.release_id or track.recording is None
+        if payload.cover_art or payload.manual_override_fields or any(
+            track.release_id != payload.release_id or track.recording is None
             or track.recording.recording_id != track.recording_id or track.recording.track_id is not None
             or track.recording.manual_override_fields
-            for track in edition.tracks
+            for track in payload.tracks
         ):
             raise HTTPException(422, "invalid_catalog_release", headers=_HEADERS)
+        lib = library()
+        existing_release = lib.get_release_edition(payload.release_id)
+        existing_cover_on_disk = False
+        if existing_release is not None and existing_release.cover_art is not None:
+            cid = existing_release.cover_art.cover_id
+            if re.fullmatch(r"[a-f0-9]{64}\.(?:jpg|png)", cid):
+                cpath = data / "covers" / cid
+                existing_cover_on_disk = cpath.is_file() and cpath.stat().st_size > 0
+        cover_model: MusicCoverArt | None = None
+        if (payload.cover_source_url or payload.cover_data_url) and not existing_cover_on_disk:
+            try:
+                cover_model = _persist_catalog_album_cover(lib, payload.cover_source_url, payload.cover_data_url)
+            except Exception:
+                cover_model = None
+        edition_data = payload.model_dump(exclude={"cover_source_url", "cover_data_url"})
+        edition_data["cover_art"] = cover_model
+        edition = MusicReleaseEdition.model_validate(edition_data)
         try:
-            saved = library().upsert_release_edition(edition, create_only=True)
+            saved = lib.upsert_release_edition(edition, create_only=True)
         except (ValueError, sqlite3.IntegrityError):
             raise HTTPException(422, "invalid_catalog_release", headers=_HEADERS) from None
         guard(request)
@@ -1230,11 +1338,10 @@ def create_music_router(
             raise HTTPException(422, exc.reason) from None
 
         covers_dir = data / "covers"
-        covers_dir.mkdir(parents=True, exist_ok=True)
         ext = ".png" if validated.mime_type == "image/png" else ".jpg"
         cover_id = f"{validated.sha256}{ext}"
         target = covers_dir / cover_id
-        target.write_bytes(validated.image_bytes)
+        _atomic_write_cover_bytes(target, validated.image_bytes)
 
         cover_model = MusicCoverArt(
             cover_id=cover_id,
@@ -1277,8 +1384,7 @@ def create_music_router(
                             final_url = str(resp.url)
                             validate_cover_url(final_url)
                             validated = validate_cover_bytes(resp.content, source_url=final_url)
-                            cover_path.parent.mkdir(parents=True, exist_ok=True)
-                            cover_path.write_bytes(validated.image_bytes)
+                            _atomic_write_cover_bytes(cover_path, validated.image_bytes)
                             healed = True
             except Exception:
                 healed = False

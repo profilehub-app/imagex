@@ -41,6 +41,9 @@ TRUSTED_COVER_HOSTS = frozenset({
     "is3-ssl.mzstatic.com",
     "is4-ssl.mzstatic.com",
     "is5-ssl.mzstatic.com",
+    "lh3.googleusercontent.com",
+    "yt3.ggpht.com",
+    "yt3.googleusercontent.com",
 })
 
 _ARCHIVE_SUBDOMAIN_RE = re.compile(r"^[a-z0-9-]+\.(?:us\.)?archive\.org$")

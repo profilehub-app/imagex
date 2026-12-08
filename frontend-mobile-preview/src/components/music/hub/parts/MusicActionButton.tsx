@@ -145,6 +145,10 @@ type MusicDownloadButtonProps = Omit<
   state: MusicDownloadVisualState;
   /** Optional 0..1 progress for batch downloads (albums/playlists). */
   progress?: number | null;
+  /** Optional monotonic counter incremented whenever a batch track saves offline. */
+  successPulseKey?: number;
+  /** Optional monotonic counter incremented whenever a batch track fails offline. */
+  errorPulseKey?: number;
   iconSize?: number;
   label?: string;
   shellClassName?: string;
@@ -158,6 +162,8 @@ type MusicDownloadButtonProps = Omit<
 export function MusicDownloadButton({
   state,
   progress = null,
+  successPulseKey = 0,
+  errorPulseKey = 0,
   iconSize = 18,
   label,
   shellClassName = '',
@@ -167,18 +173,41 @@ export function MusicDownloadButton({
 }: MusicDownloadButtonProps) {
   const ref = useRef<HTMLButtonElement>(null);
   const prevStateRef = useRef<MusicDownloadVisualState>(state);
+  const prevSuccessPulseRef = useRef<number>(successPulseKey);
+  const prevErrorPulseRef = useRef<number>(errorPulseKey);
 
   useEffect(() => {
-    const prev = prevStateRef.current;
+    const prevState = prevStateRef.current;
+    const prevSuccess = prevSuccessPulseRef.current;
+    const prevError = prevErrorPulseRef.current;
     prevStateRef.current = state;
-    if (prev === state) return;
-    if (prev === 'downloading' && state === 'complete') {
-      playMusicUiSound('save', true);
-      spawnDownloadSparks(ref.current);
-    } else if (state === 'error') {
+    prevSuccessPulseRef.current = successPulseKey;
+    prevErrorPulseRef.current = errorPulseKey;
+
+    const stateChanged = prevState !== state;
+    const started = stateChanged && (prevState === 'idle' || prevState === 'error') && state === 'downloading';
+    const completed = stateChanged && prevState === 'downloading' && state === 'complete';
+    const errored = (stateChanged && state === 'error') || errorPulseKey > prevError;
+    const trackSaved = successPulseKey > prevSuccess && (state === 'downloading' || state === 'complete');
+
+    if (errored) {
+      emitContagiousWave(ref.current, 'error');
       triggerDownloadErrorShake(ref.current);
+      return;
     }
-  }, [state]);
+    if (completed) {
+      playMusicUiSound('save', true);
+      emitContagiousWave(ref.current, 'download');
+      spawnDownloadSparks(ref.current);
+      return;
+    }
+    if (started) {
+      emitContagiousWave(ref.current, 'save');
+    }
+    if (trackSaved) {
+      emitContagiousWave(ref.current, 'download');
+    }
+  }, [state, successPulseKey, errorPulseKey]);
 
   const isDownloading = state === 'downloading';
   const isComplete = state === 'complete';

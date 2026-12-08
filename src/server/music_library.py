@@ -540,69 +540,84 @@ class MusicLibrary:
                 "SELECT * FROM releases WHERE release_id = ?", (edition.release_id,)
             ).fetchone()
             if existing_row is not None and create_only:
-                return self.get_release_edition(edition.release_id)  # type: ignore[return-value]
-            if existing_row is not None and not manual:
-                existing = _row_to_release(existing_row, [])
-                locked = set(existing.manual_override_fields)
-                merged_data = edition.model_dump(exclude={"tracks"})
-                existing_data = existing.model_dump(exclude={"tracks"})
-                for field in locked:
-                    if field in existing_data:
-                        merged_data[field] = existing_data[field]
-                if existing.verification_status == "manual":
-                    merged_data["verification_status"] = "manual"
-                merged_data["manual_override_fields"] = sorted(locked | set(edition.manual_override_fields))
-                edition = MusicReleaseEdition.model_validate({**merged_data, "tracks": edition.tracks})
+                if edition.cover_art is not None:
+                    existing_cover_valid = False
+                    if existing_row["cover_json"]:
+                        try:
+                            existing_cover = MusicCoverArt.model_validate_json(existing_row["cover_json"])
+                            if re.fullmatch(r"[a-f0-9]{64}\.(?:jpg|png)", existing_cover.cover_id):
+                                cpath = self.database.parent / "covers" / existing_cover.cover_id
+                                existing_cover_valid = cpath.is_file() and cpath.stat().st_size > 0
+                        except Exception:
+                            existing_cover_valid = False
+                    if not existing_cover_valid:
+                        db.execute(
+                            "UPDATE releases SET cover_json = ?, updated_at = ? WHERE release_id = ?",
+                            (edition.cover_art.model_dump_json(), time(), edition.release_id),
+                        )
+            else:
+                if existing_row is not None and not manual:
+                    existing = _row_to_release(existing_row, [])
+                    locked = set(existing.manual_override_fields)
+                    merged_data = edition.model_dump(exclude={"tracks"})
+                    existing_data = existing.model_dump(exclude={"tracks"})
+                    for field in locked:
+                        if field in existing_data:
+                            merged_data[field] = existing_data[field]
+                    if existing.verification_status == "manual":
+                        merged_data["verification_status"] = "manual"
+                    merged_data["manual_override_fields"] = sorted(locked | set(edition.manual_override_fields))
+                    edition = MusicReleaseEdition.model_validate({**merged_data, "tracks": edition.tracks})
 
-            db.execute(
-                """INSERT INTO releases
-                   (release_id, album_title, edition_label, album_artist, release_year,
-                    release_date, total_tracks, total_discs, cover_json, match_confidence,
-                    verification_status, manual_override_fields_json, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(release_id) DO UPDATE SET
-                     album_title = excluded.album_title,
-                     edition_label = excluded.edition_label,
-                     album_artist = excluded.album_artist,
-                     release_year = excluded.release_year,
-                     release_date = excluded.release_date,
-                     total_tracks = excluded.total_tracks,
-                     total_discs = excluded.total_discs,
-                     cover_json = excluded.cover_json,
-                     match_confidence = excluded.match_confidence,
-                     verification_status = excluded.verification_status,
-                     manual_override_fields_json = excluded.manual_override_fields_json,
-                     updated_at = excluded.updated_at""",
-                (
-                    edition.release_id,
-                    edition.album_title,
-                    edition.edition_label,
-                    edition.album_artist,
-                    edition.release_year,
-                    edition.release_date,
-                    edition.total_tracks,
-                    edition.total_discs,
-                    edition.cover_art.model_dump_json() if edition.cover_art else None,
-                    edition.match_confidence,
-                    edition.verification_status,
-                    json.dumps(sorted(set(edition.manual_override_fields))),
-                    time(),
-                ),
-            )
+                db.execute(
+                    """INSERT INTO releases
+                       (release_id, album_title, edition_label, album_artist, release_year,
+                        release_date, total_tracks, total_discs, cover_json, match_confidence,
+                        verification_status, manual_override_fields_json, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(release_id) DO UPDATE SET
+                         album_title = excluded.album_title,
+                         edition_label = excluded.edition_label,
+                         album_artist = excluded.album_artist,
+                         release_year = excluded.release_year,
+                         release_date = excluded.release_date,
+                         total_tracks = excluded.total_tracks,
+                         total_discs = excluded.total_discs,
+                         cover_json = excluded.cover_json,
+                         match_confidence = excluded.match_confidence,
+                         verification_status = excluded.verification_status,
+                         manual_override_fields_json = excluded.manual_override_fields_json,
+                         updated_at = excluded.updated_at""",
+                    (
+                        edition.release_id,
+                        edition.album_title,
+                        edition.edition_label,
+                        edition.album_artist,
+                        edition.release_year,
+                        edition.release_date,
+                        edition.total_tracks,
+                        edition.total_discs,
+                        edition.cover_art.model_dump_json() if edition.cover_art else None,
+                        edition.match_confidence,
+                        edition.verification_status,
+                        json.dumps(sorted(set(edition.manual_override_fields))),
+                        time(),
+                    ),
+                )
 
-            if edition.tracks:
-                db.execute("DELETE FROM release_tracks WHERE release_id = ?", (edition.release_id,))
-                for rel_track in edition.tracks:
-                    if rel_track.recording is not None:
-                        if not create_only or not db.execute(
-                            "SELECT 1 FROM recordings WHERE recording_id = ?", (rel_track.recording_id,)
-                        ).fetchone():
-                            self._upsert_recording_in_tx(db, rel_track.recording, manual=manual)
-                    db.execute(
-                        """INSERT INTO release_tracks (release_id, recording_id, disc_number, track_number)
-                           VALUES (?, ?, ?, ?)""",
-                        (edition.release_id, rel_track.recording_id, rel_track.disc_number, rel_track.track_number),
-                    )
+                if edition.tracks:
+                    db.execute("DELETE FROM release_tracks WHERE release_id = ?", (edition.release_id,))
+                    for rel_track in edition.tracks:
+                        if rel_track.recording is not None:
+                            if not create_only or not db.execute(
+                                "SELECT 1 FROM recordings WHERE recording_id = ?", (rel_track.recording_id,)
+                            ).fetchone():
+                                self._upsert_recording_in_tx(db, rel_track.recording, manual=manual)
+                        db.execute(
+                            """INSERT INTO release_tracks (release_id, recording_id, disc_number, track_number)
+                               VALUES (?, ?, ?, ?)""",
+                            (edition.release_id, rel_track.recording_id, rel_track.disc_number, rel_track.track_number),
+                        )
         return self.get_release_edition(edition.release_id)  # type: ignore[return-value]
 
     def get_release_edition(self, release_id: str) -> MusicReleaseEdition | None:

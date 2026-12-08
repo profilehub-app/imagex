@@ -8,6 +8,7 @@ import { findLocalRecordingIdForSong, saveDiscoveredSongOffline } from './musicA
 import { getCatalogAlbum, MusicCatalogApiError } from './musicCatalogApi';
 import { saveSharedAlbum } from './musicApi';
 import { cacheRemoteCoverBlob } from './musicCoverBlobCache';
+import { getCoverBlob } from './musicOfflineDb';
 import { registerMusicSafetyCleanup } from './musicSafetySession';
 
 type DownloadState = 'queued' | 'downloading' | 'saved' | 'failed' | 'cancelled';
@@ -102,6 +103,37 @@ export async function completeAlbum(detail: AlbumDetail, signal?: AbortSignal): 
   return { ...detail, tracks: { items, next_cursor: null } };
 }
 
+const MAX_SERVER_COVER_DATA_URL_BYTES = 2 * 1024 * 1024;
+
+async function blobToCoverDataUrl(blob: Blob | null | undefined): Promise<string | null> {
+  if (!blob || !blob.size || blob.size > MAX_SERVER_COVER_DATA_URL_BYTES) return null;
+  const mime = (blob.type || '').toLowerCase();
+  if (!/^image\/(jpeg|jpg|png|webp)$/.test(mime)) return null;
+  if (typeof FileReader !== 'undefined') {
+    return new Promise((resolve) => {
+      try {
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(blob);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+  try {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let binary = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return `data:${mime};base64,${btoa(binary)}`;
+  } catch {
+    return null;
+  }
+}
+
 async function persistAlbum(detail: AlbumDetail, signal?: AbortSignal): Promise<MusicReleaseEdition | undefined> {
   const id = albumDownloadId(detail.album.ref);
   const store = useMusicStore.getState();
@@ -135,7 +167,30 @@ async function persistAlbum(detail: AlbumDetail, signal?: AbortSignal): Promise<
     tracks,
   };
   if (!tracks.length) return store.releases[id];
-  const shared = await saveSharedAlbum(edition, signal);
+  let coverDataUrl: string | null = null;
+  try {
+    const cachedRecord = await getCoverBlob(`catalog-cover:${id}`);
+    coverDataUrl = await blobToCoverDataUrl(cachedRecord?.blob);
+  } catch {
+    coverDataUrl = null;
+  }
+  const sharedPayload = {
+    ...edition,
+    ...(albumCoverUrl ? { cover_source_url: albumCoverUrl } : {}),
+    ...(coverDataUrl ? { cover_data_url: coverDataUrl } : {}),
+  };
+  let shared: MusicReleaseEdition;
+  try {
+    shared = await saveSharedAlbum(sharedPayload, signal);
+  } catch (error) {
+    // Graceful degradation: if sending cover payload fails (e.g. transient proxy/body error),
+    // retry saving the album metadata cleanly without cover_data_url.
+    if (!coverDataUrl || signal?.aborted) throw error;
+    shared = await saveSharedAlbum(
+      { ...edition, ...(albumCoverUrl ? { cover_source_url: albumCoverUrl } : {}) },
+      signal,
+    );
+  }
   if (shared.release_id !== id || !shared.tracks.length) throw new Error('album_manifest_incomplete');
   signal?.throwIfAborted();
   const enrichedShared: MusicReleaseEdition = {
@@ -153,9 +208,10 @@ async function persistAlbum(detail: AlbumDetail, signal?: AbortSignal): Promise<
 
 export async function saveAlbumMetadata(detail: AlbumDetail): Promise<string | null> {
   const full = await completeAlbum(detail);
-  await persistAlbum(full);
   const id = albumDownloadId(full.album.ref);
-  return cacheCover(full.album.art?.path, id).catch(() => null);
+  const coverKey = await cacheCover(full.album.art?.path, id).catch(() => null);
+  await persistAlbum(full);
+  return coverKey;
 }
 
 async function cacheCover(path: string | null | undefined, id: string, signal?: AbortSignal): Promise<string | null> {
@@ -185,6 +241,7 @@ export function startAlbumDownload(source: AlbumDetail, quality: QualityProfile)
   const id = albumDownloadId(source.album.ref);
   return startCollectionDownload(id, source.tracks.items.map(row => row.song), quality, async signal => {
     const detail = await completeAlbum(source, signal);
+    await cacheCover(detail.album.art?.path ?? source.album.art?.path, id, signal).catch(() => null);
     await persistAlbum(detail, signal);
     return detail.tracks.items.map(row => row.song);
   }, source.album.art?.path, () => id);

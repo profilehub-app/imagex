@@ -12,6 +12,9 @@ import { useAppStore } from '../../../../store/useAppStore';
 import { useMusicPlayerStore } from '../../../../store/useMusicPlayerStore';
 
 export type MusicUiSoundKind = 'heart' | 'follow' | 'bell' | 'save' | 'switch';
+export type MusicContagiousWaveKind = 'love' | 'chime' | 'save' | 'download' | 'error';
+
+const WAVE_COOLDOWN_MS = 240;
 
 export function isMusicMotionDisabled(): boolean {
   if (typeof window === 'undefined') return true;
@@ -47,6 +50,29 @@ export function playMusicUiSound(kind: MusicUiSoundKind, active: boolean): void 
 const slotAnims = new WeakMap<Element, Animation>();
 const widthAnims = new WeakMap<HTMLElement, Animation>();
 const blushTimers = new WeakMap<HTMLElement, { start: number; end: number }>();
+const lastWaveByOrigin = new WeakMap<HTMLElement, { time: number; kind: MusicContagiousWaveKind }>();
+
+const ALL_BLUSH_CLASSES = [
+  'music-blush-love',
+  'music-blush-chime',
+  'music-blush-save',
+  'music-blush-download',
+  'music-blush-error',
+] as const;
+
+const BLUSH_CLASS_BY_KIND: Record<MusicContagiousWaveKind, string> = {
+  love: 'music-blush-love',
+  chime: 'music-blush-chime',
+  save: 'music-blush-save',
+  download: 'music-blush-download',
+  error: 'music-blush-error',
+};
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
 
 function runSlotAnim(slotEl: Element, keyframes: Keyframe[], options: KeyframeAnimationOptions) {
   const prev = slotAnims.get(slotEl);
@@ -186,19 +212,29 @@ function getOrCreateWaveBackdrop(host: HTMLElement): HTMLElement {
 }
 
 /**
- * Emits a wavefront-synced contagious Love or Golden Chime wave across sibling
- * `.music-slot-wrap` controls inside `[data-music-wave-host]` (or the nearest row).
+ * Emits a wavefront-synced contagious wave across sibling `.music-slot-wrap`
+ * controls inside `[data-music-wave-host]` (or the nearest row).
+ * Applies a smooth ~240ms per-origin cooldown to avoid stacking waves in fast
+ * batches while never swallowing a critical transition into `'error'`.
  */
-export function emitContagiousWave(originBtn: HTMLElement | null, kind: 'love' | 'chime' | 'save'): void {
+export function emitContagiousWave(originBtn: HTMLElement | null, kind: MusicContagiousWaveKind): void {
   if (!originBtn || isMusicMotionDisabled()) return;
+  const now = nowMs();
+  const prevWave = lastWaveByOrigin.get(originBtn);
+  if (prevWave && now - prevWave.time < WAVE_COOLDOWN_MS) {
+    const isCriticalErrorTransition = kind === 'error' && prevWave.kind !== 'error';
+    if (!isCriticalErrorTransition) return;
+  }
+  lastWaveByOrigin.set(originBtn, { time: now, kind });
+
   const mySlot = originBtn.closest('.music-slot-wrap') as HTMLElement | null;
   const waveHost = originBtn.closest('[data-music-wave-host]') as HTMLElement | null;
   const row = mySlot?.parentElement;
   const origRect = originBtn.getBoundingClientRect();
   const originCenterX = origRect.left + origRect.width / 2;
   const originCenterY = origRect.top + origRect.height / 2;
-  const waveFrontSpeed = kind === 'love' ? 1.05 : 1.15;
-  const blushClass = kind === 'love' ? 'music-blush-love' : kind === 'save' ? 'music-blush-save' : 'music-blush-chime';
+  const waveFrontSpeed = kind === 'love' ? 1.05 : kind === 'error' ? 1.22 : 1.15;
+  const blushClass = BLUSH_CLASS_BY_KIND[kind];
 
   // Floating micro-hearts anchored directly to the origin button (always above!)
   if (kind === 'love') {
@@ -340,7 +376,7 @@ export function emitContagiousWave(originBtn: HTMLElement | null, kind: 'love' |
     const start = window.setTimeout(() => {
       if (isMusicMotionDisabled()) return;
       targetVisual.style.setProperty('--blush-a', energy.toFixed(2));
-      targetVisual.classList.remove('music-blush-love', 'music-blush-chime', 'music-blush-save');
+      targetVisual.classList.remove(...ALL_BLUSH_CLASSES);
       targetVisual.classList.add(blushClass);
     }, hitDelay);
     const end = window.setTimeout(() => {

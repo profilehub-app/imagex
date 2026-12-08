@@ -190,7 +190,12 @@ export function listReleasesApi(): Promise<{ releases: MusicReleaseEdition[] }> 
   return apiJson('/metadata/releases');
 }
 
-export function saveSharedAlbum(edition: MusicReleaseEdition, signal?: AbortSignal): Promise<MusicReleaseEdition> {
+export type SharedCatalogAlbumPayload = MusicReleaseEdition & {
+  cover_source_url?: string | null;
+  cover_data_url?: string | null;
+};
+
+export function saveSharedAlbum(edition: SharedCatalogAlbumPayload, signal?: AbortSignal): Promise<MusicReleaseEdition> {
   return apiJson('/metadata/library-albums', { method: 'PUT', body: JSON.stringify(edition), signal });
 }
 

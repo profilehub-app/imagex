@@ -491,10 +491,13 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
               {(() => {
                 const isDownloading = Boolean(batch?.active);
                 const isFullyDownloaded = allRows.length > 0 && downloadCandidates.length === 0 && savedCount > 0;
+                const batchStates = Object.values(batch?.states || {});
+                const batchSavedCount = batchStates.filter((st) => st === 'saved').length;
+                const batchFailedCount = batchStates.filter((st) => st === 'failed').length;
                 const hasError = Boolean(
                   !isDownloading &&
                     !isFullyDownloaded &&
-                    (batch?.error || Object.values(batch?.states || {}).some((st) => st === 'failed')),
+                    (batch?.error || batchFailedCount > 0),
                 );
                 const canTriggerDownload = !offlineOnly && downloadCandidates.length > 0;
                 const dlState = isDownloading
@@ -518,6 +521,8 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
                     <MusicDownloadButton
                       state={dlState}
                       progress={dlProgress}
+                      successPulseKey={batchSavedCount}
+                      errorPulseKey={batchFailedCount}
                       iconSize={18}
                       disabled={!isDownloading && !isFullyDownloaded && !canTriggerDownload}
                       aria-label={dlLabel}
