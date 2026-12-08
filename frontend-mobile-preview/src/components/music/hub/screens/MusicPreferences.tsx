@@ -1,3 +1,4 @@
+import { TailscaleRemoteAccessCard } from '../../../settings/TailscaleRemoteAccessCard';
 /**
  * Complete Music Preferences Screen (`screen=preferences` — Phase 9 / U5 — Plan 3 §5.8).
  *
@@ -533,6 +534,8 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
             )}
             {pairingFailed && <p role="status" className="text-sm text-rose-400">{t.connect.pairingCodeUnavailable}</p>}
           </div>
+
+          <TailscaleRemoteAccessCard variant="music" />
 
           <div className="rounded-2xl p-4 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.16))] flex items-center justify-between gap-3">
             <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-2">

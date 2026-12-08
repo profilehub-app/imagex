@@ -54,6 +54,7 @@ import { translations } from '../../i18n/translations';
 import { IconBadge } from '../common/IconBadge';
 import { SafeModeSettingsSection } from '../settings/SafeModeSettingsSection';
 import { NotificationsSettingsSection } from '../settings/NotificationsSettingsSection';
+import { TailscaleRemoteAccessCard } from '../settings/TailscaleRemoteAccessCard';
 import {
   getOpenAnimationClass,
   getSwitchAnimationClass,
@@ -449,6 +450,9 @@ export const SettingsView: React.FC = () => {
 
       {/* Self-Hosted Notifications & Cross-Platform Push */}
       <NotificationsSettingsSection />
+
+      {/* Private Mobile Remote Access (Tailscale HTTPS Serve) */}
+      <TailscaleRemoteAccessCard variant="settings" />
 
       {/* Community & Project Support Card */}
       {(() => {

@@ -182,11 +182,21 @@ def main():
 
     if args.server or not args.url or _is_protocol_launch(args.url):
         local_ips = _get_local_ips()
+        ts_url = None
+        try:
+            from src.server.tailscale_remote_service import get_tailscale_remote_service
+            ts_status = get_tailscale_remote_service(default_port=args.port).reconcile_on_startup(port=args.port)
+            if ts_status.get("serve_active") and ts_status.get("url"):
+                ts_url = ts_status["url"]
+        except Exception:
+            ts_url = None
         print("\n" + "=" * 65)
         print(" IMAGEX Media Suite Server Running")
         print(f" Computador Local: http://localhost:{args.port}")
         for ip in local_ips:
             print(f" iPhone / Wi-Fi:   http://{ip}:{args.port}")
+        if ts_url:
+            print(f" Tailscale HTTPS:  {ts_url}")
         print(f" Default Model:    {args.model}")
         print(f" Mock Tests:       http://localhost:{args.port}/mock/gallery/album-1")
         print("=" * 65 + "\n")

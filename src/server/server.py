@@ -12714,6 +12714,8 @@ _notifications_service = get_notifications_service()
 _notifications_scheduler = NotificationsScheduler(_notifications_service, APP_VERSION)
 app.include_router(create_notifications_router(service=_notifications_service, current_version=APP_VERSION))
 app.include_router(create_desktop_background_router())
+from .tailscale_remote_service import create_tailscale_remote_router
+app.include_router(create_tailscale_remote_router())
 
 
 def _load_creator_folder_map() -> dict[str, str]:
