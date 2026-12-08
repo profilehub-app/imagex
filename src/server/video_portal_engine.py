@@ -2356,7 +2356,7 @@ async def search_video_portal(
         )
         pr = await client.get(pl_url, headers=headers)
         if pr.status_code != 200:
-            return SearchPageResult(source_id=desc.id, category=category)
+            return SearchPageResult(source_id=desc.id, category=category, error=f"http_{pr.status_code}")
         parsed_pls = parse_portal_playlists(pr.text or "", str(pr.url or pl_url), desc)
         pl_items = [
             make_item_entry(
@@ -2372,11 +2372,13 @@ async def search_video_portal(
             for pl in parsed_pls
         ]
         max_page = extract_portal_max_page(pr.text or "", desc)
+        pl_next = encode_search_cursor({"page": page + 1}) if page < max_page and pl_items else None
         return SearchPageResult(
             source_id=desc.id,
             category=category,
             items=pl_items,
-            next_cursor=encode_search_cursor({"page": page + 1}) if page < max_page and pl_items else None,
+            next_cursor=pl_next,
+            has_more=bool(pl_next),
         )
 
     # Default videos search
@@ -2385,20 +2387,22 @@ async def search_video_portal(
         desc.effective_base_url() + "/",
         vid_tmpl.format(query=enc_q_plus, query_path=enc_q_path, page=page, page_zero=p_token),
     )
-    sort_key = str(opts.get("sort") or "").strip().lower()
+    sort_key = str(opts.get("sortBy") or opts.get("sort") or "").strip().lower()
     sort_params = search_cfg.get("sortParams") or {}
     if sort_key and isinstance(sort_params, dict) and sort_key in sort_params:
         vid_url += str(sort_params[sort_key])
 
     vr = await client.get(vid_url, headers=headers)
     if vr.status_code != 200:
-        return SearchPageResult(source_id=desc.id, category=category)
+        return SearchPageResult(source_id=desc.id, category=category, error=f"http_{vr.status_code}")
     cards = parse_portal_video_cards(vr.text or "", str(vr.url or vid_url), desc)
     max_page = extract_portal_max_page(vr.text or "", desc)
     items = [_video_card_to_timeline_item(desc, card) for card in cards]
+    vid_next = encode_search_cursor({"page": page + 1}) if page < max_page and items else None
     return SearchPageResult(
         source_id=desc.id,
         category=category,
         items=items,
-        next_cursor=encode_search_cursor({"page": page + 1}) if page < max_page and items else None,
+        next_cursor=vid_next,
+        has_more=bool(vid_next),
     )

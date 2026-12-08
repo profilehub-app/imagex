@@ -858,6 +858,7 @@ async def omni_search_timeline(req: OmniSearchRequest):
             "count": surviving_count_by_src.get(src_id, 0),
             "hasMore": st["hasMore"],
             "error": None if st["ok_count"] > 0 else st["error"],
+            "partialError": st["error"] if (st["ok_count"] > 0 and st["err_count"] > 0) else None,
         }
         for src_id, st in source_stats.items()
     }

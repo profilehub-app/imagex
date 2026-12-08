@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Compass,
   Film,
@@ -192,7 +193,19 @@ export const TimelineSearchResults: React.FC<TimelineSearchResultsProps> = ({
         if (sid) registerSource(sid);
       }
     }
-    return [...map.values()];
+    const list = [...map.values()];
+    if (!snapshot) return list;
+    const sourcesWithResults = new Set<string>();
+    for (const p of snapshot.profiles) sourcesWithResults.add(profileSourceId(p));
+    for (const item of getDeduplicatedAllItems(snapshot)) sourcesWithResults.add(postSourceId(item));
+    const scorePill = (src: SearchSourceDescriptor): number => {
+      const sid = src.id.toLowerCase();
+      if (sourcesWithResults.has(sid)) return 0;
+      const st = snapshot.sourceStatus?.[sid];
+      if (st && (!st.ok || st.error)) return 2;
+      return 1;
+    };
+    return list.sort((a, b) => scorePill(a) - scorePill(b));
   }, [availableSources, snapshot, isEn]);
 
   const countsBySource = useMemo(() => {
@@ -843,6 +856,20 @@ export const TimelineSearchResults: React.FC<TimelineSearchResultsProps> = ({
             const isFetched = Boolean(snapshot?.fetchedSources.includes(sid));
             const isFetchingThis = Boolean(snapshot?.loadingSources.includes(sid));
             const count = countsBySource.get(sid) || 0;
+            const srcSt = snapshot?.sourceStatus?.[sid];
+            const hasHardError = Boolean(isFetched && count === 0 && srcSt && (!srcSt.ok || srcSt.error));
+            const hasPartialError = Boolean(isFetched && count > 0 && srcSt?.partialError);
+            const pillTitle = !isFetched
+              ? t.sourceUnqueried
+              : hasHardError
+                ? (isEn
+                    ? `Source unavailable (${srcSt?.error || 'error'})`
+                    : `Fonte indisponível (${srcSt?.error || 'erro'})`)
+                : hasPartialError
+                  ? (isEn
+                      ? `Partial results (${srcSt?.partialError})`
+                      : `Resultados parciais (${srcSt?.partialError})`)
+                  : undefined;
             return (
               <button
                 key={sid}
@@ -850,14 +877,17 @@ export const TimelineSearchResults: React.FC<TimelineSearchResultsProps> = ({
                 role="tab"
                 aria-selected={isSelected}
                 data-search-source-pill={sid}
-                title={!isFetched ? t.sourceUnqueried : undefined}
+                data-source-error={hasHardError ? 'true' : undefined}
+                title={pillTitle}
                 onClick={() => onSelectSource(isSelected ? 'all' : sid)}
-                className={`tl-search-pill ${isSelected ? 'is-active' : ''}`}
+                className={`tl-search-pill ${isSelected ? 'is-active' : ''} ${hasHardError ? 'is-error' : ''}`}
               >
                 {renderSourceIcon(sid as TimelineSource, 13)}
                 <span>{sourceDisplayLabel(sid, availableSources, isEn)}</span>
                 {isFetchingThis ? (
                   <Loader2 size={11} className="animate-spin opacity-80" aria-hidden />
+                ) : hasHardError ? (
+                  <AlertTriangle size={11} className="text-amber-400 shrink-0" aria-hidden />
                 ) : (
                   <span className="tl-search-pill-count">
                     {isFetched || count > 0 ? count : '—'}
@@ -1168,8 +1198,20 @@ export const TimelineSearchResults: React.FC<TimelineSearchResultsProps> = ({
         )}
       </div>
 
+      {/* Global Error Notice */}
+      {!isLoadingInitial && snapshot?.globalError && (
+        <div className="tl-feed-notice flex-col text-center" data-feed-state="error" role="alert">
+          <p className="font-semibold text-sm text-[var(--tl-text-primary)]">
+            {isEn ? 'Some search sources could not be reached.' : 'Não foi possível consultar algumas fontes da pesquisa.'}
+          </p>
+          <p className="text-xs text-[var(--tl-text-muted)] mt-1">
+            {isEn ? 'Try searching again or select an individual source above.' : 'Tente pesquisar novamente ou selecione uma fonte individual acima.'}
+          </p>
+        </div>
+      )}
+
       {/* Empty State */}
-      {!isLoadingInitial && (snapshot?.loadingSources.length ?? 0) === 0 && activeCountEmpty && (
+      {!isLoadingInitial && (snapshot?.loadingSources.length ?? 0) === 0 && activeCountEmpty && !snapshot?.globalError && (
         <div className="tl-feed-notice tl-feed-notice--empty" role="status">
           <p className="font-semibold text-sm text-[var(--tl-text-primary)]">
             {canContinueEmptySearch
@@ -1220,7 +1262,7 @@ export const TimelineSearchResults: React.FC<TimelineSearchResultsProps> = ({
                   </span>
                   <span className="min-w-0 flex-1 text-left">
                     <span className="flex items-center gap-1 min-w-0">
-                      <strong className="truncate text-xs font-bold text-[var(--tl-text-primary)]">{c.name}</strong>
+                      <strong title={c.name} className="truncate text-[13px] font-bold text-[var(--tl-text-primary)]">{c.name}</strong>
                       {c.verified && <CheckCircle2 size={13} className="shrink-0 text-sky-400" aria-hidden />}
                       {c.entityKind && (
                         <span
@@ -1237,7 +1279,10 @@ export const TimelineSearchResults: React.FC<TimelineSearchResultsProps> = ({
                         </span>
                       )}
                     </span>
-                    <small className="block truncate text-[11px] text-[var(--tl-text-muted)]">
+                    <small
+                      title={`${c.handle} · ${sourceDisplayLabel(cSite, availableSources, isEn)}`}
+                      className="block truncate text-[11px] text-[var(--tl-text-muted)]"
+                    >
                       {c.handle} · {sourceDisplayLabel(cSite, availableSources, isEn)}
                     </small>
                     {statsLine && (

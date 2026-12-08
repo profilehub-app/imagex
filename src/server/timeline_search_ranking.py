@@ -161,9 +161,42 @@ def score_search_item_relevance(
     return round(lexical_score + tie_breaker, 4)
 
 
+_RELATIVE_TIME_RE = re.compile(
+    r"\b(\d+)\s*(second|sec|minute|min|hour|hr|day|week|month|year|segundo|minuto|hora|dia|semana|meses|mes|mês|ano)s?\b",
+    re.IGNORECASE,
+)
+_EMBEDDED_COMPACT_COUNT_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*([kmb])?\b", re.IGNORECASE)
+
+
+def _parse_relative_timestamp(text: str) -> float:
+    low = text.strip().lower()
+    if not low:
+        return 0.0
+    now = datetime.now().timestamp()
+    if low in {"just now", "today", "agora", "hoje"}:
+        return now
+    if low in {"yesterday", "ontem"}:
+        return now - 86400.0
+    m = _RELATIVE_TIME_RE.search(low)
+    if not m:
+        return 0.0
+    qty = float(m.group(1))
+    unit = m.group(2).lower()
+    unit_sec = {
+        "second": 1.0, "sec": 1.0, "segundo": 1.0,
+        "minute": 60.0, "min": 60.0, "minuto": 60.0,
+        "hour": 3600.0, "hr": 3600.0, "hora": 3600.0,
+        "day": 86400.0, "dia": 86400.0,
+        "week": 604800.0, "semana": 604800.0,
+        "month": 2592000.0, "mes": 2592000.0, "mês": 2592000.0, "meses": 2592000.0,
+        "year": 31536000.0, "ano": 31536000.0,
+    }.get(unit, 0.0)
+    return max(0.0, now - qty * unit_sec) if unit_sec > 0.0 else 0.0
+
+
 def _extract_sort_timestamp(item: dict[str, Any]) -> float:
-    """Parse numeric or ISO-8601 timestamp fields into epoch seconds."""
-    for key in ("publishedAt", "createdAt", "timestamp", "updatedAt"):
+    """Parse numeric, ISO-8601, or relative date/timestamp fields into epoch seconds."""
+    for key in ("publishedAt", "createdAt", "date", "timestamp", "updatedAt"):
         val = item.get(key)
         if val is None or val == "":
             continue
@@ -182,24 +215,31 @@ def _extract_sort_timestamp(item: dict[str, Any]) -> float:
             iso = text[:-1] + "+00:00" if text.endswith("Z") else text
             return datetime.fromisoformat(iso).timestamp()
         except ValueError:
-            continue
+            pass
+        rel_ts = _parse_relative_timestamp(text)
+        if rel_ts > 0.0:
+            return rel_ts
     return 0.0
 
 
 def _parse_numeric_metric(val: Any) -> float:
-    """Parse numeric counts including K/M/B suffixes."""
+    """Parse numeric counts including K/M/B suffixes and labeled/localized strings."""
     if val is None or val == "":
         return 0.0
     if isinstance(val, (int, float)):
         return float(val)
-    text = str(val).strip().replace(",", "")
-    if not text:
+    raw = str(val).strip()
+    if not raw:
         return 0.0
-    m = _COMPACT_COUNT_RE.match(text)
+    # Handle pt-BR/EU decimal comma before suffix (e.g. '1,2M') and thousand separators ('4.500' or '4,500')
+    norm = re.sub(r"(\d),(\d{1,2})\s*([kmb])\b", r"\1.\2\3", raw, flags=re.IGNORECASE)
+    norm = re.sub(r"(?<=\d)[.,](?=\d{3}(?:\D|$))", "", norm)
+    norm = norm.replace(",", "")
+    m = _COMPACT_COUNT_RE.match(norm) or _EMBEDDED_COMPACT_COUNT_RE.search(norm)
     if not m:
         return 0.0
     base = float(m.group(1))
-    suffix = m.group(2).lower()
+    suffix = (m.group(2) or "").lower()
     mult = {"": 1.0, "k": 1_000.0, "m": 1_000_000.0, "b": 1_000_000_000.0}.get(suffix, 1.0)
     return base * mult
 
@@ -263,7 +303,15 @@ def filter_and_rank_search_items(
         )
         kept: list[tuple[float, float, float, int, dict[str, Any]]] = []
         for entry in entries:
-            if drop_zero and entry[0] <= 0.0:
+            item_obj = entry[4]
+            is_catalog_album = (
+                not is_profile
+                and (
+                    str(item_obj.get("type") or "").lower() == "album"
+                    or bool(item_obj.get("needsEnrichment"))
+                )
+            )
+            if drop_zero and entry[0] <= 0.0 and not is_catalog_album:
                 filtered_noise += 1
             else:
                 kept.append(entry)

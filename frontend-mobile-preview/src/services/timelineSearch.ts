@@ -57,9 +57,11 @@ export interface SearchSourceStatus {
   count: number;
   hasMore: boolean;
   error?: string | null;
+  partialError?: string | null;
 }
 
 export interface TimelineSearchSnapshot {
+  globalError?: string | null;
   query: string;
   sections: Record<SearchBucketKey, TimelineCreator[] | TimelinePost[]>;
   profiles: TimelineCreator[];
@@ -416,16 +418,19 @@ function mergeBucket<T>(
   getId: (item: T) => string,
   getSource: (item: T) => string,
   reinterleaveMode: ReinterleaveMode,
+  preserveServerOrder = false,
 ): T[] {
   if (reinterleaveMode === 'incoming-first') {
-    return interleaveBySource(dedupeByIdentity([...incoming, ...existing, ...local], getId), getSource);
+    const merged = dedupeByIdentity([...incoming, ...existing, ...local], getId);
+    return preserveServerOrder ? merged : interleaveBySource(merged, getSource);
   }
   if (reinterleaveMode === 'existing-first') {
-    return interleaveBySource(dedupeByIdentity([...existing, ...incoming, ...local], getId), getSource);
+    const merged = dedupeByIdentity([...existing, ...incoming, ...local], getId);
+    return preserveServerOrder ? merged : interleaveBySource(merged, getSource);
   }
   const seen = new Set(existing.map(getId).filter(Boolean));
   const freshIncoming = dedupeByIdentity([...incoming, ...local], getId).filter(item => !seen.has(getId(item)));
-  return [...existing, ...interleaveBySource(freshIncoming, getSource)];
+  return [...existing, ...(preserveServerOrder ? freshIncoming : interleaveBySource(freshIncoming, getSource))];
 }
 
 export function mergeSearchSnapshot(
@@ -447,6 +452,7 @@ export function mergeSearchSnapshot(
   const reinterleaveMode: ReinterleaveMode = (isInitialLocalOnly || introducesUnseenSource)
     ? (prevFetchedNonXCount === 0 ? 'incoming-first' : 'existing-first')
     : 'append';
+  const preserveServerOrder = !isInitialLocalOnly && Object.keys(incoming.sourceStatus || {}).length > 0;
 
   const fallbackBuckets: Record<Exclude<SearchBucketKey, 'profiles'>, TimelinePost[]> = {
     playlists: [],
@@ -469,6 +475,7 @@ export function mergeSearchSnapshot(
     profileIdentity,
     profileSourceId,
     reinterleaveMode,
+    preserveServerOrder,
   );
   const nextPlaylists = mergeBucket(
     prev.playlists,
@@ -477,6 +484,7 @@ export function mergeSearchSnapshot(
     postIdentity,
     postSourceId,
     reinterleaveMode,
+    preserveServerOrder,
   );
   const nextVideos = mergeBucket(
     prev.videos,
@@ -485,6 +493,7 @@ export function mergeSearchSnapshot(
     postIdentity,
     postSourceId,
     reinterleaveMode,
+    preserveServerOrder,
   );
   const nextShorts = mergeBucket(
     prev.shorts,
@@ -493,6 +502,7 @@ export function mergeSearchSnapshot(
     postIdentity,
     postSourceId,
     reinterleaveMode,
+    preserveServerOrder,
   );
   const nextAlbums = mergeBucket(
     prev.albums,
@@ -501,6 +511,7 @@ export function mergeSearchSnapshot(
     postIdentity,
     postSourceId,
     reinterleaveMode,
+    preserveServerOrder,
   );
   const nextGifs = mergeBucket(
     prev.gifs,
@@ -509,6 +520,7 @@ export function mergeSearchSnapshot(
     postIdentity,
     postSourceId,
     reinterleaveMode,
+    preserveServerOrder,
   );
   const nextPosts = mergeBucket(
     prev.posts,
@@ -517,6 +529,7 @@ export function mergeSearchSnapshot(
     postIdentity,
     postSourceId,
     reinterleaveMode,
+    preserveServerOrder,
   );
 
   const nextCursors: Record<string, SearchCursorState> = { ...prev.cursors };
@@ -535,6 +548,7 @@ export function mergeSearchSnapshot(
       count: Math.max(prevCount, st?.count || 0),
       hasMore: Boolean(st?.hasMore),
       error: st?.error ?? null,
+      partialError: st?.partialError ?? null,
     };
   }
 
@@ -566,6 +580,7 @@ export function mergeSearchSnapshot(
     sourceStatus: nextStatus,
     fetchedSources: [...fetchedSet],
     hasMore: Boolean(hasMoreCursors || incoming.hasMore || liveHasMore),
+    globalError: Object.keys(incoming.sourceStatus || {}).length > 0 ? null : prev.globalError,
   };
 }
 
@@ -1002,11 +1017,13 @@ export function createSearchCoordinator(overrides: Partial<SearchCoordinatorDeps
         snapshot = {
           ...mergeSearchSnapshot(baseSnap, data, undefined, isAll ? knownSources.map(s => s.id) : [normSource], liveAnyMore),
           loadingSources: [],
+          globalError: null,
         };
         notify();
-      } catch {
+      } catch (err) {
         if (!controller.signal.aborted && gen === requestGeneration && snapshot) {
-          snapshot = { ...snapshot, loadingSources: [] };
+          const msg = err instanceof Error ? err.message : 'search_request_failed';
+          snapshot = { ...snapshot, loadingSources: [], globalError: msg || 'search_request_failed' };
           notify();
         }
       }
@@ -1116,13 +1133,13 @@ export function createSearchCoordinator(overrides: Partial<SearchCoordinatorDeps
       };
       notify();
 
-      const cleanOpts = norm !== 'all' ? cleanSearchOptions(options) : undefined;
+      const cleanOpts = cleanSearchOptions(options);
       const fetchList = async () => {
         const results = await Promise.all(
           missing.map(src =>
             deps
               .postOmniSearch(
-                cleanOpts && src === norm
+                cleanOpts && (norm === 'all' || src === norm)
                   ? { query: q, source: src, options: cleanOpts }
                   : { query: q, source: src },
                 controller.signal,
@@ -1191,7 +1208,7 @@ export function createSearchCoordinator(overrides: Partial<SearchCoordinatorDeps
 
       if (!Object.keys(pendingCursors).length && !xTabsToAdvance.length) return snapshot;
 
-      const cleanOpts = normSource !== 'all' ? cleanSearchOptions(options) : undefined;
+      const cleanOpts = cleanSearchOptions(options);
       const tasks: Promise<unknown>[] = [];
       if (Object.keys(pendingCursors).length) {
         tasks.push(

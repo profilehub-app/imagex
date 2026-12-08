@@ -1219,7 +1219,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
       });
     }
     if (query.length >= 2) {
-      const nextOpts = nextSource !== 'all' ? searchOptionsRef.current[nextSource] : undefined;
+      const nextOpts = searchOptionsRef.current[nextSource] || searchOptionsRef.current.all;
       void searchCoordinatorRef.current?.ensureSourceFetched(nextSource, nextOpts);
     }
   }, [query.length, closeThreadView, navDestination, pushNavHistory]);
@@ -1246,7 +1246,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     if (!coord || searchLoadingMore) return;
     setSearchLoadingMore(true);
     try {
-      const activeOpts = source !== 'all' ? searchOptionsRef.current[source] : undefined;
+      const activeOpts = searchOptionsRef.current[source] || searchOptionsRef.current.all;
       await coord.loadMore(source, searchCategory, activeOpts);
     } catch {
       // Aborted pagination cleanup

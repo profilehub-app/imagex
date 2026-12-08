@@ -764,7 +764,11 @@ class YouTubeSearchProvider:
             search_url = f"https://www.youtube.com/results?search_query={quote_plus(query.strip())}"
             if sp:
                 search_url += f"&sp={sp}"
-            resp = await client.get(search_url, headers=headers)
+            yt_headers = {
+                **headers,
+                "Cookie": "SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmVuIAEaBgiA_LyaBg; CONSENT=YES+cb.20230501-17-p0.en+FX+667",
+            }
+            resp = await client.get(search_url, headers=yt_headers)
             if resp.status_code != 200:
                 return SearchPageResult(
                     source_id="youtube",
@@ -773,7 +777,11 @@ class YouTubeSearchProvider:
                 )
             yt_data = _extract_yt_initial_data(resp.text)
             if not yt_data:
-                return SearchPageResult(source_id="youtube", category=category)
+                return SearchPageResult(
+                    source_id="youtube",
+                    category=category,
+                    error="youtube_no_initial_data",
+                )
             profiles, items, next_tok, api_key, client_version = parse_youtube_search_payload(
                 yt_data, query, category, raw_html=resp.text
             )
@@ -1226,6 +1234,18 @@ class PortalTubeSearchProvider:
                         if _has_ph_next_page(t_ch, int(ch_page)):
                             next_ch = int(ch_page) + 1
 
+                had_success = False
+                last_err: str | None = None
+                for _r in resps:
+                    if isinstance(_r, Exception):
+                        last_err = str(_r) or "request_failed"
+                    elif getattr(_r, "status_code", 0) == 200:
+                        if "leastFactor" in (getattr(_r, "text", "") or ""):
+                            last_err = "js_challenge"
+                        else:
+                            had_success = True
+                    else:
+                        last_err = f"http_{getattr(_r, 'status_code', 0)}"
                 has_more = bool(next_ps or next_ch)
                 next_cursor = encode_search_cursor({"ps_page": next_ps, "ch_page": next_ch}) if has_more else None
                 return SearchPageResult(
@@ -1234,6 +1254,7 @@ class PortalTubeSearchProvider:
                     profiles=profiles,
                     next_cursor=next_cursor,
                     has_more=has_more,
+                    error=(None if (had_success or profiles) else (last_err or "profiles_unavailable")),
                 )
 
             page = int(cursor_data.get("page") or 1)
@@ -1661,7 +1682,7 @@ class PortalStateSearchProvider:
                 from .timeline_directory import search_adapted_directory_profiles
 
                 result = await search_adapted_directory_profiles(client, self.capabilities.source_id, url, query, cursor)
-                if result is not None:
+                if result is not None and (result.profiles or cursor):
                     return result
             resp = await client.get(url)
             if resp.status_code != 200:

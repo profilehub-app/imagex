@@ -2045,8 +2045,9 @@ button.tl-x-metric-pill:active { transform: scale(0.95); }
   border: 1px solid var(--tl-border);
   background: var(--tl-surface-elevated);
   color: var(--tl-text-secondary);
-  padding: 6px 11px;
-  font-size: 0.74rem;
+  min-height: 34px;
+  padding: 6px 12px;
+  font-size: 0.75rem;
   font-weight: 600;
   white-space: nowrap;
   transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
@@ -2056,11 +2057,21 @@ button.tl-x-metric-pill:active { transform: scale(0.95); }
   background: var(--tl-surface-hover);
   color: var(--tl-text-primary);
 }
+.tl-search-pill:focus-visible,
+.tl-search-cat-tab:focus-visible,
+.tl-search-profile-card:focus-visible {
+  outline: 2px solid var(--tl-accent);
+  outline-offset: 2px;
+}
 .tl-search-pill.is-active,
 .tl-search-cat-tab.is-active {
   border-color: var(--tl-accent-border);
   background: var(--tl-accent-soft);
   color: var(--tl-text-primary);
+}
+.tl-search-pill.is-error {
+  border-color: rgba(245, 158, 11, 0.35);
+  color: var(--tl-text-muted);
 }
 .tl-search-pill-count,
 .tl-search-cat-count {
@@ -2090,8 +2101,8 @@ button.tl-x-metric-pill:active { transform: scale(0.95); }
 }
 .tl-search-profiles-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 10px;
 }
 .tl-search-profile-card {
   display: flex;
