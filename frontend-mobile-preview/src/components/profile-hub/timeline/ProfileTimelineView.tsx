@@ -3113,7 +3113,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
           />
         </>)}
       </div>);})}
-      <div hidden={!!watchSession || !!creatorEntry || !!activeThreadView || !!activeGallery} className={`tl-feed-surface flex-1 min-h-0 flex flex-col ${isMobileOnly || selectedCreator ? 'space-y-4' : 'lg:overflow-hidden'}`}
+      <div hidden={!!watchSession || !!creatorEntry || !!activeThreadView || !!activeGallery} className={`tl-feed-surface flex-1 min-h-0 ${watchSession || creatorEntry || activeThreadView || activeGallery ? 'hidden' : 'flex flex-col'} ${isMobileOnly || selectedCreator ? 'space-y-4' : 'lg:overflow-hidden'}`}
         data-wide-feed={!selectedCreator || mediaGrid || undefined}>
       {pullRefreshState.active && pullRefreshState.pullPx > 8 && (
         <div

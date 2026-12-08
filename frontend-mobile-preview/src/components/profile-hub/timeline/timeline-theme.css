@@ -56,6 +56,10 @@
   width: 100%;
   max-width: none;
 }
+.tl-feed-surface[hidden] {
+  display: none !important;
+}
+
 .tl-feed-surface > :is(.tl-workspace-header, .tl-source-bar, .tl-mode-bar, .tl-source-links, .tl-live-profile, .tl-feed-layout, .tl-stories-section) {
   width: min(100%, var(--tl-feed-width));
   margin-inline: auto;
