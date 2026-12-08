@@ -37,6 +37,7 @@ export type PlaybackErrorCode =
   | 'stream_unavailable';
 
 export interface AttachableVideoElement {
+  canPlayType?: (type: string) => string;
   src: string;
   paused: boolean;
   ended?: boolean;
@@ -1826,8 +1827,28 @@ function attachHlsTransport(
     });
   }
 
+  let triedNativeFallback = false;
   hls.on(HlsClass.Events.ERROR, (_evt, data) => {
     if (data?.fatal && isActiveHlsInstance() && isRestoreOrPlayActive()) {
+      const canPlayNativeHls =
+        typeof video.canPlayType === 'function' &&
+        video.canPlayType('application/vnd.apple.mpegurl') !== '';
+      if (!triedNativeFallback && canPlayNativeHls) {
+        triedNativeFallback = true;
+        if (options.ignoringMediaEventsRef) options.ignoringMediaEventsRef.current = true;
+        try {
+          hls.destroy();
+        } catch {
+          // ignore
+        } finally {
+          if (options.ignoringMediaEventsRef) options.ignoringMediaEventsRef.current = false;
+        }
+        if (options.hlsRef.current === hls) {
+          options.hlsRef.current = null;
+        }
+        void attachNativeTransport(runtime, chosenStream, handleFailure, playWithErrorHandling);
+        return;
+      }
       void handleFailure(chosenStream, { hlsDiagnostic: data });
     }
   });
@@ -1854,8 +1875,12 @@ async function attachNativeTransport(
   applyInlineVideoAttrs(video, playbackIntentRef.current.isMuted);
   if (ignoringMediaEventsRef) ignoringMediaEventsRef.current = true;
   try {
+    video.preload = 'auto';
     applyPlaybackRateToVideo(video, playbackIntentRef.current.playbackRate);
     video.src = chosenStream;
+    if (typeof video.load === 'function') {
+      video.load();
+    }
     applyPlaybackRateToVideo(video, playbackIntentRef.current.playbackRate);
   } finally {
     if (ignoringMediaEventsRef) ignoringMediaEventsRef.current = false;
@@ -2015,7 +2040,14 @@ export async function runStreamAttachWithGeneration(
     video.volume = clampVolume(playbackIntentRef.current.volume, 1);
   }
 
-  if (useHls && hlsSupported && HlsClass) {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const isIosWebKit =
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (typeof navigator !== 'undefined' && navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+  const supportsNativeHls =
+    typeof video.canPlayType === 'function' &&
+    video.canPlayType('application/vnd.apple.mpegurl') !== '';
+  if (useHls && hlsSupported && HlsClass && !(isIosWebKit && supportsNativeHls)) {
     return attachHlsTransport(runtime, chosenStream, HlsClass, handleFailure, playWithErrorHandling);
   }
 

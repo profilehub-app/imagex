@@ -37,6 +37,15 @@ export function profileShortcutIdentity(value: unknown) {
   const url = new URL(safe);
   return `${url.origin}${url.pathname.replace(/\/+$/, '')}${url.search}`;
 }
+export function profileShortcutMatchKey(value: unknown) {
+  const safe = safeUrl(value);
+  if (!safe || safe.startsWith('demo:')) return safe;
+  const url = new URL(safe);
+  const normHost = url.hostname.toLowerCase().replace(/^(?:www|m|mobile|pt|br|es|fr|de)\./, '');
+  const portPart = url.port ? `:${url.port}` : '';
+  const normPath = url.pathname.replace(/\/+$/, '').toLowerCase();
+  return `${url.protocol}//${normHost}${portPart}${normPath}`;
+}
 export const shortcutKey = (kind: ProfileShortcut['kind'], url: string) => `${kind}|${(kind === 'profile' ? profileShortcutIdentity(url) : safeUrl(url)) ?? ''}`;
 function read(key: string, limit: number): { items: ProfileShortcut[]; ok: boolean } {
   try {

@@ -3307,6 +3307,14 @@ async def _re_resolve_video_stream_impl(target_page: str, target_height: Optiona
     return fresh_url, info
 
 
+
+def _is_hls_url(u: str) -> bool:
+    if not u:
+        return False
+    low = u.lower()
+    return ".m3u8" in low or "/hls_variant/" in low or "/hls_playlist/" in low or "format=hls" in low
+
+
 @app.api_route("/api/proxy-video-stream", methods=["GET", "HEAD", "OPTIONS"])
 async def proxy_video_stream(
     request: Request,
@@ -3421,7 +3429,7 @@ async def proxy_video_stream(
     upstream_headers = _get_video_download_headers(url, referer)
     upstream_headers["Accept"] = "*/*"
     range_header = request.headers.get("range")
-    if range_header:
+    if range_header and not _is_hls_url(url):
         upstream_headers["Range"] = range_header
 
     # Use read=None so slow connections and paused video scrubbers do not disconnect prematurely
@@ -3429,7 +3437,7 @@ async def proxy_video_stream(
     upstream_resp = None
     try:
         is_head = request.method == "HEAD"
-        if is_head and "Range" not in upstream_headers:
+        if is_head and not _is_hls_url(url) and "Range" not in upstream_headers:
             upstream_headers["Range"] = "bytes=0-0"
 
         max_connect_attempts = 2
@@ -3682,17 +3690,17 @@ async def proxy_video_stream(
                     ls = l.strip()
                     if ls and not ls.startswith("#"):
                         abs_u = urljoin(url, ls)
-                        q_u = urllib.parse.quote(abs_u)
+                        q_u = urllib.parse.quote(abs_u, safe="")
                         p_line = f"/api/proxy-video-stream?url={q_u}"
                         if referer:
-                            p_line += f"&referer={urllib.parse.quote(referer)}"
+                            p_line += f"&referer={urllib.parse.quote(referer, safe='')}"
                         rewritten.append(p_line)
                     elif 'URI=' in ls:
                         def _rep(m):
                             abs_u = urljoin(url, m.group(1))
-                            p = f'/api/proxy-video-stream?url={urllib.parse.quote(abs_u)}'
+                            p = f'/api/proxy-video-stream?url={urllib.parse.quote(abs_u, safe="")}'
                             if referer:
-                                p += f'&referer={urllib.parse.quote(referer)}'
+                                p += f'&referer={urllib.parse.quote(referer, safe="")}'
                             return f'URI="{p}"'
                         rewritten.append(re.sub(r'URI=["\']([^"\']+)["\']', _rep, ls))
                     else:
@@ -3700,6 +3708,7 @@ async def proxy_video_stream(
                 final_bytes = "\n".join(rewritten).encode("utf-8")
                 res_headers["content-length"] = str(len(final_bytes))
                 res_headers.pop("content-range", None)
+                res_headers.pop("accept-ranges", None)
                 return Response(content=final_bytes, status_code=200, headers=res_headers)
 
         final_status = upstream_resp.status_code
@@ -3912,8 +3921,18 @@ async def get_video_stream_qualities(
     # Hls.js in the browser inspects the master playlist levels directly.
     is_hls_input = _is_hls_url(clean_url) or _is_hls_url(referer)
     if is_hls_input and (not target_page or _is_hls_url(target_page)):
+        hls_source = clean_url if _is_hls_url(clean_url) else referer
+        proxied_master = (
+            f"/api/proxy-video-stream?url={urllib.parse.quote(hls_source, safe='')}"
+            + (f"&referer={urllib.parse.quote(referer, safe='')}" if referer and referer != hls_source else "")
+        ) if hls_source else ""
         return Response(
-            content=json.dumps({"is_hls": True, "qualities": [], "current_height": None}),
+            content=json.dumps({
+                "is_hls": True,
+                "master_hls_url": proxied_master,
+                "qualities": [],
+                "current_height": None,
+            }),
             media_type="application/json",
             headers=cors_headers,
         )

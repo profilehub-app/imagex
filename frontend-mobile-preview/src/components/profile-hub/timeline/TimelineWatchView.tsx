@@ -15,7 +15,7 @@ import {
 import {useProfileTimelineStore} from '../../../store/useProfileTimelineStore';
 import {useProfileHubLibraryStore} from '../../../store/useProfileHubLibraryStore';
 import {canonicalLibraryMediaKey, normalizeTimelinePostToLibraryItem} from '../../../services/profileHubLibraryModel';
-import {profileShortcutIdentity, useProfileDirectoryLibraryStore} from '../../../store/useProfileDirectoryLibraryStore';
+import {profileShortcutIdentity, profileShortcutMatchKey, useProfileDirectoryLibraryStore} from '../../../store/useProfileDirectoryLibraryStore';
 import {useMiniPlayerStore} from '../../../store/useMiniPlayerStore';
 import {usePersistentPlayerStore} from '../../../store/usePersistentPlayerStore';
 import {runViewTransitionSafe} from '../../video-player/engine/playerMotion';
@@ -420,7 +420,15 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
     .filter(item => item.kind === 'profile')
     .map(item => profileShortcutIdentity(item.url))
     .filter((id): id is string => Boolean(id));
-  const isFollowing = !!creatorIdentity && followedProfileIdentities.includes(creatorIdentity);
+  const followedProfileMatchKeys = favorites
+    .filter(item => item.kind === 'profile')
+    .map(item => profileShortcutMatchKey(item.url))
+    .filter((id): id is string => Boolean(id));
+  const creatorMatchKey = profileShortcutMatchKey(creatorUrl || knownCreator?.profileUrl || '');
+  const isFollowing = Boolean(
+    (creatorMatchKey && followedProfileMatchKeys.includes(creatorMatchKey)) ||
+    (knownCreator?.profileUrl && followedProfileMatchKeys.includes(profileShortcutMatchKey(knownCreator.profileUrl) || ''))
+  );
   const followTarget = buildWatchFollowTarget({
     creatorUrl,
     creatorName,

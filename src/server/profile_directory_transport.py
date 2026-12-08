@@ -7,7 +7,7 @@ import socket
 import ssl
 import time
 import zlib
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import certifi
 import httpcore
@@ -160,7 +160,7 @@ class PublicNetworkBackend(httpcore.AsyncNetworkBackend):
             try:
                 # Connecting to the numeric address prevents a second DNS lookup
                 # from changing the destination after validation (DNS rebinding).
-                connect_timeout = min(timeout, 2.0) if timeout is not None else 2.0
+                connect_timeout = min(timeout, 6.0) if timeout is not None else 6.0
                 stream = await self.backend.connect_tcp(address, port, connect_timeout, local_address, socket_options)
                 _clear_ip_failed(address, port)
                 return _TrackingAsyncStream(stream, address, port)
@@ -180,7 +180,7 @@ def directory_pool(*, ssl_context: ssl.SSLContext | None = None):
     return httpcore.AsyncConnectionPool(
         ssl_context=ssl_context if ssl_context is not None else _default_public_ssl_context(),
         network_backend=PublicNetworkBackend(),
-        max_connections=2, max_keepalive_connections=0, retries=0,
+        max_connections=6, max_keepalive_connections=4, retries=0,
     )
 
 
@@ -254,8 +254,15 @@ async def _fetch_public_httpx_listing(adapter: DirectoryAdapter, url: str, *, ki
     challenges_solved = 0
     try:
         async with asyncio.timeout(REQUEST_TIMEOUT):
+            age_cookies = {
+                'age_verified': '1',
+                'accessAgeDisclaimerPH': '1',
+                'ageverif_accepted': 'T',
+                'disclaimer_accepted': '1',
+                'over18': '1',
+            }
             async with httpx.AsyncClient(transport=PublicHTTPSHttpxTransport(),
-                    timeout=REQUEST_TIMEOUT, follow_redirects=False, headers=headers) as client:
+                    timeout=REQUEST_TIMEOUT, follow_redirects=False, headers=headers, cookies=age_cookies) as client:
                 for attempt in range(MAX_REDIRECTS + 1):
                     safety.assert_url_allowed(url, allow_safe_asset_rescue=True)
                     if url in seen:
@@ -291,14 +298,15 @@ async def _fetch_public_httpx_listing(adapter: DirectoryAdapter, url: str, *, ki
                         if not html:
                             raise DirectoryFetchError('directory_upstream_error')
                         safety.assert_html_allowed(url, html, headers=dict(response.headers))
-                        if 'leastFactor' in html:
+                        if 'leastFactor' in html or ('go()' in html and 'document.cookie' in html):
                             if challenges_solved >= MAX_CHALLENGE_ATTEMPTS or attempt >= MAX_REDIRECTS:
                                 raise DirectoryFetchError('directory_upstream_error')
                             solved = await asyncio.to_thread(solve_js_challenge, html)
                             if not solved:
                                 raise DirectoryFetchError('directory_upstream_error')
+                            target_domain = (urlsplit(url).hostname or '').strip()
                             for name, value in solved.items():
-                                client.cookies.set(name, value)
+                                client.cookies.set(name, value, domain=target_domain)
                             challenges_solved += 1
                             seen.discard(url)
                             continue

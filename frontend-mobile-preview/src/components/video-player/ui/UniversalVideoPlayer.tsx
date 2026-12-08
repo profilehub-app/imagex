@@ -632,6 +632,7 @@ export const UniversalVideoPlayer = forwardRef<
         poster={posterUrl || source?.posterUrl || source?.thumbnailUrl}
         className="uvp-video-el"
         playsInline
+        disableRemotePlayback
       />
 
       {/* Gesture Feedback & Buffering Overlay */}

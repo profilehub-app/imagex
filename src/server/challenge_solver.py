@@ -141,6 +141,21 @@ class HeadlessChromePhantomWrapper:
             if cookies:
                 logger.info(f"[JS Challenge] Solved challenge cookie via runtime: {list(cookies.keys())}")
                 _apply_cookies_to_extractor(self.extractor, cookies, url=url)
+                # Fast path: refetch page with solved cookies instead of launching headless Chrome/Playwright
+                try:
+                    import httpx
+                    cookie_header = "; ".join(f"{k}={v}" for k, v in cookies.items())
+                    req_headers = dict(headers or {})
+                    existing_cookie = req_headers.pop("cookie", "") or req_headers.pop("Cookie", "")
+                    req_headers["Cookie"] = f"{existing_cookie}; {cookie_header}".strip("; ")
+                    req_headers.setdefault("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                    with httpx.Client(timeout=8.0, follow_redirects=True) as fast_client:
+                        fast_resp = fast_client.get(url, headers=req_headers)
+                        if fast_resp.status_code == 200 and fast_resp.text and not _is_challenge_html(fast_resp.text):
+                            logger.info(f"[JS Challenge] Fast runtime refetch succeeded for {url}")
+                            return fast_resp.text, str(fast_resp.url or url)
+                except Exception as fast_exc:
+                    logger.warning(f"[JS Challenge] Fast runtime refetch failed, falling back to browser: {fast_exc}")
 
         if self.browser_exe:
             temp_profile = tempfile.mkdtemp(prefix="js_chrome_")

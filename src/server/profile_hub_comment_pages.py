@@ -422,7 +422,8 @@ async def _html_initial(url,parent,sort=None):
                 if structured_records is None:raise ValueError('comments_not_confirmed')
                 records=structured_records
             elif not block_count:
-                if total!=0:raise ValueError('comments_not_confirmed')
+                if total is not None and total > 0:
+                    raise ValueError('comments_not_confirmed')
                 records=[]
             else:
                 # Removed comments remain source-provided tombstones; no removed/private

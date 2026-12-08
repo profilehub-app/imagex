@@ -1,3 +1,6 @@
+import logging
+
+logger = logging.getLogger(__name__)
 """Bounded, read-only source video details/recommendations. No app startup."""
 import asyncio
 from dataclasses import dataclass
@@ -109,6 +112,7 @@ async def _read_watch_data(url):
         raise
     except (TimeoutError,httpx.TimeoutException) as exc:raise HTTPException(504,detail={'code':'watch_timeout'}) from exc
     except Exception as exc:
+        logger.warning("watch_data_failed url=%s err=%r", safe, exc)
         if getattr(exc,'status',None)==504:
             raise HTTPException(504,detail={'code':'watch_timeout'}) from exc
         raise HTTPException(502,detail={'code':'watch_source_unavailable'}) from exc
