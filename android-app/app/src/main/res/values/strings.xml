@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">IMAGEX</string>
+    <string name="server_url_dialog_title">Server Configuration</string>
+    <string name="server_url_dialog_message">Enter your IMAGEX desktop server address (e.g., http://192.168.50.109:8100 or Cloudflare Tunnel URL):</string>
+    <string name="server_url_hint">http://192.168.50.109:8100</string>
+    <string name="btn_connect">Connect</string>
+    <string name="btn_change_server">Change Server</string>
+    <string name="btn_retry">Retry</string>
+    <string name="btn_cancel">Cancel</string>
+    <string name="btn_reset">Reset</string>
+    <string name="btn_settings">Server</string>
+    <string name="quick_wifi">Local PC (192.168.50.109)</string>
+    <string name="quick_emulator">Emulator (10.0.2.2)</string>
+    <string name="try_emulator">Try 10.0.2.2:8100</string>
+    <string name="try_wifi">Try 192.168.50.109:8100</string>
+    <string name="connection_error_title">Connection Failed</string>
+    <string name="connection_error_message">Unable to connect to the server at %1$s. Ensure the server is running on your PC and both devices are on the same network.</string>
+    <string name="connecting_to">Connecting to %1$s…</string>
+</resources>
