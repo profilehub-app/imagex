@@ -71,3 +71,53 @@ def test_loopback_audio_and_safe_mode(tmp_path):
     assert client.get("/api/music/catalog").status_code == 403
     assert client.post("/api/music/tracks", headers=upload, content=wav).status_code == 403
     assert client.post("/api/music/playlists", headers=upload, json=playlist_payload).status_code == 403
+
+
+def test_desktop_pairing_toggle_gates_second_client_without_enabling_by_default(tmp_path, monkeypatch):
+    monkeypatch.delenv("IMAGEX_MUSIC_LAN_TOKEN", raising=False)
+    app = FastAPI()
+    app.include_router(create_music_router(tmp_path, None, lambda: False, desktop_host=True))
+    base_url = "http://127.0.0.1"
+    settings = "/api/music/lan/access"
+    releases = "/api/music/metadata/releases"
+    with TestClient(app, base_url=base_url, client=("127.0.0.1", 51000)) as desktop:
+        with TestClient(app, base_url=base_url, client=("127.0.0.2", 51001)) as guest:
+            assert guest.get(releases).status_code == 200
+            assert desktop.put(settings, headers={"Origin": base_url}, json={"requires_pairing": True}).status_code == 200
+            assert guest.get(releases).status_code == 401
+            assert desktop.get(releases).status_code == 200
+            assert desktop.put(settings, headers={"Origin": base_url}, json={"requires_pairing": False}).status_code == 200
+            assert guest.get(releases).status_code == 200
+
+
+@pytest.mark.parametrize("approved_redirect", [True, False])
+def test_cover_recovery_checks_redirect_destination_before_fetch(tmp_path, monkeypatch, approved_redirect):
+    from io import BytesIO
+
+    import httpx
+    from PIL import Image
+
+    cover_id = "a" * 64 + ".png"
+    source = "https://coverartarchive.org/original"
+    target = "/asset" if approved_redirect else "https://unapproved.example/asset"
+    monkeypatch.setattr(MusicLibrary, "find_cover_source_url", lambda self, key: source)
+    encoded = BytesIO()
+    Image.new("RGB", (600, 600), "navy").save(encoded, format="PNG")
+    requests = []
+
+    def serve_cover(request):
+        requests.append(str(request.url))
+        if request.url.path == "/original":
+            return httpx.Response(302, headers={"Location": target})
+        return httpx.Response(200, content=encoded.getvalue())
+
+    client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(serve_cover), **kw))
+    app = FastAPI()
+    app.include_router(create_music_router(tmp_path, None, lambda: False, desktop_host=True))
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 51000)) as desktop:
+        result = desktop.get(f"/api/music/metadata/covers/{cover_id}")
+
+    assert result.status_code == (200 if approved_redirect else 404)
+    assert requests == ([source, "https://coverartarchive.org/asset"] if approved_redirect else [source])
+    assert (tmp_path / "covers" / cover_id).is_file() == approved_redirect
