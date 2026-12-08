@@ -1,6 +1,6 @@
-# ⚡ IMAGEX v6.2.0
+# ⚡ IMAGEX v6.2.1 (em desenvolvimento)
 
-![Version](https://img.shields.io/badge/version-v6.2.0-6366f1?style=for-the-badge) ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20iOS%20%26%20Android%20LAN-0ea5e9?style=for-the-badge) ![Installer](https://img.shields.io/badge/installer-IMAGEX--Setup--6.2.0.exe-10b981?style=for-the-badge)
+![Version](https://img.shields.io/badge/version-v6.2.1--dev-6366f1?style=for-the-badge) ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20iOS%20%26%20Android%20LAN-0ea5e9?style=for-the-badge) ![Installer](https://img.shields.io/badge/installer-IMAGEX--Setup--6.2.0.exe-10b981?style=for-the-badge)
 
 **Your entire media world, unified in one lightning-fast, local-first app.** **IMAGEX v6.1.0** brings together a completely redesigned **Unified Timeline & Profile Hub** (with on-device `For You` personalization, instant BM25 search, and tactile 3D *Híbrida Viva* motion), a complete **Music Hub**, **Smart Shorts** climax detection, and a seamless **Windows + iPhone/Android Wi-Fi** experience — 100% private, ad-free, and with zero subscriptions.
 
