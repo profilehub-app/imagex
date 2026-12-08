@@ -948,6 +948,28 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
   --music-relief-wall: rgba(2, 44, 34, 0.88);
 }
 
+.music-btn-shell.is-download-error {
+  background: rgba(244, 63, 94, 0.16);
+  border-color: rgba(251, 113, 133, 0.72);
+  color: #fb7185;
+  --music-relief-rim: rgba(136, 19, 55, 0.72);
+  --music-relief-wall: rgba(76, 5, 25, 0.85);
+}
+
+.music-dl-progress-ring {
+  position: absolute;
+  inset: -1px;
+  width: calc(100% + 2px);
+  height: calc(100% + 2px);
+  pointer-events: none;
+  transform: rotate(-90deg);
+  z-index: 3;
+}
+
+.music-dl-progress-ring circle {
+  transition: stroke-dashoffset 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 .music-btn-shell.is-primary {
   --music-relief-rim: color-mix(in srgb, var(--tl-accent, #38bdf8) 54%, #020617 46%);
   --music-relief-wall: color-mix(in srgb, var(--tl-accent, #38bdf8) 62%, #020617 38%);
@@ -1194,6 +1216,57 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
   animation: music-float-heart 680ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+.music-halo-ring.is-download {
+  border-color: rgba(52, 211, 153, 0.75);
+}
+
+@keyframes music-dl-spark-rise {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0) scale(0.45) rotate(0deg);
+  }
+  28% {
+    opacity: 0.92;
+    transform: translate(var(--sx1, -10px), var(--sy1, -11px)) scale(0.95) rotate(var(--sr, -14deg));
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--sx2, -17px), var(--sy2, -23px)) scale(0.5) rotate(var(--sr, -14deg));
+  }
+}
+
+.music-dl-spark {
+  position: absolute;
+  pointer-events: none;
+  font-size: 9px;
+  line-height: 1;
+  color: #34d399;
+  text-shadow: 0 0 6px rgba(52, 211, 153, 0.55);
+  z-index: 40;
+  animation: music-dl-spark-rise 540ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes music-dl-pop {
+  0% { transform: scale(0.84); }
+  55% { transform: scale(1.12); }
+  100% { transform: scale(1); }
+}
+
+.music-dl-pop {
+  animation: music-dl-pop 320ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+@keyframes music-dl-shake {
+  0%, 100% { transform: translateX(0); }
+  22% { transform: translateX(-3px); }
+  50% { transform: translateX(3px); }
+  78% { transform: translateX(-2px); }
+}
+
+.music-dl-shake {
+  animation: music-dl-shake 280ms ease-in-out both;
+}
+
 :is(.music-btn-shell, .music-tier1, .music-action-menu-face).music-blush-love {
   box-shadow:
     inset 0 1.5px 0 rgba(255, 255, 255, 0.22),
@@ -1222,7 +1295,7 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
 }
 
 /* The outer button keeps its layout and pointer target in either motion mode. */
-[data-music-motion='off'] :is(.music-tier1, .music-btn-shell, .music-btn-icon-upright, .music-fx-layer, .music-morph-layer, .music-action-spinner, .music-switch-thumb, .music-screen-enter, .music-sort-popover[popover], .music-sheet-panel, .music-eq-bar, .heart-pop) {
+[data-music-motion='off'] :is(.music-tier1, .music-btn-shell, .music-btn-icon-upright, .music-fx-layer, .music-morph-layer, .music-action-spinner, .music-switch-thumb, .music-screen-enter, .music-sort-popover[popover], .music-sheet-panel, .music-eq-bar, .heart-pop, .music-dl-pop, .music-dl-shake) {
   animation: none !important;
   transition: none !important;
 }
@@ -1237,12 +1310,12 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
   transition: none !important;
 }
 
-[data-music-motion='off'] :is(.music-aura-wave, .music-halo-ring, .music-mini-heart) {
+[data-music-motion='off'] :is(.music-aura-wave, .music-halo-ring, .music-mini-heart, .music-dl-spark) {
   visibility: hidden;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :is(.music-tier1, .music-btn-shell, .music-btn-icon-upright, .music-fx-layer, .music-morph-layer, .music-action-spinner, .music-switch-thumb, .music-halo-ring, .music-mini-heart) {
+  :is(.music-tier1, .music-btn-shell, .music-btn-icon-upright, .music-fx-layer, .music-morph-layer, .music-action-spinner, .music-switch-thumb, .music-halo-ring, .music-mini-heart, .music-dl-spark, .music-dl-pop, .music-dl-shake) {
     animation: none !important;
     transition: none !important;
   }
@@ -1257,7 +1330,17 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
     transition: none !important;
   }
 
-  :is(.music-aura-wave, .music-halo-ring, .music-mini-heart) {
+  :is(.music-aura-wave, .music-halo-ring, .music-mini-heart, .music-dl-spark) {
     visibility: hidden;
+  }
+}
+
+[data-music-motion='off'] .music-dl-progress-ring circle {
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .music-dl-progress-ring circle {
+    transition: none !important;
   }
 }

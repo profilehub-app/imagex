@@ -351,3 +351,60 @@ export function emitContagiousWave(originBtn: HTMLElement | null, kind: 'love' |
     blushTimers.set(targetVisual, { start, end });
   });
 }
+
+/**
+ * Spawns 2 subtle emerald sparks and a soft halo ring when a download
+ * genuinely completes (never on click, error, or initial hydration).
+ */
+export function spawnDownloadSparks(originBtn: HTMLElement | null): void {
+  if (!originBtn || isMusicMotionDisabled()) return;
+  const host = (originBtn.querySelector('.music-btn-shell') as HTMLElement | null) || originBtn;
+  const ring = document.createElement('span');
+  ring.className = 'music-halo-ring is-download';
+  ring.setAttribute('aria-hidden', 'true');
+  host.appendChild(ring);
+  window.setTimeout(() => ring.remove(), 480);
+
+  // Exactly 2 subtle sparks rising diagonally from the upper corners
+  [
+    { x1: -10, y1: -11, x2: -17, y2: -23, r: -14, d: 0 },
+    { x1: 10, y1: -12, x2: 18, y2: -24, r: 16, d: 55 },
+  ].forEach((sp) => {
+    const el = document.createElement('span');
+    el.className = 'music-dl-spark';
+    el.setAttribute('aria-hidden', 'true');
+    el.textContent = '✦';
+    el.style.left = '50%';
+    el.style.top = '50%';
+    el.style.marginLeft = '-4px';
+    el.style.marginTop = '-5px';
+    el.style.setProperty('--sx1', `${sp.x1}px`);
+    el.style.setProperty('--sy1', `${sp.y1}px`);
+    el.style.setProperty('--sx2', `${sp.x2}px`);
+    el.style.setProperty('--sy2', `${sp.y2}px`);
+    el.style.setProperty('--sr', `${sp.r}deg`);
+    el.style.animationDelay = `${sp.d}ms`;
+    originBtn.appendChild(el);
+    window.setTimeout(() => el.remove(), 640);
+  });
+
+  const visual = originBtn.querySelector('.music-fx-layer');
+  if (visual) {
+    visual.classList.remove('music-dl-pop');
+    void visual.getBoundingClientRect();
+    visual.classList.add('music-dl-pop');
+    visual.addEventListener('animationend', () => visual.classList.remove('music-dl-pop'), { once: true });
+  }
+}
+
+/**
+ * Triggers a subtle horizontal shake when an offline download fails.
+ */
+export function triggerDownloadErrorShake(originBtn: HTMLElement | null): void {
+  if (!originBtn || isMusicMotionDisabled()) return;
+  const visual = originBtn.querySelector('.music-fx-layer') || originBtn;
+  visual.classList.remove('music-dl-shake');
+  void visual.getBoundingClientRect();
+  visual.classList.add('music-dl-shake');
+  visual.addEventListener('animationend', () => visual.classList.remove('music-dl-shake'), { once: true });
+}

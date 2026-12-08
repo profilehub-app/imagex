@@ -38,7 +38,7 @@ import {
 } from '../../../../types/musicCatalog';
 import type { MusicQueueContextSource, MusicRouteState } from '../../../../types/musicHub';
 import { getPlaybackTimeSec, subscribePlaybackTime } from '../../player/MusicAudioEngine';
-import { MusicActionButton, MusicLikeButton, MusicPlayButton } from '../parts/MusicActionButton';
+import { MusicActionButton, MusicDownloadButton, MusicLikeButton, MusicPlayButton } from '../parts/MusicActionButton';
 import { MusicCoverMosaic } from '../parts/MusicCoverMosaic';
 import { MusicHero } from '../parts/MusicHero';
 import { MusicScreenState } from '../parts/MusicScreenState';
@@ -785,26 +785,31 @@ export const MusicSong: React.FC<MusicSongProps> = ({
               />
             </span>
             <span className="music-slot-wrap">
-              <MusicActionButton
-                sound="save"
-                icon={<Download size={18} />}
-                activeIcon={<Check size={18} />}
-                iconSize={18}
-                busy={isDownloading}
-                aria-pressed={isDownloaded}
-                disabled={(!song.can_save_offline && !isDownloaded) || offlineOnly}
-                aria-label={isDownloaded ? sd.savedOffline : dt.saveOffline}
-                title={isDownloaded ? sd.savedOffline : dt.saveOffline}
-                onClick={() => {
-                  if (!isDownloaded && !isDownloading) onSaveSongOffline(song);
-                }}
-                className="w-11 h-11 disabled:opacity-45"
-                shellClassName={
-                  isDownloaded
-                    ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.18))] border-[var(--tl-accent-border,rgba(56,189,248,0.45))] text-[var(--music-accent-strong,#38bdf8)]'
-                    : 'border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]'
-                }
-              />
+              {(() => {
+                const isError = !isDownloaded && !isDownloading && offlineJobState === 'error';
+                const dlState = isDownloading
+                  ? 'downloading'
+                  : isDownloaded
+                    ? 'complete'
+                    : isError
+                      ? 'error'
+                      : 'idle';
+                const retryLabel = language === 'pt-BR' ? 'Falha ao baixar — tentar novamente' : 'Download failed — retry';
+                const dlLabel = isDownloaded ? sd.savedOffline : isError ? retryLabel : dt.saveOffline;
+                return (
+                  <MusicDownloadButton
+                    state={dlState}
+                    iconSize={18}
+                    disabled={(!song.can_save_offline && !isDownloaded) || offlineOnly}
+                    aria-label={dlLabel}
+                    title={dlLabel}
+                    onClick={() => {
+                      if (!isDownloaded && !isDownloading) onSaveSongOffline(song);
+                    }}
+                    className="w-11 h-11 disabled:opacity-45"
+                  />
+                );
+              })()}
             </span>
             <span className="music-slot-wrap">
               <button

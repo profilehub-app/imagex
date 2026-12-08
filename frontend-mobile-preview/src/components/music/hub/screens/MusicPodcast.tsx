@@ -1,3 +1,4 @@
+import { MusicActionButton, MusicDownloadButton, MusicPlayButton } from '../parts/MusicActionButton';
 /**
  * Podcast show detail screen (`screen=podcast`) — Plan 3 §5.7 & Plan 2 §8 P1.
  *
@@ -8,7 +9,6 @@
  * - Full offline fallback using IDB v3 stores (`podcast_shows`, `podcast_episodes`, `podcast_progress`).
  */
 
-import { MusicActionButton, MusicPlayButton } from '../parts/MusicActionButton';
 import { MusicSafeImage } from '../parts/MusicSafeImage';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -17,8 +17,6 @@ import {
   BellOff,
   Check,
   CheckCircle2,
-  Download,
-  Loader2,
   Mic2,
   Plus,
   Trash2,
@@ -102,6 +100,7 @@ export const MusicPodcast: React.FC<MusicPodcastProps> = ({
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
   const [descExpanded, setDescExpanded] = useState(false);
   const [downloadingIds, setDownloadingIds] = useState<Record<string, boolean>>({});
+  const [failedDownloadIds, setFailedDownloadIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     if (!podcastId || offlineOnly) return;
@@ -223,6 +222,12 @@ export const MusicPodcast: React.FC<MusicPodcastProps> = ({
   const handleSaveOffline = async (ep: PodcastEpisodeRecord) => {
     if (downloadingIds[ep.episode_id]) return;
     setDownloadingIds((prev) => ({ ...prev, [ep.episode_id]: true }));
+    setFailedDownloadIds((prev) => {
+      if (!prev[ep.episode_id]) return prev;
+      const next = { ...prev };
+      delete next[ep.episode_id];
+      return next;
+    });
     try {
       const { blob, mimeType, byteSize } = await fetchEpisodeOfflineBlob(ep.provider, ep.episode_id);
       await commitOfflineEpisode(ep, {
@@ -233,6 +238,7 @@ export const MusicPodcast: React.FC<MusicPodcastProps> = ({
         sha256: `ep_${ep.episode_id}_${byteSize}`,
       });
     } catch (err) {
+      setFailedDownloadIds((prev) => ({ ...prev, [ep.episode_id]: true }));
       if (err instanceof MusicCatalogApiError && err.requiresLanPairing) {
         onLanAuthRequired?.();
       }
@@ -489,7 +495,32 @@ export const MusicPodcast: React.FC<MusicPodcastProps> = ({
                       <CheckCircle2 size={16} />
                     </button>
 
-                    {hasOffline ? (
+                    {(hasOffline || (!offlineOnly && ep.can_save_offline)) && (
+                      <span className="music-slot-wrap">
+                        <MusicDownloadButton
+                          state={isDownloading ? 'downloading' : hasOffline ? 'complete' : failedDownloadIds[ep.episode_id] ? 'error' : 'idle'}
+                          iconSize={16}
+                          disabled={isDownloading || hasOffline}
+                          aria-label={
+                            hasOffline
+                              ? (language === 'pt-BR' ? 'Salvo offline' : 'Saved offline')
+                              : failedDownloadIds[ep.episode_id]
+                                ? (language === 'pt-BR' ? 'Falha ao baixar — tentar novamente' : 'Download failed — retry')
+                                : pt.saveOffline
+                          }
+                          title={
+                            hasOffline
+                              ? (language === 'pt-BR' ? 'Salvo offline' : 'Saved offline')
+                              : failedDownloadIds[ep.episode_id]
+                                ? (language === 'pt-BR' ? 'Falha ao baixar — tentar novamente' : 'Download failed — retry')
+                                : pt.saveOffline
+                          }
+                          onClick={() => { if (!hasOffline) void handleSaveOffline(ep); }}
+                          className="w-10 h-10 disabled:opacity-75"
+                        />
+                      </span>
+                    )}
+                    {hasOffline && (
                       <button
                         type="button"
                         onClick={() => void removeOfflineEpisode(ep.episode_id)}
@@ -499,20 +530,6 @@ export const MusicPodcast: React.FC<MusicPodcastProps> = ({
                       >
                         <Trash2 size={15} />
                       </button>
-                    ) : (
-                      !offlineOnly &&
-                      ep.can_save_offline && (
-                        <button
-                          type="button"
-                          disabled={isDownloading}
-                          onClick={() => void handleSaveOffline(ep)}
-                          aria-label={pt.saveOffline}
-                          title={pt.saveOffline}
-                          className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center border border-[var(--tl-border,rgba(148,163,184,0.2))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] disabled:opacity-50"
-                        >
-                          {isDownloading ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
-                        </button>
-                      )
                     )}
                   </div>
                 </div>

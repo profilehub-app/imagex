@@ -1,11 +1,13 @@
-import React, { useLayoutEffect, useRef } from 'react';
-import { Heart, Loader2, Pause, Play } from 'lucide-react';
+import React, { useEffect, useLayoutEffect, useRef } from 'react';
+import { AlertCircle, Check, Download, Heart, Loader2, Pause, Play } from 'lucide-react';
 import {
   animateButtonWidthChange,
   emitContagiousWave,
   isMusicMotionDisabled,
   playMusicUiSound,
+  spawnDownloadSparks,
   spawnHeartHalo,
+  triggerDownloadErrorShake,
   type MusicUiSoundKind,
 } from './musicLivingMotion';
 
@@ -131,5 +133,134 @@ export function MusicLikeButton({ iconSize = 16, shellClassName = '', ...props }
       icon={<Heart size={iconSize} />}
       activeIcon={<Heart size={iconSize} fill="currentColor" />}
     />
+  );
+}
+
+export type MusicDownloadVisualState = 'idle' | 'downloading' | 'complete' | 'error';
+
+type MusicDownloadButtonProps = Omit<
+  React.ButtonHTMLAttributes<HTMLButtonElement>,
+  'children'
+> & {
+  state: MusicDownloadVisualState;
+  /** Optional 0..1 progress for batch downloads (albums/playlists). */
+  progress?: number | null;
+  iconSize?: number;
+  label?: string;
+  shellClassName?: string;
+};
+
+/**
+ * Universal Music Hub download button with explicit idle/downloading/complete/error
+ * lifecycle, 2 subtle completion sparks (only on verified completion), error shake
+ * with 1-click retry, and full reduced-motion / keyboard / screen-reader support.
+ */
+export function MusicDownloadButton({
+  state,
+  progress = null,
+  iconSize = 18,
+  label,
+  shellClassName = '',
+  className = '',
+  onClick,
+  ...props
+}: MusicDownloadButtonProps) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const prevStateRef = useRef<MusicDownloadVisualState>(state);
+
+  useEffect(() => {
+    const prev = prevStateRef.current;
+    prevStateRef.current = state;
+    if (prev === state) return;
+    if (prev === 'downloading' && state === 'complete') {
+      playMusicUiSound('save', true);
+      spawnDownloadSparks(ref.current);
+    } else if (state === 'error') {
+      triggerDownloadErrorShake(ref.current);
+    }
+  }, [state]);
+
+  const isDownloading = state === 'downloading';
+  const isComplete = state === 'complete';
+  const isError = state === 'error';
+  const clampedProgress =
+    typeof progress === 'number' && Number.isFinite(progress)
+      ? Math.max(0.05, Math.min(1, progress))
+      : null;
+  const ringRadius = 19;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringOffset =
+    clampedProgress !== null ? ringCircumference * (1 - clampedProgress) : ringCircumference;
+
+  const stateShell = isComplete
+    ? 'is-downloaded-active'
+    : isError
+      ? 'is-download-error'
+      : isDownloading
+        ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.14))] border-[var(--tl-accent-border,rgba(56,189,248,0.4))] text-[var(--music-accent-strong)]'
+        : 'border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]';
+
+  return (
+    <button
+      {...props}
+      ref={ref}
+      type="button"
+      data-download-state={state}
+      aria-busy={isDownloading || undefined}
+      className={`music-btn-3d shrink-0 ${className}`}
+      onClick={onClick}
+    >
+      <span
+        className={`music-btn-shell rounded-full border border-transparent ${
+          /\bbg-/.test(stateShell) || /\bbg-/.test(shellClassName) ? '' : 'is-sculpted'
+        } ${stateShell} ${shellClassName}`.trim()}
+      >
+        {isDownloading && clampedProgress !== null && (
+          <svg className="music-dl-progress-ring" viewBox="0 0 44 44" aria-hidden="true">
+            <circle
+              cx="22"
+              cy="22"
+              r={ringRadius}
+              fill="none"
+              stroke="currentColor"
+              strokeOpacity="0.18"
+              strokeWidth="2"
+            />
+            <circle
+              cx="22"
+              cy="22"
+              r={ringRadius}
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeDasharray={ringCircumference}
+              strokeDashoffset={ringOffset}
+            />
+          </svg>
+        )}
+        <span className="music-btn-face-3d leading-tight">
+          <span className="music-btn-icon-upright" aria-hidden="true">
+            <span className="music-fx-layer">
+              <span className="music-morph-box" style={{ width: iconSize, height: iconSize }}>
+                <span className="music-morph-layer" data-on={state === 'idle'}>
+                  <Download size={iconSize} />
+                </span>
+                <span className="music-morph-layer is-bloom" data-on={isComplete}>
+                  <Check size={iconSize} />
+                </span>
+                <span className="music-morph-layer is-bloom" data-on={isDownloading}>
+                  <Loader2 size={iconSize} className="music-action-spinner" />
+                </span>
+                <span className="music-morph-layer is-bloom" data-on={isError}>
+                  <AlertCircle size={iconSize} />
+                </span>
+              </span>
+            </span>
+          </span>
+          {label}
+        </span>
+      </span>
+    </button>
   );
 }

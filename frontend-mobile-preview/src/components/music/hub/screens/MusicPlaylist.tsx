@@ -44,7 +44,7 @@ import { getLikedSongIds, getOfflineSongIds } from '../../../../services/musicAc
 import { cancelAlbumDownload, canDownloadAlbumSong, startPlaylistDownload, useAlbumDownload } from '../../../../services/musicAlbumDownload';
 import { musicPlaylistSync, type PlaylistSyncUiState } from '../../../../services/musicPlaylistSync';
 import { playMusicUiSound } from '../parts/musicLivingMotion';
-import { MusicActionButton, MusicLikeButton, MusicPlayButton } from '../parts/MusicActionButton';
+import { MusicActionButton, MusicLikeButton, MusicPlayButton, MusicDownloadButton } from '../parts/MusicActionButton';
 import { MusicActionMenu, MusicActionMenuItem } from '../parts/MusicActionMenu';
 import { MusicBottomSheet } from '../parts/MusicBottomSheet';
 import { MusicHero } from '../parts/MusicHero';
@@ -557,21 +557,34 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
               {isPersonal && localPlaylist && (() => {
                 const isDownloading = Boolean(batch?.active);
                 const isFullyDownloaded = baseRows.length > 0 && remaining.length === 0 && completed > 0;
+                const hasError = Boolean(
+                  !isDownloading &&
+                    !isFullyDownloaded &&
+                    (batch?.error || Object.values(batch?.states || {}).some((st) => st === 'failed')),
+                );
                 const canTriggerDownload = !offlineOnly && remaining.length > 0;
+                const dlState = isDownloading
+                  ? 'downloading'
+                  : isFullyDownloaded
+                    ? 'complete'
+                    : hasError
+                      ? 'error'
+                      : 'idle';
+                const dlProgress = isDownloading && baseRows.length > 0 ? completed / baseRows.length : null;
+                const retryLabel = language === 'pt-BR' ? 'Falha ao baixar — tentar novamente' : 'Download failed — retry';
                 const dlLabel = isDownloading
                   ? dl.cancel
                   : isFullyDownloaded
                     ? dl.playlistComplete
-                    : dl.action;
+                    : hasError
+                      ? retryLabel
+                      : dl.action;
                 return (
                   <span className="music-slot-wrap">
-                    <MusicActionButton
-                      sound="save"
-                      icon={<Download size={18} />}
-                      activeIcon={<Check size={18} />}
+                    <MusicDownloadButton
+                      state={dlState}
+                      progress={dlProgress}
                       iconSize={18}
-                      busy={isDownloading}
-                      aria-pressed={isFullyDownloaded}
                       disabled={!isDownloading && !isFullyDownloaded && !canTriggerDownload}
                       aria-label={dlLabel}
                       title={dlLabel}
@@ -584,13 +597,6 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                         downloadRemaining();
                       }}
                       className="w-11 h-11 disabled:opacity-45"
-                      shellClassName={
-                        isFullyDownloaded
-                          ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.2))] border-[var(--tl-accent-border,rgba(56,189,248,0.45))] text-[var(--music-accent-strong)]'
-                          : isDownloading
-                            ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.14))] border-[var(--tl-accent-border,rgba(56,189,248,0.4))] text-[var(--music-accent-strong)]'
-                            : 'border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]'
-                      }
                     />
                   </span>
                 );

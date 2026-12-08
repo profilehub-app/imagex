@@ -1,3 +1,4 @@
+import { MusicDownloadButton, MusicPlayButton } from '../parts/MusicActionButton';
 /**
  * Podcast Episode detail screen (`screen=episode`) — Plan 3 §5.7 & Plan 2 §8 P1.
  *
@@ -10,15 +11,12 @@
  */
 
 import { MusicSafeImage } from '../parts/MusicSafeImage';
-import { MusicPlayButton } from '../parts/MusicActionButton';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
-  Download,
   Gauge,
   ListOrdered,
-  Loader2,
   Mic2,
   RotateCcw,
   RotateCw,
@@ -90,6 +88,7 @@ export const MusicEpisode: React.FC<MusicEpisodeProps> = ({
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [downloadFailed, setDownloadFailed] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [currentMs, setCurrentMs] = useState(0);
   const [durationMs, setDurationMs] = useState<number | null>(null);
@@ -289,6 +288,7 @@ export const MusicEpisode: React.FC<MusicEpisodeProps> = ({
   const handleSaveOffline = async () => {
     if (!episode || downloading) return;
     setDownloading(true);
+    setDownloadFailed(false);
     try {
       const { blob, mimeType, byteSize } = await fetchEpisodeOfflineBlob(episode.provider, episode.episode_id);
       await commitOfflineEpisode(episode, {
@@ -299,6 +299,7 @@ export const MusicEpisode: React.FC<MusicEpisodeProps> = ({
         sha256: `ep_${episode.episode_id}_${byteSize}`,
       });
     } catch (err) {
+      setDownloadFailed(true);
       if (err instanceof MusicCatalogApiError && err.requiresLanPairing) {
         onLanAuthRequired?.();
       }
@@ -409,7 +410,35 @@ export const MusicEpisode: React.FC<MusicEpisodeProps> = ({
               {isPlayed ? pt.markUnplayed : pt.markPlayed}
             </button>
 
-            {hasOffline ? (
+            {(hasOffline || (!offlineOnly && episode.can_save_offline)) && (
+              <span className="music-slot-wrap">
+                <MusicDownloadButton
+                  state={downloading ? 'downloading' : hasOffline ? 'complete' : downloadFailed ? 'error' : 'idle'}
+                  iconSize={15}
+                  disabled={downloading || hasOffline}
+                  label={
+                    downloading
+                      ? pt.downloadingOffline
+                      : hasOffline
+                        ? (language === 'pt-BR' ? 'Salvo offline' : 'Saved offline')
+                        : downloadFailed
+                          ? (language === 'pt-BR' ? 'Tentar novamente' : 'Retry')
+                          : pt.saveOffline
+                  }
+                  aria-label={
+                    hasOffline
+                      ? (language === 'pt-BR' ? 'Salvo offline' : 'Saved offline')
+                      : downloadFailed
+                        ? (language === 'pt-BR' ? 'Falha ao baixar — tentar novamente' : 'Download failed — retry')
+                        : pt.saveOffline
+                  }
+                  onClick={() => { if (!hasOffline) void handleSaveOffline(); }}
+                  className="min-h-[40px] text-xs font-semibold disabled:opacity-75"
+                  shellClassName="px-3.5"
+                />
+              </span>
+            )}
+            {hasOffline && (
               <button
                 type="button"
                 onClick={() => void removeOfflineEpisode(episode.episode_id)}
@@ -418,19 +447,6 @@ export const MusicEpisode: React.FC<MusicEpisodeProps> = ({
                 <Trash2 size={14} />
                 {pt.removeOffline}
               </button>
-            ) : (
-              !offlineOnly &&
-              episode.can_save_offline && (
-                <button
-                  type="button"
-                  disabled={downloading}
-                  onClick={() => void handleSaveOffline()}
-                  className="min-h-[40px] px-3.5 rounded-full text-xs font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-1.5 disabled:opacity-50"
-                >
-                  {downloading ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
-                  {downloading ? pt.downloadingOffline : pt.saveOffline}
-                </button>
-              )
             )}
           </div>
         </div>
