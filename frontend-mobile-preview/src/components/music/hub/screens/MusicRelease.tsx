@@ -29,6 +29,7 @@ import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesS
 import { translations } from '../../../../i18n/translations';
 import { getCatalogAlbum, MusicCatalogApiError } from '../../../../services/musicCatalogApi';
 import {
+  dedupeCoverCandidates,
   pickArtworkFromCandidates,
   resolveReleaseCoverCandidates,
 } from '../../../../services/musicCoverArt';
@@ -38,7 +39,7 @@ import { MusicScreenState } from '../parts/MusicScreenState';
 import { MusicBottomSheet } from '../parts/MusicBottomSheet';
 import { albumDownloadId, cancelAlbumDownload, canDownloadAlbumSong, completeAlbum, saveAlbumMetadata, songRecordingId, startAlbumDownload, useAlbumDownload } from '../../../../services/musicAlbumDownload';
 import { playMusicUiSound } from '../parts/musicLivingMotion';
-import { getOfflineSongIds } from '../../../../services/musicActions';
+import { getLikedSongIds, getOfflineSongIds } from '../../../../services/musicActions';
 
 export interface MusicReleaseProps {
   provider?: string;
@@ -87,6 +88,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   const currentRecordingId = useMusicStore((s) => s.currentRecordingId);
   const isPlaying = useMusicStore((s) => s.isPlaying);
   const toggleSaveAlbum = useMusicStore((s) => s.toggleSaveAlbum);
+  const removeAlbumFromLibrary = useMusicStore((s) => s.removeAlbumFromLibrary);
 
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
   const density = useMusicPreferencesStore((s) => s.tracklistDensity);
@@ -143,7 +145,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
     return () => ctrl.abort();
   }, [provider, scope, albumId, language, offlineOnly, onLanAuthRequired]);
 
-  const likedIds = useMemo(() => new Set(Object.keys(likedTracks)), [likedTracks]);
+  const likedIds = useMemo(() => getLikedSongIds(likedTracks, recordings, entityAliases), [likedTracks, recordings, entityAliases]);
   const offlineIds = useMemo(() => getOfflineSongIds(offlineIndex, recordings, entityAliases), [offlineIndex, recordings, entityAliases]);
 
   // Unified AlbumDetail projection (remote or local SQLite/IDB release)
@@ -233,18 +235,58 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   );
   const estimatedMb = Math.max(1, Math.round(downloadCandidates.length * 6.5));
 
+  const heroCovers = useMemo(() => {
+    const candidates: Array<string | null | undefined> = [];
+    if (detail?.album.art?.path) candidates.push(detail.album.art.path);
+    if (localRelease) {
+      candidates.push(
+        ...resolveReleaseCoverCandidates(localRelease, {
+          savedAlbums,
+          recordings,
+          offlineIndex,
+          listeningHistory,
+        }),
+      );
+    }
+    const savedRec =
+      savedAlbums[`${provider}:${albumId}`] ||
+      savedAlbums[`device:${downloadId}`] ||
+      savedAlbums[`device:${albumId}`];
+    if (savedRec?.cover_blob_key) candidates.push(`idb-cover:${savedRec.cover_blob_key}`);
+    if (savedRec?.art?.path) candidates.push(savedRec.art.path);
+    return dedupeCoverCandidates(candidates);
+  }, [detail, localRelease, savedAlbums, recordings, offlineIndex, listeningHistory, provider, albumId, downloadId]);
+
   if (loading && !detail) {
     return <MusicScreenState variant="loading" title={t.loading} />;
   }
 
   if (!detail) {
+    const orphanKeys = [
+      `${provider}:${albumId}`,
+      `${provider}:${downloadId}`,
+      `device:${albumId}`,
+      `device:${downloadId}`,
+    ].filter((k) => Boolean(savedAlbums[k]));
+    const hasOrphan = orphanKeys.length > 0 || Boolean(localRelease);
     return (
       <MusicScreenState
         variant="not_found"
         title={t.states.notFoundTitle}
         description={t.states.notFoundDesc}
-        actionLabel={t.back}
-        onAction={onBack}
+        actionLabel={hasOrphan ? (language === 'pt-BR' ? 'Remover da biblioteca' : 'Remove from library') : t.back}
+        onAction={
+          hasOrphan
+            ? () => {
+                void removeAlbumFromLibrary({
+                  albumKeys: orphanKeys,
+                  releaseId: localRelease?.release_id ?? downloadId,
+                }).finally(() => onBack());
+              }
+            : onBack
+        }
+        secondaryActionLabel={hasOrphan ? t.back : undefined}
+        onSecondaryAction={hasOrphan ? onBack : undefined}
       />
     );
   }
@@ -282,26 +324,39 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
     });
   };
   const saveMetadata = async () => {
-    if (sharedRelease && scope === 'remote') {
-      onNavigate({ screen: 'album', scope: 'device', id: downloadId });
-      return;
-    }
     setSavingMetadata(true);
     setSaveError(false);
     try {
-      let coverKey: string | null = null;
-      if (!isSaved && !offlineOnly) coverKey = await saveAlbumMetadata(detail);
-      await toggleSaveAlbum({
-        album_key: albumKey,
-        ref: detail.album.ref.provider === 'device' ? null : detail.album.ref,
-        release_id: localRelease?.release_id ?? downloadId,
-        title: detail.album.title,
-        artist_display: detail.album.artists.map(a => a.name).join(', '),
-        year: detail.album.year,
-        art: detail.album.art,
-        cover_blob_key: coverKey ?? null,
-        saved_at: Date.now(),
-      });
+      if (isSaved) {
+        const targetReleaseId = localRelease?.release_id ?? downloadId;
+        await removeAlbumFromLibrary({
+          albumKeys: [
+            albumKey,
+            `${provider}:${albumId}`,
+            `${provider}:${downloadId}`,
+            `device:${downloadId}`,
+            `device:${albumId}`,
+          ],
+          releaseId: targetReleaseId,
+        });
+        if (scope === 'device' && targetReleaseId.startsWith('catalog:')) {
+          onBack();
+        }
+      } else {
+        let coverKey: string | null = null;
+        if (!offlineOnly) coverKey = await saveAlbumMetadata(detail);
+        await toggleSaveAlbum({
+          album_key: albumKey,
+          ref: detail.album.ref.provider === 'device' ? null : detail.album.ref,
+          release_id: localRelease?.release_id ?? downloadId,
+          title: detail.album.title,
+          artist_display: detail.album.artists.map(a => a.name).join(', '),
+          year: detail.album.year,
+          art: detail.album.art,
+          cover_blob_key: coverKey ?? null,
+          saved_at: Date.now(),
+        });
+      }
     } catch {
       setSaveError(true);
     } finally {
@@ -358,7 +413,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
             )}
           </>
         }
-        covers={detail.album.art?.path ? [detail.album.art.path] : []}
+        covers={heroCovers}
         playLabel={dt.menu.playNow}
         pauseLabel={t.player.pause}
         isPlaying={isReleasePlaying}
@@ -393,7 +448,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
                 </button>
               </span>
 
-              {(!sharedRelease || scope === 'remote') && <span className="music-slot-wrap">
+              <span className="music-slot-wrap">
                 <MusicActionButton
                   sound="save"
                   icon={<Plus size={18} />}
@@ -409,7 +464,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
                       : 'border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]'
                   }
                 />
-              </span>}
+              </span>
 
               <MusicActionMenu label={t.moreOptions} closeLabel={t.close} dragHandleLabel={t.sheet.dragHandle}>
                 {(close) => (

@@ -24,7 +24,8 @@ const active = new Map<string, AbortController>();
 const prefix = 'imagex_music_download_v1:';
 
 export function albumDownloadId(ref: AlbumDetail['album']['ref']): string {
-  return ref.provider === 'device' ? ref.id : `catalog:${ref.provider}:${ref.id}`;
+  if (ref.provider === 'device' || ref.id.startsWith('catalog:')) return ref.id;
+  return `catalog:${ref.provider}:${ref.id}`;
 }
 
 function subscribe(listener: () => void): () => void {

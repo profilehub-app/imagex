@@ -70,13 +70,15 @@ import {
   toggleLikeTrack,
   togglePinnedItem,
   toggleSavedAlbum,
+  deleteSavedAlbumKeys,
+  deleteReleaseRecord,
   toggleSavedArtist,
   toggleSavedArtistNotifications,
   updateUserPlaylist,
   upsertListeningHistory,
 } from '../services/musicOfflineDb';
 import type { SavedCatalogPlaylist } from '../services/musicApi';
-import { getCoverUrl } from '../services/musicApi';
+import { getCoverUrl, deleteSharedAlbum } from '../services/musicApi';
 import {
   findReleaseForRecording,
   pickArtworkFromCandidates,
@@ -229,6 +231,7 @@ export interface MusicStoreState {
   // Schema v2 actions & Safe Mode RAM teardown
   recordListeningCheckpoint: (record: ListeningHistoryRecord) => Promise<void>;
   toggleSaveAlbum: (record: SavedAlbumRecord) => Promise<boolean>;
+  removeAlbumFromLibrary: (params: { albumKeys?: string[]; releaseId?: string | null }) => Promise<void>;
   toggleFollowArtist: (record: SavedArtistRecord) => Promise<boolean>;
   toggleArtistNotifications: (record: SavedArtistRecord) => Promise<void>;
   createPlaylistFolder: (name: string) => Promise<PlaylistFolderRecord>;
@@ -868,6 +871,52 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
       context: 'library',
     });
     return saved;
+  },
+
+  removeAlbumFromLibrary: async ({ albumKeys = [], releaseId = null }) => {
+    const state = get();
+    const keysToDelete = new Set<string>();
+    for (const k of albumKeys) {
+      if (k && k.trim()) keysToDelete.add(k.trim());
+    }
+    const cleanReleaseId = (releaseId || '').trim();
+    const isCatalogRelease = cleanReleaseId.startsWith('catalog:');
+    if (cleanReleaseId) {
+      keysToDelete.add(`device:${cleanReleaseId}`);
+      if (isCatalogRelease) {
+        const parts = cleanReleaseId.split(':');
+        if (parts.length >= 3) {
+          const prov = parts[1];
+          const rawId = parts.slice(2).join(':');
+          keysToDelete.add(`${prov}:${rawId}`);
+          keysToDelete.add(`${prov}:${cleanReleaseId}`);
+        }
+      }
+      for (const [k, rec] of Object.entries(state.savedAlbums)) {
+        if (rec.release_id === cleanReleaseId) keysToDelete.add(k);
+      }
+    }
+    const keyList = Array.from(keysToDelete);
+    try {
+      await deleteSavedAlbumKeys(keyList);
+    } catch { /* ignore IDB error */ }
+    if (isCatalogRelease) {
+      try {
+        await deleteReleaseRecord(cleanReleaseId);
+      } catch { /* ignore IDB error */ }
+    }
+    set((s) => {
+      const nextSaved = { ...s.savedAlbums };
+      for (const k of keyList) delete nextSaved[k];
+      const nextReleases = { ...s.releases };
+      if (isCatalogRelease) delete nextReleases[cleanReleaseId];
+      return { savedAlbums: nextSaved, releases: nextReleases };
+    });
+    if (isCatalogRelease) {
+      try {
+        await deleteSharedAlbum(cleanReleaseId);
+      } catch { /* tolerate offline or already removed on server */ }
+    }
   },
 
   toggleFollowArtist: async (record) => {

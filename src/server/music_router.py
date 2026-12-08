@@ -270,22 +270,23 @@ def create_music_router(
         return allowed
 
     def _check_network_and_origin(request: Request, *, require_lan_auth: bool = True) -> None:
-        if not request.client or any(
-            k in request.headers for k in ("cf-connecting-ip", "x-forwarded-for", "forwarded")
-        ):
-            raise HTTPException(404)
-
-        client_host = request.client.host
-        url_host = request.url.hostname
-        if not is_local_request(request):
-            if not (_is_private_ip(client_host) and (_is_private_ip(url_host) or url_host in _LOCAL)):
+        if not desktop_host:
+            if not request.client or any(
+                k in request.headers for k in ("cf-connecting-ip", "x-forwarded-for", "forwarded")
+            ):
                 raise HTTPException(404)
-            if lan_requires_pairing():
-                lan_token = configured_lan_token()
-                if not lan_token and not desktop_host:
+
+            client_host = request.client.host
+            url_host = request.url.hostname
+            if not is_local_request(request):
+                if not (_is_private_ip(client_host) and (_is_private_ip(url_host) or url_host in _LOCAL)):
                     raise HTTPException(404)
-                if require_lan_auth and not matches_lan_token(request, lan_token):
-                    raise HTTPException(401, "lan_token_required", headers=_HEADERS)
+                if lan_requires_pairing():
+                    lan_token = configured_lan_token()
+                    if not lan_token:
+                        raise HTTPException(404)
+                    if require_lan_auth and not matches_lan_token(request, lan_token):
+                        raise HTTPException(401, "lan_token_required", headers=_HEADERS)
 
         origin = request.headers.get("origin")
         if (origin and origin.rstrip("/") not in _allowed_origins(request)) or (
@@ -1053,6 +1054,15 @@ def create_music_router(
         guard(request)
         return JSONResponse(saved.model_dump(mode="json"), headers=_HEADERS)
 
+    @router.delete("/metadata/library-albums/{release_id:path}")
+    def delete_shared_album(release_id: str, request: Request):
+        guard(request)
+        if not release_id.startswith("catalog:"):
+            raise HTTPException(422, "invalid_catalog_release", headers=_HEADERS)
+        deleted = library().delete_release_edition(release_id)
+        guard(request)
+        return JSONResponse({"deleted": deleted, "release_id": release_id}, headers=_HEADERS)
+
     @router.get("/metadata/releases/{release_id:path}")
     def get_release(release_id: str, request: Request):
         guard(request)
@@ -1243,8 +1253,28 @@ def create_music_router(
         if not re.fullmatch(r"[a-f0-9]{64}\.(?:jpg|png)", cover_id):
             raise HTTPException(404)
         cover_path = data / "covers" / cover_id
-        if cover_path.is_symlink() or not cover_path.is_file():
+        if cover_path.is_symlink():
             raise HTTPException(404)
+        if not cover_path.is_file():
+            # Self-heal: attempt to re-fetch missing cover from stored source_url
+            healed = False
+            try:
+                source_url = library().find_cover_source_url(cover_id)
+                if source_url:
+                    validate_cover_url(source_url)
+                    with httpx.Client(timeout=8.0, follow_redirects=True, trust_env=False) as client:
+                        resp = client.get(source_url)
+                        if resp.status_code == 200 and resp.content:
+                            final_url = str(resp.url)
+                            validate_cover_url(final_url)
+                            validated = validate_cover_bytes(resp.content, source_url=final_url)
+                            cover_path.parent.mkdir(parents=True, exist_ok=True)
+                            cover_path.write_bytes(validated.image_bytes)
+                            healed = True
+            except Exception:
+                healed = False
+            if not healed or not cover_path.is_file():
+                raise HTTPException(404)
         mime = "image/png" if cover_id.endswith(".png") else "image/jpeg"
         return FileResponse(cover_path, media_type=mime, headers=_HEADERS)
 

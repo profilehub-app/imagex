@@ -530,3 +530,9 @@ export function resumeMusicImportApi(jobId: string): Promise<MusicImportJobRespo
 export function cancelMusicImportApi(jobId: string): Promise<MusicImportJobResponse> {
   return apiJson(`/imports/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' });
 }
+
+export function deleteSharedAlbum(releaseId: string): Promise<{ deleted: boolean; release_id: string }> {
+  return apiJson(`/metadata/library-albums/${encodeURIComponent(releaseId)}`, {
+    method: 'DELETE',
+  });
+}

@@ -718,6 +718,37 @@ class MusicLibrary:
         )
         return self.upsert_release_edition(updated, manual=True)
 
+    def delete_release_edition(self, release_id: str) -> bool:
+        """Idempotently remove a release edition and its track links from SQLite."""
+        rid = (release_id or "").strip()
+        if not rid:
+            return False
+        with self._transaction(write=True) as db:
+            db.execute("DELETE FROM release_tracks WHERE release_id = ?", (rid,))
+            cur = db.execute("DELETE FROM releases WHERE release_id = ?", (rid,))
+            return cur.rowcount > 0
+
+    def find_cover_source_url(self, cover_id: str) -> str | None:
+        """Find a stored remote source_url for a missing cover_id across releases."""
+        cid = (cover_id or "").strip()
+        if not cid:
+            return None
+        with self._transaction(write=False) as db:
+            rows = db.execute(
+                "SELECT cover_json FROM releases WHERE cover_json IS NOT NULL AND cover_json LIKE ?",
+                (f"%{cid}%",),
+            ).fetchall()
+        for row in rows:
+            try:
+                data = json.loads(row["cover_json"])
+            except Exception:
+                continue
+            if isinstance(data, dict) and data.get("cover_id") == cid:
+                src_url = str(data.get("source_url") or "").strip()
+                if src_url.startswith(("http://", "https://")):
+                    return src_url
+        return None
+
     def patch_recording(self, recording_id: str, patch: TrackMetadataPatchInput) -> MusicRecording:
         """Apply manual edits to a recording and optional release track position."""
         with self._transaction() as db:

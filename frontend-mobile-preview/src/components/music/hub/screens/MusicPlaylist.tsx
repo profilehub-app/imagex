@@ -40,7 +40,7 @@ import {
   resolvePlaylistCoverCandidates,
   resolveRecordingCoverCandidates,
 } from '../../../../services/musicCoverArt';
-import { getOfflineSongIds } from '../../../../services/musicActions';
+import { getLikedSongIds, getOfflineSongIds } from '../../../../services/musicActions';
 import { cancelAlbumDownload, canDownloadAlbumSong, startPlaylistDownload, useAlbumDownload } from '../../../../services/musicAlbumDownload';
 import { musicPlaylistSync, type PlaylistSyncUiState } from '../../../../services/musicPlaylistSync';
 import { playMusicUiSound } from '../parts/musicLivingMotion';
@@ -198,7 +198,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
     return () => ctrl.abort();
   }, [isPersonal, scope, provider, playlistId, language, offlineOnly, onLanAuthRequired]);
 
-  const likedIds = useMemo(() => new Set(Object.keys(likedTracks)), [likedTracks]);
+  const likedIds = useMemo(() => getLikedSongIds(likedTracks, recordings, aliases), [likedTracks, recordings, aliases]);
   const offlineIds = useMemo(() => getOfflineSongIds(offlineIndex, recordings, aliases), [offlineIndex, recordings, aliases]);
 
   const baseRows = useMemo<TrackListRow[]>(() => {

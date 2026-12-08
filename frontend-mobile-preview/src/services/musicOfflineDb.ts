@@ -790,6 +790,25 @@ export async function toggleSavedAlbum(record: SavedAlbumRecord): Promise<boolea
   return saved;
 }
 
+export async function deleteSavedAlbumKeys(keys: string[]): Promise<void> {
+  const clean = keys.map((k) => k.trim()).filter(Boolean);
+  if (!clean.length) return;
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.saved_albums, 'readwrite');
+  const store = tx.objectStore(STORE_NAMES.saved_albums);
+  for (const key of clean) store.delete(key);
+  await txDone(tx);
+}
+
+export async function deleteReleaseRecord(releaseId: string): Promise<void> {
+  const rid = releaseId.trim();
+  if (!rid) return;
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.releases, 'readwrite');
+  tx.objectStore(STORE_NAMES.releases).delete(rid);
+  await txDone(tx);
+}
+
 export async function listSavedAlbums(): Promise<SavedAlbumRecord[]> {
   const db = await openMusicOfflineDb();
   const tx = db.transaction(STORE_NAMES.saved_albums, 'readonly');

@@ -1,3 +1,4 @@
+import { pickArtworkFromCandidates, resolveReleaseCoverCandidates } from '../../../../services/musicCoverArt';
 /**
  * Music Home screen (`screen=home`) — Plan 3 §5.1.
  *
@@ -251,7 +252,36 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
         offlineIndex,
         savedAlbums: Object.values(savedAlbums),
         pinnedItems,
-        remoteShelves: offlineOnly ? [] : remoteShelves,
+        remoteShelves: offlineOnly
+          ? []
+          : remoteShelves.map((shelf) => {
+              if (shelf.id !== 'local_releases') return shelf;
+              return {
+                ...shelf,
+                items: shelf.items.map((item) => {
+                  if (item.art?.path) return item;
+                  const rel = releases[item.ref.id];
+                  const savedRec =
+                    savedAlbums[`${item.ref.provider}:${item.ref.id}`] ||
+                    savedAlbums[`device:${item.ref.id}`];
+                  const cands: Array<string | null | undefined> = [];
+                  if (rel) {
+                    cands.push(
+                      ...resolveReleaseCoverCandidates(rel, {
+                        savedAlbums,
+                        recordings,
+                        offlineIndex,
+                        listeningHistory,
+                      }),
+                    );
+                  }
+                  if (savedRec?.cover_blob_key) cands.push(`idb-cover:${savedRec.cover_blob_key}`);
+                  if (savedRec?.art?.path) cands.push(savedRec.art.path);
+                  const fallbackArt = pickArtworkFromCandidates(cands.filter((c): c is string => Boolean(c)), rel?.cover_art ?? undefined);
+                  return fallbackArt ? { ...item, art: fallbackArt } : item;
+                }),
+              };
+            }),
       }),
     [
       language,
@@ -828,14 +858,15 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
             radioBadgeLabel={dt.kindLabels.radio}
             offlineIds={offlineIds}
             kindLabelFor={kindLabelFor}
-            onShowAll={(shelfId) =>
+            onShowAll={(shelfId) => {
+              const isBackendShelf = shelf.id === 'local_releases' || !shelf.id.startsWith('local_');
               onNavigate({
                 screen: 'collection',
-                provider: shelf.id.startsWith('local_') ? undefined : 'youtube_music',
-                scope: shelf.id.startsWith('local_') ? 'device' : 'remote',
+                provider: isBackendShelf ? 'youtube_music' : undefined,
+                scope: isBackendShelf ? 'remote' : 'device',
                 id: shelfId,
-              })
-            }
+              });
+            }}
             onOpenItem={handleOpenItem}
             onPlayItem={(item) => {
               if (isSong(item)) onPlaySong(item);

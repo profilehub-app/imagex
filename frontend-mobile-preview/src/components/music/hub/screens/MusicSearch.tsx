@@ -1,3 +1,4 @@
+import { getLikedSongIds, getOfflineSongIds } from '../../../../services/musicActions';
 /**
  * Unified Search screen (`screen=search`) — Plan 3 §3.4 & §5.3.
  *
@@ -76,6 +77,7 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
   const releases = useMusicStore((s) => s.releases);
   const playlists = useMusicStore((s) => s.playlists);
   const likedTracks = useMusicStore((s) => s.likedTracks);
+  const entityAliases = useMusicStore((s) => s.entityAliases);
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
   const savedAlbums = useMusicStore((s) => s.savedAlbums);
   const listeningHistory = useMusicStore((s) => s.listeningHistory);
@@ -113,8 +115,8 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
     if (route.q) setStage('results');
   }, [route.q]);
 
-  const likedIds = useMemo(() => new Set(Object.keys(likedTracks)), [likedTracks]);
-  const offlineIds = useMemo(() => new Set(Object.keys(offlineIndex)), [offlineIndex]);
+  const likedIds = useMemo(() => getLikedSongIds(likedTracks, recordings, entityAliases), [likedTracks, recordings, entityAliases]);
+  const offlineIds = useMemo(() => getOfflineSongIds(offlineIndex, recordings, entityAliases), [offlineIndex, recordings, entityAliases]);
   const sampleCovers = useMemo(
     () =>
       Object.values(releases)

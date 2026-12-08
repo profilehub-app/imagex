@@ -11,6 +11,7 @@ import hashlib
 import io
 import ipaddress
 import os
+from pathlib import Path
 import re
 import socket
 from typing import Any, Callable
@@ -398,14 +399,33 @@ class YoutubeMusicCatalogProvider:
     # ── Local SQLite Helpers ─────────────────────────────────────────────────
 
     def _cover_to_art(self, cover_art: Any | None) -> Art | None:
-        if cover_art is None or not getattr(cover_art, "cover_id", None):
+        if cover_art is None:
             return None
-        return Art(
-            path=f"/api/music/metadata/covers/{cover_art.cover_id}",
-            role="cover",
-            width=max(1, int(getattr(cover_art, "width", 500) or 500)),
-            height=max(1, int(getattr(cover_art, "height", 500) or 500)),
-        )
+        cover_id = getattr(cover_art, "cover_id", None)
+        source_url = str(getattr(cover_art, "source_url", None) or "").strip()
+        width = max(1, int(getattr(cover_art, "width", 500) or 500))
+        height = max(1, int(getattr(cover_art, "height", 500) or 500))
+        if cover_id:
+            # Verify the local cover file actually exists on disk when library path is available
+            cover_exists = True
+            try:
+                lib = self._library_factory() if callable(getattr(self, "_library_factory", None)) else None
+                db_path = getattr(lib, "database", None) or getattr(lib, "db_path", None) or getattr(lib, "_db_path", None) or getattr(lib, "path", None)
+                if db_path is not None:
+                    cover_file = Path(db_path).parent / "covers" / str(cover_id)
+                    cover_exists = cover_file.is_file() and not cover_file.is_symlink()
+            except Exception:
+                cover_exists = True
+            if cover_exists:
+                return Art(
+                    path=f"/api/music/metadata/covers/{cover_id}",
+                    role="cover",
+                    width=width,
+                    height=height,
+                )
+        if source_url.startswith(("http://", "https://")):
+            return self._register_art_obj(source_url, width=width, height=height, role="cover")
+        return None
 
     def _local_track_to_song(self, track: dict[str, Any], *, cover_art: Art | None = None) -> Song:
         artist_name = (track.get("artist") or track.get("album_artist") or "Unknown Artist").strip()

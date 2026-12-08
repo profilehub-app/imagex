@@ -1,3 +1,4 @@
+import { getLikedSongIds, getOfflineSongIds } from '../../../../services/musicActions';
 /**
  * Artist detail screen (`screen=artist`) — Plan 3 §5.4.
  *
@@ -65,6 +66,7 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
   const recordings = useMusicStore((s) => s.recordings);
   const releases = useMusicStore((s) => s.releases);
   const likedTracks = useMusicStore((s) => s.likedTracks);
+  const entityAliases = useMusicStore((s) => s.entityAliases);
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
   const savedAlbums = useMusicStore((s) => s.savedAlbums);
   const listeningHistory = useMusicStore((s) => s.listeningHistory);
@@ -197,8 +199,8 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
   const singlesList = remoteDetail?.singles_eps.items || [];
   const relatedList = remoteDetail?.related_artists.items || [];
 
-  const likedIds = useMemo(() => new Set(Object.keys(likedTracks)), [likedTracks]);
-  const offlineIds = useMemo(() => new Set(Object.keys(offlineIndex)), [offlineIndex]);
+  const likedIds = useMemo(() => getLikedSongIds(likedTracks, recordings, entityAliases), [likedTracks, recordings, entityAliases]);
+  const offlineIds = useMemo(() => getOfflineSongIds(offlineIndex, recordings, entityAliases), [offlineIndex, recordings, entityAliases]);
 
   if (loading && !remoteDetail && localAlbums.length === 0 && topSongs.length === 0) {
     return <MusicScreenState variant="loading" title={t.loading} />;

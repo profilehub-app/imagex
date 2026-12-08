@@ -179,7 +179,7 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
     const { song } = row;
     const isActive = isActiveSong(song);
     const isOff = Boolean(offlineIds?.has(song.ref.id));
-    const isLiked = Boolean(likedIds?.has(song.ref.id));
+    const isLiked = Boolean(likedIds?.has(song.ref.id) || (song.ref.provider !== 'device' && likedIds?.has(`rec:${song.ref.provider}:${song.ref.id}`)));
     const playable = song.available && (!offlineOnlyMode || isOff);
     const displayTitle = song.version_tag ? `${song.title} (${song.version_tag})` : song.title;
     const artistsText = [
