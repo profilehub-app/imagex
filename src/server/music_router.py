@@ -270,23 +270,22 @@ def create_music_router(
         return allowed
 
     def _check_network_and_origin(request: Request, *, require_lan_auth: bool = True) -> None:
-        if not desktop_host:
-            if not request.client or any(
-                k in request.headers for k in ("cf-connecting-ip", "x-forwarded-for", "forwarded")
-            ):
-                raise HTTPException(404)
+        if not request.client or any(
+            k in request.headers for k in ("cf-connecting-ip", "x-forwarded-for", "forwarded")
+        ):
+            raise HTTPException(404)
 
-            client_host = request.client.host
-            url_host = request.url.hostname
-            if not is_local_request(request):
-                if not (_is_private_ip(client_host) and (_is_private_ip(url_host) or url_host in _LOCAL)):
+        client_host = request.client.host
+        url_host = request.url.hostname
+        if not is_local_request(request):
+            if not (_is_private_ip(client_host) and (_is_private_ip(url_host) or url_host in _LOCAL)):
+                raise HTTPException(404)
+            if lan_requires_pairing():
+                lan_token = configured_lan_token()
+                if not lan_token and not desktop_host:
                     raise HTTPException(404)
-                if lan_requires_pairing():
-                    lan_token = configured_lan_token()
-                    if not lan_token:
-                        raise HTTPException(404)
-                    if require_lan_auth and not matches_lan_token(request, lan_token):
-                        raise HTTPException(401, "lan_token_required", headers=_HEADERS)
+                if require_lan_auth and not matches_lan_token(request, lan_token):
+                    raise HTTPException(401, "lan_token_required", headers=_HEADERS)
 
         origin = request.headers.get("origin")
         if (origin and origin.rstrip("/") not in _allowed_origins(request)) or (
