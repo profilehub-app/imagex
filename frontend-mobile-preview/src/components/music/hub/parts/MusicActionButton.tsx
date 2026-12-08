@@ -61,7 +61,7 @@ export function MusicActionButton({
         if (!sound || event.defaultPrevented) return;
         playMusicUiSound(sound, next);
         if (!next || isMusicMotionDisabled()) return;
-        if (sound === 'heart') spawnHeartHalo(button);
+        if (sound === 'heart' || sound === 'save') spawnHeartHalo(button);
         if (sound === 'heart' || sound === 'bell' || sound === 'save') {
           emitContagiousWave(button, sound === 'heart' ? 'love' : sound === 'bell' ? 'chime' : 'save');
           const visual = button.querySelector('.music-fx-layer');

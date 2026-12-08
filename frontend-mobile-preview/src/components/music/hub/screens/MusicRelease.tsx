@@ -103,6 +103,13 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   const [confirmBatchOpen, setConfirmBatchOpen] = useState(false);
   const [saveError, setSaveError] = useState(false);
   const [savingMetadata, setSavingMetadata] = useState(false);
+  const [optimisticSaved, setOptimisticSaved] = useState<boolean | null>(null);
+  const [detachedDetail, setDetachedDetail] = useState<AlbumDetail | null>(null);
+
+  useEffect(() => {
+    setDetachedDetail(null);
+    setOptimisticSaved(null);
+  }, [provider, scope, albumId]);
 
   const downloadId = scope === 'remote' ? albumDownloadId({ provider, kind: 'album', id: albumId }) : albumId;
   const batch = useAlbumDownload(downloadId);
@@ -150,7 +157,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
 
   // Unified AlbumDetail projection (remote or local SQLite/IDB release)
   const detail = useMemo<AlbumDetail | null>(() => {
-    if (remoteDetail?.tracks.items.length || !localRelease) return remoteDetail;
+    if (remoteDetail?.tracks.items.length || !localRelease) return remoteDetail || detachedDetail;
     if (!localRelease) return null;
     const coverArt = pickArtworkFromCandidates(
       resolveReleaseCoverCandidates(localRelease, {
@@ -204,7 +211,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
       alternate_editions: [],
       tracks: { items: tracks, next_cursor: null },
     };
-  }, [remoteDetail, localRelease, savedAlbums, listeningHistory, recordings, offlineIndex]);
+  }, [remoteDetail, detachedDetail, localRelease, savedAlbums, listeningHistory, recordings, offlineIndex]);
 
   const allRows = useMemo<TrackListRow[]>(() => {
     if (!detail) return [];
@@ -292,7 +299,15 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   }
 
   const albumKey = `${detail.album.ref.provider}:${detail.album.ref.id}`;
-  const isSaved = Boolean(savedAlbums[albumKey] || sharedRelease);
+  const persistedSaved = Boolean(
+    savedAlbums[albumKey] ||
+    savedAlbums[`${provider}:${albumId}`] ||
+    savedAlbums[`${provider}:${downloadId}`] ||
+    savedAlbums[`device:${downloadId}`] ||
+    savedAlbums[`device:${albumId}`] ||
+    sharedRelease,
+  );
+  const isSaved = optimisticSaved !== null ? optimisticSaved : persistedSaved;
   const savedCount = allRows.filter(({ song }) => Boolean(offlineIndex[songRecordingId(song)])).length;
   const totalCount = Math.max(allRows.length, detail.album.track_count ?? 0);
   const totalDurationMs = allRows.reduce((sum, r) => sum + (r.song.duration_ms || 0), 0);
@@ -324,10 +339,14 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
     });
   };
   const saveMetadata = async () => {
+    if (savingMetadata) return;
+    const nextSaved = !isSaved;
+    setOptimisticSaved(nextSaved);
     setSavingMetadata(true);
     setSaveError(false);
     try {
-      if (isSaved) {
+      if (!nextSaved) {
+        if (!remoteDetail && detail) setDetachedDetail(detail);
         const targetReleaseId = localRelease?.release_id ?? downloadId;
         await removeAlbumFromLibrary({
           albumKeys: [
@@ -339,9 +358,6 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
           ],
           releaseId: targetReleaseId,
         });
-        if (scope === 'device' && targetReleaseId.startsWith('catalog:')) {
-          onBack();
-        }
       } else {
         let coverKey: string | null = null;
         if (!offlineOnly) coverKey = await saveAlbumMetadata(detail);
@@ -358,9 +374,11 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
         });
       }
     } catch {
+      setOptimisticSaved(null);
       setSaveError(true);
     } finally {
       setSavingMetadata(false);
+      setOptimisticSaved(null);
     }
   };
 
@@ -460,7 +478,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
                   className="w-11 h-11"
                   shellClassName={
                     isSaved
-                      ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.2))] border-[var(--tl-accent-border,rgba(56,189,248,0.45))] text-[var(--music-accent-strong)]'
+                      ? 'is-saved-active'
                       : 'border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]'
                   }
                 />
@@ -499,7 +517,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
                       className="w-11 h-11 disabled:opacity-45"
                       shellClassName={
                         isFullyDownloaded
-                          ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.2))] border-[var(--tl-accent-border,rgba(56,189,248,0.45))] text-[var(--music-accent-strong)]'
+                          ? 'is-downloaded-active'
                           : isDownloading
                             ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.14))] border-[var(--tl-accent-border,rgba(56,189,248,0.4))] text-[var(--music-accent-strong)]'
                             : 'border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]'

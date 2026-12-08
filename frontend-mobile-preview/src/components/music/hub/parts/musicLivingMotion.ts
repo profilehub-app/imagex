@@ -198,7 +198,7 @@ export function emitContagiousWave(originBtn: HTMLElement | null, kind: 'love' |
   const originCenterX = origRect.left + origRect.width / 2;
   const originCenterY = origRect.top + origRect.height / 2;
   const waveFrontSpeed = kind === 'love' ? 1.05 : 1.15;
-  const blushClass = kind === 'love' ? 'music-blush-love' : 'music-blush-chime';
+  const blushClass = kind === 'love' ? 'music-blush-love' : kind === 'save' ? 'music-blush-save' : 'music-blush-chime';
 
   // Floating micro-hearts anchored directly to the origin button (always above!)
   if (kind === 'love') {
@@ -228,7 +228,7 @@ export function emitContagiousWave(originBtn: HTMLElement | null, kind: 'love' |
   }
 
   // Sweeping radial aura across the full `[data-music-wave-host]` surface
-  if (waveHost && kind !== 'save') {
+  if (waveHost) {
     const hostRect = waveHost.getBoundingClientRect();
     const cx = originCenterX - hostRect.left;
     const cy = originCenterY - hostRect.top;
@@ -263,18 +263,9 @@ export function emitContagiousWave(originBtn: HTMLElement | null, kind: 'love' |
     }
   }
 
-  // Gather targets across the host (for Love/Chime) or immediate parent neighbors (for Save)
+  // Gather targets across the host (for Love/Save/Chime)
   let targets: HTMLElement[] = [];
-  if (kind === 'save') {
-    if (!mySlot || !row) return;
-    const rowSlots = Array.from(row.children).filter((c): c is HTMLElement =>
-      c.classList.contains('music-slot-wrap'),
-    );
-    const originIndex = rowSlots.indexOf(mySlot);
-    if (originIndex >= 0) {
-      targets = rowSlots.slice(Math.max(0, originIndex - 1), originIndex + 2);
-    }
-  } else if (waveHost) {
+  if (waveHost) {
     targets = Array.from(waveHost.querySelectorAll('.music-slot-wrap'));
   } else if (row) {
     targets = Array.from(row.children).filter((c): c is HTMLElement =>
@@ -322,19 +313,6 @@ export function emitContagiousWave(originBtn: HTMLElement | null, kind: 'love' |
         ],
         { duration: 360, delay: hitDelay, easing: 'ease-out' },
       );
-    } else if (kind === 'save') {
-      runSlotAnim(
-        slotEl,
-        [
-          { transform: 'translate(0px, 0px) rotate(0deg)' },
-          {
-            transform: `translate(${(dir * 3.2 * energy).toFixed(2)}px, ${(-2.2 * energy).toFixed(2)}px) rotate(${(dir * 5.2 * energy).toFixed(2)}deg)`,
-            offset: 0.4,
-          },
-          { transform: 'translate(0px, 0px) rotate(0deg)' },
-        ],
-        { duration: 310, delay: 85, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
-      );
     } else {
       runSlotAnim(
         slotEl,
@@ -354,7 +332,6 @@ export function emitContagiousWave(originBtn: HTMLElement | null, kind: 'love' |
       );
     }
 
-    if (kind === 'save') return;
     const prevTimers = blushTimers.get(targetVisual);
     if (prevTimers) {
       window.clearTimeout(prevTimers.start);
@@ -363,7 +340,7 @@ export function emitContagiousWave(originBtn: HTMLElement | null, kind: 'love' |
     const start = window.setTimeout(() => {
       if (isMusicMotionDisabled()) return;
       targetVisual.style.setProperty('--blush-a', energy.toFixed(2));
-      targetVisual.classList.remove('music-blush-love', 'music-blush-chime');
+      targetVisual.classList.remove('music-blush-love', 'music-blush-chime', 'music-blush-save');
       targetVisual.classList.add(blushClass);
     }, hitDelay);
     const end = window.setTimeout(() => {

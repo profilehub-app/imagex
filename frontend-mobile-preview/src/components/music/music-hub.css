@@ -932,6 +932,22 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
   --music-relief-wall: rgba(76, 5, 25, 0.85);
 }
 
+.music-btn-shell.is-saved-active {
+  background: color-mix(in srgb, var(--tl-accent, #38bdf8) 20%, rgba(15, 23, 42, 0.72));
+  border-color: color-mix(in srgb, var(--tl-accent, #38bdf8) 76%, #ffffff 24%);
+  color: var(--music-accent-strong, #7dd3fc);
+  --music-relief-rim: color-mix(in srgb, var(--tl-accent, #38bdf8) 44%, #020617 56%);
+  --music-relief-wall: color-mix(in srgb, var(--tl-accent, #38bdf8) 28%, #020617 72%);
+}
+
+.music-btn-shell.is-downloaded-active {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(52, 211, 153, 0.72);
+  color: #34d399;
+  --music-relief-rim: rgba(6, 78, 59, 0.76);
+  --music-relief-wall: rgba(2, 44, 34, 0.88);
+}
+
 .music-btn-shell.is-primary {
   --music-relief-rim: color-mix(in srgb, var(--tl-accent, #38bdf8) 54%, #020617 46%);
   --music-relief-wall: color-mix(in srgb, var(--tl-accent, #38bdf8) 62%, #020617 38%);
@@ -1157,6 +1173,17 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
   );
 }
 
+.music-aura-save {
+  background: radial-gradient(
+    circle closest-side,
+    transparent 36%,
+    color-mix(in srgb, var(--tl-accent, #38bdf8) 34%, transparent) 58%,
+    color-mix(in srgb, var(--tl-accent, #38bdf8) 16%, transparent) 72%,
+    color-mix(in srgb, var(--tl-accent, #38bdf8) 4%, transparent) 85%,
+    transparent 100%
+  );
+}
+
 .music-mini-heart {
   position: absolute;
   pointer-events: none;
@@ -1183,6 +1210,15 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
     0 0 0 2px color-mix(in srgb, #fbbf24 calc(66% * var(--blush-a, 1)), transparent),
     0 0 18px color-mix(in srgb, #f59e0b calc(42% * var(--blush-a, 1)), transparent) !important;
   border-color: color-mix(in srgb, #fbbf24 calc(78% * var(--blush-a, 1)), transparent) !important;
+}
+
+:is(.music-btn-shell, .music-tier1, .music-action-menu-face).music-blush-save {
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.22),
+    0 3.5px 0 var(--music-relief-rim, rgba(2, 6, 23, 0.72)),
+    0 0 0 2px color-mix(in srgb, var(--tl-accent, #38bdf8) calc(72% * var(--blush-a, 1)), transparent),
+    0 0 20px color-mix(in srgb, var(--tl-accent, #38bdf8) calc(48% * var(--blush-a, 1)), transparent) !important;
+  border-color: color-mix(in srgb, var(--tl-accent, #38bdf8) calc(84% * var(--blush-a, 1)), transparent) !important;
 }
 
 /* The outer button keeps its layout and pointer target in either motion mode. */
