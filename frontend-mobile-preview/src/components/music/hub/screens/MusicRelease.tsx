@@ -466,6 +466,49 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
                 />
               </span>
 
+              {(() => {
+                const isDownloading = Boolean(batch?.active);
+                const isFullyDownloaded = allRows.length > 0 && downloadCandidates.length === 0 && savedCount > 0;
+                const canTriggerDownload = !offlineOnly && downloadCandidates.length > 0;
+                const dlLabel = isDownloading
+                  ? dl.cancel
+                  : isFullyDownloaded
+                    ? dl.complete
+                    : dl.action;
+                return (
+                  <span className="music-slot-wrap">
+                    <MusicActionButton
+                      sound="save"
+                      icon={<Download size={18} />}
+                      activeIcon={<Check size={18} />}
+                      iconSize={18}
+                      busy={isDownloading}
+                      aria-pressed={isFullyDownloaded}
+                      disabled={!isDownloading && !isFullyDownloaded && !canTriggerDownload}
+                      aria-label={dlLabel}
+                      title={dlLabel}
+                      onClick={() => {
+                        if (isDownloading) {
+                          cancelAlbumDownload(downloadId);
+                          return;
+                        }
+                        if (!canTriggerDownload) return;
+                        if (downloadCandidates.length > 1) setConfirmBatchOpen(true);
+                        else download();
+                      }}
+                      className="w-11 h-11 disabled:opacity-45"
+                      shellClassName={
+                        isFullyDownloaded
+                          ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.2))] border-[var(--tl-accent-border,rgba(56,189,248,0.45))] text-[var(--music-accent-strong)]'
+                          : isDownloading
+                            ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.14))] border-[var(--tl-accent-border,rgba(56,189,248,0.4))] text-[var(--music-accent-strong)]'
+                            : 'border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]'
+                      }
+                    />
+                  </span>
+                );
+              })()}
+
               <MusicActionMenu label={t.moreOptions} closeLabel={t.close} dragHandleLabel={t.sheet.dragHandle}>
                 {(close) => (
                   <>
