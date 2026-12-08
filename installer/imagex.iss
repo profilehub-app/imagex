@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "6.2.1"
+  #define MyAppVersion "6.2.2"
 #endif
 
 #define MyAppName "IMAGEX"
