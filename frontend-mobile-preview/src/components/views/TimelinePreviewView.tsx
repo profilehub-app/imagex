@@ -85,7 +85,7 @@ export const TimelinePreviewView: React.FC<{active?: boolean; onOpenMobileMenu?:
       <div className={isMobileDevice ? 'contents' : 'flex-1 min-h-0 flex flex-col bg-[var(--tl-bg)] lg:overflow-hidden'}>
         <div className="contents">
           <div className={isMobileDevice
-            ? 'w-full max-w-lg mx-auto py-2.5 space-y-3 pb-6 flex-1'
+            ? 'w-full max-w-lg mx-auto py-2.5 space-y-3 pb-[calc(88px+var(--music-dock-height,0px)+env(safe-area-inset-bottom,0px))] flex-1'
             : `w-full flex-1 min-h-0 flex flex-col ${watchOpen ? 'lg:overflow-y-auto' : 'lg:overflow-hidden'}`}>
             <ProfileTimelineView
               active={active}

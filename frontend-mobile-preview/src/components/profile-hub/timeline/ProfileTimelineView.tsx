@@ -3261,9 +3261,9 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
           </div>
         </header>
         </div>
-        {!xProfile && !activeXPost && (integratedSources.length > 0 || availableSources.size > 1) && (
+        {!inPortalMode && !inExploreHub && !xProfile && !activeXPost && (integratedSources.length > 0 || availableSources.size > 1) && (
           <TimelineSourceBar
-            source={source}
+            source={portalModeSource || source}
             available={availableSources}
             dynamicSources={searchSources}
             isEn={isEn}
@@ -3631,12 +3631,22 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
                 </div>
               )}
 
-              {pendingNewPosts.length > 0 &&
-                freshBootState === 'ready' &&
-                !inPortalMode &&
-                !inExploreHub &&
-                query.length < 2 &&
-                !xProfile && (
+              {(() => {
+                const scopedPendingCount =
+                  source === 'all'
+                    ? pendingNewPosts.length
+                    : pendingNewPosts.filter((p) => sourceOf(p).toLowerCase() === String(source).toLowerCase()).length;
+                if (
+                  scopedPendingCount <= 0 ||
+                  freshBootState !== 'ready' ||
+                  inPortalMode ||
+                  inExploreHub ||
+                  query.length >= 2 ||
+                  Boolean(xProfile)
+                ) {
+                  return null;
+                }
+                return (
                   <div className="flex justify-center">
                     <button
                       type="button"
@@ -3647,12 +3657,13 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
                       }}
                       className="tl-pending-pill tl-pressable"
                     >
-                      {pendingNewPosts.length === 1
+                      {scopedPendingCount === 1
                         ? tlStrings.pendingNewPostsSingle
-                        : tlStrings.pendingNewPostsMany.replace('{count}', String(pendingNewPosts.length))}
+                        : tlStrings.pendingNewPostsMany.replace('{count}', String(scopedPendingCount))}
                     </button>
                   </div>
-                )}
+                );
+              })()}
 
               {freshBootState === 'skeleton' &&
                 displayedPosts.length === 0 &&
@@ -3870,6 +3881,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
                   onOpenGallery={(p) => openGalleryView(p)}
                   key={post.id}
                   post={post}
+                  inPortalMode={inPortalMode}
                   sourceLabel={getTimelineSourceDisplayName(sourceOf(post), isEn ? 'en' : 'pt')}
                   onOpenProfile={(creatorId, trigger) => {
                     if (creatorId.startsWith('http')) {

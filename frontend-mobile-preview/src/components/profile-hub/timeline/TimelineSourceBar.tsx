@@ -80,7 +80,7 @@ export function TimelineSourceBar({
             type="button"
             className="tl-source-tile tl-pressable"
             data-source-pill={site}
-            aria-pressed={site === source}
+            aria-pressed={site.toLowerCase() === String(source).toLowerCase()}
             onClick={() => onChange(site as TimelineSource)}
           >
             {renderBrandPlatformIcon(site, 17)}
@@ -93,8 +93,10 @@ export function TimelineSourceBar({
 
   const desktopPrimary = orderedActive.slice(0, 5);
   const desktopOthers = orderedActive.slice(5);
-  const otherSelected = desktopOthers.includes(source);
-  const selectedOtherLabel = labelFor(source);
+  const sourceLow = String(source).toLowerCase();
+  const matchedOther = desktopOthers.find((s) => s.toLowerCase() === sourceLow);
+  const otherSelected = Boolean(matchedOther);
+  const selectedOtherLabel = labelFor(matchedOther || source);
 
   return (
     <nav ref={navRef} aria-label={isEn ? 'Sources' : 'Fontes'} className="tl-source-bar">
@@ -121,7 +123,7 @@ export function TimelineSourceBar({
           <span>{otherSelected ? selectedOtherLabel : (isEn ? 'More' : 'Mais')}</span>
           <ChevronDown aria-hidden size={14} className="opacity-70 shrink-0" />
           <select
-            value={otherSelected ? source : ''}
+            value={matchedOther || ''}
             aria-label={isEn ? 'More sources' : 'Mais fontes'}
             onChange={(event) => onChange(event.target.value as TimelineSource)}
           >

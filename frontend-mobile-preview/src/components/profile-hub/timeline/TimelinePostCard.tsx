@@ -106,6 +106,7 @@ export function timelinePlaybackRect(element: Element | null): TimelinePlaybackH
 interface TimelinePostCardProps {
   post: TimelinePost;
   sourceLabel?: string;
+  inPortalMode?: boolean;
   onOpenProfile?: (creatorId: string, trigger?: HTMLElement) => void;
   onOpenEntity?: (
     entity: { name: string; url?: string; kind?: string },
@@ -144,6 +145,7 @@ interface TimelinePostCardProps {
 export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
   post,
   sourceLabel,
+  inPortalMode = false,
   onOpenProfile,
   onOpenEntity,
   onOpenThread,
@@ -1579,6 +1581,8 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
       Boolean(sourceLabel) &&
       post.creatorName.trim().toLowerCase() === String(sourceLabel || '').trim().toLowerCase());
   const canOpenProfile = !isSourceOnlyAttribution && Boolean(onOpenProfile || (primaryArtist?.url && onOpenEntity));
+  const effectiveSourceLabel = inPortalMode || isSourceOnlyAttribution ? undefined : sourceLabel;
+  const hidePortalOnlyHeader = Boolean(inPortalMode && isSourceOnlyAttribution);
   const isCinemaCard = !watchPresentation && cardLayout === 'cinema';
   const rawDateLabel = formatTimelineDate(post, isEn ? 'en-US' : 'pt-BR');
   const displayDateLabel = rawDateLabel && rawDateLabel !== '—' && rawDateLabel !== '-' ? rawDateLabel : '';
@@ -1743,13 +1747,23 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
         </div>
       )}
       {/* Topo do Card (Modo Stream / Social) */}
-      {!watchPresentation && !isCinemaCard && (
+      {!watchPresentation && !isCinemaCard && hidePortalOnlyHeader && (
+        <div className="tl-post-header justify-end py-1">
+          {displayDateLabel && (
+            <time dateTime={post.date || undefined} className="mr-auto text-[11px] text-[var(--tl-text-muted)]">
+              {displayDateLabel}
+            </time>
+          )}
+          {renderOptionsButton()}
+        </div>
+      )}
+      {!watchPresentation && !isCinemaCard && !hidePortalOnlyHeader && (
         <div className="tl-post-header">
           <TimelinePostIdentity
             name={post.creatorName}
             handle={isSourceOnlyAttribution ? undefined : resolveCreatorHandle({handle: post.creatorHandle, name: post.creatorName})}
             platform={sourcePlatform}
-            sourceLabel={sourceLabel}
+            sourceLabel={effectiveSourceLabel}
             dateLabel={displayDateLabel || undefined}
             dateTime={post.date || undefined}
             creatorId={post.creatorId}
@@ -2389,9 +2403,9 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
                   {post.title}
                 </h4>
               )}
-              <div className="tl-cinema-creator-row">
+              {!hidePortalOnlyHeader && <div className="tl-cinema-creator-row">
                 <span className="truncate font-medium text-[var(--tl-text-secondary)]">{post.creatorName}</span>
-              </div>
+              </div>}
               <div className="tl-cinema-subline">
                 {post.views && (
                   <span className="shrink-0 tabular-nums">{post.views}</span>
@@ -2400,7 +2414,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
                 {displayDateLabel && (
                   <span className="shrink-0">{displayDateLabel}</span>
                 )}
-                {sourceLabel && (
+                {effectiveSourceLabel && (
                   <>
                     {(post.views || displayDateLabel) && <span aria-hidden="true">·</span>}
                     <span className="truncate text-[11px] font-medium text-[var(--tl-text-muted)]">{sourceLabel}</span>

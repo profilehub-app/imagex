@@ -757,6 +757,11 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     }
     const creator = state.creators.find((c) => c.id === creatorId) || state.creatorProfiles[creatorId];
     if (!creator || !creator.profileUrl || !creator.profileUrl.startsWith('http')) {
+      set((s) => ({
+        creatorRefreshErrors: { ...s.creatorRefreshErrors, [creatorId]: true },
+        creatorRefreshedAt: { ...s.creatorRefreshedAt, [creatorId]: Date.now() },
+        discoveredCreatorIds: { ...s.discoveredCreatorIds, [creatorId]: true },
+      }));
       return;
     }
     const hadCreatorHistoryAtStart = Boolean(
@@ -1033,7 +1038,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
             stampedCreatorPosts,
           );
           if (unseen.length > 0) {
-            nextPending = sortTimelinePostsByPublication([...unseen, ...s.pendingNewPosts]);
+            nextPending = sortTimelinePostsByPublication([...unseen, ...s.pendingNewPosts]).slice(0, 50);
           }
         }
 
@@ -1097,7 +1102,6 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
         return {
         creatorRefreshErrors: { ...s.creatorRefreshErrors, [creatorId]: Boolean(finalScan.discovery_errors?.length) },
         creatorRefreshedAt: (s.creators.find(c=>c.id===creatorId) || s.creatorProfiles[creatorId])?.profileUrl === creator.profileUrl
-          && !finalScan.discovery_errors?.length
           ? { ...s.creatorRefreshedAt, [creatorId]: Date.now() } : s.creatorRefreshedAt,
         isDiscoveringCreator: { ...s.isDiscoveringCreator, [creatorId]: false },
         discoveredCreatorIds: { ...s.discoveredCreatorIds, [creatorId]: true },
@@ -1201,7 +1205,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
       const unseen = computePendingNewPosts([...s.posts, ...s.pendingNewPosts], incomingPosts);
       if (unseen.length === 0) return s;
       return {
-        pendingNewPosts: sortTimelinePostsByPublication([...unseen, ...s.pendingNewPosts]),
+        pendingNewPosts: sortTimelinePostsByPublication([...unseen, ...s.pendingNewPosts]).slice(0, 50),
       };
     });
   },
@@ -1214,6 +1218,14 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
       posts: composeFreshFirstFeed(s.pendingNewPosts, s.posts),
       pendingNewPosts: [],
     }));
+    const current = get();
+    void writeTimelineCatalog(
+      catalogSnapshot(
+        { ...current, creators: Object.values(current.creatorProfiles) },
+        timelineIdentityHints,
+        current.creatorRefreshedAt,
+      ),
+    );
     return count;
   },
 
@@ -1271,7 +1283,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
             return;
           }
           const deferNow = !batchCommitted && get().freshBootState === 'skeleton';
-          const bgBuffer = batchCommitted && !options?.flushImmediately && !options?.force && get().freshBootState === 'ready';
+          const bgBuffer = !isFreshSkeletonBoot && batchCommitted && !options?.flushImmediately && !options?.force && get().freshBootState === 'ready';
           await get().discoverCreatorCatalog(creator.id, signal, false, {
             force: Boolean(options?.force),
             deferToFreshBatch: deferNow,
