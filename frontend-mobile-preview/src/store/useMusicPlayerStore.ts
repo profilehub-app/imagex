@@ -186,6 +186,9 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
       resumePositionSec: 0,
       durationSec: current.duration_ms ? current.duration_ms / 1000 : null,
       contextPanelOpen: shouldOpenContext ? true : prev.contextPanelOpen,
+      connectMode: 'local',
+      remoteDeviceId: null,
+      remoteDeviceName: null,
     });
   },
 

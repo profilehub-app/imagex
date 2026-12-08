@@ -171,20 +171,32 @@ export const MusicDevicePicker: React.FC<MusicDevicePickerProps> = ({
             </button>
           </div>
 
-          {/* Return to this device button when controlling another */}
+          {/* Return / Disconnect actions when controlling another device */}
           {connectMode === 'remote_controlling' && (
-            <button
-              type="button"
-              onClick={() => {
-                if (remoteDeviceId) {
-                  void musicConnectClient.sendRemoteCommand(remoteDeviceId, 'pull_request');
-                }
-                setConnectState('local', null, null);
-              }}
-              className="w-full min-h-[40px] px-3 rounded-xl text-xs font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]"
-            >
-              {ct.listenHereBtn}
-            </button>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (remoteDeviceId) {
+                    void musicConnectClient.sendRemoteCommand(remoteDeviceId, 'pull_request');
+                  }
+                  onClose();
+                }}
+                className="min-h-[40px] px-3 rounded-xl text-xs font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] transition-opacity hover:opacity-95"
+              >
+                {ct.listenHereBtn}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConnectState('local', null, null);
+                  onClose();
+                }}
+                className="min-h-[40px] px-3 rounded-xl text-xs font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-white/5 transition-colors"
+              >
+                {language === 'en-US' ? 'Disconnect' : 'Desconectar'}
+              </button>
+            </div>
           )}
 
           {otherDevices.length === 0 ? (

@@ -42,9 +42,14 @@ class DeviceHeartbeatInput(BaseModel):
     is_playing: bool | None = None
     current_title: str | None = Field(default=None, max_length=240)
     current_artist: str | None = Field(default=None, max_length=240)
+    recording_id: str | None = Field(default=None, max_length=240)
+    cover_url: str | None = Field(default=None, max_length=1000)
     position_sec: float | None = Field(default=None, ge=0.0)
     duration_sec: float | None = Field(default=None, ge=0.0)
     volume: float | None = Field(default=None, ge=0.0, le=1.0)
+    muted: bool | None = None
+    shuffle: bool | None = None
+    repeat: Literal["off", "all", "one"] | None = None
     active_jam_id: str | None = Field(default=None, max_length=64)
 
 
@@ -70,6 +75,9 @@ class DeviceCommandInput(BaseModel):
         "previous",
         "seek",
         "volume",
+        "mute",
+        "shuffle",
+        "repeat",
         "handoff_ack",
         "pull_request",
     ]
@@ -99,17 +107,12 @@ def create_music_devices_router(
     @router.post("/devices/heartbeat")
     def heartbeat_device(payload: DeviceHeartbeatInput, request: Request):
         deps.guard(request)
-        rec = registry.heartbeat(
-            payload.device_id,
-            label=payload.label,
-            is_playing=payload.is_playing,
-            current_title=payload.current_title,
-            current_artist=payload.current_artist,
-            position_sec=payload.position_sec,
-            duration_sec=payload.duration_sec,
-            volume=payload.volume,
-            active_jam_id=payload.active_jam_id,
-        )
+        updates = {
+            field_name: getattr(payload, field_name)
+            for field_name in payload.model_fields_set
+            if field_name != "device_id"
+        }
+        rec = registry.heartbeat(payload.device_id, **updates)
         if rec is None:
             raise HTTPException(404, "device_not_registered", headers=_HEADERS)
         deps.guard(request)
@@ -146,6 +149,8 @@ def create_music_devices_router(
                         msg = q.get_nowait()
                     except queue.Empty:
                         idle_ticks += 1
+                        if idle_ticks % 10 == 0:
+                            registry.prune_expired()
                         if max_sse_idle_ticks is not None and idle_ticks >= max_sse_idle_ticks:
                             break
                         if idle_ticks % 20 == 0:

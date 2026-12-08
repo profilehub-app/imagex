@@ -8,8 +8,8 @@
 
 import { MusicPlayButton, MusicLikeButton } from '../hub/parts/MusicActionButton';
 import { MusicSafeImage } from '../hub/parts/MusicSafeImage';
-import React, { useEffect, useRef } from 'react';
-import { Disc3, ListMusic, SkipBack, SkipForward, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Disc3, Laptop2, ListMusic, SkipBack, SkipForward, X } from 'lucide-react';
 import { useAppStore } from '../../../store/useAppStore';
 import { useContentSafetyStore } from '../../../store/useContentSafetyStore';
 import { useMusicPlayerStore } from '../../../store/useMusicPlayerStore';
@@ -17,6 +17,11 @@ import { useMusicStore } from '../../../store/useMusicStore';
 import { translations } from '../../../i18n/translations';
 import { toIdbCoverUri } from '../../../services/musicCoverArt';
 import { getPlaybackTimeSec } from './MusicAudioEngine';
+import { musicConnectClient, type ConnectUiState } from '../../../services/musicDeviceHandoff';
+import {
+  getRemoteControlledDevice,
+  musicTransport,
+} from '../../../services/musicTransportController';
 
 export const MusicDriveMode: React.FC = () => {
   const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
@@ -31,15 +36,18 @@ export const MusicDriveMode: React.FC = () => {
   const currentEntry = useMusicPlayerStore((s) => s.currentEntry);
   const userQueue = useMusicPlayerStore((s) => s.userQueue);
   const contextQueue = useMusicPlayerStore((s) => s.contextQueue);
-  const setPlaying = useMusicPlayerStore((s) => s.setPlaying);
-  const nextTrack = useMusicPlayerStore((s) => s.nextTrack);
-  const previousTrack = useMusicPlayerStore((s) => s.previousTrack);
+  const connectMode = useMusicPlayerStore((s) => s.connectMode);
+  const remoteDeviceId = useMusicPlayerStore((s) => s.remoteDeviceId);
+  const remoteDeviceName = useMusicPlayerStore((s) => s.remoteDeviceName);
 
   const likedTracks = useMusicStore((s) => s.likedTracks);
   const recordings = useMusicStore((s) => s.recordings);
   const toggleLike = useMusicStore((s) => s.toggleLike);
 
+  const [connectUi, setConnectUi] = useState<ConnectUiState>(() => musicConnectClient.getState());
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
+
+  useEffect(() => musicConnectClient.subscribe(setConnectUi), []);
 
   useEffect(() => {
     if (!open || safeModeEnabled) return;
@@ -70,12 +78,24 @@ export const MusicDriveMode: React.FC = () => {
     };
   }, [open, safeModeEnabled, setDriveModeOpen]);
 
-  if (!open || safeModeEnabled || !currentEntry) return null;
+  const isRemote = connectMode === 'remote_controlling' && Boolean(remoteDeviceId);
+  const controlledDevice = isRemote ? getRemoteControlledDevice(connectUi, remoteDeviceId) : null;
 
-  const isPlaying = status === 'playing';
-  const recId = currentEntry.recording_id;
+  if (!open || safeModeEnabled || (!currentEntry && !isRemote)) return null;
+
+  const isPlaying = isRemote ? Boolean(controlledDevice?.is_playing) : status === 'playing';
+  const recId = !isRemote ? currentEntry?.recording_id : null;
   const isLiked = Boolean(recId && likedTracks[recId]);
-  const nextUp = userQueue[0] || contextQueue[0] || null;
+  const nextUp = isRemote ? null : userQueue[0] || contextQueue[0] || null;
+  const remoteLabel = controlledDevice?.label || remoteDeviceName || t.connect.title;
+  const displayTitle = isRemote
+    ? controlledDevice?.current_title || remoteLabel
+    : currentEntry!.title;
+  const displayArtist = isRemote
+    ? controlledDevice?.current_artist || remoteLabel
+    : currentEntry!.artist_display;
+  const coverSrc = isRemote ? controlledDevice?.cover_url || null : currentEntry!.art?.path || null;
+  const coverFallbackSrc = isRemote ? null : toIdbCoverUri(currentEntry!.cover_blob_key);
 
   return (
     <div
@@ -90,7 +110,9 @@ export const MusicDriveMode: React.FC = () => {
     >
       {/* Top Exit Bar */}
       <div className="flex items-center justify-between">
-        <span className="text-xs font-bold uppercase tracking-widest text-slate-400">{pt.driveMode}</span>
+        <span className="text-xs font-bold uppercase tracking-widest text-slate-400">
+          {isRemote ? pt.listeningOnDevice.replace('{device}', remoteLabel) : pt.driveMode}
+        </span>
         <button
           type="button"
           onClick={() => setDriveModeOpen(false)}
@@ -104,20 +126,24 @@ export const MusicDriveMode: React.FC = () => {
       {/* High-Contrast Track Info */}
       <div className="text-center space-y-3 my-auto px-2">
         <div className="w-28 h-28 mx-auto rounded-2xl overflow-hidden bg-slate-900 border border-white/15 flex items-center justify-center">
-          <MusicSafeImage
-            src={currentEntry.art?.path ? currentEntry.art.path : null}
-            fallbackSrc={toIdbCoverUri(currentEntry.cover_blob_key)}
-            alt={currentEntry.title}
-            className="w-full h-full object-cover"
-            fallback={(
-              <Disc3 size={48} className="text-slate-400" />
-            )}
-          />
+          {isRemote && !coverSrc ? (
+            <Laptop2 size={44} className="text-[var(--music-accent-strong)]" />
+          ) : (
+            <MusicSafeImage
+              src={coverSrc}
+              fallbackSrc={coverFallbackSrc}
+              alt={displayTitle}
+              className="w-full h-full object-cover"
+              fallback={(
+                <Disc3 size={48} className="text-slate-400" />
+              )}
+            />
+          )}
         </div>
         <h2 className="text-2xl sm:text-3xl font-extrabold leading-tight line-clamp-2">
-          {currentEntry.title}
+          {displayTitle}
         </h2>
-        <p className="text-lg text-slate-300 truncate">{currentEntry.artist_display}</p>
+        <p className="text-lg text-slate-300 truncate">{displayArtist}</p>
         {nextUp && (
           <p className="text-sm text-slate-400 truncate pt-1">
             {pt.upNextPrefix}: <span className="text-white font-semibold">{nextUp.title}</span>
@@ -130,25 +156,27 @@ export const MusicDriveMode: React.FC = () => {
         data-music-wave-host="drive-mode"
         className="relative rounded-3xl px-2 py-4 -mx-6 flex items-center justify-center gap-[3px] min-[360px]:gap-3 min-[400px]:mx-0 sm:gap-5"
       >
-        <span className="music-slot-wrap relative z-10">
-          <MusicLikeButton
-            onClick={() => {
-              if (!recId) return;
-              const rec = recordings[recId];
-              if (rec) void toggleLike(rec, currentEntry.release_id);
-            }}
-            aria-pressed={isLiked}
-            aria-label={isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}
-            iconSize={26}
-            className="w-[56px] h-[56px]"
-            shellClassName={isLiked ? 'bg-white/15 text-rose-400' : 'bg-white/15 text-white'}
-          />
-        </span>
+        {!isRemote && (
+          <span className="music-slot-wrap relative z-10">
+            <MusicLikeButton
+              onClick={() => {
+                if (!recId || !currentEntry) return;
+                const rec = recordings[recId];
+                if (rec) void toggleLike(rec, currentEntry.release_id);
+              }}
+              aria-pressed={isLiked}
+              aria-label={isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}
+              iconSize={26}
+              className="w-[56px] h-[56px]"
+              shellClassName={isLiked ? 'bg-white/15 text-rose-400' : 'bg-white/15 text-white'}
+            />
+          </span>
+        )}
 
         <span className="music-slot-wrap relative z-10">
           <button
             type="button"
-            onClick={() => previousTrack(getPlaybackTimeSec())}
+            onClick={() => musicTransport.previous(getPlaybackTimeSec())}
             aria-label={pt.previous}
             className="music-tier1 border border-transparent w-[60px] h-[60px] rounded-full inline-flex items-center justify-center bg-white/15 text-white"
           >
@@ -158,7 +186,7 @@ export const MusicDriveMode: React.FC = () => {
 
         <span className="music-slot-wrap relative z-10">
           <MusicPlayButton
-            onClick={() => setPlaying(!isPlaying)}
+            onClick={() => musicTransport.togglePlay()}
             aria-label={isPlaying ? pt.pause : pt.play}
             className="w-[72px] h-[72px]"
             iconSize={34}
@@ -169,7 +197,7 @@ export const MusicDriveMode: React.FC = () => {
         <span className="music-slot-wrap relative z-10">
           <button
             type="button"
-            onClick={() => nextTrack(false)}
+            onClick={() => musicTransport.next()}
             aria-label={pt.next}
             className="music-tier1 border border-transparent w-[60px] h-[60px] rounded-full inline-flex items-center justify-center bg-white/15 text-white"
           >

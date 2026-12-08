@@ -2,7 +2,7 @@
  * IMAGEX Connect LAN Handoff, Remote Control & Audio Output Service (Phase 12 / U8).
  *
  * - Stable per-browser device_id (`imagex_music_device_id_v1`)
- * - 20s heartbeat (`POST /api/music/devices/heartbeat`)
+ * - 20s heartbeat (`POST /api/music/devices/heartbeat`) + reactive store push (~250ms debounce)
  * - Fetch-streaming SSE (`GET /api/music/devices/events`) sending HttpOnly LAN cookie
  * - Outgoing handoff capped to 200 items with 5s `handoff_ack` timeout before local pause
  * - Incoming handoff loads queue + position and handles autoplay blocks (`awaiting_gesture`)
@@ -18,7 +18,22 @@ import { getPlaybackTimeSec } from '../components/music/player/MusicAudioEngine'
 export const CONNECT_HEARTBEAT_MS = 20_000;
 export const HANDOFF_ACK_TIMEOUT_MS = 5_000;
 export const MAX_HANDOFF_QUEUE = 200;
+export const REACTIVE_HEARTBEAT_DEBOUNCE_MS = 250;
+export const COMMAND_HEARTBEAT_DELAY_MS = 120;
 const DEVICE_ID_STORAGE_KEY = 'imagex_music_device_id_v1';
+
+export type RemoteCommandName =
+  | 'play'
+  | 'pause'
+  | 'next'
+  | 'previous'
+  | 'seek'
+  | 'volume'
+  | 'mute'
+  | 'shuffle'
+  | 'repeat'
+  | 'handoff_ack'
+  | 'pull_request';
 
 export interface ConnectDeviceInfo {
   device_id: string;
@@ -27,11 +42,18 @@ export interface ConnectDeviceInfo {
   is_playing: boolean;
   current_title: string | null;
   current_artist: string | null;
+  recording_id?: string | null;
+  cover_url?: string | null;
   position_sec: number;
   duration_sec: number | null;
   volume: number;
+  muted?: boolean;
+  shuffle?: boolean;
+  repeat?: 'off' | 'all' | 'one';
   active_jam_id: string | null;
   lease_remaining_sec: number;
+  server_ts?: number;
+  received_at_ms?: number;
 }
 
 export interface HandoffPayload {
@@ -52,6 +74,25 @@ export interface ConnectUiState {
   awaitingGesture: boolean;
   pendingHandoffTarget: string | null;
   lastError: string | null;
+}
+
+export function stampDevicesReceivedAt(
+  devices: readonly ConnectDeviceInfo[],
+  nowMs = Date.now(),
+): ConnectDeviceInfo[] {
+  return devices.map((d) => ({
+    ...d,
+    received_at_ms: nowMs,
+  }));
+}
+
+function sanitizeShareableCoverUrl(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const cleaned = raw.trim();
+  if (!cleaned || cleaned.length > 1000) return null;
+  if (cleaned.startsWith('/api/music/')) return cleaned;
+  if (/^https:\/\/\S+$/i.test(cleaned)) return cleaned;
+  return null;
 }
 
 export function getOrCreateMusicDeviceId(): string {
@@ -219,8 +260,11 @@ class MusicConnectClient {
   private running = false;
   private sseAbort: AbortController | null = null;
   private heartbeatTimer: number | null = null;
+  private debouncedHeartbeatTimer: number | null = null;
   private reconnectTimer: number | null = null;
+  private storeUnsubscribe: (() => void) | null = null;
   private pendingAck = new Map<string, { resolve: (ok: boolean) => void; timer: number }>();
+  private handoffTimers = new Set<number>();
   private safetyUnregister: (() => void) | null = null;
 
   public getState(): ConnectUiState {
@@ -244,6 +288,17 @@ class MusicConnectClient {
     }
   }
 
+  private scheduleHeartbeat(delayMs: number): void {
+    if (!this.running || typeof window === 'undefined') return;
+    if (this.debouncedHeartbeatTimer !== null) {
+      window.clearTimeout(this.debouncedHeartbeatTimer);
+    }
+    this.debouncedHeartbeatTimer = window.setTimeout(() => {
+      this.debouncedHeartbeatTimer = null;
+      void this.sendHeartbeatNow();
+    }, delayMs);
+  }
+
   public start(): void {
     if (this.running || typeof window === 'undefined') return;
     this.running = true;
@@ -253,6 +308,23 @@ class MusicConnectClient {
     if (typeof document !== 'undefined' && !this.visibilityBound) {
       this.visibilityBound = true;
       document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+    if (!this.storeUnsubscribe && typeof useMusicPlayerStore?.subscribe === 'function') {
+      this.storeUnsubscribe = useMusicPlayerStore.subscribe((state, prev) => {
+        if (!this.running || state.connectMode === 'remote_controlling') return;
+        const changed =
+          state.currentEntry?.entry_id !== prev.currentEntry?.entry_id ||
+          state.status !== prev.status ||
+          state.durationSec !== prev.durationSec ||
+          state.volume !== prev.volume ||
+          state.muted !== prev.muted ||
+          state.shuffle !== prev.shuffle ||
+          state.repeat !== prev.repeat ||
+          state.seekRequestNonce !== prev.seekRequestNonce;
+        if (changed) {
+          this.scheduleHeartbeat(REACTIVE_HEARTBEAT_DEBOUNCE_MS);
+        }
+      });
     }
     void this.registerAndConnect();
   }
@@ -278,6 +350,10 @@ class MusicConnectClient {
 
   public stop(): void {
     this.running = false;
+    if (this.storeUnsubscribe) {
+      this.storeUnsubscribe();
+      this.storeUnsubscribe = null;
+    }
     if (this.sseAbort) {
       this.sseAbort.abort();
       this.sseAbort = null;
@@ -285,6 +361,10 @@ class MusicConnectClient {
     if (this.heartbeatTimer !== null) {
       window.clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
+    }
+    if (this.debouncedHeartbeatTimer !== null) {
+      window.clearTimeout(this.debouncedHeartbeatTimer);
+      this.debouncedHeartbeatTimer = null;
     }
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
@@ -295,6 +375,10 @@ class MusicConnectClient {
       pending.resolve(false);
     }
     this.pendingAck.clear();
+    for (const timerId of this.handoffTimers) {
+      window.clearTimeout(timerId);
+    }
+    this.handoffTimers.clear();
     this.emit({ connected: false, pendingHandoffTarget: null });
   }
 
@@ -323,9 +407,13 @@ class MusicConnectClient {
       if (!res.ok) return;
       const data = await res.json();
       if (Array.isArray(data?.devices)) {
-        this.emit({ devices: data.devices, lastError: null });
+        this.emit({
+          devices: stampDevicesReceivedAt(data.devices as ConnectDeviceInfo[]),
+          lastError: null,
+        });
       }
       this.startHeartbeatLoop();
+      void this.sendHeartbeatNow();
       void this.openSseLoop();
     } catch {
       // LAN server unreachable / offline
@@ -342,22 +430,46 @@ class MusicConnectClient {
   public async sendHeartbeatNow(): Promise<void> {
     if (!this.running) return;
     const ps = useMusicPlayerStore.getState();
-    try {
-      await fetch('/api/music/devices/heartbeat', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+    const isRemoteController = ps.connectMode === 'remote_controlling';
+    const body = isRemoteController
+      ? {
+          device_id: this.state.selfDeviceId,
+          label: getDefaultDeviceLabel(),
+          is_playing: false,
+          current_title: null,
+          current_artist: null,
+          recording_id: null,
+          cover_url: null,
+          position_sec: 0,
+          duration_sec: null,
+          volume: ps.volume,
+          muted: ps.muted,
+          shuffle: ps.shuffle,
+          repeat: ps.repeat,
+          active_jam_id: ps.activeJamId,
+        }
+      : {
           device_id: this.state.selfDeviceId,
           label: getDefaultDeviceLabel(),
           is_playing: ps.status === 'playing',
           current_title: ps.currentEntry?.title || null,
           current_artist: ps.currentEntry?.artist_display || null,
+          recording_id: ps.currentEntry?.recording_id ?? null,
+          cover_url: sanitizeShareableCoverUrl(ps.currentEntry?.art?.path),
           position_sec: getPlaybackTimeSec(),
           duration_sec: ps.durationSec,
           volume: ps.volume,
+          muted: ps.muted,
+          shuffle: ps.shuffle,
+          repeat: ps.repeat,
           active_jam_id: ps.activeJamId,
-        }),
+        };
+    try {
+      await fetch('/api/music/devices/heartbeat', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
       });
     } catch {
       // Transient failure
@@ -369,7 +481,9 @@ class MusicConnectClient {
       const res = await fetch('/api/music/devices', { credentials: 'same-origin' });
       if (!res.ok) return this.state.devices;
       const data = await res.json();
-      const list = Array.isArray(data?.devices) ? data.devices : [];
+      const list = Array.isArray(data?.devices)
+        ? stampDevicesReceivedAt(data.devices as ConnectDeviceInfo[])
+        : [];
       this.emit({ devices: list });
       return list;
     } catch {
@@ -426,7 +540,9 @@ class MusicConnectClient {
       return;
     }
     if ((event === 'connected' || event === 'devices_changed') && Array.isArray(obj.devices)) {
-      this.emit({ devices: obj.devices as ConnectDeviceInfo[] });
+      this.emit({
+        devices: stampDevicesReceivedAt(obj.devices as ConnectDeviceInfo[]),
+      });
       return;
     }
     if (event === 'handoff' && obj.payload && typeof obj.payload === 'object') {
@@ -449,7 +565,12 @@ class MusicConnectClient {
     ps.setConnectState('local', null, null);
     ps.playEntries(payload.queue, payload.current_index || 0, null, { autoOpenContext: false });
     if (payload.position_sec > 0.5) {
-      window.setTimeout(() => useMusicPlayerStore.getState().requestSeek(payload.position_sec), 180);
+      const seekTimer = window.setTimeout(() => {
+        this.handoffTimers.delete(seekTimer);
+        if (!this.running) return;
+        useMusicPlayerStore.getState().requestSeek(payload.position_sec);
+      }, 180);
+      this.handoffTimers.add(seekTimer);
     }
 
     // Send ACK immediately back to originating device
@@ -461,16 +582,21 @@ class MusicConnectClient {
 
     // If browser blocks autoplay without user gesture, surface 1-tap play pill
     if (payload.is_playing) {
-      window.setTimeout(() => {
+      const gestureTimer = window.setTimeout(() => {
+        this.handoffTimers.delete(gestureTimer);
+        if (!this.running) return;
         if (useMusicPlayerStore.getState().status !== 'playing') {
           this.emit({ awaitingGesture: true });
         }
       }, 600);
+      this.handoffTimers.add(gestureTimer);
     }
+    this.scheduleHeartbeat(COMMAND_HEARTBEAT_DELAY_MS);
   }
 
   private applyRemoteCommand(command: string, value: unknown, fromDeviceId: string): void {
     const ps = useMusicPlayerStore.getState();
+    let shouldPushState = false;
     switch (command) {
       case 'handoff_ack': {
         const handoffId =
@@ -487,27 +613,64 @@ class MusicConnectClient {
       }
       case 'play':
         ps.setPlaying(true);
+        shouldPushState = true;
         break;
       case 'pause':
         ps.setPlaying(false);
+        shouldPushState = true;
         break;
       case 'next':
         ps.nextTrack(false);
+        shouldPushState = true;
         break;
       case 'previous':
         ps.previousTrack(getPlaybackTimeSec());
+        shouldPushState = true;
         break;
       case 'seek':
-        if (typeof value === 'number' && Number.isFinite(value)) ps.requestSeek(value);
+        if (typeof value === 'number' && Number.isFinite(value)) {
+          ps.requestSeek(value);
+          shouldPushState = true;
+        }
         break;
       case 'volume':
-        if (typeof value === 'number' && Number.isFinite(value)) ps.setVolume(value);
+        if (typeof value === 'number' && Number.isFinite(value)) {
+          ps.setVolume(value);
+          shouldPushState = true;
+        }
+        break;
+      case 'mute':
+        if (typeof value === 'boolean') {
+          if (ps.muted !== value) ps.toggleMute();
+        } else {
+          ps.toggleMute();
+        }
+        shouldPushState = true;
+        break;
+      case 'shuffle':
+        if (typeof value === 'boolean') {
+          if (ps.shuffle !== value) ps.toggleShuffle();
+        } else {
+          ps.toggleShuffle();
+        }
+        shouldPushState = true;
+        break;
+      case 'repeat':
+        if (value === 'off' || value === 'all' || value === 'one') {
+          useMusicPlayerStore.setState({ repeat: value });
+        } else {
+          ps.cycleRepeat();
+        }
+        shouldPushState = true;
         break;
       case 'pull_request':
         if (fromDeviceId) {
           void this.handoffToDevice(fromDeviceId);
         }
         break;
+    }
+    if (shouldPushState) {
+      this.scheduleHeartbeat(COMMAND_HEARTBEAT_DELAY_MS);
     }
   }
 
@@ -544,6 +707,7 @@ class MusicConnectClient {
       if (acked) {
         ps.setPlaying(false);
         ps.setConnectState('remote_controlling', targetDeviceId, target?.label || targetDeviceId);
+        void this.sendHeartbeatNow();
       } else {
         this.emit({ lastError: 'handoff_ack_timeout' });
       }
@@ -557,7 +721,7 @@ class MusicConnectClient {
 
   public async sendRemoteCommand(
     targetDeviceId: string,
-    command: 'play' | 'pause' | 'next' | 'previous' | 'seek' | 'volume' | 'handoff_ack' | 'pull_request',
+    command: RemoteCommandName,
     value?: unknown,
   ): Promise<boolean> {
     try {

@@ -9,6 +9,7 @@
  *   2px progress hairline, swipe up to open Now Playing, swipe left/right to skip track
  *   (strictly ignoring `touchStartX < 24px` to preserve iOS Safari Swipe Back!)
  * - Stall watchdog non-blocking banner (`>10s` stall) with Retry / Offline Copy / Skip
+ * - Full IMAGEX Connect Remote Control surface (`connectMode === 'remote_controlling'`)
  */
 
 import { MusicPlayButton, MusicLikeButton } from '../hub/parts/MusicActionButton';
@@ -27,6 +28,8 @@ import {
   Radio,
   SkipForward,
   SlidersHorizontal,
+  Smartphone,
+  Tablet,
   Timer,
   Volume2,
   VolumeX,
@@ -48,8 +51,20 @@ import { getPlaybackTimeSec, subscribePlaybackTime } from './MusicAudioEngine';
 import {
   findActiveRemotePlaybackDevice,
   musicConnectClient,
+  type ConnectDeviceInfo,
   type ConnectUiState,
 } from '../../../services/musicDeviceHandoff';
+import {
+  getRemoteControlledDevice,
+  musicTransport,
+  resolveRemoteProgressSec,
+} from '../../../services/musicTransportController';
+
+function renderRemoteDeviceGlyph(kind: ConnectDeviceInfo['kind'] | undefined, size = 20) {
+  if (kind === 'mobile') return <Smartphone size={size} className="text-[var(--music-accent-strong)]" />;
+  if (kind === 'tablet') return <Tablet size={size} className="text-[var(--music-accent-strong)]" />;
+  return <Laptop2 size={size} className="text-[var(--music-accent-strong)]" />;
+}
 
 export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = false }) => {
   const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
@@ -79,12 +94,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
 
   const setPlaying = useMusicPlayerStore((s) => s.setPlaying);
   const nextTrack = useMusicPlayerStore((s) => s.nextTrack);
-  const previousTrack = useMusicPlayerStore((s) => s.previousTrack);
   const requestSeek = useMusicPlayerStore((s) => s.requestSeek);
-  const toggleShuffle = useMusicPlayerStore((s) => s.toggleShuffle);
-  const cycleRepeat = useMusicPlayerStore((s) => s.cycleRepeat);
-  const setVolume = useMusicPlayerStore((s) => s.setVolume);
-  const toggleMute = useMusicPlayerStore((s) => s.toggleMute);
   const setNowPlayingOpen = useMusicPlayerStore((s) => s.setNowPlayingOpen);
   const setContextPanelOpen = useMusicPlayerStore((s) => s.setContextPanelOpen);
   const setPopoutOpen = useMusicPlayerStore((s) => s.setPopoutOpen);
@@ -98,6 +108,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   const toggleLike = useMusicStore((s) => s.toggleLike);
 
   const [currentTimeSec, setCurrentTimeSec] = useState(() => getPlaybackTimeSec());
+  const [remoteNowMs, setRemoteNowMs] = useState(() => Date.now());
   const [showTelemetry, setShowTelemetry] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
@@ -109,6 +120,19 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
 
   useEffect(() => subscribePlaybackTime(setCurrentTimeSec), []);
   useEffect(() => musicConnectClient.subscribe(setConnectUi), []);
+
+  const isRemote = !localOnly && connectMode === 'remote_controlling' && Boolean(remoteDeviceId);
+  const controlledDevice = isRemote
+    ? getRemoteControlledDevice(connectUi, remoteDeviceId)
+    : null;
+
+  useEffect(() => {
+    if (!isRemote || !controlledDevice?.is_playing) return;
+    setRemoteNowMs(Date.now());
+    const id = window.setInterval(() => setRemoteNowMs(Date.now()), 500);
+    return () => window.clearInterval(id);
+  }, [isRemote, controlledDevice?.is_playing, controlledDevice?.received_at_ms]);
+
   useEffect(() => {
     if (!showMoreMenu) return;
     const onPointerDown = (e: PointerEvent) => {
@@ -139,8 +163,12 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
       activeRemoteDevice,
   );
 
-  const visible = Boolean((currentEntry || showPullBanner) && !safeModeEnabled && (localOnly || currentView !== 'shorts'));
-  const hasCurrentTrack = Boolean(currentEntry);
+  const visible = Boolean(
+    (currentEntry || isRemote || showPullBanner) &&
+      !safeModeEnabled &&
+      (localOnly || currentView !== 'shorts'),
+  );
+  const hasCurrentTrack = Boolean(currentEntry || isRemote);
   const inMusicHub = currentView === 'music-lab';
   const dockPosition = inMusicHub ? 'fixed music-player-hub-dock' : 'fixed';
   const dockBottom = inMusicHub
@@ -201,7 +229,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
 
   if (!visible) return null;
 
-  if (!currentEntry && showPullBanner && activeRemoteDevice) {
+  if (!currentEntry && !isRemote && showPullBanner && activeRemoteDevice) {
     return (
       <div
         ref={dockRef}
@@ -236,21 +264,70 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
     );
   }
 
-  if (!currentEntry) return null;
+  if (!currentEntry && !isRemote) return null;
 
-  const isPlaying = status === 'playing';
-  const isSpoken = currentEntry.kind === 'episode' || currentEntry.kind === 'chapter';
-  const recId = currentEntry.recording_id;
+  const isEn = language === 'en-US';
+  const remoteLabel = controlledDevice?.label || remoteDeviceName || t.connect.title;
+  const disconnectLabel = isEn ? 'Disconnect' : 'Desconectar';
+  const remoteConnectedTitle = isEn
+    ? `Connected to ${remoteLabel}`
+    : `Conectado a ${remoteLabel}`;
+  const remoteWaitingText = isEn
+    ? 'Waiting for device status...'
+    : 'Aguardando estado do dispositivo...';
+  const remoteIdleText = isEn ? 'No active track' : 'Nenhuma faixa ativa';
+
+  const effectiveStatus = isRemote
+    ? controlledDevice?.is_playing
+      ? 'playing'
+      : 'paused'
+    : status;
+  const isPlaying = effectiveStatus === 'playing';
+  const isSpoken = !isRemote && Boolean(currentEntry && (currentEntry.kind === 'episode' || currentEntry.kind === 'chapter'));
+  const recId = !isRemote ? currentEntry?.recording_id : null;
   const isLiked = Boolean(recId && likedTracks[recId]);
   const hasOfflineCopy = Boolean(recId && offlineIndex[recId]);
+
+  const effectiveDurationSec = isRemote ? (controlledDevice?.duration_sec ?? null) : durationSec;
+  const effectiveTimeSec = isRemote
+    ? resolveRemoteProgressSec(controlledDevice, remoteNowMs)
+    : currentTimeSec;
+  const effectiveVolume = isRemote
+    ? typeof controlledDevice?.volume === 'number'
+      ? controlledDevice.volume
+      : 0.9
+    : volume;
+  const effectiveMuted = isRemote ? Boolean(controlledDevice?.muted) : muted;
+  const effectiveShuffle = isRemote ? Boolean(controlledDevice?.shuffle) : shuffle;
+  const effectiveRepeat = isRemote ? (controlledDevice?.repeat || 'off') : repeat;
+
   const progressPct =
-    durationSec && durationSec > 0 ? Math.min(100, (currentTimeSec / durationSec) * 100) : 0;
+    effectiveDurationSec && effectiveDurationSec > 0
+      ? Math.min(100, (effectiveTimeSec / effectiveDurationSec) * 100)
+      : 0;
 
-  const displayTitle = currentEntry.version_tag
-    ? `${currentEntry.title} (${currentEntry.version_tag})`
-    : currentEntry.title;
+  const displayTitle = isRemote
+    ? controlledDevice?.current_title || remoteConnectedTitle
+    : currentEntry!.version_tag
+      ? `${currentEntry!.title} (${currentEntry!.version_tag})`
+      : currentEntry!.title;
 
-  if (localOnly) return (
+  const displayArtist = isRemote
+    ? controlledDevice?.current_title
+      ? controlledDevice.current_artist || remoteLabel
+      : controlledDevice
+        ? remoteIdleText
+        : remoteWaitingText
+    : currentEntry!.artist_display;
+
+  const coverCandidates = isRemote
+    ? dedupeCoverCandidates([controlledDevice?.cover_url || null])
+    : dedupeCoverCandidates([
+        currentEntry!.art?.path,
+        toIdbCoverUri(currentEntry!.cover_blob_key),
+      ]);
+
+  if (localOnly && currentEntry) return (
     <section aria-label={pt.playerRegionLabel} className="music-player shrink-0 fixed z-30 inset-x-0 bottom-0 glass-panel border-t border-border px-3 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]">
       <div className="max-w-xl mx-auto pt-2">
         <div className="flex items-center justify-center gap-2">
@@ -261,18 +338,18 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
           </button>
         </div>
         <MusicTransport
-          compact status={status} currentTimeSec={currentTimeSec} durationSec={durationSec}
-          shuffle={shuffle} repeat={repeat} labels={{ ...pt, seek: t.albumDownload.seek }}
-          onTogglePlay={() => setPlaying(!isPlaying)} onPrevious={() => previousTrack(currentTimeSec)}
-          onNext={() => nextTrack(false)} onSeek={requestSeek}
-          onToggleShuffle={toggleShuffle} onCycleRepeat={cycleRepeat}
+          compact status={effectiveStatus} currentTimeSec={effectiveTimeSec} durationSec={effectiveDurationSec}
+          shuffle={effectiveShuffle} repeat={effectiveRepeat} labels={{ ...pt, seek: t.albumDownload.seek }}
+          onTogglePlay={() => musicTransport.togglePlay()} onPrevious={() => musicTransport.previous(currentTimeSec)}
+          onNext={() => musicTransport.next()} onSeek={(sec) => musicTransport.seek(sec)}
+          onToggleShuffle={() => musicTransport.toggleShuffle()} onCycleRepeat={() => musicTransport.cycleRepeat()}
         />
       </div>
     </section>
   );
 
   const handleToggleLike = () => {
-    if (!recId) return;
+    if (isRemote || !currentEntry || !recId) return;
     const rec = recordings[recId] || {
       recording_id: recId,
       track_id: null,
@@ -291,12 +368,26 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   };
 
   const handleOpenOrigin = () => {
+    if (isRemote) {
+      setNowPlayingOpen(true);
+      return;
+    }
     navigateToView('music-lab');
-    if (currentEntry.release_id) {
+    if (currentEntry?.release_id) {
       navigateMusicRoute({ screen: 'album', scope: 'device', id: currentEntry.release_id });
     } else {
       setNowPlayingOpen(true);
     }
+  };
+
+  const handleCloseOrDisconnect = () => {
+    setShowMoreMenu(false);
+    setShowTelemetry(false);
+    if (isRemote) {
+      setConnectState('local', null, null);
+      return;
+    }
+    dismissPlayer();
   };
 
   const handleTouchStart = (e: React.TouchEvent) => {
@@ -320,8 +411,8 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
     if (dy < -40 && Math.abs(dy) > Math.abs(dx)) {
       setNowPlayingOpen(true);
     } else if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy)) {
-      if (dx < 0) nextTrack(false);
-      else previousTrack(currentTimeSec);
+      if (dx < 0) musicTransport.next();
+      else musicTransport.previous(currentTimeSec);
     }
   };
 
@@ -338,21 +429,29 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
       style={{ bottom: dockBottom }}
     >
       {/* Remote Control Banner (U8 Connect) */}
-      {connectMode === 'remote_controlling' && remoteDeviceName && (
-        <div className="pointer-events-auto mx-2 sm:mx-0 mb-1 sm:mb-0 px-3 py-1.5 rounded-t-xl sm:rounded-none bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] text-xs font-bold flex flex-wrap items-center justify-center gap-3">
-          <span>{pt.listeningOnDevice.replace('{device}', remoteDeviceName)}</span>
-          {remoteDeviceId && (
+      {isRemote && (
+        <div className="pointer-events-auto mx-2 sm:mx-0 mb-1 sm:mb-0 px-3 py-1.5 rounded-t-xl sm:rounded-none bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] text-xs font-bold flex flex-wrap items-center justify-center gap-2.5">
+          <span>{pt.listeningOnDevice.replace('{device}', remoteLabel)}</span>
+          <div className="flex items-center gap-1.5">
+            {remoteDeviceId && (
+              <button
+                type="button"
+                onClick={() => {
+                  void musicConnectClient.sendRemoteCommand(remoteDeviceId, 'pull_request');
+                }}
+                className="min-h-[36px] sm:min-h-[28px] px-3 py-1 rounded-full bg-black/15 hover:bg-black/25 text-xs sm:text-[11px] font-extrabold transition-colors"
+              >
+                {t.connect.listenHereBtn}
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => {
-                void musicConnectClient.sendRemoteCommand(remoteDeviceId, 'pull_request');
-                setConnectState('local', null, null);
-              }}
-              className="px-2.5 py-0.5 rounded-full bg-black/15 hover:bg-black/25 text-[11px] font-extrabold"
+              onClick={() => setConnectState('local', null, null)}
+              className="min-h-[36px] sm:min-h-[28px] px-3 py-1 rounded-full border border-black/25 hover:bg-black/10 text-xs sm:text-[11px] font-bold transition-colors"
             >
-              {t.connect.returnLocalBtn}
+              {disconnectLabel}
             </button>
-          )}
+          </div>
         </div>
       )}
 
@@ -400,7 +499,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
       )}
 
       {/* Non-blocking Stall Watchdog Banner (> 10s stalled, Plan 3 §4.2) */}
-      {stalledSince && (
+      {!isRemote && stalledSince && currentEntry && (
         <div className="pointer-events-auto mx-2 sm:mx-4 mb-1.5 px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-400/40 backdrop-blur-md flex flex-wrap items-center justify-between gap-2 text-xs text-amber-100">
           <span className="inline-flex items-center gap-1.5 font-semibold">
             <AlertTriangle size={14} className="text-amber-300" />
@@ -446,7 +545,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
       )}
 
       {/* Telemetry Popover */}
-      {showTelemetry && activeTelemetry && (
+      {!isRemote && showTelemetry && activeTelemetry && (
         <div className="pointer-events-auto max-w-md ml-auto mr-4 mb-2">
           <MusicTelemetryBadge telemetry={activeTelemetry} labels={labT} />
         </div>
@@ -465,28 +564,29 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
             onClick={() => setNowPlayingOpen(true)}
             className="flex-1 min-w-0 flex items-center gap-2.5 text-left"
           >
-            <div className="w-10 h-10 min-[360px]:w-11 min-[360px]:h-11 rounded-lg overflow-hidden shrink-0">
-              <MusicCoverMosaic
-                covers={dedupeCoverCandidates([
-                  currentEntry.art?.path,
-                  toIdbCoverUri(currentEntry.cover_blob_key),
-                ])}
-                alt={displayTitle}
-                roundedClass="rounded-lg"
-              />
+            <div className="w-10 h-10 min-[360px]:w-11 min-[360px]:h-11 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
+              {isRemote && coverCandidates.length === 0 ? (
+                renderRemoteDeviceGlyph(controlledDevice?.kind, 18)
+              ) : (
+                <MusicCoverMosaic
+                  covers={coverCandidates}
+                  alt={displayTitle}
+                  roundedClass="rounded-lg"
+                />
+              )}
             </div>
             <div className="min-w-0 flex-1">
               <p className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate">
                 {displayTitle}
               </p>
               <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
-                {currentEntry.artist_display}
+                {displayArtist}
               </p>
             </div>
           </button>
 
-          {/* [♡ 44px] visible at >= 360px (hidden on 320-359px ultra-compact, Plan 3 §3.3) */}
-          {!isSpoken && (
+          {/* [♡ 44px] visible at >= 360px (hidden on 320-359px ultra-compact or remote mode) */}
+          {!isRemote && !isSpoken && (
             <span className="music-slot-wrap hidden min-[360px]:inline-flex">
               <MusicLikeButton
                 onClick={handleToggleLike}
@@ -501,7 +601,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
 
           <span className="music-slot-wrap">
             <MusicPlayButton
-              onClick={() => setPlaying(!isPlaying)}
+              onClick={() => musicTransport.togglePlay()}
               aria-label={isPlaying ? pt.pause : pt.play}
               className="w-11 h-11"
               iconSize={20}
@@ -512,13 +612,9 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
           <span className="music-slot-wrap">
             <button
               type="button"
-              onClick={() => {
-                setShowMoreMenu(false);
-                setShowTelemetry(false);
-                dismissPlayer();
-              }}
-              aria-label={labT.closePlayer}
-              title={labT.closePlayer}
+              onClick={handleCloseOrDisconnect}
+              aria-label={isRemote ? disconnectLabel : labT.closePlayer}
+              title={isRemote ? disconnectLabel : labT.closePlayer}
               className="music-tier1 border border-transparent w-11 h-11 rounded-full inline-flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-rose-400 shrink-0 transition-colors"
             >
               <X size={16} />
@@ -545,17 +641,18 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
           <button
             type="button"
             onClick={() => setNowPlayingOpen(true)}
-            className="w-[52px] h-[52px] rounded-xl overflow-hidden shrink-0 border border-[var(--tl-border,rgba(148,163,184,0.16))] relative group transition-transform duration-200 hover:scale-[1.03]"
+            className="w-[52px] h-[52px] rounded-xl overflow-hidden shrink-0 border border-[var(--tl-border,rgba(148,163,184,0.16))] bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center relative group transition-transform duration-200 hover:scale-[1.03]"
             aria-label={pt.expandNowPlaying}
           >
-            <MusicCoverMosaic
-              covers={dedupeCoverCandidates([
-                currentEntry.art?.path,
-                toIdbCoverUri(currentEntry.cover_blob_key),
-              ])}
-              alt={displayTitle}
-              roundedClass="rounded-xl"
-            />
+            {isRemote && coverCandidates.length === 0 ? (
+              renderRemoteDeviceGlyph(controlledDevice?.kind, 22)
+            ) : (
+              <MusicCoverMosaic
+                covers={coverCandidates}
+                alt={displayTitle}
+                roundedClass="rounded-xl"
+              />
+            )}
             <span className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
               <ChevronUp size={18} />
             </span>
@@ -570,9 +667,14 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
               {displayTitle}
             </button>
             <div className="flex items-center gap-1.5 text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate mt-0.5">
-              <span className="truncate">{currentEntry.artist_display}</span>
+              <span className="truncate">{displayArtist}</span>
               <span className="inline-flex items-center gap-1 shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium bg-[var(--tl-surface-hover,rgba(148,163,184,0.16))] text-[var(--tl-text-primary,#f1f5f9)]">
-                {playbackSource === 'offline_blob' ? (
+                {isRemote ? (
+                  <>
+                    <Laptop2 size={10} className="text-[var(--music-accent-strong)]" />
+                    Connect
+                  </>
+                ) : playbackSource === 'offline_blob' ? (
                   <>
                     <WifiOff size={10} className="text-emerald-400" />
                     {t.offlineBadge}
@@ -587,7 +689,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
             </div>
           </div>
 
-          {!isSpoken && (
+          {!isRemote && !isSpoken && (
             <span className="music-slot-wrap">
               <MusicLikeButton
                 onClick={handleToggleLike}
@@ -604,12 +706,12 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
         {/* Center: Transport + Magnetic Scrubber */}
         <div className="relative z-10 w-full max-w-[540px] mx-auto">
           <MusicTransport
-            status={status}
+            status={effectiveStatus}
             isSpoken={isSpoken}
-            currentTimeSec={currentTimeSec}
-            durationSec={durationSec}
-            shuffle={shuffle}
-            repeat={repeat}
+            currentTimeSec={effectiveTimeSec}
+            durationSec={effectiveDurationSec}
+            shuffle={effectiveShuffle}
+            repeat={effectiveRepeat}
             labels={{
               play: pt.play,
               pause: pt.pause,
@@ -623,21 +725,19 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
               rewind15: t.podcasts.rewind15,
               forward30: t.podcasts.forward30,
             }}
-            onTogglePlay={() => setPlaying(!isPlaying)}
-            onPrevious={() => previousTrack(currentTimeSec)}
-            onNext={() => nextTrack(false)}
-            onSeek={(sec) => requestSeek(sec)}
-            onSkipOffset={(delta) =>
-              requestSeek(Math.max(0, Math.min(durationSec || currentTimeSec + 30, currentTimeSec + delta)))
-            }
-            onToggleShuffle={toggleShuffle}
-            onCycleRepeat={cycleRepeat}
+            onTogglePlay={() => musicTransport.togglePlay()}
+            onPrevious={() => musicTransport.previous(currentTimeSec)}
+            onNext={() => musicTransport.next()}
+            onSeek={(sec) => musicTransport.seek(sec)}
+            onSkipOffset={(delta) => musicTransport.seekDelta(delta)}
+            onToggleShuffle={() => musicTransport.toggleShuffle()}
+            onCycleRepeat={() => musicTransport.cycleRepeat()}
           />
         </div>
 
         {/* Right: Decluttered primary controls + More popover + Expand + Close × */}
         <div className="relative z-10 flex items-center justify-end gap-1">
-          {!isSpoken && (
+          {!isRemote && !isSpoken && (
             <span className="music-slot-wrap hidden md:inline-flex">
               <button
                 type="button"
@@ -687,11 +787,11 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
             <span className="music-slot-wrap">
               <button
                 type="button"
-                onClick={toggleMute}
-                aria-label={muted ? pt.unmute : pt.mute}
+                onClick={() => musicTransport.toggleMute()}
+                aria-label={effectiveMuted ? pt.unmute : pt.mute}
                 className="music-tier1 border border-transparent w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors"
               >
-                {muted || volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
+                {effectiveMuted || effectiveVolume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
               </button>
             </span>
             <input
@@ -699,8 +799,8 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
               min={0}
               max={1}
               step={0.02}
-              value={muted ? 0 : volume}
-              onChange={(e) => setVolume(Number(e.target.value))}
+              value={effectiveMuted ? 0 : effectiveVolume}
+              onChange={(e) => musicTransport.setVolume(Number(e.target.value))}
               aria-label="Volume"
               className="w-20 accent-[var(--tl-accent,#38bdf8)] cursor-pointer"
             />
@@ -716,7 +816,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
                 aria-label={t.moreOptions}
                 title={t.moreOptions}
                 className={`music-tier1 border border-transparent w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
-                  showMoreMenu || contextPanelOpen || sleepTimerMode !== 'off'
+                  showMoreMenu || contextPanelOpen || (!isRemote && sleepTimerMode !== 'off')
                     ? 'text-[var(--music-accent-strong)] bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
                     : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]'
                 }`}
@@ -727,7 +827,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
 
             {showMoreMenu && (
               <div className="absolute right-0 bottom-11 w-52 rounded-xl bg-[var(--tl-surface-elevated,#151e30)] border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] shadow-2xl p-1.5 z-50 text-xs">
-                {currentView === 'music-lab' && (
+                {currentView === 'music-lab' && !isRemote && (
                   <button
                     type="button"
                     onClick={() => {
@@ -740,7 +840,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
                     <span>{pt.toggleContextPanel}</span>
                   </button>
                 )}
-                {!isSpoken && (
+                {!isRemote && !isSpoken && (
                   <button
                     type="button"
                     onClick={() => {
@@ -753,29 +853,31 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
                     <span>{t.equalizer.title}</span>
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSleepMenuOpen(true);
-                    setShowMoreMenu(false);
-                  }}
-                  className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
-                >
-                  <Timer size={14} className={sleepTimerMode !== 'off' ? 'text-[var(--music-accent-strong)]' : ''} />
-                  <span>{pt.sleepTimer}</span>
-                </button>
+                {!isRemote && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSleepMenuOpen(true);
+                      setShowMoreMenu(false);
+                    }}
+                    className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                  >
+                    <Timer size={14} className={sleepTimerMode !== 'off' ? 'text-[var(--music-accent-strong)]' : ''} />
+                    <span>{pt.sleepTimer}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
                     window.dispatchEvent(new CustomEvent('imagex:music-toggle-devices'));
                     setShowMoreMenu(false);
                   }}
-                  className="lg:hidden w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                  className={`${isRemote ? '' : 'lg:hidden '}w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]`}
                 >
                   <Laptop2 size={14} />
                   <span>{t.connect.title}</span>
                 </button>
-                {supportsDocPip && (
+                {!isRemote && supportsDocPip && (
                   <button
                     type="button"
                     onClick={() => {
@@ -799,7 +901,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
                   <Car size={14} />
                   <span>{pt.driveMode}</span>
                 </button>
-                {activeTelemetry && (
+                {!isRemote && activeTelemetry && (
                   <button
                     type="button"
                     onClick={() => {
@@ -836,13 +938,9 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
           <span className="music-slot-wrap">
             <button
               type="button"
-              onClick={() => {
-                setShowMoreMenu(false);
-                setShowTelemetry(false);
-                dismissPlayer();
-              }}
-              aria-label={labT.closePlayer}
-              title={labT.closePlayer}
+              onClick={handleCloseOrDisconnect}
+              aria-label={isRemote ? disconnectLabel : labT.closePlayer}
+              title={isRemote ? disconnectLabel : labT.closePlayer}
               className="music-tier1 border border-transparent w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
             >
               <X size={16} />
@@ -851,7 +949,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
         </div>
       </div>
 
-      <MusicSleepTimerMenu open={sleepMenuOpen} onClose={() => setSleepMenuOpen(false)} />
+      <MusicSleepTimerMenu open={sleepMenuOpen && !isRemote} onClose={() => setSleepMenuOpen(false)} />
     </div>
   );
 };

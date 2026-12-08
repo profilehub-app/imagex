@@ -66,12 +66,10 @@ import { MusicPresave } from './screens/MusicPresave';
 import { MusicJamSession } from './screens/MusicJamSession';
 import { MusicEqualizer } from '../player/MusicEqualizer';
 import { MusicLyricsView } from '../player/MusicLyricsView';
-import { MusicDevicePicker } from '../player/MusicDevicePicker';
 import { MusicShortcutsDialog } from './parts/MusicShortcutsDialog';
 import { MusicShareDialog, type MusicShareTarget } from './parts/MusicShareDialog';
 import { attachMusicKeyboardShortcuts } from '../../../services/musicKeyboardShortcuts';
-import { musicConnectClient } from '../../../services/musicDeviceHandoff';
-import { getPlaybackTimeSec } from '../player/MusicAudioEngine';
+import { musicTransport } from '../../../services/musicTransportController';
 
 export interface MusicHubShellProps {
   onOpenMobileMenu?: () => void;
@@ -233,7 +231,6 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const [eqOpen, setEqOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [immersiveLyricsOpen, setImmersiveLyricsOpen] = useState(false);
-  const [devicesOpen, setDevicesOpen] = useState(false);
   const [shareTarget, setShareTarget] = useState<MusicShareTarget | null>(null);
 
   useEffect(() => {
@@ -242,14 +239,11 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
       const detail = (e as CustomEvent<{ immersive?: boolean }>).detail;
       if (detail?.immersive) setImmersiveLyricsOpen((v) => !v);
     };
-    const onToggleDevices = () => setDevicesOpen((v) => !v);
     window.addEventListener('imagex:music-open-eq', onOpenEq);
     window.addEventListener('imagex:music-open-lyrics', onOpenLyrics);
-    window.addEventListener('imagex:music-toggle-devices', onToggleDevices);
     return () => {
       window.removeEventListener('imagex:music-open-eq', onOpenEq);
       window.removeEventListener('imagex:music-open-lyrics', onOpenLyrics);
-      window.removeEventListener('imagex:music-toggle-devices', onToggleDevices);
     };
   }, []);
 
@@ -262,15 +256,6 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     }
     prevSafeModeRef.current = safeModeLocked;
   }, [safeModeLocked]);
-
-  useEffect(() => {
-    if (safeModeLocked || isOfflineShell) {
-      musicConnectClient.stop();
-      return;
-    }
-    musicConnectClient.start();
-    return () => musicConnectClient.stop();
-  }, [safeModeLocked, isOfflineShell]);
 
   const showUndoToast = useCallback((message: string, onUndo: () => void) => {
     if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
@@ -431,30 +416,14 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   useEffect(() => {
     if (safeModeLocked) return;
     return attachMusicKeyboardShortcuts({
-      onTogglePlay: () => {
-        const ps = useMusicPlayerStore.getState();
-        if (!ps.currentEntry) return;
-        ps.setPlaying(ps.status !== 'playing');
-      },
-      onSeekDelta: (deltaSec) => {
-        const ps = useMusicPlayerStore.getState();
-        if (!ps.currentEntry) return;
-        const next = Math.max(0, Math.min(ps.durationSec || 99999, getPlaybackTimeSec() + deltaSec));
-        ps.requestSeek(next);
-      },
-      onPreviousTrack: () => {
-        useMusicPlayerStore.getState().previousTrack(getPlaybackTimeSec());
-      },
-      onNextTrack: () => {
-        useMusicPlayerStore.getState().nextTrack(false);
-      },
-      onVolumeDelta: (delta) => {
-        const ps = useMusicPlayerStore.getState();
-        ps.setVolume(Math.max(0, Math.min(1, ps.volume + delta)));
-      },
-      onToggleMute: () => useMusicPlayerStore.getState().toggleMute(),
-      onToggleShuffle: () => useMusicPlayerStore.getState().toggleShuffle(),
-      onCycleRepeat: () => useMusicPlayerStore.getState().cycleRepeat(),
+      onTogglePlay: () => musicTransport.togglePlay(),
+      onSeekDelta: (deltaSec) => musicTransport.seekDelta(deltaSec),
+      onPreviousTrack: () => musicTransport.previous(),
+      onNextTrack: () => musicTransport.next(),
+      onVolumeDelta: (delta) => musicTransport.volumeDelta(delta),
+      onToggleMute: () => musicTransport.toggleMute(),
+      onToggleShuffle: () => musicTransport.toggleShuffle(),
+      onCycleRepeat: () => musicTransport.cycleRepeat(),
       onToggleQueue: () => {
         const ps = useMusicPlayerStore.getState();
         ps.setNowPlayingOpen(!ps.nowPlayingOpen);
@@ -477,6 +446,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
       },
       onToggleLikeCurrent: () => {
         const ps = useMusicPlayerStore.getState();
+        if (ps.connectMode === 'remote_controlling') return;
         const cur = ps.currentEntry;
         if (!cur) return;
         const ms = useMusicStore.getState();
@@ -1194,13 +1164,6 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         immersive
         open={immersiveLyricsOpen && !safeModeLocked}
         onClose={() => setImmersiveLyricsOpen(false)}
-      />
-
-      {/* Audio Output & IMAGEX Connect LAN Device Picker (`D` — Phase 12 / U8) */}
-      <MusicDevicePicker
-        open={devicesOpen && !safeModeLocked}
-        onClose={() => setDevicesOpen(false)}
-        onNavigate={handleNavigate}
       />
 
       {/* Local PNG Share Card Dialog (Phase 13 / U9) */}

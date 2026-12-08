@@ -62,6 +62,7 @@ import { ProfileHubLibraryView } from './components/profile-hub/library/ProfileH
 import { MusicLabView } from './components/music/MusicLabView';
 import { MusicAudioEngine } from './components/music/MusicAudioEngine';
 import { MusicPlayerBar } from './components/music/player/MusicPlayerBar';
+import { MusicConnectHost } from './components/music/player/MusicConnectHost';
 import { MusicNowPlaying } from './components/music/player/MusicNowPlaying';
 import { MusicPopoutMiniPlayer } from './components/music/player/MusicPopoutMiniPlayer';
 import { MusicDriveMode } from './components/music/player/MusicDriveMode';
@@ -531,6 +532,7 @@ export const App: React.FC = () => {
       <PersistentPlayerHost />
       <FloatingMiniPlayer />
       <MusicAudioEngine />
+      <MusicConnectHost />
       <MusicPlayerBar />
       <MusicNowPlaying />
       <MusicPopoutMiniPlayer />

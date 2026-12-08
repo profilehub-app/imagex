@@ -569,8 +569,11 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       (el as HTMLAudioElement & { preservesPitch: boolean }).preservesPitch = true;
     }
 
-    if (!activeSrc || safeModeEnabled) {
+    if (!activeSrc || safeModeEnabled || connectMode === 'remote_controlling') {
+      cancelCrossfade();
       el.pause();
+      const standbyEl = getDeckEl(getStandbyDeckId());
+      if (standbyEl && !standbyEl.paused) standbyEl.pause();
       return;
     }
 
@@ -612,7 +615,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       const standbyEl = getDeckEl(getStandbyDeckId());
       if (standbyEl && !standbyEl.paused) standbyEl.pause();
     }
-  }, [deckASrc, deckBSrc, status, volume, muted, activePlaybackRate, safeModeEnabled, generation, setStatus]);
+  }, [deckASrc, deckBSrc, status, volume, muted, activePlaybackRate, safeModeEnabled, connectMode, generation, setStatus]);
 
   // 8. Apply explicit seek requests
   useEffect(() => {
@@ -633,7 +636,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   // 9. Wire single MediaSession stack via video-player/engine/useMediaSession.ts (iOS spoken rule!)
   useMusicMediaSession({
     entry: currentEntry,
-    active: Boolean(currentEntry && !safeModeEnabled),
+    active: Boolean(currentEntry && !safeModeEnabled && connectMode !== 'remote_controlling'),
     isPlaying: status === 'playing',
     artworkSrc: lockscreenArtSrc,
     artworkMime: lockscreenArtMime,
@@ -825,7 +828,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         }
         const ps = useMusicPlayerStore.getState();
         const el = e.currentTarget;
-        if ((ps.status === 'resolving' || ps.status === 'playing') && el.paused && !safeModeEnabled) {
+        if ((ps.status === 'resolving' || ps.status === 'playing') && el.paused && !safeModeEnabled && ps.connectMode !== 'remote_controlling') {
           el.play()
             .then(() => {
               if (useMusicPlayerStore.getState().generation === ps.generation) {

@@ -17,6 +17,7 @@ import {
   ChevronDown,
   ChevronUp,
   Disc3,
+  Laptop2,
   SkipBack,
   SkipForward,
 } from 'lucide-react';
@@ -28,6 +29,12 @@ import { translations } from '../../../i18n/translations';
 import { registerMusicSafetyCleanup } from '../../../services/musicSafetySession';
 import { toIdbCoverUri } from '../../../services/musicCoverArt';
 import { getPlaybackTimeSec, subscribePlaybackTime } from './MusicAudioEngine';
+import { musicConnectClient, type ConnectUiState } from '../../../services/musicDeviceHandoff';
+import {
+  getRemoteControlledDevice,
+  musicTransport,
+  resolveRemoteProgressSec,
+} from '../../../services/musicTransportController';
 
 interface DocumentPictureInPictureApi {
   requestWindow: (opts?: { width?: number; height?: number }) => Promise<Window>;
@@ -85,10 +92,9 @@ export const MusicPopoutMiniPlayer: React.FC = () => {
   const userQueue = useMusicPlayerStore((s) => s.userQueue);
   const contextQueue = useMusicPlayerStore((s) => s.contextQueue);
   const durationSec = useMusicPlayerStore((s) => s.durationSec);
-  const setPlaying = useMusicPlayerStore((s) => s.setPlaying);
-  const nextTrack = useMusicPlayerStore((s) => s.nextTrack);
-  const previousTrack = useMusicPlayerStore((s) => s.previousTrack);
-  const requestSeek = useMusicPlayerStore((s) => s.requestSeek);
+  const connectMode = useMusicPlayerStore((s) => s.connectMode);
+  const remoteDeviceId = useMusicPlayerStore((s) => s.remoteDeviceId);
+  const remoteDeviceName = useMusicPlayerStore((s) => s.remoteDeviceName);
 
   const likedTracks = useMusicStore((s) => s.likedTracks);
   const recordings = useMusicStore((s) => s.recordings);
@@ -97,9 +103,22 @@ export const MusicPopoutMiniPlayer: React.FC = () => {
   const [pipContainer, setPipContainer] = useState<HTMLElement | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [currentTimeSec, setCurrentTimeSec] = useState(() => getPlaybackTimeSec());
+  const [remoteNowMs, setRemoteNowMs] = useState(() => Date.now());
+  const [connectUi, setConnectUi] = useState<ConnectUiState>(() => musicConnectClient.getState());
   const pipWindowRef = useRef<Window | null>(null);
 
+  const isRemote = connectMode === 'remote_controlling' && Boolean(remoteDeviceId);
+  const controlledDevice = isRemote ? getRemoteControlledDevice(connectUi, remoteDeviceId) : null;
+
   useEffect(() => subscribePlaybackTime(setCurrentTimeSec), []);
+  useEffect(() => musicConnectClient.subscribe(setConnectUi), []);
+
+  useEffect(() => {
+    if (!popoutOpen || !isRemote || !controlledDevice?.is_playing) return;
+    setRemoteNowMs(Date.now());
+    const id = window.setInterval(() => setRemoteNowMs(Date.now()), 500);
+    return () => window.clearInterval(id);
+  }, [popoutOpen, isRemote, controlledDevice?.is_playing, controlledDevice?.received_at_ms]);
 
   useEffect(() => {
     return registerMusicSafetyCleanup(() => {
@@ -181,43 +200,60 @@ export const MusicPopoutMiniPlayer: React.FC = () => {
     }
   };
 
-  if (!pipContainer || !currentEntry) return null;
+  if (!pipContainer || (!currentEntry && !isRemote)) return null;
 
-  const isPlaying = status === 'playing';
-  const recId = currentEntry.recording_id;
+  const isPlaying = isRemote ? Boolean(controlledDevice?.is_playing) : status === 'playing';
+  const recId = !isRemote ? currentEntry?.recording_id : null;
   const isLiked = Boolean(recId && likedTracks[recId]);
-  const upcoming = [...userQueue, ...contextQueue].slice(0, 4);
+  const upcoming = isRemote ? [] : [...userQueue, ...contextQueue].slice(0, 4);
+  const remoteLabel = controlledDevice?.label || remoteDeviceName || t.connect.title;
+  const displayTitle = isRemote
+    ? controlledDevice?.current_title || remoteLabel
+    : currentEntry!.title;
+  const displayArtist = isRemote
+    ? controlledDevice?.current_artist || remoteLabel
+    : currentEntry!.artist_display;
+  const effectiveDurationSec = isRemote ? (controlledDevice?.duration_sec ?? null) : durationSec;
+  const effectiveTimeSec = isRemote
+    ? resolveRemoteProgressSec(controlledDevice, remoteNowMs)
+    : currentTimeSec;
+  const coverSrc = isRemote ? controlledDevice?.cover_url || null : currentEntry!.art?.path || null;
+  const coverFallbackSrc = isRemote ? null : toIdbCoverUri(currentEntry!.cover_blob_key);
 
   return createPortal(
     <div data-music-motion={disableAnimations ? 'off' : undefined} className="p-3 bg-[var(--tl-surface,#0f172a)] text-[var(--tl-text-primary,#f1f5f9)] min-h-full flex flex-col gap-2.5 select-none">
       <div className="flex items-center gap-2.5">
         <div className="w-14 h-14 rounded-xl overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
-          <MusicSafeImage
-            src={currentEntry.art?.path ? currentEntry.art.path : null}
-            fallbackSrc={toIdbCoverUri(currentEntry.cover_blob_key)}
-            alt={currentEntry.title}
-            className="w-full h-full object-cover"
-            fallback={(
-              <Disc3 size={22} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-            )}
-          />
+          {isRemote && !coverSrc ? (
+            <Laptop2 size={22} className="text-[var(--music-accent-strong)]" />
+          ) : (
+            <MusicSafeImage
+              src={coverSrc}
+              fallbackSrc={coverFallbackSrc}
+              alt={displayTitle}
+              className="w-full h-full object-cover"
+              fallback={(
+                <Disc3 size={22} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+              )}
+            />
+          )}
         </div>
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-bold truncate">{currentEntry.title}</p>
+          <p className="text-sm font-bold truncate">{displayTitle}</p>
           <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
-            {currentEntry.artist_display}
+            {displayArtist}
           </p>
           <div className="flex items-center gap-2 mt-1">
             <button
               type="button"
-              onClick={() => previousTrack(currentTimeSec)}
+              onClick={() => musicTransport.previous(currentTimeSec)}
               aria-label={pt.previous}
               className="music-tier1 w-8 h-8 inline-flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-white"
             >
               <SkipBack size={16} />
             </button>
             <MusicPlayButton
-              onClick={() => setPlaying(!isPlaying)}
+              onClick={() => musicTransport.togglePlay()}
               aria-label={isPlaying ? pt.pause : pt.play}
               className="w-8 h-8"
               iconSize={15}
@@ -225,13 +261,13 @@ export const MusicPopoutMiniPlayer: React.FC = () => {
             />
             <button
               type="button"
-              onClick={() => nextTrack(false)}
+              onClick={() => musicTransport.next()}
               aria-label={pt.next}
               className="music-tier1 w-8 h-8 inline-flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-white"
             >
               <SkipForward size={16} />
             </button>
-            {recId && (
+            {!isRemote && recId && currentEntry && (
               <MusicLikeButton
                 onClick={() => {
                   const rec = recordings[recId];
@@ -271,13 +307,13 @@ export const MusicPopoutMiniPlayer: React.FC = () => {
       <input
         type="range"
         min={0}
-        max={Math.max(1, durationSec || 1)}
-        value={Math.min(currentTimeSec, Math.max(1, durationSec || 1))}
-        onChange={(e) => requestSeek(Number(e.target.value))}
+        max={Math.max(1, effectiveDurationSec || 1)}
+        value={Math.min(effectiveTimeSec, Math.max(1, effectiveDurationSec || 1))}
+        onChange={(e) => musicTransport.seek(Number(e.target.value))}
         className="w-full h-1 accent-[var(--tl-accent,#38bdf8)] cursor-pointer"
       />
 
-      {expanded && (
+      {expanded && !isRemote && (
         <div className="pt-2 border-t border-white/10 space-y-1.5 overflow-y-auto flex-1">
           <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--tl-text-secondary,#94a3b8)]">
             {pt.upNextCard}

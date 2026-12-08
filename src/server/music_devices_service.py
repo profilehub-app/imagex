@@ -14,6 +14,21 @@ from typing import Any
 LEASE_SECONDS = 45.0
 MAX_HANDOFF_QUEUE_ITEMS = 200
 MAX_SUBSCRIBER_QUEUE = 64
+_UNSET: Any = object()
+
+
+def _sanitize_cover_url(raw: str | None) -> str | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned or len(cleaned) > 1000:
+        return None
+    if cleaned.startswith("/api/music/"):
+        return cleaned
+    lower = cleaned.lower()
+    if lower.startswith("https://") and not any(ch.isspace() for ch in cleaned):
+        return cleaned
+    return None
 
 
 @dataclass
@@ -25,9 +40,14 @@ class DeviceRecord:
     is_playing: bool = False
     current_title: str | None = None
     current_artist: str | None = None
+    recording_id: str | None = None
+    cover_url: str | None = None
     position_sec: float = 0.0
     duration_sec: float | None = None
     volume: float = 0.9
+    muted: bool = False
+    shuffle: bool = False
+    repeat: str = "off"
     active_jam_id: str | None = None
 
     def to_dict(self, now_mono: float) -> dict[str, Any]:
@@ -39,11 +59,17 @@ class DeviceRecord:
             "is_playing": self.is_playing,
             "current_title": self.current_title,
             "current_artist": self.current_artist,
+            "recording_id": self.recording_id,
+            "cover_url": self.cover_url,
             "position_sec": round(self.position_sec, 2),
             "duration_sec": round(self.duration_sec, 2) if self.duration_sec is not None else None,
             "volume": round(self.volume, 3),
+            "muted": self.muted,
+            "shuffle": self.shuffle,
+            "repeat": self.repeat,
             "active_jam_id": self.active_jam_id,
             "lease_remaining_sec": round(remaining, 1),
+            "server_ts": int(time.time() * 1000),
         }
 
 
@@ -65,9 +91,18 @@ class MusicDeviceRegistry:
             for dev_id, rec in self._devices.items()
             if (now - rec.last_seen) > self._lease_seconds
         ]
+        if not expired:
+            return []
         for dev_id in expired:
             del self._devices[dev_id]
+        snapshot = [d.to_dict(now) for d in self._devices.values()]
+        self._broadcast_locked({"event": "devices_changed", "data": {"devices": snapshot}})
         return expired
+
+    def prune_expired(self) -> list[str]:
+        """Sweep expired leases and broadcast `devices_changed` if any dropped."""
+        with self._lock:
+            return self._prune_locked(self._clock())
 
     def _push_to_device_locked(self, device_id: str, event: dict[str, Any]) -> int:
         subs = self._subscribers.get(device_id)
@@ -117,14 +152,19 @@ class MusicDeviceRegistry:
         self,
         device_id: str,
         *,
-        label: str | None = None,
-        is_playing: bool | None = None,
-        current_title: str | None = None,
-        current_artist: str | None = None,
-        position_sec: float | None = None,
-        duration_sec: float | None = None,
-        volume: float | None = None,
-        active_jam_id: str | None = None,
+        label: str | None = _UNSET,
+        is_playing: bool | None = _UNSET,
+        current_title: str | None = _UNSET,
+        current_artist: str | None = _UNSET,
+        recording_id: str | None = _UNSET,
+        cover_url: str | None = _UNSET,
+        position_sec: float | None = _UNSET,
+        duration_sec: float | None = _UNSET,
+        volume: float | None = _UNSET,
+        muted: bool | None = _UNSET,
+        shuffle: bool | None = _UNSET,
+        repeat: str | None = _UNSET,
+        active_jam_id: str | None = _UNSET,
     ) -> dict[str, Any] | None:
         with self._lock:
             now = self._clock()
@@ -133,21 +173,31 @@ class MusicDeviceRegistry:
             if rec is None:
                 return None
             rec.last_seen = now
-            if label is not None and label.strip():
+            if label is not _UNSET and label is not None and label.strip():
                 rec.label = label.strip()[:60]
-            if is_playing is not None:
+            if is_playing is not _UNSET and is_playing is not None:
                 rec.is_playing = bool(is_playing)
-            if current_title is not None:
+            if current_title is not _UNSET:
                 rec.current_title = current_title[:240] if current_title else None
-            if current_artist is not None:
+            if current_artist is not _UNSET:
                 rec.current_artist = current_artist[:240] if current_artist else None
-            if position_sec is not None:
+            if recording_id is not _UNSET:
+                rec.recording_id = recording_id[:240] if recording_id else None
+            if cover_url is not _UNSET:
+                rec.cover_url = _sanitize_cover_url(cover_url)
+            if position_sec is not _UNSET and position_sec is not None:
                 rec.position_sec = max(0.0, float(position_sec))
-            if duration_sec is not None:
-                rec.duration_sec = max(0.0, float(duration_sec))
-            if volume is not None:
+            if duration_sec is not _UNSET:
+                rec.duration_sec = max(0.0, float(duration_sec)) if duration_sec is not None else None
+            if volume is not _UNSET and volume is not None:
                 rec.volume = max(0.0, min(1.0, float(volume)))
-            if active_jam_id is not None:
+            if muted is not _UNSET and muted is not None:
+                rec.muted = bool(muted)
+            if shuffle is not _UNSET and shuffle is not None:
+                rec.shuffle = bool(shuffle)
+            if repeat is not _UNSET and repeat in ("off", "all", "one"):
+                rec.repeat = repeat
+            if active_jam_id is not _UNSET:
                 rec.active_jam_id = active_jam_id or None
 
             out = rec.to_dict(now)

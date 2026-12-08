@@ -8,6 +8,8 @@
  *     quick actions bar (swaps EQ slot for `Velocidade (1×)` on spoken episodes/chapters!) +
  *     fixed 3-tab bottom bar (`A SEGUIR · LETRA · RELACIONADOS`).
  *   - State 2: collapsed 64px mini-header liberating 85% height for Queue / Lyrics / Related.
+ * - Remote Control safe: routes transport via `musicTransport` and renders remote device metadata
+ *   without leaking stale local track state or triggering local audio.
  */
 
 import { MusicActionMenu, MusicActionMenuItem } from '../hub/parts/MusicActionMenu';
@@ -23,6 +25,8 @@ import {
   ListPlus,
   Loader2,
   SlidersHorizontal,
+  Smartphone,
+  Tablet,
   Timer,
   X,
 } from 'lucide-react';
@@ -40,6 +44,16 @@ import { MusicQueue } from './MusicQueue';
 import { MusicSleepTimerMenu } from './MusicSleepTimerMenu';
 import { MusicLyricsView } from './MusicLyricsView';
 import { getPlaybackTimeSec, subscribePlaybackTime } from './MusicAudioEngine';
+import {
+  musicConnectClient,
+  type ConnectDeviceInfo,
+  type ConnectUiState,
+} from '../../../services/musicDeviceHandoff';
+import {
+  getRemoteControlledDevice,
+  musicTransport,
+  resolveRemoteProgressSec,
+} from '../../../services/musicTransportController';
 
 export interface MusicNowPlayingProps {
   onNavigate?: (next: MusicRouteState) => void;
@@ -47,6 +61,12 @@ export interface MusicNowPlayingProps {
 }
 
 const QUICK_SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5];
+
+function renderRemoteGlyph(kind: ConnectDeviceInfo['kind'] | undefined, size: number) {
+  if (kind === 'mobile') return <Smartphone size={size} className="text-[var(--music-accent-strong)]" />;
+  if (kind === 'tablet') return <Tablet size={size} className="text-[var(--music-accent-strong)]" />;
+  return <Laptop2 size={size} className="text-[var(--music-accent-strong)]" />;
+}
 
 export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
   onNavigate,
@@ -66,13 +86,11 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
   const shuffle = useMusicPlayerStore((s) => s.shuffle);
   const repeat = useMusicPlayerStore((s) => s.repeat);
   const durationSec = useMusicPlayerStore((s) => s.durationSec);
-  const setPlaying = useMusicPlayerStore((s) => s.setPlaying);
-  const nextTrack = useMusicPlayerStore((s) => s.nextTrack);
-  const previousTrack = useMusicPlayerStore((s) => s.previousTrack);
-  const requestSeek = useMusicPlayerStore((s) => s.requestSeek);
-  const toggleShuffle = useMusicPlayerStore((s) => s.toggleShuffle);
-  const cycleRepeat = useMusicPlayerStore((s) => s.cycleRepeat);
   const sleepTimerMode = useMusicPlayerStore((s) => s.sleepTimerMode);
+  const connectMode = useMusicPlayerStore((s) => s.connectMode);
+  const remoteDeviceId = useMusicPlayerStore((s) => s.remoteDeviceId);
+  const remoteDeviceName = useMusicPlayerStore((s) => s.remoteDeviceName);
+  const setConnectState = useMusicPlayerStore((s) => s.setConnectState);
 
   const likedTracks = useMusicStore((s) => s.likedTracks);
   const recordings = useMusicStore((s) => s.recordings);
@@ -82,6 +100,8 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
   const setSpokenSpeed = useMusicPreferencesStore((s) => s.setSpokenSpeed);
 
   const [currentTimeSec, setCurrentTimeSec] = useState(() => getPlaybackTimeSec());
+  const [remoteNowMs, setRemoteNowMs] = useState(() => Date.now());
+  const [connectUi, setConnectUi] = useState<ConnectUiState>(() => musicConnectClient.getState());
   const [activeTab, setActiveTab] = useState<'queue' | 'lyrics' | 'related'>('queue');
   const [mobileState2, setMobileState2] = useState(false);
   const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
@@ -91,13 +111,25 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
   const playEntries = useMusicPlayerStore((s) => s.playEntries);
   const addToUserQueue = useMusicPlayerStore((s) => s.addToUserQueue);
 
+  const isRemote = connectMode === 'remote_controlling' && Boolean(remoteDeviceId);
+  const controlledDevice = isRemote ? getRemoteControlledDevice(connectUi, remoteDeviceId) : null;
+
   const radioSongId =
-    currentEntry?.kind === 'song' && currentEntry.ref?.provider === 'youtube_music' && currentEntry.ref.id
+    !isRemote && currentEntry?.kind === 'song' && currentEntry.ref?.provider === 'youtube_music' && currentEntry.ref.id
       ? currentEntry.ref.id
       : null;
 
+  useEffect(() => musicConnectClient.subscribe(setConnectUi), []);
+
   useEffect(() => {
-    if (!open || activeTab !== 'related' || !radioSongId || offlineModeManual) return;
+    if (!open || !isRemote || !controlledDevice?.is_playing) return;
+    setRemoteNowMs(Date.now());
+    const id = window.setInterval(() => setRemoteNowMs(Date.now()), 500);
+    return () => window.clearInterval(id);
+  }, [open, isRemote, controlledDevice?.is_playing, controlledDevice?.received_at_ms]);
+
+  useEffect(() => {
+    if (!open || isRemote || activeTab !== 'related' || !radioSongId || offlineModeManual) return;
     const ctrl = new AbortController();
     setRelatedLoading(true);
     void getCatalogRadio('youtube_music', radioSongId, {
@@ -116,7 +148,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
         if (!ctrl.signal.aborted) setRelatedLoading(false);
       });
     return () => ctrl.abort();
-  }, [open, activeTab, radioSongId, language, offlineModeManual]);
+  }, [open, isRemote, activeTab, radioSongId, language, offlineModeManual]);
 
   useEffect(() => subscribePlaybackTime(setCurrentTimeSec), []);
 
@@ -144,26 +176,63 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
     return () => window.removeEventListener('imagex:music-open-lyrics', onLyricsEvent);
   }, []);
 
-  if (!open || !currentEntry) return null;
+  if (!open || (!currentEntry && !isRemote)) return null;
 
-  const isPlaying = status === 'playing';
-  const isSpoken = currentEntry.kind === 'episode' || currentEntry.kind === 'chapter';
-  const speedKey = currentEntry.ref?.id || currentEntry.entry_id;
+  const isEn = language === 'en-US';
+  const remoteLabel = controlledDevice?.label || remoteDeviceName || t.connect.title;
+  const disconnectLabel = isEn ? 'Disconnect' : 'Desconectar';
+  const effectiveStatus = isRemote
+    ? controlledDevice?.is_playing
+      ? 'playing'
+      : 'paused'
+    : status;
+  const isPlaying = effectiveStatus === 'playing';
+  const isSpoken = !isRemote && Boolean(currentEntry && (currentEntry.kind === 'episode' || currentEntry.kind === 'chapter'));
+  const speedKey = currentEntry?.ref?.id || currentEntry?.entry_id || 'default';
   const currentSpeed = spokenSpeedByEntity[speedKey] ?? 1;
-  const recId = currentEntry.recording_id;
+  const recId = !isRemote ? currentEntry?.recording_id : null;
   const isLiked = Boolean(recId && likedTracks[recId]);
-  const displayTitle = currentEntry.version_tag
-    ? `${currentEntry.title} (${currentEntry.version_tag})`
-    : currentEntry.title;
+
+  const effectiveDurationSec = isRemote ? (controlledDevice?.duration_sec ?? null) : durationSec;
+  const effectiveTimeSec = isRemote
+    ? resolveRemoteProgressSec(controlledDevice, remoteNowMs)
+    : currentTimeSec;
+  const effectiveShuffle = isRemote ? Boolean(controlledDevice?.shuffle) : shuffle;
+  const effectiveRepeat = isRemote ? (controlledDevice?.repeat || 'off') : repeat;
+
+  const displayTitle = isRemote
+    ? controlledDevice?.current_title ||
+      (isEn ? `Connected to ${remoteLabel}` : `Conectado a ${remoteLabel}`)
+    : currentEntry!.version_tag
+      ? `${currentEntry!.title} (${currentEntry!.version_tag})`
+      : currentEntry!.title;
+
+  const displayArtist = isRemote
+    ? controlledDevice?.current_title
+      ? controlledDevice.current_artist || remoteLabel
+      : controlledDevice
+        ? isEn
+          ? 'No active track'
+          : 'Nenhuma faixa ativa'
+        : isEn
+          ? 'Waiting for device status...'
+          : 'Aguardando estado do dispositivo...'
+    : currentEntry!.artist_display;
+
+  const coverSrc = isRemote
+    ? controlledDevice?.cover_url || null
+    : currentEntry!.art?.path || null;
+  const coverFallbackSrc = isRemote ? null : toIdbCoverUri(currentEntry!.cover_blob_key);
 
   const cycleSpokenSpeed = () => {
+    if (isRemote) return;
     const idx = QUICK_SPEEDS.findIndex((v) => Math.abs(v - currentSpeed) < 0.01);
     const next = QUICK_SPEEDS[(idx + 1) % QUICK_SPEEDS.length];
     setSpokenSpeed(speedKey, next);
   };
 
   const handleToggleLike = () => {
-    if (!recId) return;
+    if (isRemote || !currentEntry || !recId) return;
     const rec = recordings[recId] || {
       recording_id: recId,
       track_id: null,
@@ -182,6 +251,47 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
   };
 
   const renderTabBody = () => {
+    if (isRemote) {
+      return (
+        <div className="h-full flex flex-col items-center justify-center text-center p-6 space-y-4">
+          <div className="w-14 h-14 rounded-2xl bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))] border border-[var(--tl-accent-border,rgba(56,189,248,0.35))] flex items-center justify-center">
+            {renderRemoteGlyph(controlledDevice?.kind, 26)}
+          </div>
+          <div className="space-y-1 max-w-xs">
+            <p className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)]">
+              {pt.listeningOnDevice.replace('{device}', remoteLabel)}
+            </p>
+            <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] leading-relaxed">
+              {isEn
+                ? 'Transport controls are synced directly with the remote device.'
+                : 'Os controles de reprodução estão sincronizados diretamente com o aparelho remoto.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            {remoteDeviceId && (
+              <button
+                type="button"
+                onClick={() => void musicConnectClient.sendRemoteCommand(remoteDeviceId, 'pull_request')}
+                className="min-h-[38px] px-4 rounded-full bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] text-xs font-bold"
+              >
+                {t.connect.listenHereBtn}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setConnectState('local', null, null);
+                setNowPlayingOpen(false);
+              }}
+              className="min-h-[38px] px-4 rounded-full border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)] text-xs font-semibold"
+            >
+              {disconnectLabel}
+            </button>
+          </div>
+        </div>
+      );
+    }
+
     if (activeTab === 'queue') {
       return <MusicQueue onShowUndoToast={onShowUndoToast} />;
     }
@@ -217,10 +327,10 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
             {pt.aboutArtistCard}
           </h4>
           <p className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)]">
-            {currentEntry.artist_display || displayTitle}
+            {currentEntry!.artist_display || displayTitle}
           </p>
-          {currentEntry.album_title && (
-            <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)]">{currentEntry.album_title}</p>
+          {currentEntry!.album_title && (
+            <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)]">{currentEntry!.album_title}</p>
           )}
         </div>
 
@@ -246,7 +356,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
                     playEntries(entries, idx, {
                       kind: 'radio',
                       scope: 'remote',
-                      id: radioSongId || currentEntry.entry_id,
+                      id: radioSongId || currentEntry!.entry_id,
                       title: `${displayTitle} · Radio`,
                     });
                   }}
@@ -312,10 +422,10 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
 
           <div className="min-w-0 text-center flex-1">
             <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--tl-text-secondary,#94a3b8)]">
-              {pt.playingFrom}
+              {isRemote ? t.connect.title : pt.playingFrom}
             </p>
             <p className="text-xs font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate">
-              {contextSource?.title || currentEntry.album_title || t.appName}
+              {isRemote ? remoteLabel : contextSource?.title || currentEntry?.album_title || t.appName}
             </p>
           </div>
 
@@ -339,25 +449,29 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
               className="flex-1 min-w-0 flex items-center gap-3 text-left"
             >
               <div className="w-11 h-11 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
-                <MusicSafeImage
-                  src={currentEntry.art?.path ? currentEntry.art.path : null}
-                  fallbackSrc={toIdbCoverUri(currentEntry.cover_blob_key)}
-                  alt={displayTitle}
-                  className="w-full h-full object-cover"
-                  fallback={(
-                    <Disc3 size={18} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-                  )}
-                />
+                {isRemote && !coverSrc ? (
+                  renderRemoteGlyph(controlledDevice?.kind, 18)
+                ) : (
+                  <MusicSafeImage
+                    src={coverSrc}
+                    fallbackSrc={coverFallbackSrc}
+                    alt={displayTitle}
+                    className="w-full h-full object-cover"
+                    fallback={(
+                      <Disc3 size={18} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                    )}
+                  />
+                )}
               </div>
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate">{displayTitle}</p>
                 <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
-                  {currentEntry.artist_display}
+                  {displayArtist}
                 </p>
               </div>
             </button>
             <MusicPlayButton
-              onClick={() => setPlaying(!isPlaying)}
+              onClick={() => musicTransport.togglePlay()}
               aria-label={isPlaying ? pt.pause : pt.play}
               className="w-11 h-11"
               iconSize={22}
@@ -386,15 +500,19 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
                       : 'scale(0.94)',
                 }}
               >
-                <MusicSafeImage
-                  src={currentEntry.art?.path ? currentEntry.art.path : null}
-                  fallbackSrc={toIdbCoverUri(currentEntry.cover_blob_key)}
-                  alt={displayTitle}
-                  className="w-full h-full object-cover"
-                  fallback={(
-                    <Disc3 size={72} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-                  )}
-                />
+                {isRemote && !coverSrc ? (
+                  renderRemoteGlyph(controlledDevice?.kind, 72)
+                ) : (
+                  <MusicSafeImage
+                    src={coverSrc}
+                    fallbackSrc={coverFallbackSrc}
+                    alt={displayTitle}
+                    className="w-full h-full object-cover"
+                    fallback={(
+                      <Disc3 size={72} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                    )}
+                  />
+                )}
               </div>
             </div>
 
@@ -406,10 +524,10 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
                     {displayTitle}
                   </h2>
                   <p className="text-sm text-[var(--tl-text-secondary,#94a3b8)] truncate">
-                    {currentEntry.artist_display}
+                    {displayArtist}
                   </p>
                 </div>
-                {!isSpoken && (
+                {!isRemote && !isSpoken && (
                   <span className="music-slot-wrap">
                     <MusicLikeButton
                       onClick={handleToggleLike}
@@ -425,12 +543,12 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
 
               {/* Transport */}
               <MusicTransport
-                status={status}
+                status={effectiveStatus}
                 isSpoken={isSpoken}
-                currentTimeSec={currentTimeSec}
-                durationSec={durationSec}
-                shuffle={shuffle}
-                repeat={repeat}
+                currentTimeSec={effectiveTimeSec}
+                durationSec={effectiveDurationSec}
+                shuffle={effectiveShuffle}
+                repeat={effectiveRepeat}
                 largePlayButton
                 labels={{
                   play: pt.play,
@@ -445,20 +563,18 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
                   rewind15: t.podcasts.rewind15,
                   forward30: t.podcasts.forward30,
                 }}
-                onTogglePlay={() => setPlaying(!isPlaying)}
-                onPrevious={() => previousTrack(currentTimeSec)}
-                onNext={() => nextTrack(false)}
-                onSeek={(sec) => requestSeek(sec)}
-                onSkipOffset={(delta) =>
-                  requestSeek(Math.max(0, Math.min(durationSec || currentTimeSec + 30, currentTimeSec + delta)))
-                }
-                onToggleShuffle={toggleShuffle}
-                onCycleRepeat={cycleRepeat}
+                onTogglePlay={() => musicTransport.togglePlay()}
+                onPrevious={() => musicTransport.previous(currentTimeSec)}
+                onNext={() => musicTransport.next()}
+                onSeek={(sec) => musicTransport.seek(sec)}
+                onSkipOffset={(delta) => musicTransport.seekDelta(delta)}
+                onToggleShuffle={() => musicTransport.toggleShuffle()}
+                onCycleRepeat={() => musicTransport.cycleRepeat()}
               />
 
               {/* Quick Actions Bar (Swaps EQ for Speed 1x on Spoken Audio, §3.4) */}
               <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                {isSpoken ? (
+                {!isRemote && (isSpoken ? (
                   <span className="music-slot-wrap">
                     <button
                       type="button"
@@ -487,34 +603,40 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
                       EQ
                     </button>
                   </span>
-                )}
+                ))}
 
                 <span className="music-slot-wrap">
                   <button
                     type="button"
                     onClick={() => window.dispatchEvent(new CustomEvent('imagex:music-toggle-devices'))}
                     aria-label={t.connect.title}
-                    className="music-tier1 border border-transparent h-10 w-10 shrink-0 rounded-full text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center justify-center"
+                    className={`music-tier1 border border-transparent h-10 w-10 shrink-0 rounded-full inline-flex items-center justify-center ${
+                      isRemote
+                        ? 'text-[var(--music-accent-strong)] bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
+                        : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
+                    }`}
                   >
                     <Laptop2 size={17} />
                   </button>
                 </span>
-                <MusicActionMenu label={t.moreOptions} closeLabel={t.close} dragHandleLabel={t.sheet.dragHandle} className="w-10 h-10">
-                  {(close) => (
-                    <>
-                      <MusicActionMenuItem aria-pressed={sleepTimerMode !== 'off'} onClick={() => { close(); setSleepMenuOpen(true); }}>
-                        <Timer size={16} /> {pt.sleepTimer}
-                      </MusicActionMenuItem>
-                      <MusicActionMenuItem onClick={() => {
-                        close();
-                        setNowPlayingOpen(false);
-                        setDriveModeOpen(true);
-                      }}>
-                        <Car size={16} /> {pt.driveMode}
-                      </MusicActionMenuItem>
-                    </>
-                  )}
-                </MusicActionMenu>
+                {!isRemote && (
+                  <MusicActionMenu label={t.moreOptions} closeLabel={t.close} dragHandleLabel={t.sheet.dragHandle} className="w-10 h-10">
+                    {(close) => (
+                      <>
+                        <MusicActionMenuItem aria-pressed={sleepTimerMode !== 'off'} onClick={() => { close(); setSleepMenuOpen(true); }}>
+                          <Timer size={16} /> {pt.sleepTimer}
+                        </MusicActionMenuItem>
+                        <MusicActionMenuItem onClick={() => {
+                          close();
+                          setNowPlayingOpen(false);
+                          setDriveModeOpen(true);
+                        }}>
+                          <Car size={16} /> {pt.driveMode}
+                        </MusicActionMenuItem>
+                      </>
+                    )}
+                  </MusicActionMenu>
+                )}
               </div>
             </div>
           </div>
@@ -525,65 +647,69 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
               mobileState2 ? 'flex' : 'hidden sm:flex'
             } flex-col min-h-0 border-l border-[var(--tl-border,rgba(148,163,184,0.12))]`}
           >
-            <div className="hidden sm:flex items-center gap-1 px-4 pt-3 pb-2 border-b border-[var(--tl-border,rgba(148,163,184,0.12))] shrink-0">
-              {(
-                [
-                  ['queue', pt.tabQueue],
-                  ['lyrics', pt.tabLyrics],
-                  ['related', pt.tabRelated],
-                ] as const
-              ).map(([tabId, label]) => (
-                <button
-                  key={tabId}
-                  type="button"
-                  onClick={() => setActiveTab(tabId)}
-                  className={`px-3.5 py-2 text-xs font-bold uppercase tracking-wider border-b-2 transition-colors ${
-                    activeTab === tabId
-                      ? 'border-[var(--tl-accent,#38bdf8)] text-[var(--music-accent-strong)]'
-                      : 'border-transparent text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            {!isRemote && (
+              <div className="hidden sm:flex items-center gap-1 px-4 pt-3 pb-2 border-b border-[var(--tl-border,rgba(148,163,184,0.12))] shrink-0">
+                {(
+                  [
+                    ['queue', pt.tabQueue],
+                    ['lyrics', pt.tabLyrics],
+                    ['related', pt.tabRelated],
+                  ] as const
+                ).map(([tabId, label]) => (
+                  <button
+                    key={tabId}
+                    type="button"
+                    onClick={() => setActiveTab(tabId)}
+                    className={`px-3.5 py-2 text-xs font-bold uppercase tracking-wider border-b-2 transition-colors ${
+                      activeTab === tabId
+                        ? 'border-[var(--tl-accent,#38bdf8)] text-[var(--music-accent-strong)]'
+                        : 'border-transparent text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
 
             <div className="flex-1 min-h-0 overflow-y-auto p-4">{renderTabBody()}</div>
           </div>
         </div>
 
         {/* Mobile Fixed Bottom 3-Tab Bar (48px + safe-area, triggers State 2!) */}
-        <div
-          className="sm:hidden border-t border-[var(--tl-border,rgba(148,163,184,0.14))] bg-[var(--tl-surface-elevated,#151e30)] grid grid-cols-3 shrink-0"
-          style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
-        >
-          {(
-            [
-              ['queue', pt.tabQueue],
-              ['lyrics', pt.tabLyrics],
-              ['related', pt.tabRelated],
-            ] as const
-          ).map(([tabId, label]) => (
-            <button
-              key={tabId}
-              type="button"
-              onClick={() => {
-                setActiveTab(tabId);
-                setMobileState2(true);
-              }}
-              className={`h-12 text-[11px] font-bold uppercase tracking-wider border-t-2 transition-colors ${
-                mobileState2 && activeTab === tabId
-                  ? 'border-[var(--tl-accent,#38bdf8)] text-[var(--music-accent-strong)]'
-                  : 'border-transparent text-[var(--tl-text-secondary,#94a3b8)]'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        {!isRemote && (
+          <div
+            className="sm:hidden border-t border-[var(--tl-border,rgba(148,163,184,0.14))] bg-[var(--tl-surface-elevated,#151e30)] grid grid-cols-3 shrink-0"
+            style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
+          >
+            {(
+              [
+                ['queue', pt.tabQueue],
+                ['lyrics', pt.tabLyrics],
+                ['related', pt.tabRelated],
+              ] as const
+            ).map(([tabId, label]) => (
+              <button
+                key={tabId}
+                type="button"
+                onClick={() => {
+                  setActiveTab(tabId);
+                  setMobileState2(true);
+                }}
+                className={`h-12 text-[11px] font-bold uppercase tracking-wider border-t-2 transition-colors ${
+                  mobileState2 && activeTab === tabId
+                    ? 'border-[var(--tl-accent,#38bdf8)] text-[var(--music-accent-strong)]'
+                    : 'border-transparent text-[var(--tl-text-secondary,#94a3b8)]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      <MusicSleepTimerMenu open={sleepMenuOpen} onClose={() => setSleepMenuOpen(false)} />
+      <MusicSleepTimerMenu open={sleepMenuOpen && !isRemote} onClose={() => setSleepMenuOpen(false)} />
     </div>
   );
 };
