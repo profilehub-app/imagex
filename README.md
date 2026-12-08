@@ -1,10 +1,12 @@
-# ⚡ IMAGEX v6.2.1 (em desenvolvimento)
+# ⚡ IMAGEX v6.2.1
 
-![Version](https://img.shields.io/badge/version-v6.2.1--dev-6366f1?style=for-the-badge) ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20iOS%20%26%20Android%20LAN-0ea5e9?style=for-the-badge) ![Installer](https://img.shields.io/badge/installer-IMAGEX--Setup--6.2.0.exe-10b981?style=for-the-badge)
+![Version](https://img.shields.io/badge/version-v6.2.1-6366f1?style=for-the-badge) ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20iOS%20%26%20Android%20LAN-0ea5e9?style=for-the-badge) ![Installer](https://img.shields.io/badge/installer-Windows-10b981?style=for-the-badge)
 
 **Your entire media world, unified in one lightning-fast, local-first app.** **IMAGEX v6.1.0** brings together a completely redesigned **Unified Timeline & Profile Hub** (with on-device `For You` personalization, instant BM25 search, and tactile 3D *Híbrida Viva* motion), a complete **Music Hub**, **Smart Shorts** climax detection, and a seamless **Windows + iPhone/Android Wi-Fi** experience — 100% private, ad-free, and with zero subscriptions.
 
-🌐 **[Website & Official Installer](https://profilehub-app.github.io/imagex/)** • 📦 **[Download IMAGEX v6.1.0 (Latest Release)](https://github.com/profilehub-app/imagex/releases/latest)** • 💬 **[Discord Community](https://discord.gg/mJdcBcpsd2)** • ☕ **[Support on Ko-fi](https://ko-fi.com/imagexapp)**
+🌐 **[Website & Official Installer](https://profilehub-app.github.io/imagex/)** • 📦 **[Download IMAGEX (Latest Release)](https://github.com/profilehub-app/imagex/releases/latest)** • 💬 **[Discord Community](https://discord.gg/mJdcBcpsd2)** • ☕ **[Support on Ko-fi](https://ko-fi.com/imagexapp)**
+
+**v6.2.1 (Timeline, playback and Music Hub fixes):** [Português / English release notes](docs/release-notes-v6.2.1.md).
 
 **v6.2.0 (Timeline update):** [Português / English release notes](docs/release-notes-v6.2.0.md).
 
@@ -17,7 +19,7 @@
 | **✨ Timeline Overhaul & Private `For You`** | Sleek MusicHub-style Desktop Rail & unified pill Top Bar, private SQLite `For You` ranking trained strictly on your PC, BM25 federated search, Fresh-First skeleton loading with `scrollTop = 0` pinning, separated Source Feed Filters vs. Explore Portals, and smooth mobile touch swipes & pull-to-refresh. |
 | **🎛️ Híbrida Viva Motion & Cross-View Safe Mode** | Tactile 3D action controls with stationary hitboxes, dual-layer SVG cross-morphs, contagious reaction waves, selective *Harpa Doce* audio (auto-muted when media plays), plus instant RAM-level Safe Mode across every view with live restore and zero restart required. |
 | **🎵 Music Hub (Complete Suite)** | Live YouTube Music & RSS Podcast discovery, full Spotify (`>100` tracks) & YouTube playlist import, smart background sync, **Dual-Deck** crossfade/gapless/LUFS/EQ engine, synced `.lrc` lyrics stage, `.m4b` audiobooks, **IMAGEX Connect** LAN handoff, Jam sessions & offline PC/iPhone persistence. |
-| **🪟 Native Windows Desktop App** | Official per-user **Inno Setup 6 installer** (`IMAGEX-Setup-6.2.0.exe`, no Admin prompt), fast `onedir` startup, user data preserved in `%LocalAppData%\IMAGEX`, `AppUserModelID` taskbar/mixer identity, `imagex://` URL protocol, System Tray mode, Windows media controls (SMTC), and silent auto-updates. |
+| **🪟 Native Windows Desktop App** | Official per-user **Inno Setup 6 installer** (`IMAGEX-Setup-<version>.exe`, no Admin prompt), fast `onedir` startup, user data preserved in `%LocalAppData%\IMAGEX`, `AppUserModelID` taskbar/mixer identity, `imagex://` URL protocol, System Tray mode, Windows media controls (SMTC), and silent auto-updates. |
 | **🔒 Privacy-First & 100% Local** | Everything stays on your machine — no account, no cloud profiling, zero tracking cookies. Optional anonymous install/update/daily count uses only a random local UUID with IP stripping (toggle anytime in **Settings**). |
 
 ---
@@ -48,7 +50,7 @@ The new v6.1.0 Timeline across Windows desktop and mobile Wi-Fi featuring the Mu
 
 ## Quick Install on Windows
 
-1. Download **`IMAGEX-Setup-6.2.0.exe`** from **[GitHub Releases](https://github.com/profilehub-app/imagex/releases/latest)** (or from the [website](https://profilehub-app.github.io/imagex/)).
+1. Download **`IMAGEX-Setup-<version>.exe`** from **[GitHub Releases](https://github.com/profilehub-app/imagex/releases/latest)** (or from the [website](https://profilehub-app.github.io/imagex/)).
 2. Run the installer — it installs cleanly per-user without Admin prompts, creates shortcuts, registers `imagex://`, and keeps your library safe across updates.
 3. Want to listen or browse from your **iPhone or Android**? Keep IMAGEX open on your PC and open `http://<YOUR_PC_IP>:8100` on the same Wi-Fi network.
 
@@ -60,7 +62,7 @@ Every release binary is compiled publicly in **[GitHub Actions](https://github.c
 
 1. **Verify GitHub SLSA Build Provenance (cryptographic proof from GitHub):**
    ```powershell
-   gh attestation verify IMAGEX-Setup-6.2.0.exe -R profilehub-app/imagex
+   gh attestation verify IMAGEX-Setup-<version>.exe -R profilehub-app/imagex
    ```
    Browse signed attestations anytime at **[github.com/profilehub-app/imagex/attestations](https://github.com/profilehub-app/imagex/attestations)**.
 2. **Verify `SHA256SUMS.txt` & VirusTotal before running:**
