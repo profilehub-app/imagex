@@ -123,7 +123,8 @@ def image_url(
         if (
             not value
             or value.startswith("data:")
-            or any(token in value.lower() for token in ("blank.gif", "1px.", "placeholder", "transparent.gif"))
+            or any(token in value.lower() for token in ("blank.gif", "1px.", "placeholder", "transparent.gif", "spacer", "loading."))
+            or value.lower().split("?", 1)[0].endswith(".svg")
         ):
             continue
         url = http_url(base, value)
@@ -1746,17 +1747,29 @@ def extract_portal_tube_root_lexbor(source_url: str, html: str | LexborHTMLParse
     _decompose_portal_tube_sitewide(tree)
 
     # 1. Name
-    h1 = (
-        tree.css_first(".profileHeader h1")
-        or tree.css_first("h1[itemprop='name']")
-        or tree.css_first(".name h1")
-        or tree.css_first(".profileUserName a")
-        or tree.css_first(".profileUserName")
-        or tree.css_first("div.name")
-        or tree.css_first(".pornstarName")
-        or tree.css_first("h1")
+    _GENERIC_SECTION_NAMES = frozenset({"channels", "pornstars", "models", "videos", "categories", "community", "playlists"})
+    h1_candidates = (
+        tree.css_first("#channelsProfile .title h1"),
+        tree.css_first("#channelsProfile h1"),
+        tree.css_first(".titleWrapper h1"),
+        tree.css_first(".channelTitle"),
+        tree.css_first(".profileHeader h1"),
+        tree.css_first("h1[itemprop='name']"),
+        tree.css_first(".name h1"),
+        tree.css_first(".profileUserName a"),
+        tree.css_first(".profileUserName"),
+        tree.css_first("div.name"),
+        tree.css_first(".pornstarName"),
+        tree.css_first("h1"),
     )
-    name = h1.text(separator="", strip=True) if h1 is not None else ""
+    name = ""
+    for cand_node in h1_candidates:
+        if cand_node is None:
+            continue
+        cand_txt = cand_node.text(separator=" ", strip=True)
+        if cand_txt and cand_txt.strip().lower() not in _GENERIC_SECTION_NAMES:
+            name = cand_txt.strip()
+            break
     if not name:
         title_tag = tree.css_first("title")
         if title_tag:
@@ -2119,7 +2132,7 @@ def extract_portal_state_videos_lexbor(source_url: str, html: str | LexborHTMLPa
     v_props = []
 
     def _collect_video_thumb_props(obj: Any, depth: int = 0) -> None:
-        if depth > 4:
+        if depth > 7:
             return
         if isinstance(obj, dict):
             vl_props = obj.get("videoListProps")
@@ -2141,6 +2154,8 @@ def extract_portal_state_videos_lexbor(source_url: str, html: str | LexborHTMLPa
     _collect_video_thumb_props(initials)
 
     for vp in v_props:
+        if not isinstance(vp, dict):
+            continue
         p_url = vp.get("pageURL") or vp.get("url")
         if not p_url or p_url in seen or "/shorts/" in p_url:
             continue
@@ -2148,7 +2163,14 @@ def extract_portal_state_videos_lexbor(source_url: str, html: str | LexborHTMLPa
         v_id = str(vp.get("id") or "")
         dur_sec = vp.get("duration") or 0
         dur_str = f"{dur_sec // 60:02d}:{dur_sec % 60:02d}" if dur_sec else ""
-        thumb = vp.get("thumbURL") or vp.get("imageURL") or ""
+        thumb = (
+            vp.get("thumbURL")
+            or vp.get("thumbUrl")
+            or vp.get("imageURL")
+            or vp.get("imageUrl")
+            or vp.get("landingThumbUrl")
+            or ""
+        )
         title = (vp.get("title") or "").strip() or f"Video {v_id}"
         views_raw = vp.get("views")
         views_str = f"{views_raw:,}" if isinstance(views_raw, (int, float)) else str(views_raw or "")
@@ -2557,6 +2579,7 @@ def extract_portal_state_root_lexbor(source_url: str, html: str | LexborHTMLPars
         title_el = tree.css_first("title")
         if title_el:
             name = re.sub(r"['’]s\s+porn.*$", "", title_el.text(strip=True), flags=re.I).strip()
+    name = re.sub(r"\s+(?:Free\s+)?(?:Porn\s+Videos?|Videos|Porn)\b.*$", "", str(name or ""), flags=re.I).strip()
     name = (name or "Creator").strip()
 
     # 2. Tagline / Bio
@@ -3662,7 +3685,7 @@ def parse_album_page_lexbor(html: str | LexborHTMLParser, final_url: str) -> dic
             and not linked_is_viewer
             and re.search(r"\.(?:jpe?g|png|webp|avif|gif)(?:\?|$)", linked, re.I)
         )
-        
+
         # High-res inference from common CDN thumbnail conventions
         if is_direct_img:
             high_res = linked

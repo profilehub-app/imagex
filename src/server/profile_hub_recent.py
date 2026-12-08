@@ -185,7 +185,7 @@ def recent_video_link(source_url, html, source):
         return normalize_youtube_channel_base_url(source_url)+'/videos'
     tree = LexborHTMLParser(html)
     base = urlsplit(source_url)
-    base_path = base.path.rstrip('/')
+    base_path = base.path.rstrip('/').lower()
     prefix = base_path + '/'
     if source == 'portal_state':
         # This source publishes its sort links in window.initials, rather than
@@ -203,8 +203,9 @@ def recent_video_link(source_url, html, source):
         for href in declared_latest(_extract_window_initials(html)):
             target = urljoin(source_url, href)
             parts = urlsplit(target)
-            if (parts.scheme == 'https' and parts.netloc == base.netloc
-                    and (parts.path.rstrip('/') == base_path or parts.path.startswith(prefix))
+            cand_path = parts.path.rstrip('/').lower()
+            if (parts.scheme == 'https' and parts.netloc.lower() == base.netloc.lower()
+                    and (cand_path == base_path or cand_path.startswith(prefix))
                     and not parts.fragment and not parts.username and not parts.password):
                 return target
     for anchor in tree.css('a[href]'):
@@ -218,8 +219,8 @@ def recent_video_link(source_url, html, source):
             href = match[2] if match else ''
         target = urljoin(source_url, href)
         parts = urlsplit(target)
-        same_or_child = parts.path.rstrip('/') == base_path or parts.path.startswith(prefix)
-        if href and parts.scheme == 'https' and parts.netloc == base.netloc and same_or_child and not parts.fragment:
+        same_or_child = parts.path.rstrip('/').lower() == base_path or parts.path.rstrip('/').lower().startswith(prefix)
+        if href and parts.scheme == 'https' and parts.netloc.lower() == base.netloc.lower() and same_or_child and not parts.fragment:
             return target
     return None
 
@@ -230,7 +231,7 @@ def profile_media_link(source_url, html, tab):
     child_path = base.path.rstrip('/')+'/'+tab
     for anchor in LexborHTMLParser(html).css('a[href]'):
         parts = urlsplit(urljoin(source_url, anchor.attributes['href']))
-        if parts.scheme == 'https' and parts.netloc == base.netloc and parts.path.rstrip('/') == child_path and not parts.query:
+        if parts.scheme == 'https' and parts.netloc.lower() == base.netloc.lower() and parts.path.rstrip('/') == child_path and not parts.query:
             return urlunsplit(parts._replace(fragment=''))
     return None
 

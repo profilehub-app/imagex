@@ -1481,8 +1481,8 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
     streamUrl: activeStreamUrl,
     originalUrl: post.originalUrl || post.videoUrl,
     referer: canonicalReferer,
-    posterUrl: post.thumbnail || post.creatorAvatar,
-    thumbnailUrl: post.thumbnail || post.creatorAvatar,
+    posterUrl: post.thumbnail || undefined,
+    thumbnailUrl: post.thumbnail || undefined,
     masterHlsUrl,
     qualities,
     source: post.source,
@@ -1970,21 +1970,28 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
               )
             }
           >
-            <img
-              src={post.thumbnail || post.originalUrl || initialFallback}
-              loading="lazy"
-              alt={post.title}
-              referrerPolicy="no-referrer"
-              className="h-full w-full object-cover"
-              onError={(e) => {
-                const imgEl = e.currentTarget as HTMLImageElement;
-                const rawUrl = post.thumbnail || post.originalUrl || '';
-                if (!imgEl.dataset.proxied && rawUrl.startsWith('http')) {
-                  imgEl.dataset.proxied = '1';
-                  imgEl.src = `/api/proxy-image?url=${encodeURIComponent(rawUrl)}`;
-                }
-              }}
-            />
+            {(post.thumbnail || post.originalUrl) ? (
+              <img
+                src={post.thumbnail || post.originalUrl}
+                loading="lazy"
+                alt={post.title}
+                referrerPolicy="no-referrer"
+                className="h-full w-full object-cover"
+                onError={(e) => {
+                  const imgEl = e.currentTarget as HTMLImageElement;
+                  const rawUrl = post.thumbnail || post.originalUrl || '';
+                  const refUrl = post.originalUrl || post.sourcePage || '';
+                  if (!imgEl.dataset.proxied && rawUrl.startsWith('http')) {
+                    imgEl.dataset.proxied = '1';
+                    imgEl.src = `/api/proxy-image?url=${encodeURIComponent(rawUrl)}${refUrl ? `&referer=${encodeURIComponent(refUrl)}` : ''}`;
+                  } else {
+                    imgEl.style.display = 'none';
+                  }
+                }}
+              />
+            ) : (
+              <div className="h-full w-full bg-gradient-to-br from-slate-900 via-slate-800/90 to-slate-950" />
+            )}
             <span className="pointer-events-none absolute top-2.5 right-2.5 z-10 rounded bg-black/75 px-2 py-0.5 font-mono text-[10px] font-bold text-white border border-white/10">
               GIF
             </span>
@@ -2055,7 +2062,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
               loop={post.type === 'gif'}
               preload={suspended ? "none" : "metadata"}
               muted={isMuted}
-              poster={watchPresentation ? post.thumbnail : post.thumbnail || post.creatorAvatar}
+              poster={post.thumbnail || undefined}
               onTimeUpdate={handleTimeUpdate}
               onLoadedMetadata={event => {rememberDecodedDimensions(event.currentTarget); handleTimeUpdate();}}
               onLoadedData={() => {if (watchPresentation) {setIsVideoReady(true); setIsBuffering(false); handleTimeUpdate();}}}
@@ -2076,25 +2083,33 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
             {/* Poster e Badges Iniciais (exibidos quando pausado ou antes do primeiro frame) */}
             {(watchPresentation ? !isVideoReady : !isPlaying || !isVideoReady) && (!watchPresentation || post.thumbnail) && (
               <>
-                <img
-                  src={post.thumbnail || post.creatorAvatar || initialFallback}
-                  alt={post.title}
-                  loading="lazy"
-                  decoding="async"
-                  referrerPolicy="no-referrer"
-                  onClick={handleVideoClick}
-                  onError={(e) => {
-                    const imgEl = e.currentTarget as HTMLImageElement;
-                    const rawThumb = post.thumbnail || post.creatorAvatar || '';
-                    if (!imgEl.dataset.proxied && rawThumb.startsWith('http')) {
-                      imgEl.dataset.proxied = '1';
-                      imgEl.src = `/api/proxy-image?url=${encodeURIComponent(rawThumb)}`;
-                    } else {
-                      imgEl.src = initialFallback;
-                    }
-                  }}
-                  className={`absolute inset-0 w-full h-full ${watchPresentation ? 'object-contain' : 'object-cover'} cursor-pointer`}
-                />
+                {post.thumbnail ? (
+                  <img
+                    src={post.thumbnail}
+                    alt={post.title}
+                    loading="lazy"
+                    decoding="async"
+                    referrerPolicy="no-referrer"
+                    onClick={handleVideoClick}
+                    onError={(e) => {
+                      const imgEl = e.currentTarget as HTMLImageElement;
+                      const rawThumb = post.thumbnail || '';
+                      const refUrl = post.originalUrl || post.sourcePage || '';
+                      if (!imgEl.dataset.proxied && rawThumb.startsWith('http')) {
+                        imgEl.dataset.proxied = '1';
+                        imgEl.src = `/api/proxy-image?url=${encodeURIComponent(rawThumb)}${refUrl ? `&referer=${encodeURIComponent(refUrl)}` : ''}`;
+                      } else {
+                        imgEl.style.display = 'none';
+                      }
+                    }}
+                    className={`absolute inset-0 w-full h-full ${watchPresentation ? 'object-contain' : 'object-cover'} cursor-pointer`}
+                  />
+                ) : (
+                  <div
+                    onClick={handleVideoClick}
+                    className="absolute inset-0 w-full h-full bg-gradient-to-br from-slate-900 via-slate-800/90 to-slate-950 cursor-pointer"
+                  />
+                )}
                 {/* Tag de Visualização na Esquerda Superior (Stream apenas; em Cinema vive limpa abaixo da thumb) */}
                 {!isCinemaCard && (post.views ? (
                   <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 pointer-events-none z-10">

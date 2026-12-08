@@ -1732,7 +1732,7 @@ export function mapBrowseItemToTimelinePost(
     needsEnrichment: typeof item.needsEnrichment === 'boolean' ? item.needsEnrichment : undefined,
     totalPages: typeof item.totalPages === 'number' ? item.totalPages : undefined,
     replyCount: typeof item.replyCount === 'number' ? item.replyCount : undefined,
-    date: String(item.date || item.timeAgo || new Date().toISOString()),
+    date: String(item.date || item.timeAgo || '').trim(),
     likes: typeof item.likes === 'number' ? item.likes : null,
     comments: Array.isArray(item.comments) ? item.comments : [],
   };

@@ -407,33 +407,32 @@ def _pick_image_url(root_node, selector: str, attrs: list[str], base_url: str, d
     if root_node is None:
         return ""
     img = root_node.css_first(selector) if selector else root_node
-    if img is None:
-        return ""
 
     from .profile_hub_avatar_extractors import _pick_best_srcset_candidate
 
-    attr_candidates = list(attrs)
-    for extra_attr in ("data-thumb", "data-poster"):
-        if extra_attr not in attr_candidates:
-            attr_candidates.append(extra_attr)
+    if img is not None:
+        attr_candidates = list(attrs)
+        for extra_attr in ("data-thumb", "data-poster"):
+            if extra_attr not in attr_candidates:
+                attr_candidates.append(extra_attr)
 
-    for attr in attr_candidates:
-        raw = img.attributes.get(attr)
-        if isinstance(raw, str) and raw.strip():
-            resolved = _abs_url(raw.strip(), base_url)
-            if resolved and not _is_placeholder(resolved, desc):
-                return resolved
-
-    for srcset_attr in ("data-srcset", "srcset"):
-        raw_srcset = img.attributes.get(srcset_attr)
-        if isinstance(raw_srcset, str) and raw_srcset.strip():
-            for cand in _pick_best_srcset_candidate(raw_srcset):
-                resolved = _abs_url(cand, base_url)
+        for attr in attr_candidates:
+            raw = img.attributes.get(attr)
+            if isinstance(raw, str) and raw.strip():
+                resolved = _abs_url(raw.strip(), base_url)
                 if resolved and not _is_placeholder(resolved, desc):
                     return resolved
 
+        for srcset_attr in ("data-srcset", "srcset"):
+            raw_srcset = img.attributes.get(srcset_attr)
+            if isinstance(raw_srcset, str) and raw_srcset.strip():
+                for cand in _pick_best_srcset_candidate(raw_srcset):
+                    resolved = _abs_url(cand, base_url)
+                    if resolved and not _is_placeholder(resolved, desc):
+                        return resolved
+
     source_nodes = []
-    if img.parent is not None and (img.parent.tag or "").lower() == "picture":
+    if img is not None and img.parent is not None and (img.parent.tag or "").lower() == "picture":
         source_nodes.extend(img.parent.css("source"))
     if root_node is not img:
         source_nodes.extend(root_node.css("picture source"))
@@ -451,6 +450,20 @@ def _pick_image_url(root_node, selector: str, attrs: list[str], base_url: str, d
                 resolved = _abs_url(raw.strip(), base_url)
                 if resolved and not _is_placeholder(resolved, desc):
                     return resolved
+    # Fallback: extract thumbnail URLs injected via inline <script> (e.g., document.write('<img src="...">'))
+    script_img_re = (desc.video_cards or {}).get("scriptImageRegex") or r"""(?:data-src|src)=['"](https?://[^'"]+?)['"]"""
+    for sc in root_node.css("script"):
+        sc_txt = sc.text() or ""
+        if not sc_txt:
+            continue
+        try:
+            for m in re.finditer(script_img_re, sc_txt, re.IGNORECASE):
+                cand = (m.group(1) if m.groups() else m.group(0)).strip()
+                resolved = _abs_url(cand, base_url)
+                if resolved and not _is_placeholder(resolved, desc):
+                    return resolved
+        except re.error:
+            pass
     return ""
 
 
@@ -537,6 +550,7 @@ def _title_from_url_slug(url: str) -> str:
     for seg in reversed(segs):
         cleaned = re.sub(r"\.[A-Za-z0-9]{2,5}$", "", seg)
         cleaned = re.sub(r"^(?:video|watch|clip)[._-]*[A-Za-z0-9]{4,12}[._-]*", "", cleaned, flags=re.IGNORECASE) or cleaned
+        cleaned = re.sub(r"[-_](?:xh[A-Za-z0-9]{4,12}|[0-9]{5,})$", "", cleaned, flags=re.IGNORECASE) or cleaned
         words = [w for w in re.split(r"[-_+]+", cleaned) if w]
         if len(words) >= 2 or (len(words) == 1 and len(words[0]) >= 5 and not words[0].isdigit()):
             return " ".join(words).strip().title()
@@ -593,11 +607,11 @@ def parse_portal_video_cards(html: str, base_url: str, desc: VideoPortalDescript
                 attr_val = _clean_text(title_node.attributes.get(attr_name))
                 if attr_val:
                     title_candidates.append(attr_val)
-            node_txt = _clean_text(title_node.text(separator=" "))
+            node_txt = _clean_dom_text(title_node)
             if node_txt:
                 title_candidates.append(node_txt)
         for heading in card.css('h1, h2, h3, h4, .title, [class*="title"]'):
-            h_txt = _clean_text(heading.attributes.get("title") or heading.text(separator=" "))
+            h_txt = _clean_text(heading.attributes.get("title")) or _clean_dom_text(heading)
             if h_txt:
                 title_candidates.append(h_txt)
         for alt_a in card.css("a[href]"):
@@ -606,7 +620,7 @@ def parse_portal_video_cards(html: str, base_url: str, desc: VideoPortalDescript
                 for cand_str in (
                     _clean_text(alt_a.attributes.get("title")),
                     _clean_text(alt_a.attributes.get("aria-label")),
-                    _clean_text(alt_a.text(separator=" ")),
+                    _clean_dom_text(alt_a),
                 ):
                     if cand_str:
                         title_candidates.append(cand_str)
@@ -617,7 +631,10 @@ def parse_portal_video_cards(html: str, base_url: str, desc: VideoPortalDescript
                 if img_txt:
                     title_candidates.append(img_txt)
 
-        title = next((cand for cand in title_candidates if not _is_non_title_badge_text(cand)), "")
+        title = next(
+            (cand for cand in title_candidates if not _is_non_title_badge_text(cand) and not _has_script_artifact(cand)),
+            "",
+        )
         if not title:
             title = _title_from_url_slug(canon_url)
 
@@ -917,7 +934,10 @@ def parse_portal_profile_root(html: str, final_url: str, desc: VideoPortalDescri
         for sel in name_sels:
             node = parser.css_first(sel)
             if node is not None and not _is_inside_nav_chrome(node, exclude_chrome):
-                cand = _clean_dom_text(node, exclude_selectors=name_excludes)
+                merged_excludes = (*name_excludes, "badge", "count", "sub-count", "subscribers", "navbadge")
+                cand = _clean_dom_text(node, exclude_selectors=merged_excludes)
+                cand = re.sub(r"\s+(?:Channel|Verified)\s+[0-9][0-9,.\sKkMm]*.*$", "", cand, flags=re.IGNORECASE).strip()
+                cand = re.sub(r"\s+[0-9]{1,3}(?:[,.][0-9]{2,3})+(?:\s*[KkMm])?\s*$", "", cand).strip()
                 if cand:
                     name = cand
                     break
@@ -2013,6 +2033,7 @@ def _video_card_to_timeline_item(desc: VideoPortalDescriptor, card: dict[str, An
         views=card.get("views") or "",
         resolution=card.get("resolution") or "",
         preview_video_url=card.get("previewVideoUrl") or "",
+        date=card.get("timeAgo") or "",
         neutral_label=desc.display_name,
     )
 

@@ -20,17 +20,19 @@ async def collect_state_catalog(client, profile_url, root_html, *, on_batch,
                                 delay_seconds=CATALOG_PAGE_DELAY_SECONDS):
     origin = urlsplit(profile_url)
     root_path = origin.path.rstrip('/')
+    root_path_low = root_path.lower()
 
     def scoped(url):
         parts = urlsplit(url)
+        cand_low = parts.path.rstrip('/').lower()
         return (parts.scheme == origin.scheme == 'https'
                 and parts.netloc.lower() == origin.netloc.lower()
                 and not parts.username and not parts.password
-                and (parts.path.rstrip('/') == root_path or parts.path.startswith(root_path + '/')))
+                and (cand_low == root_path_low or cand_low.startswith(root_path_low + '/')))
 
     def key(url):
         parts = urlsplit(url)
-        return urlunsplit((parts.scheme, parts.netloc.lower(), parts.path.rstrip('/'), parts.query, ''))
+        return urlunsplit((parts.scheme, parts.netloc.lower(), parts.path.rstrip('/').lower(), parts.query, ''))
 
     seen_pages = {key(profile_url)}
     seen_items = {v['originalUrl'] for v in initial_videos if v.get('originalUrl')}

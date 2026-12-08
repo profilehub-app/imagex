@@ -40,7 +40,6 @@ import {
 } from './TimelineNavigationRail';
 import { TimelineExploreHub } from './TimelineExploreHub';
 import { TimelineMobileNav } from './TimelineMobileNav';
-import { TimelineRightContextPanel } from './TimelineRightContextPanel';
 import { computeMobileChromeCollapsed, deriveActiveTimelineSources } from './timelineOptIn';
 import { AppDialog } from '../../common/AppDialog';
 import { SafeModeToggleButton } from '../../common/SafeModeToggleButton';
@@ -2366,7 +2365,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
           title: label,
           comments: [],
           likes: null,
-          date: new Date().toISOString(),
+          date: '',
         };
         openVideo(directPost, {
           currentTime: 0,
@@ -2391,7 +2390,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
           title: label,
           comments: [],
           likes: null,
-          date: new Date().toISOString(),
+          date: '',
         });
         return;
       }
@@ -3958,25 +3957,6 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
 
       </div>
       </div>
-      {!selectedCreator &&
-        !isMobileOnly &&
-        !inPortalMode &&
-        !inExploreHub &&
-        !activeXPost &&
-        effectiveFeedLayout === 'stream' && (
-          <TimelineRightContextPanel
-            isEn={isEn}
-            creators={displayedCreators}
-            posts={unfilteredDisplayedPosts}
-            activeSource={source}
-            navDestination={navDestination}
-            isVisualBrowseSource={isVisualBrowseSource}
-            onSelectCreator={(cid, trig) => openCreator(cid, trig)}
-            onSelectDestination={handleSelectDestination}
-            onEnterPortalMode={(sid) => handleEnterPortalMode(sid, null)}
-            onResetAlgorithm={() => void handleResetAlgorithm()}
-          />
-        )}
       </div>
 
       {!selectedCreator && isMobileOnly && (
