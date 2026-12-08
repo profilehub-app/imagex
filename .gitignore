@@ -134,3 +134,26 @@ docs/superpowers/
 # Local backup folders
 /backups/
 /_backup_*/
+
+# Local patches, archived snapshots and development previews
+/music_s1_feat_music_backend/
+/_archive/legacy/TeachingView.off.tsx
+/INSTALADOR_PLAYER_FIX.bat
+/frontend-mobile-preview/public/mobile-prototype.html
+/frontend-mobile-preview/public/timeline-prototype.html
+/src/ui/mobile-prototype.html
+/src/ui/timeline-prototype.html
+/AUDIT_PROFILEHUB.md
+/PERFORMANCE_PROFILEHUB.md
+/PROFILE_HUB_AUDIT.md
+/TEST_MATRIX_PROFILEHUB.md
+/docs/climax-restoration-checkpoint.md
+/scripts/generate_html_prototype*.py
+/scripts/generate_mobile_native_prototype.py
+/scripts/serve_timeline_prototype.py
+/scripts/interactive_test_session.py
+/scripts/export_local_profile_example.cjs
+/scripts/audit_profilehub_deep.py
+/scripts/inspect_profile_mobile.py
+/scripts/test_active_mobile_parity.py
+/scripts/test_desktop_parity.py
