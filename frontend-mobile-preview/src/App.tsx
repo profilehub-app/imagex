@@ -68,7 +68,7 @@ import { MusicDriveMode } from './components/music/player/MusicDriveMode';
 import { SAFETY_HYDRATION_OFFLINE_GRACE_MS, resolveBootSurface } from './services/offlineBootPolicy';
 import { OfflineLocalShell } from './components/layout/OfflineLocalShell';
 import { AddToPlaylistModal } from './components/profile-hub/library/AddToPlaylistModal';
-import { claimDiagnosticsNotice, initializeFeedback } from './services/feedbackService';
+import { claimDiagnosticsNotice, initializeFeedback, setDiagnosticScreen } from './services/feedbackService';
 
 // Match the backend update-check cache so a long-running session discovers releases.
 const UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000;
@@ -304,6 +304,10 @@ export const App: React.FC = () => {
       }
     }
   }, [safetyHydrated, currentView]);
+
+  useEffect(() => {
+    setDiagnosticScreen(String(currentView || 'unknown'));
+  }, [currentView]);
 
   // Sync with real backend data ONLY after Safe Mode hydration settles
   useEffect(() => {

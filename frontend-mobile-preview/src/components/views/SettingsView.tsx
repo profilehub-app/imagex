@@ -488,8 +488,8 @@ export const SettingsView: React.FC = () => {
             </h3>
             <p className="text-xs text-[var(--text-secondary)] mt-2">
               {isEn
-                ? 'Send limited error details to Sentry: type, position and app version. Error messages, links and library content are not included.'
-                : 'Envia ao Sentry dados limitados do erro: tipo, posição e versão do app. Mensagens de erro, links e conteúdo da biblioteca não são incluídos.'}
+                ? 'Send limited technical error details to Sentry: type, operation, stack position, environment and app version. Raw error messages, links and library content are never included.'
+                : 'Envia ao Sentry dados técnicos limitados do erro: tipo, operação, posição no código, ambiente e versão do app. Mensagens brutas, links e conteúdo da biblioteca nunca são incluídos.'}
             </p>
             <p className="text-xs text-[var(--text-secondary)] mt-2">
               {isEn

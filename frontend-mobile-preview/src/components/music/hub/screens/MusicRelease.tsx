@@ -1,3 +1,4 @@
+import { captureDiagnosticError, recordDiagnosticAction } from '../../../../services/feedbackService';
 /**
  * Album / Edition detail screen (`screen=album`) — Plan 3 §5.5.
  *
@@ -141,6 +142,10 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
         }
       } catch (err) {
         if (ctrl.signal.aborted) return;
+        captureDiagnosticError('music.album_load', err, {
+          screen: 'music_hub',
+          httpStatus: err instanceof MusicCatalogApiError ? err.status : undefined,
+        });
         if (err instanceof MusicCatalogApiError && err.requiresLanPairing) {
           onLanAuthRequired?.();
         }
