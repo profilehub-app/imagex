@@ -146,3 +146,50 @@ def test_devices_sse_headers_and_safe_mode_revoke(tmp_path: Path) -> None:
     assert "event: connected" in body
     assert "event: safe_mode_revoke" in body
     assert reg.list_devices() == []
+
+
+def test_device_sse_connected_flag_and_handoff_delivered_subscribers(tmp_path: Path) -> None:
+    reg = MusicDeviceRegistry()
+    reg.register("dev_pc_0001", "Windows PC", "desktop")
+    reg.register("dev_iphone_1", "iPhone", "mobile")
+
+    # Neither device has an SSE subscriber yet -> sse_connected is False and delivered_subscribers is 0
+    devices_before = {d["device_id"]: d for d in reg.list_devices()}
+    assert devices_before["dev_iphone_1"]["sse_connected"] is False
+    assert devices_before["dev_iphone_1"]["active_subscribers"] == 0
+
+    ok, delivered = reg.send_handoff(
+        "dev_iphone_1",
+        "dev_pc_0001",
+        {"handoff_id": "ho_no_sse", "queue": [{"entry_id": "e1", "title": "Song"}]},
+    )
+    assert ok is True
+    assert delivered == 0
+
+    # Subscribe PC and iPhone -> sse_connected flips to True and devices_changed is broadcast
+    pc_sub, pc_q = reg.subscribe("dev_pc_0001")
+    iphone_sub, iphone_q = reg.subscribe("dev_iphone_1")
+
+    devices_after = {d["device_id"]: d for d in reg.list_devices()}
+    assert devices_after["dev_iphone_1"]["sse_connected"] is True
+    assert devices_after["dev_iphone_1"]["active_subscribers"] == 1
+
+    # PC received devices_changed when iPhone subscribed
+    ev = pc_q.get_nowait()
+    assert ev["event"] == "devices_changed"
+
+    # Handoff now delivers to 1 subscriber
+    ok2, delivered2 = reg.send_handoff(
+        "dev_iphone_1",
+        "dev_pc_0001",
+        {"handoff_id": "ho_with_sse", "queue": [{"entry_id": "e1", "title": "Song"}]},
+    )
+    assert ok2 is True
+    assert delivered2 == 1
+
+    # Unsubscribe iPhone -> sse_connected flips back to False
+    reg.unsubscribe("dev_iphone_1", iphone_sub)
+    devices_unsub = {d["device_id"]: d for d in reg.list_devices()}
+    assert devices_unsub["dev_iphone_1"]["sse_connected"] is False
+    assert devices_unsub["dev_iphone_1"]["active_subscribers"] == 0
+    reg.unsubscribe("dev_pc_0001", pc_sub)

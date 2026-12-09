@@ -219,9 +219,11 @@ export const MusicDevicePicker: React.FC<MusicDevicePickerProps> = ({
                             {dev.label}
                           </p>
                           <p className="text-[11px] text-[var(--tl-text-secondary,#94a3b8)] truncate">
-                            {dev.is_playing && dev.current_title
-                              ? `${ct.playingNow}: ${dev.current_title}`
-                              : ct.readyStatus}
+                            {dev.sse_connected === false
+                              ? ct.deviceBackgroundedStatus
+                              : dev.is_playing && dev.current_title
+                                ? `${ct.playingNow}: ${dev.current_title}`
+                                : ct.readyStatus}
                           </p>
                         </div>
                       </div>
@@ -269,8 +271,36 @@ export const MusicDevicePicker: React.FC<MusicDevicePickerProps> = ({
             </div>
           )}
 
+          {connectState.awaitingRemoteGestureTarget && (
+            <div className="p-2.5 rounded-xl bg-sky-500/15 border border-sky-400/35 flex items-center justify-between gap-2 text-xs text-sky-100">
+              <p className="font-medium leading-relaxed">
+                {ct.awaitingRemoteGestureMsg.replace(
+                  '{device}',
+                  connectState.awaitingRemoteGestureTarget.label,
+                )}
+              </p>
+              <button
+                type="button"
+                onClick={() => musicConnectClient.cancelAwaitingRemoteGesture()}
+                className="px-2.5 py-1 rounded-lg border border-sky-300/40 text-[11px] font-bold shrink-0 hover:bg-sky-400/15"
+              >
+                {ct.cancelTransferBtn}
+              </button>
+            </div>
+          )}
+
           {connectState.lastError && (
-            <p className="text-xs text-amber-300 font-medium">{ct.handoffTimeoutMsg}</p>
+            <p className="text-xs text-amber-300 font-medium leading-relaxed">
+              {connectState.lastError === 'handoff_target_not_listening'
+                ? ct.handoffTargetNotListeningMsg
+                : connectState.lastError === 'handoff_local_sse_disconnected'
+                  ? ct.handoffLocalDisconnectedMsg
+                  : connectState.lastError === 'handoff_playback_not_started'
+                    ? ct.handoffPlaybackNotStartedMsg
+                    : connectState.lastError === 'handoff_failed'
+                      ? ct.handoffFailedMsg
+                      : ct.handoffTimeoutMsg}
+            </p>
           )}
         </section>
 

@@ -601,12 +601,16 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
             }
           })
           .catch((err) => {
+            const errName = err && typeof err === 'object' ? (err as { name?: string }).name : undefined;
             // Ignore AbortError caused by rapid track switch / src reload; onCanPlay will start playback
-            if (err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError') {
+            if (errName === 'AbortError') {
               return;
             }
             if (useMusicPlayerStore.getState().generation === generation) {
               setStatus('paused', null);
+            }
+            if (errName === 'NotAllowedError' && typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('imagex:music-autoplay-blocked'));
             }
           });
       }
@@ -835,7 +839,17 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
                 setStatus('playing', null);
               }
             })
-            .catch(() => undefined);
+            .catch((err) => {
+              const errName = err && typeof err === 'object' ? (err as { name?: string }).name : undefined;
+              if (errName === 'NotAllowedError') {
+                if (useMusicPlayerStore.getState().generation === ps.generation) {
+                  setStatus('paused', null);
+                }
+                if (typeof window !== 'undefined') {
+                  window.dispatchEvent(new CustomEvent('imagex:music-autoplay-blocked'));
+                }
+              }
+            });
         }
       }}
       onLoadedMetadata={(e) => {

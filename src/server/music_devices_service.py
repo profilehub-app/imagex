@@ -50,8 +50,9 @@ class DeviceRecord:
     repeat: str = "off"
     active_jam_id: str | None = None
 
-    def to_dict(self, now_mono: float) -> dict[str, Any]:
+    def to_dict(self, now_mono: float, *, active_subscribers: int = 0) -> dict[str, Any]:
         remaining = max(0.0, LEASE_SECONDS - (now_mono - self.last_seen))
+        subs = max(0, int(active_subscribers))
         return {
             "device_id": self.device_id,
             "label": self.label,
@@ -68,6 +69,8 @@ class DeviceRecord:
             "shuffle": self.shuffle,
             "repeat": self.repeat,
             "active_jam_id": self.active_jam_id,
+            "sse_connected": subs > 0,
+            "active_subscribers": subs,
             "lease_remaining_sec": round(remaining, 1),
             "server_ts": int(time.time() * 1000),
         }
@@ -85,6 +88,13 @@ class MusicDeviceRegistry:
         self._subscribers: dict[str, dict[int, queue.Queue[dict[str, Any]]]] = {}
         self._next_sub_id = 1
 
+    def _device_dict_locked(self, rec: DeviceRecord, now: float) -> dict[str, Any]:
+        subs = self._subscribers.get(rec.device_id)
+        return rec.to_dict(now, active_subscribers=len(subs) if subs else 0)
+
+    def _snapshot_locked(self, now: float) -> list[dict[str, Any]]:
+        return [self._device_dict_locked(d, now) for d in self._devices.values()]
+
     def _prune_locked(self, now: float) -> list[str]:
         expired = [
             dev_id
@@ -95,7 +105,7 @@ class MusicDeviceRegistry:
             return []
         for dev_id in expired:
             del self._devices[dev_id]
-        snapshot = [d.to_dict(now) for d in self._devices.values()]
+        snapshot = self._snapshot_locked(now)
         self._broadcast_locked({"event": "devices_changed", "data": {"devices": snapshot}})
         return expired
 
@@ -122,8 +132,10 @@ class MusicDeviceRegistry:
                     pass
         return delivered
 
-    def _broadcast_locked(self, event: dict[str, Any]) -> None:
+    def _broadcast_locked(self, event: dict[str, Any], *, exclude_device_id: str | None = None) -> None:
         for dev_id in list(self._subscribers.keys()):
+            if exclude_device_id and dev_id == exclude_device_id:
+                continue
             self._push_to_device_locked(dev_id, event)
 
     def register(self, device_id: str, label: str, kind: str = "web") -> dict[str, Any]:
@@ -144,9 +156,9 @@ class MusicDeviceRegistry:
                     last_seen=now,
                 )
                 self._devices[device_id] = rec
-            snapshot = [d.to_dict(now) for d in self._devices.values()]
+            snapshot = self._snapshot_locked(now)
             self._broadcast_locked({"event": "devices_changed", "data": {"devices": snapshot}})
-            return rec.to_dict(now)
+            return self._device_dict_locked(rec, now)
 
     def heartbeat(
         self,
@@ -200,8 +212,8 @@ class MusicDeviceRegistry:
             if active_jam_id is not _UNSET:
                 rec.active_jam_id = active_jam_id or None
 
-            out = rec.to_dict(now)
-            snapshot = [d.to_dict(now) for d in self._devices.values()]
+            out = self._device_dict_locked(rec, now)
+            snapshot = self._snapshot_locked(now)
             self._broadcast_locked({"event": "devices_changed", "data": {"devices": snapshot}})
             return out
 
@@ -210,7 +222,7 @@ class MusicDeviceRegistry:
             now = self._clock()
             self._prune_locked(now)
             return sorted(
-                (d.to_dict(now) for d in self._devices.values()),
+                (self._device_dict_locked(d, now) for d in self._devices.values()),
                 key=lambda item: (not item["is_playing"], item["label"].lower()),
             )
 
@@ -272,7 +284,15 @@ class MusicDeviceRegistry:
             sub_id = self._next_sub_id
             self._next_sub_id += 1
             q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=MAX_SUBSCRIBER_QUEUE)
-            self._subscribers.setdefault(device_id, {})[sub_id] = q
+            subs = self._subscribers.setdefault(device_id, {})
+            was_empty = len(subs) == 0
+            subs[sub_id] = q
+            if was_empty and device_id in self._devices:
+                snapshot = self._snapshot_locked(self._clock())
+                self._broadcast_locked(
+                    {"event": "devices_changed", "data": {"devices": snapshot}},
+                    exclude_device_id=device_id,
+                )
             return sub_id, q
 
     def unsubscribe(self, device_id: str, sub_id: int) -> None:
@@ -283,6 +303,9 @@ class MusicDeviceRegistry:
             subs.pop(sub_id, None)
             if not subs:
                 self._subscribers.pop(device_id, None)
+                if device_id in self._devices:
+                    snapshot = self._snapshot_locked(self._clock())
+                    self._broadcast_locked({"event": "devices_changed", "data": {"devices": snapshot}})
 
     def purge_for_safe_mode(self) -> int:
         """Immediately wipe all in-memory devices and notify active SSE streams."""
