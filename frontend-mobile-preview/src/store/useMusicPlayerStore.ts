@@ -82,6 +82,10 @@ export interface MusicPlayerStore extends MusicPlayerStoreState {
   clearUserQueue: () => MusicQueueEntry[];
   restoreUserQueue: (entries: MusicQueueEntry[]) => void;
   setAutoplayQueue: (entries: MusicQueueEntry[]) => void;
+  patchQueueEntryByRecordingId: (
+    recordingId: string,
+    patch: { externalId?: string | null; durationMs?: number | null },
+  ) => void;
   jumpToQueueEntry: (layer: 'user' | 'context' | 'autoplay', entryId: string) => void;
 
   nextTrack: (naturalEnd?: boolean) => MusicQueueEntry | null;
@@ -275,6 +279,45 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
 
   setAutoplayQueue: (entries) =>
     set({ autoplayQueue: entries.map((e) => withFreshEntryId(e)) }),
+
+  patchQueueEntryByRecordingId: (recordingId, patch) => {
+    if (!recordingId) return;
+    const applyPatch = (entry: MusicQueueEntry): MusicQueueEntry => {
+      if (entry.recording_id !== recordingId) return entry;
+      const nextRef =
+        patch.externalId && entry.ref && entry.ref.provider !== 'device'
+          ? { ...entry.ref, id: patch.externalId }
+          : entry.ref;
+      const nextDurationMs =
+        patch.durationMs !== undefined ? patch.durationMs : entry.duration_ms;
+      return {
+        ...entry,
+        ref: nextRef,
+        duration_ms: nextDurationMs,
+      };
+    };
+
+    let touchedCurrent = false;
+    set((s) => {
+      const nextCurrent = s.currentEntry ? applyPatch(s.currentEntry) : null;
+      touchedCurrent = Boolean(nextCurrent && s.currentEntry && nextCurrent !== s.currentEntry);
+      return {
+        currentEntry: nextCurrent,
+        userQueue: s.userQueue.map(applyPatch),
+        contextQueue: s.contextQueue.map(applyPatch),
+        contextBaseOrder: s.contextBaseOrder.map(applyPatch),
+        autoplayQueue: s.autoplayQueue.map(applyPatch),
+        ...(touchedCurrent && patch.durationMs && patch.durationMs > 0
+          ? { durationSec: patch.durationMs / 1000 }
+          : {}),
+      };
+    });
+
+    const cur = get();
+    if (cur.currentEntry) {
+      void cur.persistSessionSnapshot(cur.resumePositionSec);
+    }
+  },
 
   jumpToQueueEntry: (layer, entryId) => {
     const s = get();

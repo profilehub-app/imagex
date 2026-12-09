@@ -8,8 +8,10 @@ deterministic Plan 2 editorial evidence classifier.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 import hashlib
 import re
+import time
 from typing import Any, Callable
 
 import httpx
@@ -21,6 +23,11 @@ from ..music_catalog_engine import (
     classify_collection,
     classify_track_evidence,
     derive_playlist_entry_id,
+)
+from .album_audio_matcher import (
+    AlbumTrackCandidate,
+    ExpectedAlbumTrack,
+    select_best_album_track_candidate,
 )
 from ..music_catalog_models import (
     Album,
@@ -94,6 +101,10 @@ _SAFE_SLUG_RE = re.compile(r"[^A-Za-z0-9_-]+")
 _DURATION_RE = re.compile(r"^(?:(\d+):)?(\d{1,2}):(\d{2})$")
 _YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
 _SIZE_PARAM_RE = re.compile(r"=w\d+-h\d+[^&\s]*$")
+_ALBUM_AUDIO_UNAVAILABLE_REASON = "album_audio_unavailable_only_music_video"
+_ALBUM_TRACK_RESOLVE_CONCURRENCY = 3
+_ALBUM_TRACK_RESOLVE_BUDGET_S = 7.5
+_ALBUM_TRACK_RESOLVE_REQ_TIMEOUT_S = 2.5
 
 ArtRegisterFn = Callable[[str, ArtRole, int, int], Art | None]
 ArtistNameRememberFn = Callable[[str, str], None]
@@ -191,6 +202,79 @@ def _extract_watch_info(endpoint: Any) -> tuple[str | None, str | None]:
         .get("musicVideoType")
     )
     return vid, (str(vtype) if vtype else None)
+
+
+def _extract_watch_playlist_id(endpoint: Any) -> str | None:
+    if not isinstance(endpoint, dict):
+        return None
+    we = endpoint.get("watchEndpoint")
+    if not isinstance(we, dict):
+        return None
+    plid = str(we.get("playlistId") or "").strip()
+    return plid or None
+
+
+def _extract_album_title_from_runs(runs: list[dict[str, Any]]) -> str | None:
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        bid, ptype = _extract_browse_info(run.get("navigationEndpoint"))
+        if bid and ptype == "MUSIC_PAGE_TYPE_ALBUM":
+            text = str(run.get("text") or "").strip()
+            if text:
+                return text
+    return None
+
+
+def _extract_panel_video_renderers(row: dict[str, Any]) -> list[tuple[dict[str, Any], bool]]:
+    """Extract (playlistPanelVideoRenderer, from_counterpart) pairs from a queue row."""
+    out: list[tuple[dict[str, Any], bool]] = []
+    if not isinstance(row, dict):
+        return out
+    direct = row.get("playlistPanelVideoRenderer")
+    if isinstance(direct, dict):
+        out.append((direct, False))
+        return out
+    wrapper = row.get("playlistPanelVideoWrapperRenderer")
+    if isinstance(wrapper, dict):
+        primary = wrapper.get("primaryRenderer")
+        if isinstance(primary, dict):
+            p_rend = primary.get("playlistPanelVideoRenderer")
+            if isinstance(p_rend, dict):
+                out.append((p_rend, False))
+        for cp in wrapper.get("counterpart") or []:
+            if not isinstance(cp, dict):
+                continue
+            cp_wrap = cp.get("counterpartRenderer")
+            if isinstance(cp_wrap, dict):
+                cp_rend = cp_wrap.get("playlistPanelVideoRenderer")
+                if isinstance(cp_rend, dict):
+                    out.append((cp_rend, True))
+    return out
+
+
+def _extract_next_queue_items(data: dict[str, Any]) -> list[dict[str, Any]]:
+    tabs = (
+        data.get("contents", {})
+        .get("singleColumnMusicWatchNextResultsRenderer", {})
+        .get("tabbedRenderer", {})
+        .get("watchNextTabbedResultsRenderer", {})
+        .get("tabs")
+        or []
+    )
+    if not tabs or not isinstance(tabs[0], dict):
+        return []
+    q_items = (
+        tabs[0]
+        .get("tabRenderer", {})
+        .get("content", {})
+        .get("musicQueueRenderer", {})
+        .get("content", {})
+        .get("playlistPanelRenderer", {})
+        .get("contents")
+        or []
+    )
+    return [row for row in q_items if isinstance(row, dict)]
 
 
 def _extract_browse_info(endpoint: Any) -> tuple[str | None, str | None]:
@@ -542,14 +626,11 @@ def _parse_responsive_list_item(
     if not vid or not _VIDEO_ID_RE.fullmatch(vid):
         return None
 
-    # Official album release tracks (MPREb_*) are studio release audio tracks even
-    # when anonymous WEB_REMIX marks the web watch button as OMV.
-    effective_vtype = None if force_official_release else vtype
     verdict = classify_track_evidence(
         TrackEvidence(
             item_id=vid,
             has_artist_credit=bool(credits),
-            video_type=effective_vtype,
+            video_type=vtype,
             from_official_release=force_official_release,
         )
     )
@@ -1063,8 +1144,21 @@ async def fetch_innertube_album(
     explicit = _extract_explicit(hdr)
 
     alb_ref = AlbumRef(provider=PROVIDER_ID, id=browse_id)
-    rows: list[AlbumRow] = []
 
+    @dataclass(frozen=True)
+    class _RawAlbumTrack:
+        idx: int
+        title: str
+        credits: list[Credit]
+        album_ref: AlbumRef
+        art: Art | None
+        duration_ms: int | None
+        explicit: bool | None
+        vid: str | None
+        vtype: str | None
+        watch_playlist_id: str | None
+
+    raw_tracks: list[_RawAlbumTrack] = []
     track_sections = secondary_secs or _extract_single_column_sections(data)
     for sec in track_sections:
         if not isinstance(sec, dict) or "musicShelfRenderer" not in sec:
@@ -1072,17 +1166,270 @@ async def fetch_innertube_album(
         for idx, raw in enumerate(sec["musicShelfRenderer"].get("contents") or [], start=1):
             if not isinstance(raw, dict) or "musicResponsiveListItemRenderer" not in raw:
                 continue
-            item = _parse_responsive_list_item(
-                raw["musicResponsiveListItemRenderer"],
-                register_art,
-                remember_artist,
-                force_official_release=True,
-                fallback_artists=credits,
-                fallback_album=alb_ref,
-                fallback_art=cover,
+            rend = raw["musicResponsiveListItemRenderer"]
+            flex_cols = rend.get("flexColumns") or []
+            fixed_cols = rend.get("fixedColumns") or []
+            if not flex_cols:
+                continue
+            col0_runs = (
+                flex_cols[0]
+                .get("musicResponsiveListItemFlexColumnRenderer", {})
+                .get("text", {})
+                .get("runs")
+                or []
             )
-            if isinstance(item, Song):
-                rows.append(AlbumRow(song=item, disc_number=1, track_number=idx))
+            track_title = "".join(
+                str(r.get("text") or "") for r in col0_runs if isinstance(r, dict)
+            ).strip()
+            if not track_title:
+                continue
+            sub_runs: list[dict[str, Any]] = []
+            for col in flex_cols[1:]:
+                sub_runs.extend(
+                    r
+                    for r in (
+                        col.get("musicResponsiveListItemFlexColumnRenderer", {})
+                        .get("text", {})
+                        .get("runs")
+                        or []
+                    )
+                    if isinstance(r, dict)
+                )
+            for col in fixed_cols:
+                sub_runs.extend(
+                    r
+                    for r in (
+                        col.get("musicResponsiveListItemFixedColumnRenderer", {})
+                        .get("text", {})
+                        .get("runs")
+                        or []
+                    )
+                    if isinstance(r, dict)
+                )
+            t_credits, t_album_ref, t_dur_ms, _, _ = _extract_credits_and_album_from_runs(
+                sub_runs, remember_artist
+            )
+            if not t_credits and credits:
+                t_credits = list(credits)
+            if t_album_ref is None:
+                t_album_ref = alb_ref
+            t_art = _extract_best_thumb(rend.get("thumbnail"), "cover", register_art) or cover
+            t_explicit = _extract_explicit(rend)
+
+            overlay_ep = (
+                rend.get("overlay", {})
+                .get("musicItemThumbnailOverlayRenderer", {})
+                .get("content", {})
+                .get("musicPlayButtonRenderer", {})
+                .get("playNavigationEndpoint")
+            )
+            vid, vtype = _extract_watch_info(overlay_ep)
+            watch_pl = _extract_watch_playlist_id(overlay_ep)
+            if not vid and col0_runs and isinstance(col0_runs[0], dict):
+                vid, vtype = _extract_watch_info(col0_runs[0].get("navigationEndpoint"))
+                watch_pl = watch_pl or _extract_watch_playlist_id(col0_runs[0].get("navigationEndpoint"))
+            if not vid:
+                p_data = rend.get("playlistItemData")
+                if isinstance(p_data, dict):
+                    cand = str(p_data.get("videoId") or "").strip()
+                    if _VIDEO_ID_RE.fullmatch(cand):
+                        vid = cand
+
+            raw_tracks.append(
+                _RawAlbumTrack(
+                    idx=idx,
+                    title=track_title,
+                    credits=t_credits,
+                    album_ref=t_album_ref,
+                    art=t_art,
+                    duration_ms=t_dur_ms,
+                    explicit=t_explicit,
+                    vid=vid,
+                    vtype=vtype,
+                    watch_playlist_id=watch_pl,
+                )
+            )
+
+    def _make_unavailable_song(spec: _RawAlbumTrack) -> Song:
+        hash12 = hashlib.sha256(f"{browse_id}|{spec.idx}|{spec.title}".encode("utf-8")).hexdigest()[:12]
+        return Song(
+            ref=SongRef(provider=PROVIDER_ID, id=f"unavail_{hash12}"),
+            title=spec.title,
+            art=spec.art,
+            artists=spec.credits,
+            album=alb_ref,
+            duration_ms=None,
+            explicit=spec.explicit,
+            available=False,
+            unavailable_reason=_ALBUM_AUDIO_UNAVAILABLE_REASON,
+            can_stream=False,
+            can_save_offline=False,
+            can_export=False,
+        )
+
+    sem = asyncio.Semaphore(_ALBUM_TRACK_RESOLVE_CONCURRENCY)
+    deadline = time.monotonic() + _ALBUM_TRACK_RESOLVE_BUDGET_S
+
+    async def _resolve_album_track(spec: _RawAlbumTrack) -> AlbumRow:
+        # Fast path: track already has verified ATV video_type
+        if spec.vid and _VIDEO_ID_RE.fullmatch(spec.vid) and spec.vtype == "MUSIC_VIDEO_TYPE_ATV":
+            verdict = classify_track_evidence(
+                TrackEvidence(
+                    item_id=spec.vid,
+                    has_artist_credit=bool(spec.credits),
+                    video_type=spec.vtype,
+                    from_official_release=True,
+                )
+            )
+            if verdict.publish and verdict.resolved_id:
+                return AlbumRow(
+                    song=Song(
+                        ref=SongRef(provider=PROVIDER_ID, id=verdict.resolved_id),
+                        title=spec.title,
+                        art=spec.art,
+                        artists=spec.credits,
+                        album=alb_ref,
+                        duration_ms=spec.duration_ms,
+                        explicit=spec.explicit,
+                        available=True,
+                        can_stream=True,
+                        can_save_offline=True,
+                        can_export=False,
+                    ),
+                    disc_number=1,
+                    track_number=spec.idx,
+                )
+
+        expected = ExpectedAlbumTrack(
+            title=spec.title,
+            artists=tuple(c.name for c in spec.credits),
+            album_id=browse_id,
+            album_title=title,
+            expected_duration_ms=None if spec.vtype == "MUSIC_VIDEO_TYPE_OMV" else spec.duration_ms,
+        )
+
+        async with sem:
+            # (A) Try /youtubei/v1/next (isAudioOnly=True) inspecting playlistPanelVideoWrapperRenderer
+            if spec.vid and _VIDEO_ID_RE.fullmatch(spec.vid):
+                remaining = deadline - time.monotonic()
+                if remaining > 0.05:
+                    next_body: dict[str, Any] = {"videoId": spec.vid, "isAudioOnly": True}
+                    if spec.watch_playlist_id:
+                        next_body["playlistId"] = spec.watch_playlist_id
+                    try:
+                        next_data = await asyncio.wait_for(
+                            _innertube_post("next", next_body, ctx),
+                            timeout=min(_ALBUM_TRACK_RESOLVE_REQ_TIMEOUT_S, remaining),
+                        )
+                    except Exception:
+                        next_data = {}
+
+                    next_candidates: list[AlbumTrackCandidate] = []
+                    for q_row in _extract_next_queue_items(next_data):
+                        for r, is_cp in _extract_panel_video_renderers(q_row):
+                            ep_vid, cand_vtype = _extract_watch_info(r.get("navigationEndpoint"))
+                            cand_vid = str(r.get("videoId") or "").strip() or (ep_vid or "")
+                            if not _VIDEO_ID_RE.fullmatch(cand_vid):
+                                continue
+                            cand_title = _runs_text(r.get("title"))
+                            byline_runs = (
+                                r.get("longBylineText", {}).get("runs")
+                                or r.get("shortBylineText", {}).get("runs")
+                                or []
+                            )
+                            cand_credits, cand_alb_ref, _, _, _ = _extract_credits_and_album_from_runs(
+                                byline_runs, remember_artist
+                            )
+                            cand_alb_title = _extract_album_title_from_runs(byline_runs)
+                            cand_dur_ms = _parse_duration_ms(_runs_text(r.get("lengthText")))
+                            next_candidates.append(
+                                AlbumTrackCandidate(
+                                    video_id=cand_vid,
+                                    title=cand_title,
+                                    artists=tuple(c.name for c in cand_credits),
+                                    video_type=cand_vtype,
+                                    album_id=cand_alb_ref.id if cand_alb_ref else None,
+                                    album_title=cand_alb_title,
+                                    duration_ms=cand_dur_ms,
+                                    from_counterpart=is_cp,
+                                )
+                            )
+                    best_next = select_best_album_track_candidate(expected, next_candidates)
+                    if best_next is not None:
+                        cand, _ = best_next
+                        return AlbumRow(
+                            song=Song(
+                                ref=SongRef(provider=PROVIDER_ID, id=cand.video_id),
+                                title=spec.title,
+                                art=spec.art,
+                                artists=spec.credits,
+                                album=alb_ref,
+                                duration_ms=cand.duration_ms,
+                                explicit=spec.explicit,
+                                available=True,
+                                can_stream=True,
+                                can_save_offline=True,
+                                can_export=False,
+                            ),
+                            disc_number=1,
+                            track_number=spec.idx,
+                        )
+
+            # (B) Fallback: fetch_innertube_search(..., "songs", limit=8) validated by matcher
+            remaining = deadline - time.monotonic()
+            if remaining > 0.05:
+                primary_artist = spec.credits[0].name if spec.credits else ""
+                search_q = " ".join(part for part in (spec.title, primary_artist, title) if part).strip()
+                try:
+                    search_items = await asyncio.wait_for(
+                        fetch_innertube_search(ctx, search_q, "songs", 8, register_art, remember_artist),
+                        timeout=min(_ALBUM_TRACK_RESOLVE_REQ_TIMEOUT_S, remaining),
+                    )
+                except Exception:
+                    search_items = []
+
+                search_candidates: list[AlbumTrackCandidate] = []
+                for item in search_items:
+                    if not isinstance(item, Song) or not _VIDEO_ID_RE.fullmatch(item.ref.id):
+                        continue
+                    item_alb_id = item.album.id if item.album else None
+                    search_candidates.append(
+                        AlbumTrackCandidate(
+                            video_id=item.ref.id,
+                            title=item.title,
+                            artists=tuple(c.name for c in item.artists),
+                            video_type="MUSIC_VIDEO_TYPE_ATV",
+                            album_id=item_alb_id,
+                            album_title=title if (item_alb_id and item_alb_id == browse_id) else None,
+                            duration_ms=item.duration_ms,
+                            version_tag=item.version_tag,
+                            from_counterpart=False,
+                        )
+                    )
+                best_search = select_best_album_track_candidate(expected, search_candidates)
+                if best_search is not None:
+                    cand, _ = best_search
+                    return AlbumRow(
+                        song=Song(
+                            ref=SongRef(provider=PROVIDER_ID, id=cand.video_id),
+                            title=spec.title,
+                            art=spec.art,
+                            artists=spec.credits,
+                            album=alb_ref,
+                            duration_ms=cand.duration_ms,
+                            explicit=spec.explicit,
+                            available=True,
+                            can_stream=True,
+                            can_save_offline=True,
+                            can_export=False,
+                        ),
+                        disc_number=1,
+                        track_number=spec.idx,
+                    )
+
+        return AlbumRow(song=_make_unavailable_song(spec), disc_number=1, track_number=spec.idx)
+
+    rows = list(await asyncio.gather(*(_resolve_album_track(spec) for spec in raw_tracks)))
 
     album_obj = Album(
         ref=alb_ref,
@@ -1199,17 +1546,6 @@ async def fetch_innertube_playlist(
 
         is_podcast = vtype == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
         is_ugc = vtype == "MUSIC_VIDEO_TYPE_UGC"
-        # Anonymous WEB_REMIX marks official music tracks on YouTube Music playlist pages
-        # as OMV even when they are official label tracks; promote OMV with real artist
-        # credits while still strictly rejecting UGC, Shorts, Live videos, and Podcasts.
-        has_verified_artist_browse = any(
-            c.artist is not None and c.artist.id.startswith("UC") for c in credits
-        )
-        effective_vtype = (
-            "MUSIC_VIDEO_TYPE_ATV"
-            if (vtype == "MUSIC_VIDEO_TYPE_OMV" and (is_ytm_editorial or has_verified_artist_browse))
-            else vtype
-        )
         eid = str(rend.get("playlistItemData", {}).get("playlistSetVideoId") or "").strip() or None
         candidates.append(
             CollectionCandidateItem(
@@ -1218,7 +1554,7 @@ async def fetch_innertube_playlist(
                 evidence=TrackEvidence(
                     item_id=vid,
                     has_artist_credit=bool(credits),
-                    video_type=effective_vtype,
+                    video_type=vtype,
                     is_user_video=is_ugc or is_podcast,
                 ),
             )
@@ -1282,32 +1618,22 @@ async def _fetch_innertube_radio_rows(
         {"videoId": video_id, "playlistId": f"RDAMVM{video_id}", "isAudioOnly": True},
         ctx,
     )
-    tabs = (
-        data.get("contents", {})
-        .get("singleColumnMusicWatchNextResultsRenderer", {})
-        .get("tabbedRenderer", {})
-        .get("watchNextTabbedResultsRenderer", {})
-        .get("tabs")
-        or []
-    )
-    if not tabs or not isinstance(tabs[0], dict):
-        return []
-    q_items = (
-        tabs[0]
-        .get("tabRenderer", {})
-        .get("content", {})
-        .get("musicQueueRenderer", {})
-        .get("content", {})
-        .get("playlistPanelRenderer", {})
-        .get("contents")
-        or []
-    )
-
-    return [
-        renderer
-        for row in q_items
-        if isinstance(row, dict) and isinstance(renderer := row.get("playlistPanelVideoRenderer"), dict)
-    ]
+    q_items = _extract_next_queue_items(data)
+    selected: list[dict[str, Any]] = []
+    for row in q_items:
+        pairs = _extract_panel_video_renderers(row)
+        if not pairs:
+            continue
+        atv_renderer = next(
+            (
+                rend
+                for rend, _ in pairs
+                if _extract_watch_info(rend.get("navigationEndpoint"))[1] == "MUSIC_VIDEO_TYPE_ATV"
+            ),
+            None,
+        )
+        selected.append(atv_renderer if atv_renderer is not None else pairs[0][0])
+    return selected
 
 
 def _parse_radio_song(

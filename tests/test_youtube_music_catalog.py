@@ -232,9 +232,9 @@ def test_playlist_mixed_classification_and_song_actions(tmp_path: Path) -> None:
             "title": "Mixed Public List",
             "complete": True,
             "items": [
-                {"playlist_item_id": "p1", "position": 0, "video_id": "TrackOne123", "video_title": "Good Track", "channel_name": "Artist A"},
+                {"playlist_item_id": "p1", "position": 0, "video_id": "TrackOne123", "video_title": "Good Track", "channel_name": "Artist A", "video_type": "MUSIC_VIDEO_TYPE_ATV"},
                 {"playlist_item_id": "p2", "position": 1, "video_id": "ShortTwo123", "video_title": "Bad Short", "channel_name": "User", "is_short": True},
-                {"playlist_item_id": "p3", "position": 2, "video_id": "TrackOne123", "video_title": "Good Track", "channel_name": "Artist A"},
+                {"playlist_item_id": "p3", "position": 2, "video_id": "TrackOne123", "video_title": "Good Track", "channel_name": "Artist A", "video_type": "MUSIC_VIDEO_TYPE_ATV"},
             ],
         }
 
@@ -280,3 +280,363 @@ def test_editorial_art_validation_and_reencoding() -> None:
     # Invalid image bytes rejected
     with pytest.raises(ValueError):
         reencode_editorial_art(b"not an image at all")
+
+
+def test_playlist_preview_does_not_synthetically_promote_missing_video_type(tmp_path: Path) -> None:
+    lib = _seed_library(tmp_path)
+
+    def _fake_preview(list_id: str):
+        return {
+            "playlist_id": list_id,
+            "title": "Unverified List",
+            "complete": True,
+            "items": [
+                {"playlist_item_id": "p1", "position": 0, "video_id": "TrackOne123", "video_title": "Unknown Type", "channel_name": "Artist A"},
+            ],
+        }
+
+    prov = YoutubeMusicCatalogProvider(lambda: lib, playlist_preview_fn=_fake_preview)
+    pl = asyncio.run(prov.playlist(Ctx(locale="en-US", market="US"), "PLunverified", PageSpec()))
+    assert pl.data.entries.items == []
+
+
+def test_fetch_innertube_album_resolves_omv_via_next_wrapper_search_and_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.server.music_catalog_models import AlbumRef, ArtistRef, Credit, Song, SongRef
+
+    def _track_row(title: str, vid: str, vtype: str, duration: str) -> dict:
+        return {
+            "musicResponsiveListItemRenderer": {
+                "flexColumns": [
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": title}]}}},
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Michael Jackson"}]}}},
+                ],
+                "fixedColumns": [
+                    {"musicResponsiveListItemFixedColumnRenderer": {"text": {"runs": [{"text": duration}]}}},
+                ],
+                "overlay": {
+                    "musicItemThumbnailOverlayRenderer": {
+                        "content": {
+                            "musicPlayButtonRenderer": {
+                                "playNavigationEndpoint": {
+                                    "watchEndpoint": {
+                                        "videoId": vid,
+                                        "watchEndpointMusicSupportedConfigs": {
+                                            "watchEndpointMusicConfig": {"musicVideoType": vtype}
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            }
+        }
+
+    browse_payload = {
+        "contents": {
+            "twoColumnBrowseResultsRenderer": {
+                "tabs": [{
+                    "tabRenderer": {
+                        "content": {
+                            "sectionListRenderer": {
+                                "contents": [{
+                                    "musicResponsiveHeaderRenderer": {
+                                        "title": {"runs": [{"text": "Invincible"}]},
+                                        "subtitle": {"runs": [{"text": "Album"}, {"text": " • "}, {"text": "2001"}]},
+                                        "straplineTextOne": {"runs": [{"text": "Michael Jackson"}]},
+                                    }
+                                }]
+                            }
+                        }
+                    }
+                }],
+                "secondaryContents": {
+                    "sectionListRenderer": {
+                        "contents": [{
+                            "musicShelfRenderer": {
+                                "contents": [
+                                    # Track 1: OMV resolved via /next counterpart ATV
+                                    _track_row("You Rock My World", "1-7ABIM2qdU", "MUSIC_VIDEO_TYPE_OMV", "13:32"),
+                                    # Track 2: OMV not in /next, resolved via search fallback
+                                    _track_row("Cry", "OmvCry12345", "MUSIC_VIDEO_TYPE_OMV", "5:00"),
+                                    # Track 3: OMV with no ATV anywhere -> unavailable Song
+                                    _track_row("Ghost Video Only", "OmvNoAtv123", "MUSIC_VIDEO_TYPE_OMV", "8:00"),
+                                ]
+                            }
+                        }]
+                    }
+                },
+            }
+        }
+    }
+
+    async def fake_post(endpoint: str, body: dict, _ctx: Ctx, **_kwargs):
+        if endpoint == "browse":
+            return browse_payload
+        if endpoint == "next" and body.get("videoId") == "1-7ABIM2qdU":
+            assert body.get("isAudioOnly") is True
+            return {
+                "contents": {
+                    "singleColumnMusicWatchNextResultsRenderer": {
+                        "tabbedRenderer": {
+                            "watchNextTabbedResultsRenderer": {
+                                "tabs": [{
+                                    "tabRenderer": {
+                                        "content": {
+                                            "musicQueueRenderer": {
+                                                "content": {
+                                                    "playlistPanelRenderer": {
+                                                        "contents": [{
+                                                            "playlistPanelVideoWrapperRenderer": {
+                                                                "primaryRenderer": {
+                                                                    "playlistPanelVideoRenderer": {
+                                                                        "videoId": "1-7ABIM2qdU",
+                                                                        "title": {"runs": [{"text": "You Rock My World (Official Video)"}]},
+                                                                        "lengthText": {"runs": [{"text": "13:32"}]},
+                                                                        "navigationEndpoint": {
+                                                                            "watchEndpoint": {
+                                                                                "videoId": "1-7ABIM2qdU",
+                                                                                "watchEndpointMusicSupportedConfigs": {
+                                                                                    "watchEndpointMusicConfig": {"musicVideoType": "MUSIC_VIDEO_TYPE_OMV"}
+                                                                                },
+                                                                            }
+                                                                        },
+                                                                    }
+                                                                },
+                                                                "counterpart": [{
+                                                                    "counterpartRenderer": {
+                                                                        "playlistPanelVideoRenderer": {
+                                                                            "videoId": "AtvYrMW1234",
+                                                                            "title": {"runs": [{"text": "You Rock My World"}]},
+                                                                            "lengthText": {"runs": [{"text": "5:39"}]},
+                                                                            "longBylineText": {
+                                                                                "runs": [
+                                                                                    {"text": "Michael Jackson"},
+                                                                                    {"text": " • "},
+                                                                                    {
+                                                                                        "text": "Invincible",
+                                                                                        "navigationEndpoint": {
+                                                                                            "browseEndpoint": {
+                                                                                                "browseId": "MPREb_invincible",
+                                                                                                "browseEndpointContextSupportedConfigs": {
+                                                                                                    "browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ALBUM"}
+                                                                                                },
+                                                                                            }
+                                                                                        },
+                                                                                    },
+                                                                                ]
+                                                                            },
+                                                                            "navigationEndpoint": {
+                                                                                "watchEndpoint": {
+                                                                                    "videoId": "AtvYrMW1234",
+                                                                                    "watchEndpointMusicSupportedConfigs": {
+                                                                                        "watchEndpointMusicConfig": {"musicVideoType": "MUSIC_VIDEO_TYPE_ATV"}
+                                                                                    },
+                                                                                }
+                                                                            },
+                                                                        }
+                                                                    }
+                                                                }],
+                                                            }
+                                                        }]
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }]
+                            }
+                        }
+                    }
+                }
+            }
+        return {}
+
+    async def fake_search(_ctx: Ctx, query: str, filter_kind: str, limit: int, *_args):
+        assert filter_kind == "songs"
+        assert limit == 8
+        if "Cry" in query:
+            return [
+                Song(
+                    ref=SongRef(provider="youtube_music", id="AtvCry12345"),
+                    title="Cry",
+                    artists=[Credit(name="Michael Jackson", artist=ArtistRef(provider="youtube_music", id="UCmj"))],
+                    album=AlbumRef(provider="youtube_music", id="MPREb_invincible"),
+                    duration_ms=300_000,
+                    available=True,
+                    can_stream=True,
+                    can_save_offline=True,
+                )
+            ]
+        return []
+
+    monkeypatch.setattr(ytmusic_innertube, "_innertube_post", fake_post)
+    monkeypatch.setattr(ytmusic_innertube, "fetch_innertube_search", fake_search)
+
+    detail = asyncio.run(
+        ytmusic_innertube.fetch_innertube_album(
+            Ctx(locale="en-US", market="US"),
+            "MPREb_invincible",
+            20,
+            lambda *_args: None,
+        )
+    )
+    assert detail is not None
+    rows = detail.tracks.items
+    assert len(rows) == 3
+
+    # Track 1: resolved via /next counterpart ATV
+    assert rows[0].song.ref.id == "AtvYrMW1234"
+    assert rows[0].song.available is True
+    assert rows[0].song.duration_ms == 339_000
+    assert rows[0].song.unavailable_reason is None
+
+    # Track 2: resolved via search fallback
+    assert rows[1].song.ref.id == "AtvCry12345"
+    assert rows[1].song.available is True
+    assert rows[1].song.duration_ms == 300_000
+
+    # Track 3: no ATV -> unavailable Song (no silent fallback to OMV)
+    assert rows[2].song.ref.id.startswith("unavail_")
+    assert len(rows[2].song.ref.id) == len("unavail_") + 12
+    assert rows[2].song.available is False
+    assert rows[2].song.can_stream is False
+    assert rows[2].song.can_save_offline is False
+    assert rows[2].song.can_export is False
+    assert rows[2].song.duration_ms is None
+    assert rows[2].song.unavailable_reason == "album_audio_unavailable_only_music_video"
+
+
+def test_radio_rows_prefer_atv_from_playlist_panel_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_post(endpoint: str, body: dict, _ctx: Ctx, **_kwargs):
+        assert endpoint == "next"
+        return {
+            "contents": {
+                "singleColumnMusicWatchNextResultsRenderer": {
+                    "tabbedRenderer": {
+                        "watchNextTabbedResultsRenderer": {
+                            "tabs": [{
+                                "tabRenderer": {
+                                    "content": {
+                                        "musicQueueRenderer": {
+                                            "content": {
+                                                "playlistPanelRenderer": {
+                                                    "contents": [{
+                                                        "playlistPanelVideoWrapperRenderer": {
+                                                            "primaryRenderer": {
+                                                                "playlistPanelVideoRenderer": {
+                                                                    "videoId": "OmvSeed1234",
+                                                                    "navigationEndpoint": {
+                                                                        "watchEndpoint": {
+                                                                            "videoId": "OmvSeed1234",
+                                                                            "watchEndpointMusicSupportedConfigs": {
+                                                                                "watchEndpointMusicConfig": {"musicVideoType": "MUSIC_VIDEO_TYPE_OMV"}
+                                                                            },
+                                                                        }
+                                                                    },
+                                                                }
+                                                            },
+                                                            "counterpart": [{
+                                                                "counterpartRenderer": {
+                                                                    "playlistPanelVideoRenderer": {
+                                                                        "videoId": "AtvSeed1234",
+                                                                        "navigationEndpoint": {
+                                                                            "watchEndpoint": {
+                                                                                "videoId": "AtvSeed1234",
+                                                                                "watchEndpointMusicSupportedConfigs": {
+                                                                                    "watchEndpointMusicConfig": {"musicVideoType": "MUSIC_VIDEO_TYPE_ATV"}
+                                                                                },
+                                                                            }
+                                                                        },
+                                                                    }
+                                                                }
+                                                            }],
+                                                        }
+                                                    }]
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }]
+                        }
+                    }
+                }
+            }
+        }
+
+    monkeypatch.setattr(ytmusic_innertube, "_innertube_post", fake_post)
+    rows = asyncio.run(ytmusic_innertube._fetch_innertube_radio_rows(Ctx(), "OmvSeed1234"))
+    assert len(rows) == 1
+    assert rows[0]["videoId"] == "AtvSeed1234"
+
+
+def test_album_refresh_bypasses_cache_and_sqlite_and_strips_prefix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.server.music_catalog_models import Album, AlbumDetail, AlbumRef, AlbumRow, Page, Song, SongRef
+    from src.server.music_sources import youtube_music_catalog
+
+    lib = MusicLibrary(tmp_path / "catalogue.sqlite3")
+    # Seed a stale SQLite release under catalog:youtube_music:MPREb_invincible
+    lib.upsert_release_edition(
+        MusicReleaseEdition(
+            release_id="catalog:youtube_music:MPREb_invincible",
+            album_title="Invincible (Stale SQLite)",
+            album_artist="Michael Jackson",
+            tracks=[],
+        )
+    )
+    registry = MusicCatalogRegistry()
+    prov = YoutubeMusicCatalogProvider(lambda: lib, enable_live_remote=True)
+    registry.register(prov)
+    engine = MusicCatalogEngine(registry)
+
+    calls: list[str] = []
+
+    async def fake_fetch_album(_ctx, browse_id: str, _limit: int, *_args):
+        calls.append(browse_id)
+        alb_ref = AlbumRef(provider="youtube_music", id=browse_id)
+        return AlbumDetail(
+            album=Album(ref=alb_ref, title=f"Invincible Live #{len(calls)}"),
+            tracks=Page[AlbumRow](
+                items=[
+                    AlbumRow(
+                        song=Song(
+                            ref=SongRef(provider="youtube_music", id="AtvYrMW1234"),
+                            title="You Rock My World",
+                            album=alb_ref,
+                            duration_ms=339_000,
+                            available=True,
+                            can_stream=True,
+                            can_save_offline=True,
+                        ),
+                        disc_number=1,
+                        track_number=1,
+                    )
+                ]
+            ),
+        )
+
+    monkeypatch.setattr(youtube_music_catalog, "fetch_innertube_album", fake_fetch_album)
+
+    async def _run() -> None:
+        ctx = Ctx(locale="en-US", market="US")
+        # Without refresh, returns stale SQLite release
+        stale = await engine.album("youtube_music", ctx, "catalog:youtube_music:MPREb_invincible", PageSpec())
+        assert stale.data.album.title == "Invincible (Stale SQLite)"
+        assert calls == []
+
+        # With refresh=True, strips prefix, skips SQLite & cache, hits fetch_innertube_album
+        fresh1 = await engine.album(
+            "youtube_music", ctx, "catalog:youtube_music:MPREb_invincible", PageSpec(), refresh=True
+        )
+        assert fresh1.data.album.title == "Invincible Live #1"
+        assert calls == ["MPREb_invincible"]
+
+        # Calling again with refresh=True bypasses the fresh cache too
+        fresh2 = await engine.album(
+            "youtube_music", ctx, "catalog:youtube_music:MPREb_invincible", PageSpec(), refresh=True
+        )
+        assert fresh2.data.album.title == "Invincible Live #2"
+        assert calls == ["MPREb_invincible", "MPREb_invincible"]
+
+    asyncio.run(_run())

@@ -83,6 +83,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   const recordings = useMusicStore((s) => s.recordings);
   const likedTracks = useMusicStore((s) => s.likedTracks);
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
+  const offlineJobs = useMusicStore((s) => s.offlineJobs);
   const entityAliases = useMusicStore((s) => s.entityAliases);
   const savedAlbums = useMusicStore((s) => s.savedAlbums);
   const listeningHistory = useMusicStore((s) => s.listeningHistory);
@@ -186,6 +187,13 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
     };
     const tracks = localRelease.tracks.map((rt) => {
       const rec = rt.recording || recordings[rt.recording_id];
+      const hasOfflineCopy = Boolean(offlineIndex[rt.recording_id]);
+      const hasLocalTrack = Boolean(rec?.track_id);
+      const hasValidRemoteRef = Boolean(
+        rec?.source_ref?.external_id &&
+        /^[A-Za-z0-9_-]{11}$/.test(rec.source_ref.external_id),
+      );
+      const hasPlayableSource = hasOfflineCopy || hasLocalTrack || hasValidRemoteRef;
       const song: Song = {
         ref: { provider: 'device', kind: 'song', id: rt.recording_id },
         title: rec?.title || rt.recording_id,
@@ -198,10 +206,11 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
         album: album.ref,
         duration_ms: rec?.duration_ms ?? null,
         explicit: null,
-        available: true,
-        can_stream: true,
-        can_save_offline: !offlineIndex[rt.recording_id],
-        can_export: Boolean(rec?.track_id),
+        available: hasPlayableSource,
+        can_stream: hasPlayableSource,
+        can_save_offline: !hasOfflineCopy && (hasLocalTrack || hasValidRemoteRef),
+        can_export: hasLocalTrack,
+        unavailable_reason: hasPlayableSource ? null : 'album_audio_unavailable_only_music_video',
       };
       return {
         song,
@@ -220,16 +229,33 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
 
   const allRows = useMemo<TrackListRow[]>(() => {
     if (!detail) return [];
-    return detail.tracks.items.map((row, idx) => ({
-      entryId: `${row.song.ref.provider}:${row.song.ref.id}:${row.disc_number ?? 1}:${row.track_number ?? idx + 1}`,
-      position: idx + 1,
-      discNumber: row.disc_number,
-      trackNumber: row.track_number,
-      song: row.song,
-      albumTitle: detail.album.title,
-      downloadStatus: offlineIds.has(row.song.ref.id) ? dl.saved : dl[batch?.states[refKey(row.song.ref)] || ''] || undefined,
-    }));
-  }, [detail, offlineIds, dl, batch]);
+    return detail.tracks.items.map((row, idx) => {
+      const recId = songRecordingId(row.song);
+      const job = offlineJobs[recId];
+      const isReplacing = Boolean(
+        job &&
+        job.message_key === 'replacing_audio' &&
+        (job.state === 'resolving' || job.state === 'downloading' || job.state === 'persisting_client'),
+      );
+      const isSavedOffline = offlineIds.has(row.song.ref.id) || Boolean(offlineIndex[recId]);
+      const rawBatchState = batch?.states[refKey(row.song.ref)];
+      const effectiveBatchState = rawBatchState === 'saved' && !isSavedOffline ? undefined : rawBatchState;
+      const downloadStatus = isReplacing
+        ? dl.replacingAudio
+        : isSavedOffline
+          ? dl.saved
+          : (effectiveBatchState ? dl[effectiveBatchState] : undefined) || undefined;
+      return {
+        entryId: `${row.song.ref.provider}:${row.song.ref.id}:${row.disc_number ?? 1}:${row.track_number ?? idx + 1}`,
+        position: idx + 1,
+        discNumber: row.disc_number,
+        trackNumber: row.track_number,
+        song: row.song,
+        albumTitle: detail.album.title,
+        downloadStatus,
+      };
+    });
+  }, [detail, offlineIds, offlineIndex, offlineJobs, dl, batch]);
 
   const visibleRows = useMemo(() => {
     const q = filterText.trim().toLowerCase();
@@ -648,6 +674,12 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
         density={density}
         showCover={false}
         activeSongId={currentRecordingId}
+        activeExternalId={
+          currentEntry?.recording_id
+            ? (recordings[currentEntry.recording_id]?.source_ref?.external_id ?? currentEntry.ref?.id ?? null)
+            : (currentEntry?.ref?.id ?? null)
+        }
+        entityAliases={entityAliases}
         isPlaying={isPlaying}
         offlineIds={offlineIds}
         likedIds={likedIds}
@@ -659,6 +691,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
           moreOptions: t.moreOptions,
           like: dt.menu.like,
           unlike: dt.menu.unlike,
+          albumAudioUnavailable: dt.albumAudioUnavailable,
         }}
         onPlayRow={(row, all) => onPlaySong(row.song, all.map((r) => r.song), playbackSource)}
         onToggleLike={onToggleLikeSong}

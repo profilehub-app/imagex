@@ -588,6 +588,42 @@ class MusicLibrary:
             row = db.execute("SELECT * FROM recordings WHERE recording_id = ?", (recording_id,)).fetchone()
             return _row_to_recording(row) if row is not None else None
 
+    def update_recording_source(
+        self,
+        recording_id: str,
+        *,
+        source_ref: MusicSourceRef | None = None,
+        duration_ms: int | None = None,
+        release_id: str | None = None,
+    ) -> MusicRecording:
+        if source_ref is None and duration_ms is None:
+            raise ValueError("source_ref or duration_ms is required")
+        with self._transaction() as db:
+            row = db.execute(
+                "SELECT * FROM recordings WHERE recording_id = ?",
+                (recording_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(recording_id)
+            new_source_ref_json = (
+                source_ref.model_dump_json() if source_ref is not None else row["source_ref_json"]
+            )
+            new_duration_ms = duration_ms if duration_ms is not None else row["duration_ms"]
+            db.execute(
+                "UPDATE recordings SET source_ref_json = ?, duration_ms = ? WHERE recording_id = ?",
+                (new_source_ref_json, new_duration_ms, recording_id),
+            )
+            if release_id:
+                db.execute(
+                    "UPDATE releases SET updated_at = ? WHERE release_id = ?",
+                    (time(), release_id),
+                )
+            updated_row = db.execute(
+                "SELECT * FROM recordings WHERE recording_id = ?",
+                (recording_id,),
+            ).fetchone()
+            return _row_to_recording(updated_row)
+
     def upsert_release_edition(self, edition: MusicReleaseEdition, *, manual: bool = False, create_only: bool = False) -> MusicReleaseEdition:
         """Persist a release edition and its tracks, respecting manual_override_fields."""
         with self._transaction() as db:

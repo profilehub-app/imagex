@@ -29,7 +29,7 @@ import {
   saveMusicScrollPosition,
 } from '../../../services/musicNavigation';
 import { pairLanDevice } from '../../../services/musicApi';
-import { albumDownloadId } from '../../../services/musicAlbumDownload';
+import { albumDownloadId, replaceAlbumTrackOffline } from '../../../services/musicAlbumDownload';
 import { registerMusicSafetyCleanup } from '../../../services/musicSafetySession';
 import {
   exportDiscoveredSongToFile,
@@ -133,6 +133,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const recordEntityAlias = useMusicStore((s) => s.recordEntityAlias);
 
   const preferredQuality = useMusicPreferencesStore((s) => s.preferredQuality);
+  const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
   const contextPanelOpen = useMusicPlayerStore((s) => s.contextPanelOpen);
   const setContextPanelOpen = useMusicPlayerStore((s) => s.setContextPanelOpen);
   const setNowPlayingOpen = useMusicPlayerStore((s) => s.setNowPlayingOpen);
@@ -223,6 +224,8 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const [pendingImportUrl, setPendingImportUrl] = useState<string>('');
   const [undoToast, setUndoToast] = useState<{ message: string; onUndo: () => void } | null>(null);
   const undoTimerRef = useRef<number | null>(null);
+  const [statusToast, setStatusToast] = useState<string | null>(null);
+  const statusToastTimerRef = useRef<number | null>(null);
   const [localLanPrompt, setLocalLanPrompt] = useState(false);
   const handleLanAuthRequired = useCallback(() => setLocalLanPrompt(true), []);
   const [lanToken, setLanToken] = useState('');
@@ -264,6 +267,15 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
       setUndoToast(null);
       undoTimerRef.current = null;
     }, 7000);
+  }, []);
+
+  const showStatusToast = useCallback((message: string) => {
+    if (statusToastTimerRef.current !== null) window.clearTimeout(statusToastTimerRef.current);
+    setStatusToast(message);
+    statusToastTimerRef.current = window.setTimeout(() => {
+      setStatusToast(null);
+      statusToastTimerRef.current = null;
+    }, 5000);
   }, []);
 
   const viewport = useMobileViewport({
@@ -556,19 +568,32 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
 
   const handleSaveSongOffline = useCallback(
     async (song: Song, releaseId?: string | null, playConfirmation = true) => {
-      if (!song.available || !song.can_save_offline || (song.ref.provider === 'device' && !recordings[song.ref.id]?.track_id)) return false;
       const recId = findLocalRecordingIdForSong(song, recordings, entityAliases) || `rec:${song.ref.provider}:${song.ref.id}`;
+      const existingRec = recordings[recId] || recordings[song.ref.id];
+      const remoteExtId = existingRec?.source_ref?.external_id ?? null;
+      const remoteProvider = existingRec?.source_ref?.provider ?? null;
+      const hasValidRemoteSource = Boolean(
+        remoteExtId &&
+        /^[A-Za-z0-9_-]{11}$/.test(remoteExtId) &&
+        (remoteProvider === 'youtube_music' || remoteProvider === 'youtube'),
+      );
+      if (!song.available || !song.can_save_offline) return false;
+      if (song.ref.provider === 'device' && !existingRec?.track_id && !hasValidRemoteSource) return false;
       if (useMusicStore.getState().offlineIndex[recId]) return true;
+      const targetSong: Song =
+        song.ref.provider === 'device' && !existingRec?.track_id && hasValidRemoteSource && remoteExtId
+          ? { ...song, ref: { provider: 'youtube_music', kind: 'song', id: remoteExtId } }
+          : song;
       setOfflineJobState(recId, 'downloading', {
         releaseId: releaseId ?? song.album?.id ?? null,
         qualityProfile: preferredQuality,
         progress: 0,
       });
       try {
-        const { alias } = await saveDiscoveredSongOffline(song, {
+        const { alias } = await saveDiscoveredSongOffline(targetSong, {
           quality: preferredQuality,
           existingRecordingId: recId,
-          existingRecording: recordings[recId],
+          existingRecording: existingRec,
           releaseId: releaseId ?? song.album?.id ?? null,
           commitOffline: async (indexRec, audioBlob, rec) => {
             await commitOfflineTrack(indexRec, audioBlob, null, rec);
@@ -587,6 +612,33 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
       }
     },
     [recordings, entityAliases, preferredQuality, setOfflineJobState, commitOfflineTrack, recordEntityAlias],
+  );
+
+  const handleReplaceOfflineSong = useCallback(
+    async (song: Song) => {
+      const recId = findLocalRecordingIdForSong(song, recordings, entityAliases);
+      if (!recId) return;
+      const offEntry = useMusicStore.getState().offlineIndex[recId];
+      const releaseId = offEntry?.release_id ?? song.album?.id ?? null;
+      showStatusToast(dt.menu.replacingOfflineAudio);
+      const res = await replaceAlbumTrackOffline({
+        recordingId: recId,
+        releaseId,
+        song,
+        quality: preferredQuality,
+      });
+      if (res.ok) {
+        playMusicUiSound('save', true);
+        showStatusToast(dt.menu.replaceOfflineSuccess);
+      } else if (res.errorCode === 'audio_export_busy') {
+        showStatusToast(dt.menu.replaceOfflineBusy);
+      } else if (res.errorCode?.startsWith('album_audio_unavailable')) {
+        showStatusToast(dt.menu.replaceOfflineUnavailable);
+      } else {
+        showStatusToast(dt.menu.replaceOfflineFailed);
+      }
+    },
+    [recordings, entityAliases, preferredQuality, showStatusToast, dt.menu],
   );
 
   const handleExportSong = useCallback(
@@ -630,6 +682,16 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     () => (menuSong ? findLocalRecordingIdForSong(menuSong, recordings, entityAliases) : null),
     [menuSong, recordings, entityAliases],
   );
+  const menuSongCanReplaceOffline = useMemo(() => {
+    if (!menuSong || !menuSongRecId || !offlineIndex[menuSongRecId]) return false;
+    const rec = recordings[menuSongRecId];
+    if (menuSong.ref.provider === 'youtube_music') return true;
+    const provider = rec?.source_ref?.provider;
+    return Boolean(
+      rec?.source_ref?.external_id &&
+      (provider === 'youtube_music' || provider === 'youtube'),
+    );
+  }, [menuSong, menuSongRecId, offlineIndex, recordings]);
 
   const showLanSheet = lanPairingRequired || localLanPrompt;
 
@@ -980,6 +1042,8 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         open={Boolean(menuSong)}
         isLiked={Boolean(menuSongRecId && likedTracks[menuSongRecId])}
         isOffline={Boolean(menuSongRecId && offlineIndex[menuSongRecId])}
+        canReplaceOffline={menuSongCanReplaceOffline}
+        offlineOnly={isOfflineShell || offlineModeManual}
         labels={{
           ...dt.menu,
           close: t.close,
@@ -1022,6 +1086,9 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
           }
         }}
         onSaveOffline={(s) => void handleSaveSongOffline(s)}
+        onReplaceOffline={
+          menuSongRecId ? (s) => void handleReplaceOfflineSong(s) : undefined
+        }
         onRemoveOffline={
           menuSongRecId ? () => void removeOffline(menuSongRecId) : undefined
         }
@@ -1076,6 +1143,20 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
           }
         }}
       />
+
+      {/* Status Feedback Toast (e.g., offline audio replacement) */}
+      {statusToast && !undoToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed left-4 right-4 sm:left-auto sm:right-6 z-40 sm:max-w-sm rounded-xl bg-[var(--tl-surface-elevated,#151e30)] border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] shadow-2xl px-4 py-3 flex items-center justify-between gap-3"
+          style={{ bottom: 'calc(var(--music-bottom-offset, 0px) + 16px)' }}
+        >
+          <span className="text-xs font-semibold text-[var(--tl-text-primary,#f1f5f9)]">
+            {statusToast}
+          </span>
+        </div>
+      )}
 
       {/* Universal 5s Undo Toast (§7.2) */}
       {undoToast && (

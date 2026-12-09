@@ -12,6 +12,7 @@
 import { MusicLikeButton } from './MusicActionButton';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   CloudOff,
   Clock,
   MoreHorizontal,
@@ -41,6 +42,8 @@ export interface MusicTrackListProps {
   showAlbumColumn?: boolean;
   showCover?: boolean;
   activeSongId?: string | null;
+  activeExternalId?: string | null;
+  entityAliases?: Record<string, { local_id: string; external_id: string }>;
   isPlaying?: boolean;
   offlineIds?: ReadonlySet<string>;
   likedIds?: ReadonlySet<string>;
@@ -57,6 +60,7 @@ export interface MusicTrackListProps {
     moreOptions: string;
     like: string;
     unlike: string;
+    albumAudioUnavailable?: string;
   };
   onPlayRow: (row: TrackListRow, allRows: TrackListRow[]) => void;
   onToggleLike?: (song: Song) => void;
@@ -77,6 +81,8 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
   showAlbumColumn = false,
   showCover = true,
   activeSongId = null,
+  activeExternalId = null,
+  entityAliases,
   isPlaying = false,
   offlineIds,
   likedIds,
@@ -141,13 +147,32 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
     scrollAncestor: scrollWithCanvas ? '.music-hub-canvas' : undefined,
   });
 
-  const isActiveSong = useCallback(({ ref }: Song) => (
-    activeSongId === ref.id ||
-    (ref.provider !== 'device' && activeSongId === `rec:${ref.provider}:${ref.id}`)
-  ), [activeSongId]);
+  const isActiveSong = useCallback(({ ref }: Song) => {
+    if (
+      activeSongId &&
+      (activeSongId === ref.id ||
+        (ref.provider !== 'device' && activeSongId === `rec:${ref.provider}:${ref.id}`))
+    ) {
+      return true;
+    }
+    if (activeExternalId && activeExternalId === ref.id) {
+      return true;
+    }
+    if (entityAliases && (activeSongId || activeExternalId)) {
+      const alias = entityAliases[`${ref.provider}:${ref.kind}:${ref.id}`];
+      if (
+        alias &&
+        ((activeSongId && alias.local_id === activeSongId) ||
+          (activeExternalId && alias.external_id === activeExternalId))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }, [activeSongId, activeExternalId, entityAliases]);
   const activeIndex = useMemo(
-    () => activeSongId ? rows.findIndex(({ song }) => isActiveSong(song)) : -1,
-    [rows, activeSongId, isActiveSong],
+    () => (activeSongId || activeExternalId) ? rows.findIndex(({ song }) => isActiveSong(song)) : -1,
+    [rows, activeSongId, activeExternalId, isActiveSong],
   );
   const showJumpChip = shouldVirtualize && activeIndex >= 0 && !virtualizer.isIndexVisible(activeIndex);
 
@@ -236,15 +261,16 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
           scrollWithCanvas ? 'border-transparent' : isActive
             ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.14))] border-[var(--tl-accent-border,rgba(56,189,248,0.35))]'
             : 'hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.1))] border-transparent'
-        } ${!playable ? 'opacity-50' : ''}`}
+        }`}
       >
         {/* Column 1: Track Number / Now Playing GPU indicator */}
         <button
           type="button"
           disabled={!playable}
+          aria-disabled={!playable || undefined}
           onClick={() => onPlayRow(row, rows)}
           aria-label={displayTitle}
-          className={`relative z-10 w-8 shrink-0 flex items-center justify-center rounded-lg text-xs font-mono tabular-nums text-[var(--tl-text-secondary,#94a3b8)] disabled:cursor-not-allowed ${scrollWithCanvas ? 'h-11' : 'h-8'}`}
+          className={`relative z-10 w-8 shrink-0 flex items-center justify-center rounded-lg text-xs font-mono tabular-nums text-[var(--tl-text-secondary,#94a3b8)] disabled:cursor-not-allowed ${scrollWithCanvas ? 'h-11' : 'h-8'} ${!playable ? 'opacity-55' : ''}`}
         >
           {isActive ? (
             disableAnimations ? (
@@ -266,7 +292,7 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
 
         {/* Optional Cover */}
         {showCover && (
-          <div className="relative z-10 shrink-0">
+          <div className={`relative z-10 shrink-0 ${!playable ? 'opacity-55' : ''}`}>
             <MusicCoverMosaic
               covers={song.art?.path ? [song.art.path] : []}
               alt={song.title}
@@ -278,36 +304,58 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
         )}
 
         {/* Column 2: Title & Artists */}
-        <button
-          type="button"
-          disabled={!playable}
-          onClick={() => onPlayRow(row, rows)}
-          className="relative z-10 flex-1 min-w-0 text-left disabled:cursor-not-allowed"
-        >
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span
-              className={`text-sm font-semibold ${
-                isMobileViewport ? 'line-clamp-2' : 'truncate'
-              } ${isActive ? 'text-[var(--music-accent-strong)]' : 'text-[var(--tl-text-primary,#f1f5f9)]'}`}
+        {(() => {
+          const unavailableDescId = !song.available
+            ? `track-unavail-${row.entryId.replace(/[^a-zA-Z0-9_-]/g, '_')}`
+            : undefined;
+          return (
+            <button
+              type="button"
+              disabled={!playable}
+              aria-disabled={!playable || undefined}
+              aria-describedby={unavailableDescId}
+              onClick={() => onPlayRow(row, rows)}
+              className="relative z-10 flex-1 min-w-0 text-left disabled:cursor-not-allowed"
             >
-              {displayTitle}
-            </span>
-            {song.explicit === true && (
-              <span className="shrink-0 w-4 h-4 rounded text-[10px] font-bold flex items-center justify-center bg-[var(--tl-surface-elevated,#1e293b)] text-[var(--tl-text-secondary,#94a3b8)]">
-                E
-              </span>
-            )}
-            {isOff ? (
-              <WifiOff size={12} className="shrink-0 text-emerald-400" />
-            ) : offlineOnlyMode ? (
-              <CloudOff size={12} className="shrink-0 text-slate-400" />
-            ) : null}
-          </div>
-          {row.downloadStatus && <span className="block truncate text-[11px] font-semibold text-slate-300">{row.downloadStatus}</span>}
-          {!(density === 'compact' && !isMobileViewport) && artistsText && (
-            <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">{artistsText}</p>
-          )}
-        </button>
+              <div className={!playable ? 'opacity-55' : undefined}>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span
+                    className={`text-sm font-semibold ${
+                      isMobileViewport ? 'line-clamp-2' : 'truncate'
+                    } ${isActive ? 'text-[var(--music-accent-strong)]' : 'text-[var(--tl-text-primary,#f1f5f9)]'}`}
+                  >
+                    {displayTitle}
+                  </span>
+                  {song.explicit === true && (
+                    <span className="shrink-0 w-4 h-4 rounded text-[10px] font-bold flex items-center justify-center bg-[var(--tl-surface-elevated,#1e293b)] text-[var(--tl-text-secondary,#94a3b8)]">
+                      E
+                    </span>
+                  )}
+                  {isOff ? (
+                    <WifiOff size={12} className="shrink-0 text-emerald-400" />
+                  ) : offlineOnlyMode ? (
+                    <CloudOff size={12} className="shrink-0 text-slate-400" />
+                  ) : null}
+                </div>
+                {!(density === 'compact' && !isMobileViewport) && artistsText && (
+                  <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">{artistsText}</p>
+                )}
+              </div>
+              {!song.available && (
+                <span
+                  id={unavailableDescId}
+                  className="mt-0.5 inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-400"
+                >
+                  <AlertCircle size={14} className="shrink-0" aria-hidden="true" />
+                  <span className="truncate">{labels.albumAudioUnavailable || 'Áudio do álbum indisponível'}</span>
+                </span>
+              )}
+              {row.downloadStatus && (
+                <span className="block truncate text-[11px] font-semibold text-slate-300">{row.downloadStatus}</span>
+              )}
+            </button>
+          );
+        })()}
 
         {/* Column 3: Optional Album / Collaborator */}
         {showAlbumColumn && (

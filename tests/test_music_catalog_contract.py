@@ -336,11 +336,12 @@ def test_shared_fixture_roundtrip_preserves_nulls_and_provenance() -> None:
 
 
 def test_model_invariants_and_rejections() -> None:
-    # Unavailable song automatically disables all media capabilities
+    # Unavailable song automatically disables all media capabilities and preserves unavailable_reason
     unavailable = Song(
         ref=SongRef(provider="fake_a", id="s1"),
         title="Unavailable",
         available=False,
+        unavailable_reason="album_audio_unavailable_only_music_video",
         can_stream=True,
         can_save_offline=True,
         can_export=True,
@@ -348,6 +349,18 @@ def test_model_invariants_and_rejections() -> None:
     assert unavailable.can_stream is False
     assert unavailable.can_save_offline is False
     assert unavailable.can_export is False
+    assert unavailable.unavailable_reason == "album_audio_unavailable_only_music_video"
+
+    # Available song always forces unavailable_reason to None
+    available_song = Song(
+        ref=SongRef(provider="fake_a", id="s2"),
+        title="Available",
+        available=True,
+        unavailable_reason="stale_reason",
+        can_stream=True,
+    )
+    assert available_song.unavailable_reason is None
+    assert available_song.can_stream is True
 
     # External art URL is forbidden
     with pytest.raises(ValidationError):

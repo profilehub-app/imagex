@@ -233,6 +233,20 @@ export function patchTrackMetadataApi(
   });
 }
 
+export function patchRecordingSource(
+  recordingId: string,
+  payload: {
+    source_ref: { provider: string; external_id: string | null; source_url?: string | null } | null;
+    duration_ms?: number | null;
+    release_id?: string | null;
+  },
+): Promise<MusicRecording> {
+  return apiJson<MusicRecording>(`/metadata/recordings/${encodeURIComponent(recordingId)}/source`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function uploadReleaseCoverFile(
   releaseId: string,
   file: File,

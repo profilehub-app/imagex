@@ -49,6 +49,7 @@ const requiredSymbols = [
   'export function isMood(',
   'export function isPodcast(',
   'export function isEpisode(',
+  'unavailable_reason?: string | null;',
 ];
 
 for (const sym of requiredSymbols) {

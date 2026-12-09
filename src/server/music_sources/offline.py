@@ -57,6 +57,7 @@ _STREAM_COPY_TARGET: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
 class ExportResult:
     output_path: Path
     telemetry: AudioTelemetry
+    duration_ms: int | None = None
 
 
 def is_codec_supported_by_client(codec: str | None, supported_audio_codecs: Iterable[str] | None) -> bool:
@@ -325,4 +326,6 @@ def export_audio(
         saved_file=saved_metrics,
         fallback_reason=fallback_reason,
     )
-    return ExportResult(output_path=output_path, telemetry=telemetry)
+    probed_duration = payload.get("duration_ms") if isinstance(payload, dict) else None
+    duration_ms = int(probed_duration) if isinstance(probed_duration, (int, float)) and probed_duration > 0 else None
+    return ExportResult(output_path=output_path, telemetry=telemetry, duration_ms=duration_ms)

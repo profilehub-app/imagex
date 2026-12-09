@@ -76,6 +76,7 @@ export interface Song extends Card<'song'> {
   can_stream: boolean;
   can_save_offline: boolean;
   can_export: boolean;
+  unavailable_reason?: string | null;
 }
 
 export interface Album extends Card<'album'> {

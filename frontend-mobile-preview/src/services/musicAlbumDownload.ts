@@ -4,8 +4,15 @@ import { refKey } from '../types/musicCatalog';
 import type { MusicRecording, MusicReleaseEdition, QualityProfile } from '../types/musicLab';
 import { useMusicStore } from '../store/useMusicStore';
 import { useContentSafetyStore } from '../store/useContentSafetyStore';
-import { findLocalRecordingIdForSong, saveDiscoveredSongOffline } from './musicActions';
-import { getCatalogAlbum, MusicCatalogApiError } from './musicCatalogApi';
+import { computeSha256Hex, findLocalRecordingIdForSong, saveDiscoveredSongOffline } from './musicActions';
+import {
+  downloadCatalogAudio,
+  getCatalogAlbum,
+  invalidateCatalogAlbumCache,
+  MusicCatalogApiError,
+} from './musicCatalogApi';
+import type { AudioTelemetry, OfflineIndexRecord, StoredAudioBlob } from '../types/musicLab';
+import type { EntityAliasRecord } from '../types/musicHub';
 import { saveSharedAlbum } from './musicApi';
 import { cacheRemoteCoverBlob } from './musicCoverBlobCache';
 import { getCoverBlob } from './musicOfflineDb';
@@ -62,13 +69,43 @@ export function cancelAlbumDownload(id: string) {
   active.get(id)?.abort();
 }
 
+export function clearTrackBatchState(releaseId: string | null | undefined, songRefKeys: string[]): void {
+  if (!releaseId || !songRefKeys.length) return;
+  const keysToDelete = new Set(songRefKeys.filter(Boolean));
+  if (!keysToDelete.size) return;
+  const candidateBatchIds = Array.from(
+    new Set([
+      releaseId,
+      releaseId.startsWith('catalog:') ? releaseId.replace(/^catalog:[^:]+:/, '') : `catalog:youtube_music:${releaseId}`,
+    ]),
+  );
+  for (const batchId of candidateBatchIds) {
+    const current = getBatch(batchId);
+    if (!current) continue;
+    let changed = false;
+    const nextStates: Record<string, DownloadState> = { ...current.states };
+    for (const key of keysToDelete) {
+      if (key in nextStates) {
+        delete nextStates[key];
+        changed = true;
+      }
+    }
+    if (changed) {
+      publish(batchId, { ...current, states: nextStates });
+    }
+  }
+}
+
 export function songRecordingId(song: Song) {
   if (song.ref.provider === 'device') return song.ref.id;
   const { recordings, entityAliases } = useMusicStore.getState();
   return findLocalRecordingIdForSong(song, recordings, entityAliases) || `rec:${song.ref.provider}:${song.ref.id}`;
 }
 
-function toRecording(song: Song, recordingId: string, coverUrl?: string | null): MusicRecording {
+const VALID_YT_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+
+export function toRecording(song: Song, recordingId: string, coverUrl?: string | null): MusicRecording {
+  const hasValidSource = Boolean(song.available && VALID_YT_VIDEO_ID_RE.test(song.ref.id));
   return {
     recording_id: recordingId,
     track_id: null,
@@ -80,7 +117,9 @@ function toRecording(song: Song, recordingId: string, coverUrl?: string | null):
     duration_ms: song.duration_ms || null,
     recording_year: null,
     isrc: null,
-    source_ref: { provider: song.ref.provider, external_id: song.ref.id, source_url: null },
+    source_ref: hasValidSource
+      ? { provider: song.ref.provider, external_id: song.ref.id, source_url: null }
+      : null,
     ...(coverUrl !== undefined ? { cover_url: coverUrl } : {}),
     manual_override_fields: [],
   };
@@ -333,4 +372,295 @@ async function startCollectionDownload(
   } else {
     publish(id, { ...getBatch(id), states: getBatch(id)?.states || {}, active: false, error: 'busy' });
   }
+}
+
+export interface ReplaceAlbumTrackParams {
+  recordingId: string;
+  releaseId?: string | null;
+  song?: Song | null;
+  quality?: QualityProfile;
+  signal?: AbortSignal;
+}
+
+export interface ReplaceAlbumTrackResult {
+  ok: boolean;
+  recordingId: string;
+  newExternalId?: string;
+  durationMs?: number | null;
+  errorCode?: string;
+  retryAfterSec?: number | null;
+}
+
+const inflightReplacements = new Map<string, Promise<ReplaceAlbumTrackResult>>();
+
+function normalizeTrackTitle(raw: string): string {
+  return (raw || '')
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+export function replaceAlbumTrackOffline(
+  params: ReplaceAlbumTrackParams,
+): Promise<ReplaceAlbumTrackResult> {
+  const { recordingId } = params;
+  const existingInflight = inflightReplacements.get(recordingId);
+  if (existingInflight) {
+    return existingInflight;
+  }
+
+  const runPromise = (async (): Promise<ReplaceAlbumTrackResult> => {
+    if (useContentSafetyStore.getState().enabled) {
+      return { ok: false, recordingId, errorCode: 'safe_mode_blocked' };
+    }
+
+    const store = useMusicStore.getState();
+    const rec = store.recordings[recordingId];
+    const offIdx = store.offlineIndex[recordingId];
+    const quality: QualityProfile = params.quality ?? offIdx?.quality_profile ?? store.preferredQuality ?? 'balanced';
+    const rawReleaseId = params.releaseId ?? offIdx?.release_id ?? params.song?.album?.id ?? null;
+    const normalizedAlbumId = rawReleaseId
+      ? rawReleaseId.replace(/^catalog:youtube_music:/, '').replace(/^catalog:[^:]+:/, '').trim()
+      : null;
+
+    store.setOfflineJobState(recordingId, 'resolving', {
+      releaseId: rawReleaseId,
+      qualityProfile: quality,
+      progress: 10,
+      messageKey: 'replacing_audio',
+    });
+
+    try {
+      let matchedSong: Song | null = params.song ?? null;
+      let newExternalId: string | null = null;
+
+      if (normalizedAlbumId) {
+        await invalidateCatalogAlbumCache('youtube_music', normalizedAlbumId).catch(() => undefined);
+        const albumRes = await getCatalogAlbum('youtube_music', normalizedAlbumId, {
+          refresh: true,
+          allowPersistentSnapshot: false,
+          signal: params.signal,
+        });
+        const fullAlbum = albumRes.data.tracks.next_cursor
+          ? await completeAlbum(albumRes.data, params.signal)
+          : albumRes.data;
+
+        const localRelease =
+          (rawReleaseId ? store.releases[rawReleaseId] : undefined) ??
+          store.releases[`catalog:youtube_music:${normalizedAlbumId}`] ??
+          store.releases[normalizedAlbumId];
+        const localTrackEntry = localRelease?.tracks.find((tr) => tr.recording_id === recordingId);
+        const expectedTitle = normalizeTrackTitle(rec?.title || params.song?.title || '');
+        const currentExtId = rec?.source_ref?.external_id || (params.song?.ref.provider !== 'device' ? params.song?.ref.id : null);
+
+        const rows = fullAlbum.tracks.items;
+        const foundRow =
+          (localTrackEntry
+            ? rows.find(
+                (r) =>
+                  (r.disc_number ?? 1) === (localTrackEntry.disc_number ?? 1) &&
+                  r.track_number === localTrackEntry.track_number &&
+                  (!expectedTitle || normalizeTrackTitle(r.song.title) === expectedTitle),
+              )
+            : undefined) ??
+          (expectedTitle
+            ? rows.find((r) => normalizeTrackTitle(r.song.title) === expectedTitle)
+            : undefined) ??
+          (currentExtId ? rows.find((r) => r.song.ref.id === currentExtId) : undefined) ??
+          (localTrackEntry
+            ? rows.find(
+                (r) =>
+                  (r.disc_number ?? 1) === (localTrackEntry.disc_number ?? 1) &&
+                  r.track_number === localTrackEntry.track_number,
+              )
+            : undefined);
+
+        if (!foundRow) {
+          store.setOfflineJobState(recordingId, 'error', {
+            errorCode: 'album_track_not_found',
+            retryable: true,
+          });
+          return { ok: false, recordingId, errorCode: 'album_track_not_found' };
+        }
+
+        matchedSong = foundRow.song;
+        // Strict block with NO fallback when album audio is unavailable
+        if (matchedSong.available === false || !matchedSong.can_save_offline) {
+          const reason = matchedSong.unavailable_reason || 'album_audio_unavailable_only_music_video';
+          store.setOfflineJobState(recordingId, 'error', {
+            errorCode: reason,
+            retryable: false,
+          });
+          return { ok: false, recordingId, errorCode: reason };
+        }
+        newExternalId = matchedSong.ref.id;
+      } else {
+        if (matchedSong && matchedSong.available === false) {
+          const reason = matchedSong.unavailable_reason || 'album_audio_unavailable_only_music_video';
+          store.setOfflineJobState(recordingId, 'error', {
+            errorCode: reason,
+            retryable: false,
+          });
+          return { ok: false, recordingId, errorCode: reason };
+        }
+        newExternalId =
+          rec?.source_ref?.external_id ||
+          (matchedSong && matchedSong.ref.provider !== 'device' ? matchedSong.ref.id : null);
+      }
+
+      if (!newExternalId || !VALID_YT_VIDEO_ID_RE.test(newExternalId)) {
+        store.setOfflineJobState(recordingId, 'error', {
+          errorCode: 'album_audio_unavailable_only_music_video',
+          retryable: false,
+        });
+        return { ok: false, recordingId, errorCode: 'album_audio_unavailable_only_music_video' };
+      }
+
+      store.setOfflineJobState(recordingId, 'downloading', {
+        releaseId: rawReleaseId,
+        qualityProfile: quality,
+        progress: 35,
+        messageKey: 'replacing_audio',
+      });
+
+      const audioRes = await downloadCatalogAudio('youtube_music', newExternalId, quality, params.signal);
+      const mime = audioRes.headers.get('Content-Type')?.split(';')[0] || '';
+      const expectedDigest = audioRes.headers.get('X-ImageX-Audio-SHA256') || '';
+      const expectedLength = audioRes.headers.get('Content-Length');
+      const rawDurationHeader = audioRes.headers.get('X-ImageX-Audio-Duration-Ms');
+      const parsedHeaderDuration =
+        rawDurationHeader && /^\d+$/.test(rawDurationHeader.trim())
+          ? Number(rawDurationHeader.trim())
+          : null;
+
+      const bytes = await audioRes.arrayBuffer();
+      if (
+        !bytes.byteLength ||
+        (expectedLength !== null && Number(expectedLength) !== bytes.byteLength) ||
+        !/^[a-f0-9]{64}$/.test(expectedDigest) ||
+        !/^(audio\/|video\/(mp4|webm)$)/i.test(mime)
+      ) {
+        throw new Error('offline_audio_invalid');
+      }
+
+      const digest = await computeSha256Hex(bytes);
+      if (digest !== expectedDigest) {
+        throw new Error('offline_audio_integrity');
+      }
+
+      const rawTelemetry = audioRes.headers.get('X-ImageX-Audio-Telemetry');
+      const telemetry: AudioTelemetry = rawTelemetry
+        ? JSON.parse(rawTelemetry)
+        : {
+            quality_profile: quality,
+            processing_mode: 'stream_copy',
+            fallback_reason: null,
+            source: {
+              codec: null,
+              container: null,
+              bitrate_kbps: null,
+              bitrate_mode: 'unknown',
+              sample_rate_hz: null,
+              channels: null,
+              size_bytes: bytes.byteLength,
+              is_lossless: /flac|wav/.test(mime),
+            },
+            saved_file: null,
+          };
+
+      const resolvedDurationMs =
+        parsedHeaderDuration && parsedHeaderDuration > 0
+          ? parsedHeaderDuration
+          : (matchedSong?.duration_ms ?? rec?.duration_ms ?? null);
+
+      const audioBlobData = new Blob([bytes], { type: mime });
+      const blobKey = `blob:${digest}`;
+      const storedAudio: StoredAudioBlob = {
+        blob_key: blobKey,
+        blob: audioBlobData,
+        mime_type: audioBlobData.type || 'audio/mp4',
+        byte_size: audioBlobData.size,
+        sha256: digest,
+      };
+      const indexRecord: Omit<OfflineIndexRecord, 'cover_blob_key'> = {
+        recording_id: recordingId,
+        release_id: rawReleaseId,
+        quality_profile: quality,
+        blob_key: blobKey,
+        telemetry,
+        saved_at: Date.now(),
+        byte_size: audioBlobData.size,
+        integrity_sha256: digest,
+      };
+      const alias: EntityAliasRecord = {
+        ref_key: `youtube_music:song:${newExternalId}`,
+        provider: 'youtube_music',
+        kind: 'song',
+        external_id: newExternalId,
+        local_id: recordingId,
+        updated_at: Date.now(),
+      };
+
+      params.signal?.throwIfAborted();
+      store.setOfflineJobState(recordingId, 'persisting_client', {
+        releaseId: rawReleaseId,
+        qualityProfile: quality,
+        progress: 85,
+        messageKey: 'replacing_audio',
+      });
+
+      await useMusicStore.getState().replaceOfflineAudio({
+        recordingId,
+        releaseId: rawReleaseId,
+        newExternalId,
+        provider: 'youtube_music',
+        durationMs: resolvedDurationMs,
+        audioBlob: storedAudio,
+        indexRecord,
+        alias,
+        fallbackRecording: matchedSong ? toRecording(matchedSong, recordingId) : rec ?? null,
+      });
+
+      return {
+        ok: true,
+        recordingId,
+        newExternalId,
+        durationMs: resolvedDurationMs,
+      };
+    } catch (error) {
+      if (error instanceof MusicCatalogApiError && (error.status === 429 || error.detail === 'audio_export_busy')) {
+        store.setOfflineJobState(recordingId, 'error', {
+          errorCode: 'audio_export_busy',
+          retryable: true,
+        });
+        return {
+          ok: false,
+          recordingId,
+          errorCode: 'audio_export_busy',
+          retryAfterSec: error.retryAfterSec,
+        };
+      }
+      const code =
+        error instanceof MusicCatalogApiError
+          ? error.detail || `catalog_http_${error.status}`
+          : error instanceof Error
+            ? error.message
+            : 'replace_offline_failed';
+      store.setOfflineJobState(recordingId, 'error', {
+        errorCode: code,
+        retryable: true,
+      });
+      return { ok: false, recordingId, errorCode: code };
+    }
+  })().finally(() => {
+    if (inflightReplacements.get(recordingId) === runPromise) {
+      inflightReplacements.delete(recordingId);
+    }
+  });
+
+  inflightReplacements.set(recordingId, runPromise);
+  return runPromise;
 }

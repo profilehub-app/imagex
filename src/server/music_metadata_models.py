@@ -279,6 +279,14 @@ class TrackMetadataPatchInput(BaseModel):
         return normalize_isrc(value)
 
 
+class RecordingSourcePatchInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_ref: MusicSourceRef | None = None
+    duration_ms: int | None = Field(default=None, ge=1, le=86_400_000)
+    release_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
 class CoverUrlInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

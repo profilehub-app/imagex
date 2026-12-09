@@ -63,6 +63,9 @@ import {
   putRelease,
   removeOfflinePodcastEpisode,
   removeOfflineTrack,
+  replaceOfflineTrackAudio,
+  type ReplaceOfflineTrackAudioInput,
+  type ReplaceOfflineTrackAudioResult,
   reorderUserPlaylist,
   requestPersistentStorageAndEstimate,
   saveCoverAndLinkReleaseOffline,
@@ -79,7 +82,7 @@ import {
   upsertListeningHistory,
 } from '../services/musicOfflineDb';
 import type { SavedCatalogPlaylist } from '../services/musicApi';
-import { getCoverUrl, deleteSharedAlbum } from '../services/musicApi';
+import { getCoverUrl, deleteSharedAlbum, patchRecordingSource } from '../services/musicApi';
 import {
   findReleaseForRecording,
   pickArtworkFromCandidates,
@@ -139,6 +142,7 @@ export interface MusicStoreState {
   playlists: MusicUserPlaylist[];
   offlineIndex: Record<string, OfflineIndexRecord>;
   offlineJobs: Record<string, OfflineTrackJob>;
+  offlineAudioRevisionByRecording: Record<string, number>;
 
   // Schema v2 collections (Phase 3 / C4)
   listeningHistory: ListeningHistoryRecord[];
@@ -230,6 +234,9 @@ export interface MusicStoreState {
     coverBlob?: StoredCoverBlob | null,
     recording?: MusicRecording | null,
   ) => Promise<void>;
+  replaceOfflineAudio: (
+    input: ReplaceOfflineTrackAudioInput,
+  ) => Promise<ReplaceOfflineTrackAudioResult>;
   removeOffline: (recordingId: string) => Promise<void>;
   retryOfflineJob: (recordingId: string) => void;
   clearOfflineJob: (recordingId: string) => void;
@@ -296,6 +303,7 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
   playlists: [],
   offlineIndex: {},
   offlineJobs: {},
+  offlineAudioRevisionByRecording: {},
 
   listeningHistory: [],
   savedAlbums: {},
@@ -743,8 +751,96 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
       .catch(() => undefined);
   },
 
+  replaceOfflineAudio: async (input) => {
+    const { invalidatePreResolvedAccess } = await import('../services/musicPlaybackResilience');
+    const prevRec = get().recordings[input.recordingId];
+    const oldExternalId = prevRec?.source_ref?.external_id ?? null;
+    const result = await replaceOfflineTrackAudio(input);
+
+    set((s) => {
+      const nextRev = (s.offlineAudioRevisionByRecording[input.recordingId] || 0) + 1;
+      return {
+        recordings: {
+          ...s.recordings,
+          [input.recordingId]: result.recording,
+        },
+        releases: result.release
+          ? { ...s.releases, [result.release.release_id]: result.release }
+          : s.releases,
+        offlineIndex: {
+          ...s.offlineIndex,
+          [input.recordingId]: result.offlineRecord,
+        },
+        entityAliases: {
+          ...s.entityAliases,
+          [result.alias.ref_key]: result.alias,
+        },
+        offlineAudioRevisionByRecording: {
+          ...s.offlineAudioRevisionByRecording,
+          [input.recordingId]: nextRev,
+        },
+        offlineJobs: {
+          ...s.offlineJobs,
+          [input.recordingId]: {
+            recording_id: input.recordingId,
+            release_id: result.offlineRecord.release_id,
+            quality_profile: result.offlineRecord.quality_profile,
+            state: 'available_offline',
+            progress: 100,
+            error_code: null,
+            message_key: null,
+            retryable: false,
+            updated_at: result.offlineRecord.saved_at,
+          },
+        },
+      };
+    });
+
+    invalidatePreResolvedAccess(input.recordingId);
+    if (oldExternalId) invalidatePreResolvedAccess(oldExternalId);
+    invalidatePreResolvedAccess(input.newExternalId);
+
+    useMusicPlayerStore.getState().patchQueueEntryByRecordingId(input.recordingId, {
+      externalId: input.newExternalId,
+      durationMs: result.recording.duration_ms,
+    });
+
+    musicLibrarySync.enqueueUpsert('recording', input.recordingId, result.recording);
+    void patchRecordingSource(input.recordingId, {
+      source_ref: result.recording.source_ref,
+      duration_ms: result.recording.duration_ms,
+      release_id: result.offlineRecord.release_id,
+    }).catch(() => undefined);
+
+    requestPersistentStorageAndEstimate()
+      .then((quota) => set({ storageQuota: quota }))
+      .catch(() => undefined);
+
+    return result;
+  },
+
   removeOffline: async (recordingId) => {
+    const { clearTrackBatchState } = await import('../services/musicAlbumDownload');
+    const prevState = get();
+    const prevIdx = prevState.offlineIndex[recordingId];
+    const prevRec = prevState.recordings[recordingId];
+    const releaseId = prevIdx?.release_id ?? prevState.offlineJobs[recordingId]?.release_id ?? null;
+
     await removeOfflineTrack(recordingId);
+
+    const refKeysToClear: string[] = [`device:song:${recordingId}`];
+    if (prevRec?.source_ref?.external_id) {
+      refKeysToClear.push(`${prevRec.source_ref.provider}:song:${prevRec.source_ref.external_id}`);
+      refKeysToClear.push(`youtube_music:song:${prevRec.source_ref.external_id}`);
+    }
+    if (recordingId.startsWith('rec:')) {
+      const parts = recordingId.split(':');
+      if (parts.length >= 3) {
+        refKeysToClear.push(`${parts[1]}:song:${parts.slice(2).join(':')}`);
+      }
+    }
+    clearTrackBatchState(releaseId, refKeysToClear);
+
     const quota = await requestPersistentStorageAndEstimate();
     set((s) => {
       const nextIdx = { ...s.offlineIndex };
@@ -1441,6 +1537,7 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
       playlists: [],
       offlineIndex: {},
       offlineJobs: {},
+      offlineAudioRevisionByRecording: {},
       listeningHistory: [],
       savedAlbums: {},
       savedArtists: {},

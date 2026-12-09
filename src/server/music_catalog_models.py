@@ -149,6 +149,7 @@ class Song(_CatalogBaseModel):
     duration_ms: int | None = None
     explicit: bool | None = None
     available: bool = True
+    unavailable_reason: str | None = None
     can_stream: bool = False
     can_save_offline: bool = False
     can_export: bool = False
@@ -174,6 +175,8 @@ class Song(_CatalogBaseModel):
             self.can_stream = False
             self.can_save_offline = False
             self.can_export = False
+        else:
+            self.unavailable_reason = None
         return self
 
 

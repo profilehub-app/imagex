@@ -6,14 +6,38 @@
         {
           "provider": "fake_music_a",
           "label": "Fake Music A",
-          "operations": ["home", "explore", "mood", "collection", "search", "artist", "album", "playlist", "radio"],
-          "filters": ["all", "songs", "albums", "artists", "playlists"]
+          "operations": [
+            "home",
+            "explore",
+            "mood",
+            "collection",
+            "search",
+            "artist",
+            "album",
+            "playlist",
+            "radio"
+          ],
+          "filters": [
+            "all",
+            "songs",
+            "albums",
+            "artists",
+            "playlists"
+          ]
         },
         {
           "provider": "fake_podcast_b",
           "label": "Fake Podcast B",
-          "operations": ["search", "podcast", "episode"],
-          "filters": ["all", "podcasts", "episodes"]
+          "operations": [
+            "search",
+            "podcast",
+            "episode"
+          ],
+          "filters": [
+            "all",
+            "podcasts",
+            "episodes"
+          ]
         }
       ]
     },
@@ -33,40 +57,91 @@
           "has_more": true,
           "items": [
             {
-              "ref": { "provider": "fake_music_a", "kind": "song", "id": "song_chicago_2014" },
+              "ref": {
+                "provider": "fake_music_a",
+                "kind": "song",
+                "id": "song_chicago_2014"
+              },
               "title": "Chicago",
-              "art": { "path": "/api/music/covers/cov_xscape", "role": "cover", "width": 1000, "height": 1000 },
-              "artists": [{ "name": "Michael Jackson", "artist": { "provider": "fake_music_a", "kind": "artist", "id": "art_mj" } }],
+              "art": {
+                "path": "/api/music/covers/cov_xscape",
+                "role": "cover",
+                "width": 1000,
+                "height": 1000
+              },
+              "artists": [
+                {
+                  "name": "Michael Jackson",
+                  "artist": {
+                    "provider": "fake_music_a",
+                    "kind": "artist",
+                    "id": "art_mj"
+                  }
+                }
+              ],
               "featuring": [],
               "version_tag": null,
-              "album": { "provider": "fake_music_a", "kind": "album", "id": "alb_xscape_deluxe" },
+              "album": {
+                "provider": "fake_music_a",
+                "kind": "album",
+                "id": "alb_xscape_deluxe"
+              },
               "duration_ms": 245000,
               "explicit": false,
               "available": true,
+              "unavailable_reason": null,
               "can_stream": true,
               "can_save_offline": true,
               "can_export": false
             },
             {
-              "ref": { "provider": "fake_music_a", "kind": "song", "id": "song_unavailable_1" },
+              "ref": {
+                "provider": "fake_music_a",
+                "kind": "song",
+                "id": "song_unavailable_1"
+              },
               "title": "Unavailable Demo",
               "art": null,
-              "artists": [{ "name": "Michael Jackson", "artist": null }],
+              "artists": [
+                {
+                  "name": "Michael Jackson",
+                  "artist": null
+                }
+              ],
               "featuring": [],
               "version_tag": "Demo",
               "album": null,
               "duration_ms": null,
               "explicit": null,
               "available": false,
+              "unavailable_reason": null,
               "can_stream": false,
               "can_save_offline": false,
               "can_export": false
             },
             {
-              "ref": { "provider": "fake_music_a", "kind": "album", "id": "alb_xscape_deluxe" },
+              "ref": {
+                "provider": "fake_music_a",
+                "kind": "album",
+                "id": "alb_xscape_deluxe"
+              },
               "title": "XSCAPE",
-              "art": { "path": "/api/music/covers/cov_xscape", "role": "cover", "width": 1000, "height": 1000 },
-              "artists": [{ "name": "Michael Jackson", "artist": { "provider": "fake_music_a", "kind": "artist", "id": "art_mj" } }],
+              "art": {
+                "path": "/api/music/covers/cov_xscape",
+                "role": "cover",
+                "width": 1000,
+                "height": 1000
+              },
+              "artists": [
+                {
+                  "name": "Michael Jackson",
+                  "artist": {
+                    "provider": "fake_music_a",
+                    "kind": "artist",
+                    "id": "art_mj"
+                  }
+                }
+              ],
               "release_type": "album",
               "edition_label": "Deluxe",
               "year": 2014,
@@ -74,43 +149,83 @@
               "explicit": false
             },
             {
-              "ref": { "provider": "fake_music_a", "kind": "artist", "id": "art_mj" },
+              "ref": {
+                "provider": "fake_music_a",
+                "kind": "artist",
+                "id": "art_mj"
+              },
               "title": "Michael Jackson",
-              "art": { "path": "/api/music/catalog/v1/fake_music_a/art/portrait_mj", "role": "portrait", "width": 512, "height": 512 }
+              "art": {
+                "path": "/api/music/catalog/v1/fake_music_a/art/portrait_mj",
+                "role": "portrait",
+                "width": 512,
+                "height": 512
+              }
             },
             {
-              "ref": { "provider": "fake_music_a", "kind": "playlist", "id": "pl_mixed_01" },
+              "ref": {
+                "provider": "fake_music_a",
+                "kind": "playlist",
+                "id": "pl_mixed_01"
+              },
               "title": "Pop Essentials",
               "art": null,
               "owner_name": "IMAGEX Editorial",
               "track_count": null
             },
             {
-              "ref": { "provider": "fake_music_a", "kind": "mood", "id": "focus" },
+              "ref": {
+                "provider": "fake_music_a",
+                "kind": "mood",
+                "id": "focus"
+              },
               "title": "Focus",
               "art": null
             },
             {
-              "ref": { "provider": "fake_podcast_b", "kind": "podcast", "id": "pod_audio_craft" },
+              "ref": {
+                "provider": "fake_podcast_b",
+                "kind": "podcast",
+                "id": "pod_audio_craft"
+              },
               "title": "Audio Craft",
-              "art": { "path": "/api/music/catalog/v1/fake_podcast_b/art/pod_cover_1", "role": "cover", "width": 800, "height": 800 },
+              "art": {
+                "path": "/api/music/catalog/v1/fake_podcast_b/art/pod_cover_1",
+                "role": "cover",
+                "width": 800,
+                "height": 800
+              },
               "publisher": "Sound Lab",
               "description": "Deep dives into studio engineering.",
               "category": "Music",
               "language": "en-US"
             },
             {
-              "ref": { "provider": "fake_podcast_b", "kind": "episode", "id": "ep_001" },
+              "ref": {
+                "provider": "fake_podcast_b",
+                "kind": "episode",
+                "id": "ep_001"
+              },
               "title": "Mastering Dynamics",
               "art": null,
-              "podcast": { "provider": "fake_podcast_b", "kind": "podcast", "id": "pod_audio_craft" },
+              "podcast": {
+                "provider": "fake_podcast_b",
+                "kind": "podcast",
+                "id": "pod_audio_craft"
+              },
               "published_at": "2026-11-15T10:00:00Z",
               "duration_ms": 1820000,
               "description": "LUFS and true peak explained.",
               "explicit": null,
               "chapters": [
-                { "start_ms": 0, "title": "Intro" },
-                { "start_ms": 300000, "title": "EBUR128 Loudness" }
+                {
+                  "start_ms": 0,
+                  "title": "Intro"
+                },
+                {
+                  "start_ms": 300000,
+                  "title": "EBUR128 Loudness"
+                }
               ],
               "can_stream": true,
               "can_save_offline": true
@@ -130,31 +245,59 @@
     "data": {
       "items": [
         {
-          "ref": { "provider": "fake_music_a", "kind": "song", "id": "shared_id_42" },
+          "ref": {
+            "provider": "fake_music_a",
+            "kind": "song",
+            "id": "shared_id_42"
+          },
           "title": "Chicago",
           "art": null,
-          "artists": [{ "name": "Michael Jackson", "artist": { "provider": "fake_music_a", "kind": "artist", "id": "art_mj" } }],
+          "artists": [
+            {
+              "name": "Michael Jackson",
+              "artist": {
+                "provider": "fake_music_a",
+                "kind": "artist",
+                "id": "art_mj"
+              }
+            }
+          ],
           "featuring": [],
           "version_tag": null,
-          "album": { "provider": "fake_music_a", "kind": "album", "id": "alb_xscape_deluxe" },
+          "album": {
+            "provider": "fake_music_a",
+            "kind": "album",
+            "id": "alb_xscape_deluxe"
+          },
           "duration_ms": 245000,
           "explicit": false,
           "available": true,
+          "unavailable_reason": null,
           "can_stream": true,
           "can_save_offline": true,
           "can_export": false
         },
         {
-          "ref": { "provider": "fake_music_b", "kind": "song", "id": "shared_id_42" },
+          "ref": {
+            "provider": "fake_music_b",
+            "kind": "song",
+            "id": "shared_id_42"
+          },
           "title": "Chicago (Different Provider Homonym)",
           "art": null,
-          "artists": [{ "name": "Other Artist", "artist": null }],
+          "artists": [
+            {
+              "name": "Other Artist",
+              "artist": null
+            }
+          ],
           "featuring": [],
           "version_tag": null,
           "album": null,
           "duration_ms": 210000,
           "explicit": null,
           "available": true,
+          "unavailable_reason": null,
           "can_stream": true,
           "can_save_offline": false,
           "can_export": false
@@ -171,19 +314,54 @@
     "schema_version": 1,
     "data": {
       "artist": {
-        "ref": { "provider": "fake_music_a", "kind": "artist", "id": "art_mj" },
+        "ref": {
+          "provider": "fake_music_a",
+          "kind": "artist",
+          "id": "art_mj"
+        },
         "title": "Michael Jackson",
-        "art": { "path": "/api/music/catalog/v1/fake_music_a/art/portrait_mj", "role": "portrait", "width": 512, "height": 512 }
+        "art": {
+          "path": "/api/music/catalog/v1/fake_music_a/art/portrait_mj",
+          "role": "portrait",
+          "width": 512,
+          "height": 512
+        }
       },
-      "banner": { "path": "/api/music/catalog/v1/fake_music_a/art/banner_mj", "role": "banner", "width": 1600, "height": 640 },
-      "top_songs": { "items": [], "next_cursor": null },
+      "banner": {
+        "path": "/api/music/catalog/v1/fake_music_a/art/banner_mj",
+        "role": "banner",
+        "width": 1600,
+        "height": 640
+      },
+      "top_songs": {
+        "items": [],
+        "next_cursor": null
+      },
       "albums": {
         "items": [
           {
-            "ref": { "provider": "fake_music_a", "kind": "album", "id": "alb_xscape_deluxe" },
+            "ref": {
+              "provider": "fake_music_a",
+              "kind": "album",
+              "id": "alb_xscape_deluxe"
+            },
             "title": "XSCAPE",
-            "art": { "path": "/api/music/covers/cov_xscape", "role": "cover", "width": 1000, "height": 1000 },
-            "artists": [{ "name": "Michael Jackson", "artist": { "provider": "fake_music_a", "kind": "artist", "id": "art_mj" } }],
+            "art": {
+              "path": "/api/music/covers/cov_xscape",
+              "role": "cover",
+              "width": 1000,
+              "height": 1000
+            },
+            "artists": [
+              {
+                "name": "Michael Jackson",
+                "artist": {
+                  "provider": "fake_music_a",
+                  "kind": "artist",
+                  "id": "art_mj"
+                }
+              }
+            ],
             "release_type": "album",
             "edition_label": "Deluxe",
             "year": 2014,
@@ -196,10 +374,23 @@
       "singles_eps": {
         "items": [
           {
-            "ref": { "provider": "fake_music_a", "kind": "album", "id": "sgl_lnfsg" },
+            "ref": {
+              "provider": "fake_music_a",
+              "kind": "album",
+              "id": "sgl_lnfsg"
+            },
             "title": "Love Never Felt So Good",
             "art": null,
-            "artists": [{ "name": "Michael Jackson", "artist": { "provider": "fake_music_a", "kind": "artist", "id": "art_mj" } }],
+            "artists": [
+              {
+                "name": "Michael Jackson",
+                "artist": {
+                  "provider": "fake_music_a",
+                  "kind": "artist",
+                  "id": "art_mj"
+                }
+              }
+            ],
             "release_type": "single",
             "edition_label": null,
             "year": 2014,
@@ -209,7 +400,10 @@
         ],
         "next_cursor": null
       },
-      "related_artists": { "items": [], "next_cursor": null }
+      "related_artists": {
+        "items": [],
+        "next_cursor": null
+      }
     },
     "partial": false,
     "issues": [],
@@ -220,10 +414,28 @@
     "schema_version": 1,
     "data": {
       "album": {
-        "ref": { "provider": "fake_music_a", "kind": "album", "id": "alb_xscape_deluxe" },
+        "ref": {
+          "provider": "fake_music_a",
+          "kind": "album",
+          "id": "alb_xscape_deluxe"
+        },
         "title": "XSCAPE",
-        "art": { "path": "/api/music/covers/cov_xscape", "role": "cover", "width": 1000, "height": 1000 },
-        "artists": [{ "name": "Michael Jackson", "artist": { "provider": "fake_music_a", "kind": "artist", "id": "art_mj" } }],
+        "art": {
+          "path": "/api/music/covers/cov_xscape",
+          "role": "cover",
+          "width": 1000,
+          "height": 1000
+        },
+        "artists": [
+          {
+            "name": "Michael Jackson",
+            "artist": {
+              "provider": "fake_music_a",
+              "kind": "artist",
+              "id": "art_mj"
+            }
+          }
+        ],
         "release_type": "album",
         "edition_label": "Deluxe",
         "year": 2014,
@@ -234,10 +446,28 @@
       "total_discs": 1,
       "alternate_editions": [
         {
-          "ref": { "provider": "fake_music_a", "kind": "album", "id": "alb_xscape_std" },
+          "ref": {
+            "provider": "fake_music_a",
+            "kind": "album",
+            "id": "alb_xscape_std"
+          },
           "title": "XSCAPE",
-          "art": { "path": "/api/music/covers/cov_xscape", "role": "cover", "width": 1000, "height": 1000 },
-          "artists": [{ "name": "Michael Jackson", "artist": { "provider": "fake_music_a", "kind": "artist", "id": "art_mj" } }],
+          "art": {
+            "path": "/api/music/covers/cov_xscape",
+            "role": "cover",
+            "width": 1000,
+            "height": 1000
+          },
+          "artists": [
+            {
+              "name": "Michael Jackson",
+              "artist": {
+                "provider": "fake_music_a",
+                "kind": "artist",
+                "id": "art_mj"
+              }
+            }
+          ],
           "release_type": "album",
           "edition_label": "Standard",
           "year": 2014,
@@ -251,16 +481,39 @@
             "disc_number": 1,
             "track_number": 2,
             "song": {
-              "ref": { "provider": "fake_music_a", "kind": "song", "id": "song_chicago_2014" },
+              "ref": {
+                "provider": "fake_music_a",
+                "kind": "song",
+                "id": "song_chicago_2014"
+              },
               "title": "Chicago",
-              "art": { "path": "/api/music/covers/cov_xscape", "role": "cover", "width": 1000, "height": 1000 },
-              "artists": [{ "name": "Michael Jackson", "artist": { "provider": "fake_music_a", "kind": "artist", "id": "art_mj" } }],
+              "art": {
+                "path": "/api/music/covers/cov_xscape",
+                "role": "cover",
+                "width": 1000,
+                "height": 1000
+              },
+              "artists": [
+                {
+                  "name": "Michael Jackson",
+                  "artist": {
+                    "provider": "fake_music_a",
+                    "kind": "artist",
+                    "id": "art_mj"
+                  }
+                }
+              ],
               "featuring": [],
               "version_tag": null,
-              "album": { "provider": "fake_music_a", "kind": "album", "id": "alb_xscape_deluxe" },
+              "album": {
+                "provider": "fake_music_a",
+                "kind": "album",
+                "id": "alb_xscape_deluxe"
+              },
               "duration_ms": 245000,
               "explicit": false,
               "available": true,
+              "unavailable_reason": null,
               "can_stream": true,
               "can_save_offline": true,
               "can_export": false
@@ -270,16 +523,39 @@
             "disc_number": 1,
             "track_number": 10,
             "song": {
-              "ref": { "provider": "fake_music_a", "kind": "song", "id": "song_chicago_orig" },
+              "ref": {
+                "provider": "fake_music_a",
+                "kind": "song",
+                "id": "song_chicago_orig"
+              },
               "title": "Chicago",
-              "art": { "path": "/api/music/covers/cov_xscape", "role": "cover", "width": 1000, "height": 1000 },
-              "artists": [{ "name": "Michael Jackson", "artist": { "provider": "fake_music_a", "kind": "artist", "id": "art_mj" } }],
+              "art": {
+                "path": "/api/music/covers/cov_xscape",
+                "role": "cover",
+                "width": 1000,
+                "height": 1000
+              },
+              "artists": [
+                {
+                  "name": "Michael Jackson",
+                  "artist": {
+                    "provider": "fake_music_a",
+                    "kind": "artist",
+                    "id": "art_mj"
+                  }
+                }
+              ],
               "featuring": [],
               "version_tag": "Original Version",
-              "album": { "provider": "fake_music_a", "kind": "album", "id": "alb_xscape_deluxe" },
+              "album": {
+                "provider": "fake_music_a",
+                "kind": "album",
+                "id": "alb_xscape_deluxe"
+              },
               "duration_ms": 253000,
               "explicit": false,
               "available": true,
+              "unavailable_reason": null,
               "can_stream": true,
               "can_save_offline": true,
               "can_export": false
@@ -289,16 +565,48 @@
             "disc_number": 1,
             "track_number": 17,
             "song": {
-              "ref": { "provider": "fake_music_a", "kind": "song", "id": "song_lnfsg_duet" },
+              "ref": {
+                "provider": "fake_music_a",
+                "kind": "song",
+                "id": "song_lnfsg_duet"
+              },
               "title": "Love Never Felt So Good",
-              "art": { "path": "/api/music/covers/cov_xscape", "role": "cover", "width": 1000, "height": 1000 },
-              "artists": [{ "name": "Michael Jackson", "artist": { "provider": "fake_music_a", "kind": "artist", "id": "art_mj" } }],
-              "featuring": [{ "name": "Justin Timberlake", "artist": { "provider": "fake_music_a", "kind": "artist", "id": "art_jt" } }],
+              "art": {
+                "path": "/api/music/covers/cov_xscape",
+                "role": "cover",
+                "width": 1000,
+                "height": 1000
+              },
+              "artists": [
+                {
+                  "name": "Michael Jackson",
+                  "artist": {
+                    "provider": "fake_music_a",
+                    "kind": "artist",
+                    "id": "art_mj"
+                  }
+                }
+              ],
+              "featuring": [
+                {
+                  "name": "Justin Timberlake",
+                  "artist": {
+                    "provider": "fake_music_a",
+                    "kind": "artist",
+                    "id": "art_jt"
+                  }
+                }
+              ],
               "version_tag": null,
-              "album": { "provider": "fake_music_a", "kind": "album", "id": "alb_xscape_deluxe" },
+              "album": {
+                "provider": "fake_music_a",
+                "kind": "album",
+                "id": "alb_xscape_deluxe"
+              },
               "duration_ms": 246000,
               "explicit": false,
               "available": true,
+              "unavailable_reason": null,
               "can_stream": true,
               "can_save_offline": true,
               "can_export": false
@@ -317,7 +625,11 @@
     "schema_version": 1,
     "data": {
       "playlist": {
-        "ref": { "provider": "fake_music_a", "kind": "playlist", "id": "pl_dups_01" },
+        "ref": {
+          "provider": "fake_music_a",
+          "kind": "playlist",
+          "id": "pl_dups_01"
+        },
         "title": "Repeats & Positions",
         "art": null,
         "owner_name": "Curator",
@@ -330,16 +642,26 @@
             "entry_id": "ent_pos_1",
             "position": 1,
             "song": {
-              "ref": { "provider": "fake_music_a", "kind": "song", "id": "song_chicago_2014" },
+              "ref": {
+                "provider": "fake_music_a",
+                "kind": "song",
+                "id": "song_chicago_2014"
+              },
               "title": "Chicago",
               "art": null,
-              "artists": [{ "name": "Michael Jackson", "artist": null }],
+              "artists": [
+                {
+                  "name": "Michael Jackson",
+                  "artist": null
+                }
+              ],
               "featuring": [],
               "version_tag": null,
               "album": null,
               "duration_ms": 245000,
               "explicit": false,
               "available": true,
+              "unavailable_reason": null,
               "can_stream": true,
               "can_save_offline": true,
               "can_export": false
@@ -349,16 +671,26 @@
             "entry_id": "ent_pos_3",
             "position": 3,
             "song": {
-              "ref": { "provider": "fake_music_a", "kind": "song", "id": "song_chicago_2014" },
+              "ref": {
+                "provider": "fake_music_a",
+                "kind": "song",
+                "id": "song_chicago_2014"
+              },
               "title": "Chicago",
               "art": null,
-              "artists": [{ "name": "Michael Jackson", "artist": null }],
+              "artists": [
+                {
+                  "name": "Michael Jackson",
+                  "artist": null
+                }
+              ],
               "featuring": [],
               "version_tag": null,
               "album": null,
               "duration_ms": 245000,
               "explicit": false,
               "available": true,
+              "unavailable_reason": null,
               "can_stream": true,
               "can_save_offline": true,
               "can_export": false
@@ -370,7 +702,11 @@
     },
     "partial": true,
     "issues": [
-      { "section": "playlist", "code": "catalog_mixed_collection_filtered", "retryable": false }
+      {
+        "section": "playlist",
+        "code": "catalog_mixed_collection_filtered",
+        "retryable": false
+      }
     ],
     "fetched_at": "2026-12-02T12:00:00Z",
     "freshness": "fresh"
@@ -379,9 +715,18 @@
     "schema_version": 1,
     "data": {
       "show": {
-        "ref": { "provider": "fake_podcast_b", "kind": "podcast", "id": "pod_audio_craft" },
+        "ref": {
+          "provider": "fake_podcast_b",
+          "kind": "podcast",
+          "id": "pod_audio_craft"
+        },
         "title": "Audio Craft",
-        "art": { "path": "/api/music/catalog/v1/fake_podcast_b/art/pod_cover_1", "role": "cover", "width": 800, "height": 800 },
+        "art": {
+          "path": "/api/music/catalog/v1/fake_podcast_b/art/pod_cover_1",
+          "role": "cover",
+          "width": 800,
+          "height": 800
+        },
         "publisher": "Sound Lab",
         "description": "Deep dives into studio engineering.",
         "category": "Music",
@@ -390,17 +735,31 @@
       "episodes": {
         "items": [
           {
-            "ref": { "provider": "fake_podcast_b", "kind": "episode", "id": "ep_001" },
+            "ref": {
+              "provider": "fake_podcast_b",
+              "kind": "episode",
+              "id": "ep_001"
+            },
             "title": "Mastering Dynamics",
             "art": null,
-            "podcast": { "provider": "fake_podcast_b", "kind": "podcast", "id": "pod_audio_craft" },
+            "podcast": {
+              "provider": "fake_podcast_b",
+              "kind": "podcast",
+              "id": "pod_audio_craft"
+            },
             "published_at": "2026-11-15T10:00:00Z",
             "duration_ms": 1820000,
             "description": "LUFS and true peak explained.",
             "explicit": null,
             "chapters": [
-              { "start_ms": 0, "title": "Intro" },
-              { "start_ms": 300000, "title": "EBUR128 Loudness" }
+              {
+                "start_ms": 0,
+                "title": "Intro"
+              },
+              {
+                "start_ms": 300000,
+                "title": "EBUR128 Loudness"
+              }
             ],
             "can_stream": true,
             "can_save_offline": true
@@ -419,16 +778,26 @@
     "data": {
       "items": [
         {
-          "ref": { "provider": "fake_music_a", "kind": "song", "id": "song_chicago_orig" },
+          "ref": {
+            "provider": "fake_music_a",
+            "kind": "song",
+            "id": "song_chicago_orig"
+          },
           "title": "Chicago",
           "art": null,
-          "artists": [{ "name": "Michael Jackson", "artist": null }],
+          "artists": [
+            {
+              "name": "Michael Jackson",
+              "artist": null
+            }
+          ],
           "featuring": [],
           "version_tag": "Original Version",
           "album": null,
           "duration_ms": 253000,
           "explicit": false,
           "available": true,
+          "unavailable_reason": null,
           "can_stream": true,
           "can_save_offline": true,
           "can_export": false

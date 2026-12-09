@@ -33,12 +33,45 @@ export function clearPreResolvedMediaCache(): void {
   preResolvedCache.clear();
 }
 
-export function getCachedPreResolvedAccess(entry: MusicQueueEntry): MediaAccess | null {
+export function invalidatePreResolvedAccess(id: string): void {
+  const needle = (id || '').trim();
+  if (!needle) return;
+  const encoded = encodeURIComponent(needle);
+  for (const [key, hit] of Array.from(preResolvedCache.entries())) {
+    const streamPath = hit.access.stream_path || '';
+    if (
+      key === needle ||
+      key.endsWith(`:${needle}`) ||
+      streamPath.includes(needle) ||
+      streamPath.includes(encoded)
+    ) {
+      preResolvedCache.delete(key);
+    }
+  }
+}
+
+export function getCachedPreResolvedAccess(
+  entry: MusicQueueEntry,
+  currentExternalId?: string | null,
+): MediaAccess | null {
   const key = entryCacheKey(entry);
   if (!key) return null;
   const hit = preResolvedCache.get(key);
   if (!hit) return null;
   if (Date.now() - hit.resolvedAt > PRE_RESOLVE_TTL_MS) {
+    preResolvedCache.delete(key);
+    return null;
+  }
+  const expectedExternalId =
+    (currentExternalId && currentExternalId.trim()) ||
+    (entry.ref && entry.ref.provider !== 'device' ? entry.ref.id : null);
+  const streamPath = hit.access.stream_path;
+  if (
+    expectedExternalId &&
+    streamPath &&
+    !streamPath.includes(expectedExternalId) &&
+    !streamPath.includes(encodeURIComponent(expectedExternalId))
+  ) {
     preResolvedCache.delete(key);
     return null;
   }

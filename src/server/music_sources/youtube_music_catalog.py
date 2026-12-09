@@ -938,7 +938,27 @@ class YoutubeMusicCatalogProvider:
             issues=detail.issues,
         )
 
-    async def album(self, ctx: Ctx, id: str, page: PageSpec) -> Result[AlbumDetail]:
+    async def album(
+        self,
+        ctx: Ctx,
+        id: str,
+        page: PageSpec,
+        *,
+        refresh: bool = False,
+    ) -> Result[AlbumDetail]:
+        remote_id = id[len("catalog:youtube_music:"):] if id.startswith("catalog:youtube_music:") else id
+        if refresh:
+            if self._live_remote_enabled() and (remote_id.startswith("MPREb_") or remote_id.startswith("OLAK5uy_")):
+                try:
+                    remote_alb = await fetch_innertube_album(
+                        ctx, remote_id, page.limit, self._register_art_obj, self._remember_artist
+                    )
+                    if remote_alb is not None:
+                        return Result[AlbumDetail](data=remote_alb)
+                except Exception as exc:
+                    raise CatalogProviderUnavailableError("catalog_provider_unavailable") from exc
+            raise CatalogNotFoundError("catalog_not_found")
+
         lib = self._library_factory()
         rel = await run_in_threadpool(lib.get_release_edition, id)
         if rel is None:
@@ -947,10 +967,10 @@ class YoutubeMusicCatalogProvider:
             if local_rel_id:
                 rel = await run_in_threadpool(lib.get_release_edition, local_rel_id)
         if rel is None:
-            if self._live_remote_enabled() and (id.startswith("MPREb_") or id.startswith("OLAK5uy_")):
+            if self._live_remote_enabled() and (remote_id.startswith("MPREb_") or remote_id.startswith("OLAK5uy_")):
                 try:
                     remote_alb = await fetch_innertube_album(
-                        ctx, id, page.limit, self._register_art_obj, self._remember_artist
+                        ctx, remote_id, page.limit, self._register_art_obj, self._remember_artist
                     )
                     if remote_alb is not None:
                         return Result[AlbumDetail](data=remote_alb)
@@ -1079,7 +1099,7 @@ class YoutubeMusicCatalogProvider:
                     evidence=TrackEvidence(
                         item_id=vid,
                         has_artist_credit=bool(ch),
-                        video_type=row.get("video_type") or ("MUSIC_VIDEO_TYPE_ATV" if _VIDEO_ID_RE.fullmatch(vid) and ch else None),
+                        video_type=row.get("video_type"),
                         is_short=bool(row.get("is_short")),
                         is_user_video=bool(row.get("is_user_video")),
                         is_video_live=bool(row.get("is_video_live")),

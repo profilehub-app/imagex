@@ -40,6 +40,7 @@ from .music_metadata_models import (
     MusicCoverArt,
     MusicRecording,
     MusicReleaseEdition,
+    RecordingSourcePatchInput,
     ReleasePatchInput,
     SharedCatalogAlbumInput,
     TrackMetadataPatchInput,
@@ -689,10 +690,18 @@ def create_music_router(
                         result_file.seek(0)
                         content = result_file.read()
                     guard(request)
-                    return Response(content, media_type=_EXT_TO_MIME.get(exported.output_path.suffix, "application/octet-stream"), headers={
-                        **_HEADERS, "X-ImageX-Audio-SHA256": digest,
+                    device_headers = {
+                        **_HEADERS,
+                        "X-ImageX-Audio-SHA256": digest,
                         "X-ImageX-Audio-Telemetry": exported.telemetry.model_dump_json(),
-                    })
+                    }
+                    if exported.duration_ms is not None and exported.duration_ms > 0:
+                        device_headers["X-ImageX-Audio-Duration-Ms"] = str(int(exported.duration_ms))
+                    return Response(
+                        content,
+                        media_type=_EXT_TO_MIME.get(exported.output_path.suffix, "application/octet-stream"),
+                        headers=device_headers,
+                    )
                 with exported.output_path.open("rb") as result_file:
                     track = LocalMusicImport(library(), data / "blobs", ffprobe=ffprobe).import_audio(
                         exported.output_path.name, result_file
@@ -1370,6 +1379,23 @@ def create_music_router(
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         guard(request)
+        return JSONResponse(updated.model_dump(), headers=_HEADERS)
+
+    @router.patch("/metadata/recordings/{recording_id:path}/source")
+    def patch_recording_source(recording_id: str, payload: RecordingSourcePatchInput, request: Request):
+        library_sync_guard(request)
+        try:
+            updated = library().update_recording_source(
+                recording_id,
+                source_ref=payload.source_ref,
+                duration_ms=payload.duration_ms,
+                release_id=payload.release_id,
+            )
+        except KeyError:
+            raise HTTPException(404, "recording_not_found") from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        library_sync_guard(request)
         return JSONResponse(updated.model_dump(), headers=_HEADERS)
 
     @router.post("/metadata/release/{release_id:path}/cover")

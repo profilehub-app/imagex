@@ -31,6 +31,7 @@ import type { AudioTelemetry, QualityProfile } from '../types/musicLab';
 import { detectSupportedAudioCodecs, rememberMusicAccess } from './musicApi';
 import {
   clearMusicCatalogCache,
+  deleteCatalogSnapshotsByPrefix,
   isMusicCatalogCacheSafeModeLocked,
   readCatalogSnapshot,
   setMusicCatalogCacheSafeModeLocked,
@@ -48,6 +49,7 @@ export interface CatalogQueryOptions {
   signal?: AbortSignal;
   bypassCache?: boolean;
   allowPersistentSnapshot?: boolean;
+  refresh?: boolean;
 }
 
 export class MusicCatalogApiError extends Error {
@@ -155,23 +157,26 @@ async function catalogGet<T>(
   op: string,
   path: string,
   opts?: CatalogQueryOptions,
+  canonicalCacheKey?: string,
 ): Promise<Result<T>> {
   if (isMusicCatalogCacheSafeModeLocked()) {
     throw new MusicCatalogApiError(403, 'music_unclassified_in_safe_mode');
   }
   const startGen = sessionGeneration;
-  const cacheKey = `${op}|${path}`;
+  const cacheKey = canonicalCacheKey || `${op}|${path}`;
+  const inflightKey = `${op}|${path}`;
   const hasCursor = Boolean(opts?.cursor);
+  const bypass = Boolean(opts?.bypassCache || opts?.refresh);
 
-  if (!opts?.bypassCache) {
+  if (!bypass) {
     const cached = sessionRamCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return cached.value as Result<T>;
     }
   }
 
-  const existing = inflightRequests.get(cacheKey);
-  if (existing && !opts?.bypassCache && existing.signal === opts?.signal && !existing.signal?.aborted) {
+  const existing = inflightRequests.get(inflightKey);
+  if (existing && !bypass && existing.signal === opts?.signal && !existing.signal?.aborted) {
     return existing.promise as Promise<Result<T>>;
   }
 
@@ -210,7 +215,7 @@ async function catalogGet<T>(
         return data;
       }
       sessionRamCache.set(cacheKey, { value: data, expiresAt: Date.now() + sessionTtlMs(op) });
-      if (opts?.allowPersistentSnapshot !== false) {
+      if (opts?.allowPersistentSnapshot !== false || opts?.refresh) {
         void writeCatalogSnapshot(cacheKey, op, data, hasCursor);
       }
       return data;
@@ -230,13 +235,13 @@ async function catalogGet<T>(
       }
       throw err;
     } finally {
-      if (inflightRequests.get(cacheKey)?.promise === promise) {
-        inflightRequests.delete(cacheKey);
+      if (inflightRequests.get(inflightKey)?.promise === promise) {
+        inflightRequests.delete(inflightKey);
       }
     }
   })();
 
-  inflightRequests.set(cacheKey, { promise, signal: opts?.signal });
+  inflightRequests.set(inflightKey, { promise, signal: opts?.signal });
   return promise;
 }
 
@@ -326,15 +331,35 @@ export function getCatalogArtistSection(
   );
 }
 
+export async function invalidateCatalogAlbumCache(provider: string, albumId: string): Promise<void> {
+  const cleanId = (albumId || '').replace(/^catalog:[^:]+:/, '').trim();
+  const ids = Array.from(new Set([albumId, cleanId].filter(Boolean)));
+  for (const id of ids) {
+    const prefix = `album|/${encodeURIComponent(provider)}/albums/${encodeURIComponent(id)}`;
+    for (const key of Array.from(sessionRamCache.keys())) {
+      if (key === prefix || key.startsWith(`${prefix}?`)) {
+        sessionRamCache.delete(key);
+      }
+    }
+    await deleteCatalogSnapshotsByPrefix(prefix);
+  }
+}
+
 export function getCatalogAlbum(
   provider: string,
   albumId: string,
   opts?: CatalogQueryOptions,
 ): Promise<Result<AlbumDetail>> {
+  const basePath = `/${encodeURIComponent(provider)}/albums/${encodeURIComponent(albumId)}`;
+  const canonicalPath = `${basePath}${buildQuery(opts)}`;
+  const requestPath = opts?.refresh
+    ? `${basePath}${buildQuery(opts, { refresh: '1' })}`
+    : canonicalPath;
   return catalogGet<AlbumDetail>(
     'album',
-    `/${encodeURIComponent(provider)}/albums/${encodeURIComponent(albumId)}${buildQuery(opts)}`,
-    opts,
+    requestPath,
+    opts?.refresh ? { ...opts, bypassCache: true } : opts,
+    `album|${canonicalPath}`,
   );
 }
 

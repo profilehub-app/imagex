@@ -1497,6 +1497,182 @@ export async function getCoverBlob(coverKey: string): Promise<StoredCoverBlob | 
   };
 }
 
+export interface ReplaceOfflineTrackAudioInput {
+  recordingId: string;
+  releaseId?: string | null;
+  newExternalId: string;
+  provider?: string;
+  durationMs?: number | null;
+  audioBlob: StoredAudioBlob;
+  indexRecord: Omit<OfflineIndexRecord, 'cover_blob_key'> & { cover_blob_key?: string | null };
+  alias?: EntityAliasRecord | null;
+  fallbackRecording?: MusicRecording | null;
+}
+
+export interface ReplaceOfflineTrackAudioResult {
+  recording: MusicRecording;
+  release: MusicReleaseEdition | null;
+  offlineRecord: OfflineIndexRecord;
+  alias: EntityAliasRecord;
+  deletedOldBlobKey: string | null;
+}
+
+/**
+ * Atomically replace the offline audio blob and remote source_ref of a single track
+ * in ONE readwrite transaction over [recordings, releases, offline_index, audio_blobs, entity_aliases].
+ * Preserves recording_id (keeping likes, playlists, listening history, and sibling tracks)
+ * and existingIdx?.cover_blob_key; deletes oldBlobKey ONLY when no other offline_index entry references it.
+ */
+export async function replaceOfflineTrackAudio(
+  input: ReplaceOfflineTrackAudioInput,
+): Promise<ReplaceOfflineTrackAudioResult> {
+  const { recordingId, newExternalId, audioBlob } = input;
+  const audioBuffer = await audioBlob.blob.arrayBuffer();
+  const rawAudio: RawStoredAudioRecord = {
+    blob_key: audioBlob.blob_key,
+    data: audioBuffer,
+    mime_type: audioBlob.mime_type,
+    byte_size: audioBlob.byte_size,
+    sha256: audioBlob.sha256,
+  };
+
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(
+    [
+      STORE_NAMES.recordings,
+      STORE_NAMES.releases,
+      STORE_NAMES.offline_index,
+      STORE_NAMES.audio_blobs,
+      STORE_NAMES.entity_aliases,
+    ],
+    'readwrite',
+  );
+  const committed = txDone(tx);
+
+  try {
+    const recStore = tx.objectStore(STORE_NAMES.recordings);
+    const relStore = tx.objectStore(STORE_NAMES.releases);
+    const idxStore = tx.objectStore(STORE_NAMES.offline_index);
+    const blobStore = tx.objectStore(STORE_NAMES.audio_blobs);
+    const aliasStore = tx.objectStore(STORE_NAMES.entity_aliases);
+
+    const existingRec: MusicRecording | undefined = await reqToPromise(recStore.get(recordingId));
+    const existingIdx: OfflineIndexRecord | undefined = await reqToPromise(idxStore.get(recordingId));
+
+    const effectiveReleaseId = input.releaseId ?? existingIdx?.release_id ?? null;
+    const provider = input.provider ?? existingRec?.source_ref?.provider ?? 'youtube_music';
+    const preservedCoverBlobKey = existingIdx?.cover_blob_key ?? input.indexRecord.cover_blob_key ?? null;
+    const nextDurationMs =
+      typeof input.durationMs === 'number' && Number.isFinite(input.durationMs) && input.durationMs > 0
+        ? Math.round(input.durationMs)
+        : (existingRec?.duration_ms ?? input.fallbackRecording?.duration_ms ?? null);
+
+    const baseRec: MusicRecording = existingRec ?? input.fallbackRecording ?? {
+      recording_id: recordingId,
+      track_id: null,
+      title: recordingId,
+      version_tag: null,
+      recording_type: 'unknown',
+      track_artists: [],
+      featuring_artists: [],
+      duration_ms: nextDurationMs,
+      recording_year: null,
+      isrc: null,
+      source_ref: null,
+      manual_override_fields: [],
+    };
+
+    const updatedRecording: MusicRecording = {
+      ...baseRec,
+      recording_id: recordingId,
+      duration_ms: nextDurationMs,
+      source_ref: {
+        provider,
+        external_id: newExternalId,
+        source_url: baseRec.source_ref?.source_url ?? null,
+      },
+    };
+    recStore.put(updatedRecording);
+
+    let updatedRelease: MusicReleaseEdition | null = null;
+    if (effectiveReleaseId) {
+      const existingRel: MusicReleaseEdition | undefined = await reqToPromise(relStore.get(effectiveReleaseId));
+      if (existingRel && Array.isArray(existingRel.tracks)) {
+        updatedRelease = {
+          ...existingRel,
+          tracks: existingRel.tracks.map((tr) =>
+            tr.recording_id === recordingId
+              ? {
+                  ...tr,
+                  recording: tr.recording
+                    ? {
+                        ...tr.recording,
+                        recording_id: recordingId,
+                        duration_ms: nextDurationMs,
+                        source_ref: updatedRecording.source_ref,
+                      }
+                    : updatedRecording,
+                }
+              : tr,
+          ),
+        };
+        relStore.put(updatedRelease);
+      }
+    }
+
+    blobStore.put(rawAudio);
+
+    const nextOfflineRecord: OfflineIndexRecord = {
+      ...input.indexRecord,
+      recording_id: recordingId,
+      release_id: effectiveReleaseId,
+      blob_key: audioBlob.blob_key,
+      cover_blob_key: preservedCoverBlobKey,
+    };
+    idxStore.put(nextOfflineRecord);
+
+    const nextAlias: EntityAliasRecord = input.alias ?? {
+      ref_key: `${provider}:song:${newExternalId}`,
+      provider,
+      kind: 'song',
+      external_id: newExternalId,
+      local_id: recordingId,
+      updated_at: Date.now(),
+    };
+    aliasStore.put(nextAlias);
+
+    let deletedOldBlobKey: string | null = null;
+    const oldBlobKey = existingIdx?.blob_key;
+    if (oldBlobKey && oldBlobKey !== nextOfflineRecord.blob_key) {
+      const allOffline: OfflineIndexRecord[] = await reqToPromise(idxStore.getAll());
+      const stillReferenced = allOffline.some(
+        (item) => item.recording_id !== recordingId && item.blob_key === oldBlobKey,
+      );
+      if (!stillReferenced) {
+        blobStore.delete(oldBlobKey);
+        deletedOldBlobKey = oldBlobKey;
+      }
+    }
+
+    await committed;
+    return {
+      recording: updatedRecording,
+      release: updatedRelease,
+      offlineRecord: nextOfflineRecord,
+      alias: nextAlias,
+      deletedOldBlobKey,
+    };
+  } catch (error) {
+    try {
+      tx.abort();
+    } catch {
+      /* Transaction may already have aborted. */
+    }
+    await committed.catch(() => undefined);
+    throw error;
+  }
+}
+
 export async function removeOfflineTrack(recordingId: string): Promise<void> {
   const db = await openMusicOfflineDb();
   const tx = db.transaction([STORE_NAMES.offline_index, STORE_NAMES.audio_blobs], 'readwrite');

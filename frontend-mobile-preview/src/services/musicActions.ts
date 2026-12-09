@@ -82,7 +82,7 @@ export function getLikedSongIds(
     const externalId = rec?.source_ref?.external_id;
     if (externalId) ids.add(externalId);
     if (rec?.track_id) ids.add(rec.track_id);
-    if (id.startsWith('rec:')) {
+    if (!externalId && id.startsWith('rec:')) {
       const parts = id.split(':');
       if (parts.length >= 3) {
         const rawExt = parts.slice(2).join(':');
@@ -199,7 +199,7 @@ function sha256HexFallback(buffer: ArrayBuffer): string {
   return [h0, h1, h2, h3, h4, h5, h6, h7].map((n) => n.toString(16).padStart(8, '0')).join('');
 }
 
-async function computeSha256Hex(bytes: ArrayBuffer): Promise<string> {
+export async function computeSha256Hex(bytes: ArrayBuffer): Promise<string> {
   if (typeof crypto !== 'undefined' && crypto.subtle && typeof crypto.subtle.digest === 'function') {
     const hash = await crypto.subtle.digest('SHA-256', bytes);
     return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');

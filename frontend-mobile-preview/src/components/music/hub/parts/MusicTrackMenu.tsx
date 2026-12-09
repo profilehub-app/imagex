@@ -16,6 +16,7 @@ import {
   ListPlus,
   Play,
   Radio,
+  RefreshCw,
   Share2,
   Trash2,
   UserRound,
@@ -36,6 +37,7 @@ export interface MusicTrackMenuLabels {
   goToAlbum: string;
   startRadio: string;
   saveOffline: string;
+  replaceOffline?: string;
   removeOffline: string;
   exportFile: string;
   share: string;
@@ -54,6 +56,8 @@ export interface MusicTrackMenuProps {
   open: boolean;
   isLiked: boolean;
   isOffline: boolean;
+  canReplaceOffline?: boolean;
+  offlineOnly?: boolean;
   labels: MusicTrackMenuLabels;
   playlistActions?: MusicPlaylistTrackActions;
   onClose: () => void;
@@ -66,6 +70,7 @@ export interface MusicTrackMenuProps {
   onGoToAlbum?: (song: Song) => void;
   onStartRadio?: (song: Song) => void;
   onSaveOffline?: (song: Song) => void;
+  onReplaceOffline?: (song: Song) => void;
   onRemoveOffline?: (song: Song) => void;
   onExportFile?: (song: Song) => void;
   onShare?: (song: Song) => void;
@@ -76,6 +81,8 @@ export const MusicTrackMenu: React.FC<MusicTrackMenuProps> = ({
   open,
   isLiked,
   isOffline,
+  canReplaceOffline = false,
+  offlineOnly = false,
   labels,
   playlistActions,
   onClose,
@@ -88,6 +95,7 @@ export const MusicTrackMenu: React.FC<MusicTrackMenuProps> = ({
   onGoToAlbum,
   onStartRadio,
   onSaveOffline,
+  onReplaceOffline,
   onRemoveOffline,
   onExportFile,
   onShare,
@@ -180,14 +188,25 @@ export const MusicTrackMenu: React.FC<MusicTrackMenuProps> = ({
     });
   }
 
-  if (isOffline && onRemoveOffline) {
-    rows.push({
-      id: 'remove-offline',
-      label: labels.removeOffline,
-      icon: <Trash2 size={17} />,
-      onClick: () => run(onRemoveOffline),
-      danger: true,
-    });
+  if (isOffline) {
+    if (canReplaceOffline && onReplaceOffline) {
+      rows.push({
+        id: 'replace-offline',
+        label: labels.replaceOffline || 'Substituir áudio offline',
+        icon: <RefreshCw size={17} />,
+        onClick: () => run(onReplaceOffline),
+        disabled: offlineOnly,
+      });
+    }
+    if (onRemoveOffline) {
+      rows.push({
+        id: 'remove-offline',
+        label: labels.removeOffline,
+        icon: <Trash2 size={17} />,
+        onClick: () => run(onRemoveOffline),
+        danger: true,
+      });
+    }
   } else if (!isOffline && onSaveOffline && song.can_save_offline && song.available) {
     rows.push({
       id: 'save-offline',
@@ -263,7 +282,7 @@ export const MusicTrackMenu: React.FC<MusicTrackMenuProps> = ({
             role="menuitem"
             disabled={row.disabled}
             onClick={row.onClick}
-            className={`w-full min-h-[44px] px-3 rounded-xl flex items-center gap-3 text-sm font-medium text-left transition-colors disabled:opacity-45 ${
+            className={`w-full min-h-[48px] sm:min-h-[44px] px-3 rounded-xl flex items-center gap-3 text-sm font-medium text-left transition-colors disabled:opacity-45 ${
               row.danger
                 ? 'text-rose-400 hover:bg-rose-500/10'
                 : 'text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'

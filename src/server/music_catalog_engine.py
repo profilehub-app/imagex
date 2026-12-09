@@ -8,6 +8,7 @@ import asyncio
 from collections import OrderedDict
 from dataclasses import dataclass, field
 import hashlib
+import inspect
 import json
 import random
 import secrets
@@ -891,6 +892,7 @@ class MusicCatalogEngine:
         cursor: str | None,
         section: str,
         fetcher: Callable[[], Awaitable[Result[Any]]],
+        bypass_cache: bool = False,
     ) -> Result[Any]:
         self._assert_not_safe_mode()
         start_gen = self.cache.safety_generation
@@ -908,22 +910,25 @@ class MusicCatalogEngine:
         if cursor:
             key = f"{key}|c:{cursor}"
 
-        # Check fresh cache first
-        cached = self.cache.get_fresh(key)
-        if cached is not None:
-            self._assert_not_safe_mode()
-            return cached
+        if not bypass_cache:
+            # Check fresh cache first
+            cached = self.cache.get_fresh(key)
+            if cached is not None:
+                self._assert_not_safe_mode()
+                return cached
 
-        # Check definitive negative cache
-        neg_err = self.cache.get_negative(key)
-        if neg_err is not None:
-            raise neg_err
+            # Check definitive negative cache
+            neg_err = self.cache.get_negative(key)
+            if neg_err is not None:
+                raise neg_err
 
         # Check provider Retry-After suspension
         self._check_provider_suspension(provider_id)
 
+        inflight_key = f"{key}|refresh" if bypass_cache else key
+
         # Coalesce identical in-flight requests
-        existing_task = self._inflight.get(key)
+        existing_task = self._inflight.get(inflight_key)
         if existing_task is not None and not existing_task.done():
             result = await asyncio.shield(existing_task)
             self._assert_not_safe_mode()
@@ -987,12 +992,12 @@ class MusicCatalogEngine:
                 return res
 
         task = asyncio.create_task(_run())
-        self._inflight[key] = task
+        self._inflight[inflight_key] = task
         try:
             return await task
         except CatalogError as exc:
             # Stale fallback on transient upstream failure if public snapshot exists (<= 1h)
-            if exc.retryable and not self._safe_mode_check() and self.cache.safety_generation == start_gen:
+            if not bypass_cache and exc.retryable and not self._safe_mode_check() and self.cache.safety_generation == start_gen:
                 stale = self.cache.get_stale(key)
                 if stale is not None and isinstance(stale, Result):
                     issues = list(stale.issues) + [
@@ -1003,8 +1008,8 @@ class MusicCatalogEngine:
                     )
             raise
         finally:
-            if self._inflight.get(key) is task:
-                self._inflight.pop(key, None)
+            if self._inflight.get(inflight_key) is task:
+                self._inflight.pop(inflight_key, None)
 
     def _paginate_window(
         self,
@@ -1502,10 +1507,24 @@ class MusicCatalogEngine:
             fetcher=lambda: prov.artist_section(ctx, aid, section, page),
         )
 
-    async def album(self, provider_id: str, ctx: Ctx, id: str, page: PageSpec) -> Result[AlbumDetail]:
+    async def album(
+        self,
+        provider_id: str,
+        ctx: Ctx,
+        id: str,
+        page: PageSpec,
+        *,
+        refresh: bool = False,
+    ) -> Result[AlbumDetail]:
         prov = self.registry.get(provider_id)
         self._assert_operation(prov.descriptor, "album")
         aid = validate_opaque_id(id)
+
+        def _call_album() -> Awaitable[Result[AlbumDetail]]:
+            if refresh and "refresh" in inspect.signature(prov.album).parameters:
+                return prov.album(ctx, aid, page, refresh=True)  # type: ignore[call-arg]
+            return prov.album(ctx, aid, page)
+
         return await self._execute_cached(
             provider_id=prov.descriptor.provider,
             ctx=ctx,
@@ -1515,7 +1534,8 @@ class MusicCatalogEngine:
             limit=page.limit,
             cursor=page.cursor,
             section="album",
-            fetcher=lambda: prov.album(ctx, aid, page),
+            fetcher=_call_album,
+            bypass_cache=refresh,
         )
 
     async def song(self, provider_id: str, ctx: Ctx, id: str) -> Result[Song]:

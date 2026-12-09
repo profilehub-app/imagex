@@ -183,6 +183,29 @@ export async function writeCatalogSnapshot<T>(
   }
 }
 
+export async function deleteCatalogSnapshotsByPrefix(prefix: string): Promise<void> {
+  if (!prefix) return;
+  for (const key of Array.from(memoryFallback.keys())) {
+    if (key === prefix || key.startsWith(`${prefix}?`) || key.startsWith(prefix)) {
+      memoryFallback.delete(key);
+    }
+  }
+  try {
+    const db = await openCacheDb();
+    const tx = db.transaction(MUSIC_CATALOG_CACHE_STORE, 'readwrite');
+    const store = tx.objectStore(MUSIC_CATALOG_CACHE_STORE);
+    const keys = await reqPromise(store.getAllKeys());
+    for (const k of keys) {
+      if (typeof k === 'string' && (k === prefix || k.startsWith(`${prefix}?`) || k.startsWith(prefix))) {
+        store.delete(k);
+      }
+    }
+    await txPromise(tx);
+  } catch {
+    // Best-effort delete when IDB is unavailable
+  }
+}
+
 export async function clearMusicCatalogCache(): Promise<void> {
   memoryFallback.clear();
   try {

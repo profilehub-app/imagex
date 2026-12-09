@@ -121,3 +121,155 @@ def test_cover_recovery_checks_redirect_destination_before_fetch(tmp_path, monke
     assert result.status_code == (200 if approved_redirect else 404)
     assert requests == ([source, "https://coverartarchive.org/asset"] if approved_redirect else [source])
     assert (tmp_path / "covers" / cover_id).is_file() == approved_redirect
+
+
+def test_update_recording_source_and_patch_endpoint(tmp_path):
+    from src.server.music_metadata_models import (
+        MusicRecording,
+        MusicReleaseEdition,
+        MusicReleaseTrack,
+        MusicSourceRef,
+    )
+
+    state = {"locked": False}
+    app = FastAPI()
+    app.include_router(create_music_router(tmp_path, None, lambda: state["locked"]))
+    lib = MusicLibrary(tmp_path / "catalogue.sqlite3")
+    lib.upsert_release_edition(
+        MusicReleaseEdition(
+            release_id="catalog:youtube_music:MPREb_invincible",
+            album_title="Invincible",
+            album_artist="Michael Jackson",
+            tracks=[
+                MusicReleaseTrack(
+                    release_id="catalog:youtube_music:MPREb_invincible",
+                    recording_id="rec:youtube_music:1-7ABIM2qdU",
+                    disc_number=1,
+                    track_number=1,
+                    recording=MusicRecording(
+                        recording_id="rec:youtube_music:1-7ABIM2qdU",
+                        title="You Rock My World",
+                        track_artists=["Michael Jackson"],
+                        duration_ms=812_000,
+                        source_ref=MusicSourceRef(provider="youtube_music", external_id="1-7ABIM2qdU"),
+                    ),
+                )
+            ],
+        )
+    )
+
+    with lib._transaction(write=False) as db:
+        before_updated_at = db.execute(
+            "SELECT updated_at FROM releases WHERE release_id = ?",
+            ("catalog:youtube_music:MPREb_invincible",),
+        ).fetchone()["updated_at"]
+
+    client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 51000))
+    headers = {"Origin": "http://127.0.0.1"}
+
+    # Extra unknown field is rejected (extra="forbid")
+    bad = client.patch(
+        "/api/music/metadata/recordings/rec:youtube_music:1-7ABIM2qdU/source",
+        headers=headers,
+        json={
+            "source_ref": {"provider": "youtube_music", "external_id": "AtvYrMW1234"},
+            "unexpected_field": True,
+        },
+    )
+    assert bad.status_code == 422
+
+    # Unknown recording returns 404
+    missing = client.patch(
+        "/api/music/metadata/recordings/rec_does_not_exist/source",
+        headers=headers,
+        json={"source_ref": {"provider": "youtube_music", "external_id": "AtvYrMW1234"}},
+    )
+    assert missing.status_code == 404
+
+    # Valid patch updates source_ref, duration_ms, and release updated_at
+    ok = client.patch(
+        "/api/music/metadata/recordings/rec:youtube_music:1-7ABIM2qdU/source",
+        headers=headers,
+        json={
+            "source_ref": {"provider": "youtube_music", "external_id": "AtvYrMW1234"},
+            "duration_ms": 339_000,
+            "release_id": "catalog:youtube_music:MPREb_invincible",
+        },
+    )
+    assert ok.status_code == 200, ok.text
+    body = ok.json()
+    assert body["recording_id"] == "rec:youtube_music:1-7ABIM2qdU"
+    assert body["title"] == "You Rock My World"
+    assert body["duration_ms"] == 339_000
+    assert body["source_ref"]["external_id"] == "AtvYrMW1234"
+
+    with lib._transaction(write=False) as db:
+        after_updated_at = db.execute(
+            "SELECT updated_at FROM releases WHERE release_id = ?",
+            ("catalog:youtube_music:MPREb_invincible",),
+        ).fetchone()["updated_at"]
+    assert after_updated_at >= before_updated_at
+
+    # Safe Mode blocks the PATCH endpoint via guard(request)
+    state["locked"] = True
+    locked_res = client.patch(
+        "/api/music/metadata/recordings/rec:youtube_music:1-7ABIM2qdU/source",
+        headers=headers,
+        json={"duration_ms": 340_000},
+    )
+    assert locked_res.status_code == 403
+
+
+def test_device_only_emits_duration_header_without_altering_telemetry(tmp_path, monkeypatch):
+    from src.server import music_router as mr
+    from src.server.music_sources.offline import ExportResult
+    from src.server.music_sources.telemetry import AudioStreamMetrics, AudioTelemetry
+
+    def fake_youtube_audio(video_id, staging, **_kwargs):
+        src = staging / f"{video_id}.m4a"
+        src.write_bytes(b"fake-audio-bytes")
+        return src, {"title": "You Rock My World"}, "You Rock My World"
+
+    def fake_export_audio(source, output_dir, **kwargs):
+        out = output_dir / "offline.m4a"
+        out.write_bytes(b"exported-m4a-bytes")
+        metrics = AudioStreamMetrics(
+            container="m4a",
+            codec="aac",
+            bitrate_kbps=128,
+            sample_rate_hz=44100,
+            channels=2,
+            bitrate_mode="cbr",
+        )
+        telemetry = AudioTelemetry(
+            quality_profile="source_original",
+            processing_mode="stream_copy",
+            source=metrics,
+            saved_file=metrics,
+        )
+        return ExportResult(output_path=out, telemetry=telemetry, duration_ms=339_000)
+
+    monkeypatch.setattr(mr, "export_audio", fake_export_audio)
+
+    app = FastAPI()
+    app.include_router(
+        create_music_router(
+            tmp_path,
+            Path("/usr/bin/ffprobe"),
+            lambda: False,
+            ffmpeg_path=lambda: Path("/usr/bin/ffmpeg"),
+            youtube_audio=fake_youtube_audio,
+        )
+    )
+    client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 51000))
+    resp = client.post(
+        "/api/music/catalog/v1/youtube_music/songs/AtvYrMW1234/offline",
+        headers={"Origin": "http://127.0.0.1"},
+        json={"quality": "source_original", "device_only": True},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.headers.get("x-imagex-audio-duration-ms") == "339000"
+    assert resp.headers.get("x-imagex-audio-sha256")
+    # AudioTelemetry schema (extra="forbid") remains completely intact
+    parsed_telemetry = AudioTelemetry.model_validate_json(resp.headers["x-imagex-audio-telemetry"])
+    assert parsed_telemetry.processing_mode == "stream_copy"
