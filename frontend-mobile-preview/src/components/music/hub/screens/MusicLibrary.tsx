@@ -144,8 +144,14 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
       }),
       rel?.cover_art ?? undefined,
     );
+    const ytId =
+      rec.source_ref && ['youtube', 'youtube_music'].includes(rec.source_ref.provider) && rec.source_ref.external_id
+        ? rec.source_ref.external_id
+        : null;
     return {
-      ref: { provider: 'device', kind: 'song', id: rec.recording_id },
+      ref: ytId
+        ? { provider: 'youtube_music', kind: 'song', id: ytId }
+        : { provider: 'device', kind: 'song', id: rec.recording_id },
       title: rec.title,
       art,
       artists: (rec.track_artists.length ? rec.track_artists : ['Unknown Artist']).map((name) => ({
@@ -159,22 +165,24 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
       explicit: null,
       available: true,
       can_stream: true,
-      can_save_offline: !off,
+      can_save_offline: Boolean((ytId || rec.track_id) && !off),
       can_export: Boolean(rec.track_id),
     };
   };
 
-  const likedSongs = useMemo(() => {
+  const likedRows = useMemo(() => {
     return Object.values(likedTracks)
       .sort((a, b) => b.liked_at - a.liked_at)
-      .map((l) => makeSong(l.recording_id))
-      .filter((s): s is Song => {
-        if (!s) return false;
-        if (activeOrigin === 'offline' && !offlineIndex[s.ref.id]) return false;
+      .map((l) => ({ recordingId: l.recording_id, song: makeSong(l.recording_id) }))
+      .filter((item): item is { recordingId: string; song: Song } => {
+        if (!item.song) return false;
+        if (activeOrigin === 'offline' && !offlineIndex[item.recordingId]) return false;
         if (!q) return true;
-        return `${s.title} ${s.artists.map((a) => a.name).join(' ')}`.toLowerCase().includes(q);
+        return `${item.song.title} ${item.song.artists.map((a) => a.name).join(' ')}`.toLowerCase().includes(q);
       });
   }, [likedTracks, recordings, offlineIndex, releases, savedAlbums, listeningHistory, activeOrigin, q]);
+
+  const likedSongs = useMemo(() => likedRows.map((r) => r.song), [likedRows]);
 
   const offlineSongs = useMemo(() => {
     return Object.values(offlineIndex)
@@ -451,11 +459,11 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
               />
             </div>
             <div className="space-y-1">
-              {likedSongs.map((song) => {
-                const selected = selectedRecIds.has(song.ref.id);
+              {likedRows.map(({ recordingId, song }) => {
+                const selected = selectedRecIds.has(recordingId);
                 return (
                   <MusicTrackSwipeRow
-                    key={song.ref.id}
+                    key={recordingId}
                     disabled={batchMode}
                     leftActionKind="remove"
                     onSwipeLeft={() => {
@@ -464,7 +472,7 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
                     }}
                   >
                     <div
-                      onClick={() => (batchMode ? toggleSelectRec(song.ref.id) : onPlaySong(song, likedSongs))}
+                      onClick={() => (batchMode ? toggleSelectRec(recordingId) : onPlaySong(song, likedSongs))}
                       className={`flex items-center gap-3 p-2.5 rounded-xl cursor-pointer transition-colors ${
                         selected
                           ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.18))] border border-[var(--tl-accent-border,rgba(56,189,248,0.45))]'
@@ -475,7 +483,7 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
                         <input
                           type="checkbox"
                           checked={selected}
-                          onChange={() => toggleSelectRec(song.ref.id)}
+                          onChange={() => toggleSelectRec(recordingId)}
                           onClick={(e) => e.stopPropagation()}
                           className="h-4 w-4 accent-[var(--tl-accent,#38bdf8)]"
                         />
@@ -951,8 +959,8 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
           dragHandle: t.sheet.dragHandle,
         }}
         onClose={() => setNewPlaylistOpen(false)}
-        onSave={async ({ name, description }) => {
-          const created = await createPlaylist(name, description);
+        onSave={async ({ name, description, folderId }) => {
+          const created = await createPlaylist(name, description, null, folderId);
           onNavigate({ screen: 'playlist', scope: 'device', id: created.playlist_id });
         }}
       />

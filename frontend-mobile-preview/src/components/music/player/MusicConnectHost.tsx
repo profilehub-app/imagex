@@ -14,6 +14,7 @@ import { useContentSafetyStore } from '../../../store/useContentSafetyStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
 import { navigateMusicRoute } from '../../../services/musicNavigation';
 import { musicConnectClient } from '../../../services/musicDeviceHandoff';
+import { musicLibrarySync } from '../../../services/musicLibrarySync';
 import { MusicDevicePicker } from './MusicDevicePicker';
 
 export interface MusicConnectHostProps {
@@ -32,11 +33,16 @@ export const MusicConnectHost: React.FC<MusicConnectHostProps> = ({ localOnly = 
   useEffect(() => {
     if (safeModeEnabled || localOnly || offlineModeManual) {
       musicConnectClient.stop();
+      musicLibrarySync.stop();
       setDevicesOpen(false);
       return;
     }
     musicConnectClient.start();
-    return () => musicConnectClient.stop();
+    musicLibrarySync.start();
+    return () => {
+      musicConnectClient.stop();
+      musicLibrarySync.stop();
+    };
   }, [safeModeEnabled, localOnly, offlineModeManual]);
 
   useEffect(() => {

@@ -28,7 +28,7 @@ def test_sqlite_v5_tables_created(tmp_path: Path) -> None:
         for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
     }
     con.close()
-    assert version == CURRENT_SCHEMA_VERSION == 5
+    assert version == CURRENT_SCHEMA_VERSION and CURRENT_SCHEMA_VERSION >= 5
     for tbl in (
         "playlist_revisions",
         "playlist_collaborators",

@@ -876,6 +876,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
           open={editOpen}
           playlist={localPlaylist}
           folders={playlistFolders}
+          initialFolderId={localPlaylist.folder_id ?? null}
           labels={{
             ...lt,
             cancel: dt.cancel,
@@ -883,8 +884,8 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
             dragHandle: t.sheet.dragHandle,
           }}
           onClose={() => setEditOpen(false)}
-          onSave={async ({ name, description }) => {
-            await renamePlaylist(localPlaylist.playlist_id, name, description);
+          onSave={async ({ name, description, folderId }) => {
+            await renamePlaylist(localPlaylist.playlist_id, name, description, folderId);
           }}
           onDelete={async (id) => {
             await deletePlaylist(id);

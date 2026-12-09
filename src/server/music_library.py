@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import sqlite3
 from time import time
+from typing import Any
 from uuid import uuid4
 
 from .music_metadata_models import (
@@ -30,7 +31,7 @@ _SOURCE_IDS = {
     "youtube": re.compile(r"[A-Za-z0-9_-]{11}"),
 }
 _APPLICATION_ID = 0x49584D55  # IXMU
-CURRENT_SCHEMA_VERSION = 5
+CURRENT_SCHEMA_VERSION = 7
 _TEXT_FIELDS = ("title", "artist", "album", "album_artist", "genre", "release_date")
 _V2_FIELDS = ("album_artist", "genre", "release_date", "lyrics")
 _METADATA = ("title", "artist", "album", "disc_number", "track_number", "duration_ms", *_V2_FIELDS)
@@ -222,6 +223,48 @@ CREATE TABLE IF NOT EXISTS playlist_activity_log (
 CREATE INDEX IF NOT EXISTS idx_playlist_activity_pl ON playlist_activity_log(playlist_id, id DESC);
 """
 
+_V6_SCHEMA = """
+CREATE TABLE IF NOT EXISTS library_sync_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+INSERT OR IGNORE INTO library_sync_meta (key, value) VALUES ('revision', '0');
+CREATE TABLE IF NOT EXISTS library_sync_entities (
+  entity_type TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  payload_json TEXT,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  revision INTEGER NOT NULL,
+  updated_by TEXT,
+  updated_at REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (entity_type, entity_id)
+);
+CREATE INDEX IF NOT EXISTS idx_library_sync_entities_revision
+  ON library_sync_entities(revision);
+"""
+
+_V7_SCHEMA = """
+CREATE TABLE IF NOT EXISTS library_sync_conflicts (
+  conflict_id TEXT PRIMARY KEY,
+  entity_type TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  server_revision INTEGER NOT NULL,
+  base_revision INTEGER NOT NULL,
+  server_payload_json TEXT,
+  server_deleted INTEGER NOT NULL DEFAULT 0,
+  client_payload_json TEXT,
+  client_deleted INTEGER NOT NULL DEFAULT 0,
+  client_device_id TEXT,
+  reason TEXT NOT NULL DEFAULT 'concurrent_update',
+  resolved INTEGER NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_library_sync_conflicts_open
+  ON library_sync_conflicts(resolved, created_at DESC);
+"""
+
+
+
 
 def _metadata(values: dict, *, partial: bool = False) -> dict:
     if set(values) - set(_METADATA):
@@ -329,6 +372,18 @@ class MusicLibrary:
                         db.execute(statement)
                 version = 5
                 db.execute("PRAGMA user_version = 5")
+            if version == 5:
+                for statement in _V6_SCHEMA.strip().split(";"):
+                    if statement.strip():
+                        db.execute(statement)
+                version = 6
+                db.execute("PRAGMA user_version = 6")
+            if version == 6:
+                for statement in _V7_SCHEMA.strip().split(";"):
+                    if statement.strip():
+                        db.execute(statement)
+                version = 7
+                db.execute("PRAGMA user_version = 7")
             elif version != CURRENT_SCHEMA_VERSION:
                 raise ValueError(f"Unsupported music library schema: {version}")
 
@@ -1226,3 +1281,529 @@ class MusicLibrary:
                         if len(episodes) >= limit:
                             break
         return podcasts, episodes
+
+    # ---- Frente B: Shared LAN Library Sync (v6, server-monotonic revision) ----
+
+    def get_library_sync_revision(self) -> int:
+        with self._transaction(write=False) as db:
+            row = db.execute(
+                "SELECT value FROM library_sync_meta WHERE key = 'revision'"
+            ).fetchone()
+            return int(row["value"]) if row else 0
+
+    def get_library_sync_delta(self, since_revision: int = 0) -> dict[str, Any]:
+        since = max(0, int(since_revision))
+        with self._transaction(write=False) as db:
+            row = db.execute(
+                "SELECT value FROM library_sync_meta WHERE key = 'revision'"
+            ).fetchone()
+            current_rev = int(row["value"]) if row else 0
+            full = since == 0 or since > current_rev
+            if full:
+                rows = db.execute(
+                    """SELECT entity_type, entity_id, payload_json, deleted, revision, updated_by, updated_at
+                       FROM library_sync_entities
+                       ORDER BY revision ASC"""
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    """SELECT entity_type, entity_id, payload_json, deleted, revision, updated_by, updated_at
+                       FROM library_sync_entities
+                       WHERE revision > ?
+                       ORDER BY revision ASC""",
+                    (since,),
+                ).fetchall()
+
+        entities = []
+        for r in rows:
+            payload = None
+            if r["payload_json"] is not None:
+                try:
+                    payload = json.loads(r["payload_json"])
+                except Exception:
+                    payload = None
+            entities.append(
+                {
+                    "entity_type": r["entity_type"],
+                    "entity_id": r["entity_id"],
+                    "payload": payload,
+                    "deleted": bool(r["deleted"]),
+                    "revision": int(r["revision"]),
+                    "updated_by": r["updated_by"],
+                    "updated_at": float(r["updated_at"]),
+                }
+            )
+        return {
+            "revision": current_rev,
+            "full": full,
+            "entities": entities,
+        }
+
+    @staticmethod
+    def _merge_playlist_payloads(
+        server_payload: dict[str, Any],
+        client_payload: dict[str, Any],
+    ) -> tuple[dict[str, Any], bool]:
+        """OR-Set merge playlist entries: preserves concurrent additions AND explicit removals.
+
+        Entries whose `entry_id` appears in either side's `removed_entry_ids` stay removed
+        instead of resurrecting when another device concurrently adds a different track.
+        Returns `(merged_payload, has_metadata_conflict)`.
+        """
+        server_entries = list(server_payload.get("entries") or [])
+        client_entries = list(client_payload.get("entries") or [])
+
+        removed_ordered: list[str] = []
+        removed_set: set[str] = set()
+        for raw_list in (
+            server_payload.get("removed_entry_ids") or [],
+            client_payload.get("removed_entry_ids") or [],
+        ):
+            if not isinstance(raw_list, list):
+                continue
+            for raw_id in raw_list:
+                rid = str(raw_id or "").strip()
+                if rid and rid not in removed_set:
+                    removed_set.add(rid)
+                    removed_ordered.append(rid)
+        if len(removed_ordered) > 500:
+            removed_ordered = removed_ordered[-500:]
+            removed_set = set(removed_ordered)
+
+        seen_entry_ids: set[str] = set()
+        merged_entries: list[dict[str, Any]] = []
+        for ent in server_entries:
+            if not isinstance(ent, dict):
+                continue
+            eid = str(ent.get("entry_id") or "")
+            if eid and eid in removed_set:
+                continue
+            if eid:
+                seen_entry_ids.add(eid)
+            merged_entries.append(dict(ent))
+
+        for ent in client_entries:
+            if not isinstance(ent, dict):
+                continue
+            eid = str(ent.get("entry_id") or "")
+            if eid and (eid in removed_set or eid in seen_entry_ids):
+                continue
+            if eid:
+                seen_entry_ids.add(eid)
+            merged_entries.append(dict(ent))
+
+        for idx, ent in enumerate(merged_entries, start=1):
+            ent["playlist_position"] = idx
+
+        merged = dict(server_payload)
+        merged["entries"] = merged_entries
+        if removed_ordered:
+            merged["removed_entry_ids"] = removed_ordered
+        else:
+            merged.pop("removed_entry_ids", None)
+        merged["updated_at"] = max(
+            float(server_payload.get("updated_at") or 0),
+            float(client_payload.get("updated_at") or 0),
+            time() * 1000.0,
+        )
+
+        # Check scalar metadata fields for true incompatible edits
+        metadata_conflict = False
+        for field in ("name", "description", "cover_url", "folder_id"):
+            sv = server_payload.get(field)
+            cv = client_payload.get(field)
+            sv_norm = "" if sv is None else str(sv).strip()
+            cv_norm = "" if cv is None else str(cv).strip()
+            if sv_norm == cv_norm:
+                continue
+            if not sv_norm and cv_norm:
+                merged[field] = cv
+            elif sv_norm and cv_norm:
+                metadata_conflict = True
+
+        return merged, metadata_conflict
+
+    def apply_library_sync_mutations(
+        self,
+        mutations: list[dict[str, Any]],
+        *,
+        device_id: str | None = None,
+        base_revision: int = 0,
+    ) -> dict[str, Any]:
+        now_ts = time()
+        batch_base_rev = max(0, int(base_revision))
+        applied = 0
+        touched_types: list[str] = []
+        merged_keys: list[str] = []
+        conflicts: list[dict[str, Any]] = []
+        conflict_keys: list[str] = []
+
+        with self._transaction(write=True) as db:
+            row = db.execute(
+                "SELECT value FROM library_sync_meta WHERE key = 'revision'"
+            ).fetchone()
+            current_rev = int(row["value"]) if row else 0
+
+            for mut in mutations:
+                entity_type = str(mut["entity_type"])
+                entity_id = str(mut["entity_id"])
+                entity_key = f"{entity_type}:{entity_id}"
+                deleted = bool(mut.get("deleted", False))
+                payload = None if deleted else mut.get("payload")
+                raw_mut_base = mut.get("base_revision")
+                mut_base_rev = (
+                    max(0, int(raw_mut_base))
+                    if isinstance(raw_mut_base, int) and raw_mut_base >= 0
+                    else batch_base_rev
+                )
+
+                existing = db.execute(
+                    """SELECT payload_json, deleted, revision, updated_by
+                       FROM library_sync_entities
+                       WHERE entity_type = ? AND entity_id = ?""",
+                    (entity_type, entity_id),
+                ).fetchone()
+
+                is_concurrent = (
+                    existing is not None
+                    and int(existing["revision"]) > mut_base_rev
+                    and (not device_id or existing["updated_by"] != device_id)
+                )
+
+                if is_concurrent and existing is not None:
+                    existing_deleted = bool(existing["deleted"])
+                    existing_payload = None
+                    if existing["payload_json"] is not None:
+                        try:
+                            existing_payload = json.loads(existing["payload_json"])
+                        except Exception:
+                            existing_payload = None
+
+                    # Identical state -> clean no-op, no conflict
+                    if existing_deleted == deleted and existing_payload == payload:
+                        continue
+
+                    # Playlist concurrent edit: preserve additions from BOTH devices
+                    if (
+                        entity_type == "playlist"
+                        and not existing_deleted
+                        and not deleted
+                        and isinstance(existing_payload, dict)
+                        and isinstance(payload, dict)
+                    ):
+                        merged_payload, meta_conflict = self._merge_playlist_payloads(
+                            existing_payload, payload
+                        )
+                        merged_json = json.dumps(
+                            merged_payload, separators=(",", ":"), ensure_ascii=False
+                        )
+                        current_rev += 1
+                        db.execute(
+                            """UPDATE library_sync_entities
+                               SET payload_json = ?, deleted = 0, revision = ?, updated_by = ?, updated_at = ?
+                               WHERE entity_type = ? AND entity_id = ?""",
+                            (merged_json, current_rev, device_id, now_ts, entity_type, entity_id),
+                        )
+                        applied += 1
+                        merged_keys.append(entity_key)
+                        if entity_type not in touched_types:
+                            touched_types.append(entity_type)
+
+                        if meta_conflict:
+                            conflict_id = f"cfl_{uuid4().hex[:16]}"
+                            db.execute(
+                                """INSERT INTO library_sync_conflicts
+                                   (conflict_id, entity_type, entity_id, server_revision, base_revision,
+                                    server_payload_json, server_deleted, client_payload_json, client_deleted,
+                                    client_device_id, reason, resolved, created_at)
+                                   VALUES (?, ?, ?, ?, ?, ?, 0, ?, 0, ?, 'playlist_metadata_conflict', 0, ?)""",
+                                (
+                                    conflict_id,
+                                    entity_type,
+                                    entity_id,
+                                    int(existing["revision"]),
+                                    mut_base_rev,
+                                    existing["payload_json"],
+                                    json.dumps(payload, separators=(",", ":"), ensure_ascii=False),
+                                    device_id,
+                                    now_ts,
+                                ),
+                            )
+                            conflict_keys.append(entity_key)
+                            conflicts.append(
+                                {
+                                    "conflict_id": conflict_id,
+                                    "entity_type": entity_type,
+                                    "entity_id": entity_id,
+                                    "server_revision": int(existing["revision"]),
+                                    "base_revision": mut_base_rev,
+                                    "server_payload": existing_payload,
+                                    "server_deleted": False,
+                                    "client_payload": payload,
+                                    "client_deleted": False,
+                                    "client_device_id": device_id,
+                                    "reason": "playlist_metadata_conflict",
+                                    "created_at": now_ts,
+                                }
+                            )
+                        continue
+
+                    # Non-mergeable conflict (e.g. delete vs edit, folder/metadata clash):
+                    # Preserve server version AND store full conflict with both versions intact.
+                    conflict_id = f"cfl_{uuid4().hex[:16]}"
+                    reason = (
+                        "delete_edit_conflict"
+                        if (existing_deleted != deleted)
+                        else "concurrent_update"
+                    )
+                    client_json = (
+                        None
+                        if deleted or payload is None
+                        else json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+                    )
+                    db.execute(
+                        """INSERT INTO library_sync_conflicts
+                           (conflict_id, entity_type, entity_id, server_revision, base_revision,
+                            server_payload_json, server_deleted, client_payload_json, client_deleted,
+                            client_device_id, reason, resolved, created_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
+                        (
+                            conflict_id,
+                            entity_type,
+                            entity_id,
+                            int(existing["revision"]),
+                            mut_base_rev,
+                            existing["payload_json"],
+                            1 if existing_deleted else 0,
+                            client_json,
+                            1 if deleted else 0,
+                            device_id,
+                            reason,
+                            now_ts,
+                        ),
+                    )
+                    conflict_keys.append(entity_key)
+                    conflicts.append(
+                        {
+                            "conflict_id": conflict_id,
+                            "entity_type": entity_type,
+                            "entity_id": entity_id,
+                            "server_revision": int(existing["revision"]),
+                            "base_revision": mut_base_rev,
+                            "server_payload": existing_payload,
+                            "server_deleted": existing_deleted,
+                            "client_payload": payload,
+                            "client_deleted": deleted,
+                            "client_device_id": device_id,
+                            "reason": reason,
+                            "created_at": now_ts,
+                        }
+                    )
+                    continue
+
+                payload_json = (
+                    None
+                    if deleted or payload is None
+                    else json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+                )
+
+                current_rev += 1
+                db.execute(
+                    """INSERT INTO library_sync_entities
+                       (entity_type, entity_id, payload_json, deleted, revision, updated_by, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(entity_type, entity_id) DO UPDATE SET
+                         payload_json = excluded.payload_json,
+                         deleted = excluded.deleted,
+                         revision = excluded.revision,
+                         updated_by = excluded.updated_by,
+                         updated_at = excluded.updated_at""",
+                    (
+                        entity_type,
+                        entity_id,
+                        payload_json,
+                        1 if deleted else 0,
+                        current_rev,
+                        device_id,
+                        now_ts,
+                    ),
+                )
+                if deleted and entity_type == "playlist" and entity_id.startswith("catalog-playlist:"):
+                    db.execute(
+                        "DELETE FROM saved_catalog_playlists WHERE playlist_id = ?",
+                        (entity_id,),
+                    )
+                applied += 1
+                if entity_type not in touched_types:
+                    touched_types.append(entity_type)
+
+            if applied > 0:
+                db.execute(
+                    """INSERT INTO library_sync_meta (key, value) VALUES ('revision', ?)
+                       ON CONFLICT(key) DO UPDATE SET value = excluded.value""",
+                    (str(current_rev),),
+                )
+
+            # Include deltas since min(batch_base_rev, earliest conflict/merge base) so caller gets merged/server state
+            effective_since = batch_base_rev
+            for c in conflicts:
+                effective_since = min(effective_since, int(c["base_revision"]))
+            if effective_since == 0 or effective_since > current_rev:
+                delta_rows = db.execute(
+                    """SELECT entity_type, entity_id, payload_json, deleted, revision, updated_by, updated_at
+                       FROM library_sync_entities
+                       ORDER BY revision ASC"""
+                ).fetchall()
+            else:
+                delta_rows = db.execute(
+                    """SELECT entity_type, entity_id, payload_json, deleted, revision, updated_by, updated_at
+                       FROM library_sync_entities
+                       WHERE revision > ?
+                       ORDER BY revision ASC""",
+                    (effective_since,),
+                ).fetchall()
+
+        entities = []
+        for r in delta_rows:
+            payload_obj = None
+            if r["payload_json"] is not None:
+                try:
+                    payload_obj = json.loads(r["payload_json"])
+                except Exception:
+                    payload_obj = None
+            entities.append(
+                {
+                    "entity_type": r["entity_type"],
+                    "entity_id": r["entity_id"],
+                    "payload": payload_obj,
+                    "deleted": bool(r["deleted"]),
+                    "revision": int(r["revision"]),
+                    "updated_by": r["updated_by"],
+                    "updated_at": float(r["updated_at"]),
+                }
+            )
+        return {
+            "revision": current_rev,
+            "applied": applied,
+            "entity_types": touched_types,
+            "merged_keys": merged_keys,
+            "conflict_keys": conflict_keys,
+            "conflicts": conflicts,
+            "entities": entities,
+        }
+
+    def list_library_sync_conflicts(self, *, include_resolved: bool = False) -> list[dict[str, Any]]:
+        with self._transaction(write=False) as db:
+            if include_resolved:
+                rows = db.execute(
+                    "SELECT * FROM library_sync_conflicts ORDER BY created_at DESC"
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT * FROM library_sync_conflicts WHERE resolved = 0 ORDER BY created_at DESC"
+                ).fetchall()
+        out = []
+        for r in rows:
+            sp = json.loads(r["server_payload_json"]) if r["server_payload_json"] else None
+            cp = json.loads(r["client_payload_json"]) if r["client_payload_json"] else None
+            out.append(
+                {
+                    "conflict_id": r["conflict_id"],
+                    "entity_type": r["entity_type"],
+                    "entity_id": r["entity_id"],
+                    "server_revision": int(r["server_revision"]),
+                    "base_revision": int(r["base_revision"]),
+                    "server_payload": sp,
+                    "server_deleted": bool(r["server_deleted"]),
+                    "client_payload": cp,
+                    "client_deleted": bool(r["client_deleted"]),
+                    "client_device_id": r["client_device_id"],
+                    "reason": r["reason"],
+                    "resolved": bool(r["resolved"]),
+                    "created_at": float(r["created_at"]),
+                }
+            )
+        return out
+
+    def resolve_library_sync_conflict(
+        self,
+        conflict_id: str,
+        resolution: str,
+        *,
+        device_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        if resolution not in ("keep_server", "keep_client"):
+            raise ValueError("invalid_conflict_resolution")
+        now_ts = time()
+        with self._transaction(write=True) as db:
+            cfl = db.execute(
+                "SELECT * FROM library_sync_conflicts WHERE conflict_id = ?",
+                (conflict_id,),
+            ).fetchone()
+            if cfl is None:
+                return None
+
+            row = db.execute(
+                "SELECT value FROM library_sync_meta WHERE key = 'revision'"
+            ).fetchone()
+            current_rev = int(row["value"]) if row else 0
+
+            if resolution == "keep_client":
+                payload_json_to_write = cfl["client_payload_json"]
+                if (
+                    cfl["entity_type"] == "playlist"
+                    and not cfl["client_deleted"]
+                    and cfl["reason"] == "playlist_metadata_conflict"
+                    and payload_json_to_write
+                ):
+                    cur_ent = db.execute(
+                        "SELECT payload_json, deleted FROM library_sync_entities WHERE entity_type = ? AND entity_id = ?",
+                        (cfl["entity_type"], cfl["entity_id"]),
+                    ).fetchone()
+                    if cur_ent and not cur_ent["deleted"] and cur_ent["payload_json"]:
+                        try:
+                            client_obj = json.loads(payload_json_to_write)
+                            server_obj = json.loads(cur_ent["payload_json"])
+                            if isinstance(client_obj, dict) and isinstance(server_obj, dict):
+                                merged_keep_client, _ = _merge_playlist_payloads(client_obj, server_obj)
+                                payload_json_to_write = json.dumps(merged_keep_client, ensure_ascii=False, separators=(",", ":"))
+                        except Exception:
+                            pass
+                current_rev += 1
+                db.execute(
+                    """INSERT INTO library_sync_entities
+                       (entity_type, entity_id, payload_json, deleted, revision, updated_by, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(entity_type, entity_id) DO UPDATE SET
+                         payload_json = excluded.payload_json,
+                         deleted = excluded.deleted,
+                         revision = excluded.revision,
+                         updated_by = excluded.updated_by,
+                         updated_at = excluded.updated_at""",
+                    (
+                        cfl["entity_type"],
+                        cfl["entity_id"],
+                        payload_json_to_write,
+                        int(cfl["client_deleted"]),
+                        current_rev,
+                        device_id or cfl["client_device_id"],
+                        now_ts,
+                    ),
+                )
+                db.execute(
+                    """INSERT INTO library_sync_meta (key, value) VALUES ('revision', ?)
+                       ON CONFLICT(key) DO UPDATE SET value = excluded.value""",
+                    (str(current_rev),),
+                )
+
+            db.execute(
+                "UPDATE library_sync_conflicts SET resolved = 1 WHERE conflict_id = ?",
+                (conflict_id,),
+            )
+            return {
+                "conflict_id": conflict_id,
+                "resolution": resolution,
+                "revision": current_rev,
+                "entity_type": cfl["entity_type"],
+                "entity_id": cfl["entity_id"],
+            }

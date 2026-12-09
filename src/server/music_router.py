@@ -27,6 +27,7 @@ from .music_catalog_router import MusicRouterDeps, create_music_catalog_router
 from .music_collab_router import create_music_collab_router
 from .music_collab_service import MusicCollabService
 from .music_devices_router import create_music_devices_router
+from .music_library_sync_router import create_music_library_sync_router
 from .music_devices_service import MusicDeviceRegistry
 from .music_import_router import create_music_import_router
 from .music_import_service import MusicImportService
@@ -116,14 +117,84 @@ class CatalogPlaylistSnapshot(BaseModel):
 _DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
 
+_TAILSCALE_IPV4_NET = ipaddress.ip_network("100.64.0.0/10")
+_TAILSCALE_IPV6_NET = ipaddress.ip_network("fd7a:115c:a1e0::/48")
+
+
+def _is_tailscale_ip(host: str | None) -> bool:
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host.strip("[]"))
+        if isinstance(ip, ipaddress.IPv4Address):
+            return ip in _TAILSCALE_IPV4_NET
+        return ip in _TAILSCALE_IPV6_NET
+    except ValueError:
+        return False
+
+
 def _is_private_ip(host: str | None) -> bool:
     if not host:
         return False
     try:
         ip = ipaddress.ip_address(host.strip("[]"))
-        return ip.is_private or ip.is_loopback
+        if ip.is_private or ip.is_loopback:
+            return True
+        if isinstance(ip, ipaddress.IPv4Address):
+            return ip in _TAILSCALE_IPV4_NET
+        return ip in _TAILSCALE_IPV6_NET
     except ValueError:
         return False
+
+
+def _strip_host_port(raw_host: str | None) -> str:
+    if not raw_host:
+        return ""
+    h = raw_host.split(",")[0].strip().lower()
+    if h.startswith("["):
+        end = h.find("]")
+        return h[1:end] if end > 0 else h.strip("[]")
+    if ":" in h:
+        return h.split(":", 1)[0]
+    return h
+
+
+def _is_private_tailscale_request(request: Request) -> bool:
+    """Return True only for private Tailnet access (direct MagicDNS/IP or local `tailscale serve`).
+
+    Explicitly rejects Cloudflare tunnels (`cf-connecting-ip`), Tailscale Funnel
+    (`tailscale-funnel-request`), and any forwarded chain containing a public internet IP.
+    """
+    if not request.client:
+        return False
+    if "cf-connecting-ip" in request.headers or "tailscale-funnel-request" in request.headers:
+        return False
+
+    client_host = request.client.host
+    if not (_is_private_ip(client_host) or client_host in _LOCAL):
+        return False
+
+    eff_host = _strip_host_port(
+        request.headers.get("x-forwarded-host")
+        or request.headers.get("host")
+        or request.url.hostname
+    )
+    is_ts_host = eff_host.endswith(".ts.net") or _is_tailscale_ip(eff_host)
+    if not is_ts_host:
+        return False
+
+    # Validate forwarded IPs if present (e.g. `tailscale serve` proxying from 127.0.0.1)
+    xff = request.headers.get("x-forwarded-for") or ""
+    xri = request.headers.get("x-real-ip") or ""
+    forwarded_ips = [p.strip() for p in xff.split(",") if p.strip()]
+    if xri.strip():
+        forwarded_ips.append(xri.strip())
+    if forwarded_ips:
+        if client_host not in _LOCAL and not _is_private_ip(client_host):
+            return False
+        if not all(_is_private_ip(ip_str) or ip_str in _LOCAL for ip_str in forwarded_ips):
+            return False
+    return True
 _MUTATING_METHODS = {"POST", "PATCH", "PUT", "DELETE"}
 _HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 
@@ -339,6 +410,28 @@ def create_music_router(
 
     def guard(request: Request) -> None:
         _check_network_and_origin(request, require_lan_auth=True)
+
+    def library_sync_guard(request: Request) -> None:
+        """Guard for shared library sync: blocks unauthenticated public tunnels even when desktop Wi-Fi pairing is off."""
+        guard(request)
+        if not request.client:
+            raise HTTPException(404)
+        client_host = request.client.host
+        url_host = request.url.hostname
+        forwarded = any(
+            k in request.headers
+            for k in ("cf-connecting-ip", "x-forwarded-for", "forwarded", "x-real-ip")
+        )
+        private_host = _is_private_ip(url_host) or url_host in _LOCAL
+        private_client = _is_private_ip(client_host) or client_host in _LOCAL
+        is_private_tailscale = _is_private_tailscale_request(request)
+        is_public_tunnel = (not is_private_tailscale) and (forwarded or not private_host or not private_client)
+        if is_public_tunnel:
+            lan_token = configured_lan_token()
+            if not lan_token:
+                raise HTTPException(403, "public_tunnel_sync_disabled_without_auth", headers=_HEADERS)
+            if not matches_lan_token(request, lan_token):
+                raise HTTPException(401, "public_tunnel_auth_required", headers=_HEADERS)
 
     def require_desktop_settings(request: Request) -> None:
         if not desktop_host or not is_local_request(request):
@@ -1484,6 +1577,7 @@ def create_music_router(
     router.include_router(create_music_import_router(router_deps, import_service))
     devices_registry = MusicDeviceRegistry()
     router.include_router(create_music_devices_router(router_deps, devices_registry))
+    router.include_router(create_music_library_sync_router(router_deps, devices_registry, sync_guard=library_sync_guard))
     collab_service = MusicCollabService(library)
     jam_registry = MusicJamRegistry()
     router.include_router(create_music_collab_router(router_deps, collab_service, jam_registry))

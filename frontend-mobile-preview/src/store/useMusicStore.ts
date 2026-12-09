@@ -7,6 +7,7 @@ import { create } from 'zustand';
 import {
   addTrackToPlaylist,
   adoptCatalogPlaylist,
+  applySyncedEntitiesDb,
   bulkImportPlaylistTracks as bulkImportPlaylistTracksDb,
   clearListeningHistoryAndEvents,
   clearRecentSearches,
@@ -85,6 +86,7 @@ import {
   resolveRecordingCoverCandidates,
 } from '../services/musicCoverArt';
 import { recordMusicListeningEvent } from '../services/musicListeningEvents';
+import { musicLibrarySync, type SyncEntityRecord } from '../services/musicLibrarySync';
 import { mergeReleaseEdition, recoverReleaseTracksFromOffline } from '../services/musicReleaseMerge';
 import { useMusicPreferencesStore } from './useMusicPreferencesStore';
 import { useMusicPlayerStore, withFreshEntryId } from './useMusicPlayerStore';
@@ -176,9 +178,19 @@ export interface MusicStoreState {
   upsertReleaseLocal: (release: MusicReleaseEdition) => Promise<void>;
 
   toggleLike: (recording: MusicRecording, releaseId?: string | null) => Promise<boolean>;
-  createPlaylist: (name: string, description?: string, coverUrl?: string | null) => Promise<MusicUserPlaylist>;
+  createPlaylist: (
+    name: string,
+    description?: string,
+    coverUrl?: string | null,
+    folderId?: string | null,
+  ) => Promise<MusicUserPlaylist>;
   adoptSharedCatalogPlaylist: (snapshot: SavedCatalogPlaylist, restore?: boolean) => Promise<void>;
-  renamePlaylist: (playlistId: string, name: string, description?: string) => Promise<void>;
+  renamePlaylist: (
+    playlistId: string,
+    name: string,
+    description?: string,
+    folderId?: string | null,
+  ) => Promise<void>;
   addToPlaylist: (playlistId: string, recordingId: string, releaseId?: string | null) => Promise<void>;
   bulkImportPlaylistTracks: (
     playlistId: string,
@@ -235,7 +247,9 @@ export interface MusicStoreState {
   toggleFollowArtist: (record: SavedArtistRecord) => Promise<boolean>;
   toggleArtistNotifications: (record: SavedArtistRecord) => Promise<void>;
   createPlaylistFolder: (name: string) => Promise<PlaylistFolderRecord>;
+  renamePlaylistFolder: (folderId: string, name: string) => Promise<PlaylistFolderRecord | null>;
   removePlaylistFolder: (folderId: string) => Promise<void>;
+  applySyncedLibraryEntities: (entities: SyncEntityRecord[]) => Promise<void>;
   togglePin: (record: PinnedItemRecord) => Promise<PinnedItemRecord[]>;
   addRecentSearch: (queryRaw: string, filter?: RecentSearchRecord['filter']) => Promise<void>;
   removeRecentSearch: (queryNorm: string) => Promise<void>;
@@ -496,6 +510,7 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
   upsertRecordingLocal: async (recording) => {
     await putRecording(recording);
     set((s) => ({ recordings: { ...s.recordings, [recording.recording_id]: recording } }));
+    musicLibrarySync.enqueueUpsert('recording', recording.recording_id, recording);
   },
 
   upsertReleaseLocal: async (release) => {
@@ -534,6 +549,12 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
       }
       return { likedTracks: next };
     });
+    if (liked) {
+      musicLibrarySync.enqueueUpsert('recording', recording.recording_id, recording);
+      musicLibrarySync.enqueueUpsert('liked_track', recording.recording_id, record);
+    } else {
+      musicLibrarySync.enqueueDelete('liked_track', recording.recording_id);
+    }
     void recordMusicListeningEvent({
       localEntityId: recording.recording_id,
       artistNames: recording.track_artists,
@@ -543,9 +564,10 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     return liked;
   },
 
-  createPlaylist: async (name, description = '', coverUrl = null) => {
-    const created = await createUserPlaylist(name, description, coverUrl);
+  createPlaylist: async (name, description = '', coverUrl = null, folderId = null) => {
+    const created = await createUserPlaylist(name, description, coverUrl, folderId);
     set((s) => ({ playlists: [created, ...s.playlists] }));
+    musicLibrarySync.enqueueUpsert('playlist', created.playlist_id, created);
     return created;
   },
 
@@ -565,13 +587,21 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         recordings: { ...Object.fromEntries(recordings.map(recording => [recording.recording_id, recording])), ...state.recordings },
       };
     });
+    if (restore) {
+      musicLibrarySync.enqueueUpsert('playlist', playlist.playlist_id, playlist);
+    }
   },
 
-  renamePlaylist: async (playlistId, name, description) => {
-    const updated = await updateUserPlaylist(playlistId, { name, description });
+  renamePlaylist: async (playlistId, name, description, folderId) => {
+    const updated = await updateUserPlaylist(playlistId, {
+      name,
+      description,
+      ...(folderId !== undefined ? { folder_id: folderId } : {}),
+    });
     set((s) => ({
       playlists: s.playlists.map((p) => (p.playlist_id === playlistId ? updated : p)),
     }));
+    musicLibrarySync.enqueueUpsert('playlist', updated.playlist_id, updated);
   },
 
   addToPlaylist: async (playlistId, recordingId, releaseId = null) => {
@@ -579,6 +609,7 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     set((s) => ({
       playlists: s.playlists.map((p) => (p.playlist_id === playlistId ? updated : p)),
     }));
+    musicLibrarySync.enqueueUpsert('playlist', updated.playlist_id, updated);
     const recording = get().recordings[recordingId];
     if (recording) void recordMusicListeningEvent({
       localEntityId: recordingId,
@@ -600,6 +631,7 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         playlists: s.playlists.map((p) => (p.playlist_id === playlistId ? updated : p)),
       };
     });
+    musicLibrarySync.enqueueUpsert('playlist', updated.playlist_id, updated);
     return updated;
   },
 
@@ -615,6 +647,7 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         playlists: s.playlists.map((p) => (p.playlist_id === playlistId ? updated : p)),
       };
     });
+    musicLibrarySync.enqueueUpsert('playlist', updated.playlist_id, updated);
     return updated;
   },
 
@@ -632,10 +665,17 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     const target = get().playlists.find((p) => p.playlist_id === playlistId);
     if (!target) return;
     const remaining = target.entries.filter((e) => e.entry_id !== entryId);
-    const updated = await updateUserPlaylist(playlistId, { entries: remaining });
+    const nextRemoved = Array.from(
+      new Set([...(target.removed_entry_ids || []), entryId]),
+    ).slice(-500);
+    const updated = await updateUserPlaylist(playlistId, {
+      entries: remaining,
+      removed_entry_ids: nextRemoved,
+    });
     set((s) => ({
       playlists: s.playlists.map((p) => (p.playlist_id === playlistId ? updated : p)),
     }));
+    musicLibrarySync.enqueueUpsert('playlist', updated.playlist_id, updated);
   },
 
   reorderPlaylist: async (playlistId, fromIndex, toIndex) => {
@@ -643,6 +683,7 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     set((s) => ({
       playlists: s.playlists.map((p) => (p.playlist_id === playlistId ? updated : p)),
     }));
+    musicLibrarySync.enqueueUpsert('playlist', updated.playlist_id, updated);
   },
 
   deletePlaylist: async (playlistId) => {
@@ -653,6 +694,7 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     set((s) => ({
       playlists: s.playlists.filter((p) => p.playlist_id !== playlistId),
     }));
+    musicLibrarySync.enqueueDelete('playlist', playlistId);
   },
 
   setOfflineJobState: (recordingId, state, opts = {}) => {
@@ -864,6 +906,11 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
       else delete next[record.album_key];
       return { savedAlbums: next };
     });
+    if (saved) {
+      musicLibrarySync.enqueueUpsert('saved_album', record.album_key, record);
+    } else {
+      musicLibrarySync.enqueueDelete('saved_album', record.album_key);
+    }
     if (saved) void recordMusicListeningEvent({
       localEntityId: record.album_key,
       artistNames: [record.artist_display],
@@ -912,6 +959,9 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
       if (isCatalogRelease) delete nextReleases[cleanReleaseId];
       return { savedAlbums: nextSaved, releases: nextReleases };
     });
+    for (const k of keyList) {
+      musicLibrarySync.enqueueDelete('saved_album', k);
+    }
     if (isCatalogRelease) {
       try {
         await deleteSharedAlbum(cleanReleaseId);
@@ -927,6 +977,11 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
       else delete next[record.artist_key];
       return { savedArtists: next };
     });
+    if (followed) {
+      musicLibrarySync.enqueueUpsert('saved_artist', record.artist_key, record);
+    } else {
+      musicLibrarySync.enqueueDelete('saved_artist', record.artist_key);
+    }
     if (followed) void recordMusicListeningEvent({
       localEntityId: record.artist_key,
       artistNames: [record.name],
@@ -939,6 +994,7 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
   toggleArtistNotifications: async (record) => {
     const next = await toggleSavedArtistNotifications(record);
     set((s) => ({ savedArtists: { ...s.savedArtists, [record.artist_key]: next } }));
+    musicLibrarySync.enqueueUpsert('saved_artist', next.artist_key, next);
   },
 
   createPlaylistFolder: async (rawName) => {
@@ -954,18 +1010,187 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     };
     await putPlaylistFolder(folder);
     set((s) => ({ playlistFolders: [...s.playlistFolders, folder] }));
+    musicLibrarySync.enqueueUpsert('playlist_folder', folder.folder_id, folder);
     return folder;
+  },
+
+  renamePlaylistFolder: async (folderId, rawName) => {
+    const name = (rawName || '').trim().slice(0, 80);
+    if (!name) throw new Error('folder_name_required');
+    const existing = get().playlistFolders.find((f) => f.folder_id === folderId);
+    if (!existing) return null;
+    const updated: PlaylistFolderRecord = {
+      ...existing,
+      name,
+      updated_at: Date.now(),
+    };
+    await putPlaylistFolder(updated);
+    set((s) => ({
+      playlistFolders: s.playlistFolders.map((f) => (f.folder_id === folderId ? updated : f)),
+    }));
+    musicLibrarySync.enqueueUpsert('playlist_folder', updated.folder_id, updated);
+    return updated;
   },
 
   removePlaylistFolder: async (folderId) => {
     await deletePlaylistFolder(folderId);
     set((s) => ({ playlistFolders: s.playlistFolders.filter((f) => f.folder_id !== folderId) }));
+    musicLibrarySync.enqueueDelete('playlist_folder', folderId);
   },
 
   togglePin: async (record) => {
     const pins = await togglePinnedItem(record);
     set({ pinnedItems: pins });
+    const stillPinned = pins.some((p) => p.pin_key === record.pin_key);
+    if (!stillPinned) {
+      musicLibrarySync.enqueueDelete('pinned_item', record.pin_key);
+    }
+    for (const p of pins) {
+      musicLibrarySync.enqueueUpsert('pinned_item', p.pin_key, p);
+    }
     return pins;
+  },
+
+  applySyncedLibraryEntities: async (entities) => {
+    if (!Array.isArray(entities) || entities.length === 0) return;
+    const offlineIdx = get().offlineIndex;
+    const safeEntities = entities.filter(
+      (ent) => !(ent && ent.entity_type === 'recording' && ent.deleted && offlineIdx[ent.entity_id]),
+    );
+    if (safeEntities.length === 0) return;
+    try {
+      await applySyncedEntitiesDb(safeEntities);
+    } catch {
+      // Tolerate IndexedDB unavailable in non-IDB environments; still update RAM state
+    }
+    set((s) => {
+      const nextRecordings = { ...s.recordings };
+      const nextLikedTracks = { ...s.likedTracks };
+      const playlistMap = new Map<string, MusicUserPlaylist>();
+      for (const pl of s.playlists) playlistMap.set(pl.playlist_id, pl);
+      const nextSavedAlbums = { ...s.savedAlbums };
+      const nextSavedArtists = { ...s.savedArtists };
+      const folderMap = new Map<string, PlaylistFolderRecord>();
+      for (const f of s.playlistFolders) folderMap.set(f.folder_id, f);
+      const pinMap = new Map<string, PinnedItemRecord>();
+      for (const p of s.pinnedItems) pinMap.set(p.pin_key, p);
+
+      for (const ent of safeEntities) {
+        if (!ent || !ent.entity_id) continue;
+        const id = ent.entity_id;
+        switch (ent.entity_type) {
+          case 'recording': {
+            if (ent.deleted) {
+              delete nextRecordings[id];
+            } else if (ent.payload) {
+              const existing = nextRecordings[id];
+              nextRecordings[id] = {
+                ...(existing || {}),
+                ...(ent.payload as unknown as MusicRecording),
+                recording_id: id,
+              };
+            }
+            break;
+          }
+          case 'playlist': {
+            if (ent.deleted) {
+              playlistMap.delete(id);
+              if (id.startsWith('catalog-playlist:')) {
+                try {
+                  localStorage.setItem(`imagex_music_hidden_playlist:${id}`, '1');
+                } catch {
+                  // Storage unavailable
+                }
+              }
+            } else if (ent.payload) {
+              const existing = playlistMap.get(id);
+              const incoming = ent.payload as unknown as MusicUserPlaylist;
+              playlistMap.set(id, {
+                ...incoming,
+                playlist_id: id,
+                cover_blob_key: existing?.cover_blob_key ?? null,
+                folder_id: incoming.folder_id ?? null,
+                entries: Array.isArray(incoming.entries) ? incoming.entries : [],
+              });
+              if (id.startsWith('catalog-playlist:')) {
+                try {
+                  localStorage.removeItem(`imagex_music_hidden_playlist:${id}`);
+                } catch {
+                  // Storage unavailable
+                }
+              }
+            }
+            break;
+          }
+          case 'liked_track': {
+            if (ent.deleted) {
+              delete nextLikedTracks[id];
+            } else if (ent.payload) {
+              const incoming = ent.payload as unknown as LikedTrackRecord;
+              nextLikedTracks[id] = { ...incoming, recording_id: id };
+            }
+            break;
+          }
+          case 'saved_album': {
+            if (ent.deleted) {
+              delete nextSavedAlbums[id];
+            } else if (ent.payload) {
+              const existing = nextSavedAlbums[id];
+              const incoming = ent.payload as unknown as SavedAlbumRecord;
+              nextSavedAlbums[id] = {
+                ...incoming,
+                album_key: id,
+                cover_blob_key: existing?.cover_blob_key ?? null,
+              };
+            }
+            break;
+          }
+          case 'saved_artist': {
+            if (ent.deleted) {
+              delete nextSavedArtists[id];
+            } else if (ent.payload) {
+              const incoming = ent.payload as unknown as SavedArtistRecord;
+              nextSavedArtists[id] = { ...incoming, artist_key: id };
+            }
+            break;
+          }
+          case 'playlist_folder': {
+            if (ent.deleted) {
+              folderMap.delete(id);
+            } else if (ent.payload) {
+              const incoming = ent.payload as unknown as PlaylistFolderRecord;
+              folderMap.set(id, { ...incoming, folder_id: id });
+            }
+            break;
+          }
+          case 'pinned_item': {
+            if (ent.deleted) {
+              pinMap.delete(id);
+            } else if (ent.payload) {
+              const existing = pinMap.get(id);
+              const incoming = ent.payload as unknown as PinnedItemRecord;
+              pinMap.set(id, {
+                ...incoming,
+                pin_key: id,
+                cover_blob_key: existing?.cover_blob_key ?? null,
+              });
+            }
+            break;
+          }
+        }
+      }
+
+      // GOLDEN OFFLINE RULE: NEVER touch offlineIndex or offlineJobs
+      return {
+        recordings: nextRecordings,
+        likedTracks: nextLikedTracks,
+        playlists: Array.from(playlistMap.values()).sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0)),
+        savedAlbums: nextSavedAlbums,
+        savedArtists: nextSavedArtists,
+        playlistFolders: Array.from(folderMap.values()).sort((a, b) => (a.position ?? 0) - (b.position ?? 0)),
+        pinnedItems: Array.from(pinMap.values()).sort((a, b) => (a.position ?? 0) - (b.position ?? 0)),
+      };
+    });
   },
 
   addRecentSearch: async (queryRaw, filter = 'all') => {
@@ -1279,3 +1504,6 @@ useMusicPlayerStore.subscribe((ps) => {
     });
   }
 });
+
+// Bind store to cross-device library sync service (avoids circular import)
+musicLibrarySync.bindStore(useMusicStore);

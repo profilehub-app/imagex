@@ -316,3 +316,24 @@ class MusicDeviceRegistry:
                 {"event": "safe_mode_revoke", "data": {"reason": "safe_mode"}}
             )
             return count
+
+    def notify_library_changed(
+        self,
+        revision: int,
+        *,
+        source_device_id: str | None = None,
+        entity_types: list[str] | None = None,
+    ) -> None:
+        """Broadcast `library_changed` over the existing Connect SSE channel."""
+        with self._lock:
+            self._broadcast_locked(
+                {
+                    "event": "library_changed",
+                    "data": {
+                        "revision": int(revision),
+                        "source_device_id": source_device_id,
+                        "entity_types": list(entity_types or []),
+                    },
+                },
+                exclude_device_id=source_device_id,
+            )

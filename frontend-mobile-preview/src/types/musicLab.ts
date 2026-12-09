@@ -147,11 +147,13 @@ export interface MusicUserPlaylist {
   playlist_id: string;
   name: string;
   description: string;
+  folder_id?: string | null;
   cover_blob_key: string | null;
   cover_url?: string | null;
   created_at: number;
   updated_at: number;
   entries: MusicPlaylistEntry[];
+  removed_entry_ids?: string[];
 }
 
 export interface OfflineIndexRecord {

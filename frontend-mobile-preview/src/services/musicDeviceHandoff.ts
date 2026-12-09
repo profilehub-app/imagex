@@ -678,6 +678,16 @@ export class MusicConnectClient {
       this.stopForSafeMode();
       return;
     }
+    if (event === 'library_changed') {
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        const evt =
+          typeof CustomEvent === 'function'
+            ? new CustomEvent('imagex:music-library-changed', { detail: obj })
+            : ({ type: 'imagex:music-library-changed', detail: obj } as unknown as Event);
+        window.dispatchEvent(evt);
+      }
+      return;
+    }
     if ((event === 'connected' || event === 'devices_changed') && Array.isArray(obj.devices)) {
       this.emit({
         devices: stampDevicesReceivedAt(obj.devices as ConnectDeviceInfo[]),

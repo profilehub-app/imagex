@@ -137,12 +137,14 @@ export function createPlaylistRecord(
   name: string,
   description = '',
   coverUrl: string | null = null,
+  folderId: string | null = null,
 ): MusicUserPlaylist {
   const now = Date.now();
   return {
     playlist_id: generateId(),
     name: sanitizePlaylistName(name),
     description: (description || '').trim().slice(0, 500),
+    folder_id: folderId ?? null,
     cover_blob_key: null,
     cover_url: coverUrl || null,
     created_at: now,
@@ -454,8 +456,9 @@ export async function createUserPlaylist(
   name: string,
   description = '',
   coverUrl: string | null = null,
+  folderId: string | null = null,
 ): Promise<MusicUserPlaylist> {
-  const playlist = createPlaylistRecord(name, description, coverUrl);
+  const playlist = createPlaylistRecord(name, description, coverUrl, folderId);
   const db = await openMusicOfflineDb();
   const tx = db.transaction(STORE_NAMES.user_playlists, 'readwrite');
   tx.objectStore(STORE_NAMES.user_playlists).put(playlist);
@@ -513,7 +516,14 @@ export async function adoptCatalogPlaylist(snapshot: SavedCatalogPlaylist): Prom
 
 export async function updateUserPlaylist(
   playlistId: string,
-  changes: { name?: string; description?: string; cover_url?: string | null; entries?: MusicPlaylistEntry[] },
+  changes: {
+    name?: string;
+    description?: string;
+    cover_url?: string | null;
+    folder_id?: string | null;
+    entries?: MusicPlaylistEntry[];
+    removed_entry_ids?: string[];
+  },
 ): Promise<MusicUserPlaylist> {
   const db = await openMusicOfflineDb();
   const tx = db.transaction(STORE_NAMES.user_playlists, 'readwrite');
@@ -527,10 +537,15 @@ export async function updateUserPlaylist(
     name: changes.name !== undefined ? sanitizePlaylistName(changes.name) : existing.name,
     description: changes.description !== undefined ? changes.description.trim().slice(0, 500) : existing.description,
     cover_url: changes.cover_url !== undefined ? changes.cover_url : (existing.cover_url ?? null),
+    folder_id: changes.folder_id !== undefined ? changes.folder_id : (existing.folder_id ?? null),
     entries:
       changes.entries !== undefined
         ? changes.entries.map((entry, idx) => ({ ...entry, playlist_position: idx + 1 }))
         : existing.entries,
+    removed_entry_ids:
+      changes.removed_entry_ids !== undefined
+        ? Array.from(new Set(changes.removed_entry_ids.filter((x) => typeof x === 'string' && x.trim()))).slice(-500)
+        : existing.removed_entry_ids,
     updated_at: Date.now(),
   };
   store.put(updated);
@@ -673,6 +688,147 @@ export async function deleteUserPlaylist(playlistId: string): Promise<void> {
   const db = await openMusicOfflineDb();
   const tx = db.transaction(STORE_NAMES.user_playlists, 'readwrite');
   tx.objectStore(STORE_NAMES.user_playlists).delete(playlistId);
+  await txDone(tx);
+}
+
+export interface SyncDbEntityInput {
+  entity_type:
+    | 'recording'
+    | 'playlist'
+    | 'liked_track'
+    | 'saved_album'
+    | 'saved_artist'
+    | 'playlist_folder'
+    | 'pinned_item';
+  entity_id: string;
+  payload: Record<string, unknown> | null;
+  deleted: boolean;
+}
+
+/**
+ * Apply synced library entities to IndexedDB while STRICTLY isolating offline stores:
+ * NEVER touches `offline_index`, `audio_blobs`, or `cover_blobs`, and ALWAYS preserves
+ * any existing local `cover_blob_key` on playlists, saved albums, and pinned items.
+ */
+export async function applySyncedEntitiesDb(
+  entities: readonly SyncDbEntityInput[],
+): Promise<void> {
+  if (!entities.length) return;
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(
+    [
+      STORE_NAMES.recordings,
+      STORE_NAMES.user_playlists,
+      STORE_NAMES.liked_tracks,
+      STORE_NAMES.saved_albums,
+      STORE_NAMES.saved_artists,
+      STORE_NAMES.playlist_folders,
+      STORE_NAMES.pinned_items,
+    ],
+    'readwrite',
+  );
+
+  const recStore = tx.objectStore(STORE_NAMES.recordings);
+  const plStore = tx.objectStore(STORE_NAMES.user_playlists);
+  const likeStore = tx.objectStore(STORE_NAMES.liked_tracks);
+  const albStore = tx.objectStore(STORE_NAMES.saved_albums);
+  const artStore = tx.objectStore(STORE_NAMES.saved_artists);
+  const fldStore = tx.objectStore(STORE_NAMES.playlist_folders);
+  const pinStore = tx.objectStore(STORE_NAMES.pinned_items);
+
+  for (const ent of entities) {
+    if (!ent || !ent.entity_id) continue;
+    const id = ent.entity_id;
+    switch (ent.entity_type) {
+      case 'recording': {
+        if (ent.deleted) {
+          recStore.delete(id);
+        } else if (ent.payload) {
+          const existing = (await reqToPromise(recStore.get(id))) as MusicRecording | undefined;
+          const merged: MusicRecording = {
+            ...(existing || {}),
+            ...(ent.payload as unknown as MusicRecording),
+            recording_id: id,
+          };
+          recStore.put(merged);
+        }
+        break;
+      }
+      case 'playlist': {
+        if (ent.deleted) {
+          plStore.delete(id);
+        } else if (ent.payload) {
+          const existing = (await reqToPromise(plStore.get(id))) as MusicUserPlaylist | undefined;
+          const incoming = ent.payload as unknown as MusicUserPlaylist;
+          const merged: MusicUserPlaylist = {
+            ...incoming,
+            playlist_id: id,
+            cover_blob_key: existing?.cover_blob_key ?? null,
+            folder_id: incoming.folder_id ?? null,
+            entries: Array.isArray(incoming.entries) ? incoming.entries : [],
+          };
+          plStore.put(merged);
+        }
+        break;
+      }
+      case 'liked_track': {
+        if (ent.deleted) {
+          likeStore.delete(id);
+        } else if (ent.payload) {
+          const incoming = ent.payload as unknown as LikedTrackRecord;
+          likeStore.put({ ...incoming, recording_id: id });
+        }
+        break;
+      }
+      case 'saved_album': {
+        if (ent.deleted) {
+          albStore.delete(id);
+        } else if (ent.payload) {
+          const existing = (await reqToPromise(albStore.get(id))) as SavedAlbumRecord | undefined;
+          const incoming = ent.payload as unknown as SavedAlbumRecord;
+          albStore.put({
+            ...incoming,
+            album_key: id,
+            cover_blob_key: existing?.cover_blob_key ?? null,
+          });
+        }
+        break;
+      }
+      case 'saved_artist': {
+        if (ent.deleted) {
+          artStore.delete(id);
+        } else if (ent.payload) {
+          const incoming = ent.payload as unknown as SavedArtistRecord;
+          artStore.put({ ...incoming, artist_key: id });
+        }
+        break;
+      }
+      case 'playlist_folder': {
+        if (ent.deleted) {
+          fldStore.delete(id);
+        } else if (ent.payload) {
+          const incoming = ent.payload as unknown as PlaylistFolderRecord;
+          fldStore.put({ ...incoming, folder_id: id });
+        }
+        break;
+      }
+      case 'pinned_item': {
+        if (ent.deleted) {
+          pinStore.delete(id);
+        } else if (ent.payload) {
+          const existing = (await reqToPromise(pinStore.get(id))) as PinnedItemRecord | undefined;
+          const incoming = ent.payload as unknown as PinnedItemRecord;
+          pinStore.put({
+            ...incoming,
+            pin_key: id,
+            cover_blob_key: existing?.cover_blob_key ?? null,
+          });
+        }
+        break;
+      }
+    }
+  }
+
   await txDone(tx);
 }
 

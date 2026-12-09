@@ -46,7 +46,11 @@ def _is_private_or_loopback(host: str | None) -> bool:
         return True
     try:
         ip = ipaddress.ip_address(host.strip("[]"))
-        return ip.is_private or ip.is_loopback
+        if ip.is_private or ip.is_loopback:
+            return True
+        if isinstance(ip, ipaddress.IPv4Address):
+            return ip in ipaddress.ip_network("100.64.0.0/10")
+        return ip in ipaddress.ip_network("fd7a:115c:a1e0::/48")
     except ValueError:
         return False
 
