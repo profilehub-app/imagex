@@ -66,6 +66,12 @@ function renderRemoteDeviceGlyph(kind: ConnectDeviceInfo['kind'] | undefined, si
   return <Laptop2 size={size} className="text-[var(--music-accent-strong)]" />;
 }
 
+function isTimelineMobileViewport(): boolean {
+  if (typeof window === 'undefined') return false;
+  const isTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+  return window.innerWidth < 768 || (isTouch && window.innerWidth <= 1024);
+}
+
 export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = false }) => {
   const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
   const currentView = useAppStore((s) => s.currentView);
@@ -114,6 +120,18 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
   const [connectUi, setConnectUi] = useState<ConnectUiState>(() => musicConnectClient.getState());
 
+  const [dismissedPullDeviceId, setDismissedPullDeviceId] = useState<string | null>(null);
+  const [mobileTimelineViewport, setMobileTimelineViewport] = useState(isTimelineMobileViewport);
+
+  // Match the Timeline mobile dock's viewport, including touch landscape.
+  useLayoutEffect(() => {
+    if (currentView !== 'timeline-preview' || localOnly) return;
+    const sync = () => setMobileTimelineViewport(isTimelineMobileViewport());
+    sync();
+    window.addEventListener('resize', sync);
+    return () => window.removeEventListener('resize', sync);
+  }, [currentView, localOnly]);
+
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const dockRef = useRef<HTMLDivElement | null>(null);
@@ -155,12 +173,16 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
     connectUi.devices,
     connectUi.selfDeviceId,
   );
+  // A passive invitation must not take over the Timeline's mobile dock.
+  // Local playback and explicit remote control still keep their normal dock.
   const showPullBanner = Boolean(
     !localOnly && !safeModeEnabled &&
       currentView !== 'shorts' &&
+      !(currentView === 'timeline-preview' && mobileTimelineViewport) &&
       connectMode !== 'remote_controlling' &&
       status !== 'playing' &&
-      activeRemoteDevice,
+      activeRemoteDevice &&
+      activeRemoteDevice.device_id !== dismissedPullDeviceId,
   );
 
   const visible = Boolean(
@@ -229,6 +251,18 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
 
   if (!visible) return null;
 
+  const dismissPullBannerButton = activeRemoteDevice ? (
+    <button
+      type="button"
+      aria-label={t.connect.dismissPullBanner}
+      title={t.connect.dismissPullBanner}
+      onClick={() => setDismissedPullDeviceId(activeRemoteDevice.device_id)}
+      className="min-h-[44px] min-w-[44px] shrink-0 inline-flex items-center justify-center rounded-full text-[var(--tl-text-secondary)] hover:bg-[var(--tl-accent-soft)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--tl-accent-ring)]"
+    >
+      <X size={16} aria-hidden="true" />
+    </button>
+  ) : null;
+
   if (!currentEntry && !isRemote && showPullBanner && activeRemoteDevice) {
     return (
       <div
@@ -258,6 +292,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
             >
               {t.connect.controlRemoteBtn}
             </button>
+            {dismissPullBannerButton}
           </div>
         </div>
       </div>
@@ -477,6 +512,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
             >
               {t.connect.controlRemoteBtn}
             </button>
+            {dismissPullBannerButton}
           </div>
         </div>
       )}
