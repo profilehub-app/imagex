@@ -17,6 +17,8 @@ import {
 } from '../components/video-player/engine/useMediaSession';
 import type { MusicQueueEntry } from '../types/musicHub';
 
+export const MUSIC_MEDIA_SESSION_OWNER_ID = 'music';
+
 export interface MusicMediaSessionInput {
   entry: MusicQueueEntry | null;
   active: boolean;
@@ -47,7 +49,7 @@ export function buildMusicMediaSessionOptions(input: MusicMediaSessionInput): Us
     : '';
 
   return {
-    id: 'music',
+    id: MUSIC_MEDIA_SESSION_OWNER_ID,
     active: Boolean(input.active && entry),
     priority: 10,
     isPlaying: input.isPlaying,

@@ -15,7 +15,7 @@ import {
   ListChecks,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { useContentSafetyStore } from '../../store/useContentSafetyStore';
+import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { runMusicSafetyTeardown, unlockMusicSafetySession } from '../../services/musicSafetySession';
 import { useMusicStore } from '../../store/useMusicStore';
 import { translations } from '../../i18n/translations';
@@ -167,13 +167,13 @@ export const MusicLabView: React.FC<MusicLabViewProps> = ({ onOpenMobileMenu }) 
       try {
         const res = await listReleasesApi();
         if (cancelled) return;
-        if (denied && !useContentSafetyStore.getState().enabled) {
+        if (denied && !selectIsMusicLockedBySafeMode(useContentSafetyStore.getState())) {
           unlockMusicSafetySession();
           await hydrateOfflineLibrary();
         }
         void listSavedCatalogPlaylists().then(async ({ playlists: shared }) => {
           for (const snapshot of shared || []) {
-            if (cancelled || useContentSafetyStore.getState().enabled) return;
+            if (cancelled || selectIsMusicLockedBySafeMode(useContentSafetyStore.getState())) return;
             await useMusicStore.getState().adoptSharedCatalogPlaylist(snapshot);
           }
         }).catch(() => undefined);
@@ -931,7 +931,7 @@ export const MusicLabView: React.FC<MusicLabViewProps> = ({ onOpenMobileMenu }) 
         setLanPairRequired(false);
         try {
           const res = await listReleasesApi();
-          if (useContentSafetyStore.getState().enabled) return;
+          if (selectIsMusicLockedBySafeMode(useContentSafetyStore.getState())) return;
           unlockMusicSafetySession();
           await hydrateOfflineLibrary();
           for (const rel of res.releases || []) await upsertReleaseLocal(rel);

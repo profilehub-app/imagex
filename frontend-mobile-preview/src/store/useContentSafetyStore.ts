@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import { backendApi, ContentSafetyApiError } from '../services/realApi';
 import { setSafeModeCatalogLocked } from '../services/timelineCatalogCache';
+import { canReadOfflineMusic } from '../services/musicApi';
+import { runMusicSafetyTeardown, unlockMusicSafetySession } from '../services/musicSafetySession';
 import { runSafeModeRehydrate, runSafeModeTeardown } from '../services/safeModeTeardown';
 import { useAppStore } from './useAppStore';
 import { translations } from '../i18n/translations';
@@ -77,6 +79,7 @@ const EMPTY_POLICIES: ContentSafetyPolicies = {
   hideUnattributedLocalMedia: false,
   visualClassifierEnabled: false,
   visualClassifierThreshold: 0.8,
+  allowMusicHubInSafeMode: true,
 };
 
 function createEmptyOverrides(): Record<ContentSafetyEntityType, Record<string, 'nsfw' | 'sfw'>> {
@@ -108,7 +111,12 @@ function getChannel(): BroadcastChannel | null {
   return sharedChannel;
 }
 
-function broadcastSafetyMessage(payload: { type: string; enabled: boolean; revision: number }): void {
+function broadcastSafetyMessage(payload: {
+  type: string;
+  enabled: boolean;
+  revision: number;
+  allowMusicHubInSafeMode?: boolean;
+}): void {
   const ch = getChannel();
   if (!ch) return;
   try {
@@ -139,6 +147,7 @@ export interface ContentSafetyStoreState {
 
   hydrate: (force?: boolean) => Promise<void>;
   connectRealtimeSync: () => () => void;
+  requestUnlock: () => Promise<void>;
   toggleSafeMode: (
     targetEnabled: boolean,
     pin?: string
@@ -175,6 +184,31 @@ export interface ContentSafetyStoreState {
   closePinModal: () => void;
 }
 
+export function selectIsMusicLockedBySafeMode(
+  state: Pick<ContentSafetyStoreState, 'enabled' | 'policies'>,
+): boolean {
+  return Boolean(state.enabled && state.policies.allowMusicHubInSafeMode === false);
+}
+
+export function selectIsMusicLockedForAudio(
+  state: Pick<ContentSafetyStoreState, 'enabled' | 'hydrated' | 'connection' | 'policies'>,
+  localOnly: boolean,
+): boolean {
+  if (!state.hydrated) {
+    if (state.connection === 'denied') return true;
+    return Boolean(state.enabled && (!localOnly || !canReadOfflineMusic()));
+  }
+  return selectIsMusicLockedBySafeMode(state);
+}
+
+function syncMusicSafetyTransition(wasMusicLocked: boolean, nextMusicLocked: boolean): void {
+  if (!wasMusicLocked && nextMusicLocked) {
+    runMusicSafetyTeardown();
+  } else if (wasMusicLocked && !nextMusicLocked) {
+    unlockMusicSafetySession();
+  }
+}
+
 export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) => {
   const applyStatusPayload = (payload: ContentSafetyStatusPayload) => {
     const enabled = Boolean(payload.enabled);
@@ -189,7 +223,11 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
       revision: Number(payload.revision || 1),
       startLockedOnBoot: Boolean(payload.startLockedOnBoot),
       pinEnabled: Boolean(payload.pinEnabled),
-      policies: { ...EMPTY_POLICIES, ...(payload.policies || {}) },
+      policies: {
+        ...EMPTY_POLICIES,
+        ...(payload.policies || {}),
+        allowMusicHubInSafeMode: payload.policies?.allowMusicHubInSafeMode ?? true,
+      },
       overrideCounts: payload.overrideCounts || {},
       osFileHidingSupported: Boolean(payload.osFileHidingSupported),
       ...(enabled
@@ -228,9 +266,12 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
         try {
           const prevHydrated = get().hydrated;
           const prevEnabled = get().enabled;
+          const wasMusicLocked = selectIsMusicLockedBySafeMode(get());
           const status = await backendApi.fetchContentSafetyStatus(controller.signal);
           (globalThis as any).__imagexSafetyRetryCount = 0;
           applyStatusPayload(status);
+          const nextMusicLocked = selectIsMusicLockedBySafeMode(get());
+          syncMusicSafetyTransition(wasMusicLocked, nextMusicLocked);
           if (status.enabled) {
             await runSafeModeTeardown({ skipBackendResync: !prevHydrated && !prevEnabled });
           } else {
@@ -284,31 +325,53 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
     },
 
     connectRealtimeSync: () => {
-      const handleIncomingEvent = async (evt: { type?: string; enabled?: boolean; revision?: number }) => {
+      const handleIncomingEvent = async (evt: {
+        type?: string;
+        enabled?: boolean;
+        revision?: number;
+        allowMusicHubInSafeMode?: boolean;
+      }) => {
         if (!evt || typeof evt !== 'object') return;
         const incomingRev = typeof evt.revision === 'number' ? evt.revision : 0;
         const current = get();
         const enabledChanged = typeof evt.enabled === 'boolean' && evt.enabled !== current.enabled;
-        if (incomingRev <= current.revision && !enabledChanged && evt.type !== 'ready') {
+        const musicPolicyChanged =
+          typeof evt.allowMusicHubInSafeMode === 'boolean' &&
+          evt.allowMusicHubInSafeMode !== (current.policies.allowMusicHubInSafeMode ?? true);
+        if (incomingRev <= current.revision && !enabledChanged && !musicPolicyChanged && evt.type !== 'ready') {
           return;
         }
-        if (typeof evt.enabled === 'boolean') {
-          if (evt.enabled) rememberOfflineAuthorization(false);
-          (globalThis as any).__imagexSafeModeLocked = evt.enabled;
-          setSafeModeCatalogLocked(evt.enabled);
+        if (typeof evt.enabled === 'boolean' || typeof evt.allowMusicHubInSafeMode === 'boolean') {
+          const wasMusicLocked = selectIsMusicLockedBySafeMode(get());
+          const nextEnabled = typeof evt.enabled === 'boolean' ? evt.enabled : current.enabled;
+          const nextPolicies =
+            typeof evt.allowMusicHubInSafeMode === 'boolean'
+              ? { ...current.policies, allowMusicHubInSafeMode: evt.allowMusicHubInSafeMode }
+              : current.policies;
+          if (typeof evt.enabled === 'boolean') {
+            if (evt.enabled) rememberOfflineAuthorization(false);
+            (globalThis as any).__imagexSafeModeLocked = evt.enabled;
+            setSafeModeCatalogLocked(evt.enabled);
+          }
           set({
-            enabled: evt.enabled,
+            enabled: nextEnabled,
+            policies: nextPolicies,
             revision: Math.max(current.revision, incomingRev),
-            ...(evt.enabled ? { offlineAuthorized: false, overrides: createEmptyOverrides(), learnedDomains: {} } : {}),
+            ...(nextEnabled && typeof evt.enabled === 'boolean'
+              ? { offlineAuthorized: false, overrides: createEmptyOverrides(), learnedDomains: {} }
+              : {}),
           });
-          if (evt.enabled) {
+          syncMusicSafetyTransition(wasMusicLocked, selectIsMusicLockedBySafeMode(get()));
+          if (typeof evt.enabled === 'boolean' && evt.enabled) {
             await runSafeModeTeardown();
           }
         }
         try {
           const fresh = await backendApi.fetchContentSafetyStatus();
           const beforeEnabled = current.enabled;
+          const wasMusicLockedBeforeFresh = selectIsMusicLockedBySafeMode(get());
           applyStatusPayload(fresh);
+          syncMusicSafetyTransition(wasMusicLockedBeforeFresh, selectIsMusicLockedBySafeMode(get()));
           if (fresh.enabled) {
             await runSafeModeTeardown();
           } else if (beforeEnabled && !fresh.enabled) {
@@ -381,16 +444,32 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
       };
     },
 
+    requestUnlock: async () => {
+      const state = get();
+      if (!state.enabled) return;
+      if (state.pinEnabled) {
+        state.openPinModal('unlock');
+        return;
+      }
+      const res = await state.toggleSafeMode(false);
+      if (!res.ok && (res.errorCode === 'SAFE_MODE_PIN_REQUIRED' || res.errorCode === 'SAFE_MODE_INVALID_PIN')) {
+        get().openPinModal('unlock');
+      }
+    },
+
     toggleSafeMode: async (targetEnabled, pin) => {
       try {
         const status = await backendApi.toggleContentSafety(targetEnabled, pin);
         const wasEnabled = get().enabled;
+        const wasMusicLocked = selectIsMusicLockedBySafeMode(get());
         applyStatusPayload(status);
+        syncMusicSafetyTransition(wasMusicLocked, selectIsMusicLockedBySafeMode(get()));
         set({ pinCooldownUntil: null });
         broadcastSafetyMessage({
           type: 'toggled',
           enabled: status.enabled,
           revision: status.revision,
+          allowMusicHubInSafeMode: status.policies?.allowMusicHubInSafeMode ?? true,
         });
         if (status.enabled) {
           await runSafeModeTeardown();
@@ -426,13 +505,16 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
 
     updateConfig: async (patch) => {
       try {
+        const wasMusicLocked = selectIsMusicLockedBySafeMode(get());
         const status = await backendApi.updateContentSafetyConfig(patch);
         applyStatusPayload(status);
+        syncMusicSafetyTransition(wasMusicLocked, selectIsMusicLockedBySafeMode(get()));
         set({ pinCooldownUntil: null });
         broadcastSafetyMessage({
           type: 'config_updated',
           enabled: status.enabled,
           revision: status.revision,
+          allowMusicHubInSafeMode: status.policies?.allowMusicHubInSafeMode ?? true,
         });
         if (status.enabled) {
           await runSafeModeTeardown({ preserveSafeView: true });
@@ -483,6 +565,7 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
           type: 'override_updated',
           enabled: locked,
           revision: res.revision,
+          allowMusicHubInSafeMode: get().policies.allowMusicHubInSafeMode ?? true,
         });
         if (locked) {
           await runSafeModeTeardown({

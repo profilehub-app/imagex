@@ -126,7 +126,7 @@ const PolicySwitchRow: React.FC<PolicySwitchRowProps> = ({
       aria-label={label}
       disabled={disabled}
       onClick={() => onToggle(!checked)}
-      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 ${
+      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500 ${
         checked
           ? 'bg-brand-600 border-brand-500'
           : 'bg-surface border-border'
@@ -474,6 +474,16 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
               noAnim={noAnim}
               speedClass={speedClass}
               onToggle={(next) => onUpdatePolicy('quickLockShortcutEnabled', next)}
+            />
+
+            <PolicySwitchRow
+              label={t.policyAllowMusicHubLabel}
+              description={t.policyAllowMusicHubDesc}
+              checked={policies.allowMusicHubInSafeMode !== false}
+              disabled={busy}
+              noAnim={noAnim}
+              speedClass={speedClass}
+              onToggle={(next) => onUpdatePolicy('allowMusicHubInSafeMode', next)}
             />
 
             {/* OS File Hiding Mode */}

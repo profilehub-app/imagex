@@ -12,7 +12,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { ArrowLeft, Compass, Home, Library, Link2, Lock, Music, Settings } from 'lucide-react';
 import '../music-hub.css';
 import { useAppStore } from '../../../store/useAppStore';
-import { useContentSafetyStore } from '../../../store/useContentSafetyStore';
+import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../../store/useContentSafetyStore';
 import { useMusicStore } from '../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
 import { useMusicPlayerStore, withFreshEntryId } from '../../../store/useMusicPlayerStore';
@@ -113,7 +113,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
 }) => {
   const language = useAppStore((s) => s.settings.language);
   const theme = useAppStore((s) => s.settings.theme);
-  const safeModeLocked = useContentSafetyStore((s) => s.enabled);
+  const safeModeLocked = useContentSafetyStore(selectIsMusicLockedBySafeMode);
 
   const currentRecordingId = useMusicStore((s) => s.currentRecordingId);
   const recordings = useMusicStore((s) => s.recordings);
@@ -925,6 +925,41 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const contextOpen = Boolean(contextPanelOpen || route.panel === 'context') && !safeModeLocked;
   const autoCompactRail = contextOpen && shellWidth >= 1080 && shellWidth < 1260;
   const isCollectionDetail = route.screen === 'album' || route.screen === 'playlist' || route.screen === 'song';
+
+  if (safeModeLocked) {
+    return (
+      <div ref={shellRef} className="music-hub" data-music-screen="safe-mode-locked">
+        <MusicMobileHeader
+          route={{ screen: 'home' }}
+          onNavigate={handleNavigate}
+          onBack={handleBack}
+          onOpenMobileMenu={onOpenMobileMenu}
+        />
+        <main
+          className="flex-1 min-h-0 overflow-y-auto flex items-center justify-center px-4 py-6"
+          style={{
+            paddingTop: 'max(1.5rem, env(safe-area-inset-top, 0px))',
+            paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom, 0px))',
+          }}
+        >
+          <MusicScreenState
+            variant="locked"
+            title={t.states.safeModeLockedTitle}
+            description={t.states.safeModeLockedDesc}
+            actionLabel={t.states.unlockSafeMode}
+            onAction={() => {
+              void useContentSafetyStore.getState().requestUnlock();
+            }}
+            secondaryActionLabel={t.states.openSafeModeSettings}
+            onSecondaryAction={() => {
+              useAppStore.getState().setSettingsFocusSection('safe-mode');
+              useAppStore.getState().navigateToView('settings');
+            }}
+          />
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div ref={shellRef} className="music-hub" data-music-screen={route.screen}>

@@ -14,6 +14,7 @@ import { CalendarClock, FolderPlus, Link2, Radio, Sparkles, WifiOff, X } from 'l
 import { isAlbum, isSong, refKey, type Item, type Shelf, type Song } from '../../../../types/musicCatalog';
 import type { ListeningEventRecord, MusicRouteState } from '../../../../types/musicHub';
 import { useAppStore } from '../../../../store/useAppStore';
+import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../../../store/useContentSafetyStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
 import { translations } from '../../../../i18n/translations';
@@ -108,13 +109,15 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
     };
   }, []);
 
+  const safeModeLocked = useContentSafetyStore(selectIsMusicLockedBySafeMode);
   const offlineOnly = isOfflineShell || offlineModeManual;
 
   useEffect(() => {
-    if (offlineOnly) {
+    if (offlineOnly || safeModeLocked) {
       setRemoteShelves([]);
       setPodcastShelves([]);
       setPersonalizedSongs([]);
+      setPartialRemote(false);
       return;
     }
     const ctrl = new AbortController();
@@ -132,6 +135,9 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
         setPartialRemote(res.issues.some((issue) => issue.section === 'editorial_remote' && issue.retryable));
       } catch (err) {
         if (ctrl.signal.aborted) return;
+        if (err instanceof MusicCatalogApiError && err.isSafeModeBlocked) {
+          return;
+        }
         if (err instanceof MusicCatalogApiError && err.requiresLanPairing) {
           onLanAuthRequired?.();
         }
@@ -141,11 +147,11 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
       }
     })();
     return () => ctrl.abort();
-  }, [homeRetry, language, offlineOnly, onLanAuthRequired]);
+  }, [homeRetry, language, offlineOnly, safeModeLocked, onLanAuthRequired]);
 
   // Live Podcast Discovery shelves when user picks the Podcasts chip on Home
   useEffect(() => {
-    if (offlineOnly || contextChip !== 'podcasts' || podcastShelves.length > 0) return;
+    if (offlineOnly || safeModeLocked || contextChip !== 'podcasts' || podcastShelves.length > 0) return;
     const ctrl = new AbortController();
     void (async () => {
       try {
@@ -160,7 +166,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
       }
     })();
     return () => ctrl.abort();
-  }, [contextChip, language, offlineOnly, podcastShelves.length]);
+  }, [contextChip, language, offlineOnly, safeModeLocked, podcastShelves.length]);
 
   const { ytSeedId, seedTitle, seedArtist } = useMemo(() => {
     const recentLike = Object.values(likedTracks).reduce<(typeof likedTracks)[string] | undefined>(
@@ -181,7 +187,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
   const seedGenres = onboardingGenres.slice(0, 2).join(' ');
 
   useEffect(() => {
-    if (offlineOnly) {
+    if (offlineOnly || safeModeLocked) {
       setPersonalizedSongs([]);
       return;
     }
@@ -238,7 +244,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
       }
     })();
     return () => ctrl.abort();
-  }, [ytSeedId, seedTitle, seedArtist, seedGenres, language, offlineOnly]);
+  }, [ytSeedId, seedTitle, seedArtist, seedGenres, language, offlineOnly, safeModeLocked]);
 
   const composed = useMemo(
     () =>

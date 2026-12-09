@@ -5,6 +5,7 @@
  * Never purges deliberate user offline downloads in `imagex_music_offline_v1`.
  */
 
+import { rememberMusicAccess } from './musicApi';
 import { resetMusicCatalogClientSession } from './musicCatalogApi';
 import { clearMusicNavigationMemory } from './musicNavigation';
 import { clearPreResolvedMediaCache } from './musicPlaybackResilience';
@@ -36,7 +37,12 @@ export function registerMusicSafetyCleanup(fn: CleanupFn): () => void {
 export function runMusicSafetyTeardown(): number {
   musicSafetyGeneration += 1;
 
-  // 1. Lock transient discovery cache & cancel in-flight catalog promises
+  // 1. Lock transient discovery cache, cancel in-flight catalog promises, and mark offline access denied
+  try {
+    rememberMusicAccess(403);
+  } catch {
+    // Best-effort
+  }
   try {
     resetMusicCatalogClientSession(true);
   } catch {

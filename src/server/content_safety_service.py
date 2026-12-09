@@ -98,6 +98,7 @@ class SafetyPolicies:
     hide_unattributed_local_media: bool = False
     visual_classifier_enabled: bool = False
     visual_classifier_threshold: float = 0.80
+    allow_music_hub_in_safe_mode: bool = True
 
     def to_camel_dict(self) -> dict[str, Any]:
         return {
@@ -109,6 +110,7 @@ class SafetyPolicies:
             "hideUnattributedLocalMedia": self.hide_unattributed_local_media,
             "visualClassifierEnabled": self.visual_classifier_enabled,
             "visualClassifierThreshold": self.visual_classifier_threshold,
+            "allowMusicHubInSafeMode": self.allow_music_hub_in_safe_mode,
         }
 
 
@@ -324,6 +326,8 @@ class ContentSafetyService:
                                     p["visualClassifierThreshold"] = max(0.50, min(0.99, float(rp["visualClassifierThreshold"])))
                                 except (TypeError, ValueError):
                                     pass
+                            if "allowMusicHubInSafeMode" in rp:
+                                p["allowMusicHubInSafeMode"] = bool(rp["allowMusicHubInSafeMode"])
                         if isinstance(raw.get("pin"), dict):
                             rpin = raw["pin"]
                             base["pin"] = {
@@ -376,6 +380,8 @@ class ContentSafetyService:
                 "type": event_type,
                 "enabled": bool(self._state["enabled"]),
                 "revision": int(self._state["revision"]),
+                "allowMusicHubInSafeMode": self.get_policies().allow_music_hub_in_safe_mode,
+                "musicHubBlocked": self.is_music_hub_blocked(),
             }
         if emit:
             self._emit_change(evt)
@@ -419,6 +425,10 @@ class ContentSafetyService:
         with self._lock:
             return bool(self._state.get("enabled", False))
 
+    def is_music_hub_blocked(self) -> bool:
+        with self._lock:
+            return bool(self.is_enabled() and not self.get_policies().allow_music_hub_in_safe_mode)
+
     def get_revision(self) -> int:
         with self._lock:
             return int(self._state.get("revision") or 1)
@@ -439,6 +449,7 @@ class ContentSafetyService:
                 hide_unattributed_local_media=bool(p.get("hideUnattributedLocalMedia", False)),
                 visual_classifier_enabled=bool(p.get("visualClassifierEnabled", False)),
                 visual_classifier_threshold=threshold,
+                allow_music_hub_in_safe_mode=bool(p.get("allowMusicHubInSafeMode", True)),
             )
 
     def _is_pin_enabled(self) -> bool:
@@ -577,6 +588,11 @@ class ContentSafetyService:
                             changed = True
                     except (TypeError, ValueError):
                         raise ValueError("Invalid visualClassifierThreshold.")
+                if "allowMusicHubInSafeMode" in policies:
+                    v = bool(policies["allowMusicHubInSafeMode"])
+                    if cur.get("allowMusicHubInSafeMode", True) != v:
+                        cur["allowMusicHubInSafeMode"] = v
+                        changed = True
 
             if remove_pin:
                 self._state["pin"] = {"enabled": False, "salt": "", "hash": "", "algorithm": "scrypt"}
@@ -722,6 +738,8 @@ class ContentSafetyService:
                 "source": source,
                 "enabled": bool(self._state.get("enabled", False)),
                 "revision": int(self._state.get("revision", 1)),
+                "allowMusicHubInSafeMode": self.get_policies().allow_music_hub_in_safe_mode,
+                "musicHubBlocked": self.is_music_hub_blocked(),
             }
         self._emit_change(evt)
 

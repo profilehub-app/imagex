@@ -1,9 +1,11 @@
 import { clearAllMediaSessions } from '../components/video-player/engine/useMediaSession';
 import { clearTimelineCatalog, setSafeModeCatalogLocked } from './timelineCatalogCache';
 import { clearConnectorSessionCache } from './connectorSessionCache';
-import { runMusicSafetyTeardown } from './musicSafetySession';
+import { MUSIC_MEDIA_SESSION_OWNER_ID } from './musicPlaybackSession';
+import { runMusicSafetyTeardown, unlockMusicSafetySession } from './musicSafetySession';
 import { runTimelineSafetyRehydrate, runTimelineSafetyTeardown } from './timelineSafetySync';
 import { useAppStore } from '../store/useAppStore';
+import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../store/useContentSafetyStore';
 import { useMiniPlayerStore } from '../store/useMiniPlayerStore';
 import { usePersistentPlayerStore } from '../store/usePersistentPlayerStore';
 import { useProfileHubStore } from '../store/useProfileHubStore';
@@ -41,7 +43,7 @@ function clearTransientLocalStorage(): void {
   }
 }
 
-function scrubLocationHash(): void {
+function scrubLocationHash(scrubMusicLab: boolean): void {
   if (typeof window === 'undefined' || !window.location || !window.history) return;
   const h = String(window.location.hash || '');
   if (
@@ -49,7 +51,7 @@ function scrubLocationHash(): void {
     h.includes('profile-hub') ||
     h.includes('timeline-') ||
     h.includes('domain-patterns') ||
-    h.includes('music-lab')
+    (scrubMusicLab && h.includes('music-lab'))
   ) {
     try {
       window.history.replaceState(null, '', '#/home');
@@ -73,13 +75,18 @@ export async function runSafeModeTeardown(options?: TeardownOptions): Promise<vo
   }
 
   const run = (async () => {
+    const musicLocked = selectIsMusicLockedBySafeMode(useContentSafetyStore.getState());
     (globalThis as any).__imagexSafeModeLocked = true;
     setSafeModeCatalogLocked(true);
-    runMusicSafetyTeardown();
+    if (musicLocked) {
+      runMusicSafetyTeardown();
+    }
     runTimelineSafetyTeardown();
 
     // 1. OS Media Session & active hardware player metadata
-    clearAllMediaSessions();
+    clearAllMediaSessions(
+      musicLocked ? undefined : { preserveOwnerIds: new Set([MUSIC_MEDIA_SESSION_OWNER_ID]) },
+    );
 
     // 2. Dismiss floating mini-player & persistent player slots
     try {
@@ -110,7 +117,7 @@ export async function runSafeModeTeardown(options?: TeardownOptions): Promise<vo
     } catch {}
 
     // 4. Scrub sensitive URL hash
-    scrubLocationHash();
+    scrubLocationHash(musicLocked);
 
     // 5. Reset Profile Hub / Timeline / Directory / Execution / Avatar stores in RAM
     try {
@@ -190,6 +197,7 @@ export async function runSafeModeTeardown(options?: TeardownOptions): Promise<vo
 export async function runSafeModeRehydrate(): Promise<void> {
   (globalThis as any).__imagexSafeModeLocked = false;
   setSafeModeCatalogLocked(false);
+  unlockMusicSafetySession();
   try {
     useAppStore.getState().restoreSafeAiChatMedia?.();
   } catch {}

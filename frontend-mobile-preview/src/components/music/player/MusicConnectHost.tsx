@@ -10,7 +10,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { MusicRouteState } from '../../../types/musicHub';
 import { useAppStore } from '../../../store/useAppStore';
-import { useContentSafetyStore } from '../../../store/useContentSafetyStore';
+import { selectIsMusicLockedForAudio, useContentSafetyStore } from '../../../store/useContentSafetyStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
 import { navigateMusicRoute } from '../../../services/musicNavigation';
 import { musicConnectClient } from '../../../services/musicDeviceHandoff';
@@ -23,7 +23,7 @@ export interface MusicConnectHostProps {
 
 export const MusicConnectHost: React.FC<MusicConnectHostProps> = ({ localOnly = false }) => {
   const safeModeEnabled = useContentSafetyStore(
-    (s) => s.enabled && (!localOnly || s.hydrated || !s.offlineAuthorized),
+    (s) => selectIsMusicLockedForAudio(s, localOnly),
   );
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
   const navigateToView = useAppStore((s) => s.navigateToView);

@@ -37,7 +37,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAppStore } from '../../../store/useAppStore';
-import { useContentSafetyStore } from '../../../store/useContentSafetyStore';
+import { selectIsMusicLockedForAudio, useContentSafetyStore } from '../../../store/useContentSafetyStore';
 import { useMusicPlayerStore } from '../../../store/useMusicPlayerStore';
 import { useMusicStore } from '../../../store/useMusicStore';
 import { translations } from '../../../i18n/translations';
@@ -70,7 +70,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
   const currentView = useAppStore((s) => s.currentView);
   const navigateToView = useAppStore((s) => s.navigateToView);
-  const safeModeEnabled = useContentSafetyStore((s) => s.enabled && (!localOnly || s.hydrated || !s.offlineAuthorized));
+  const safeModeEnabled = useContentSafetyStore((s) => selectIsMusicLockedForAudio(s, localOnly));
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
   const pt = t.player;
   const labT = translations[language]?.musicLab || translations['pt-BR'].musicLab;

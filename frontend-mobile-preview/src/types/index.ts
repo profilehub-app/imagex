@@ -79,6 +79,7 @@ export interface ContentSafetyPolicies {
   hideUnattributedLocalMedia?: boolean;
   visualClassifierEnabled?: boolean;
   visualClassifierThreshold?: number;
+  allowMusicHubInSafeMode?: boolean;
 }
 
 export interface ContentSafetyVisualStatus {

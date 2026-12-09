@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo } from 'react';
 import { X, CheckCheck, Bell, AlertTriangle, Info, CheckCircle2, AlertCircle, FolderOpen, ExternalLink } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { useContentSafetyStore } from '../../store/useContentSafetyStore';
+import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { useProfileHubStore } from '../../store/useProfileHubStore';
 import { isNotificationVisibleInSafeMode } from '../../services/safeModeRuntime';
 import { validatePublicHttpsUrl } from '../../services/communityConfig';
@@ -17,6 +17,7 @@ import {
 export interface NotificationDrawerPanelProps {
   open: boolean;
   safeModeEnabled: boolean;
+  musicSafeModeLocked?: boolean;
   notifications: NotificationItem[];
   albums: Album[];
   settings: AppSettings;
@@ -41,6 +42,7 @@ function getCategoryLabel(category: NotificationCategory | undefined, t: Record<
 export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = ({
   open,
   safeModeEnabled,
+  musicSafeModeLocked,
   notifications,
   albums,
   settings,
@@ -59,12 +61,14 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
   const noAnim = Boolean(settings.disableAllAnimations);
   const speedClass = getSpeedClass(settings.animationSpeed || 'normal');
 
+  const effectiveMusicLocked = musicSafeModeLocked ?? safeModeEnabled;
+
   const visibleNotifications = useMemo(() => {
     if (!safeModeEnabled) return notifications;
-    return notifications.filter(
-      (notif) => notif.category !== 'music' && isNotificationVisibleInSafeMode(notif, albums),
+    return notifications.filter((notif) =>
+      isNotificationVisibleInSafeMode(notif, albums, effectiveMusicLocked),
     );
-  }, [notifications, albums, safeModeEnabled]);
+  }, [notifications, albums, safeModeEnabled, effectiveMusicLocked]);
 
   useEffect(() => {
     if (!open) return;
@@ -134,7 +138,7 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
                     onClose();
                     return;
                   }
-                  if (notif.musicRoute && !safeModeEnabled) {
+                  if (notif.musicRoute && !effectiveMusicLocked) {
                     if (typeof window !== 'undefined' && notif.musicRoute.startsWith('#/music-lab')) {
                       window.location.hash = notif.musicRoute;
                     }
@@ -251,11 +255,13 @@ export const NotificationDrawer: React.FC = () => {
   } = useAppStore();
 
   const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+  const musicSafeModeLocked = useContentSafetyStore(selectIsMusicLockedBySafeMode);
 
   return (
     <NotificationDrawerPanel
       open={notificationDrawerOpen}
       safeModeEnabled={safeModeEnabled}
+      musicSafeModeLocked={musicSafeModeLocked}
       notifications={notifications}
       albums={albums}
       settings={settings}

@@ -1,4 +1,5 @@
 import { useProfileHubStore } from './useProfileHubStore';
+import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from './useContentSafetyStore';
 const getIsEn = () => {
   if (typeof window !== 'undefined') {
     try {
@@ -1871,8 +1872,9 @@ export const useAppStore = create<AppState>((set, get) => {
         return false;
       };
 
+      const musicSafeModeLocked = selectIsMusicLockedBySafeMode(useContentSafetyStore.getState());
       const nextNotifications = state.notifications.filter(n => {
-        if (!isNotificationVisibleInSafeMode(n, state.albums)) {
+        if (!isNotificationVisibleInSafeMode(n, state.albums, musicSafeModeLocked)) {
           return false;
         }
         if (n.linkViewId === 'album-detail' && (!n.linkAlbumId || hiddenAlbumIds.has(n.linkAlbumId))) {

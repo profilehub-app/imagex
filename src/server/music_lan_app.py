@@ -61,6 +61,8 @@ def create_music_lan_app(
     dist_dir: Path,
     ffprobe: Path | None,
     safe_mode_enabled: Callable[[], bool],
+    global_safe_mode_enabled: Callable[[], bool] | None = None,
+    allow_music_hub_in_safe_mode: Callable[[], bool] | None = None,
     ffmpeg_path: Callable[[], str | None] | None = None,
     youtube_audio: Callable | None = None,
     youtube_preview_public: Callable | None = None,
@@ -91,12 +93,27 @@ def create_music_lan_app(
     @app.get("/api/content-safety/status")
     def minimal_safety_status():
         """Read-only status so the frontend shell hydrates Safe Mode without exposing main APIs."""
-        enabled = bool(safe_mode_enabled())
+        if global_safe_mode_enabled is None and allow_music_hub_in_safe_mode is None:
+            enabled = bool(safe_mode_enabled())
+            allow_music = not enabled
+        else:
+            enabled = (
+                bool(global_safe_mode_enabled())
+                if global_safe_mode_enabled is not None
+                else bool(safe_mode_enabled())
+            )
+            allow_music = (
+                bool(allow_music_hub_in_safe_mode())
+                if allow_music_hub_in_safe_mode is not None
+                else (not bool(safe_mode_enabled()))
+            )
         return JSONResponse(
             {
                 "enabled": enabled,
                 "hydrated": True,
                 "locked": enabled,
+                "policies": {"allowMusicHubInSafeMode": allow_music},
+                "musicHubBlocked": bool(enabled and not allow_music),
             },
             headers=_HEADERS,
         )
@@ -151,7 +168,9 @@ def create_default_lan_app() -> FastAPI:
         data_dir=base / "data" / "music",
         dist_dir=base / "frontend-mobile-preview" / "dist",
         ffprobe=Path(ffprobe_bin) if ffprobe_bin else None,
-        safe_mode_enabled=lambda: get_content_safety_service().is_enabled(),
+        safe_mode_enabled=lambda: get_content_safety_service().is_music_hub_blocked(),
+        global_safe_mode_enabled=lambda: get_content_safety_service().is_enabled(),
+        allow_music_hub_in_safe_mode=lambda: get_content_safety_service().get_policies().allow_music_hub_in_safe_mode,
         ffmpeg_path=get_ffmpeg_path,
         youtube_audio=download_public_youtube_audio,
         youtube_preview_public=public_playlist_preview,

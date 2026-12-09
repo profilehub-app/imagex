@@ -31,7 +31,7 @@ export function OfflineLocalShell({ state, authorized, retry }: {
   const route = getLocalRoute(hash);
   const params = new URLSearchParams(hash.split('?')[1]);
   const canRead = state === 'offline' && authorized;
-  const canReadMusic = canRead && canReadOfflineMusic();
+  const canReadMusic = state === 'offline' && canReadOfflineMusic();
   const menuLabel = copy.header.openMenu;
   const items = [
     { route: 'home', icon: Home, title: copy.sidebar.home },
@@ -47,7 +47,8 @@ export function OfflineLocalShell({ state, authorized, retry }: {
       </a>)}
     </nav>
   );
-  const status = state === 'checking-local' ? t.checking : state === 'denied' || !authorized ? t.denied : t.offline;
+  const routeAllowed = route === 'music-lab' ? canReadMusic : canRead;
+  const status = state === 'checking-local' ? t.checking : state === 'denied' || (!authorized && !routeAllowed) ? t.denied : t.offline;
 
   return <div data-music-motion={settings.disableAllAnimations ? 'off' : undefined} className="flex h-[100dvh] w-full bg-background text-slate-100 overflow-hidden">
     <aside className="hidden md:flex flex-col w-56 shrink-0 glass-panel border-r border-border p-4">

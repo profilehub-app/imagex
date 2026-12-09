@@ -19,7 +19,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useMusicPlayerStore } from '../../../store/useMusicPlayerStore';
 import { useMusicStore } from '../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
-import { useContentSafetyStore } from '../../../store/useContentSafetyStore';
+import { selectIsMusicLockedForAudio, useContentSafetyStore } from '../../../store/useContentSafetyStore';
 import type { MusicQueueEntry } from '../../../types/musicHub';
 import { getAudioBlob, getCoverBlob } from '../../../services/musicOfflineDb';
 import { getStreamAudioUrl } from '../../../services/musicApi';
@@ -109,7 +109,7 @@ interface StandbyDeckState {
 }
 
 export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly = false }) => {
-  const safeModeEnabled = useContentSafetyStore((s) => s.enabled && (!localOnly || s.hydrated || !s.offlineAuthorized));
+  const safeModeEnabled = useContentSafetyStore((s) => selectIsMusicLockedForAudio(s, localOnly));
 
   const generation = useMusicPlayerStore((s) => s.generation);
   const status = useMusicPlayerStore((s) => s.status);

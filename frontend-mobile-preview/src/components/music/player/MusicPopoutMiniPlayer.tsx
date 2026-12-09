@@ -22,7 +22,7 @@ import {
   SkipForward,
 } from 'lucide-react';
 import { useAppStore } from '../../../store/useAppStore';
-import { useContentSafetyStore } from '../../../store/useContentSafetyStore';
+import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../../store/useContentSafetyStore';
 import { useMusicPlayerStore } from '../../../store/useMusicPlayerStore';
 import { useMusicStore } from '../../../store/useMusicStore';
 import { translations } from '../../../i18n/translations';
@@ -81,7 +81,7 @@ function syncStylesToPipWindow(pipWin: Window): () => void {
 export const MusicPopoutMiniPlayer: React.FC = () => {
   const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
   const disableAnimations = useAppStore((s) => s.settings.disableAllAnimations);
-  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+  const safeModeEnabled = useContentSafetyStore(selectIsMusicLockedBySafeMode);
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
   const pt = t.player;
 

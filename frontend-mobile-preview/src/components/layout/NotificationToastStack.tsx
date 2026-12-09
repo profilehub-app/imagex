@@ -9,6 +9,7 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { useProfileHubStore } from '../../store/useProfileHubStore';
 import { backendApi } from '../../services/realApi';
 import { validatePublicHttpsUrl } from '../../services/communityConfig';
@@ -235,7 +236,7 @@ export const NotificationToastStack: React.FC = () => {
     if (toast.settingsSection) {
       setSettingsFocusSection(toast.settingsSection);
       navigateToView('settings');
-    } else if (toast.musicRoute) {
+    } else if (toast.musicRoute && !selectIsMusicLockedBySafeMode(useContentSafetyStore.getState())) {
       if (typeof window !== 'undefined' && toast.musicRoute.startsWith('#/music-lab')) {
         window.location.hash = toast.musicRoute;
       }

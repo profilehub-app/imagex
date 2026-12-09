@@ -319,14 +319,28 @@ function clearMediaSession(ms: MediaSession, reg: MediaSessionRegistry, clearedO
 }
 
 /**
- * Unconditionally clears OS lockscreen MediaMetadata, playbackState, and action handlers.
- * Used during Safe Mode Lock teardown to leave zero media metadata behind.
+ * Clears OS lockscreen MediaMetadata, playbackState, and action handlers.
+ * When `preserveOwnerIds` is provided, keeps matching owners in the stack and immediately
+ * reapplies the remaining top owner so any NSFW video metadata on the lockscreen is overwritten.
  */
-export function clearAllMediaSessions(): void {
+export function clearAllMediaSessions(options?: { preserveOwnerIds?: ReadonlySet<string> }): void {
   const ms = getSafeMediaSession();
   if (!ms) return;
   const reg = getRegistry(ms);
-  reg.stack.length = 0;
+  const preserve = options?.preserveOwnerIds;
+  if (preserve && preserve.size > 0) {
+    reg.stack = reg.stack.filter((entry) => preserve.has(entry.id));
+    const remainingTop = getTopOwner(reg);
+    if (remainingTop) {
+      setHandlerSafe(ms, 'enterpictureinpicture' as MediaSessionAction, null);
+      reg.lastOwnerId = null;
+      reg.lastMetadataSig = '';
+      applyOwnerState(ms, reg, remainingTop);
+      return;
+    }
+  } else {
+    reg.stack.length = 0;
+  }
   reg.lastOwnerId = null;
   reg.lastMetadataSig = '';
   try {

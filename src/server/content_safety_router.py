@@ -91,6 +91,8 @@ async def stream_content_safety_events():
                 "type": "ready",
                 "enabled": svc.is_enabled(),
                 "revision": svc.get_revision(),
+                "allowMusicHubInSafeMode": svc.get_policies().allow_music_hub_in_safe_mode,
+                "musicHubBlocked": svc.is_music_hub_blocked(),
             }
             yield f"data: {json.dumps(ready)}\n\n"
             while True:

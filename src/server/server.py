@@ -12678,7 +12678,7 @@ if os.getenv("IMAGEX_MUSIC_LAB") == "1":
     app.include_router(create_music_router(
         _music_base_dir() / "data" / "music",
         Path(_music_ffprobe) if _music_ffprobe else None,
-        lambda: _music_safety().is_enabled(),
+        lambda: _music_safety().is_music_hub_blocked(),
         ffmpeg_path=_music_ffmpeg_path,
         downloaded_video=_music_downloaded_video,
         youtube_audio=download_public_youtube_audio,

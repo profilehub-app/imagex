@@ -3,7 +3,7 @@ import type { AlbumDetail, Song } from '../types/musicCatalog';
 import { refKey } from '../types/musicCatalog';
 import type { MusicRecording, MusicReleaseEdition, QualityProfile } from '../types/musicLab';
 import { useMusicStore } from '../store/useMusicStore';
-import { useContentSafetyStore } from '../store/useContentSafetyStore';
+import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../store/useContentSafetyStore';
 import { computeSha256Hex, findLocalRecordingIdForSong, saveDiscoveredSongOffline } from './musicActions';
 import {
   downloadCatalogAudio,
@@ -297,9 +297,9 @@ async function startCollectionDownload(
   prepare: (signal: AbortSignal) => Promise<Song[]>, coverUrl: string | null | undefined,
   releaseForSong: (song: Song) => string | null,
 ): Promise<void> {
-  if (active.has(id) || useContentSafetyStore.getState().enabled) return;
+  if (active.has(id) || selectIsMusicLockedBySafeMode(useContentSafetyStore.getState())) return;
   const run = async () => {
-    if (active.has(id) || useContentSafetyStore.getState().enabled) return;
+    if (active.has(id) || selectIsMusicLockedBySafeMode(useContentSafetyStore.getState())) return;
     const controller = new AbortController();
     active.set(id, controller);
     const cleanUp = registerMusicSafetyCleanup(() => controller.abort());
@@ -413,7 +413,7 @@ export function replaceAlbumTrackOffline(
   }
 
   const runPromise = (async (): Promise<ReplaceAlbumTrackResult> => {
-    if (useContentSafetyStore.getState().enabled) {
+    if (selectIsMusicLockedBySafeMode(useContentSafetyStore.getState())) {
       return { ok: false, recordingId, errorCode: 'safe_mode_blocked' };
     }
 

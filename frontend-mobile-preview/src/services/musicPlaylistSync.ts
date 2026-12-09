@@ -16,7 +16,7 @@ import type { MusicRecording } from '../types/musicLab';
 import { syncMusicImportSourceApi, type MusicImportSyncResponse } from './musicApi';
 import { useMusicStore } from '../store/useMusicStore';
 import { useMusicPreferencesStore } from '../store/useMusicPreferencesStore';
-import { useContentSafetyStore } from '../store/useContentSafetyStore';
+import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../store/useContentSafetyStore';
 
 export const DEFAULT_SYNC_COOLDOWN_MS = 15 * 60 * 1000; // 15 minutes
 export const DEFAULT_AUTO_SYNC_DEBOUNCE_MS = 2_000; // 2 seconds
@@ -302,7 +302,7 @@ export function buildRecordingsFromSyncSnapshot(
 }
 
 export const musicPlaylistSync = createPlaylistSyncCoordinator({
-  isSafeModeLocked: () => useContentSafetyStore.getState().enabled,
+  isSafeModeLocked: () => selectIsMusicLockedBySafeMode(useContentSafetyStore.getState()),
   isOffline: () =>
     useMusicPreferencesStore.getState().offlineModeManual ||
     (typeof navigator !== 'undefined' && navigator.onLine === false),
@@ -335,7 +335,7 @@ export const musicPlaylistSync = createPlaylistSyncCoordinator({
 
 if (typeof window !== 'undefined') {
   useContentSafetyStore.subscribe((state) => {
-    if (state.enabled) {
+    if (selectIsMusicLockedBySafeMode(state)) {
       musicPlaylistSync.resetAll();
     }
   });

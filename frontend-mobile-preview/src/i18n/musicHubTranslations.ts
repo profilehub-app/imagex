@@ -94,6 +94,10 @@ export const musicHubTranslationsPtBR = {
     lanPairConnect: 'Conectar ao IMAGEX da rede local',
     lanPairContinueOffline: 'Continuar só com músicas offline deste aparelho',
     lanPairError: 'Token inválido ou pareamento indisponível.',
+    safeModeLockedTitle: 'Music Hub bloqueado pelo Modo Seguro',
+    safeModeLockedDesc: 'A política atual restringe o acesso às músicas enquanto o Modo Seguro está ativo. Desbloqueie o Modo Seguro ou permita o Music Hub nas Configurações.',
+    unlockSafeMode: 'Desbloquear Safe Mode',
+    openSafeModeSettings: 'Abrir Configurações',
   },
   screens: {
     homeWelcome: 'Início',
@@ -805,6 +809,10 @@ export const musicHubTranslationsEnUS = {
     lanPairConnect: 'Connect to local network IMAGEX',
     lanPairContinueOffline: 'Continue with offline music on this device',
     lanPairError: 'Invalid token or pairing unavailable.',
+    safeModeLockedTitle: 'Music Hub is locked by Safe Mode',
+    safeModeLockedDesc: 'Your current policy restricts music access while Safe Mode is active. Unlock Safe Mode or allow Music Hub in Settings.',
+    unlockSafeMode: 'Unlock Safe Mode',
+    openSafeModeSettings: 'Open Settings',
   },
   screens: {
     homeWelcome: 'Home',

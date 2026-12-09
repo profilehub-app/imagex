@@ -190,6 +190,14 @@ class NotificationsService:
         except Exception:
             return False
 
+    def _is_music_safe_mode_locked(self, safe_mode_enabled: bool | None = None) -> bool:
+        if safe_mode_enabled is not None:
+            return bool(safe_mode_enabled)
+        try:
+            return bool(get_content_safety_service().is_music_hub_blocked())
+        except Exception:
+            return False
+
     def _is_creator_url_nsfw(self, url: str) -> bool:
         if not url:
             return False
@@ -394,10 +402,11 @@ class NotificationsService:
     def get_feed(self, safe_mode_enabled: bool | None = None, *, category: str | None = None) -> list[dict[str, Any]]:
         with self._lock:
             locked = self._is_safe_mode_locked(safe_mode_enabled)
+            music_locked = self._is_music_safe_mode_locked(safe_mode_enabled)
             items = self._state.get("feed") or []
             out: list[dict[str, Any]] = []
             for item in items:
-                if locked and (item.get("isNsfw") or item.get("category") == "music"):
+                if (locked and item.get("isNsfw")) or (music_locked and item.get("category") == "music"):
                     continue
                 if category and item.get("category") != category:
                     continue
@@ -407,9 +416,10 @@ class NotificationsService:
     def mark_all_read(self, safe_mode_enabled: bool | None = None, *, category: str | None = None) -> int:
         with self._lock:
             locked = self._is_safe_mode_locked(safe_mode_enabled)
+            music_locked = self._is_music_safe_mode_locked(safe_mode_enabled)
             updated = 0
             for item in self._state.get("feed") or []:
-                if locked and (item.get("isNsfw") or item.get("category") == "music"):
+                if (locked and item.get("isNsfw")) or (music_locked and item.get("category") == "music"):
                     continue
                 if category and item.get("category") != category:
                     continue
@@ -516,7 +526,8 @@ class NotificationsService:
         """Dispatch external Web Push and/or ntfy alerts for an item, pruning expired subscriptions."""
         with self._lock:
             locked = self._is_safe_mode_locked()
-            if locked and (item.get("isNsfw") or item.get("category") == "music"):
+            music_locked = self._is_music_safe_mode_locked()
+            if (locked and item.get("isNsfw")) or (music_locked and item.get("category") == "music"):
                 return {"webPushSent": 0, "webPushPruned": 0, "ntfySent": False, "skipped": "safe_mode"}
             discreet = bool(self._config.get("discreetLockScreen", False)) or bool(locked)
             language = str(self._config.get("language") or "pt-BR")

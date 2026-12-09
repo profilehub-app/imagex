@@ -45,7 +45,7 @@ async def poll_music_watches(
     refresh_feeds: bool = False,
 ) -> int:
     """Poll indexed podcast feeds (and release watches) for new items with silent first baseline."""
-    is_locked = bool(safe_mode_enabled()) if safe_mode_enabled else service._is_safe_mode_locked()
+    is_locked = bool(safe_mode_enabled()) if safe_mode_enabled else service._is_music_safe_mode_locked()
     if is_locked:
         return 0
 
@@ -157,7 +157,7 @@ async def emit_music_import_notification(
     safe_mode_enabled: bool = False,
 ) -> dict[str, Any] | None:
     """Emit one aggregated notification when a background import finishes or needs review."""
-    if safe_mode_enabled or service._is_safe_mode_locked():
+    if safe_mode_enabled or service._is_music_safe_mode_locked():
         return None
     cfg = service.get_config(safe_mode_enabled=False)
     if not cfg.get("musicImportsEnabled", True):
