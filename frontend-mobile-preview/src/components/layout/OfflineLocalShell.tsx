@@ -8,7 +8,6 @@ import { AppDialog } from '../common/AppDialog';
 import { ErrorBoundary } from '../common/ErrorBoundary';
 import { OfflinePhotoView } from '../views/OfflinePhotoView';
 import { OfflineMusicView } from '../music/OfflineMusicView';
-import { MusicAudioEngine } from '../music/MusicAudioEngine';
 import { MusicPlayerBar } from '../music/player/MusicPlayerBar';
 
 export function OfflineLocalShell({ state, authorized, retry }: {
@@ -88,6 +87,6 @@ export function OfflineLocalShell({ state, authorized, retry }: {
         <div className="px-3">{links()}</div>
       </div>
     </AppDialog>}
-    {canReadMusic && <><MusicAudioEngine localOnly /><MusicPlayerBar localOnly /></>}
+    {canReadMusic && <MusicPlayerBar localOnly />}
   </div>;
 }

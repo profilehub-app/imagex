@@ -13,8 +13,8 @@
  *
  * iOS Safari Background Safeguard:
  * - On iOS WebKit, attaching MediaElementAudioSourceNode can suspend audio on lockscreen.
- * - `shouldBypassWebAudioOnIos()` keeps pure native `<audio>` when DSP (EQ, mono, balance,
- *   loudness normalization, crossfade) is off, avoiding lockscreen interruptions.
+ * - `needsWebAudioDsp(..., isIos)` ignores crossfade and immersiveSpectrum on iOS so pure
+ *   native `<audio>` is preserved when active DSP (EQ, mono, balance, loudness) is off.
  */
 
 export type LoudnessMode = 'off' | 'quiet' | 'normal' | 'loud';
@@ -77,18 +77,21 @@ export function computeNormalizationGainLinear(
 
 /**
  * Returns true if any DSP feature requires an active Web Audio graph.
+ * On iOS WebKit (`isIos === true`), crossfadeSeconds and immersiveSpectrum are
+ * ignored to prevent irreversibly attaching MediaElementAudioSourceNode to AudioContext.
  */
 export function needsWebAudioDsp(
   prefs: AudioGraphPreferences,
   crossfadeSeconds: number,
   immersiveSpectrum: boolean,
+  isIos = false,
 ): boolean {
   if (prefs.eqEnabled && prefs.eqBands.some((b) => b !== 0)) return true;
   if (prefs.monoAudio) return true;
   if (Math.abs(prefs.balance) >= 0.05) return true;
   if (prefs.loudnessMode !== 'off') return true;
-  if (crossfadeSeconds > 0) return true;
-  if (immersiveSpectrum) return true;
+  if (!isIos && crossfadeSeconds > 0) return true;
+  if (!isIos && immersiveSpectrum) return true;
   return false;
 }
 

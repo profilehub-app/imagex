@@ -66,7 +66,8 @@ import { MusicConnectHost } from './components/music/player/MusicConnectHost';
 import { MusicNowPlaying } from './components/music/player/MusicNowPlaying';
 import { MusicPopoutMiniPlayer } from './components/music/player/MusicPopoutMiniPlayer';
 import { MusicDriveMode } from './components/music/player/MusicDriveMode';
-import { SAFETY_HYDRATION_OFFLINE_GRACE_MS, resolveBootSurface } from './services/offlineBootPolicy';
+import { SAFETY_HYDRATION_OFFLINE_GRACE_MS, resolveBootSurface, type SafetyConnection } from './services/offlineBootPolicy';
+import { canReadOfflineMusic, musicAccessChanged } from './services/musicApi';
 import { OfflineLocalShell } from './components/layout/OfflineLocalShell';
 import { AddToPlaylistModal } from './components/profile-hub/library/AddToPlaylistModal';
 import { claimDiagnosticsNotice, initializeFeedback, setDiagnosticScreen } from './services/feedbackService';
@@ -74,7 +75,87 @@ import { claimDiagnosticsNotice, initializeFeedback, setDiagnosticScreen } from 
 // Match the backend update-check cache so a long-running session discovers releases.
 const UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000;
 
+interface AppShellProps {
+  safetyHydrated: boolean;
+  safetyConnection: SafetyConnection;
+  offlineAuthorized: boolean;
+  isOnline: boolean;
+  safetyTimeoutElapsed: boolean;
+  safetyHydrate: (force?: boolean) => Promise<void>;
+}
+
 export const App: React.FC = () => {
+  const safetyHydrated = useContentSafetyStore(state => state.hydrated);
+  const safetyConnection = useContentSafetyStore(state => state.connection);
+  const offlineAuthorized = useContentSafetyStore(state => state.offlineAuthorized);
+  const safetyHydrate = useContentSafetyStore(state => state.hydrate);
+  const connectSafetyRealtime = useContentSafetyStore(state => state.connectRealtimeSync);
+  const [isOnline, setIsOnline] = useState<boolean>(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
+  const [safetyTimeoutElapsed, setSafetyTimeoutElapsed] = useState<boolean>(false);
+  const [offlineMusicAllowed, setOfflineMusicAllowed] = useState<boolean>(() => canReadOfflineMusic());
+
+  useEffect(() => {
+    const handleOnline = () => { setIsOnline(true); void useContentSafetyStore.getState().hydrate(true); };
+    const handleOffline = () => { setIsOnline(false); void useContentSafetyStore.getState().hydrate(true); };
+    const handleMusicAccessChanged = () => { setOfflineMusicAllowed(canReadOfflineMusic()); };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener(musicAccessChanged, handleMusicAccessChanged);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener(musicAccessChanged, handleMusicAccessChanged);
+    };
+  }, []);
+
+  useEffect(() => {
+    setOfflineMusicAllowed(canReadOfflineMusic());
+  }, [safetyHydrated, safetyConnection]);
+
+  useEffect(() => {
+    if (safetyHydrated) {
+      setSafetyTimeoutElapsed(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setSafetyTimeoutElapsed(true), SAFETY_HYDRATION_OFFLINE_GRACE_MS);
+    return () => window.clearTimeout(timer);
+  }, [safetyHydrated]);
+
+  // Boot-first gate: hydrate Content Safety lock & connect cross-tab/SSE realtime sync
+  useEffect(() => {
+    void safetyHydrate();
+    return connectSafetyRealtime();
+  }, [safetyHydrate, connectSafetyRealtime]);
+
+  const bootSurface = safetyHydrated
+    ? 'app'
+    : resolveBootSurface(safetyConnection, isOnline, safetyTimeoutElapsed);
+  const canMountAudioEngine =
+    safetyHydrated || (bootSurface === 'offline' && offlineMusicAllowed);
+
+  return (
+    <>
+      {canMountAudioEngine && <MusicAudioEngine localOnly={!safetyHydrated} />}
+      <AppShell
+        safetyHydrated={safetyHydrated}
+        safetyConnection={safetyConnection}
+        offlineAuthorized={offlineAuthorized}
+        isOnline={isOnline}
+        safetyTimeoutElapsed={safetyTimeoutElapsed}
+        safetyHydrate={safetyHydrate}
+      />
+    </>
+  );
+};
+
+const AppShell: React.FC<AppShellProps> = ({
+  safetyHydrated,
+  safetyConnection,
+  offlineAuthorized,
+  isOnline,
+  safetyTimeoutElapsed,
+  safetyHydrate,
+}) => {
   const {
     currentView,
     navigateToView,
@@ -91,43 +172,10 @@ export const App: React.FC = () => {
     activeAlbumId: state.activeAlbumId,
   })));
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const safetyHydrated = useContentSafetyStore(state => state.hydrated);
-  const safetyConnection = useContentSafetyStore(state => state.connection);
-  const offlineAuthorized = useContentSafetyStore(state => state.offlineAuthorized);
-  const [isOnline, setIsOnline] = useState<boolean>(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
-  const [safetyTimeoutElapsed, setSafetyTimeoutElapsed] = useState<boolean>(false);
-
-  useEffect(() => {
-    const handleOnline = () => { setIsOnline(true); void useContentSafetyStore.getState().hydrate(true); };
-    const handleOffline = () => { setIsOnline(false); void useContentSafetyStore.getState().hydrate(true); };
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (safetyHydrated) {
-      setSafetyTimeoutElapsed(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setSafetyTimeoutElapsed(true), SAFETY_HYDRATION_OFFLINE_GRACE_MS);
-    return () => window.clearTimeout(timer);
-  }, [safetyHydrated]);
-  const safetyHydrate = useContentSafetyStore(state => state.hydrate);
-  const connectSafetyRealtime = useContentSafetyStore(state => state.connectRealtimeSync);
   const profileHubVisited = useRef(false);
   if (currentView === 'profile-hub') profileHubVisited.current = true;
   const mainContainerRef = useRef<HTMLElement | null>(null);
   const hubRouteToken = useProfileHubStore(state => state.routeToken);
-
-  // Boot-first gate: hydrate Content Safety lock & connect cross-tab/SSE realtime sync
-  useEffect(() => {
-    void safetyHydrate();
-    return connectSafetyRealtime();
-  }, [safetyHydrate, connectSafetyRealtime]);
 
   // Unified scroll position retention & seamless restoration across views and tabs
   useScrollRestoration({
@@ -531,7 +579,6 @@ export const App: React.FC = () => {
       <UpdateModal />
       <PersistentPlayerHost />
       <FloatingMiniPlayer />
-      <MusicAudioEngine />
       <MusicConnectHost />
       <MusicPlayerBar />
       <MusicNowPlaying />
