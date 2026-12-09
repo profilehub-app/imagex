@@ -293,13 +293,13 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     root.style.setProperty('--music-nav-height', navHeight);
     root.style.setProperty(
       '--music-bottom-offset',
-      'calc(var(--music-nav-height, 0px) + var(--music-dock-height, 0px) + var(--music-visual-footer-inset, 0px))',
+      'calc(var(--music-nav-height, 0px) + var(--music-dock-height, 0px) + var(--music-passive-banner-height, 0px) + var(--music-visual-footer-inset, 0px))',
     );
     return () => {
       root.style.setProperty('--music-nav-height', '0px');
       root.style.setProperty(
         '--music-bottom-offset',
-        'calc(var(--music-nav-height, 0px) + var(--music-dock-height, 0px) + var(--music-visual-footer-inset, 0px))',
+        'calc(var(--music-nav-height, 0px) + var(--music-dock-height, 0px) + var(--music-passive-banner-height, 0px) + var(--music-visual-footer-inset, 0px))',
       );
     };
   }, [viewport.isCompactWidth, viewport.isShortLandscape, viewport.keyboardOpen]);

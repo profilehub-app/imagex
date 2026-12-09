@@ -39,6 +39,7 @@ import {
 import { useAppStore } from '../../../store/useAppStore';
 import { selectIsMusicLockedForAudio, useContentSafetyStore } from '../../../store/useContentSafetyStore';
 import { useMusicPlayerStore } from '../../../store/useMusicPlayerStore';
+import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
 import { useMusicStore } from '../../../store/useMusicStore';
 import { translations } from '../../../i18n/translations';
 import { navigateMusicRoute } from '../../../services/musicNavigation';
@@ -71,6 +72,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   const currentView = useAppStore((s) => s.currentView);
   const navigateToView = useAppStore((s) => s.navigateToView);
   const safeModeEnabled = useContentSafetyStore((s) => selectIsMusicLockedForAudio(s, localOnly));
+  const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
   const pt = t.player;
   const labT = translations[language]?.musicLab || translations['pt-BR'].musicLab;
@@ -113,10 +115,12 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
   const [connectUi, setConnectUi] = useState<ConnectUiState>(() => musicConnectClient.getState());
+  const [dismissedRemoteDeviceId, setDismissedRemoteDeviceId] = useState<string | null>(null);
 
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const dockRef = useRef<HTMLDivElement | null>(null);
+  const dismissResetTimerRef = useRef<number | null>(null);
 
   useEffect(() => subscribePlaybackTime(setCurrentTimeSec), []);
   useEffect(() => musicConnectClient.subscribe(setConnectUi), []);
@@ -151,25 +155,66 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
     };
   }, [showMoreMenu]);
 
+  const inMusicHub = currentView === 'music-lab';
   const activeRemoteDevice = findActiveRemotePlaybackDevice(
     connectUi.devices,
     connectUi.selfDeviceId,
   );
+
+  useEffect(() => {
+    return () => {
+      if (dismissResetTimerRef.current !== null) {
+        window.clearTimeout(dismissResetTimerRef.current);
+        dismissResetTimerRef.current = null;
+      }
+    };
+  }, [dismissedRemoteDeviceId]);
+
+  useEffect(() => {
+    if (!dismissedRemoteDeviceId) return;
+    const clearTimer = () => {
+      if (dismissResetTimerRef.current !== null) {
+        window.clearTimeout(dismissResetTimerRef.current);
+        dismissResetTimerRef.current = null;
+      }
+    };
+    const stillKnown = connectUi.devices.some((d) => d.device_id === dismissedRemoteDeviceId);
+    if (isRemote || safeModeEnabled || offlineModeManual || !stillKnown) {
+      clearTimer();
+      setDismissedRemoteDeviceId(null);
+      return;
+    }
+    if (activeRemoteDevice?.device_id === dismissedRemoteDeviceId) {
+      clearTimer();
+      return;
+    }
+    if (dismissResetTimerRef.current === null) {
+      dismissResetTimerRef.current = window.setTimeout(() => {
+        dismissResetTimerRef.current = null;
+        setDismissedRemoteDeviceId(null);
+      }, 20_000);
+    }
+  }, [activeRemoteDevice?.device_id, connectUi.devices, dismissedRemoteDeviceId, isRemote, offlineModeManual, safeModeEnabled]);
+
   const showPullBanner = Boolean(
-    !localOnly && !safeModeEnabled &&
-      currentView !== 'shorts' &&
+    inMusicHub &&
+      !localOnly &&
+      !offlineModeManual &&
+      !safeModeEnabled &&
       connectMode !== 'remote_controlling' &&
       status !== 'playing' &&
-      activeRemoteDevice,
+      !connectUi.awaitingGesture &&
+      activeRemoteDevice &&
+      dismissedRemoteDeviceId !== activeRemoteDevice.device_id,
   );
 
-  const visible = Boolean(
-    (currentEntry || isRemote || showPullBanner) &&
+  const hasActivePlayer = Boolean(
+    (currentEntry || isRemote) &&
       !safeModeEnabled &&
       (localOnly || currentView !== 'shorts'),
   );
+  const visible = Boolean(hasActivePlayer || showPullBanner);
   const hasCurrentTrack = Boolean(currentEntry || isRemote);
-  const inMusicHub = currentView === 'music-lab';
   const dockPosition = inMusicHub ? 'fixed music-player-hub-dock' : 'fixed';
   const dockBottom = inMusicHub
     ? 'calc(var(--music-nav-height, 0px) + var(--music-visual-footer-inset, 0px))'
@@ -208,24 +253,61 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
     };
   }, [currentView, hasCurrentTrack, localOnly, visible]);
 
-  // Publish --music-dock-height & --music-bottom-offset for MiniTaskDock coexistence (§1.1)
+  // Publish --music-dock-height ONLY when an active player (local or remote_controlling) is shown.
+  // Passive remote playback invitations never reserve --music-dock-height so Timeline bottom nav stays anchored.
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const root = document.documentElement;
-    if (visible) {
-      const isMobile = typeof window !== 'undefined' && window.innerWidth < 640;
-      root.style.setProperty('--music-dock-height', localOnly ? 'calc(128px + env(safe-area-inset-bottom, 0px))' : isMobile ? '72px' : '92px');
-    } else {
-      root.style.setProperty('--music-dock-height', '0px');
-    }
-    root.style.setProperty(
-      '--music-bottom-offset',
-      'calc(var(--music-nav-height, 0px) + var(--music-dock-height, 0px) + var(--music-visual-footer-inset, 0px))',
-    );
+    const syncDockHeight = () => {
+      if (hasActivePlayer) {
+        const isMobile = typeof window !== 'undefined' && window.innerWidth < 640;
+        root.style.setProperty(
+          '--music-dock-height',
+          localOnly ? 'calc(128px + env(safe-area-inset-bottom, 0px))' : isMobile ? '72px' : '92px',
+        );
+      } else {
+        root.style.setProperty('--music-dock-height', '0px');
+      }
+      root.style.setProperty(
+        '--music-bottom-offset',
+        'calc(var(--music-nav-height, 0px) + var(--music-dock-height, 0px) + var(--music-passive-banner-height, 0px) + var(--music-visual-footer-inset, 0px))',
+      );
+    };
+    syncDockHeight();
+    window.addEventListener('resize', syncDockHeight);
+    window.addEventListener('orientationchange', syncDockHeight);
     return () => {
+      window.removeEventListener('resize', syncDockHeight);
+      window.removeEventListener('orientationchange', syncDockHeight);
       root.style.setProperty('--music-dock-height', '0px');
     };
-  }, [visible, localOnly]);
+  }, [hasActivePlayer, localOnly]);
+
+  // Publish --music-passive-banner-height exclusively for Music Hub scroll/toast/batch-bar clearance
+  useLayoutEffect(() => {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    const dock = dockRef.current;
+    if (!inMusicHub || !showPullBanner || hasActivePlayer || !dock) {
+      root.style.setProperty('--music-passive-banner-height', '0px');
+      return;
+    }
+    const syncPassiveHeight = () => {
+      const height = Math.ceil(dock.getBoundingClientRect().height);
+      root.style.setProperty('--music-passive-banner-height', height > 0 ? `${height}px` : '0px');
+    };
+    syncPassiveHeight();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(syncPassiveHeight);
+    observer?.observe(dock);
+    window.addEventListener('resize', syncPassiveHeight);
+    window.addEventListener('orientationchange', syncPassiveHeight);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', syncPassiveHeight);
+      window.removeEventListener('orientationchange', syncPassiveHeight);
+      root.style.setProperty('--music-passive-banner-height', '0px');
+    };
+  }, [hasActivePlayer, inMusicHub, showPullBanner]);
 
   if (!visible) return null;
 
@@ -235,28 +317,37 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
         ref={dockRef}
         role="region"
         aria-label={t.connect.title}
-        className={`music-player ${dockPosition} inset-x-0 z-30 pointer-events-none px-3 pb-2`}
+        className={`music-player music-passive-banner ${dockPosition} z-30 pointer-events-none`}
         style={{ bottom: dockBottom }}
       >
-        <div className="pointer-events-auto max-w-xl mx-auto px-3.5 py-2.5 rounded-2xl bg-[var(--tl-surface-elevated,#151e30)]/95 border border-[var(--tl-accent-border,rgba(56,189,248,0.4))] shadow-2xl flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="font-bold text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-2 truncate">
+        <div className="pointer-events-auto max-w-xl mx-auto pl-3.5 pr-1.5 py-1.5 rounded-2xl bg-[var(--tl-surface-elevated,#151e30)]/95 border border-[var(--tl-accent-border,rgba(56,189,248,0.4))] shadow-2xl flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-bold text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-2 min-w-0 truncate">
             <Laptop2 size={15} className="text-[var(--music-accent-strong)] shrink-0" />
-            {t.connect.pullBannerPrefix.replace('{device}', activeRemoteDevice.label)}
+            <span className="truncate">{t.connect.pullBannerPrefix.replace('{device}', activeRemoteDevice.label)}</span>
           </span>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0 ml-auto">
             <button
               type="button"
               onClick={() => void musicConnectClient.sendRemoteCommand(activeRemoteDevice.device_id, 'pull_request')}
-              className="min-h-[32px] px-3 rounded-full bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] font-bold"
+              className="min-h-[44px] sm:min-h-[32px] px-3 rounded-full bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tl-accent,#38bdf8)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--tl-surface-elevated,#151e30)]"
             >
               {t.connect.listenHereBtn}
             </button>
             <button
               type="button"
               onClick={() => setConnectState('remote_controlling', activeRemoteDevice.device_id, activeRemoteDevice.label)}
-              className="min-h-[32px] px-3 rounded-full border border-[var(--tl-border-strong,rgba(148,163,184,0.3))] text-[var(--tl-text-primary,#f1f5f9)] font-semibold"
+              className="min-h-[44px] sm:min-h-[32px] px-3 rounded-full border border-[var(--tl-border-strong,rgba(148,163,184,0.3))] text-[var(--tl-text-primary,#f1f5f9)] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tl-accent,#38bdf8)]"
             >
               {t.connect.controlRemoteBtn}
+            </button>
+            <button
+              type="button"
+              onClick={() => setDismissedRemoteDeviceId(activeRemoteDevice.device_id)}
+              aria-label={t.connect.dismissPullBanner}
+              title={t.connect.dismissPullBanner}
+              className="min-w-[44px] min-h-[44px] sm:min-w-[32px] sm:min-h-[32px] rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tl-accent,#38bdf8)]"
+            >
+              <X size={16} />
             </button>
           </div>
         </div>
@@ -387,6 +478,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
       setConnectState('local', null, null);
       return;
     }
+    musicConnectClient.clearAwaitingGesture();
     dismissPlayer();
   };
 
@@ -457,25 +549,34 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
 
       {/* Pull Banner when another LAN device is playing while local is paused */}
       {showPullBanner && activeRemoteDevice && (
-        <div className="pointer-events-auto mx-2 sm:mx-4 mb-1.5 px-3 py-2 rounded-xl bg-[var(--tl-surface-elevated,#151e30)]/95 border border-[var(--tl-accent-border,rgba(56,189,248,0.4))] flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="font-bold text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-2">
-            <Laptop2 size={14} className="text-[var(--music-accent-strong)]" />
-            {t.connect.pullBannerPrefix.replace('{device}', activeRemoteDevice.label)}
+        <div className="pointer-events-auto mx-2 sm:mx-4 mb-1.5 pl-3 pr-1.5 py-1.5 rounded-xl bg-[var(--tl-surface-elevated,#151e30)]/95 border border-[var(--tl-accent-border,rgba(56,189,248,0.4))] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-bold text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-2 min-w-0 truncate">
+            <Laptop2 size={14} className="text-[var(--music-accent-strong)] shrink-0" />
+            <span className="truncate">{t.connect.pullBannerPrefix.replace('{device}', activeRemoteDevice.label)}</span>
           </span>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0 ml-auto">
             <button
               type="button"
               onClick={() => void musicConnectClient.sendRemoteCommand(activeRemoteDevice.device_id, 'pull_request')}
-              className="px-2.5 py-1 rounded-full bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] font-bold"
+              className="min-h-[44px] sm:min-h-[28px] px-3 py-1 rounded-full bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tl-accent,#38bdf8)]"
             >
               {t.connect.listenHereBtn}
             </button>
             <button
               type="button"
               onClick={() => setConnectState('remote_controlling', activeRemoteDevice.device_id, activeRemoteDevice.label)}
-              className="px-2.5 py-1 rounded-full border border-white/20 text-[var(--tl-text-primary,#f1f5f9)] font-semibold"
+              className="min-h-[44px] sm:min-h-[28px] px-3 py-1 rounded-full border border-white/20 text-[var(--tl-text-primary,#f1f5f9)] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tl-accent,#38bdf8)]"
             >
               {t.connect.controlRemoteBtn}
+            </button>
+            <button
+              type="button"
+              onClick={() => setDismissedRemoteDeviceId(activeRemoteDevice.device_id)}
+              aria-label={t.connect.dismissPullBanner}
+              title={t.connect.dismissPullBanner}
+              className="min-w-[44px] min-h-[44px] sm:min-w-[32px] sm:min-h-[32px] rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tl-accent,#38bdf8)]"
+            >
+              <X size={15} />
             </button>
           </div>
         </div>

@@ -7,7 +7,7 @@
  * - Touch targets >= 44x44px; labels scale down cleanly at 320px.
  */
 
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
@@ -20,6 +20,7 @@ import {
   Settings,
   SlidersHorizontal,
   Sparkles,
+  Speaker,
   UserRound,
   WifiOff,
   type LucideIcon,
@@ -29,6 +30,8 @@ import { ImagexAppMark } from '../../profile-hub/timeline/ImagexAppMark';
 import type { MusicRouteState, MusicScreenId } from '../../../types/musicHub';
 import { useAppStore } from '../../../store/useAppStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
+import { selectIsMusicLockedForAudio, useContentSafetyStore } from '../../../store/useContentSafetyStore';
+import { findActiveRemotePlaybackDevice, musicConnectClient, type ConnectUiState } from '../../../services/musicDeviceHandoff';
 import { translations } from '../../../i18n/translations';
 import { MusicBottomSheet } from './parts/MusicBottomSheet';
 
@@ -65,6 +68,19 @@ export const MusicMobileHeader: React.FC<MusicMobileNavProps> = ({
 
   const isRoot = ROOT_SCREENS.has(route.screen);
   const isOfflineShell = !onOpenMobileMenu;
+  const safeModeLocked = useContentSafetyStore((s) => selectIsMusicLockedForAudio(s, isOfflineShell));
+  const showDevicesButton = !isOfflineShell && !offlineModeManual && !safeModeLocked;
+  const [connectUi, setConnectUi] = useState<ConnectUiState>(() => musicConnectClient.getState());
+
+  useEffect(() => {
+    if (!showDevicesButton) return;
+    setConnectUi(musicConnectClient.getState());
+    return musicConnectClient.subscribe(setConnectUi);
+  }, [showDevicesButton]);
+
+  const hasActiveRemote = Boolean(
+    showDevicesButton && findActiveRemotePlaybackDevice(connectUi.devices, connectUi.selfDeviceId),
+  );
 
   const screenTitle =
     route.screen === 'explore' || route.screen === 'mood'
@@ -124,7 +140,7 @@ export const MusicMobileHeader: React.FC<MusicMobileNavProps> = ({
         )}
       </div>
 
-      <div className="flex items-center gap-1 shrink-0">
+      <div className="flex items-center gap-0 min-[360px]:gap-1 shrink-0">
         {offlineModeManual && !isOfflineShell && (
           <button
             type="button"
@@ -145,6 +161,23 @@ export const MusicMobileHeader: React.FC<MusicMobileNavProps> = ({
           >
             <EyeOff size={12} />
             <span className="hidden min-[360px]:inline">{am.privateSession}</span>
+          </button>
+        )}
+        {showDevicesButton && (
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent('imagex:music-toggle-devices'))}
+            aria-label={t.connect.title}
+            title={t.connect.title}
+            className="relative min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tl-accent,#38bdf8)]"
+          >
+            <Speaker size={19} />
+            {hasActiveRemote && (
+              <span
+                aria-hidden="true"
+                className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-[var(--tl-accent,#38bdf8)]"
+              />
+            )}
           </button>
         )}
         {!isOfflineShell && (
