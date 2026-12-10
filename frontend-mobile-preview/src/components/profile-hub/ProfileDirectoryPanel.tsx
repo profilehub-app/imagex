@@ -9,7 +9,7 @@ import { useProfileHubStore } from '../../store/useProfileHubStore';
 import { shortcutKey, useProfileDirectoryLibraryStore, type ProfileShortcut } from '../../store/useProfileDirectoryLibraryStore';
 import { discoverProfileDirectory, fetchBatchProfileMeta, type DirectoryProfile } from '../../services/profileDirectoryApi';
 import { handleProxiedImageError } from '../../services/profileHubImageFallback';
-import { directoryFilterUrl, projectDirectory } from '../../services/profileDirectoryModel';
+import { directoryFilterUrl, isRouteFilterCategoryKey, projectDirectory, visibleDirectoryCategoryLinks } from '../../services/profileDirectoryModel';
 import { profileDirectoryCopy } from '../../services/profileDirectoryCopy';
 import { hubNavigation } from '../../services/profileHubRuntime';
 import { DirectoryActionsMenu, DirectoryShortcutsDialog } from './DirectoryControls';
@@ -82,9 +82,25 @@ export function ProfileDirectoryPanel({ queryKey, entryForm, tabsBar, onOpenUrl,
   }, [active]);
   useEffect(() => {
     const params = new URL(page.page_url).searchParams;
-    setDraft(Object.fromEntries(page.capabilities.remote_filters.map(field => [field.name, params.getAll(field.name)])));
+    const nextDraft: Record<string, string[]> = Object.fromEntries(page.capabilities.remote_filters.map(field => [field.name, params.getAll(field.name)]));
+    const activeCategory = page.capabilities.active_category;
+    if (activeCategory) {
+      if (activeCategory.startsWith('country_') && 'country' in nextDraft) {
+        const code = activeCategory.slice('country_'.length);
+        if (code) nextDraft.country = [code];
+      } else if (activeCategory.startsWith('format_') && 'format' in nextDraft) {
+        const fmt = activeCategory.slice('format_'.length);
+        if (fmt) nextDraft.format = [fmt];
+      } else {
+        const sectionField = page.capabilities.remote_filters.find(field => field.name === 'section');
+        if (sectionField?.choices.some(choice => choice.value !== '' && choice.value === activeCategory)) {
+          nextDraft.section = [activeCategory];
+        }
+      }
+    }
+    setDraft(nextDraft);
     setCategory(''); setFilterError(''); setLocalLetter(null);
-  }, [page.page_url]);
+  }, [page.page_url, page.capabilities.active_category]);
   useEffect(() => {
     const missing = projection.items.filter(item => !item.image_url).map(item => item.source_url);
     if (!missing.length) return;
@@ -128,7 +144,16 @@ export function ProfileDirectoryPanel({ queryKey, entryForm, tabsBar, onOpenUrl,
   };
   const cancel = () => { ++generation.current; controller.current?.abort(); setBusy(false); };
   const clearFilters = () => { setLocalLetter(null); setAdvanced(false); void load(page.source_url, false, false, true); };
-  const activeFilters = [...new URL(page.page_url).searchParams.entries()].filter(([key, value]) => value !== '' && page.capabilities.remote_filters.some(field => field.name === key)).length + (page.capabilities.active_category ? 1 : 0);
+  const activeParams = new URL(page.page_url).searchParams;
+  const activeCategory = page.capabilities.active_category;
+  const activeCategoryRouteField =
+    activeCategory?.startsWith('country_') ? 'country'
+    : activeCategory?.startsWith('format_') ? 'format'
+    : activeCategory && isRouteFilterCategoryKey(activeCategory, page) ? 'section'
+    : null;
+  const activeCategoryCount = activeCategory && !(activeCategoryRouteField && activeParams.get(activeCategoryRouteField)) ? 1 : 0;
+  const activeFilters = [...activeParams.entries()].filter(([key, value]) => value !== '' && page.capabilities.remote_filters.some(field => field.name === key)).length + activeCategoryCount;
+  const visibleCategoryLinks = visibleDirectoryCategoryLinks(page);
   const localPages = Array.from({ length: projection.pageCount }, (_, index) => index + 1).filter(number => number === 1 || number === projection.pageCount || Math.abs(number - projection.displayPage) <= 1);
   const remotePages = [...new Map([{ page: page.pagination.current_page, url: page.page_url }, ...page.pagination.links,
     ...Object.values(session.pages).map(value => ({ page: value.pagination.current_page, url: value.page_url }))].map(value => [value.page, value])).values()]
@@ -190,7 +215,7 @@ export function ProfileDirectoryPanel({ queryKey, entryForm, tabsBar, onOpenUrl,
       }}>{letter}</button>;
     })}</div><button type="button" className="pd-advanced-toggle" aria-expanded={advanced} aria-controls="pd-advanced" onClick={() => setAdvanced(!advanced)}>{copy.advanced}<ChevronRight size={13} /></button></div>
     {advanced && <form id="pd-advanced" className="pd-advanced" noValidate onSubmit={event => { event.preventDefault(); try { const url = directoryFilterUrl(page, draft, category || undefined); setFilterError(''); void load(url); } catch { setFilterError(copy.invalidFilter); } }}>
-      {Object.keys(page.capabilities.category_links).length > 0 && <label>{copy.categories}<select value={category} onChange={event => setCategory(event.target.value)}><option value="">{page.capabilities.active_category === 'female' ? copy.female : page.capabilities.active_category === 'male' ? copy.male : copy.any}</option>{Object.entries(page.capabilities.category_links).map(([name, url]) => <option key={name} value={url}>{name === 'female' ? copy.female : name === 'male' ? copy.male : name}</option>)}</select></label>}
+      {visibleCategoryLinks.length > 0 && <label>{copy.categories}<select value={category} onChange={event => setCategory(event.target.value)}><option value="">{page.capabilities.active_category === 'female' ? copy.female : page.capabilities.active_category === 'male' ? copy.male : copy.any}</option>{visibleCategoryLinks.map(([name, url]) => <option key={name} value={url}>{name === 'female' ? copy.female : name === 'male' ? copy.male : name}</option>)}</select></label>}
       {page.capabilities.remote_filters.map(field => <label key={field.name}>{copy.filterLabels[field.name] || field.name}{field.kind === 'choice'
         ? <select
             multiple={field.multiple}
@@ -200,6 +225,8 @@ export function ProfileDirectoryPanel({ queryKey, entryForm, tabsBar, onOpenUrl,
               const selectedValues = Array.from(event.target.selectedOptions).map(option => option.value).filter(Boolean);
               if (field.name === 'gender') {
                 handleGenderChange(selectedValues[0] || '');
+              } else if ((field.name === 'country' || field.name === 'format' || field.name === 'section') && selectedValues.length > 0) {
+                setDraft(previous => ({ ...previous, country: [], format: [], section: [], [field.name]: selectedValues }));
               } else {
                 setDraft(previous => ({ ...previous, [field.name]: selectedValues }));
               }

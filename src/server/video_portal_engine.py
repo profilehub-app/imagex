@@ -334,6 +334,12 @@ def detect_portal_entity_kind(url: str, desc: VideoPortalDescriptor) -> str:
         return "video"
     if _matches_prefix(path_lower, routing.get("playlistPrefixes")):
         return "playlist"
+
+    for dp in routing.get("directoryPrefixes", []) or []:
+        dpl = str(dp).lower().rstrip("/")
+        if dpl and (path_lower == dpl or re.fullmatch(rf"{re.escape(dpl)}/\d+", path_lower)):
+            return "directory"
+
     if _matches_prefix(path_lower, routing.get("categoryPrefixes")):
         return "category"
     if _matches_prefix(path_lower, routing.get("tagPrefixes")):
@@ -1571,7 +1577,14 @@ def parse_portal_directory_items(
         rule = {}
 
     if not html:
-        return {"items": [], "hasMore": False, "maxPage": 1}
+        return {
+            "items": [],
+            "hasMore": False,
+            "maxPage": 1,
+            "nextPageUrl": None,
+            "previousPageUrl": None,
+            "links": [],
+        }
 
     card_sel = rule.get("cardSelector") or ".portal-dir-card, .directory-item"
     link_sel = rule.get("linkSelector") or "a[href]"
@@ -1654,22 +1667,59 @@ def parse_portal_directory_items(
 
     # Check pagination on directory HTML
     pag_sel = rule.get("paginationSelector") or (desc.video_cards or {}).get("paginationSelector") or ".pagination a"
-    href_re = rule.get("pageHrefRegex") or (desc.video_cards or {}).get("pageHrefRegex") or r"(?:/([0-9]+)|[?&]p=([0-9]+))(?:$|[?#])"
+    href_re = (
+        rule.get("pageHrefRegex")
+        or (desc.video_cards or {}).get("pageHrefRegex")
+        or r"(?:/([0-9]+)|[?&](?:p|page)=([0-9]+))(?:$|[?&#])"
+    )
     zero_based = bool(rule.get("pageBaseZero", (desc.browse or {}).get("pageBaseZero", True)))
-    max_page = 1
+    max_page = max(1, int(current_page or 1))
+    page_links_by_num: dict[int, str] = {}
     for a in parser.css(pag_sel):
-        ahref = a.attributes.get("href") or ""
+        ahref = (a.attributes.get("href") or "").strip()
+        if not ahref or ahref == "#":
+            continue
         m = re.search(href_re, ahref)
+        page_num: int | None = None
         if m:
             raw_num = next((g for g in m.groups() if g), None)
             if raw_num is not None:
-                max_page = max(max_page, int(raw_num) + (1 if zero_based else 0))
+                page_num = int(raw_num) + (1 if zero_based else 0)
+        elif a.text(strip=True) == "1":
+            page_num = 1
+        if page_num is not None and page_num >= 1:
+            max_page = max(max_page, page_num)
+            canon_page = canonicalize_portal_url(urljoin(base_url, ahref), desc)
+            if canon_page and page_num not in page_links_by_num:
+                page_links_by_num[page_num] = canon_page
 
     from .timeline_directory import directory_next_url
 
     next_url = directory_next_url(parser, base_url, current_page, rule)
+    if not next_url and (current_page + 1) in page_links_by_num:
+        next_url = page_links_by_num[current_page + 1]
+
+    prev_url: str | None = None
+    prev_node = parser.css_first('a[rel~="prev"][href], link[rel~="prev"][href]')
+    if prev_node is not None:
+        raw_prev = (prev_node.attributes.get("href") or "").strip()
+        if raw_prev and raw_prev != "#":
+            canon_prev = canonicalize_portal_url(urljoin(base_url, raw_prev), desc)
+            if canon_prev and canon_prev != base_url:
+                prev_url = canon_prev
+    if not prev_url and current_page > 1:
+        prev_url = page_links_by_num.get(current_page - 1)
+
+    links = [{"page": p, "url": u} for p, u in sorted(page_links_by_num.items())]
     has_more = bool(next_url or current_page < max_page)
-    return {"items": items, "hasMore": has_more, "maxPage": max_page, "nextPageUrl": next_url or None}
+    return {
+        "items": items,
+        "hasMore": has_more,
+        "maxPage": max_page,
+        "nextPageUrl": next_url or None,
+        "previousPageUrl": prev_url or None,
+        "links": links,
+    }
 
 
 def _find_jsonld_video_object(node: Any) -> Optional[dict[str, Any]]:

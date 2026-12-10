@@ -4,6 +4,20 @@ import type { DirectorySession } from '../store/useProfileDirectoryStore';
 export const LOCAL_DIRECTORY_PAGE_SIZE = 50;
 export const normalizeProfileSearch = (value: string) => value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase().trim();
 
+const ROUTE_FILTER_NAMES = new Set(['country', 'format', 'section']);
+
+export function isRouteFilterCategoryKey(key: string, page: DirectoryPage): boolean {
+  if (key.startsWith('country_') || key.startsWith('format_')) return true;
+  const sectionField = (page.capabilities.remote_filters || []).find(field => field.name === 'section');
+  return Boolean(sectionField?.choices.some(choice => choice.value !== '' && choice.value === key));
+}
+
+export function visibleDirectoryCategoryLinks(page: DirectoryPage): [string, string][] {
+  return Object.entries(page.capabilities.category_links || {}).filter(
+    ([key]) => !isRouteFilterCategoryKey(key, page),
+  );
+}
+
 export const KNOWN_MALE_PERFORMERS = new Set([
   'johnny-sins', 'johnny sins', 'danny-d', 'danny d', 'tim-deen', 'tim deen',
   'jordi-el-nino-polla', 'jordi el nino polla', 'jordi', 'alex-adams', 'alex adams',
@@ -106,23 +120,32 @@ export function projectDirectory(session: DirectorySession, language: string, lo
 /** Use the adapter's first-page URL; UI never edits source route segments. */
 export function directoryFilterUrl(page: DirectoryPage, values: Record<string, string[]>, categoryUrl?: string) {
   const links = page.capabilities.category_links || {};
+  const remoteFilters = page.capabilities.remote_filters || [];
+  const hasRouteFilterLinks =
+    Object.keys(links).some(key => isRouteFilterCategoryKey(key, page)) &&
+    remoteFilters.some(field => ROUTE_FILTER_NAMES.has(field.name));
   const country = values['country']?.[0];
   const format = values['format']?.[0];
   const section = values['section']?.[0];
-  if (
-    !categoryUrl &&
-    (links[`country_${country}`] || links[`format_${format}`] || (section && links[section]))
-  ) {
+  if (!categoryUrl && hasRouteFilterLinks) {
+    const activeCat = page.capabilities.active_category || '';
+    const isClearingRouteFilter = Boolean(activeCat) && isRouteFilterCategoryKey(activeCat, page);
+    const fallbackBase = isClearingRouteFilter
+      ? page.capabilities.all_url || page.capabilities.query_url
+      : page.capabilities.query_url || page.capabilities.all_url;
     const resolvedBase =
       (country && links[`country_${country}`]) ||
       (format && links[`format_${format}`]) ||
       (section && links[section]) ||
-      page.capabilities.all_url ||
-      page.capabilities.query_url;
+      fallbackBase;
     if (resolvedBase) {
       const url = new URL(resolvedBase);
       const gender = values['gender']?.[0];
       if (gender) {
+        const genderField = remoteFilters.find(field => field.name === 'gender');
+        if (genderField?.kind === 'choice' && !genderField.choices.some(choice => choice.value === gender)) {
+          throw new Error('invalid_directory_filter');
+        }
         url.searchParams.set('gender', gender);
       } else {
         url.searchParams.delete('gender');
@@ -134,7 +157,11 @@ export function directoryFilterUrl(page: DirectoryPage, values: Record<string, s
   const base = categoryUrl || page.capabilities.query_url;
   if (!base) throw new Error('directory_filters_unavailable');
   const url = new URL(base);
-  for (const field of page.capabilities.remote_filters) {
+  for (const field of remoteFilters) {
+    if (hasRouteFilterLinks && ROUTE_FILTER_NAMES.has(field.name)) {
+      url.searchParams.delete(field.name);
+      continue;
+    }
     url.searchParams.delete(field.name);
     const selected = values[field.name] ?? [];
     for (const value of selected.filter(value => value !== '')) {

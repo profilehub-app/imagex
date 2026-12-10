@@ -131,7 +131,7 @@ class PortalGridDirectoryAdapter:
     adapter_id = "portal_grid"
     hosts = frozenset({"portal-grid.example", "www.portal-grid.example"})
     directory_path = re.compile(
-        r"/pornstar-list(?:/(?P<category>female|male))?"
+        r"/pornstar-list(?:/(?P<category>female|male|shemale))?"
         r"(?:/(?P<letter>[A-Z]))?(?:/(?P<page>[1-9][0-9]{0,5}))?/?\Z"
     )
     profile_path = re.compile(r"/pornstar/[A-Za-z0-9_-]+/?\Z")
@@ -241,7 +241,7 @@ class PortalGridDirectoryAdapter:
                 candidate = urljoin(base, raw)
                 parts = urlsplit(candidate)
                 safe = (parts.scheme == "https" and parts.hostname
-                        and (native_adapter_matches(self.adapter_id, candidate) or parts.hostname == "portal-grid.example" or parts.hostname.endswith(".portal-grid.example"))
+                        and (native_adapter_matches(self.adapter_id, candidate, include_media=True) or parts.hostname == "portal-grid.example" or parts.hostname.endswith(".portal-grid.example"))
                         and parts.port in (None, 443) and not parts.username and not parts.password)
             except ValueError:
                 safe = False
@@ -385,7 +385,7 @@ class PortalTubeDirectoryAdapter:
         re.I,
     )
     directory_path = re.compile(
-        r"^/(?:pornstars|channels|categories)(?:/[a-zA-Z0-9_\-]+)?/?\Z",
+        r"^/(?:(?:pornstars|categories)(?:/[a-zA-Z0-9_\-]+)?|channels)/?\Z",
         re.I,
     )
 
@@ -483,8 +483,7 @@ class PortalTubeDirectoryAdapter:
             return None
         return url
 
-    @staticmethod
-    def _image(base: str, card) -> str | None:
+    def _image(self, base: str, card) -> str | None:
         img = card.css_first("img")
         if img is None:
             return None
@@ -497,7 +496,8 @@ class PortalTubeDirectoryAdapter:
                 parts = urlsplit(candidate)
                 hostname = (parts.hostname or "").lower()
                 safe_host = (
-                    hostname in ("portal-tube.example", "cdn.portal-tube.example")
+                    native_adapter_matches(self.adapter_id, candidate, include_media=True)
+                    or hostname in ("portal-tube.example", "cdn.portal-tube.example")
                     or hostname.endswith(".portal-tube.example")
                     or hostname.endswith(".cdn.portal-tube.example")
                 )
@@ -982,7 +982,7 @@ class PortalStateDirectoryAdapter:
                     is_dir = True
         elif len(path_segments) == 1:
             is_dir = True
-        elif first in ("pornstars", "creators", "celebrities"):
+        elif first in ("pornstars", "creators", "celebrities", "models", "channels"):
             second = path_segments[1]
             if second.isdigit() or second in self.reserved_prefixes:
                 is_dir = True
@@ -1076,8 +1076,7 @@ class PortalStateDirectoryAdapter:
             return None
         return url
 
-    @staticmethod
-    def _image(base: str, card) -> str | None:
+    def _image(self, base: str, card) -> str | None:
         img = card.css_first("img")
         if img is None:
             return None
@@ -1090,7 +1089,8 @@ class PortalStateDirectoryAdapter:
                 parts = urlsplit(candidate)
                 hostname = (parts.hostname or "").lower()
                 safe_host = (
-                    "portal_state_cdn" in hostname
+                    native_adapter_matches(self.adapter_id, candidate, include_media=True)
+                    or "portal_state_cdn" in hostname
                     or "portal_state" in hostname
                     or hostname.endswith(".cdn.portal-state.example")
                     or hostname.endswith(".portal-state.example")
@@ -1288,6 +1288,20 @@ class PortalStateDirectoryAdapter:
                 if cat_slug not in category_links:
                     category_links[cat_slug] = norm_href
 
+        for country_code in (
+            "us", "br", "jp", "gb", "ru", "de", "fr", "it", "es", "cz",
+            "ca", "co", "mx", "au", "hu", "nl", "pl", "ar", "ve",
+        ):
+            category_links[f"country_{country_code}"] = native_adapter_url(
+                "portal_state", f"https://portal-state.example/pornstars/all/countries/{country_code}"
+            )
+        category_links["format_4k"] = native_adapter_url("portal_state", "https://portal-state.example/pornstars/all/4k")
+        category_links["format_vr"] = native_adapter_url("portal_state", "https://portal-state.example/pornstars/all/vr")
+        category_links["pornstars"] = native_adapter_url("portal_state", "https://portal-state.example/pornstars")
+        category_links["top_br"] = native_adapter_url("portal_state", "https://portal-state.example/pornstars/top/br")
+        category_links["creators"] = native_adapter_url("portal_state", "https://portal-state.example/creators")
+        category_links["celebrities"] = native_adapter_url("portal_state", "https://portal-state.example/celebrities")
+
         filter_query = urlencode([(k, v) for k, v in parse_qsl(urlsplit(url).query) if k != "page"])
         for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
             base_alpha = alphabet_links.get(ch, native_adapter_url("portal_state", f"https://portal-state.example/pornstars/all/{ch.lower()}"))
@@ -1433,16 +1447,47 @@ class DynamicVideoPortalDirectoryAdapter:
         dirs = (self._desc.browse or {}).get("directories")
         return dirs if isinstance(dirs, dict) else {}
 
+    def _is_page_base_zero(self, dir_kind: str | None = None) -> bool:
+        rules = self._dir_rules()
+        rule = rules.get(dir_kind) if dir_kind and isinstance(rules.get(dir_kind), dict) else {}
+        return bool(rule.get("pageBaseZero", (self._desc.browse or {}).get("pageBaseZero", True)))
+
     def _match_dir_kind(self, path: str) -> str | None:
-        norm = "/" + path.strip("/")
+        norm = ("/" + path.strip("/")).lower()
         for kind, rule in self._dir_rules().items():
             if not isinstance(rule, dict):
                 continue
             tmpl = str(rule.get("pathTemplate") or "")
-            prefix = tmpl.split("{", 1)[0].rstrip("/")
-            if prefix and (norm == prefix or norm.startswith(prefix + "/")):
-                return str(kind)
+            prefix = urlsplit(tmpl.split("{", 1)[0]).path.rstrip("/").lower()
+            if not prefix:
+                continue
+            if "{" not in tmpl:
+                if norm == prefix:
+                    return str(kind)
+            else:
+                if norm == prefix or re.fullmatch(rf"{re.escape(prefix)}/\d+", norm):
+                    return str(kind)
         return None
+
+    def page_number(self, url: str, dir_kind: str | None = None) -> int:
+        parts = urlsplit(url)
+        path = (parts.path or "/").rstrip("/") or "/"
+        if dir_kind is None:
+            dir_kind = self._match_dir_kind(path)
+        zero_based = self._is_page_base_zero(dir_kind)
+        m = re.search(r"/(\d+)$", path)
+        if m:
+            raw = int(m.group(1))
+            page = raw + (1 if zero_based else 0)
+            if 1 <= page <= 100000:
+                return page
+        for k, v in parse_qsl(parts.query, keep_blank_values=True):
+            if k in ("page", "p") and v.isdigit():
+                raw = int(v)
+                page = raw + (1 if zero_based else 0)
+                if 1 <= page <= 100000:
+                    return page
+        return 1
 
     def recognize(self, url: str) -> Literal["directory", "profile"] | None:
         from .connector_registry import VideoPortalDescriptor, find_connector_for_url
@@ -1469,13 +1514,30 @@ class DynamicVideoPortalDirectoryAdapter:
             raise DirectoryInputError("unsupported_url")
         if kind == "profile":
             return normalize_portal_entity_base_url(url, self._desc)
-        return canonicalize_portal_url(url, self._desc)
+        canon = canonicalize_portal_url(url, self._desc)
+        parts = urlsplit(canon)
+        path = parts.path or "/"
+        dir_kind = self._match_dir_kind(path)
+        zero_based = self._is_page_base_zero(dir_kind)
+        page1_suffix = "/0" if zero_based else "/1"
+        if path != "/" and path.endswith(page1_suffix):
+            path = path[: -len(page1_suffix)] or "/"
+        page1_val = "0" if zero_based else "1"
+        pairs = [
+            (k, v)
+            for k, v in parse_qsl(parts.query, keep_blank_values=True)
+            if not (k in ("page", "p") and v == page1_val)
+        ]
+        query = urlencode(sorted(pairs))
+        return urlunsplit((parts.scheme, parts.netloc, path, query, ""))
 
     def context_url(self, url: str) -> str:
         canon = self.normalize_url(url, kind="directory")
         parts = urlsplit(canon)
         cleaned = re.sub(r"/\d+$", "", parts.path.rstrip("/")) or "/"
-        return urlunsplit((parts.scheme, parts.netloc, cleaned, "", ""))
+        pairs = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k not in ("page", "p")]
+        query = urlencode(sorted(pairs))
+        return urlunsplit((parts.scheme, parts.netloc, cleaned, query, ""))
 
     def validate_profile(self, url: str) -> str:
         return self.normalize_url(url, kind="profile")
@@ -1484,8 +1546,12 @@ class DynamicVideoPortalDirectoryAdapter:
         from .video_portal_engine import parse_portal_directory_items
 
         norm_url = self.normalize_url(url, kind="directory")
+        ctx_url = self.context_url(norm_url)
+        ctx_parts = urlsplit(ctx_url)
+        root_url = urlunsplit((ctx_parts.scheme, ctx_parts.netloc, ctx_parts.path, "", ""))
         dir_kind = self._match_dir_kind(urlsplit(norm_url).path or "/") or "artists"
-        parsed = parse_portal_directory_items(html, norm_url, self._desc, dir_kind)
+        current_page = self.page_number(norm_url, dir_kind)
+        parsed = parse_portal_directory_items(html, norm_url, self._desc, dir_kind, current_page=current_page)
 
         entries: list[ProfileEntry] = []
         for raw in parsed.get("items") or []:
@@ -1504,25 +1570,95 @@ class DynamicVideoPortalDirectoryAdapter:
                 )
             )
 
-        max_page = int(parsed.get("maxPage") or 1)
-        has_more = bool(parsed.get("hasMore"))
+        ctx_filter_pairs = parse_qsl(ctx_parts.query, keep_blank_values=True)
+
+        def _same_context_link(raw_target: str | None) -> str | None:
+            if not raw_target:
+                return None
+            try:
+                target = self.normalize_url(raw_target, kind="directory")
+            except (ValueError, DirectoryInputError):
+                return None
+            target_ctx = self.context_url(target)
+            if target_ctx == ctx_url:
+                return None if target == norm_url else target
+            if ctx_parts.query and target_ctx == root_url:
+                target_parts = urlsplit(target)
+                page_pairs = [
+                    (k, v)
+                    for k, v in parse_qsl(target_parts.query, keep_blank_values=True)
+                    if k in ("page", "p")
+                ]
+                merged_query = urlencode(sorted(ctx_filter_pairs + page_pairs))
+                merged_url = urlunsplit(
+                    (target_parts.scheme, target_parts.netloc, target_parts.path, merged_query, "")
+                )
+                try:
+                    merged = self.normalize_url(merged_url, kind="directory")
+                except (ValueError, DirectoryInputError):
+                    return None
+                if self.context_url(merged) == ctx_url and merged != norm_url:
+                    return merged
+            return None
+
+        page_links: dict[str, PageLink] = {}
+        for raw_link in parsed.get("links") or []:
+            if not isinstance(raw_link, dict):
+                continue
+            target = _same_context_link(raw_link.get("url"))
+            if target is None:
+                continue
+            p_num = raw_link.get("page")
+            if not isinstance(p_num, int) or p_num < 1:
+                p_num = self.page_number(target, dir_kind)
+            page_links[target] = PageLink(url=target, page=p_num)
+
+        next_url = _same_context_link(parsed.get("nextPageUrl"))
+        prev_url = _same_context_link(parsed.get("previousPageUrl"))
+        if next_url and next_url not in page_links:
+            p_num = self.page_number(next_url, dir_kind)
+            if p_num > current_page:
+                page_links[next_url] = PageLink(url=next_url, page=p_num)
+        if prev_url and prev_url not in page_links:
+            p_num = self.page_number(prev_url, dir_kind)
+            if p_num < current_page:
+                page_links[prev_url] = PageLink(url=prev_url, page=p_num)
+
+        links = sorted(page_links.values(), key=lambda link: link.page)
+        following = [link for link in links if link.page > current_page]
+        previous = [link for link in links if link.page < current_page]
+        if not next_url and following:
+            next_url = following[0].url
+        if not prev_url and previous:
+            prev_url = previous[-1].url
+
+        max_page = max(
+            int(parsed.get("maxPage") or 1),
+            current_page,
+            max((link.page for link in links), default=current_page),
+        )
+        has_more = bool(next_url or following or (parsed.get("hasMore") and current_page < max_page))
         return DirectoryPage(
             adapter_id=self.adapter_id,
-            directory_key=stable_key(self.adapter_id, self.context_url(norm_url)),
-            query_key=stable_key(self.adapter_id, self.context_url(norm_url)),
-            source_url=norm_url,
+            directory_key=stable_key(self.adapter_id, root_url),
+            query_key=stable_key(self.adapter_id, ctx_url),
+            source_url=root_url,
             page_url=norm_url,
             items=entries,
             loaded_count=len(entries),
             page_complete=True,
-            directory_complete=not has_more,
+            directory_complete=current_page == 1 and not has_more,
             pagination=DirectoryPagination(
-                current_page=1,
-                links=[],
+                current_page=current_page,
+                links=links,
+                previous_url=prev_url,
+                next_url=next_url,
                 has_more=has_more,
                 reported_total=max_page,
             ),
             capabilities=DirectoryCapabilities(
+                all_url=root_url,
+                query_url=ctx_url,
                 name_search_scope="loaded_profiles",
                 source_order="source",
                 local_sort_fields=["name", "rank", "video_count"],
