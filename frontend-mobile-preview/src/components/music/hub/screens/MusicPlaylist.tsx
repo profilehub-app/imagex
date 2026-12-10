@@ -24,6 +24,7 @@ import {
   Shuffle,
   Users,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { refKey, type PlaylistDetail, type Song } from '../../../../types/musicCatalog';
 import type { MusicQueueContextSource, MusicRouteState } from '../../../../types/musicHub';
@@ -41,7 +42,15 @@ import {
   resolveRecordingCoverCandidates,
 } from '../../../../services/musicCoverArt';
 import { getLikedSongIds, getOfflineSongIds } from '../../../../services/musicActions';
-import { cancelAlbumDownload, canDownloadAlbumSong, startPlaylistDownload, useAlbumDownload } from '../../../../services/musicAlbumDownload';
+import {
+  cancelAlbumDownload,
+  canDownloadAlbumSong,
+  dismissAlbumDownloadError,
+  getActiveFailedTracks,
+  hasActiveBatchError,
+  startPlaylistDownload,
+  useAlbumDownload,
+} from '../../../../services/musicAlbumDownload';
 import { musicPlaylistSync, type PlaylistSyncUiState } from '../../../../services/musicPlaylistSync';
 import { playMusicUiSound } from '../parts/musicLivingMotion';
 import { MusicActionButton, MusicLikeButton, MusicPlayButton, MusicDownloadButton } from '../parts/MusicActionButton';
@@ -332,7 +341,20 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
   const description = localPlaylist ? localPlaylist.description : remoteDetail!.description;
   const remaining = baseRows.map(row => row.song).filter(song => canDownloadAlbumSong(song) && !offlineIds.has(song.ref.id));
   const completed = baseRows.filter(row => offlineIds.has(row.song.ref.id)).length;
-  const statusFor = (song: Song) => offlineIds.has(song.ref.id) ? dl.saved : dl[batch?.states[refKey(song.ref)] || ''];
+  const isDownloading = Boolean(batch?.active);
+  const isFullyDownloaded = baseRows.length > 0 && remaining.length === 0 && completed > 0;
+  const activeFailedTracks = getActiveFailedTracks(batch, baseRows.map(row => row.song), offlineIds);
+  const hasActiveError = hasActiveBatchError(batch, isFullyDownloaded, activeFailedTracks);
+  const verifiableReason =
+    (batch?.error && batch.error !== 'failed' ? batch.error : undefined) ??
+    activeFailedTracks.find((item) => item.reason)?.reason;
+  const statusFor = (song: Song) => {
+    if (offlineIds.has(song.ref.id)) return dl.saved;
+    const st = batch?.states[refKey(song.ref)];
+    if (!st) return undefined;
+    if (st === 'failed' && !hasActiveError) return undefined;
+    return st === 'failed' ? dl.trackFailed : dl[st];
+  };
   const downloadRemaining = () => {
     if (!localPlaylist) return;
     void startPlaylistDownload(localPlaylist.playlist_id, remaining, localPlaylist.cover_url, quality);
@@ -555,19 +577,12 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                 </span>
               )}
               {isPersonal && localPlaylist && (() => {
-                const isDownloading = Boolean(batch?.active);
-                const isFullyDownloaded = baseRows.length > 0 && remaining.length === 0 && completed > 0;
-                const hasError = Boolean(
-                  !isDownloading &&
-                    !isFullyDownloaded &&
-                    (batch?.error || Object.values(batch?.states || {}).some((st) => st === 'failed')),
-                );
                 const canTriggerDownload = !offlineOnly && remaining.length > 0;
                 const dlState = isDownloading
                   ? 'downloading'
                   : isFullyDownloaded
                     ? 'complete'
-                    : hasError
+                    : hasActiveError
                       ? 'error'
                       : 'idle';
                 const dlProgress = isDownloading && baseRows.length > 0 ? completed / baseRows.length : null;
@@ -576,7 +591,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                   ? dl.cancel
                   : isFullyDownloaded
                     ? dl.playlistComplete
-                    : hasError
+                    : hasActiveError
                       ? retryLabel
                       : dl.action;
                 return (
@@ -584,6 +599,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                     <MusicDownloadButton
                       state={dlState}
                       progress={dlProgress}
+                      errorPulseKey={hasActiveError ? (batch?.errorRevision ?? 0) : 0}
                       iconSize={18}
                       disabled={!isDownloading && !isFullyDownloaded && !canTriggerDownload}
                       aria-label={dlLabel}
@@ -711,17 +727,78 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
         }
       />
       {sharedSaveError && <p role="alert" className="px-3 text-sm text-rose-300">{t.albumDownload.playlistSaveFailed}</p>}
-      {isPersonal && (batch || completed > 0) && <div className="px-3 flex flex-wrap items-center gap-2 text-sm">
-        <p role="status" className="text-slate-300">
-          {dl.count.replace('{done}', completed).replace('{total}', baseRows.length)}
-          {!batch?.active && completed > 0 && ` · ${completed === baseRows.length ? dl.playlistComplete : dl.partial}`}
-        </p>
-        {batch?.error && <p role="alert" className="text-rose-300">{dl[batch.error]}</p>}
-        {batch?.active ? <button type="button" className="h-10 px-3 rounded-xl border border-border bg-surface-elevated"
-          onClick={() => cancelAlbumDownload(playlistId)}>{dl.cancel}</button>
-          : batch && remaining.length > 0 && !offlineOnly && <button type="button"
-            className="h-10 px-3 rounded-xl border border-border bg-surface-elevated" onClick={downloadRemaining}>{dl.retry}</button>}
-      </div>}
+      {isPersonal && (batch || completed > 0) && (
+        <div className="px-3 flex flex-wrap items-center gap-2 text-sm">
+          <p role="status" className="text-[var(--tl-text-secondary,#cbd5e1)]">
+            {dl.count.replace('{done}', String(completed)).replace('{total}', String(baseRows.length))}
+            {!batch?.active && completed > 0 && ` · ${completed === baseRows.length ? dl.playlistComplete : dl.partial}`}
+          </p>
+          {hasActiveError && (
+            <p role="alert" className="music-download-error-text flex flex-wrap items-center gap-1 min-w-0">
+              {activeFailedTracks.length === 1 ? (
+                <>
+                  <span>{dl.failedTrackSingle.split('{title}')[0]}</span>
+                  <span className="truncate max-w-[14rem] sm:max-w-[20rem] inline-block align-bottom font-medium">
+                    {activeFailedTracks[0].title}
+                  </span>
+                  {dl.failedTrackSingle.split('{title}')[1] && <span>{dl.failedTrackSingle.split('{title}')[1]}</span>}
+                </>
+              ) : activeFailedTracks.length > 1 ? (
+                (() => {
+                  const template = dl.failedTrackMultiple
+                    .replace('{count}', String(activeFailedTracks.length))
+                    .replace('{more}', String(activeFailedTracks.length - 1));
+                  const [before, after] = template.split('{title}');
+                  return (
+                    <>
+                      <span>{before}</span>
+                      <span className="truncate max-w-[14rem] sm:max-w-[20rem] inline-block align-bottom font-medium">
+                        {activeFailedTracks[0].title}
+                      </span>
+                      {after && <span>{after}</span>}
+                    </>
+                  );
+                })()
+              ) : (
+                <span>{verifiableReason ? dl[verifiableReason] : dl.failed}</span>
+              )}
+              {activeFailedTracks.length > 0 && verifiableReason && (
+                <span>{`· ${dl[verifiableReason]}`}</span>
+              )}
+            </p>
+          )}
+          {batch?.active ? (
+            <button
+              type="button"
+              className="music-tier1 min-h-[44px] px-3 rounded-xl border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] text-[var(--tl-text-primary,#f1f5f9)] text-xs font-semibold"
+              onClick={() => cancelAlbumDownload(playlistId)}
+            >
+              {dl.cancel}
+            </button>
+          ) : hasActiveError ? (
+            <>
+              {remaining.length > 0 && !offlineOnly && (
+                <button
+                  type="button"
+                  className="music-tier1 min-h-[44px] px-3 rounded-xl border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] text-[var(--tl-text-primary,#f1f5f9)] text-xs font-semibold"
+                  onClick={downloadRemaining}
+                >
+                  {dl.retry}
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label={dl.dismissErrorAria}
+                onClick={() => dismissAlbumDownloadError(playlistId)}
+                className="music-tier1 min-w-[44px] min-h-[44px] px-3 rounded-xl inline-flex items-center justify-center gap-1.5 text-xs font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+              >
+                <X size={14} aria-hidden="true" />
+                <span>{dl.dismissError}</span>
+              </button>
+            </>
+          ) : null}
+        </div>
+      )}
 
       {dupNotice && (
         <div className="px-3.5 py-2 rounded-xl bg-[var(--tl-accent-soft,rgba(56,189,248,0.14))] text-xs font-semibold text-[var(--music-accent-strong)]">

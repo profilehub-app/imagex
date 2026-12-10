@@ -21,6 +21,7 @@ import {
   Search,
   Shuffle,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { refKey, type Album, type AlbumDetail, type Song } from '../../../../types/musicCatalog';
 import type { MusicQueueContextSource, MusicRouteState } from '../../../../types/musicHub';
@@ -38,7 +39,19 @@ import { MusicHero } from '../parts/MusicHero';
 import { MusicTrackList, type TrackListRow } from '../parts/MusicTrackList';
 import { MusicScreenState } from '../parts/MusicScreenState';
 import { MusicBottomSheet } from '../parts/MusicBottomSheet';
-import { albumDownloadId, cancelAlbumDownload, canDownloadAlbumSong, completeAlbum, saveAlbumMetadata, songRecordingId, startAlbumDownload, useAlbumDownload } from '../../../../services/musicAlbumDownload';
+import {
+  albumDownloadId,
+  cancelAlbumDownload,
+  canDownloadAlbumSong,
+  completeAlbum,
+  dismissAlbumDownloadError,
+  getActiveFailedTracks,
+  hasActiveBatchError,
+  saveAlbumMetadata,
+  songRecordingId,
+  startAlbumDownload,
+  useAlbumDownload,
+} from '../../../../services/musicAlbumDownload';
 import { playMusicUiSound } from '../parts/musicLivingMotion';
 import { getLikedSongIds, getOfflineSongIds } from '../../../../services/musicActions';
 
@@ -239,12 +252,19 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
       );
       const isSavedOffline = offlineIds.has(row.song.ref.id) || Boolean(offlineIndex[recId]);
       const rawBatchState = batch?.states[refKey(row.song.ref)];
-      const effectiveBatchState = rawBatchState === 'saved' && !isSavedOffline ? undefined : rawBatchState;
+      const effectiveBatchState =
+        rawBatchState === 'saved' && !isSavedOffline
+          ? undefined
+          : rawBatchState === 'failed' && batch?.errorDismissed
+            ? undefined
+            : rawBatchState;
       const downloadStatus = isReplacing
         ? dl.replacingAudio
         : isSavedOffline
           ? dl.saved
-          : (effectiveBatchState ? dl[effectiveBatchState] : undefined) || undefined;
+          : effectiveBatchState === 'failed'
+            ? dl.trackFailed
+            : (effectiveBatchState ? dl[effectiveBatchState] : undefined) || undefined;
       return {
         entryId: `${row.song.ref.provider}:${row.song.ref.id}:${row.disc_number ?? 1}:${row.track_number ?? idx + 1}`,
         position: idx + 1,
@@ -341,6 +361,13 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   const isSaved = optimisticSaved !== null ? optimisticSaved : persistedSaved;
   const savedCount = allRows.filter(({ song }) => Boolean(offlineIndex[songRecordingId(song)])).length;
   const totalCount = Math.max(allRows.length, detail.album.track_count ?? 0);
+  const isDownloading = Boolean(batch?.active);
+  const isFullyDownloaded = allRows.length > 0 && downloadCandidates.length === 0 && savedCount > 0;
+  const activeFailedTracks = getActiveFailedTracks(batch, allRows.map((r) => r.song), offlineIds);
+  const hasActiveError = hasActiveBatchError(batch, isFullyDownloaded, activeFailedTracks);
+  const verifiableReason =
+    (batch?.error && batch.error !== 'failed' ? batch.error : undefined) ??
+    activeFailedTracks.find((item) => item.reason)?.reason;
   const totalDurationMs = allRows.reduce((sum, r) => sum + (r.song.duration_ms || 0), 0);
   const totalMin = totalDurationMs > 0 ? Math.round(totalDurationMs / 60000) : null;
 
@@ -515,22 +542,15 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
               </span>
 
               {(() => {
-                const isDownloading = Boolean(batch?.active);
-                const isFullyDownloaded = allRows.length > 0 && downloadCandidates.length === 0 && savedCount > 0;
                 const batchStates = Object.values(batch?.states || {});
                 const batchSavedCount = batchStates.filter((st) => st === 'saved').length;
-                const batchFailedCount = batchStates.filter((st) => st === 'failed').length;
-                const hasError = Boolean(
-                  !isDownloading &&
-                    !isFullyDownloaded &&
-                    (batch?.error || batchFailedCount > 0),
-                );
+                const batchFailedCount = hasActiveError ? (batch?.errorRevision ?? activeFailedTracks.length) : 0;
                 const canTriggerDownload = !offlineOnly && downloadCandidates.length > 0;
                 const dlState = isDownloading
                   ? 'downloading'
                   : isFullyDownloaded
                     ? 'complete'
-                    : hasError
+                    : hasActiveError
                       ? 'error'
                       : 'idle';
                 const dlProgress = isDownloading && totalCount > 0 ? savedCount / totalCount : null;
@@ -539,7 +559,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
                   ? dl.cancel
                   : isFullyDownloaded
                     ? dl.complete
-                    : hasError
+                    : hasActiveError
                       ? retryLabel
                       : dl.action;
                 return (
@@ -559,7 +579,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
                           return;
                         }
                         if (!canTriggerDownload) return;
-                        if (downloadCandidates.length > 1 && !hasError) setConfirmBatchOpen(true);
+                        if (downloadCandidates.length > 1 && !hasActiveError) setConfirmBatchOpen(true);
                         else download();
                       }}
                       className="w-11 h-11 disabled:opacity-45"
@@ -651,17 +671,78 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
       />
 
       {saveError && <p role="alert" className="px-3 text-sm text-rose-300">{dl.saveFailed}</p>}
-      {totalCount > 0 && <div className="px-3 pb-2 flex flex-wrap items-center gap-2 text-sm">
-        <p role="status" className="text-slate-300">
-          {dl.count.replace('{done}', savedCount).replace('{total}', totalCount)}
-          {!batch?.active && ` · ${savedCount === totalCount ? dl.complete : savedCount ? dl.partial : dl.none}`}
-        </p>
-        {batch?.error && <p role="alert" className="text-rose-300">{dl[batch.error]}</p>}
-        {batch?.active ? <button type="button" onClick={() => cancelAlbumDownload(downloadId)}
-          className="h-10 px-3 rounded-xl border border-border bg-surface-elevated">{dl.cancel}</button>
-          : batch && downloadCandidates.length > 0 && !offlineOnly && <button type="button" onClick={download}
-            className="h-10 px-3 rounded-xl border border-border bg-surface-elevated">{dl.retry}</button>}
-      </div>}
+      {totalCount > 0 && (
+        <div className="px-3 pb-2 flex flex-wrap items-center gap-2 text-sm">
+          <p role="status" className="text-[var(--tl-text-secondary,#cbd5e1)]">
+            {dl.count.replace('{done}', String(savedCount)).replace('{total}', String(totalCount))}
+            {!batch?.active && ` · ${savedCount === totalCount ? dl.complete : savedCount ? dl.partial : dl.none}`}
+          </p>
+          {hasActiveError && (
+            <p role="alert" className="music-download-error-text flex flex-wrap items-center gap-1 min-w-0">
+              {activeFailedTracks.length === 1 ? (
+                <>
+                  <span>{dl.failedTrackSingle.split('{title}')[0]}</span>
+                  <span className="truncate max-w-[14rem] sm:max-w-[20rem] inline-block align-bottom font-medium">
+                    {activeFailedTracks[0].title}
+                  </span>
+                  {dl.failedTrackSingle.split('{title}')[1] && <span>{dl.failedTrackSingle.split('{title}')[1]}</span>}
+                </>
+              ) : activeFailedTracks.length > 1 ? (
+                (() => {
+                  const template = dl.failedTrackMultiple
+                    .replace('{count}', String(activeFailedTracks.length))
+                    .replace('{more}', String(activeFailedTracks.length - 1));
+                  const [before, after] = template.split('{title}');
+                  return (
+                    <>
+                      <span>{before}</span>
+                      <span className="truncate max-w-[14rem] sm:max-w-[20rem] inline-block align-bottom font-medium">
+                        {activeFailedTracks[0].title}
+                      </span>
+                      {after && <span>{after}</span>}
+                    </>
+                  );
+                })()
+              ) : (
+                <span>{verifiableReason ? dl[verifiableReason] : dl.failed}</span>
+              )}
+              {activeFailedTracks.length > 0 && verifiableReason && (
+                <span>{`· ${dl[verifiableReason]}`}</span>
+              )}
+            </p>
+          )}
+          {batch?.active ? (
+            <button
+              type="button"
+              onClick={() => cancelAlbumDownload(downloadId)}
+              className="music-tier1 min-h-[44px] px-3 rounded-xl border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] text-[var(--tl-text-primary,#f1f5f9)] text-xs font-semibold"
+            >
+              {dl.cancel}
+            </button>
+          ) : hasActiveError ? (
+            <>
+              {downloadCandidates.length > 0 && !offlineOnly && (
+                <button
+                  type="button"
+                  onClick={download}
+                  className="music-tier1 min-h-[44px] px-3 rounded-xl border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] text-[var(--tl-text-primary,#f1f5f9)] text-xs font-semibold"
+                >
+                  {dl.retry}
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label={dl.dismissErrorAria}
+                onClick={() => dismissAlbumDownloadError(downloadId)}
+                className="music-tier1 min-w-[44px] min-h-[44px] px-3 rounded-xl inline-flex items-center justify-center gap-1.5 text-xs font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+              >
+                <X size={14} aria-hidden="true" />
+                <span>{dl.dismissError}</span>
+              </button>
+            </>
+          ) : null}
+        </div>
+      )}
 
       {offlineOnly && (
         <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)]">{dt.offlineUnavailableTracks}</p>

@@ -18,12 +18,68 @@ import { cacheRemoteCoverBlob } from './musicCoverBlobCache';
 import { getCoverBlob } from './musicOfflineDb';
 import { registerMusicSafetyCleanup } from './musicSafetySession';
 
+export type VerifiableDownloadErrorReason =
+  | 'quota'
+  | 'denied'
+  | 'busy'
+  | 'export_busy'
+  | 'unavailable'
+  | 'tools_unavailable'
+  | 'network'
+  | 'integrity';
+
 type DownloadState = 'queued' | 'downloading' | 'saved' | 'failed' | 'cancelled';
-type ErrorCode = 'failed' | 'quota' | 'denied' | 'busy';
-interface Batch {
+type ErrorCode = 'failed' | VerifiableDownloadErrorReason;
+
+export interface FailedDownloadTrack {
+  key: string;
+  title: string;
+  reason?: VerifiableDownloadErrorReason;
+}
+
+export interface Batch {
   active: boolean;
   states: Record<string, DownloadState>;
   error?: ErrorCode;
+  failedTracks?: FailedDownloadTrack[];
+  errorDismissed?: boolean;
+  errorRevision?: number;
+}
+
+const FATAL_BATCH_ERRORS = new Set<ErrorCode>(['quota', 'denied', 'tools_unavailable']);
+
+export function classifyDownloadError(error: unknown): VerifiableDownloadErrorReason | undefined {
+  if (
+    (typeof DOMException !== 'undefined' && error instanceof DOMException && error.name === 'QuotaExceededError') ||
+    (error && typeof error === 'object' && (error as { name?: string }).name === 'QuotaExceededError')
+  ) {
+    return 'quota';
+  }
+  if (error instanceof MusicCatalogApiError) {
+    if (error.status === 401 || error.status === 403) return 'denied';
+    if (error.status === 429 || error.detail === 'audio_export_busy') return 'export_busy';
+    if (error.detail === 'audio_tools_unavailable') return 'tools_unavailable';
+    if (
+      error.status === 404 ||
+      error.status === 410 ||
+      error.detail === 'youtube_audio_unavailable' ||
+      error.detail === 'invalid_youtube_video_link' ||
+      error.detail === 'album_audio_unavailable_only_music_video'
+    ) {
+      return 'unavailable';
+    }
+    return undefined;
+  }
+  if (
+    error instanceof Error &&
+    (error.message === 'offline_audio_integrity' || error.message === 'offline_audio_invalid')
+  ) {
+    return 'integrity';
+  }
+  if (error instanceof TypeError || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+    return 'network';
+  }
+  return undefined;
 }
 
 const listeners = new Set<() => void>();
@@ -47,9 +103,21 @@ function getBatch(id: string): Batch | undefined {
     const json = localStorage.getItem(prefix + id);
     if (json) {
       const saved: Batch = JSON.parse(json);
-      const states = Object.fromEntries(Object.entries(saved.states).map(([key, state]) =>
-        [key, state === 'queued' || state === 'downloading' ? 'cancelled' : state]));
-      batches.set(id, { ...saved, states, active: false });
+      const rawStates = saved?.states && typeof saved.states === 'object' ? saved.states : {};
+      const states = Object.fromEntries(
+        Object.entries(rawStates).map(([key, state]) => [
+          key,
+          state === 'queued' || state === 'downloading' ? 'cancelled' : state,
+        ]),
+      ) as Record<string, DownloadState>;
+      batches.set(id, {
+        ...saved,
+        states,
+        active: false,
+        failedTracks: Array.isArray(saved.failedTracks) ? saved.failedTracks : undefined,
+        errorDismissed: Boolean(saved.errorDismissed),
+        errorRevision: typeof saved.errorRevision === 'number' ? saved.errorRevision : 0,
+      });
     }
   } catch { /* A missing journal leaves the confirmed offline index usable. */ }
   return batches.get(id);
@@ -67,6 +135,70 @@ export function useAlbumDownload(id: string) {
 
 export function cancelAlbumDownload(id: string) {
   active.get(id)?.abort();
+}
+
+export function dismissAlbumDownloadError(id: string): void {
+  const current = getBatch(id);
+  if (!current || current.active) return;
+  publish(id, {
+    ...current,
+    errorDismissed: true,
+  });
+}
+
+export function getActiveFailedTracks(
+  batch: Batch | undefined,
+  songs: readonly Song[],
+  offlineIds: ReadonlySet<string>,
+): FailedDownloadTrack[] {
+  if (!batch) return [];
+  const songByKey = new Map<string, Song>();
+  for (const song of songs) {
+    songByKey.set(refKey(song.ref), song);
+  }
+  const result: FailedDownloadTrack[] = [];
+  const seen = new Set<string>();
+
+  if (Array.isArray(batch.failedTracks)) {
+    for (const item of batch.failedTracks) {
+      const song = songByKey.get(item.key);
+      if (!song || offlineIds.has(song.ref.id)) continue;
+      seen.add(item.key);
+      result.push({
+        key: item.key,
+        title: item.title || song.title,
+        ...(item.reason ? { reason: item.reason } : {}),
+      });
+    }
+  }
+
+  for (const [key, st] of Object.entries(batch.states || {})) {
+    if (st !== 'failed' || seen.has(key)) continue;
+    const song = songByKey.get(key);
+    if (!song || offlineIds.has(song.ref.id)) continue;
+    seen.add(key);
+    result.push({
+      key,
+      title: song.title,
+    });
+  }
+
+  return result;
+}
+
+export function hasActiveBatchError(
+  batch: Batch | undefined,
+  isFullyDownloaded: boolean,
+  activeFailedTracks: readonly FailedDownloadTrack[],
+): boolean {
+  if (!batch || batch.active || isFullyDownloaded || batch.errorDismissed) return false;
+  if (activeFailedTracks.length > 0) return true;
+  if (!batch.error) return false;
+  if (batch.error === 'busy') return true;
+  const hadTrackFailures =
+    (Array.isArray(batch.failedTracks) && batch.failedTracks.length > 0) ||
+    Object.values(batch.states || {}).some((st) => st === 'failed');
+  return !hadTrackFailures;
 }
 
 export function clearTrackBatchState(releaseId: string | null | undefined, songRefKeys: string[]): void {
@@ -90,8 +222,33 @@ export function clearTrackBatchState(releaseId: string | null | undefined, songR
         changed = true;
       }
     }
+    const nextFailedTracks = Array.isArray(current.failedTracks)
+      ? current.failedTracks.filter((item) => !keysToDelete.has(item.key))
+      : current.failedTracks;
+    if (
+      Array.isArray(current.failedTracks) &&
+      Array.isArray(nextFailedTracks) &&
+      nextFailedTracks.length !== current.failedTracks.length
+    ) {
+      changed = true;
+    }
     if (changed) {
-      publish(batchId, { ...current, states: nextStates });
+      const hadTrackFailures =
+        (Array.isArray(current.failedTracks) && current.failedTracks.length > 0) ||
+        Object.values(current.states || {}).some((st) => st === 'failed');
+      const hasRemainingTrackFailures =
+        (Array.isArray(nextFailedTracks) && nextFailedTracks.length > 0) ||
+        Object.values(nextStates).some((st) => st === 'failed');
+      const nextError =
+        hadTrackFailures && !hasRemainingTrackFailures && current.error !== 'busy'
+          ? undefined
+          : current.error;
+      publish(batchId, {
+        ...current,
+        states: nextStates,
+        failedTracks: nextFailedTracks,
+        error: nextError,
+      });
     }
   }
 }
@@ -303,13 +460,28 @@ async function startCollectionDownload(
     const controller = new AbortController();
     active.set(id, controller);
     const cleanUp = registerMusicSafetyCleanup(() => controller.abort());
-    const batch: Batch = { active: true, states: { ...getBatch(id)?.states } };
-    const notify = () => publish(id, { ...batch, states: { ...batch.states } });
-    const stateForError = (error: unknown): ErrorCode => {
-      if (error instanceof DOMException && error.name === 'QuotaExceededError') return 'quota';
-      if (error instanceof MusicCatalogApiError && [401, 403].includes(error.status)) return 'denied';
-      return 'failed';
+    const prevBatch = getBatch(id);
+    const prevRev = prevBatch?.errorRevision ?? 0;
+    const cleanedStates: Record<string, DownloadState> = {};
+    for (const [k, st] of Object.entries(prevBatch?.states || {})) {
+      if (st !== 'failed' && st !== 'cancelled') {
+        cleanedStates[k] = st;
+      }
+    }
+    const batch: Batch = {
+      active: true,
+      states: cleanedStates,
+      error: undefined,
+      failedTracks: [],
+      errorDismissed: false,
+      errorRevision: prevRev,
     };
+    const notify = () =>
+      publish(id, {
+        ...batch,
+        states: { ...batch.states },
+        failedTracks: batch.failedTracks ? [...batch.failedTracks] : [],
+      });
     const store = useMusicStore.getState;
     const pending = (song: Song) => !store().offlineIndex[songRecordingId(song)] && canDownloadAlbumSong(song);
     try {
@@ -344,14 +516,38 @@ async function startCollectionDownload(
           batch.states[key] = 'saved';
         } catch (error) {
           batch.states[key] = controller.signal.aborted ? 'cancelled' : 'failed';
-          if (!controller.signal.aborted) batch.error = stateForError(error);
-          store().setOfflineJobState(recordingId, 'error', { errorCode: batch.error || 'cancelled', retryable: true });
-          if (batch.error && batch.error !== 'failed') controller.abort();
+          let trackErrorCode: ErrorCode | 'cancelled' = 'cancelled';
+          if (!controller.signal.aborted) {
+            const reason = classifyDownloadError(error);
+            trackErrorCode = reason ?? 'failed';
+            batch.error = trackErrorCode;
+            batch.errorDismissed = false;
+            batch.errorRevision = (batch.errorRevision ?? 0) + 1;
+            const entry: FailedDownloadTrack = {
+              key,
+              title: song.title,
+              ...(reason ? { reason } : {}),
+            };
+            const list = batch.failedTracks ? [...batch.failedTracks] : [];
+            const idx = list.findIndex((item) => item.key === key);
+            if (idx >= 0) list[idx] = entry;
+            else list.push(entry);
+            batch.failedTracks = list;
+            if (reason && FATAL_BATCH_ERRORS.has(reason)) {
+              controller.abort();
+            }
+          }
+          store().setOfflineJobState(recordingId, 'error', { errorCode: trackErrorCode, retryable: true });
         }
         notify();
       }
     } catch (error) {
-      if (!controller.signal.aborted) batch.error = stateForError(error);
+      if (!controller.signal.aborted) {
+        const reason = classifyDownloadError(error);
+        batch.error = reason ?? 'failed';
+        batch.errorDismissed = false;
+        batch.errorRevision = (batch.errorRevision ?? 0) + 1;
+      }
     } finally {
       for (const [key, state] of Object.entries(batch.states)) {
         if (state === 'queued' || state === 'downloading') batch.states[key] = controller.signal.aborted ? 'cancelled' : 'failed';
@@ -362,15 +558,32 @@ async function startCollectionDownload(
       notify();
     }
   };
+  const publishBusy = () => {
+    const prev = getBatch(id);
+    const cleanedStates: Record<string, DownloadState> = {};
+    for (const [key, state] of Object.entries(prev?.states || {})) {
+      if (state === 'failed' && prev?.errorDismissed) continue;
+      cleanedStates[key] = state;
+    }
+    publish(id, {
+      ...prev,
+      states: cleanedStates,
+      failedTracks: [],
+      active: false,
+      error: 'busy',
+      errorDismissed: false,
+      errorRevision: (prev?.errorRevision ?? 0) + 1,
+    });
+  };
   if (navigator.locks) {
     await navigator.locks.request('imagex-music-collection-download', { ifAvailable: true }, async lock => {
       if (lock) await run();
-      else if (!active.has(id)) publish(id, { ...getBatch(id), states: getBatch(id)?.states || {}, active: false, error: 'busy' });
+      else if (!active.has(id)) publishBusy();
     });
   } else if (active.size === 0) {
     await run();
   } else {
-    publish(id, { ...getBatch(id), states: getBatch(id)?.states || {}, active: false, error: 'busy' });
+    publishBusy();
   }
 }
 

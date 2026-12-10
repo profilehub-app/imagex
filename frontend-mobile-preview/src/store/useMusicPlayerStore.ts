@@ -574,10 +574,12 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
   rehydrateLastSession: async (safeModeLocked = false) => {
     if (safeModeLocked) return false;
     if (get().currentEntry) return false;
+    const startGen = get().generation;
     try {
       const snap = await getLastPlayerSession();
       const restoredEntry = snap?.currentEntry;
       if (!snap || !restoredEntry) return false;
+      if (get().currentEntry || get().generation !== startGen) return false;
       set((s) => ({
         generation: s.generation + 1,
         // ALWAYS rehydrate paused — never autoplay after reload or iOS suspension (§4.1)

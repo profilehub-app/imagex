@@ -526,18 +526,20 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   }, []);
 
   const handlePlaySong = useCallback(
-    async (song: Song, queueSongs?: Song[], source?: MusicQueueContextSource) => {
+    (song: Song, queueSongs?: Song[], source?: MusicQueueContextSource) => {
       if (!song.available) return;
       const sourceList = queueSongs && queueSongs.length > 0 ? queueSongs.filter((q) => q.available) : [song];
       const activeList = sourceList.some((q) => q.ref.id === song.ref.id) ? sourceList : [song, ...sourceList];
 
+      const { recordings: latestRecordings, entityAliases: latestAliases } = useMusicStore.getState();
       const entries = [];
       const queueIds: string[] = [];
       let startIndex = 0;
 
       for (let i = 0; i < activeList.length; i += 1) {
         const s = activeList[i];
-        const recId = await ensureRecordingId(s);
+        const existingId = findLocalRecordingIdForSong(s, latestRecordings, latestAliases);
+        const recId = existingId || songToRecording(s).recording_id;
         if (s.ref.id === song.ref.id && s.ref.provider === song.ref.provider) {
           startIndex = entries.length;
         }
@@ -553,8 +555,18 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         isPlaying: true,
       });
       useMusicPlayerStore.getState().playEntries(entries, startIndex, source);
+
+      const clickedExistingId = findLocalRecordingIdForSong(song, latestRecordings, latestAliases);
+      if (clickedExistingId) {
+        const cur = latestRecordings[clickedExistingId];
+        if (cur && !cur.cover_url && song.art?.path) {
+          void upsertRecordingLocal({ ...cur, cover_url: song.art.path }).catch(() => undefined);
+        }
+      } else {
+        void upsertRecordingLocal(songToRecording(song)).catch(() => undefined);
+      }
     },
-    [ensureRecordingId, songToQueueEntry],
+    [songToQueueEntry, upsertRecordingLocal],
   );
 
   const handleToggleLikeSong = useCallback(

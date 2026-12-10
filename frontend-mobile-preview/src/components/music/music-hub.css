@@ -1400,3 +1400,11 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
     transition: none !important;
   }
 }
+
+.music-hub .music-download-error-text {
+  color: #fda4af;
+}
+
+.theme-clean-light .music-hub .music-download-error-text {
+  color: #be123c;
+}
