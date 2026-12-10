@@ -1,6 +1,24 @@
 {
   "announcements": [
     {
+      "id": "2026-12-10-release-11h",
+      "type": "info",
+      "title": {
+        "pt-BR": "Atualização programada",
+        "en-US": "Scheduled update"
+      },
+      "message": {
+        "pt-BR": "O lançamento da próxima versão do ImageX começa hoje, 10 de dezembro, às 11h, no horário de Brasília. A atualização traz correções para a Timeline e o Music Hub.",
+        "en-US": "The next ImageX release starts rolling out today, December 10, at 11:00 a.m. Brasilia time (UTC−3). It includes bug fixes for Timeline and Music Hub."
+      },
+      "actionUrl": "https://github.com/profilehub-app/imagex/releases",
+      "actionLabel": {
+        "pt-BR": "Ver versões",
+        "en-US": "View releases"
+      },
+      "expiresAt": "2026-12-10T14:00:00Z"
+    },
+    {
       "id": "proximas-atualizacoes-2026-12",
       "type": "info",
       "title": {
