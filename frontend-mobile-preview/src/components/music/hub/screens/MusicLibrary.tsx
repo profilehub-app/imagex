@@ -18,6 +18,7 @@ import {
   FolderPlus,
   Heart,
   LayoutGrid,
+  Link2,
   List,
   ListMusic,
   Loader2,
@@ -352,41 +353,55 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
           {t.screens.libraryTitle}
         </h1>
 
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setNewPlaylistOpen(true)}
-            className="music-tier1 h-10 px-3.5 rounded-full text-xs font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] inline-flex items-center gap-1.5"
-          >
-            <Plus size={15} />
-            {lt.newPlaylist}
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode(viewMode === 'list' ? 'grid' : 'list')}
-            aria-label={viewMode === 'list' ? lt.viewGrid : lt.viewList}
-            className="music-tier1 w-10 h-10 rounded-full inline-flex items-center justify-center border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-secondary,#cbd5e1)]"
-          >
-            {viewMode === 'list' ? <LayoutGrid size={16} /> : <List size={16} />}
-          </button>
-          <MusicActionMenu label={t.moreOptions} closeLabel={t.close} dragHandleLabel={t.sheet.dragHandle} className="w-10 h-10">
-            {(close) => (
-              <>
-                <MusicActionMenuItem onClick={() => { close(); setFoldersOpen(true); }}>
-                  <FolderPlus size={16} /> {lt.foldersTitle}
-                </MusicActionMenuItem>
-                {activeTab === 'liked' && (
-                  <MusicActionMenuItem aria-pressed={batchMode} onClick={() => {
-                    close();
-                    setBatchMode((value) => !value);
-                    setSelectedRecIds(new Set());
-                  }}>
-                    <CheckSquare size={16} /> {lt.selectMultiple}
-                  </MusicActionMenuItem>
-                )}
-              </>
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
+            <button
+              type="button"
+              onClick={() => setNewPlaylistOpen(true)}
+              className="music-tier1 min-h-[40px] py-1.5 px-3 sm:px-3.5 rounded-full text-xs font-bold whitespace-nowrap shrink-0 bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] inline-flex items-center gap-1.5 max-w-full"
+            >
+              <Plus size={15} className="shrink-0" />
+              {lt.newPlaylist}
+            </button>
+            {activeTab === 'playlists' && (
+              <button
+                type="button"
+                onClick={() => onNavigate({ screen: 'imports' })}
+                className="music-tier1 min-h-[40px] py-1.5 px-3 sm:px-3.5 rounded-full text-xs font-bold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 max-w-full border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] bg-[var(--tl-surface-elevated,rgba(30,41,59,0.7))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tl-accent,#38bdf8)]"
+              >
+                <Link2 size={15} className="shrink-0" />
+                {t.nav.imports}
+              </button>
             )}
-          </MusicActionMenu>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setViewMode(viewMode === 'list' ? 'grid' : 'list')}
+              aria-label={viewMode === 'list' ? lt.viewGrid : lt.viewList}
+              className="music-tier1 w-10 h-10 shrink-0 rounded-full inline-flex items-center justify-center border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-secondary,#cbd5e1)]"
+            >
+              {viewMode === 'list' ? <LayoutGrid size={16} /> : <List size={16} />}
+            </button>
+            <MusicActionMenu label={t.moreOptions} closeLabel={t.close} dragHandleLabel={t.sheet.dragHandle} className="w-10 h-10">
+              {(close) => (
+                <>
+                  <MusicActionMenuItem onClick={() => { close(); setFoldersOpen(true); }}>
+                    <FolderPlus size={16} /> {lt.foldersTitle}
+                  </MusicActionMenuItem>
+                  {activeTab === 'liked' && (
+                    <MusicActionMenuItem aria-pressed={batchMode} onClick={() => {
+                      close();
+                      setBatchMode((value) => !value);
+                      setSelectedRecIds(new Set());
+                    }}>
+                      <CheckSquare size={16} /> {lt.selectMultiple}
+                    </MusicActionMenuItem>
+                  )}
+                </>
+              )}
+            </MusicActionMenu>
+          </div>
         </div>
       </div>
 

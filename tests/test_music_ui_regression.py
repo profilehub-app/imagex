@@ -20,6 +20,16 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 MUSIC_I18N_PATH = os.path.join(
     REPO_ROOT, "frontend-mobile-preview", "src", "i18n", "musicHubTranslations.ts"
 )
+MUSIC_LIBRARY_PATH = os.path.join(
+    REPO_ROOT,
+    "frontend-mobile-preview",
+    "src",
+    "components",
+    "music",
+    "hub",
+    "screens",
+    "MusicLibrary.tsx",
+)
 MUSIC_PLAYLIST_PATH = os.path.join(
     REPO_ROOT,
     "frontend-mobile-preview",
@@ -224,3 +234,44 @@ def test_music_hibrida_viva_ecosystem_contracts():
         assert "active:scale-95" not in (music_dir / no_fake_scale_rel).read_text(encoding="utf-8"), (
             f"{no_fake_scale_rel} must not use active:scale-95"
         )
+
+
+def test_music_library_header_groups_playlist_actions_and_utility_controls():
+    """Ensures MusicLibrary header pairs playlist actions (Playlists tab only for Import) and separates utility controls."""
+    code = Path(MUSIC_LIBRARY_PATH).read_text(encoding="utf-8")
+
+    assert re.search(
+        r"import\s*\{[^}]*\bLink2\b[^}]*\}\s*from\s*['\"]lucide-react['\"]",
+        code,
+    ), "MusicLibrary.tsx must import Link2 from lucide-react."
+
+    header_match = re.search(
+        r"\{/\* Header \+ Actions \*/\}(?P<header>[\s\S]*?)\{/\* Scrollable Tabs \*/\}",
+        code,
+    )
+    assert header_match, "Header + Actions section not found in MusicLibrary.tsx."
+    header = header_match.group("header")
+
+    subgroup_marker = '<div className="flex items-center gap-1.5 shrink-0">'
+    assert subgroup_marker in header, (
+        f"Utility controls must be grouped separately in {subgroup_marker}."
+    )
+    playlist_group, utility_group = header.split(subgroup_marker, 1)
+
+    # Subgroup 1: playlist actions grouped together with flex-wrap
+    assert playlist_group.count('<div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">') == 2
+    assert "setNewPlaylistOpen(true)" in playlist_group
+    assert "activeTab === 'playlists'" in playlist_group
+    assert "<Link2 size={15}" in playlist_group
+    assert "{t.nav.imports}" in playlist_group
+    assert "onNavigate({ screen: 'imports' })" in playlist_group
+    assert playlist_group.count("min-h-[40px]") >= 2, (
+        "Both Nova playlist and Importar buttons must use min-h-[40px]."
+    )
+
+    # Subgroup 2: utility controls (List/Grid toggle + MusicActionMenu) separated to yield first
+    assert "setViewMode(viewMode === 'list' ? 'grid' : 'list')" in utility_group
+    assert "w-10 h-10 shrink-0" in utility_group
+    assert "<MusicActionMenu" in utility_group
+    assert "setNewPlaylistOpen(true)" not in utility_group
+    assert "{t.nav.imports}" not in utility_group
