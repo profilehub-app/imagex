@@ -44,6 +44,9 @@ export interface Batch {
   failedTracks?: FailedDownloadTrack[];
   errorDismissed?: boolean;
   errorRevision?: number;
+  createdByBatchKeys?: string[];
+  createdByBatchRecordingIds?: string[];
+  preexistingRecordingIds?: string[];
 }
 
 const FATAL_BATCH_ERRORS = new Set<ErrorCode>(['quota', 'denied', 'tools_unavailable']);
@@ -222,6 +225,30 @@ export function clearTrackBatchState(releaseId: string | null | undefined, songR
         changed = true;
       }
     }
+    const deviceRecIdsToDelete = new Set<string>();
+    for (const key of keysToDelete) {
+      if (key.startsWith('device:song:')) {
+        deviceRecIdsToDelete.add(key.slice('device:song:'.length));
+      }
+    }
+    const nextCreatedKeys = Array.isArray(current.createdByBatchKeys)
+      ? current.createdByBatchKeys.filter((k) => !keysToDelete.has(k))
+      : current.createdByBatchKeys;
+    if (Array.isArray(current.createdByBatchKeys) && nextCreatedKeys && nextCreatedKeys.length !== current.createdByBatchKeys.length) {
+      changed = true;
+    }
+    const nextCreatedRecs = Array.isArray(current.createdByBatchRecordingIds)
+      ? current.createdByBatchRecordingIds.filter((rid) => !deviceRecIdsToDelete.has(rid))
+      : current.createdByBatchRecordingIds;
+    if (Array.isArray(current.createdByBatchRecordingIds) && nextCreatedRecs && nextCreatedRecs.length !== current.createdByBatchRecordingIds.length) {
+      changed = true;
+    }
+    const nextPreexistingRecs = Array.isArray(current.preexistingRecordingIds)
+      ? current.preexistingRecordingIds.filter((rid) => !deviceRecIdsToDelete.has(rid))
+      : current.preexistingRecordingIds;
+    if (Array.isArray(current.preexistingRecordingIds) && nextPreexistingRecs && nextPreexistingRecs.length !== current.preexistingRecordingIds.length) {
+      changed = true;
+    }
     const nextFailedTracks = Array.isArray(current.failedTracks)
       ? current.failedTracks.filter((item) => !keysToDelete.has(item.key))
       : current.failedTracks;
@@ -248,6 +275,9 @@ export function clearTrackBatchState(releaseId: string | null | undefined, songR
         states: nextStates,
         failedTracks: nextFailedTracks,
         error: nextError,
+        ...(nextCreatedKeys !== undefined ? { createdByBatchKeys: nextCreatedKeys } : {}),
+        ...(nextCreatedRecs !== undefined ? { createdByBatchRecordingIds: nextCreatedRecs } : {}),
+        ...(nextPreexistingRecs !== undefined ? { preexistingRecordingIds: nextPreexistingRecs } : {}),
       });
     }
   }
@@ -468,6 +498,9 @@ async function startCollectionDownload(
         cleanedStates[k] = st;
       }
     }
+    const createdByBatchKeySet = new Set<string>(prevBatch?.createdByBatchKeys || []);
+    const createdByBatchRecSet = new Set<string>(prevBatch?.createdByBatchRecordingIds || []);
+    const preexistingRecSet = new Set<string>(prevBatch?.preexistingRecordingIds || []);
     const batch: Batch = {
       active: true,
       states: cleanedStates,
@@ -475,27 +508,57 @@ async function startCollectionDownload(
       failedTracks: [],
       errorDismissed: false,
       errorRevision: prevRev,
+      createdByBatchKeys: Array.from(createdByBatchKeySet),
+      createdByBatchRecordingIds: Array.from(createdByBatchRecSet),
+      preexistingRecordingIds: Array.from(preexistingRecSet),
     };
     const notify = () =>
       publish(id, {
         ...batch,
         states: { ...batch.states },
         failedTracks: batch.failedTracks ? [...batch.failedTracks] : [],
+        createdByBatchKeys: Array.from(createdByBatchKeySet),
+        createdByBatchRecordingIds: Array.from(createdByBatchRecSet),
+        preexistingRecordingIds: Array.from(preexistingRecSet),
       });
     const store = useMusicStore.getState;
     const pending = (song: Song) => !store().offlineIndex[songRecordingId(song)] && canDownloadAlbumSong(song);
+    const markPreexistingIfNeeded = (key: string, recId: string) => {
+      if (!createdByBatchRecSet.has(recId) && !createdByBatchKeySet.has(key)) {
+        preexistingRecSet.add(recId);
+      }
+    };
+    const seedSongStates = (list: readonly Song[]) => {
+      for (const song of list) {
+        const key = refKey(song.ref);
+        const recId = songRecordingId(song);
+        if (pending(song)) {
+          batch.states[key] = 'queued';
+        } else if (store().offlineIndex[recId]) {
+          batch.states[key] = 'saved';
+          markPreexistingIfNeeded(key, recId);
+        }
+      }
+    };
     try {
-      for (const song of initialSongs) if (pending(song)) batch.states[refKey(song.ref)] = 'queued';
+      seedSongStates(initialSongs);
       notify();
       void navigator.storage?.persist?.().catch(() => false);
       const songs = [...new Map((await prepare(controller.signal)).map(song => [refKey(song.ref), song])).values()];
-      for (const song of songs) if (pending(song)) batch.states[refKey(song.ref)] = 'queued';
+      seedSongStates(songs);
       notify();
       const coverKey = await cacheCover(coverUrl, id, controller.signal).catch(() => null);
       for (const song of songs) {
         if (controller.signal.aborted) break;
         const key = refKey(song.ref);
-        if (!pending(song)) continue;
+        if (!pending(song)) {
+          const existingRecId = songRecordingId(song);
+          if (store().offlineIndex[existingRecId]) {
+            batch.states[key] = 'saved';
+            markPreexistingIfNeeded(key, existingRecId);
+          }
+          continue;
+        }
         const recordingId = songRecordingId(song);
         const current = store().recordings[recordingId];
         const candidate = song.ref.provider === 'device' && current?.source_ref?.external_id && !current.track_id
@@ -509,11 +572,14 @@ async function startCollectionDownload(
           const result = await saveDiscoveredSongOffline(candidate, {
             quality, existingRecordingId: recordingId, existingRecording: current, releaseId,
             coverKey, signal: controller.signal,
-            commitOffline: (index, blob, recording) => store().commitOfflineTrack(index, blob, null, recording),
+            commitOffline: (index, blob, recording) => store().commitOfflineTrack(index, blob, null, recording, { source: 'batch' }),
             onPersisting: () => store().setOfflineJobState(recordingId, 'persisting_client'),
           });
           await store().recordEntityAlias(result.alias).catch(() => undefined);
           batch.states[key] = 'saved';
+          createdByBatchKeySet.add(key);
+          createdByBatchRecSet.add(recordingId);
+          preexistingRecSet.delete(recordingId);
         } catch (error) {
           batch.states[key] = controller.signal.aborted ? 'cancelled' : 'failed';
           let trackErrorCode: ErrorCode | 'cancelled' = 'cancelled';
@@ -875,5 +941,473 @@ export function replaceAlbumTrackOffline(
   });
 
   inflightReplacements.set(recordingId, runPromise);
+  return runPromise;
+}
+
+
+// ============================================================================
+// Collection-level batch offline removal with shared-ownership protection
+// ============================================================================
+
+const INDIVIDUAL_OFFLINE_KEY = 'imagex.music.individual-offline.v1';
+const individualOfflineMemory = new Set<string>();
+
+function readIndividualOfflineSet(): Set<string> {
+  const result = new Set<string>(individualOfflineMemory);
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(INDIVIDUAL_OFFLINE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (typeof item === 'string' && item) result.add(item);
+          }
+        }
+      }
+    } catch {
+      /* Ignore storage read errors. */
+    }
+  }
+  return result;
+}
+
+function writeIndividualOfflineSet(next: Set<string>): void {
+  individualOfflineMemory.clear();
+  for (const id of next) individualOfflineMemory.add(id);
+  if (typeof localStorage !== 'undefined') {
+    try {
+      if (next.size === 0) localStorage.removeItem(INDIVIDUAL_OFFLINE_KEY);
+      else localStorage.setItem(INDIVIDUAL_OFFLINE_KEY, JSON.stringify(Array.from(next)));
+    } catch {
+      /* Ignore storage write errors. */
+    }
+  }
+}
+
+export function markIndividualOfflineDownload(recordingId: string): void {
+  if (!recordingId) return;
+  const next = readIndividualOfflineSet();
+  next.add(recordingId);
+  writeIndividualOfflineSet(next);
+}
+
+export function clearIndividualOfflineDownload(recordingId: string): void {
+  if (!recordingId) return;
+  const next = readIndividualOfflineSet();
+  if (!next.delete(recordingId)) return;
+  writeIndividualOfflineSet(next);
+}
+
+export interface PartitionCollectionOfflineRemovalsInput {
+  collectionId: string;
+  songs: readonly Song[];
+  offlineIndex: Record<string, OfflineIndexRecord>;
+  recordings: Record<string, MusicRecording>;
+  entityAliases: Record<string, EntityAliasRecord>;
+  playlists?: ReadonlyArray<{ playlist_id: string; entries: ReadonlyArray<{ recording_id: string }> }>;
+  releases?: Record<string, MusicReleaseEdition>;
+  allBatches: Record<string, Batch | undefined>;
+  individualRecordingIds?: ReadonlySet<string> | readonly string[];
+}
+
+export interface PartitionCollectionOfflineRemovalsResult {
+  removableRecordingIds: string[];
+  keptSharedRecordingIds: string[];
+  totalOfflineCount: number;
+}
+
+export interface RemoveCollectionDownloadsParams {
+  collectionId: string;
+  songs: readonly Song[];
+}
+
+export interface RemoveCollectionDownloadsResult {
+  removedCount: number;
+  keptSharedCount: number;
+  failedCount: number;
+  totalOfflineBefore: number;
+}
+
+function stripCatalogPrefix(id: string): string {
+  const match = /^catalog:[^:]+:(.+)$/.exec(id);
+  return match ? match[1] : id;
+}
+
+function getCollectionIdAliases(collectionId: string): string[] {
+  const trimmed = (collectionId || '').trim();
+  if (!trimmed) return [];
+  const aliases = new Set<string>([trimmed]);
+  const catalogMatch = /^catalog:([^:]+):(.+)$/.exec(trimmed);
+  if (catalogMatch) {
+    const bare = catalogMatch[2];
+    if (bare) aliases.add(bare);
+  } else if (!trimmed.startsWith('catalog-playlist:') && !trimmed.includes(':')) {
+    aliases.add(`catalog:youtube_music:${trimmed}`);
+  }
+  return Array.from(aliases);
+}
+
+function resolveSongRecordingIdPure(
+  song: Pick<Song, 'ref'>,
+  recordings: Record<string, MusicRecording>,
+  entityAliases: Record<string, EntityAliasRecord>,
+): string {
+  if (song.ref.provider === 'device') return song.ref.id;
+  return findLocalRecordingIdForSong(song, recordings, entityAliases) || `rec:${song.ref.provider}:${song.ref.id}`;
+}
+
+function resolveRefKeyToRecordingIds(
+  key: string,
+  recordings: Record<string, MusicRecording>,
+  entityAliases: Record<string, EntityAliasRecord>,
+  offlineIndex: Record<string, OfflineIndexRecord>,
+): string[] {
+  const firstColon = key.indexOf(':');
+  const secondColon = firstColon >= 0 ? key.indexOf(':', firstColon + 1) : -1;
+  if (firstColon <= 0 || secondColon <= firstColon + 1) return [];
+  const provider = key.slice(0, firstColon);
+  const id = key.slice(secondColon + 1);
+  if (!id) return [];
+
+  const resolved = new Set<string>();
+  if (provider === 'device') {
+    resolved.add(id);
+    return Array.from(resolved);
+  }
+
+  const found = findLocalRecordingIdForSong(
+    { ref: { provider, kind: 'song', id } },
+    recordings,
+    entityAliases,
+  );
+  if (found) resolved.add(found);
+
+  const aliasHit = entityAliases[key];
+  if (aliasHit?.local_id) resolved.add(aliasHit.local_id);
+
+  const syntheticId = `rec:${provider}:${id}`;
+  if (offlineIndex[syntheticId] || recordings[syntheticId]) {
+    resolved.add(syntheticId);
+  }
+
+  for (const rec of Object.values(recordings)) {
+    if (rec.track_id === id || rec.recording_id === id || rec.source_ref?.external_id === id) {
+      resolved.add(rec.recording_id);
+    }
+  }
+
+  return Array.from(resolved);
+}
+
+function getAllPersistedBatches(): Record<string, Batch> {
+  const result: Record<string, Batch> = {};
+  if (typeof localStorage !== 'undefined') {
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const storageKey = localStorage.key(i);
+        if (!storageKey || !storageKey.startsWith(prefix)) continue;
+        const batchId = storageKey.slice(prefix.length);
+        const batch = getBatch(batchId);
+        if (batch) result[batchId] = batch;
+      }
+    } catch {
+      /* Ignore storage enumeration errors. */
+    }
+  }
+  for (const [batchId, batch] of batches.entries()) {
+    result[batchId] = batch;
+  }
+  return result;
+}
+
+export function partitionCollectionOfflineRemovals(
+  input: PartitionCollectionOfflineRemovalsInput,
+): PartitionCollectionOfflineRemovalsResult {
+  const {
+    collectionId,
+    songs,
+    offlineIndex,
+    recordings,
+    entityAliases,
+    playlists = [],
+    releases = {},
+    allBatches,
+    individualRecordingIds,
+  } = input;
+
+  const selfAliases = new Set(getCollectionIdAliases(collectionId));
+  const isSelfCollection = (otherId: string): boolean => {
+    if (!otherId) return false;
+    return selfAliases.has(otherId) || selfAliases.has(stripCatalogPrefix(otherId));
+  };
+
+  const protectedRecordingIds = new Set<string>();
+  const selfCreatedRecordingIds = new Set<string>();
+  const selfPreexistingRecordingIds = new Set<string>();
+
+  // 1. Inspect persisted batch histories:
+  //    - For the target collection, ONLY positive batch-creation provenance
+  //      (createdByBatchRecordingIds / createdByBatchKeys, excluding preexistingRecordingIds)
+  //      proves that this collection's batch created the offline copy.
+  //      Plain `states[key] === 'saved'` without creation provenance (legacy batches or tracks
+  //      already offline before "download remaining") is never treated as proof of batch creation.
+  //    - For any OTHER collection's batch, any saved or batch-created track is protected.
+  for (const [batchId, batch] of Object.entries(allBatches || {})) {
+    if (!batch) continue;
+    if (isSelfCollection(batchId)) {
+      if (Array.isArray(batch.createdByBatchRecordingIds)) {
+        for (const recId of batch.createdByBatchRecordingIds) {
+          if (recId) selfCreatedRecordingIds.add(recId);
+        }
+      }
+      if (Array.isArray(batch.createdByBatchKeys)) {
+        for (const key of batch.createdByBatchKeys) {
+          for (const recId of resolveRefKeyToRecordingIds(key, recordings, entityAliases, offlineIndex)) {
+            selfCreatedRecordingIds.add(recId);
+          }
+        }
+      }
+      if (Array.isArray(batch.preexistingRecordingIds)) {
+        for (const recId of batch.preexistingRecordingIds) {
+          if (recId) selfPreexistingRecordingIds.add(recId);
+        }
+      }
+      continue;
+    }
+
+    for (const [key, state] of Object.entries(batch.states || {})) {
+      if (state !== 'saved') continue;
+      for (const recId of resolveRefKeyToRecordingIds(key, recordings, entityAliases, offlineIndex)) {
+        protectedRecordingIds.add(recId);
+      }
+    }
+    if (Array.isArray(batch.createdByBatchRecordingIds)) {
+      for (const recId of batch.createdByBatchRecordingIds) {
+        if (recId) protectedRecordingIds.add(recId);
+      }
+    }
+    if (Array.isArray(batch.createdByBatchKeys)) {
+      for (const key of batch.createdByBatchKeys) {
+        for (const recId of resolveRefKeyToRecordingIds(key, recordings, entityAliases, offlineIndex)) {
+          protectedRecordingIds.add(recId);
+        }
+      }
+    }
+  }
+
+  // 2. Always protect offline recordings referenced in any OTHER playlist in the library,
+  //    even when allBatches is empty or lacks batch history for that playlist.
+  for (const pl of playlists) {
+    if (!pl || isSelfCollection(pl.playlist_id)) continue;
+    for (const ent of pl.entries) {
+      if (offlineIndex[ent.recording_id]) {
+        protectedRecordingIds.add(ent.recording_id);
+      }
+    }
+  }
+
+  // 3. Always protect offline recordings referenced in any OTHER release/album in the library,
+  //    even when allBatches is empty or lacks batch history for that release.
+  for (const [releaseId, rel] of Object.entries(releases)) {
+    if (!rel || isSelfCollection(releaseId)) continue;
+    for (const tr of rel.tracks) {
+      if (offlineIndex[tr.recording_id]) {
+        protectedRecordingIds.add(tr.recording_id);
+      }
+    }
+  }
+
+  // 4. Protect recordings with proven individual download ownership.
+  if (individualRecordingIds) {
+    for (const recId of individualRecordingIds) {
+      if (offlineIndex[recId]) {
+        protectedRecordingIds.add(recId);
+      }
+    }
+  }
+
+  const seen = new Set<string>();
+  const removableRecordingIds: string[] = [];
+  const keptSharedRecordingIds: string[] = [];
+
+  for (const song of songs) {
+    const recId = resolveSongRecordingIdPure(song, recordings, entityAliases);
+    if (!offlineIndex[recId] || seen.has(recId)) continue;
+    seen.add(recId);
+
+    // 5. Only remove a recording when positively proven created by this collection's batch,
+    //    not preexisting before the batch, and not protected by another collection or individual download.
+    //    Legacy/unknown origin (e.g. empty allBatches, pre-V3 batch without creation provenance,
+    //    or pre-existing individual download) is always preserved.
+    const provenCreatedBySelfBatch =
+      selfCreatedRecordingIds.has(recId) && !selfPreexistingRecordingIds.has(recId);
+
+    if (provenCreatedBySelfBatch && !protectedRecordingIds.has(recId)) {
+      removableRecordingIds.push(recId);
+    } else {
+      keptSharedRecordingIds.push(recId);
+    }
+  }
+
+  return {
+    removableRecordingIds,
+    keptSharedRecordingIds,
+    totalOfflineCount: removableRecordingIds.length + keptSharedRecordingIds.length,
+  };
+}
+
+export function previewCollectionOfflineRemoval(
+  collectionId: string,
+  songs: readonly Song[],
+): PartitionCollectionOfflineRemovalsResult {
+  const store = useMusicStore.getState();
+  return partitionCollectionOfflineRemovals({
+    collectionId,
+    songs,
+    offlineIndex: store.offlineIndex,
+    recordings: store.recordings,
+    entityAliases: store.entityAliases,
+    playlists: store.playlists,
+    releases: store.releases,
+    allBatches: getAllPersistedBatches(),
+    individualRecordingIds: readIndividualOfflineSet(),
+  });
+}
+
+const inflightCollectionRemovals = new Map<string, Promise<RemoveCollectionDownloadsResult>>();
+
+export function removeCollectionDownloads(
+  params: RemoveCollectionDownloadsParams,
+): Promise<RemoveCollectionDownloadsResult> {
+  const { collectionId, songs } = params;
+  const aliases = getCollectionIdAliases(collectionId);
+
+  for (const alias of aliases) {
+    const existing = inflightCollectionRemovals.get(alias);
+    if (existing) return existing;
+  }
+
+  const isDownloadingSameCollection = aliases.some((alias) => active.has(alias));
+  if (isDownloadingSameCollection) {
+    const preview = previewCollectionOfflineRemoval(collectionId, songs);
+    return Promise.resolve({
+      removedCount: 0,
+      keptSharedCount: preview.keptSharedRecordingIds.length,
+      failedCount: 0,
+      totalOfflineBefore: preview.totalOfflineCount,
+    });
+  }
+
+  const runPromise = (async (): Promise<RemoveCollectionDownloadsResult> => {
+    const preview = previewCollectionOfflineRemoval(collectionId, songs);
+    const { removableRecordingIds, keptSharedRecordingIds, totalOfflineCount } = preview;
+
+    let removedCount = 0;
+    let failedCount = 0;
+
+    for (const recId of removableRecordingIds) {
+      try {
+        await useMusicStore.getState().removeOffline(recId, { skipQuotaRefresh: true });
+        removedCount += 1;
+      } catch {
+        failedCount += 1;
+      }
+    }
+
+    await useMusicStore.getState().refreshStorageQuota().catch(() => undefined);
+
+    if (failedCount === 0) {
+      for (const alias of aliases) {
+        batches.delete(alias);
+        try {
+          if (typeof localStorage !== 'undefined') {
+            localStorage.removeItem(prefix + alias);
+          }
+        } catch {
+          /* Ignore storage removal errors. */
+        }
+      }
+    } else {
+      const latestStore = useMusicStore.getState();
+      for (const alias of aliases) {
+        const current = getBatch(alias);
+        if (!current) continue;
+        const nextStates: Record<string, DownloadState> = {};
+        for (const [key, state] of Object.entries(current.states || {})) {
+          if (state !== 'saved') {
+            nextStates[key] = state;
+            continue;
+          }
+          const recIds = resolveRefKeyToRecordingIds(
+            key,
+            latestStore.recordings,
+            latestStore.entityAliases,
+            latestStore.offlineIndex,
+          );
+          if (recIds.some((id) => Boolean(latestStore.offlineIndex[id]))) {
+            nextStates[key] = 'saved';
+          }
+        }
+        if (Object.keys(nextStates).length === 0) {
+          batches.delete(alias);
+          try {
+            if (typeof localStorage !== 'undefined') {
+              localStorage.removeItem(prefix + alias);
+            }
+          } catch {
+            /* Ignore storage removal errors. */
+          }
+        } else {
+          const nextCreatedKeys = Array.isArray(current.createdByBatchKeys)
+            ? current.createdByBatchKeys.filter((k) => Boolean(nextStates[k]))
+            : current.createdByBatchKeys;
+          const nextCreatedRecs = Array.isArray(current.createdByBatchRecordingIds)
+            ? current.createdByBatchRecordingIds.filter((rid) => Boolean(latestStore.offlineIndex[rid]))
+            : current.createdByBatchRecordingIds;
+          const nextPreexistingRecs = Array.isArray(current.preexistingRecordingIds)
+            ? current.preexistingRecordingIds.filter((rid) => Boolean(latestStore.offlineIndex[rid]))
+            : current.preexistingRecordingIds;
+          const updated: Batch = {
+            ...current,
+            active: false,
+            states: nextStates,
+            ...(nextCreatedKeys !== undefined ? { createdByBatchKeys: nextCreatedKeys } : {}),
+            ...(nextCreatedRecs !== undefined ? { createdByBatchRecordingIds: nextCreatedRecs } : {}),
+            ...(nextPreexistingRecs !== undefined ? { preexistingRecordingIds: nextPreexistingRecs } : {}),
+          };
+          batches.set(alias, updated);
+          try {
+            if (typeof localStorage !== 'undefined') {
+              localStorage.setItem(prefix + alias, JSON.stringify(updated));
+            }
+          } catch {
+            /* Ignore storage write errors. */
+          }
+        }
+      }
+    }
+
+    for (const listener of listeners) listener();
+
+    return {
+      removedCount,
+      keptSharedCount: keptSharedRecordingIds.length,
+      failedCount,
+      totalOfflineBefore: totalOfflineCount,
+    };
+  })();
+
+  for (const alias of aliases) {
+    inflightCollectionRemovals.set(alias, runPromise);
+  }
+  void runPromise.finally(() => {
+    for (const alias of aliases) {
+      if (inflightCollectionRemovals.get(alias) === runPromise) {
+        inflightCollectionRemovals.delete(alias);
+      }
+    }
+  });
+
   return runPromise;
 }

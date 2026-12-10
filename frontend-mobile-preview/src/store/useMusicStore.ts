@@ -233,11 +233,13 @@ export interface MusicStoreState {
     audioBlob: StoredAudioBlob,
     coverBlob?: StoredCoverBlob | null,
     recording?: MusicRecording | null,
+    opts?: { source?: 'individual' | 'batch' },
   ) => Promise<void>;
   replaceOfflineAudio: (
     input: ReplaceOfflineTrackAudioInput,
   ) => Promise<ReplaceOfflineTrackAudioResult>;
-  removeOffline: (recordingId: string) => Promise<void>;
+  removeOffline: (recordingId: string, opts?: { skipQuotaRefresh?: boolean }) => Promise<void>;
+  refreshStorageQuota: () => Promise<void>;
   retryOfflineJob: (recordingId: string) => void;
   clearOfflineJob: (recordingId: string) => void;
   cacheReleaseCoverOffline: (releaseId: string, coverArt: MusicCoverArt) => Promise<void>;
@@ -723,8 +725,16 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     });
   },
 
-  commitOfflineTrack: async (indexRecord, audioBlob, coverBlob = null, recording = null) => {
+  commitOfflineTrack: async (indexRecord, audioBlob, coverBlob = null, recording = null, opts) => {
     await saveOfflineTrack(indexRecord, audioBlob, coverBlob, recording);
+    if (opts?.source !== 'batch') {
+      try {
+        const { markIndividualOfflineDownload } = await import('../services/musicAlbumDownload');
+        markIndividualOfflineDownload(indexRecord.recording_id);
+      } catch {
+        /* Ignore provenance persistence errors. */
+      }
+    }
     set((s) => ({
       offlineIndex: { ...s.offlineIndex, [indexRecord.recording_id]: indexRecord },
       recordings: recording
@@ -819,8 +829,8 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     return result;
   },
 
-  removeOffline: async (recordingId) => {
-    const { clearTrackBatchState } = await import('../services/musicAlbumDownload');
+  removeOffline: async (recordingId, opts) => {
+    const { clearIndividualOfflineDownload, clearTrackBatchState } = await import('../services/musicAlbumDownload');
     const prevState = get();
     const prevIdx = prevState.offlineIndex[recordingId];
     const prevRec = prevState.recordings[recordingId];
@@ -840,8 +850,9 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
       }
     }
     clearTrackBatchState(releaseId, refKeysToClear);
+    clearIndividualOfflineDownload(recordingId);
 
-    const quota = await requestPersistentStorageAndEstimate();
+    const quota = opts?.skipQuotaRefresh ? undefined : await requestPersistentStorageAndEstimate();
     set((s) => {
       const nextIdx = { ...s.offlineIndex };
       delete nextIdx[recordingId];
@@ -857,8 +868,15 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         retryable: false,
         updated_at: Date.now(),
       };
-      return { offlineIndex: nextIdx, offlineJobs: nextJobs, storageQuota: quota };
+      return quota !== undefined
+        ? { offlineIndex: nextIdx, offlineJobs: nextJobs, storageQuota: quota }
+        : { offlineIndex: nextIdx, offlineJobs: nextJobs };
     });
+  },
+
+  refreshStorageQuota: async () => {
+    const quota = await requestPersistentStorageAndEstimate();
+    set({ storageQuota: quota });
   },
 
   cacheReleaseCoverOffline: async (releaseId, coverArt) => {

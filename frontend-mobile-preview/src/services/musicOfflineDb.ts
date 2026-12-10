@@ -1214,16 +1214,18 @@ export async function saveOfflinePodcastEpisode(
 
 export async function removeOfflinePodcastEpisode(episodeId: string): Promise<PodcastEpisodeRecord | null> {
   const db = await openMusicOfflineDb();
-  const tx = db.transaction([STORE_NAMES.audio_blobs, STORE_NAMES.podcast_episodes], 'readwrite');
+  const tx = db.transaction(
+    [STORE_NAMES.audio_blobs, STORE_NAMES.podcast_episodes, STORE_NAMES.offline_index],
+    'readwrite',
+  );
   const epStore = tx.objectStore(STORE_NAMES.podcast_episodes);
+  const idxStore = tx.objectStore(STORE_NAMES.offline_index);
   const existing: PodcastEpisodeRecord | undefined = await reqToPromise(epStore.get(episodeId));
   if (!existing) {
     await txDone(tx);
     return null;
   }
-  if (existing.offline_blob_key) {
-    tx.objectStore(STORE_NAMES.audio_blobs).delete(existing.offline_blob_key);
-  }
+  const blobKeyToCheck = existing.offline_blob_key ?? null;
   const updated: PodcastEpisodeRecord = {
     ...existing,
     offline_blob_key: null,
@@ -1232,6 +1234,21 @@ export async function removeOfflinePodcastEpisode(episodeId: string): Promise<Po
     updated_at: Date.now(),
   };
   epStore.put(updated);
+  if (blobKeyToCheck) {
+    const [allEpisodes, allOffline]: [PodcastEpisodeRecord[], OfflineIndexRecord[]] = await Promise.all([
+      reqToPromise(epStore.getAll()),
+      reqToPromise(idxStore.getAll()),
+    ]);
+    const stillReferencedInEpisodes = allEpisodes.some(
+      (ep) => ep.episode_id !== episodeId && ep.offline_blob_key === blobKeyToCheck,
+    );
+    const stillReferencedInTracks = allOffline.some(
+      (item) => item.blob_key === blobKeyToCheck,
+    );
+    if (!stillReferencedInEpisodes && !stillReferencedInTracks) {
+      tx.objectStore(STORE_NAMES.audio_blobs).delete(blobKeyToCheck);
+    }
+  }
   await txDone(tx);
   return updated;
 }
@@ -1675,12 +1692,28 @@ export async function replaceOfflineTrackAudio(
 
 export async function removeOfflineTrack(recordingId: string): Promise<void> {
   const db = await openMusicOfflineDb();
-  const tx = db.transaction([STORE_NAMES.offline_index, STORE_NAMES.audio_blobs], 'readwrite');
+  const tx = db.transaction(
+    [STORE_NAMES.offline_index, STORE_NAMES.audio_blobs, STORE_NAMES.podcast_episodes],
+    'readwrite',
+  );
   const idxStore = tx.objectStore(STORE_NAMES.offline_index);
+  const epStore = tx.objectStore(STORE_NAMES.podcast_episodes);
   const existing: OfflineIndexRecord | undefined = await reqToPromise(idxStore.get(recordingId));
   if (existing) {
-    tx.objectStore(STORE_NAMES.audio_blobs).delete(existing.blob_key);
     idxStore.delete(recordingId);
+    const [allOffline, allEpisodes]: [OfflineIndexRecord[], PodcastEpisodeRecord[]] = await Promise.all([
+      reqToPromise(idxStore.getAll()),
+      reqToPromise(epStore.getAll()),
+    ]);
+    const stillReferencedInTracks = allOffline.some(
+      (item) => item.recording_id !== recordingId && item.blob_key === existing.blob_key,
+    );
+    const stillReferencedInPodcasts = allEpisodes.some(
+      (ep) => ep.offline_blob_key === existing.blob_key,
+    );
+    if (!stillReferencedInTracks && !stillReferencedInPodcasts) {
+      tx.objectStore(STORE_NAMES.audio_blobs).delete(existing.blob_key);
+    }
   }
   await txDone(tx);
 }

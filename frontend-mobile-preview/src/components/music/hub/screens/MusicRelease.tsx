@@ -20,6 +20,7 @@ import {
   Plus,
   Search,
   Shuffle,
+  Trash2,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -47,6 +48,8 @@ import {
   dismissAlbumDownloadError,
   getActiveFailedTracks,
   hasActiveBatchError,
+  previewCollectionOfflineRemoval,
+  removeCollectionDownloads,
   saveAlbumMetadata,
   songRecordingId,
   startAlbumDownload,
@@ -116,17 +119,25 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   const [filterText, setFilterText] = useState('');
   const [onlyDownloaded, setOnlyDownloaded] = useState(false);
   const [confirmBatchOpen, setConfirmBatchOpen] = useState(false);
+  const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
+  const [removingDownloads, setRemovingDownloads] = useState(false);
+  const [removeFeedback, setRemoveFeedback] = useState<string | null>(null);
   const [saveError, setSaveError] = useState(false);
   const [savingMetadata, setSavingMetadata] = useState(false);
   const [optimisticSaved, setOptimisticSaved] = useState<boolean | null>(null);
   const [detachedDetail, setDetachedDetail] = useState<AlbumDetail | null>(null);
+
+  const downloadId = scope === 'remote' ? albumDownloadId({ provider, kind: 'album', id: albumId }) : albumId;
 
   useEffect(() => {
     setDetachedDetail(null);
     setOptimisticSaved(null);
   }, [provider, scope, albumId]);
 
-  const downloadId = scope === 'remote' ? albumDownloadId({ provider, kind: 'album', id: albumId }) : albumId;
+  useEffect(() => {
+    setRemoveFeedback(null);
+    setConfirmRemoveOpen(false);
+  }, [downloadId]);
   const batch = useAlbumDownload(downloadId);
   const localRelease = releases[downloadId] || releases[albumId] || null;
   const sharedRelease = Boolean(localRelease?.release_id.startsWith('catalog:'));
@@ -292,6 +303,10 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
     [allRows, offlineIds, recordings],
   );
   const estimatedMb = Math.max(1, Math.round(downloadCandidates.length * 6.5));
+  const removePreview = useMemo(
+    () => (confirmRemoveOpen ? previewCollectionOfflineRemoval(downloadId, allRows.map((r) => r.song)) : null),
+    [confirmRemoveOpen, downloadId, allRows, offlineIndex],
+  );
 
   const heroCovers = useMemo(() => {
     const candidates: Array<string | null | undefined> = [];
@@ -391,9 +406,38 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
     if (playable[0]) onPlaySong(playable[0], playable, playbackSource);
   };
   const download = () => {
-    void startAlbumDownload(detail, quality).then(() => {
-      const index = useMusicStore.getState().offlineIndex;
-    });
+    setRemoveFeedback(null);
+    void startAlbumDownload(detail, quality);
+  };
+  const handleConfirmRemoveDownloads = async () => {
+    if (removingDownloads) return;
+    setRemovingDownloads(true);
+    try {
+      const res = await removeCollectionDownloads({
+        collectionId: downloadId,
+        songs: allRows.map((r) => r.song),
+      });
+      if (res.failedCount > 0) {
+        setRemoveFeedback(
+          dl.removePartialFailure
+            .replace('{removed}', String(res.removedCount))
+            .replace('{failed}', String(res.failedCount)),
+        );
+      } else if (res.removedCount > 0 && res.keptSharedCount > 0) {
+        setRemoveFeedback(
+          dl.removeSuccessWithShared
+            .replace('{removed}', String(res.removedCount))
+            .replace('{kept}', String(res.keptSharedCount)),
+        );
+      } else if (res.removedCount > 0) {
+        setRemoveFeedback(dl.removeSuccess.replace('{count}', String(res.removedCount)));
+      } else {
+        setRemoveFeedback(dl.removeNoneRemoved);
+      }
+      setConfirmRemoveOpen(false);
+    } finally {
+      setRemovingDownloads(false);
+    }
   };
   const saveMetadata = async () => {
     if (savingMetadata) return;
@@ -558,7 +602,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
                 const dlLabel = isDownloading
                   ? dl.cancel
                   : isFullyDownloaded
-                    ? dl.complete
+                    ? `${dl.complete} · ${dl.removeAlbumAction}`
                     : hasActiveError
                       ? retryLabel
                       : dl.action;
@@ -576,6 +620,10 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
                       onClick={() => {
                         if (isDownloading) {
                           cancelAlbumDownload(downloadId);
+                          return;
+                        }
+                        if (isFullyDownloaded) {
+                          setConfirmRemoveOpen(true);
                           return;
                         }
                         if (!canTriggerDownload) return;
@@ -599,6 +647,18 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
                       }}>
                         <Download size={15} />
                         {dl.action}
+                      </MusicActionMenuItem>
+                    )}
+                    {savedCount > 0 && !batch?.active && (
+                      <MusicActionMenuItem
+                        className="text-rose-300 hover:bg-rose-500/15"
+                        onClick={() => {
+                          close();
+                          setConfirmRemoveOpen(true);
+                        }}
+                      >
+                        <Trash2 size={15} aria-hidden="true" />
+                        <span>{dl.removeAlbumAction}</span>
                       </MusicActionMenuItem>
                     )}
                     {detail.alternate_editions.length > 0 && (
@@ -677,6 +737,11 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
             {dl.count.replace('{done}', String(savedCount)).replace('{total}', String(totalCount))}
             {!batch?.active && ` · ${savedCount === totalCount ? dl.complete : savedCount ? dl.partial : dl.none}`}
           </p>
+          {!batch?.active && removeFeedback && (
+            <p role="status" className="text-xs text-[var(--tl-text-secondary,#cbd5e1)]">
+              {removeFeedback}
+            </p>
+          )}
           {hasActiveError && (
             <p role="alert" className="music-download-error-text flex flex-wrap items-center gap-1 min-w-0">
               {activeFailedTracks.length === 1 ? (
@@ -813,6 +878,64 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
             </button>
           </div>
         </div>
+      </MusicBottomSheet>
+
+      {/* Batch Offline Removal Confirmation Sheet */}
+      <MusicBottomSheet
+        open={confirmRemoveOpen}
+        onClose={() => { if (!removingDownloads) setConfirmRemoveOpen(false); }}
+        title={dl.removeAlbumConfirmTitle}
+        closeLabel={t.close}
+        dragHandleLabel={t.sheet.dragHandle}
+      >
+        {(() => {
+          const removableCount = removePreview?.removableRecordingIds.length ?? 0;
+          const keptSharedCount = removePreview?.keptSharedRecordingIds.length ?? 0;
+          const allShared = removableCount === 0 && keptSharedCount > 0;
+          return (
+            <div className="space-y-4">
+              <p className="text-sm text-[var(--tl-text-secondary,#cbd5e1)]">
+                {dl.removeConfirmBody}
+              </p>
+              {allShared ? (
+                <p className="text-sm font-medium text-[var(--tl-text-primary,#f1f5f9)]">
+                  {dl.removeConfirmAllShared.replace('{count}', String(keptSharedCount))}
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  <p className="text-sm font-medium text-[var(--tl-text-primary,#f1f5f9)]">
+                    {dl.removeConfirmCount.replace('{count}', String(removableCount))}
+                  </p>
+                  {keptSharedCount > 0 && (
+                    <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)]">
+                      {dl.removeConfirmSharedNote.replace('{count}', String(keptSharedCount))}
+                    </p>
+                  )}
+                </div>
+              )}
+              <div className="flex flex-col sm:flex-row gap-2">
+                {!allShared && (
+                  <button
+                    type="button"
+                    disabled={removingDownloads || removableCount === 0}
+                    onClick={() => void handleConfirmRemoveDownloads()}
+                    className="flex-1 min-h-[44px] rounded-full text-sm font-bold bg-rose-500 text-white hover:bg-rose-600 disabled:opacity-50"
+                  >
+                    {removingDownloads ? dl.removingDownloads : dl.removeConfirmButton}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={removingDownloads}
+                  onClick={() => setConfirmRemoveOpen(false)}
+                  className="flex-1 min-h-[44px] rounded-full text-sm font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] text-[var(--tl-text-primary,#f1f5f9)] disabled:opacity-50"
+                >
+                  {allShared ? t.close : dt.cancel}
+                </button>
+              </div>
+            </div>
+          );
+        })()}
       </MusicBottomSheet>
     </div>
   );
