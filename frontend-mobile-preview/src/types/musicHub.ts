@@ -75,6 +75,7 @@ export interface MusicQueueContextSource {
   id: string;
   title: string;
   ref?: Ref | null;
+  album_art?: Art | null;
   scope: 'remote' | 'device';
 }
 
@@ -84,6 +85,8 @@ export interface MusicQueueEntry {
   ref: Ref | null;
   recording_id: string | null;
   release_id: string | null;
+  album_ref?: Ref<'album'> | null;
+  album_art?: Art | null;
   title: string;
   version_tag: string | null;
   artist_display: string;

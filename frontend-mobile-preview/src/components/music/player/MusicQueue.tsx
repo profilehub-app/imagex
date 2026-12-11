@@ -28,6 +28,7 @@ import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStor
 import { useMusicStore } from '../../../store/useMusicStore';
 import { translations } from '../../../i18n/translations';
 import { toIdbCoverUri } from '../../../services/musicCoverArt';
+import { useMusicPlayerCover } from '../../../hooks/useMusicEditionCover';
 import { formatMusicClock } from './MusicTransport';
 
 export interface MusicQueueProps {
@@ -41,6 +42,7 @@ export const MusicQueue: React.FC<MusicQueueProps> = ({ onShowUndoToast, onSaved
   const qt = t.player;
 
   const currentEntry = useMusicPlayerStore((s) => s.currentEntry);
+  const currentCover = useMusicPlayerCover(currentEntry, language);
   const contextSource = useMusicPlayerStore((s) => s.contextSource);
   const userQueue = useMusicPlayerStore((s) => s.userQueue);
   const contextQueue = useMusicPlayerStore((s) => s.contextQueue);
@@ -208,8 +210,7 @@ export const MusicQueue: React.FC<MusicQueueProps> = ({ onShowUndoToast, onSaved
               <div className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl bg-[var(--tl-accent-soft,rgba(56,189,248,0.14))] border border-[var(--tl-accent-border,rgba(56,189,248,0.35))]">
                 <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
                   <MusicSafeImage
-                    src={currentEntry.art?.path ? currentEntry.art.path : null}
-                    fallbackSrc={toIdbCoverUri(currentEntry.cover_blob_key)}
+                    src={currentCover}
                     alt={currentEntry.title}
                     className="w-full h-full object-cover"
                     fallback={(

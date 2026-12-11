@@ -19,6 +19,7 @@ export interface MusicCoverMosaicProps {
   sizeClass?: string;
   roundedClass?: string;
   iconSize?: number;
+  singleCover?: boolean;
 }
 
 export const MusicCoverMosaic: React.FC<MusicCoverMosaicProps> = (props) => {
@@ -32,6 +33,7 @@ const MusicCoverArtwork: React.FC<MusicCoverMosaicProps> = ({
   sizeClass = 'w-full aspect-square',
   roundedClass = 'rounded-xl',
   iconSize = 28,
+  singleCover = false,
 }) => {
   const cacheVersion = useSyncExternalStore(
     subscribeCoverBlobCache,
@@ -61,13 +63,10 @@ const MusicCoverArtwork: React.FC<MusicCoverMosaicProps> = ({
     let cancelled = false;
     for (const uri of idbUris) {
       const hit = getCachedResolvedCoverUrl(uri);
-      if (hit) {
-        setResolvedIdbUrls((prev) => (prev.get(uri) === hit ? prev : new Map(prev).set(uri, hit)));
-        continue;
-      }
-      void resolveCoverUri(uri).then((blobUrl) => {
+      void (hit ? Promise.resolve(hit) : resolveCoverUri(uri)).then((blobUrl) => {
         if (cancelled) return;
         if (blobUrl) {
+          if (resolvedIdbUrls.get(uri) === blobUrl) return;
           setResolvedIdbUrls((prev) => (prev.get(uri) === blobUrl ? prev : new Map(prev).set(uri, blobUrl)));
           setStatuses((prev) => {
             if (prev.get(uri) !== 'failed') return prev;
@@ -87,7 +86,9 @@ const MusicCoverArtwork: React.FC<MusicCoverMosaicProps> = ({
   }, [covers, cacheVersion]);
 
   const available = covers.filter((url) => statuses.get(url) !== 'failed');
-  const mosaic = available.length >= 4;
+  const mosaic = !singleCover && available.length >= 4;
+  const loadedCover = singleCover ? available.find((url) => statuses.get(url) === 'loaded') : undefined;
+  const visibleCovers = loadedCover ? [loadedCover] : available.slice(0, mosaic ? 4 : 1);
 
   return (
     <div
@@ -101,7 +102,7 @@ const MusicCoverArtwork: React.FC<MusicCoverMosaicProps> = ({
       }`}
     >
       {available.length === 0 && <Music size={iconSize} />}
-      {available.slice(0, mosaic ? 4 : 1).map((src) => {
+      {visibleCovers.map((src) => {
         const effectiveSrc = isIdbCoverUri(src)
           ? (resolvedIdbUrls.get(src) ?? getCachedResolvedCoverUrl(src) ?? null)
           : src;

@@ -1,26 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Play, Search, X } from 'lucide-react';
 import { translations } from '../../i18n/translations';
-import { getCoverBlob } from '../../services/musicOfflineDb';
+import { editionRefFromReleaseId, offlineCoverBelongsToEdition, toIdbCoverUri } from '../../services/musicCoverArt';
 import { useAppStore } from '../../store/useAppStore';
 import { useMusicStore } from '../../store/useMusicStore';
 import { MusicCoverMosaic } from './hub/parts/MusicCoverMosaic';
 
-function OfflineCover({ blobKey }: { blobKey?: string | null }) {
-  const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    let active = true;
-    let objectUrl: string | null = null;
-    setUrl(null);
-    if (blobKey) void getCoverBlob(blobKey).then(record => {
-      if (active && record?.blob) {
-        objectUrl = URL.createObjectURL(record.blob);
-        setUrl(objectUrl);
-      }
-    }).catch(() => undefined);
-    return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [blobKey]);
-  return <MusicCoverMosaic covers={url ? [url] : []} alt="" sizeClass="w-16 h-16" />;
+function OfflineCover({ blobKeys }: { blobKeys: string[] }) {
+  return <MusicCoverMosaic
+    covers={blobKeys.map((key) => toIdbCoverUri(key)!)}
+    alt="" sizeClass="w-16 h-16" singleCover
+  />;
 }
 
 export function OfflineMusicView({ initialRelease }: { initialRelease?: string | null }) {
@@ -43,15 +33,20 @@ export function OfflineMusicView({ initialRelease }: { initialRelease?: string |
   const downloadedIds = Object.keys(tracks);
   const albums = Object.values(releases).map(release => {
     const ids = [...new Set(release.tracks.map(track => track.recording_id).filter(id => tracks[id]))];
-    const cover = ids.map(id => tracks[id].cover_blob_key).find(Boolean)
-      || (release.cover_art ? `cover:${release.cover_art.cover_id}` : `catalog-cover:${release.release_id}`);
-    return { id: release.release_id, name: release.album_title, artist: release.album_artist, ids, cover };
+    const edition = editionRefFromReleaseId(release.release_id);
+    const covers = [
+      ...ids.filter(id => offlineCoverBelongsToEdition(edition, tracks[id])).map(id => tracks[id].cover_blob_key),
+      release.cover_art && `cover:${release.cover_art.cover_id}`,
+      `catalog-cover:${release.release_id}`,
+    ].filter((key): key is string => Boolean(key));
+    return { id: release.release_id, name: release.album_title, artist: release.album_artist, ids, covers, releaseId: release.release_id };
   }).filter(album => album.ids.length > 0);
   const collections = [...albums, ...playlists.map(playlist => {
     const ids = [...playlist.entries].sort((left, right) => left.playlist_position - right.playlist_position)
       .map(entry => entry.recording_id).filter(id => tracks[id]);
     return { id: playlist.playlist_id, name: playlist.name, artist: '',
-      ids, cover: ids.map(id => tracks[id].cover_blob_key).find(Boolean) };
+      ids, covers: ids.map(id => tracks[id].cover_blob_key).filter((key): key is string => Boolean(key)).slice(0, 1),
+      releaseId: undefined };
   }).filter(playlist => playlist.ids.length > 0)];
   const selected = collections.find(collection => collection.id === albumId);
   const inAlbum = new Set(collections.flatMap(collection => collection.ids));
@@ -108,16 +103,16 @@ export function OfflineMusicView({ initialRelease }: { initialRelease?: string |
       <button type="button" className="h-10 px-3 rounded-xl border border-border bg-surface-elevated" onClick={() => void hydrate()}>{t.retry}</button>
     </div> : !hydrated ? <p role="status">{loading}</p> : downloadedIds.length === 0 ? <p>{t.emptyMusic}</p> : <>
       {selected ? <div className="flex items-center gap-3">
-        <OfflineCover blobKey={selected.cover} />
+        <OfflineCover blobKeys={selected.covers} />
         <div className="min-w-0">
           <button type="button" className="h-10 px-3 rounded-xl border border-border bg-surface-elevated" onClick={() => setAlbumId(null)}>{t.back}</button>
           <h2 className="font-bold break-all">{selected.name}</h2>
           {selected.artist && <p className="text-sm text-slate-300">{selected.artist}</p>}
         </div>
       </div> : filteredCollections.length > 0 ? <ul className="space-y-2">
-        {filteredCollections.map(({ id, name, artist, cover, ids: colIds }) => <li key={id}>
+        {filteredCollections.map(({ id, name, artist, covers, ids: colIds }) => <li key={id}>
           <button type="button" onClick={() => setAlbumId(id)} className="w-full flex items-center gap-3 p-2 rounded-xl border border-border bg-surface-elevated hover:bg-surface-hover text-left">
-            <OfflineCover blobKey={cover} />
+            <OfflineCover blobKeys={covers} />
             <span className="min-w-0">
               <strong className="block truncate">{name}</strong>
               <span className="block truncate text-sm text-slate-300">{artist && `${artist} · `}{t.trackCount.replace('{count}', String(colIds.length))}</span>
@@ -127,7 +122,7 @@ export function OfflineMusicView({ initialRelease }: { initialRelease?: string |
       </ul> : null}
       {ids.length > 0 ? <ol className="space-y-2">
         {ids.map((id, index) => <li key={`${id}:${index}`}>
-          <button type="button" className="w-full min-h-11 inline-flex items-center gap-3 text-left rounded-xl border border-border bg-surface-elevated hover:bg-surface-hover px-3 leading-tight" onClick={() => play(id, ids, null, index)}>
+          <button type="button" className="w-full min-h-11 inline-flex items-center gap-3 text-left rounded-xl border border-border bg-surface-elevated hover:bg-surface-hover px-3 leading-tight" onClick={() => play(id, ids, null, index, selected?.releaseId)}>
             <Play size={15} className="ml-0.5 shrink-0" aria-hidden="true" />
             <span className="tabular-nums text-slate-400">{index + 1}</span>
             <span className="truncate">{recordings[id]?.title || id}</span>

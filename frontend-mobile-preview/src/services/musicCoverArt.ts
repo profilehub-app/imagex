@@ -3,9 +3,10 @@
  * Zero DOM/IDB/Zustand runtime dependencies so both Vite UI and Node CJS tests can import it cleanly.
  */
 
-import type { Art } from '../types/musicCatalog';
-import type { ListeningHistoryRecord, SavedAlbumRecord } from '../types/musicHub';
+import type { Art, Ref } from '../types/musicCatalog';
+import type { ListeningHistoryRecord, MusicQueueEntry, SavedAlbumRecord } from '../types/musicHub';
 import type {
+  MusicCoverArt,
   MusicRecording,
   MusicReleaseEdition,
   MusicUserPlaylist,
@@ -14,6 +15,32 @@ import type {
 import { getCoverUrl } from './musicApi';
 
 export const IDB_COVER_PREFIX = 'idb-cover:';
+const LOCAL_COVER_PATH = /^\/api\/music\/metadata\/covers\/[a-f0-9]{64}\.(?:jpg|png)$/;
+const YOUTUBE_ALBUM_ID = /^(?:MPREb_|OLAK5uy_)/;
+
+export function isYoutubeMusicAlbumId(id: string): boolean {
+  return YOUTUBE_ALBUM_ID.test(id);
+}
+
+function isYoutubeRecordingId(id: string): boolean {
+  return id.startsWith('rec:yt:') || id.startsWith('rec:youtube_music:');
+}
+
+export function localCoverReadUrl(candidate: string): string | null {
+  const path = candidate.replace(/\?local_only=1$/, '');
+  return LOCAL_COVER_PATH.test(path) ? `${path}?local_only=1` : null;
+}
+
+export function artworkFromStoredCover(cover: MusicCoverArt | null | undefined): Art | null {
+  const path = cover && localCoverReadUrl(getCoverUrl(cover.cover_id));
+  return path ? pickArtworkFromCandidates([path], cover) : null;
+}
+
+export function orderEditionCoverUrls(candidates: string[], allowNetwork: boolean): string[] {
+  const local = candidates.filter(isIdbCoverUri);
+  if (!allowNetwork) return local;
+  return dedupeCoverCandidates([...local, ...candidates.filter((url) => !isIdbCoverUri(url)).map((url) => localCoverReadUrl(url) ?? url)]);
+}
 
 export function toIdbCoverUri(coverKey: string | null | undefined): string | null {
   const cleaned = coverKey?.trim();
@@ -40,6 +67,133 @@ export function dedupeCoverCandidates(list: Array<string | null | undefined>): s
     out.push(cleaned);
   }
   return out;
+}
+
+export function editionRefFromReleaseId(releaseId: string): Ref<'album'> {
+  const match = /^catalog:([^:]+):(.+)$/.exec(releaseId);
+  return match
+    ? { provider: match[1], id: match[2], kind: 'album' }
+    : { provider: 'device', id: releaseId, kind: 'album' };
+}
+
+export function editionReleaseId(ref: Ref<'album'>): string {
+  const normalized = normalizeEditionCoverRef(ref);
+  return normalized.provider === 'device' ? normalized.id : `catalog:${normalized.provider}:${normalized.id}`;
+}
+
+export function normalizeEditionCoverRef(ref: Ref<'album'>): Ref<'album'> {
+  const parsed = editionRefFromReleaseId(ref.id);
+  return parsed.provider !== 'device' && (ref.provider === 'device' || ref.provider === parsed.provider) ? parsed : ref;
+}
+
+export function sameCoverEdition(a: Ref<'album'>, b: Ref<'album'>): boolean {
+  const left = normalizeEditionCoverRef(a);
+  const right = normalizeEditionCoverRef(b);
+  return left.provider === right.provider && left.id === right.id;
+}
+
+export function offlineCoverBelongsToEdition(ref: Ref<'album'>, offline: Pick<OfflineIndexRecord, 'release_id' | 'recording_id'>): boolean {
+  if (!offline.release_id) return false;
+  const album = normalizeEditionCoverRef(ref);
+  return sameCoverEdition(album, editionRefFromReleaseId(offline.release_id)) ||
+    (album.provider === 'youtube_music' && album.id === offline.release_id && isYoutubeMusicAlbumId(album.id) &&
+      isYoutubeRecordingId(offline.recording_id));
+}
+
+export function editionRefFromOfflineCover(offline: Pick<OfflineIndexRecord, 'release_id' | 'recording_id'>): Ref<'album'> | null {
+  const id = offline.release_id;
+  if (!id) return null;
+  return isYoutubeMusicAlbumId(id) && isYoutubeRecordingId(offline.recording_id)
+    ? { provider: 'youtube_music', kind: 'album', id }
+    : editionRefFromReleaseId(id);
+}
+
+export function getQueueCoverEdition(
+  entry: MusicQueueEntry,
+  releases: Record<string, MusicReleaseEdition>,
+  offline?: OfflineIndexRecord,
+): Ref<'album'> | null {
+  if (entry.album_ref) return entry.album_ref;
+  if (entry.release_id) {
+    const ref = editionRefFromReleaseId(entry.release_id);
+    if (ref.provider !== 'device' || releases[entry.release_id]) return ref;
+    if (offline?.release_id === entry.release_id) return editionRefFromOfflineCover(offline);
+    if (entry.ref?.provider === 'device') return ref;
+    if (entry.ref?.provider) return { provider: entry.ref.provider, kind: 'album', id: entry.release_id };
+  }
+  const offlineEdition = offline && editionRefFromOfflineCover(offline);
+  if (offlineEdition) return offlineEdition;
+  const local = entry.recording_id
+    ? findUnambiguousCoverRelease(entry.recording_id, releases, offline)
+    : undefined;
+  return local ? editionRefFromReleaseId(local.release_id) : null;
+}
+
+export function findUnambiguousCoverRelease(
+  recordingId: string,
+  releases: Record<string, MusicReleaseEdition>,
+  offline?: Pick<OfflineIndexRecord, 'release_id'>,
+): MusicReleaseEdition | undefined {
+  if (offline?.release_id && releases[offline.release_id]) return releases[offline.release_id];
+  const matches = Object.values(releases).filter((release) =>
+    release.tracks.some((track) => track.recording_id === recordingId),
+  );
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function savedAlbumsForCoverEdition(
+  ref: Ref<'album'>,
+  savedAlbums?: ReleaseCoverContext['savedAlbums'],
+): SavedAlbumRecord[] {
+  const releaseId = editionReleaseId(ref);
+  const albumKey = `${ref.provider}:${ref.id}`;
+  return asArray(savedAlbums).filter((album) =>
+    (album.ref && sameCoverEdition(ref, album.ref)) ||
+    album.release_id === releaseId ||
+    album.album_key === albumKey ||
+    album.album_key === `device:${releaseId}`,
+  );
+}
+
+export function shareableSavedAlbumArtwork(
+  ref: Ref<'album'>,
+  savedAlbums?: ReleaseCoverContext['savedAlbums'],
+): Art | null {
+  for (const { art } of savedAlbumsForCoverEdition(normalizeEditionCoverRef(ref), savedAlbums)) {
+    if (art?.path.startsWith('/api/music/')) {
+      return { ...art, path: localCoverReadUrl(art.path) ?? art.path };
+    }
+  }
+  return null;
+}
+
+export function exactEditionCoverCandidates(
+  requestedRef: Ref<'album'>,
+  library: Pick<ReleaseCoverContext, 'savedAlbums' | 'offlineIndex'> & {
+    releases?: Record<string, MusicReleaseEdition>;
+  },
+): string[] {
+  const ref = normalizeEditionCoverRef(requestedRef);
+  const releaseId = editionReleaseId(ref);
+  const candidates: Array<string | null | undefined> = [toIdbCoverUri(`catalog-cover:${releaseId}`)];
+  const releaseIds = new Set([releaseId]);
+  for (const album of savedAlbumsForCoverEdition(ref, library.savedAlbums)) {
+    if (album.release_id && (!album.release_id.startsWith('catalog:') || album.release_id === releaseId)) {
+      releaseIds.add(album.release_id);
+    }
+    candidates.push(toIdbCoverUri(album.cover_blob_key), album.art?.path);
+  }
+  for (const id of releaseIds) {
+    if (id !== releaseId) candidates.push(toIdbCoverUri(`catalog-cover:${id}`));
+    const coverId = library.releases?.[id]?.cover_art?.cover_id;
+    if (coverId) candidates.push(toIdbCoverUri(`cover:${coverId}`), getCoverUrl(coverId));
+  }
+  for (const offline of asArray(library.offlineIndex)) {
+    if ((offline.release_id && releaseIds.has(offline.release_id)) || offlineCoverBelongsToEdition(ref, offline)) {
+      candidates.push(toIdbCoverUri(offline.cover_blob_key));
+    }
+  }
+  return dedupeCoverCandidates(candidates);
 }
 
 function asArray<T>(input?: Record<string, T> | T[] | null): T[] {

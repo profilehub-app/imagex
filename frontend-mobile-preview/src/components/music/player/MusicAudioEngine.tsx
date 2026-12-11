@@ -18,13 +18,17 @@
  * - Single audible focus with `<video>` + synchronous Safe Mode teardown of both decks
  */
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useMusicPlayerStore } from '../../../store/useMusicPlayerStore';
 import { useMusicStore } from '../../../store/useMusicStore';
+import { useAppStore } from '../../../store/useAppStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
 import { selectIsMusicLockedForAudio, useContentSafetyStore } from '../../../store/useContentSafetyStore';
 import type { MusicQueueEntry } from '../../../types/musicHub';
 import { getAudioBlob, getCoverBlob } from '../../../services/musicOfflineDb';
+import { extractIdbCoverKey } from '../../../services/musicCoverArt';
+import { getCoverBlobRevision, subscribeCoverBlobCache } from '../../../services/musicCoverBlobCache';
+import { useMusicPlayerCover } from '../../../hooks/useMusicEditionCover';
 import { getStreamAudioUrl } from '../../../services/musicApi';
 import { getEpisodeStreamUrl } from '../../../services/musicCatalogApi';
 import { registerMusicSafetyCleanup } from '../../../services/musicSafetySession';
@@ -139,6 +143,10 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   const contextQueue = useMusicPlayerStore((s) => s.contextQueue);
   const repeat = useMusicPlayerStore((s) => s.repeat);
   const connectMode = useMusicPlayerStore((s) => s.connectMode);
+  const language = useAppStore((s) => s.settings.language);
+  const selectedArtwork = useMusicPlayerCover(connectMode === 'remote_controlling' ? null : currentEntry, language, localOnly);
+  const getArtworkRevision = () => getCoverBlobRevision(selectedArtwork);
+  const artworkRevision = useSyncExternalStore(subscribeCoverBlobCache, getArtworkRevision, getArtworkRevision);
   const activeTelemetry = useMusicPlayerStore((s) => s.activeTelemetry);
   const volume = useMusicPlayerStore((s) => s.volume);
   const muted = useMusicPlayerStore((s) => s.muted);
@@ -685,7 +693,27 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     return () => window.clearInterval(id);
   }, [sleepTimerMode, sleepTimerEndsAt, setPlaying]);
 
-  // 6. Resolve audio source & iOS lockscreen artwork when currentEntry/generation changes
+  // MediaSession artwork can change during playback without reopening the audio source.
+  useEffect(() => {
+    let active = true;
+    const key = selectedArtwork && extractIdbCoverKey(selectedArtwork);
+    if (key) {
+      void getCoverBlob(key).then(async (stored) => {
+        if (!stored?.blob) return;
+        const dataUrl = await blobToDataUrl(stored.blob);
+        if (active) {
+          setLockscreenArtMime(stored.mime_type || 'image/jpeg');
+          setLockscreenArtSrc(dataUrl);
+        }
+      }).catch(() => undefined);
+    } else {
+      setLockscreenArtMime('image/jpeg');
+      setLockscreenArtSrc(selectedArtwork);
+    }
+    return () => { active = false; };
+  }, [selectedArtwork, artworkRevision]);
+
+  // 6. Resolve audio source when currentEntry/generation changes
   useEffect(() => {
     let cancelled = false;
     cancelCrossfade();
@@ -697,28 +725,6 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     audibleSecondsRef.current = 0;
     lastTimeTickRef.current = 0;
     completedEntryRef.current = null;
-
-    async function resolveArtwork(entry: MusicQueueEntry) {
-      const recId = entry.recording_id;
-      const offEntry = recId ? useMusicStore.getState().offlineIndex[recId] : undefined;
-      const coverKey = offEntry?.cover_blob_key || entry.cover_blob_key || null;
-      if (coverKey) {
-        const storedCover = await getCoverBlob(coverKey).catch(() => undefined);
-        if (!cancelled && storedCover?.blob) {
-          setLockscreenArtMime(storedCover.mime_type || 'image/jpeg');
-          blobToDataUrl(storedCover.blob)
-            .then((dataUrl) => {
-              if (!cancelled) setLockscreenArtSrc(dataUrl);
-            })
-            .catch(() => undefined);
-          return;
-        }
-      }
-      if (!cancelled) {
-        setLockscreenArtSrc(localOnlyRef.current ? null : entry.art?.path || null);
-        setLockscreenArtMime('image/jpeg');
-      }
-    }
 
     async function load() {
       if (!currentEntry || safeModeEnabled) {
@@ -741,7 +747,6 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         }
         setDeckASrc(null);
         setDeckBSrc(null);
-        setLockscreenArtSrc(null);
         publishPlaybackTime(0);
         return;
       }
@@ -763,7 +768,6 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           activeTelemetry: offEntry?.telemetry ?? null,
           durationSec: currentEntry.duration_ms ? currentEntry.duration_ms / 1000 : null,
         });
-        await resolveArtwork(currentEntry);
         return;
       }
 
@@ -782,7 +786,6 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         setPlaybackMeta({
           activeTelemetry: offEntry?.telemetry ?? null,
         });
-        await resolveArtwork(currentEntry);
         return;
       }
 
@@ -848,7 +851,6 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         graph.setDeckGains(activeId === 'A' ? 1 : 0, activeId === 'B' ? 1 : 0, 0);
       }
 
-      await resolveArtwork(currentEntry);
     }
 
     void load();

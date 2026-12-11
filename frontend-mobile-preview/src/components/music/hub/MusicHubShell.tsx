@@ -30,6 +30,7 @@ import {
 } from '../../../services/musicNavigation';
 import { pairLanDevice } from '../../../services/musicApi';
 import { albumDownloadId, replaceAlbumTrackOffline } from '../../../services/musicAlbumDownload';
+import { artworkFromStoredCover, editionReleaseId, localCoverReadUrl, shareableSavedAlbumArtwork } from '../../../services/musicCoverArt';
 import { registerMusicSafetyCleanup } from '../../../services/musicSafetySession';
 import {
   exportDiscoveredSongToFile,
@@ -501,24 +502,35 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     [recordings, entityAliases, upsertRecordingLocal],
   );
 
-  const songToQueueEntry = useCallback((s: Song, recId: string) => {
+  const songToQueueEntry = useCallback((s: Song, recId: string, source?: MusicQueueContextSource) => {
     const artistDisplay = [
       s.artists.map((a) => a.name).join(', '),
       s.featuring.length > 0 ? `feat. ${s.featuring.map((a) => a.name).join(', ')}` : '',
     ]
       .filter(Boolean)
       .join(' ');
-    const off = useMusicStore.getState().offlineIndex[recId];
+    const library = useMusicStore.getState();
+    const off = library.offlineIndex[recId];
+    const albumRef = source?.kind === 'album' && source.ref?.kind === 'album'
+      ? { ...source.ref, kind: 'album' as const }
+      : s.album;
+    const editionArt = source?.album_art ??
+      (albumRef
+        ? artworkFromStoredCover(library.releases[editionReleaseId(albumRef)]?.cover_art) ??
+          shareableSavedAlbumArtwork(albumRef, library.savedAlbums)
+        : null);
     return withFreshEntryId({
       kind: 'song',
       ref: s.ref,
       recording_id: recId,
-      release_id: s.album?.id ?? off?.release_id ?? null,
+      release_id: albumRef?.id ?? off?.release_id ?? null,
+      album_ref: albumRef,
+      album_art: editionArt && { ...editionArt, path: localCoverReadUrl(editionArt.path) ?? editionArt.path },
       title: s.title,
       version_tag: s.version_tag,
       artist_display: artistDisplay,
       album_title: null,
-      art: s.art ?? null,
+      art: s.ref.provider === 'device' && albumRef ? null : s.art ?? null,
       cover_blob_key: off?.cover_blob_key ?? null,
       duration_ms: s.duration_ms,
       explicit: s.explicit,
@@ -544,7 +556,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
           startIndex = entries.length;
         }
         queueIds.push(recId);
-        entries.push(songToQueueEntry(s, recId));
+        entries.push(songToQueueEntry(s, recId, source));
       }
 
       if (entries.length === 0) return;

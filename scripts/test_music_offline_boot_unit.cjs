@@ -17,6 +17,9 @@ const rootDir = path.resolve(__dirname, '..');
 const appSrc = fs.readFileSync(path.join(rootDir, 'frontend-mobile-preview/src/App.tsx'), 'utf8').replace(/\r\n/g, '\n');
 const storeSrc = fs.readFileSync(path.join(rootDir, 'frontend-mobile-preview/src/store/useMusicStore.ts'), 'utf8');
 const viewSrc = fs.readFileSync(path.join(rootDir, 'frontend-mobile-preview/src/components/music/MusicLabView.tsx'), 'utf8');
+const offlineViewSrc = fs.readFileSync(path.join(rootDir, 'frontend-mobile-preview/src/components/music/OfflineMusicView.tsx'), 'utf8');
+const mosaicSrc = fs.readFileSync(path.join(rootDir, 'frontend-mobile-preview/src/components/music/hub/parts/MusicCoverMosaic.tsx'), 'utf8');
+const coverCacheSrc = fs.readFileSync(path.join(rootDir, 'frontend-mobile-preview/src/services/musicCoverBlobCache.ts'), 'utf8');
 const lanScriptSrc = fs.readFileSync(path.join(rootDir, 'scripts/start_music_lan_https.py'), 'utf8');
 const swSrc = fs.readFileSync(path.join(rootDir, 'frontend-mobile-preview/public/sw.js'), 'utf8');
 
@@ -48,8 +51,11 @@ assert(!fallbackBlock.includes('<ProfileHubView'));
 
 assert(storeSrc.includes('hydrationError: string | null'));
 assert(viewSrc.includes('hydrationError'));
-assert(viewSrc.includes('getCoverBlob'));
-assert(viewSrc.includes('autoResolveReleaseCoverApi'));
+assert(viewSrc.includes('localOnly={offlineBanner || lanPairRequired}'));
+assert(!viewSrc.includes('autoResolveReleaseCoverApi'), 'Entering the Hub must not start legacy cover repair');
+assert.match(offlineViewSrc, /<MusicCoverMosaic\s+covers=\{blobKeys\.map\(\(key\) => toIdbCoverUri\(key\)/);
+assert(mosaicSrc.includes('resolveCoverUri(uri)'));
+assert(coverCacheSrc.includes('await getCoverBlob(key)'));
 assert(lanScriptSrc.includes('IMAGEX_MUSICBRAINZ_USER_AGENT'));
 
 // ---- Real Behavioral Execution of sw.js Atomic Refresh & Install ----

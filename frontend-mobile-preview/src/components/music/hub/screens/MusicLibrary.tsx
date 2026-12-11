@@ -38,14 +38,16 @@ import { useMusicStore } from '../../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
 import { translations } from '../../../../i18n/translations';
 import {
-  dedupeCoverCandidates,
+  editionRefFromReleaseId,
+  exactEditionCoverCandidates,
+  orderEditionCoverUrls,
   findReleaseForRecording,
   pickArtworkFromCandidates,
   resolvePlaylistCoverCandidates,
   resolveRecordingCoverCandidates,
-  resolveReleaseCoverCandidates,
   toIdbCoverUri,
 } from '../../../../services/musicCoverArt';
+import { useMusicCoverNetworkAllowed } from '../../../../hooks/useMusicEditionCover';
 import { addPodcastFeed, MusicCatalogApiError } from '../../../../services/musicCatalogApi';
 import { MusicCoverMosaic } from '../parts/MusicCoverMosaic';
 import { MusicScreenState } from '../parts/MusicScreenState';
@@ -88,6 +90,7 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
   const listeningHistory = useMusicStore((s) => s.listeningHistory);
   const savedAlbums = useMusicStore((s) => s.savedAlbums);
+  const allowCoverNetwork = useMusicCoverNetworkAllowed();
   const savedArtists = useMusicStore((s) => s.savedArtists);
   const playlistFolders = useMusicStore((s) => s.playlistFolders);
   const pinnedItems = useMusicStore((s) => s.pinnedItems);
@@ -218,12 +221,11 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
         id: rel.release_id,
         title: rel.album_title,
         artist: rel.album_artist,
-        coverUrls: resolveReleaseCoverCandidates(rel, {
+        coverUrls: orderEditionCoverUrls(exactEditionCoverCandidates(editionRefFromReleaseId(rel.release_id), {
+          releases,
           savedAlbums,
-          recordings,
           offlineIndex,
-          listeningHistory,
-        }),
+        }), allowCoverNetwork),
         scope: 'device',
       });
     }
@@ -235,11 +237,11 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
         id,
         title: sa.title,
         artist: sa.artist_display,
-        coverUrls: dedupeCoverCandidates([
-          sa.art?.path,
-          toIdbCoverUri(sa.cover_blob_key),
-          sa.release_id ? toIdbCoverUri(`catalog-cover:${sa.release_id}`) : null,
-        ]),
+        coverUrls: orderEditionCoverUrls(exactEditionCoverCandidates(sa.ref ?? editionRefFromReleaseId(id), {
+          savedAlbums: [sa],
+          releases,
+          offlineIndex,
+        }), allowCoverNetwork),
         scope: sa.ref ? 'remote' : 'device',
         provider: sa.ref?.provider,
       });
@@ -247,7 +249,7 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
     return q
       ? out.filter((a) => a.title.toLowerCase().includes(q) || a.artist.toLowerCase().includes(q))
       : out;
-  }, [releases, savedAlbums, recordings, offlineIndex, listeningHistory, q]);
+  }, [releases, savedAlbums, offlineIndex, allowCoverNetwork, q]);
 
   const allArtists = useMemo(() => {
     const list = Object.values(savedArtists);
@@ -642,6 +644,7 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
                   sizeClass={viewMode === 'grid' ? 'w-full aspect-square' : 'w-12 h-12'}
                   roundedClass="rounded-xl"
                   iconSize={20}
+                  singleCover
                 />
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate">

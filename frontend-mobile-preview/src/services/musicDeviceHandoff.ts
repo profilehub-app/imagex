@@ -577,7 +577,10 @@ export class MusicConnectClient {
           current_title: ps.currentEntry?.title || null,
           current_artist: ps.currentEntry?.artist_display || null,
           recording_id: ps.currentEntry?.recording_id ?? null,
-          cover_url: sanitizeShareableCoverUrl(ps.currentEntry?.art?.path),
+          cover_url: sanitizeShareableCoverUrl(ps.currentEntry?.art?.path) ??
+            (ps.currentEntry?.album_art?.path.startsWith('/api/music/')
+              ? sanitizeShareableCoverUrl(ps.currentEntry.album_art.path)
+              : null),
           position_sec: getPlaybackTimeSec(),
           duration_sec: ps.durationSec,
           volume: ps.volume,

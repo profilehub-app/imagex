@@ -1491,6 +1491,50 @@ export async function putCoverBlob(coverBlob: StoredCoverBlob): Promise<void> {
   await txDone(tx);
 }
 
+/** Commit a recovery only if the record is absent or still has the bytes that failed validation. */
+export async function putRecoveredCoverBlob(
+  cover: StoredCoverBlob,
+  rejectedBlob: Blob | undefined,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const [data, rejected] = await Promise.all([cover.blob.arrayBuffer(), rejectedBlob?.arrayBuffer()]);
+  const db = await openMusicOfflineDb();
+  if (signal.aborted) return false;
+  const tx = db.transaction(STORE_NAMES.cover_blobs, 'readwrite');
+  const store = tx.objectStore(STORE_NAMES.cover_blobs);
+  const current = await reqToPromise<RawStoredCoverRecord | undefined>(store.get(cover.cover_key));
+  const done = txDone(tx);
+  const removeAbort = () => {
+    try { tx.abort(); } catch { /* The write already finished. */ }
+  };
+  signal.addEventListener('abort', removeAbort, { once: true });
+  try {
+    if (signal.aborted) {
+      removeAbort();
+      return await done.then(() => false, () => false);
+    }
+    const original = current?.data && new Uint8Array(current.data);
+    const rejectedBytes = rejected && new Uint8Array(rejected);
+    const unchanged = original && rejectedBytes &&
+      original.length === rejectedBytes.length && original.every((byte, index) => byte === rejectedBytes[index]);
+    if (current && !unchanged) {
+      await done;
+      return false;
+    }
+    store.put({
+      cover_key: cover.cover_key,
+      data,
+      mime_type: cover.mime_type,
+      width: cover.width,
+      height: cover.height,
+    });
+    await done;
+    return true;
+  } finally {
+    signal.removeEventListener('abort', removeAbort);
+  }
+}
+
 export async function getCoverBlob(coverKey: string): Promise<StoredCoverBlob | undefined> {
   const db = await openMusicOfflineDb();
   const tx = db.transaction(STORE_NAMES.cover_blobs, 'readonly');

@@ -15,7 +15,7 @@ import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../../s
 import { useMusicPlayerStore } from '../../../store/useMusicPlayerStore';
 import { useMusicStore } from '../../../store/useMusicStore';
 import { translations } from '../../../i18n/translations';
-import { toIdbCoverUri } from '../../../services/musicCoverArt';
+import { useMusicPlayerCover } from '../../../hooks/useMusicEditionCover';
 import { getPlaybackTimeSec } from './MusicAudioEngine';
 import { musicConnectClient, type ConnectUiState } from '../../../services/musicDeviceHandoff';
 import {
@@ -80,6 +80,7 @@ export const MusicDriveMode: React.FC = () => {
 
   const isRemote = connectMode === 'remote_controlling' && Boolean(remoteDeviceId);
   const controlledDevice = isRemote ? getRemoteControlledDevice(connectUi, remoteDeviceId) : null;
+  const localCover = useMusicPlayerCover(open && !isRemote ? currentEntry : null, language);
 
   if (!open || safeModeEnabled || (!currentEntry && !isRemote)) return null;
 
@@ -94,8 +95,7 @@ export const MusicDriveMode: React.FC = () => {
   const displayArtist = isRemote
     ? controlledDevice?.current_artist || remoteLabel
     : currentEntry!.artist_display;
-  const coverSrc = isRemote ? controlledDevice?.cover_url || null : currentEntry!.art?.path || null;
-  const coverFallbackSrc = isRemote ? null : toIdbCoverUri(currentEntry!.cover_blob_key);
+  const coverSrc = isRemote ? controlledDevice?.cover_url || null : localCover;
 
   return (
     <div
@@ -131,7 +131,6 @@ export const MusicDriveMode: React.FC = () => {
           ) : (
             <MusicSafeImage
               src={coverSrc}
-              fallbackSrc={coverFallbackSrc}
               alt={displayTitle}
               className="w-full h-full object-cover"
               fallback={(

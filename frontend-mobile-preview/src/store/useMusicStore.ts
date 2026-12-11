@@ -84,9 +84,12 @@ import {
 import type { SavedCatalogPlaylist } from '../services/musicApi';
 import { getCoverUrl, deleteSharedAlbum, patchRecordingSource } from '../services/musicApi';
 import {
-  findReleaseForRecording,
+  artworkFromStoredCover,
+  editionRefFromOfflineCover,
+  editionRefFromReleaseId,
+  findUnambiguousCoverRelease,
   pickArtworkFromCandidates,
-  resolveRecordingCoverCandidates,
+  shareableSavedAlbumArtwork,
 } from '../services/musicCoverArt';
 import { recordMusicListeningEvent } from '../services/musicListeningEvents';
 import { musicLibrarySync, type SyncEntityRecord } from '../services/musicLibrarySync';
@@ -244,7 +247,7 @@ export interface MusicStoreState {
   clearOfflineJob: (recordingId: string) => void;
   cacheReleaseCoverOffline: (releaseId: string, coverArt: MusicCoverArt) => Promise<void>;
 
-  playRecording: (recordingId: string, queue?: string[], telemetry?: AudioTelemetry | null, queueIndex?: number) => void;
+  playRecording: (recordingId: string, queue?: string[], telemetry?: AudioTelemetry | null, queueIndex?: number, releaseId?: string) => void;
   setPlaying: (playing: boolean) => void;
   playNext: () => void;
   playPrevious: () => void;
@@ -921,14 +924,14 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     get().setOfflineJobState(recordingId, 'queued', { progress: 0, errorCode: null, messageKey: null });
   },
 
-  playRecording: (recordingId, queue, telemetry = null, queueIndex) => {
+  playRecording: (recordingId, queue, telemetry = null, queueIndex, explicitReleaseId) => {
     const s = get();
     const ids = queue && queue.length > 0 ? queue : s.queue.includes(recordingId) ? s.queue : [recordingId];
     const startIdx = queueIndex !== undefined && ids[queueIndex] === recordingId ? queueIndex : Math.max(0, ids.indexOf(recordingId));
     const toEntry = (id: string): MusicQueueEntry => {
       const rec = s.recordings[id];
       const off = s.offlineIndex[id];
-      const rel = findReleaseForRecording(id, s.releases, off) ?? null;
+      const rel = explicitReleaseId ? s.releases[explicitReleaseId] : findUnambiguousCoverRelease(id, s.releases, off);
       const artists =
         rec && rec.track_artists.length > 0
           ? rec.track_artists
@@ -941,31 +944,20 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
       ]
         .filter(Boolean)
         .join(' ');
-      const resolvedArt = rec
-        ? pickArtworkFromCandidates(
-            resolveRecordingCoverCandidates(rec, {
-              release: rel ?? undefined,
-              offline: off,
-              savedAlbums: s.savedAlbums,
-              listeningHistory: s.listeningHistory,
-            }),
-            rel?.cover_art ?? undefined,
-          )
-        : rel?.cover_art
-          ? {
-              path: getCoverUrl(rel.cover_art.cover_id),
-              role: 'cover' as const,
-              width: rel.cover_art.width,
-              height: rel.cover_art.height,
-            }
-          : null;
+      const releaseId = rel?.release_id ?? explicitReleaseId ?? off?.release_id ?? null;
+      const knownReleaseId = rel?.release_id ?? explicitReleaseId;
+      const albumRef = knownReleaseId ? editionRefFromReleaseId(knownReleaseId) : off ? editionRefFromOfflineCover(off) : null;
+      const resolvedArt = pickArtworkFromCandidates(!releaseId && rec?.cover_url ? [rec.cover_url] : []);
       return withFreshEntryId({
         kind: 'song',
         ref: rec?.source_ref?.provider === 'youtube' && rec.source_ref.external_id
           ? { provider: 'youtube_music', kind: 'song', id: rec.source_ref.external_id }
           : { provider: 'device', kind: 'song', id },
         recording_id: id,
-        release_id: rel?.release_id ?? off?.release_id ?? null,
+        release_id: releaseId,
+        album_ref: albumRef,
+        album_art: artworkFromStoredCover(rel?.cover_art) ??
+          (albumRef ? shareableSavedAlbumArtwork(albumRef, s.savedAlbums) : null),
         title: rec?.title || id,
         version_tag: rec?.version_tag ?? null,
         artist_display: artistDisp,

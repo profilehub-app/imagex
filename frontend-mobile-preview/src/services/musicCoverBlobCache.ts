@@ -7,10 +7,11 @@
 import type { OfflineIndexRecord, StoredCoverBlob } from '../types/musicLab';
 import { extractIdbCoverKey, isIdbCoverUri } from './musicCoverArt';
 import { getCoverBlob, putCoverBlob, saveCoverAndLinkReleaseOffline } from './musicOfflineDb';
-import { registerMusicSafetyCleanup } from './musicSafetySession';
+import { registerMusicSafetyCleanup } from './musicSafetyCleanup';
 
 const resolvedUrls = new Map<string, string>();
 const inflight = new Map<string, Promise<string | null>>();
+const revisions = new Map<string, number>();
 const listeners = new Set<() => void>();
 let cacheVersion = 0;
 
@@ -36,6 +37,11 @@ export function getCoverBlobCacheVersion(): number {
   return cacheVersion;
 }
 
+export function getCoverBlobRevision(uri: string | null | undefined): number {
+  const key = uri && extractIdbCoverKey(uri);
+  return key ? revisions.get(key) ?? 0 : 0;
+}
+
 export function getCachedResolvedCoverUrl(uri: string | null | undefined): string | null | undefined {
   if (!uri) return null;
   if (!isIdbCoverUri(uri)) return uri;
@@ -55,10 +61,10 @@ export async function resolveCoverUri(uri: string): Promise<string | null> {
   const existing = inflight.get(key);
   if (existing) return existing;
 
-  const task = (async (): Promise<string | null> => {
+  const task: Promise<string | null> = Promise.resolve().then(async () => {
     try {
       const record = await getCoverBlob(key);
-      if (!record?.blob) return null;
+      if (!record?.blob || inflight.get(key) !== task) return null;
       const again = resolvedUrls.get(key);
       if (again) return again;
       const objectUrl = URL.createObjectURL(record.blob);
@@ -67,9 +73,9 @@ export async function resolveCoverUri(uri: string): Promise<string | null> {
     } catch {
       return null;
     } finally {
-      inflight.delete(key);
+      if (inflight.get(key) === task) inflight.delete(key);
     }
-  })();
+  });
 
   inflight.set(key, task);
   return task;
@@ -88,6 +94,7 @@ export function notifyCoverBlobSaved(coverKey: string): void {
     }
   }
   inflight.delete(key);
+  revisions.set(key, cacheVersion + 1);
   emitCacheChange();
 }
 
@@ -156,6 +163,7 @@ export function clearCoverBlobCache(): void {
   }
   resolvedUrls.clear();
   inflight.clear();
+  revisions.clear();
   emitCacheChange();
 }
 

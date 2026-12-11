@@ -37,7 +37,7 @@ import { useMusicPlayerStore, withFreshEntryId } from '../../../store/useMusicPl
 import { useMusicStore } from '../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
 import { translations } from '../../../i18n/translations';
-import { toIdbCoverUri } from '../../../services/musicCoverArt';
+import { useMusicPlayerCover } from '../../../hooks/useMusicEditionCover';
 import { getCatalogRadio } from '../../../services/musicCatalogApi';
 import { MusicTransport } from './MusicTransport';
 import { MusicQueue } from './MusicQueue';
@@ -176,6 +176,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
     return () => window.removeEventListener('imagex:music-open-lyrics', onLyricsEvent);
   }, []);
 
+  const localCover = useMusicPlayerCover(open && !isRemote ? currentEntry : null, language);
   if (!open || (!currentEntry && !isRemote)) return null;
 
   const isEn = language === 'en-US';
@@ -221,8 +222,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
 
   const coverSrc = isRemote
     ? controlledDevice?.cover_url || null
-    : currentEntry!.art?.path || null;
-  const coverFallbackSrc = isRemote ? null : toIdbCoverUri(currentEntry!.cover_blob_key);
+    : localCover;
 
   const cycleSpokenSpeed = () => {
     if (isRemote) return;
@@ -311,6 +311,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
         ref: s.ref,
         recording_id: `rec:${s.ref.provider}:${s.ref.id}`,
         release_id: s.album?.id ?? null,
+        album_ref: s.album,
         title: s.title,
         version_tag: s.version_tag,
         artist_display: s.artists.map((a) => a.name).join(', '),
@@ -454,7 +455,6 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
                 ) : (
                   <MusicSafeImage
                     src={coverSrc}
-                    fallbackSrc={coverFallbackSrc}
                     alt={displayTitle}
                     className="w-full h-full object-cover"
                     fallback={(
@@ -505,7 +505,6 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
                 ) : (
                   <MusicSafeImage
                     src={coverSrc}
-                    fallbackSrc={coverFallbackSrc}
                     alt={displayTitle}
                     className="w-full h-full object-cover"
                     fallback={(

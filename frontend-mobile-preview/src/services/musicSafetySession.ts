@@ -12,22 +12,8 @@ import { clearPreResolvedMediaCache } from './musicPlaybackResilience';
 import { resetListeningEventSession } from './musicListeningEvents';
 import { useMusicStore } from '../store/useMusicStore';
 import { useMusicPlayerStore } from '../store/useMusicPlayerStore';
-
-type CleanupFn = () => void;
-
-const registeredCleanups = new Set<CleanupFn>();
-let musicSafetyGeneration = 0;
-
-export function getMusicSafetyGeneration(): number {
-  return musicSafetyGeneration;
-}
-
-export function registerMusicSafetyCleanup(fn: CleanupFn): () => void {
-  registeredCleanups.add(fn);
-  return () => {
-    registeredCleanups.delete(fn);
-  };
-}
+import { advanceMusicSafetyGeneration, runRegisteredMusicCleanups } from './musicSafetyCleanup';
+export { getMusicSafetyGeneration, registerMusicSafetyCleanup } from './musicSafetyCleanup';
 
 /**
  * Synchronous teardown invoked when Safe Mode locks.
@@ -35,7 +21,7 @@ export function registerMusicSafetyCleanup(fn: CleanupFn): () => void {
  * and invokes every registered cleanup (audio decks, Web Audio graph, PiP, SSE, timers).
  */
 export function runMusicSafetyTeardown(): number {
-  musicSafetyGeneration += 1;
+  const generation = advanceMusicSafetyGeneration();
 
   // 1. Lock transient discovery cache, cancel in-flight catalog promises, and mark offline access denied
   try {
@@ -50,13 +36,7 @@ export function runMusicSafetyTeardown(): number {
   }
 
   // 2. Invoke all subsystem cleanups (audio engine, Dual-Deck, PiP, Connect/Jam SSE, theme-color)
-  for (const fn of Array.from(registeredCleanups)) {
-    try {
-      fn();
-    } catch {
-      // Never allow one cleanup error to block others
-    }
-  }
+  runRegisteredMusicCleanups();
 
   // 3. Wipe sensitive RAM state in player & library stores (never touches IDB downloads)
   try {
@@ -79,7 +59,7 @@ export function runMusicSafetyTeardown(): number {
   // 4. Clear route scroll memory
   clearMusicNavigationMemory();
 
-  return musicSafetyGeneration;
+  return generation;
 }
 
 export function unlockMusicSafetySession(): void {

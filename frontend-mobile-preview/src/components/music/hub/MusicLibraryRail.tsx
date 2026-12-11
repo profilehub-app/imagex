@@ -26,9 +26,12 @@ import { useMusicStore } from '../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
 import { translations } from '../../../i18n/translations';
 import {
+  editionRefFromReleaseId,
+  exactEditionCoverCandidates,
+  orderEditionCoverUrls,
   resolvePlaylistCoverCandidates,
-  resolveReleaseCoverCandidates,
 } from '../../../services/musicCoverArt';
+import { useMusicCoverNetworkAllowed } from '../../../hooks/useMusicEditionCover';
 import { MusicCoverMosaic } from './parts/MusicCoverMosaic';
 
 export interface MusicLibraryRailProps {
@@ -60,6 +63,7 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
   const offlineCount = Object.keys(offlineIndex).length;
   const savedAlbums = useMusicStore((s) => s.savedAlbums);
+  const allowCoverNetwork = useMusicCoverNetworkAllowed();
   const listeningHistory = useMusicStore((s) => s.listeningHistory);
   const podcastSubsCount = useMusicStore((s) => Object.keys(s.podcastSubscriptions).length);
   const podcastEpisodesCount = useMusicStore((s) => Object.keys(s.podcastEpisodes).length);
@@ -391,12 +395,11 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
 
         {/* Local Releases */}
         {filteredReleases.map((rel) => {
-          const relCovers = resolveReleaseCoverCandidates(rel, {
+          const relCovers = orderEditionCoverUrls(exactEditionCoverCandidates(editionRefFromReleaseId(rel.release_id), {
+            releases,
             savedAlbums,
-            recordings,
             offlineIndex,
-            listeningHistory,
-          });
+          }), allowCoverNetwork);
           return (
           <button
             key={rel.release_id}
@@ -416,6 +419,7 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
                 sizeClass="w-11 h-11"
                 roundedClass="rounded-lg"
                 iconSize={16}
+                singleCover
               />
             ) : (
               <div className="w-11 h-11 rounded-lg shrink-0 bg-[var(--tl-surface-elevated,#1e293b)] flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)]">

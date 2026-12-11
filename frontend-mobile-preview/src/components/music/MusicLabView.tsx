@@ -20,7 +20,6 @@ import { runMusicSafetyTeardown, unlockMusicSafetySession } from '../../services
 import { useMusicStore } from '../../store/useMusicStore';
 import { translations } from '../../i18n/translations';
 import {
-  autoResolveReleaseCoverApi,
   exportTrackBlob,
   getCoverUrl,
   getTrackAudioUrl,
@@ -45,7 +44,8 @@ import { MusicOfflineQueueDrawer } from './MusicOfflineQueueDrawer';
 import { MusicMetadataFixModal } from './MusicMetadataFixModal';
 import { MusicHubShell } from './hub/MusicHubShell';
 import { getAppShellOfflineReadiness } from '../../services/appShellSw';
-import { getCoverBlob } from '../../services/musicOfflineDb';
+import { useMusicEditionCover } from '../../hooks/useMusicEditionCover';
+import { editionRefFromReleaseId } from '../../services/musicCoverArt';
 import { reconcileReleaseTracksWithPreview } from '../../services/musicReleaseMerge';
 
 function formatDuration(ms: number | null): string {
@@ -54,6 +54,23 @@ function formatDuration(ms: number | null): string {
   const m = Math.floor(totalSec / 60);
   const s = totalSec % 60;
   return `${m}:${s.toString().padStart(2, '0')}`;
+}
+
+function LegacyAlbumCover({ release, localOnly }: { release: MusicReleaseEdition; localOnly: boolean }) {
+  const locale = useAppStore((s) => s.settings.language);
+  const cover = useMusicEditionCover({
+    identity: release.release_id,
+    edition: editionRefFromReleaseId(release.release_id),
+    candidates: [],
+    locale,
+    localOnly,
+  });
+  return <MusicSafeImage
+    src={cover}
+    alt={release.album_title}
+    className="w-full h-full object-cover"
+    fallback={<Disc3 size={56} className="text-slate-600" />}
+  />;
 }
 
 function splitArtistString(rawArtist: string, fallbackArtist = ''): {
@@ -128,7 +145,6 @@ export const MusicLabView: React.FC<MusicLabViewProps> = ({ onOpenMobileMenu }) 
     hydrateOfflineLibrary,
     setPreferredQuality,
     upsertReleaseLocal,
-    cacheReleaseCoverOffline,
     toggleLike,
     addToPlaylist,
     setOfflineJobState,
@@ -149,9 +165,6 @@ export const MusicLabView: React.FC<MusicLabViewProps> = ({ onOpenMobileMenu }) 
   const [lanTokenInput, setLanTokenInput] = useState('');
   const [lanPairError, setLanPairError] = useState<string | null>(null);
   const swReadiness = getAppShellOfflineReadiness();
-  const [activeCoverSrc, setActiveCoverSrc] = useState<string | null>(null);
-  const [resolvingCover, setResolvingCover] = useState(false);
-  const autoCoverAttemptedRef = React.useRef<Set<string>>(new Set());
   const previewReconcileRef = React.useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -201,37 +214,6 @@ export const MusicLabView: React.FC<MusicLabViewProps> = ({ onOpenMobileMenu }) 
   const activeRelease: MusicReleaseEdition | null =
     (selectedReleaseId ? releases[selectedReleaseId] : null) || releaseList[0] || null;
 
-  // Load album cover from IndexedDB first (works 100% offline), falling back to backend URL when online
-  useEffect(() => {
-    let cancelled = false;
-    let objectUrl: string | null = null;
-    async function resolveCoverDisplay() {
-      if (!activeRelease?.cover_art?.cover_id) {
-        setActiveCoverSrc(null);
-        return;
-      }
-      const coverKey = `cover:${activeRelease.cover_art.cover_id}`;
-      const stored = await getCoverBlob(coverKey).catch(() => undefined);
-      if (!cancelled && stored?.blob) {
-        objectUrl = URL.createObjectURL(stored.blob);
-        setActiveCoverSrc(objectUrl);
-        return;
-      }
-      if (!cancelled) {
-        setActiveCoverSrc(getCoverUrl(activeRelease.cover_art.cover_id));
-        // Cache into IndexedDB in background when online so it stays visible offline
-        if (!offlineBanner && !lanPairRequired) {
-          cacheReleaseCoverOffline(activeRelease.release_id, activeRelease.cover_art);
-        }
-      }
-    }
-    resolveCoverDisplay();
-    return () => {
-      cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [activeRelease?.release_id, activeRelease?.cover_art?.cover_id, offlineBanner, lanPairRequired, cacheReleaseCoverOffline]);
-
   // If a local-release:* edition had tracks wiped or needs order alignment, reconcile via preview (zero audio downloads)
   useEffect(() => {
     if (
@@ -268,40 +250,6 @@ export const MusicLabView: React.FC<MusicLabViewProps> = ({ onOpenMobileMenu }) 
       })
       .catch(() => undefined);
   }, [activeRelease, offlineBanner, lanPairRequired, offlineIndex, recordings, upsertReleaseLocal]);
-
-    // Automatically resolve official edition cover once when online if activeRelease has no cover yet
-  useEffect(() => {
-    if (
-      !activeRelease ||
-      activeRelease.cover_art ||
-      offlineBanner ||
-      lanPairRequired ||
-      autoCoverAttemptedRef.current.has(activeRelease.release_id)
-    ) {
-      return;
-    }
-    autoCoverAttemptedRef.current.add(activeRelease.release_id);
-    setResolvingCover(true);
-    autoResolveReleaseCoverApi(activeRelease.release_id, {
-      album_title: activeRelease.album_title,
-      album_artist: activeRelease.album_artist,
-      track_count: activeRelease.total_tracks || activeRelease.tracks.length || null,
-      allow_itunes_fallback: true,
-    })
-      .then(async (updated) => {
-        const merged: MusicReleaseEdition = {
-          ...activeRelease,
-          cover_art: updated.cover_art,
-          verification_status: updated.cover_art ? 'verified' : activeRelease.verification_status,
-        };
-        await upsertReleaseLocal(merged);
-        if (updated.cover_art) {
-          await cacheReleaseCoverOffline(merged.release_id, updated.cover_art);
-        }
-      })
-      .catch(() => undefined)
-      .finally(() => setResolvingCover(false));
-  }, [activeRelease?.release_id, activeRelease?.cover_art, offlineBanner, lanPairRequired, upsertReleaseLocal, cacheReleaseCoverOffline]);
 
   const activeJobsCount = Object.values(offlineJobs).filter(
     (j) => j.state !== 'idle' && j.state !== 'available_offline',
@@ -732,14 +680,7 @@ export const MusicLabView: React.FC<MusicLabViewProps> = ({ onOpenMobileMenu }) 
             )}
 
             <div className="aspect-square w-full max-w-xs mx-auto lg:mx-0 rounded-2xl overflow-hidden bg-slate-950 border border-white/10 flex items-center justify-center shadow-xl">
-              <MusicSafeImage
-                src={activeCoverSrc}
-                alt={activeRelease.album_title}
-                className="w-full h-full object-cover"
-                fallback={(
-                  <Disc3 size={56} className={resolvingCover ? 'text-brand-400 animate-spin' : 'text-slate-600'} />
-                )}
-              />
+              <LegacyAlbumCover release={activeRelease} localOnly={offlineBanner || lanPairRequired} />
             </div>
 
             <div className="space-y-1">

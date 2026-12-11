@@ -2,6 +2,7 @@
 import base64
 from hashlib import file_digest, sha256
 import hmac
+from io import BytesIO
 import ipaddress
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+from stat import S_ISREG
 from tempfile import SpooledTemporaryFile, TemporaryDirectory
 from threading import BoundedSemaphore, Lock
 from typing import Callable
@@ -18,6 +20,7 @@ import uuid
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
@@ -1478,13 +1481,35 @@ def create_music_router(
         return JSONResponse(updated.model_dump(), headers=_HEADERS)
 
     @router.get("/metadata/covers/{cover_id}")
-    def get_cover(cover_id: str, request: Request):
+    def get_cover(cover_id: str, request: Request, local_only: bool = False):
         guard(request)
         if not re.fullmatch(r"[a-f0-9]{64}\.(?:jpg|png)", cover_id):
             raise HTTPException(404)
         cover_path = data / "covers" / cover_id
         if cover_path.is_symlink():
             raise HTTPException(404)
+        mime = "image/png" if cover_id.endswith(".png") else "image/jpeg"
+        if local_only:
+            try:
+                if not S_ISREG(cover_path.stat().st_mode):
+                    raise HTTPException(404, headers=_HEADERS)
+                with cover_path.open("rb") as handle:
+                    cover_bytes = handle.read(MAX_INPUT_BYTES + 1)
+            except FileNotFoundError:
+                raise HTTPException(404, headers=_HEADERS) from None
+            except OSError:
+                raise HTTPException(503, "cover_storage_unavailable", headers=_HEADERS) from None
+            if not cover_bytes or len(cover_bytes) > MAX_INPUT_BYTES:
+                raise HTTPException(404, headers=_HEADERS)
+            # Stored covers already passed the import guard. Decode the original
+            # bytes to detect disk damage without changing the stored image.
+            image_format = "PNG" if mime == "image/png" else "JPEG"
+            try:
+                with Image.open(BytesIO(cover_bytes), formats=[image_format]) as image:
+                    image.load()
+            except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+                raise HTTPException(404, headers=_HEADERS) from None
+            return Response(cover_bytes, media_type=mime, headers=_HEADERS)
         if not cover_path.is_file():
             # Self-heal: attempt to re-fetch missing cover from stored source_url
             healed = False
@@ -1509,7 +1534,6 @@ def create_music_router(
                 healed = False
             if not healed or not cover_path.is_file():
                 raise HTTPException(404)
-        mime = "image/png" if cover_id.endswith(".png") else "image/jpeg"
         return FileResponse(cover_path, media_type=mime, headers=_HEADERS)
 
     @router.post("/metadata/retag")

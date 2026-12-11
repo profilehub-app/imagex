@@ -45,7 +45,8 @@ import { translations } from '../../../i18n/translations';
 import { navigateMusicRoute } from '../../../services/musicNavigation';
 import { MusicTelemetryBadge } from '../MusicTelemetryBadge';
 import { MusicCoverMosaic } from '../hub/parts/MusicCoverMosaic';
-import { dedupeCoverCandidates, toIdbCoverUri } from '../../../services/musicCoverArt';
+import { dedupeCoverCandidates } from '../../../services/musicCoverArt';
+import { useMusicPlayerCover } from '../../../hooks/useMusicEditionCover';
 import { MusicTransport } from './MusicTransport';
 import { MusicSleepTimerMenu } from './MusicSleepTimerMenu';
 import { getPlaybackTimeSec, subscribePlaybackTime } from './MusicAudioEngine';
@@ -309,6 +310,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
     };
   }, [hasActivePlayer, inMusicHub, showPullBanner]);
 
+  const localCover = useMusicPlayerCover(visible && !isRemote ? currentEntry : null, language, localOnly);
   if (!visible) return null;
 
   if (!currentEntry && !isRemote && showPullBanner && activeRemoteDevice) {
@@ -413,15 +415,13 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
 
   const coverCandidates = isRemote
     ? dedupeCoverCandidates([controlledDevice?.cover_url || null])
-    : dedupeCoverCandidates([
-        currentEntry!.art?.path,
-        toIdbCoverUri(currentEntry!.cover_blob_key),
-      ]);
+    : dedupeCoverCandidates([localCover]);
 
   if (localOnly && currentEntry) return (
     <section aria-label={pt.playerRegionLabel} className="music-player shrink-0 fixed z-30 inset-x-0 bottom-0 glass-panel border-t border-border px-3 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]">
       <div className="max-w-xl mx-auto pt-2">
         <div className="flex items-center justify-center gap-2">
+          {localCover && <MusicCoverMosaic covers={coverCandidates} alt="" sizeClass="w-9 h-9" roundedClass="rounded-lg" iconSize={16} />}
           <p className="text-sm font-semibold truncate">{displayTitle}</p>
           <button type="button" aria-label={labT.closePlayer} onClick={dismissPlayer}
             className="w-9 h-9 shrink-0 inline-flex items-center justify-center rounded-full hover:bg-surface-hover">

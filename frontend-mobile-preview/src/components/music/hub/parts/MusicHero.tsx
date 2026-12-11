@@ -4,10 +4,11 @@
  * and Sticky Compact Header (56px) on scroll (Plan 3 §2.2, §3.4, §5.5).
  */
 
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, Pause, Play } from 'lucide-react';
 import { extractDominantColors, extractSpatialDualColors } from '../../../../services/colorExtractor';
+import { getCoverBlobRevision, resolveCoverUri, subscribeCoverBlobCache } from '../../../../services/musicCoverBlobCache';
 import { MusicCoverMosaic } from './MusicCoverMosaic';
 import { MusicSafeImage } from './MusicSafeImage';
 
@@ -57,6 +58,8 @@ export const MusicHero: React.FC<MusicHeroProps> = ({
   const [atmoLateral, setAtmoLateral] = useState<string | null>(null);
 
   const primaryArtUrl = bannerUrl || covers[0] || null;
+  const getArtRevision = () => getCoverBlobRevision(primaryArtUrl);
+  const artRevision = useSyncExternalStore(subscribeCoverBlobCache, getArtRevision, getArtRevision);
 
   // Safe atmospheric extraction (§2.2): only apply when extractDominantColors returns real samples
   useEffect(() => {
@@ -69,7 +72,9 @@ export const MusicHero: React.FC<MusicHeroProps> = ({
     }
     void (async () => {
       try {
-        const samples = await extractDominantColors(primaryArtUrl);
+        const imageUrl = await resolveCoverUri(primaryArtUrl);
+        if (!active) return;
+        const samples = imageUrl ? await extractDominantColors(imageUrl) : null;
         if (!active) return;
         if (!samples || samples.length === 0) {
           setAtmoCenter(null);
@@ -77,7 +82,7 @@ export const MusicHero: React.FC<MusicHeroProps> = ({
           onAtmosphericColor?.(null);
           return;
         }
-        const dual = await extractSpatialDualColors(primaryArtUrl);
+        const dual = await extractSpatialDualColors(imageUrl!);
         if (!active) return;
         setAtmoCenter(dual.center);
         setAtmoLateral(dual.lateral);
@@ -92,7 +97,7 @@ export const MusicHero: React.FC<MusicHeroProps> = ({
     return () => {
       active = false;
     };
-  }, [primaryArtUrl, onAtmosphericColor]);
+  }, [primaryArtUrl, artRevision, onAtmosphericColor]);
 
   useLayoutEffect(() => {
     const hero = heroRef.current;

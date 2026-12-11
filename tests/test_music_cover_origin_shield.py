@@ -157,11 +157,54 @@ def test_put_library_album_fetches_from_source_url_and_self_heals_atomically(tmp
         # Delete cover on disk and verify self-heal restores it atomically from stored source_url
         cover_file.unlink()
         assert not cover_file.exists()
-        healed = client.get(f"/api/music/metadata/covers/{cover_id}")
+        path = f"/api/music/metadata/covers/{cover_id}"
+        assert client.get(path, params={"local_only": "1"}).status_code == 404
+        assert not cover_file.exists()
+        assert calls == [real_url]
+        healed = client.get(path)
         assert healed.status_code == 200
         assert cover_file.is_file()
         assert not list((tmp_path / "covers").glob("*.tmp"))
         assert len(calls) == 2
+
+
+@pytest.mark.parametrize(("suffix", "fmt", "mime"), [("jpg", "JPEG", "image/jpeg"), ("png", "PNG", "image/png")])
+def test_local_only_cover_returns_original_bytes_and_rejects_corruption(tmp_path, suffix, fmt, mime):
+    raw = _square_cover_bytes(fmt=fmt)
+    cover_id = f"{hashlib.sha256(raw).hexdigest()}.{suffix}"
+    cover_file = tmp_path / "covers" / cover_id
+    _atomic_write_cover_bytes(cover_file, raw)
+    path = f"/api/music/metadata/covers/{cover_id}"
+    with _build_client(tmp_path) as client:
+        res = client.get(path, params={"local_only": "1"})
+        assert res.status_code == 200
+        assert res.content == raw
+        assert res.headers["content-type"] == mime
+        assert res.headers["cache-control"] == "no-store"
+        assert client.get(path, params={"local_only": "1"}, headers={"Host": "external.test"}).status_code == 404
+
+        cover_file.write_bytes(raw[:64])
+        assert client.get(path, params={"local_only": "1"}).status_code == 404
+        assert cover_file.read_bytes() == raw[:64]
+
+
+def test_local_only_cover_distinguishes_storage_failure_from_missing(tmp_path, monkeypatch):
+    raw = _square_cover_bytes()
+    cover_id = f"{hashlib.sha256(raw).hexdigest()}.jpg"
+    cover_file = tmp_path / "covers" / cover_id
+    _atomic_write_cover_bytes(cover_file, raw)
+    open_path = Path.open
+
+    def temporarily_unavailable(path, *args, **kwargs):
+        if path == cover_file:
+            raise PermissionError("simulated temporary storage error")
+        return open_path(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", temporarily_unavailable)
+    with _build_client(tmp_path) as client:
+        res = client.get(f"/api/music/metadata/covers/{cover_id}", params={"local_only": "1"})
+        assert res.status_code == 503
+        assert res.headers["cache-control"] == "no-store"
 
 
 def test_put_library_album_gracefully_degrades_on_blocked_or_invalid_cover(tmp_path):

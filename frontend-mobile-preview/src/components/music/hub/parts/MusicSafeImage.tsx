@@ -3,7 +3,7 @@ import { Disc3, Headphones, Music, User } from 'lucide-react';
 import { isIdbCoverUri } from '../../../../services/musicCoverArt';
 import {
   getCachedResolvedCoverUrl,
-  getCoverBlobCacheVersion,
+  getCoverBlobRevision,
   resolveCoverUri,
   subscribeCoverBlobCache,
 } from '../../../../services/musicCoverBlobCache';
@@ -22,9 +22,11 @@ export interface MusicSafeImageProps extends Omit<React.ImgHTMLAttributes<HTMLIm
  * Guarantees zero broken-image icons (naturalWidth === 0) by falling back cleanly
  * on missing/failed URLs, resolving `idb-cover:*` offline blobs, and resetting state on `src` change.
  */
-export const MusicSafeImage: React.FC<MusicSafeImageProps> = (props) => (
-  <MusicImageSource key={`${props.src ?? ''}::${props.fallbackSrc ?? ''}`} {...props} />
-);
+export const MusicSafeImage: React.FC<MusicSafeImageProps> = (props) => {
+  const getRevisions = () => `${getCoverBlobRevision(props.src)}:${getCoverBlobRevision(props.fallbackSrc)}`;
+  const revisions = useSyncExternalStore(subscribeCoverBlobCache, getRevisions, getRevisions);
+  return <MusicImageSource key={JSON.stringify([props.src, props.fallbackSrc, revisions])} {...props} />;
+};
 
 const MusicImageSource: React.FC<MusicSafeImageProps> = ({
   src,
@@ -38,11 +40,6 @@ const MusicImageSource: React.FC<MusicSafeImageProps> = ({
   onError,
   ...rest
 }) => {
-  const cacheVersion = useSyncExternalStore(
-    subscribeCoverBlobCache,
-    getCoverBlobCacheVersion,
-    getCoverBlobCacheVersion,
-  );
   const [primaryFailed, setPrimaryFailed] = useState(false);
   const [fallbackFailed, setFallbackFailed] = useState(false);
 
@@ -84,7 +81,7 @@ const MusicImageSource: React.FC<MusicSafeImageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [activeRawSrc, usingFallback, cacheVersion]);
+  }, [activeRawSrc, usingFallback]);
 
   const allExhausted = (!src || primaryFailed) && (!fallbackSrc || fallbackFailed || fallbackSrc === src);
 

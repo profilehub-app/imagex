@@ -27,7 +27,7 @@ import { useMusicPlayerStore } from '../../../store/useMusicPlayerStore';
 import { useMusicStore } from '../../../store/useMusicStore';
 import { translations } from '../../../i18n/translations';
 import { registerMusicSafetyCleanup } from '../../../services/musicSafetySession';
-import { toIdbCoverUri } from '../../../services/musicCoverArt';
+import { useMusicPlayerCover } from '../../../hooks/useMusicEditionCover';
 import { getPlaybackTimeSec, subscribePlaybackTime } from './MusicAudioEngine';
 import { musicConnectClient, type ConnectUiState } from '../../../services/musicDeviceHandoff';
 import {
@@ -200,6 +200,7 @@ export const MusicPopoutMiniPlayer: React.FC = () => {
     }
   };
 
+  const localCover = useMusicPlayerCover(pipContainer && !isRemote ? currentEntry : null, language);
   if (!pipContainer || (!currentEntry && !isRemote)) return null;
 
   const isPlaying = isRemote ? Boolean(controlledDevice?.is_playing) : status === 'playing';
@@ -217,8 +218,7 @@ export const MusicPopoutMiniPlayer: React.FC = () => {
   const effectiveTimeSec = isRemote
     ? resolveRemoteProgressSec(controlledDevice, remoteNowMs)
     : currentTimeSec;
-  const coverSrc = isRemote ? controlledDevice?.cover_url || null : currentEntry!.art?.path || null;
-  const coverFallbackSrc = isRemote ? null : toIdbCoverUri(currentEntry!.cover_blob_key);
+  const coverSrc = isRemote ? controlledDevice?.cover_url || null : localCover;
 
   return createPortal(
     <div data-music-motion={disableAnimations ? 'off' : undefined} className="p-3 bg-[var(--tl-surface,#0f172a)] text-[var(--tl-text-primary,#f1f5f9)] min-h-full flex flex-col gap-2.5 select-none">
@@ -229,7 +229,6 @@ export const MusicPopoutMiniPlayer: React.FC = () => {
           ) : (
             <MusicSafeImage
               src={coverSrc}
-              fallbackSrc={coverFallbackSrc}
               alt={displayTitle}
               className="w-full h-full object-cover"
               fallback={(

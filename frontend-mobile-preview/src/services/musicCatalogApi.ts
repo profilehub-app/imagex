@@ -10,6 +10,7 @@
 
 import type {
   AlbumDetail,
+  Album,
   ArtistDetail,
   ArtistSection,
   Episode,
@@ -398,6 +399,24 @@ export function getCatalogAlbum(
     opts?.refresh ? { ...opts, bypassCache: true } : opts,
     `album|${canonicalPath}`,
   );
+}
+
+/** Reuse artwork metadata from a previously opened album without making a catalog request. */
+export async function readCachedCatalogAlbum(
+  provider: string,
+  albumId: string,
+  locale: 'pt-BR' | 'en-US',
+): Promise<Album | null> {
+  if (isMusicCatalogCacheSafeModeLocked()) return null;
+  const base = `album|/${encodeURIComponent(provider)}/albums/${encodeURIComponent(albumId)}`;
+  for (const [key, cached] of sessionRamCache) {
+    if (cached.expiresAt <= Date.now() || (key !== base && !key.startsWith(`${base}?`))) continue;
+    const album = (cached.value as Result<AlbumDetail>).data.album;
+    if (album.art?.role === 'cover') return album;
+  }
+  const key = `${base}${buildQuery({ locale, market: locale === 'pt-BR' ? 'BR' : 'US', limit: 50 })}`;
+  const snapshot = await readCatalogSnapshot<Result<AlbumDetail>>(key);
+  return snapshot?.data.album.art?.role === 'cover' ? snapshot.data.album : null;
 }
 
 export function getCatalogPlaylist(
