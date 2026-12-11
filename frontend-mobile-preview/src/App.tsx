@@ -260,7 +260,7 @@ const AppShell: React.FC<AppShellProps> = ({
       const target = e.target as HTMLElement | null;
       if (!target || typeof target.closest !== 'function') return;
       const hScrollEl = target.closest('.overflow-x-auto') as HTMLElement | null;
-      if (!hScrollEl) return;
+      if (!hScrollEl || hScrollEl.closest('[data-preserve-vertical-wheel="true"]')) return;
       // Only hijack vertical wheel if this container overflows horizontally and does NOT overflow vertically
       const canScrollHorizontally = hScrollEl.scrollWidth > hScrollEl.clientWidth + 2;
       const canScrollVertically = hScrollEl.scrollHeight > hScrollEl.clientHeight + 8;

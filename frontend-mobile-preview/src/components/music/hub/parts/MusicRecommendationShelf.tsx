@@ -5,7 +5,8 @@
  * "Mostrar menos" / "Ocultar" feedback controls wired to IDB `recommendation_feedback`.
  */
 
-import React from 'react';
+import React, { useRef } from 'react';
+import { MusicShelfArrows } from './MusicShelfArrows';
 import { EyeOff, ThumbsDown } from 'lucide-react';
 import type { Song } from '../../../../types/musicCatalog';
 import type { R1ReasonKey, R1ScoredItem } from '../../../../services/musicRecommendations';
@@ -39,6 +40,7 @@ export const MusicRecommendationShelf: React.FC<MusicRecommendationShelfProps> =
   onPlaySong,
   onFeedback,
 }) => {
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
   if (items.length === 0) return null;
 
   const songs = items.map((i) => i.candidate.song);
@@ -54,16 +56,19 @@ export const MusicRecommendationShelf: React.FC<MusicRecommendationShelfProps> =
           )}
           <h2 className="text-xl font-bold text-[var(--tl-text-primary,#f1f5f9)]">{title}</h2>
         </div>
-        <button
-          type="button"
-          onClick={onShowAll}
-          className="music-tier1 h-9 shrink-0 inline-flex items-center justify-center leading-tight px-3 rounded-full text-xs font-semibold text-[var(--tl-text-secondary,#94a3b8)] border border-[var(--tl-border-strong,rgba(148,163,184,0.18))] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
-        >
-          {labels.showAll}
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onShowAll}
+            className="music-tier1 h-9 shrink-0 inline-flex items-center justify-center leading-tight px-3 rounded-full text-xs font-semibold text-[var(--tl-text-secondary,#94a3b8)] border border-[var(--tl-border-strong,rgba(148,163,184,0.18))] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
+          >
+            {labels.showAll}
+          </button>
+          <MusicShelfArrows scrollerRef={scrollerRef} />
+        </div>
       </div>
 
-      <div className="flex gap-3 overflow-x-auto pb-2 snap-x snap-mandatory no-scrollbar">
+      <div ref={scrollerRef} data-preserve-vertical-wheel="true" className="flex gap-3 overflow-x-auto pb-2 snap-x snap-mandatory no-scrollbar">
         {items.map((item) => {
           const { candidate, reasonKey, reasonParam } = item;
           const { song } = candidate;

@@ -860,6 +860,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
             items={shelf.items}
             hasMore={shelf.has_more}
             showAllLabel={t.showAll}
+            preserveVerticalWheel={shelf.id === 'local_continue_listening'}
             playLabel={dt.menu.playNow}
             radioBadgeLabel={dt.kindLabels.radio}
             offlineIds={offlineIds}

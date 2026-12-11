@@ -59,6 +59,8 @@ export const musicHubTranslationsPtBR = {
   retry: 'Tentar novamente',
   loading: 'Carregando...',
   showAll: 'Mostrar tudo',
+  scrollShelfLeft: 'Rolar lista para a esquerda',
+  scrollShelfRight: 'Rolar lista para a direita',
   moreOptions: 'Mais opções',
   nav: {
     home: 'Início',
@@ -813,6 +815,8 @@ export const musicHubTranslationsEnUS = {
   retry: 'Try again',
   loading: 'Loading...',
   showAll: 'Show all',
+  scrollShelfLeft: 'Scroll list left',
+  scrollShelfRight: 'Scroll list right',
   moreOptions: 'More options',
   nav: {
     home: 'Home',
