@@ -2,15 +2,14 @@
  * Music Explore & Mood screen (`screen=explore` | `screen=mood`) — Plan 3 §5.2 & §10.5.4.
  *
  * - Mode `'explore'` (`youtube_music`): 4 entry tiles (New Releases -> live world releases,
- *   Charts -> live global/BR trending, Moods & Genres -> smooth scroll to 24 genres,
- *   Podcasts -> live Podcast Discovery), remote shelves, optional `MusicMoodStripGrid`,
- *   and 24-category `MusicCategoryCardGrid`.
- * - Mode `'explore'` (`podcast_rss`): Live Podcast Discovery shelves (*Podcasts em alta*,
- *   *Tecnologia & Cultura*, *Notícias & Negócios*) + quick link to subscribed library / Add RSS.
+ *   Charts -> live trending chart, Moods & Genres -> smooth scroll to 24 genres,
+ *   Podcasts -> live Podcast Discovery), dedicated Trending / Em alta shelf with region
+ *   selector & SWR revalidation, deduplicated remote shelves, and 24-category `MusicCategoryCardGrid`.
+ * - Mode `'explore'` (`podcast_rss`): Live Podcast Discovery shelves + quick link to subscribed library / Add RSS.
  * - Mode `'mood'`: H1 + Back button + playlists grid for any of the 24 moods & genres.
  */
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Disc3, Flame, Mic2, Palette, Plus } from 'lucide-react';
 import { isSong, type Item, type Playlist, type Shelf, type Song } from '../../../../types/musicCatalog';
 import type { MusicRouteState } from '../../../../types/musicHub';
@@ -25,6 +24,15 @@ import {
 import { MusicShelf } from '../parts/MusicShelf';
 import { MusicEntityCard } from '../parts/MusicEntityCard';
 import { MusicScreenState } from '../parts/MusicScreenState';
+import {
+  getChartRankForItem,
+  getUnavailableLabelForChartItem,
+  isRedundantTrendingShelf,
+  MusicChartsMetaLine,
+  MusicChartsRegionSelect,
+  MusicChartsStaleBanner,
+  useTrendingCharts,
+} from '../parts/MusicTrendingChartsControls';
 
 export interface MusicExploreProps {
   mode: 'explore' | 'mood';
@@ -50,8 +58,11 @@ export const MusicExplore: React.FC<MusicExploreProps> = ({
   const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
   const dt = t.discovery;
+  const tt = dt.trending;
 
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
+  const chartsMarket = useMusicPreferencesStore((s) => s.chartsMarket || 'BR');
+  const setChartsMarket = useMusicPreferencesStore((s) => s.setChartsMarket);
   const offlineOnly = isOfflineShell || offlineModeManual;
 
   const [shelves, setShelves] = useState<Shelf[]>([]);
@@ -61,6 +72,21 @@ export const MusicExplore: React.FC<MusicExploreProps> = ({
 
   const moodsSectionRef = useRef<HTMLElement | null>(null);
   const isPodcastDiscovery = mode === 'explore' && provider === 'podcast_rss';
+  const showDedicatedTrending = !offlineOnly && mode === 'explore' && !isPodcastDiscovery;
+
+  const trending = useTrendingCharts({
+    provider,
+    language,
+    market: chartsMarket,
+    enabled: showDedicatedTrending,
+    limit: 20,
+    onLanAuthRequired,
+  });
+
+  const trendingPlayableSongs = useMemo(
+    () => trending.items.filter((it): it is Song => isSong(it) && it.available),
+    [trending.items],
+  );
 
   useEffect(() => {
     if (offlineOnly) return;
@@ -71,7 +97,7 @@ export const MusicExplore: React.FC<MusicExploreProps> = ({
         if (mode === 'mood' && moodId) {
           const res = await getCatalogMood(provider, moodId, {
             locale: language,
-            market: language === 'pt-BR' ? 'BR' : 'US',
+            market: chartsMarket,
             signal: ctrl.signal,
           });
           setMoodPlaylists(res.data.items || []);
@@ -79,23 +105,32 @@ export const MusicExplore: React.FC<MusicExploreProps> = ({
         } else {
           const res = await getCatalogExplore(provider, {
             locale: language,
-            market: language === 'pt-BR' ? 'BR' : 'US',
+            market: chartsMarket,
             signal: ctrl.signal,
           });
-          setShelves((res.data.items || []).filter((s) => s.id !== 'canonical_moods'));
+          const rawShelves = res.data.items || [];
+          const filtered = rawShelves.filter((s) => {
+            if (s.id === 'canonical_moods') return false;
+            if (!isPodcastDiscovery && isRedundantTrendingShelf(s)) return false;
+            return true;
+          });
+          setShelves(filtered);
           setPartial(Boolean(res.partial));
         }
       } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
         if (err instanceof MusicCatalogApiError && err.requiresLanPairing) {
           onLanAuthRequired?.();
         }
         setPartial(true);
       } finally {
-        setLoading(false);
+        if (!ctrl.signal.aborted) {
+          setLoading(false);
+        }
       }
     })();
     return () => ctrl.abort();
-  }, [mode, provider, moodId, language, offlineOnly, onLanAuthRequired]);
+  }, [mode, provider, moodId, language, chartsMarket, offlineOnly, isPodcastDiscovery, onLanAuthRequired]);
 
   if (offlineOnly) {
     return (
@@ -170,6 +205,7 @@ export const MusicExplore: React.FC<MusicExploreProps> = ({
 
   const handleOpenItem = (item: Item) => {
     if (isSong(item)) {
+      if (!item.available) return;
       onPlaySong?.(item);
     } else if (item.ref.kind === 'album') {
       onNavigate({ screen: 'album', provider: item.ref.provider, id: item.ref.id });
@@ -183,6 +219,15 @@ export const MusicExplore: React.FC<MusicExploreProps> = ({
       onNavigate({ screen: 'podcast', provider: item.ref.provider, id: item.ref.id });
     } else if (item.ref.kind === 'episode') {
       onNavigate({ screen: 'episode', provider: item.ref.provider, id: item.ref.id });
+    }
+  };
+
+  const handlePlayTrendingItem = (item: Item) => {
+    if (isSong(item)) {
+      if (!item.available) return;
+      onPlaySong?.(item, trendingPlayableSongs.length ? trendingPlayableSongs : [item]);
+    } else {
+      handleOpenItem(item);
     }
   };
 
@@ -250,6 +295,26 @@ export const MusicExplore: React.FC<MusicExploreProps> = ({
     );
   }
 
+  const trendingStatusContent = (
+    <div className="space-y-2">
+      <MusicChartsMetaLine
+        chartMeta={trending.chartMeta}
+        fetchedAt={trending.fetchedAt}
+        refreshing={trending.refreshing}
+        locale={language}
+        strings={tt}
+        onRefresh={trending.refreshNow}
+      />
+      {trending.isStale && (
+        <MusicChartsStaleBanner
+          strings={tt}
+          refreshing={trending.refreshing}
+          onRetry={trending.refreshNow}
+        />
+      )}
+    </div>
+  );
+
   return (
     <div className="space-y-6 pb-4">
       <h1 className="text-2xl font-extrabold text-[var(--tl-text-primary,#f1f5f9)]">
@@ -306,7 +371,61 @@ export const MusicExplore: React.FC<MusicExploreProps> = ({
         ))}
       </div>
 
-      {/* Live Remote Shelves from Explore (New Releases, Trending, Featured Playlists) */}
+      {/* Dedicated Trending / Em alta section with region selector, chart origin, and SWR */}
+      {trending.items.length > 0 ? (
+        <MusicShelf
+          id="charts"
+          title={tt.title}
+          items={trending.items}
+          hasMore
+          showAllLabel={t.showAll}
+          playLabel={dt.menu.playNow}
+          showRank
+          rankFor={getChartRankForItem}
+          unavailableLabelFor={(item) => getUnavailableLabelForChartItem(item, tt)}
+          headerExtra={
+            <MusicChartsRegionSelect
+              market={chartsMarket}
+              onChange={setChartsMarket}
+              strings={tt}
+            />
+          }
+          statusBanner={trendingStatusContent}
+          kindLabelFor={(item) => dt.kindLabels[item.ref.kind] || ''}
+          onShowAll={() => onNavigate({ screen: 'collection', provider, id: 'charts' })}
+          onOpenItem={handlePlayTrendingItem}
+          onPlayItem={handlePlayTrendingItem}
+        />
+      ) : (
+        <section className="space-y-3" aria-labelledby="shelf-h-charts">
+          <div className="flex flex-wrap items-end justify-between gap-x-3 gap-y-2">
+            <h2
+              id="shelf-h-charts"
+              className="text-lg sm:text-xl font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate"
+            >
+              {tt.title}
+            </h2>
+            <MusicChartsRegionSelect
+              market={chartsMarket}
+              onChange={setChartsMarket}
+              strings={tt}
+            />
+          </div>
+          {trending.loading ? (
+            <MusicScreenState variant="loading" title={t.loading} />
+          ) : (
+            <MusicScreenState
+              variant="error"
+              title={tt.unavailableTitle}
+              description={tt.unavailableDesc}
+              actionLabel={tt.retry}
+              onAction={trending.refreshNow}
+            />
+          )}
+        </section>
+      )}
+
+      {/* Live Remote Shelves from Explore (deduplicated against dedicated Trending) */}
       {loading && shelves.length === 0 ? (
         <MusicScreenState variant="loading" title={t.loading} />
       ) : (
@@ -320,13 +439,17 @@ export const MusicExplore: React.FC<MusicExploreProps> = ({
             hasMore={shelf.has_more}
             showAllLabel={t.showAll}
             playLabel={dt.menu.playNow}
+            unavailableLabelFor={(item) => getUnavailableLabelForChartItem(item, tt)}
             kindLabelFor={(item) => dt.kindLabels[item.ref.kind] || ''}
             onShowAll={(shelfId) => onNavigate({ screen: 'collection', provider, id: shelfId })}
             onOpenItem={handleOpenItem}
             onPlayItem={(item) => {
               if (isSong(item)) {
-                const shelfSongs = shelf.items.filter(isSong);
-                onPlaySong?.(item, shelfSongs.length ? shelfSongs : [item]);
+                if (!item.available) return;
+                const playableSongs = shelf.items.filter(
+                  (it): it is Song => isSong(it) && it.available,
+                );
+                onPlaySong?.(item, playableSongs.length ? playableSongs : [item]);
               } else {
                 handleOpenItem(item);
               }

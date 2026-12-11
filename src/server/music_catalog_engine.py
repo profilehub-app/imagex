@@ -54,6 +54,8 @@ MAX_CACHE_SNAPSHOTS = 128
 MAX_CACHE_BYTES = 16 * 1024 * 1024  # 16 MiB
 NEGATIVE_CACHE_TTL_S = 30.0
 STALE_FALLBACK_MAX_AGE_S = 3600.0  # 1 hour
+CHARTS_TTL_S = 900.0  # 15 minutes
+CHARTS_STALE_FALLBACK_MAX_AGE_S = 86400.0  # 24 hours
 CURSOR_TTL_S = 600.0  # 10 minutes
 
 OP_TTL_SECONDS: dict[str, float] = {
@@ -554,7 +556,14 @@ class CatalogSnapshotCache:
             for tok in stale_tokens:
                 self._cursors.pop(tok, None)
 
-    def put_snapshot(self, key: str, payload: Any, *, ttl_s: float) -> None:
+    def put_snapshot(
+        self,
+        key: str,
+        payload: Any,
+        *,
+        ttl_s: float,
+        stale_max_age_s: float | None = None,
+    ) -> None:
         now = self._clock()
         size = self._estimate_size(payload)
         if size > self._max_bytes:
@@ -562,13 +571,16 @@ class CatalogSnapshotCache:
         old = self._entries.pop(key, None)
         if old is not None:
             self._total_bytes = max(0, self._total_bytes - old.size_bytes)
+        effective_stale_max_age = (
+            STALE_FALLBACK_MAX_AGE_S if stale_max_age_s is None else stale_max_age_s
+        )
         self._entries[key] = _CacheEntry(
             key=key,
             payload=payload,
             size_bytes=size,
             created_at=now,
             expires_at=now + max(1.0, ttl_s),
-            stale_until=now + max(ttl_s, STALE_FALLBACK_MAX_AGE_S),
+            stale_until=now + max(ttl_s, effective_stale_max_age),
             safety_generation=self._safety_generation,
         )
         self._total_bytes += size
@@ -907,6 +919,9 @@ class MusicCatalogEngine:
         section: str,
         fetcher: Callable[[], Awaitable[Result[Any]]],
         bypass_cache: bool = False,
+        ttl_s: float | None = None,
+        stale_max_age_s: float | None = None,
+        allow_stale_on_refresh: bool = False,
     ) -> Result[Any]:
         self._assert_not_safe_mode()
         start_gen = self.cache.safety_generation
@@ -1001,8 +1016,13 @@ class MusicCatalogEngine:
                         )
                     return res
 
-                ttl_s = OP_TTL_SECONDS.get(op, 300.0)
-                self.cache.put_snapshot(key, res, ttl_s=ttl_s)
+                effective_ttl = OP_TTL_SECONDS.get(op, 300.0) if ttl_s is None else ttl_s
+                self.cache.put_snapshot(
+                    key,
+                    res,
+                    ttl_s=effective_ttl,
+                    stale_max_age_s=stale_max_age_s,
+                )
                 return res
 
         task = asyncio.create_task(_run())
@@ -1010,8 +1030,13 @@ class MusicCatalogEngine:
         try:
             return await task
         except CatalogError as exc:
-            # Stale fallback on transient upstream failure if public snapshot exists (<= 1h)
-            if not bypass_cache and exc.retryable and not self._safe_mode_check() and self.cache.safety_generation == start_gen:
+            # Stale fallback on transient upstream failure if public snapshot exists
+            if (
+                (not bypass_cache or allow_stale_on_refresh)
+                and exc.retryable
+                and not self._safe_mode_check()
+                and self.cache.safety_generation == start_gen
+            ):
                 stale = self.cache.get_stale(key)
                 if stale is not None and isinstance(stale, Result):
                     issues = list(stale.issues) + [
@@ -1121,12 +1146,21 @@ class MusicCatalogEngine:
             fetcher=_fetch,
         )
 
-    async def collection(self, provider_id: str, ctx: Ctx, id: str, page: PageSpec) -> Result[Page[Item]]:
+    async def collection(
+        self,
+        provider_id: str,
+        ctx: Ctx,
+        id: str,
+        page: PageSpec,
+        *,
+        refresh: bool = False,
+    ) -> Result[Page[Item]]:
         prov = self.registry.get(provider_id)
         self._assert_operation(prov.descriptor, "collection")
         cid = validate_opaque_id(id)
         pid = prov.descriptor.provider
         p_hash = _params_hash(pid, ctx.locale, ctx.market, cid, page.limit)
+        is_charts = cid == "charts"
 
         if page.cursor:
             self._assert_not_safe_mode()
@@ -1155,7 +1189,11 @@ class MusicCatalogEngine:
             )
             return Result[Page[Item]](
                 schema_version=1,
-                data=Page[Item](items=items, next_cursor=next_cur),
+                data=Page[Item](
+                    items=items,
+                    next_cursor=next_cur,
+                    chart_meta=base_res.data.chart_meta,
+                ),
                 partial=base_res.partial or partial,
                 issues=list(base_res.issues) + issues,
                 fetched_at=base_res.fetched_at,
@@ -1170,8 +1208,12 @@ class MusicCatalogEngine:
             filter_name="all",
             limit=page.limit,
             cursor=None,
-            section="collection",
+            section="charts" if is_charts else "collection",
             fetcher=lambda: prov.collection(ctx, cid, PageSpec(limit=min(50, page.limit), cursor=None)),
+            bypass_cache=refresh,
+            ttl_s=CHARTS_TTL_S if is_charts else None,
+            stale_max_age_s=CHARTS_STALE_FALLBACK_MAX_AGE_S if is_charts else None,
+            allow_stale_on_refresh=is_charts,
         )
         # If provider returned more than limit in a single window, store window snapshot for cursor pagination
         if len(res.data.items) > page.limit or len(res.data.items) > WINDOW_CAP_COLLECTION:
@@ -1180,7 +1222,8 @@ class MusicCatalogEngine:
             self.cache.put_snapshot(
                 snap_key,
                 (list(res.data.items), origin_more, res),
-                ttl_s=OP_TTL_SECONDS["collection"],
+                ttl_s=CHARTS_TTL_S if is_charts else OP_TTL_SECONDS["collection"],
+                stale_max_age_s=CHARTS_STALE_FALLBACK_MAX_AGE_S if is_charts else None,
             )
             items, next_cur, partial, issues = self._paginate_window(
                 full_items=list(res.data.items),
@@ -1196,7 +1239,11 @@ class MusicCatalogEngine:
             )
             return Result[Page[Item]](
                 schema_version=1,
-                data=Page[Item](items=items, next_cursor=next_cur),
+                data=Page[Item](
+                    items=items,
+                    next_cursor=next_cur,
+                    chart_meta=res.data.chart_meta,
+                ),
                 partial=res.partial or partial,
                 issues=list(res.issues) + issues,
                 fetched_at=res.fetched_at,
@@ -2071,6 +2118,8 @@ class MusicCatalogEngine:
 
 
 __all__ = [
+    "CHARTS_STALE_FALLBACK_MAX_AGE_S",
+    "CHARTS_TTL_S",
     "CURSOR_TTL_S",
     "CatalogCapabilityError",
     "CatalogCursorExpiredError",

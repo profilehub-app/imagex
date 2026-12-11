@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 import re
 from typing import Annotated, Any, Generic, Literal, TypeVar, Union
 
-from pydantic import BaseModel, ConfigDict, Discriminator, Field, PositiveInt, Tag, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, PositiveInt, SerializerFunctionWrapHandler, Tag, field_validator, model_serializer, model_validator
 
 Filter = Literal["all", "songs", "albums", "artists", "playlists", "podcasts", "episodes"]
 Kind = Literal["song", "album", "artist", "playlist", "mood", "podcast", "episode"]
@@ -32,6 +32,7 @@ Op = Literal[
 ArtRole = Literal["cover", "portrait", "banner"]
 ReleaseType = Literal["album", "single", "ep"]
 Freshness = Literal["fresh", "stale"]
+ChartCadence = Literal["intraday", "daily", "weekly"]
 
 _PROVIDER_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _OPAQUE_ID_RE = re.compile(r"^[A-Za-z0-9._~:@!$&'()*+,;=-]{1,256}$")
@@ -148,6 +149,7 @@ class Song(_CatalogBaseModel):
     album: AlbumRef | None = None
     duration_ms: int | None = None
     explicit: bool | None = None
+    chart_rank: PositiveInt | None = None
     available: bool = True
     unavailable_reason: str | None = None
     can_stream: bool = False
@@ -178,6 +180,13 @@ class Song(_CatalogBaseModel):
         else:
             self.unavailable_reason = None
         return self
+
+    @model_serializer(mode="wrap")
+    def _serialize_song(self, handler: SerializerFunctionWrapHandler) -> Any:
+        data = handler(self)
+        if isinstance(data, dict) and data.get("chart_rank") is None:
+            data.pop("chart_rank", None)
+        return data
 
 
 class Album(_CatalogBaseModel):
@@ -365,9 +374,43 @@ SearchItem = Annotated[
 ]
 
 
+class ChartMeta(_CatalogBaseModel):
+    source_id: str
+    source_label: str
+    chart_id: str
+    chart_title: str
+    market: str
+    market_label: str
+    cadence: ChartCadence
+
+    @field_validator("source_id", "source_label", "chart_id", "chart_title", "market_label")
+    @classmethod
+    def _check_non_empty(cls, value: str) -> str:
+        val = (value or "").strip()
+        if not val:
+            raise ValueError("ChartMeta field cannot be empty")
+        return val
+
+    @field_validator("market")
+    @classmethod
+    def _check_market(cls, value: str) -> str:
+        val = (value or "").strip().upper()
+        if len(val) != 2 or not val.isalpha():
+            raise ValueError(f"invalid ChartMeta.market: {value!r}")
+        return val
+
+
 class Page(_CatalogBaseModel, Generic[T]):
     items: list[T] = Field(default_factory=list)
     next_cursor: str | None = None
+    chart_meta: ChartMeta | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize_page(self, handler: SerializerFunctionWrapHandler) -> Any:
+        data = handler(self)
+        if isinstance(data, dict) and data.get("chart_meta") is None:
+            data.pop("chart_meta", None)
+        return data
 
 
 class Shelf(_CatalogBaseModel):
@@ -546,6 +589,8 @@ __all__ = [
     "ArtistDetail",
     "ArtistRef",
     "ArtistSection",
+    "ChartCadence",
+    "ChartMeta",
     "Credit",
     "Descriptor",
     "Entry",

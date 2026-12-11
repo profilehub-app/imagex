@@ -770,6 +770,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
             provider={route.provider || 'youtube_music'}
             scope={route.scope || 'remote'}
             collectionId={route.id || ''}
+            isOfflineShell={isOfflineShell}
             generatedTitle={generatedTitle}
             generatedShelf={generatedTitle && !safeModeLocked && route.id ? openedHomeCollections.current.get(route.id) : undefined}
             onNavigate={handleNavigate}

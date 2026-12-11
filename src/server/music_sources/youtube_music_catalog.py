@@ -657,15 +657,25 @@ class YoutubeMusicCatalogProvider:
                     return Result[Page[Item]](data=Page[Item](items=live_releases, next_cursor=None))
             except Exception:
                 pass
-        if id == "charts" and self._live_remote_enabled():
+        if id == "charts":
+            if not self._live_remote_enabled():
+                raise CatalogProviderUnavailableError("catalog_provider_unavailable")
             try:
-                live_charts = await fetch_innertube_charts(
-                    ctx, page.limit, self._register_art_obj, self._remember_artist
+                items, meta = await fetch_innertube_charts(
+                    ctx,
+                    min(50, max(page.limit, 20)),
+                    self._register_art_obj,
+                    self._remember_artist,
                 )
-                if live_charts:
-                    return Result[Page[Item]](data=Page[Item](items=live_charts, next_cursor=None))
-            except Exception:
-                pass
+            except Exception as exc:
+                raise CatalogProviderUnavailableError("catalog_provider_unavailable") from exc
+            if not items or meta is None:
+                raise CatalogProviderUnavailableError("catalog_provider_unavailable")
+            return Result[Page[Item]](
+                data=Page[Item](items=items, next_cursor=None, chart_meta=meta),
+                fetched_at=utc_rfc3339_now(),
+                freshness="fresh",
+            )
         shelves = await run_in_threadpool(self._local_library_shelves, ctx)
         for shelf in shelves:
             if shelf.id == id:

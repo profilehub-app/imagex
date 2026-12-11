@@ -227,13 +227,14 @@ def create_music_catalog_router(deps: MusicRouterDeps) -> APIRouter:
         market: str = Query(default="ZZ"),
         limit: int = Query(default=20),
         cursor: str | None = Query(default=None),
+        refresh: bool = Query(default=False),
     ):
         deps.guard(request)
         pid, cid = _validate_ids(provider, collection_id)
         ctx = _build_ctx(request, deps, locale, market)
         page = _build_page(limit, cursor)
         try:
-            res = await deps.engine.collection(pid, ctx, cid, page)
+            res = await deps.engine.collection(pid, ctx, cid, page, refresh=refresh)
         except CatalogError as exc:
             _raise_catalog_http(exc)
         deps.guard(request)

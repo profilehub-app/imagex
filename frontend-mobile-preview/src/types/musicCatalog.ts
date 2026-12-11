@@ -40,6 +40,17 @@ export type Op =
 export type ArtRole = 'cover' | 'portrait' | 'banner';
 export type ReleaseType = 'album' | 'single' | 'ep';
 export type Freshness = 'fresh' | 'stale';
+export type ChartCadence = 'intraday' | 'daily' | 'weekly';
+
+export interface ChartMeta {
+  source_id: string;
+  source_label: string;
+  chart_id: string;
+  chart_title: string;
+  market: string;
+  market_label: string;
+  cadence: ChartCadence;
+}
 
 export interface Ref<K extends Kind = Kind> {
   provider: string;
@@ -77,6 +88,7 @@ export interface Song extends Card<'song'> {
   can_save_offline: boolean;
   can_export: boolean;
   unavailable_reason?: string | null;
+  chart_rank?: number | null;
 }
 
 export interface Album extends Card<'album'> {
@@ -123,6 +135,7 @@ export interface Episode extends Card<'episode'> {
 export interface Page<T> {
   items: T[];
   next_cursor: string | null;
+  chart_meta?: ChartMeta | null;
 }
 
 export interface PodcastDetail {

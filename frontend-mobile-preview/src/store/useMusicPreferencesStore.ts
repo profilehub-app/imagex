@@ -50,6 +50,7 @@ export const DEFAULT_MUSIC_PREFERENCES: MusicPreferencesState = {
   onboardingGenres: [],
   onboardingDismissed: false,
   autoSyncImportedPlaylists: true,
+  chartsMarket: 'BR',
 };
 
 const safeLocalStorage: StateStorage = {
@@ -113,10 +114,16 @@ export interface MusicPreferencesStore extends MusicPreferencesState {
   setOnboardingGenres: (genres: string[]) => void;
   dismissOnboarding: () => void;
   setAutoSyncImportedPlaylists: (enabled: boolean) => void;
+  setChartsMarket: (market: string) => void;
 }
 
 function clamp(n: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, n));
+}
+
+export function normalizeChartsMarket(raw: string): string {
+  const cleaned = (raw || '').trim().toUpperCase();
+  return /^[A-Z]{2}$/.test(cleaned) ? cleaned : 'BR';
 }
 
 export const useMusicPreferencesStore = create<MusicPreferencesStore>()(
@@ -231,6 +238,7 @@ export const useMusicPreferencesStore = create<MusicPreferencesStore>()(
       setOnboardingGenres: (genres) => set({ onboardingGenres: genres.slice(0, 12) }),
       dismissOnboarding: () => set({ onboardingDismissed: true }),
       setAutoSyncImportedPlaylists: (autoSyncImportedPlaylists) => set({ autoSyncImportedPlaylists }),
+      setChartsMarket: (market) => set({ chartsMarket: normalizeChartsMarket(market) }),
     }),
     {
       name: MUSIC_PREFERENCES_STORAGE_KEY,
@@ -265,6 +273,7 @@ export const useMusicPreferencesStore = create<MusicPreferencesStore>()(
         onboardingGenres: state.onboardingGenres,
         onboardingDismissed: state.onboardingDismissed,
         autoSyncImportedPlaylists: state.autoSyncImportedPlaylists,
+        chartsMarket: normalizeChartsMarket(state.chartsMarket),
       }),
     },
   ),

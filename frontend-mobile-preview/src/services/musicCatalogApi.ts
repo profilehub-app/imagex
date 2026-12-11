@@ -138,6 +138,7 @@ function buildQuery(opts?: CatalogQueryOptions, extra?: Record<string, string | 
   if (opts?.market) params.set('market', opts.market);
   if (typeof opts?.limit === 'number') params.set('limit', String(opts.limit));
   if (opts?.cursor) params.set('cursor', opts.cursor);
+  if (opts?.refresh === true) params.set('refresh', '1');
   if (extra) {
     for (const [k, v] of Object.entries(extra)) {
       if (v !== undefined && v !== '') params.set(k, v);
@@ -214,15 +215,21 @@ async function catalogGet<T>(
       )) {
         return data;
       }
-      sessionRamCache.set(cacheKey, { value: data, expiresAt: Date.now() + sessionTtlMs(op) });
-      if (opts?.allowPersistentSnapshot !== false || opts?.refresh) {
-        void writeCatalogSnapshot(cacheKey, op, data, hasCursor);
+      if (data.freshness === 'fresh') {
+        sessionRamCache.set(cacheKey, { value: data, expiresAt: Date.now() + sessionTtlMs(op) });
+        if (opts?.allowPersistentSnapshot !== false || opts?.refresh) {
+          void writeCatalogSnapshot(cacheKey, op, data, hasCursor);
+        }
       }
       return data;
     } catch (err) {
-      // Fall back to transient IDB snapshot only for network failures on cacheable first pages
+      // Fall back to transient IDB snapshot on network failures or transient 503/504 upstream errors (never 401/403/404/410/422)
+      const isFallbackEligible =
+        !(err instanceof MusicCatalogApiError) ||
+        err.status === 503 ||
+        err.status === 504;
       if (
-        !(err instanceof MusicCatalogApiError) &&
+        isFallbackEligible &&
         !(err instanceof DOMException && err.name === 'AbortError') &&
         !hasCursor &&
         opts?.allowPersistentSnapshot !== false &&
@@ -257,16 +264,40 @@ export function getCatalogExplore(provider: string, opts?: CatalogQueryOptions):
   return catalogGet<Feed>('explore', `/${encodeURIComponent(provider)}/explore${buildQuery(opts)}`, opts);
 }
 
+function buildCollectionCanonicalCacheKey(
+  provider: string,
+  collectionId: string,
+  opts?: CatalogQueryOptions,
+): string {
+  const canonicalPath = `/${encodeURIComponent(provider)}/collections/${encodeURIComponent(collectionId)}${buildQuery({ ...opts, refresh: false })}`;
+  return `collection|${canonicalPath}`;
+}
+
 export function getCatalogCollection(
   provider: string,
   collectionId: string,
   opts?: CatalogQueryOptions,
 ): Promise<Result<Page<Item>>> {
+  const requestPath = `/${encodeURIComponent(provider)}/collections/${encodeURIComponent(collectionId)}${buildQuery(opts)}`;
+  const canonicalCacheKey = buildCollectionCanonicalCacheKey(provider, collectionId, opts);
   return catalogGet<Page<Item>>(
     'collection',
-    `/${encodeURIComponent(provider)}/collections/${encodeURIComponent(collectionId)}${buildQuery(opts)}`,
+    requestPath,
     opts,
+    canonicalCacheKey,
   );
+}
+
+export async function readCatalogCollectionSnapshot(
+  provider: string,
+  collectionId: string,
+  opts?: CatalogQueryOptions,
+): Promise<Result<Page<Item>> | null> {
+  if (isMusicCatalogCacheSafeModeLocked()) {
+    return null;
+  }
+  const canonicalCacheKey = buildCollectionCanonicalCacheKey(provider, collectionId, opts);
+  return readCatalogSnapshot<Result<Page<Item>>>(canonicalCacheKey);
 }
 
 export function getCatalogMood(
@@ -351,9 +382,9 @@ export function getCatalogAlbum(
   opts?: CatalogQueryOptions,
 ): Promise<Result<AlbumDetail>> {
   const basePath = `/${encodeURIComponent(provider)}/albums/${encodeURIComponent(albumId)}`;
-  const canonicalPath = `${basePath}${buildQuery(opts)}`;
+  const canonicalPath = `${basePath}${buildQuery({ ...opts, refresh: false })}`;
   const requestPath = opts?.refresh
-    ? `${basePath}${buildQuery(opts, { refresh: '1' })}`
+    ? `${basePath}${buildQuery(opts)}`
     : canonicalPath;
   return catalogGet<AlbumDetail>(
     'album',

@@ -1,24 +1,36 @@
 /**
  * Collection expansion screen (`screen=collection`, "Show all" from any shelf).
  * Supports both remote `GET /{p}/collections/{id}` and local device shelves.
+ * Dedicated `charts` mode uses `chartsMarket` (decoupled from language), SWR revalidation,
+ * rank badges #1..#N, origin/updated metadata, stale fallback banner, and confirmed-only playback queue.
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { isSong, type Item, type Shelf, type Song } from '../../../../types/musicCatalog';
 import type { MusicRouteState } from '../../../../types/musicHub';
 import { useAppStore } from '../../../../store/useAppStore';
+import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
 import { translations } from '../../../../i18n/translations';
 import { getCatalogCollection, MusicCatalogApiError } from '../../../../services/musicCatalogApi';
 import { composeMusicHome } from '../../../../services/musicHome';
 import { MusicEntityCard } from '../parts/MusicEntityCard';
 import { MusicScreenState } from '../parts/MusicScreenState';
+import {
+  getChartRankForItem,
+  getUnavailableLabelForChartItem,
+  MusicChartsMetaLine,
+  MusicChartsRegionSelect,
+  MusicChartsStaleBanner,
+  useTrendingCharts,
+} from '../parts/MusicTrendingChartsControls';
 
 export interface MusicCollectionProps {
   provider?: string;
   scope?: 'remote' | 'device';
   collectionId: string;
+  isOfflineShell?: boolean;
   generatedShelf?: Shelf;
   generatedTitle?: string;
   onNavigate: (next: MusicRouteState) => void;
@@ -31,7 +43,7 @@ export interface MusicCollectionProps {
 function humanizeCollectionId(collectionId: string, locale: 'pt-BR' | 'en-US'): string {
   const known: Record<string, [string, string]> = {
     new_releases: ['Novos lançamentos', 'New releases'],
-    charts: ['Paradas e em alta', 'Charts & trending'],
+    charts: ['Em alta', 'Trending'],
     local_releases: ['Álbuns na sua biblioteca', 'Albums in your library'],
     local_tracks: ['Em alta na sua biblioteca', 'Trending in your library'],
     local_playlists: ['Suas playlists', 'Your playlists'],
@@ -53,6 +65,7 @@ export const MusicCollection: React.FC<MusicCollectionProps> = ({
   provider = 'youtube_music',
   scope = 'remote',
   collectionId,
+  isOfflineShell = false,
   generatedShelf,
   generatedTitle,
   onNavigate,
@@ -64,6 +77,14 @@ export const MusicCollection: React.FC<MusicCollectionProps> = ({
   const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
   const dt = t.discovery;
+  const tt = dt.trending;
+
+  const chartsMarket = useMusicPreferencesStore((s) => s.chartsMarket || 'BR');
+  const setChartsMarket = useMusicPreferencesStore((s) => s.setChartsMarket);
+  const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
+  const offlineOnly = Boolean(isOfflineShell) || offlineModeManual;
+
+  const isChartsCollection = scope === 'remote' && collectionId === 'charts' && !generatedTitle;
 
   const store = useMusicStore();
   const [items, setItems] = useState<Item[]>([]);
@@ -72,9 +93,19 @@ export const MusicCollection: React.FC<MusicCollectionProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const trending = useTrendingCharts({
+    provider,
+    language,
+    market: chartsMarket,
+    enabled: isChartsCollection && !offlineOnly,
+    limit: 20,
+    onLanAuthRequired,
+  });
+
   useEffect(() => {
     setTitle(humanizeCollectionId(collectionId, language));
-    if (generatedTitle) return;
+    if (generatedTitle || isChartsCollection) return;
+
     if (scope === 'device') {
       const home = composeMusicHome({
         locale: language,
@@ -102,18 +133,21 @@ export const MusicCollection: React.FC<MusicCollectionProps> = ({
       try {
         const res = await getCatalogCollection(provider, collectionId, {
           locale: language,
-          market: language === 'pt-BR' ? 'BR' : 'US',
+          market: chartsMarket,
           signal: ctrl.signal,
         });
         setItems(res.data.items || []);
         setNextCursor(res.data.next_cursor);
       } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
         if (err instanceof MusicCatalogApiError && err.requiresLanPairing) {
           onLanAuthRequired?.();
         }
         setError(t.states.errorDesc);
       } finally {
-        setLoading(false);
+        if (!ctrl.signal.aborted) {
+          setLoading(false);
+        }
       }
     })();
     return () => ctrl.abort();
@@ -122,7 +156,9 @@ export const MusicCollection: React.FC<MusicCollectionProps> = ({
     provider,
     collectionId,
     generatedTitle,
+    isChartsCollection,
     language,
+    chartsMarket,
     store.listeningHistory,
     store.recordings,
     store.releases,
@@ -136,12 +172,12 @@ export const MusicCollection: React.FC<MusicCollectionProps> = ({
   ]);
 
   const loadMore = async () => {
-    if (!nextCursor || loading) return;
+    if (!nextCursor || loading || isChartsCollection) return;
     setLoading(true);
     try {
       const res = await getCatalogCollection(provider, collectionId, {
         locale: language,
-        market: language === 'pt-BR' ? 'BR' : 'US',
+        market: chartsMarket,
         cursor: nextCursor,
       });
       setItems((prev) => [...prev, ...(res.data.items || [])]);
@@ -153,10 +189,27 @@ export const MusicCollection: React.FC<MusicCollectionProps> = ({
     }
   };
 
+  const displayedItems = generatedTitle
+    ? generatedShelf?.items ?? []
+    : isChartsCollection
+      ? trending.items
+      : items;
+
+  const playableSongs = useMemo(
+    () => displayedItems.filter((it): it is Song => isSong(it) && it.available),
+    [displayedItems],
+  );
+
   const handleOpen = (item: Item) => {
     const isDev = item.ref.provider === 'device';
-    if (isSong(item)) onOpenSong(item);
-    else if (item.ref.kind === 'album') {
+    if (isSong(item)) {
+      if (!item.available) return;
+      if (isChartsCollection) {
+        onPlaySong(item, playableSongs.length ? playableSongs : [item]);
+      } else {
+        onOpenSong(item);
+      }
+    } else if (item.ref.kind === 'album') {
       onNavigate({ screen: 'album', scope: isDev ? 'device' : 'remote', provider: isDev ? undefined : item.ref.provider, id: item.ref.id });
     } else if (item.ref.kind === 'artist') {
       onNavigate({ screen: 'artist', scope: isDev ? 'device' : 'remote', provider: isDev ? undefined : item.ref.provider, id: item.ref.id });
@@ -167,46 +220,133 @@ export const MusicCollection: React.FC<MusicCollectionProps> = ({
     }
   };
 
-  const displayedItems = generatedTitle ? generatedShelf?.items ?? [] : items;
-  const generatedQueue = generatedShelf?.items.filter(isSong);
+  if (isChartsCollection && offlineOnly) {
+    return (
+      <div className="space-y-5 pb-4">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label={t.back}
+            className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center bg-[var(--tl-surface-elevated,#1e293b)] text-[var(--tl-text-primary,#f1f5f9)]"
+          >
+            <ArrowLeft size={18} />
+          </button>
+          <h1 className="text-2xl font-extrabold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+            {tt.title}
+          </h1>
+        </div>
+        <MusicScreenState
+          variant="offline"
+          title={t.states.offlineTitle}
+          description={t.states.offlineDesc}
+          actionLabel={t.states.goToLibrary}
+          onAction={() => onNavigate({ screen: 'library', tab: 'offline' })}
+        />
+      </div>
+    );
+  }
+
+  const isLoading = isChartsCollection ? trending.loading : loading;
+  const hasError = isChartsCollection ? trending.error : Boolean(error);
 
   return (
     <div className="space-y-5 pb-4">
-      <div className="flex items-center gap-3">
-        <button
-          type="button"
-          onClick={onBack}
-          aria-label={t.back}
-          className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center bg-[var(--tl-surface-elevated,#1e293b)] text-[var(--tl-text-primary,#f1f5f9)]"
-        >
-          <ArrowLeft size={18} />
-        </button>
-        <h1 className="text-2xl font-extrabold text-[var(--tl-text-primary,#f1f5f9)] truncate">
-          {generatedShelf?.title ?? generatedTitle ?? title}
-        </h1>
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label={t.back}
+              className="min-w-[44px] min-h-[44px] shrink-0 rounded-full flex items-center justify-center bg-[var(--tl-surface-elevated,#1e293b)] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.2))] transition-colors"
+            >
+              <ArrowLeft size={18} />
+            </button>
+            <h1 className="text-2xl font-extrabold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+              {generatedShelf?.title ?? generatedTitle ?? (isChartsCollection ? tt.title : title)}
+            </h1>
+          </div>
+
+          {isChartsCollection && (
+            <MusicChartsRegionSelect
+              market={chartsMarket}
+              onChange={setChartsMarket}
+              strings={tt}
+            />
+          )}
+        </div>
+
+        {isChartsCollection && (
+          <MusicChartsMetaLine
+            chartMeta={trending.chartMeta}
+            fetchedAt={trending.fetchedAt}
+            refreshing={trending.refreshing}
+            locale={language}
+            strings={tt}
+            onRefresh={trending.refreshNow}
+          />
+        )}
+
+        {isChartsCollection && trending.isStale && displayedItems.length > 0 && (
+          <MusicChartsStaleBanner
+            strings={tt}
+            refreshing={trending.refreshing}
+            onRetry={trending.refreshNow}
+          />
+        )}
       </div>
 
-      {loading && displayedItems.length === 0 ? (
+      {isLoading && displayedItems.length === 0 ? (
         <MusicScreenState variant="loading" title={t.loading} />
-      ) : error && displayedItems.length === 0 ? (
-        <MusicScreenState variant="error" title={t.states.errorTitle} description={error} />
+      ) : hasError && displayedItems.length === 0 ? (
+        isChartsCollection ? (
+          <MusicScreenState
+            variant="error"
+            title={tt.unavailableTitle}
+            description={tt.unavailableDesc}
+            actionLabel={tt.retry}
+            onAction={trending.refreshNow}
+          />
+        ) : (
+          <MusicScreenState variant="error" title={t.states.errorTitle} description={error || t.states.errorDesc} />
+        )
       ) : displayedItems.length === 0 ? (
-        <MusicScreenState variant="empty" title={t.states.emptyTitle} description={t.states.emptyDesc} />
+        isChartsCollection ? (
+          <MusicScreenState
+            variant="error"
+            title={tt.unavailableTitle}
+            description={tt.unavailableDesc}
+            actionLabel={tt.retry}
+            onAction={trending.refreshNow}
+          />
+        ) : (
+          <MusicScreenState variant="empty" title={t.states.emptyTitle} description={t.states.emptyDesc} />
+        )
       ) : (
         <>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
-            {displayedItems.map((item) => (
+            {displayedItems.map((item, idx) => (
               <MusicEntityCard
                 key={`${item.ref.provider}:${item.ref.kind}:${item.ref.id}`}
                 item={item}
+                rank={isChartsCollection ? getChartRankForItem(item, idx) : undefined}
+                unavailableLabel={getUnavailableLabelForChartItem(item, tt)}
                 playLabel={dt.menu.playNow}
                 onOpen={handleOpen}
-                onPlay={(it) => (isSong(it) ? onPlaySong(it, generatedQueue) : handleOpen(it))}
+                onPlay={(it) => {
+                  if (isSong(it)) {
+                    if (!it.available) return;
+                    onPlaySong(it, playableSongs.length ? playableSongs : [it]);
+                  } else {
+                    handleOpen(it);
+                  }
+                }}
               />
             ))}
           </div>
 
-          {!generatedTitle && nextCursor && (
+          {!generatedTitle && !isChartsCollection && nextCursor && (
             <div className="flex justify-center pt-2">
               <button
                 type="button"

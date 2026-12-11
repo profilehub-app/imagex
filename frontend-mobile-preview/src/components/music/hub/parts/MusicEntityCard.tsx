@@ -3,11 +3,12 @@
  * Plan 3 §2.1, §2.2, §5.1:
  * - Artist portrait circular; Album/Playlist/Song square 1:1 without cropping.
  * - Play button is a SIBLING button (never nested inside a clickable button).
- * - Strictly honest badges only (E when explicit === true, Offline when committed in IDB).
+ * - Strictly honest badges only (E when explicit === true, Offline when committed in IDB,
+ *   optional chart rank #1..#N and unavailable-audio status badge when provided).
  */
 
 import React from 'react';
-import { Radio, WifiOff } from 'lucide-react';
+import { Radio, VolumeX, WifiOff } from 'lucide-react';
 import {
   isAlbum,
   isArtist,
@@ -25,6 +26,8 @@ export interface MusicEntityCardProps {
   item: Item;
   isOffline?: boolean;
   isRadioStyle?: boolean;
+  rank?: number | null;
+  unavailableLabel?: string | null;
   kindLabel?: string;
   radioBadgeLabel?: string;
   playLabel?: string;
@@ -36,6 +39,8 @@ export const MusicEntityCard: React.FC<MusicEntityCardProps> = ({
   item,
   isOffline = false,
   isRadioStyle = false,
+  rank = null,
+  unavailableLabel = null,
   kindLabel,
   radioBadgeLabel = 'RADIO',
   playLabel = 'Play',
@@ -70,15 +75,32 @@ export const MusicEntityCard: React.FC<MusicEntityCardProps> = ({
   }
 
   const covers = item.art?.path ? [item.art.path] : [];
-  const canPlayCard = Boolean(onPlay) && !isMood(item) && (!isSong(item) || item.available);
+  const isUnavailableSong = isSong(item) && !item.available;
+  const canPlayCard = Boolean(onPlay) && !isMood(item) && !isUnavailableSong;
+  const showRankBadge = typeof rank === 'number' && Number.isFinite(rank) && rank > 0;
+  const resolvedUnavailableLabel = isUnavailableSong ? unavailableLabel || null : null;
+
+  const handleOpenCard = () => {
+    if (isUnavailableSong) return;
+    onOpen(item);
+  };
 
   return (
-    <article className="music-entity-card music-card-lift group relative flex flex-col rounded-2xl p-2.5 bg-[var(--tl-surface,#111827)]/70 hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] border border-transparent hover:border-[var(--tl-border,rgba(148,163,184,0.16))]">
+    <article
+      className={`music-entity-card ${
+        isUnavailableSong
+          ? 'cursor-default'
+          : 'music-card-lift hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] hover:border-[var(--tl-border,rgba(148,163,184,0.16))]'
+      } group relative flex flex-col rounded-2xl p-2.5 bg-[var(--tl-surface,#111827)]/70 border border-transparent`}
+    >
       <div className="relative mb-2.5">
         <button
           type="button"
-          onClick={() => onOpen(item)}
-          className="block w-full text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus,#38bdf8)] rounded-xl"
+          onClick={handleOpenCard}
+          disabled={isUnavailableSong}
+          aria-disabled={isUnavailableSong || undefined}
+          title={resolvedUnavailableLabel || undefined}
+          className="block w-full text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus,#38bdf8)] rounded-xl disabled:cursor-default"
         >
           {isRadioStyle && (
             <div className="absolute top-2 left-2 z-10 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]">
@@ -86,12 +108,31 @@ export const MusicEntityCard: React.FC<MusicEntityCardProps> = ({
               {radioBadgeLabel}
             </div>
           )}
-          <MusicCoverMosaic
-            covers={covers}
-            alt={item.title}
-            roundedClass={artist ? 'rounded-full' : 'rounded-xl'}
-            iconSize={28}
-          />
+          {showRankBadge && (
+            <span
+              aria-label={`#${rank}`}
+              className={`absolute top-2 ${isRadioStyle ? 'right-2' : 'left-2'} z-10 inline-flex items-center justify-center min-w-[28px] h-6 px-1.5 rounded-md text-[11px] font-bold tabular-nums tracking-tight bg-[var(--music-surface-glass,rgba(11,15,25,0.88))] text-[var(--tl-text-primary,#f8fafc)] border border-[var(--tl-border-strong,rgba(148,163,184,0.32))] backdrop-blur-md shadow-sm pointer-events-none`}
+            >
+              #{rank}
+            </span>
+          )}
+          <div className={isUnavailableSong ? 'opacity-80' : undefined}>
+            <MusicCoverMosaic
+              covers={covers}
+              alt={item.title}
+              roundedClass={artist ? 'rounded-full' : 'rounded-xl'}
+              iconSize={28}
+            />
+          </div>
+          {resolvedUnavailableLabel && (
+            <span
+              role="note"
+              className="absolute bottom-2 left-2 right-2 z-10 inline-flex items-center gap-1 w-fit max-w-[calc(100%-1rem)] px-2 py-0.5 rounded-md text-[10px] font-semibold leading-tight tracking-tight bg-[var(--music-surface-glass,rgba(11,15,25,0.9))] text-[var(--tl-text-primary,#f1f5f9)] border border-[var(--tl-border-strong,rgba(148,163,184,0.32))] backdrop-blur-md shadow-sm pointer-events-none"
+            >
+              <VolumeX size={10} aria-hidden="true" className="shrink-0 text-[var(--tl-text-secondary,#94a3b8)]" />
+              <span className="truncate">{resolvedUnavailableLabel}</span>
+            </span>
+          )}
         </button>
 
         {canPlayCard && (
@@ -111,11 +152,20 @@ export const MusicEntityCard: React.FC<MusicEntityCardProps> = ({
 
       <button
         type="button"
-        onClick={() => onOpen(item)}
-        className="text-left min-w-0 space-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus,#38bdf8)] rounded-md"
+        onClick={handleOpenCard}
+        disabled={isUnavailableSong}
+        aria-disabled={isUnavailableSong || undefined}
+        title={resolvedUnavailableLabel || undefined}
+        className="text-left min-w-0 space-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-focus,#38bdf8)] rounded-md disabled:cursor-default"
       >
         <div className="flex items-center gap-1.5 min-w-0">
-          <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
+          <p
+            className={`text-sm font-semibold truncate ${
+              isUnavailableSong
+                ? 'text-[var(--tl-text-secondary,#cbd5e1)]'
+                : 'text-[var(--tl-text-primary,#f1f5f9)]'
+            }`}
+          >
             {item.title}
           </p>
           {explicit && (

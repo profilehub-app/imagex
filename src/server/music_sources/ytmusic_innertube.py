@@ -47,6 +47,8 @@ from ..music_catalog_models import (
     Artist,
     ArtistDetail,
     ArtistRef,
+    ChartCadence,
+    ChartMeta,
     Credit,
     Entry,
     Issue,
@@ -843,44 +845,587 @@ async def fetch_innertube_new_releases(
     return items
 
 
+_CHART_AUDIO_UNCONFIRMED_REASON = "chart_audio_version_unconfirmed"
+_CHARTS_SKIP_VIDEO_TYPES = frozenset({
+    "MUSIC_VIDEO_TYPE_SHORT",
+    "MUSIC_VIDEO_TYPE_PODCAST_EPISODE",
+})
+_CHARTS_FETCH_BUDGET_S = 9.0
+_CHARTS_AUX_REQ_TIMEOUT_S = 2.5
+_CHARTS_RESOLVE_CONCURRENCY = 3
+
+
+def _nested_get(obj: Any, *keys: str) -> Any:
+    cur: Any = obj
+    for key in keys:
+        if not isinstance(cur, dict):
+            return None
+        cur = cur.get(key)
+    return cur
+
+
+def _find_first_dict_by_key(node: Any, target_key: str) -> dict[str, Any] | None:
+    if isinstance(node, dict):
+        val = node.get(target_key)
+        if isinstance(val, dict):
+            return val
+        for child in node.values():
+            found = _find_first_dict_by_key(child, target_key)
+            if found is not None:
+                return found
+    elif isinstance(node, list):
+        for item in node:
+            found = _find_first_dict_by_key(item, target_key)
+            if found is not None:
+                return found
+    return None
+
+
+def _extract_chart_market_label(
+    charts_data: dict[str, Any],
+    sections: list[dict[str, Any]],
+    market: str,
+) -> str:
+    if sections:
+        btn = _find_first_dict_by_key(sections[0], "musicSortFilterButtonRenderer")
+        if btn is not None:
+            label = _runs_text(btn.get("title"))
+            if label:
+                return label
+    tabs = _nested_get(charts_data, "contents", "singleColumnBrowseResultsRenderer", "tabs")
+    if isinstance(tabs, list) and tabs and isinstance(tabs[0], dict):
+        sec_hdr = _nested_get(tabs[0], "tabRenderer", "content", "sectionListRenderer", "header")
+        btn = _find_first_dict_by_key(sec_hdr, "musicSortFilterButtonRenderer")
+        if btn is not None:
+            label = _runs_text(btn.get("title"))
+            if label:
+                return label
+    return "Global" if market == "ZZ" else market
+
+
+def _is_video_charts_shelf(title: str) -> bool:
+    low = (title or "").strip().casefold()
+    return ("video" in low or "vídeo" in low) and ("chart" in low or "parada" in low)
+
+
+def _extract_chart_playlist_candidate(raw: dict[str, Any]) -> tuple[str, str] | None:
+    if not isinstance(raw, dict):
+        return None
+    if isinstance(raw.get("musicTwoRowItemRenderer"), dict):
+        rend = raw["musicTwoRowItemRenderer"]
+        title = _runs_text(rend.get("title"))
+        nav = rend.get("navigationEndpoint")
+        if not isinstance(nav, dict):
+            title_runs = _nested_get(rend, "title", "runs")
+            if isinstance(title_runs, list) and title_runs and isinstance(title_runs[0], dict):
+                nav = title_runs[0].get("navigationEndpoint")
+        bid, ptype = _extract_browse_info(nav)
+        if title and bid and (ptype == "MUSIC_PAGE_TYPE_PLAYLIST" or bid.startswith(("VL", "OLAK5uy_", "PL"))):
+            return bid, title
+    elif isinstance(raw.get("musicResponsiveListItemRenderer"), dict):
+        rend = raw["musicResponsiveListItemRenderer"]
+        flex_cols = rend.get("flexColumns")
+        title = ""
+        if isinstance(flex_cols, list) and flex_cols and isinstance(flex_cols[0], dict):
+            title = _runs_text(_nested_get(flex_cols[0], "musicResponsiveListItemFlexColumnRenderer", "text"))
+        bid, ptype = _extract_browse_info(rend.get("navigationEndpoint"))
+        if title and bid and (ptype == "MUSIC_PAGE_TYPE_PLAYLIST" or bid.startswith(("VL", "OLAK5uy_", "PL"))):
+            return bid, title
+    return None
+
+
+def _select_official_chart_playlist(sections: list[dict[str, Any]]) -> tuple[str, str, ChartCadence] | None:
+    candidates: list[tuple[str, str]] = []
+    for sec in sections:
+        if not isinstance(sec, dict):
+            continue
+        if isinstance(sec.get("musicCarouselShelfRenderer"), dict):
+            rend = sec["musicCarouselShelfRenderer"]
+            hdr_title = _nested_get(rend, "header", "musicCarouselShelfBasicHeaderRenderer", "title")
+            title = _runs_text(hdr_title)
+            raw_items = rend.get("contents")
+        elif isinstance(sec.get("musicShelfRenderer"), dict):
+            rend = sec["musicShelfRenderer"]
+            title = _runs_text(rend.get("title"))
+            raw_items = rend.get("contents")
+        else:
+            continue
+
+        if not _is_video_charts_shelf(title) or not isinstance(raw_items, list):
+            continue
+
+        for raw in raw_items:
+            cand = _extract_chart_playlist_candidate(raw)
+            if cand is not None:
+                candidates.append(cand)
+
+    if not candidates:
+        return None
+
+    # Priority 1: Trending 20 (intraday)
+    for bid, title in candidates:
+        low = title.casefold()
+        if "OLAK5uy_" in bid or "trending" in low or "em alta" in low:
+            return bid, title, "intraday"
+
+    # Priority 2: Daily Top Music Videos (daily)
+    for bid, title in candidates:
+        low = title.casefold()
+        if "daily" in low or "último dia" in low or "ultimo dia" in low or "diári" in low or "diari" in low:
+            return bid, title, "daily"
+
+    # Fallback within Video charts shelf: first official chart playlist
+    bid, title = candidates[0]
+    return bid, title, "daily"
+
+
+def _extract_chart_playlist_rows(
+    payload: dict[str, Any],
+    limit: int,
+    register_art: ArtRegisterFn,
+    remember_artist: ArtistNameRememberFn | None = None,
+) -> list[_RawPlaylistRow]:
+    """Extract raw ranked rows from an official YouTube Charts playlist, preserving 1-based rank."""
+    effective_limit = max(1, int(limit))
+    secondary_secs = _nested_get(
+        payload,
+        "contents",
+        "twoColumnBrowseResultsRenderer",
+        "secondaryContents",
+        "sectionListRenderer",
+        "contents",
+    )
+    candidate_secs = (
+        secondary_secs
+        if isinstance(secondary_secs, list) and secondary_secs
+        else _extract_single_column_sections(payload)
+    )
+
+    raw_rows: list[dict[str, Any]] = []
+    for sec in candidate_secs:
+        if isinstance(sec, dict) and isinstance(sec.get("musicPlaylistShelfRenderer"), dict):
+            contents = sec["musicPlaylistShelfRenderer"].get("contents")
+            if isinstance(contents, list):
+                raw_rows.extend(r for r in contents if isinstance(r, dict))
+
+    parsed_rows: list[_RawPlaylistRow] = []
+    rank = 0
+
+    for raw in raw_rows:
+        rend = raw.get("musicResponsiveListItemRenderer")
+        if not isinstance(rend, dict):
+            continue
+        rank += 1
+
+        flex_cols = rend.get("flexColumns")
+        fixed_cols = rend.get("fixedColumns")
+        if not isinstance(flex_cols, list) or not flex_cols or not isinstance(flex_cols[0], dict):
+            continue
+
+        col0_runs = _nested_get(
+            flex_cols[0],
+            "musicResponsiveListItemFlexColumnRenderer",
+            "text",
+            "runs",
+        )
+        if not isinstance(col0_runs, list):
+            continue
+        title = "".join(str(r.get("text") or "") for r in col0_runs if isinstance(r, dict)).strip()
+        if not title:
+            continue
+
+        vid, vtype, watch_pl = _extract_playlist_item_watch_fields(rend, col0_runs)
+        vid = (vid or "").strip()
+        if vtype in _CHARTS_SKIP_VIDEO_TYPES:
+            continue
+
+        sub_runs: list[dict[str, Any]] = []
+        for col in flex_cols[1:]:
+            if not isinstance(col, dict):
+                continue
+            runs = _nested_get(col, "musicResponsiveListItemFlexColumnRenderer", "text", "runs")
+            if isinstance(runs, list):
+                sub_runs.extend(r for r in runs if isinstance(r, dict))
+        if isinstance(fixed_cols, list):
+            for col in fixed_cols:
+                if not isinstance(col, dict):
+                    continue
+                runs = _nested_get(col, "musicResponsiveListItemFixedColumnRenderer", "text", "runs")
+                if isinstance(runs, list):
+                    sub_runs.extend(r for r in runs if isinstance(r, dict))
+
+        credits, album_ref, duration_ms, _, _ = _extract_credits_and_album_from_runs(
+            sub_runs, remember_artist
+        )
+        album_title = _extract_album_title_from_runs(sub_runs)
+        explicit = _extract_explicit(rend)
+        art = _extract_best_thumb(rend.get("thumbnail"), "cover", register_art)
+
+        parsed_rows.append(
+            _RawPlaylistRow(
+                position=rank,
+                title=title,
+                credits=credits,
+                album_ref=album_ref,
+                art=art,
+                duration_ms=duration_ms,
+                explicit=explicit,
+                vid=vid,
+                vtype=vtype,
+                watch_playlist_id=watch_pl,
+                eid=None,
+                album_title=album_title,
+            )
+        )
+        if len(parsed_rows) >= effective_limit:
+            break
+
+    return parsed_rows
+
+
+def _classify_chart_rows(
+    parsed_rows: Sequence[_RawPlaylistRow],
+    *,
+    chart_id: str,
+    vtype_map: dict[str, str],
+    counterpart_map: dict[str, _PlaylistCounterpartInfo],
+    atv_meta_map: dict[str, _PlaylistCounterpartInfo],
+) -> list[Song]:
+    """Classify each chart row via classify_track_evidence while preserving original chart_rank."""
+    songs: list[Song] = []
+    seen_resolved_ids: set[str] = set()
+    seen_fallback_keys: set[str] = set()
+
+    for row in parsed_rows:
+        eff_vtype = row.vtype
+        cp_info = counterpart_map.get(row.vid) if row.vid else None
+        confirmed_vtype = vtype_map.get(row.vid) if row.vid else None
+        eff_credits = list(row.credits)
+        eff_duration_ms = row.duration_ms
+        eff_album_ref = row.album_ref
+        eff_art = row.art
+        cp_audio_id: str | None = None
+        cp_verified = False
+
+        if eff_vtype == "MUSIC_VIDEO_TYPE_OMV":
+            if cp_info is not None and cp_info.atv_vid != row.vid and cp_info.credits:
+                cp_audio_id = cp_info.atv_vid
+                cp_verified = True
+                if not eff_credits:
+                    eff_credits = list(cp_info.credits)
+        elif eff_vtype is None:
+            if confirmed_vtype == "MUSIC_VIDEO_TYPE_ATV":
+                eff_vtype = "MUSIC_VIDEO_TYPE_ATV"
+                atv_meta = atv_meta_map.get(row.vid)
+                if atv_meta is not None:
+                    if not eff_credits and atv_meta.credits:
+                        eff_credits = list(atv_meta.credits)
+                    if eff_duration_ms is None and atv_meta.duration_ms is not None:
+                        eff_duration_ms = atv_meta.duration_ms
+                    if eff_album_ref is None and atv_meta.album_ref is not None:
+                        eff_album_ref = atv_meta.album_ref
+                    if eff_art is None and atv_meta.art is not None:
+                        eff_art = atv_meta.art
+            elif confirmed_vtype in _CHARTS_SKIP_VIDEO_TYPES:
+                continue
+            elif confirmed_vtype in _PLAYLIST_EXCLUDED_VTYPES:
+                eff_vtype = confirmed_vtype
+            elif cp_info is not None and cp_info.atv_vid != row.vid and cp_info.credits:
+                eff_vtype = "MUSIC_VIDEO_TYPE_OMV"
+                cp_audio_id = cp_info.atv_vid
+                cp_verified = True
+                if not eff_credits:
+                    eff_credits = list(cp_info.credits)
+            elif confirmed_vtype is not None:
+                eff_vtype = confirmed_vtype
+
+        is_user_video = eff_vtype in ("MUSIC_VIDEO_TYPE_UGC", "MUSIC_VIDEO_TYPE_PODCAST_EPISODE")
+        is_short = eff_vtype == "MUSIC_VIDEO_TYPE_SHORT"
+        is_video_live = eff_vtype == "MUSIC_VIDEO_TYPE_LIVE"
+
+        verdict = classify_track_evidence(
+            TrackEvidence(
+                item_id=row.vid,
+                has_artist_credit=bool(eff_credits),
+                video_type=eff_vtype,
+                is_user_video=is_user_video,
+                is_short=is_short,
+                is_video_live=is_video_live,
+                counterpart_audio_id=cp_audio_id,
+                counterpart_verified=cp_verified,
+            )
+        )
+
+        if verdict.publish and verdict.resolved_id and _VIDEO_ID_RE.fullmatch(verdict.resolved_id):
+            resolved_id = verdict.resolved_id
+            if resolved_id in seen_resolved_ids:
+                continue
+            seen_resolved_ids.add(resolved_id)
+            if row.vid:
+                seen_fallback_keys.add(row.vid)
+
+            resolved_cp = cp_info if cp_verified else None
+            if resolved_cp is not None and resolved_id == resolved_cp.atv_vid:
+                song_duration_ms = (
+                    resolved_cp.duration_ms if resolved_cp.duration_ms is not None else eff_duration_ms
+                )
+                song_album = eff_album_ref or resolved_cp.album_ref
+                song_art = eff_art or resolved_cp.art
+            else:
+                song_duration_ms = eff_duration_ms
+                song_album = eff_album_ref
+                song_art = eff_art
+
+            songs.append(
+                Song(
+                    ref=SongRef(provider=PROVIDER_ID, id=resolved_id),
+                    title=row.title,
+                    art=song_art,
+                    artists=eff_credits,
+                    album=song_album,
+                    duration_ms=song_duration_ms,
+                    explicit=row.explicit,
+                    chart_rank=row.position,
+                    available=True,
+                    can_stream=True,
+                    can_save_offline=True,
+                    can_export=False,
+                )
+            )
+            continue
+
+        dedup_key = row.vid if row.vid else (normalize_text(row.title) or row.title.casefold())
+        if dedup_key in seen_fallback_keys or (row.vid and row.vid in seen_resolved_ids):
+            continue
+        seen_fallback_keys.add(dedup_key)
+
+        hash_input = f"{chart_id}|{row.position}|{row.vid}|{row.title}"
+        hash12 = hashlib.sha256(hash_input.encode("utf-8")).hexdigest()[:12]
+        unavail_id = f"unavail_chart_{hash12}"
+        reason = (
+            _ALBUM_AUDIO_UNAVAILABLE_REASON
+            if eff_vtype == "MUSIC_VIDEO_TYPE_OMV"
+            else _CHART_AUDIO_UNCONFIRMED_REASON
+        )
+
+        songs.append(
+            Song(
+                ref=SongRef(provider=PROVIDER_ID, id=unavail_id),
+                title=row.title,
+                art=eff_art,
+                artists=eff_credits,
+                album=eff_album_ref,
+                duration_ms=None,
+                explicit=row.explicit,
+                chart_rank=row.position,
+                available=False,
+                unavailable_reason=reason,
+                can_stream=False,
+                can_save_offline=False,
+                can_export=False,
+            )
+        )
+
+    return songs
+
+
 async def fetch_innertube_charts(
     ctx: Ctx,
     limit: int,
     register_art: ArtRegisterFn,
     remember_artist: ArtistNameRememberFn | None = None,
-) -> list[Item]:
-    """Fetch real market Charts (trending songs from Explore + Top Artists from FEmusic_charts)."""
-    timeout = httpx.Timeout(connect=3.0, read=8.0, write=3.0, pool=3.0)
+) -> tuple[list[Item], ChartMeta | None]:
+    """Fetch official ranked YouTube Charts playlist and strictly verify audio per track."""
+    effective_limit = max(1, int(limit))
+    deadline = time.monotonic() + _CHARTS_FETCH_BUDGET_S
+    timeout = httpx.Timeout(connect=3.0, read=4.5, write=3.0, pool=3.0)
+
     async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
-        exp_res, charts_res = await asyncio.gather(
-            _innertube_post("browse", {"browseId": "FEmusic_explore"}, ctx, client=client),
-            _innertube_post("browse", {"browseId": "FEmusic_charts"}, ctx, client=client),
-            return_exceptions=True,
+        charts_data = await _innertube_post(
+            "browse",
+            {
+                "browseId": "FEmusic_charts",
+                "formData": {"selectedValues": [ctx.market]},
+            },
+            ctx,
+            client=client,
+        )
+        sections = _extract_single_column_sections(charts_data)
+        market_label = _extract_chart_market_label(charts_data, sections, ctx.market)
+        selected = _select_official_chart_playlist(sections)
+        if selected is None:
+            return [], None
+
+        playlist_bid, playlist_title, cadence = selected
+        playlist_data = await _innertube_post(
+            "browse",
+            {"browseId": playlist_bid},
+            ctx,
+            client=client,
         )
 
-    items: list[Item] = []
-    seen: set[tuple[str, str, str]] = set()
+        # Step A: extract raw chart rows preserving original 1..N rank
+        parsed_rows = _extract_chart_playlist_rows(
+            playlist_data,
+            effective_limit,
+            register_art,
+            remember_artist,
+        )
+        if not parsed_rows:
+            return [], None
 
-    def _add(it: Item | None) -> None:
-        if it is None or it.ref.key() in seen:
-            return
-        seen.add(it.ref.key())
-        items.append(it)
+        # Step B: confirm official ATV recordings reusing strict be471de helpers
+        vtype_map: dict[str, str] = {}
+        counterpart_map: dict[str, _PlaylistCounterpartInfo] = {}
+        atv_meta_map: dict[str, _PlaylistCounterpartInfo] = {}
 
-    # 1. Trending songs from Explore ("Em alta" / "Trending")
-    if isinstance(exp_res, dict):
-        for sh in _parse_section_shelves(_extract_single_column_sections(exp_res), register_art, remember_artist):
-            for it in sh.items:
-                if isinstance(it, Song):
-                    _add(it)
+        candidate_vids: list[str] = []
+        candidate_vid_set: set[str] = set()
+        first_watch_pl: str | None = None
+        for row in parsed_rows:
+            if first_watch_pl is None and row.watch_playlist_id:
+                first_watch_pl = row.watch_playlist_id
+            if (
+                _VIDEO_ID_RE.fullmatch(row.vid)
+                and row.vtype in (None, "MUSIC_VIDEO_TYPE_OMV")
+                and row.vid not in candidate_vid_set
+            ):
+                candidate_vid_set.add(row.vid)
+                candidate_vids.append(row.vid)
 
-    # 2. Top artists & chart playlists from FEmusic_charts
-    if isinstance(charts_res, dict):
-        for sh in _parse_section_shelves(_extract_single_column_sections(charts_res), register_art, remember_artist):
-            for it in sh.items:
-                _add(it)
+        # B.2: single `next` call for the chart playlist to collect official InnerTube ATV counterparts
+        remaining = deadline - time.monotonic()
+        if candidate_vids and remaining > 0.25:
+            primary_pl_id = (first_watch_pl or playlist_bid).removeprefix("VL")
+            if primary_pl_id:
+                try:
+                    next_data = await asyncio.wait_for(
+                        _innertube_post(
+                            "next",
+                            {
+                                "playlistId": primary_pl_id,
+                                "videoId": candidate_vids[0],
+                                "enablePersistentPlaylistPanel": True,
+                                "isAudioOnly": True,
+                            },
+                            ctx,
+                            client=client,
+                        ),
+                        timeout=min(_CHARTS_AUX_REQ_TIMEOUT_S, remaining),
+                    )
+                    q_rows, _ = _extract_next_panel_items_and_token(next_data)
+                    if q_rows:
+                        _index_playlist_next_rows(
+                            q_rows,
+                            register_art,
+                            remember_artist,
+                            vtype_map=vtype_map,
+                            counterpart_map=counterpart_map,
+                            atv_meta_map=atv_meta_map,
+                        )
+                except Exception:
+                    pass
 
-    return items[:limit]
+        # B.3: bounded strict `songs` search fallback for unresolved OMV rows
+        max_searches = min(effective_limit, 10)
+        pending_queries: list[tuple[str, str]] = []
+        seen_query_keys: set[str] = set()
+        unresolved_omv_rows: list[tuple[_RawPlaylistRow, str]] = []
+        for row in parsed_rows:
+            if not _VIDEO_ID_RE.fullmatch(row.vid) or row.vid in counterpart_map:
+                continue
+            is_omv = (
+                row.vtype == "MUSIC_VIDEO_TYPE_OMV"
+                or vtype_map.get(row.vid) == "MUSIC_VIDEO_TYPE_OMV"
+            )
+            if not is_omv or not row.credits or not (row.title or "").strip():
+                continue
+            q_key = _playlist_search_query_key(row.title, row.credits, row.album_title)
+            if q_key is None:
+                continue
+            unresolved_omv_rows.append((row, q_key))
+            if q_key not in seen_query_keys and len(pending_queries) < max_searches:
+                search_q = _playlist_search_query(row.title, row.credits, row.album_title)
+                if search_q:
+                    seen_query_keys.add(q_key)
+                    pending_queries.append((q_key, search_q))
+
+        search_results_cache: dict[str, list[Song]] = {}
+        if pending_queries and (deadline - time.monotonic()) > 0.25:
+            sem = asyncio.Semaphore(_CHARTS_RESOLVE_CONCURRENCY)
+
+            async def _run_search(q_key: str, search_q: str) -> None:
+                async with sem:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0.25:
+                        return
+                    try:
+                        if getattr(fetch_innertube_search, "_accepts_client", False):
+                            coro = fetch_innertube_search(
+                                ctx,
+                                search_q,
+                                "songs",
+                                8,
+                                register_art,
+                                remember_artist,
+                                client=client,
+                            )
+                        else:
+                            coro = fetch_innertube_search(
+                                ctx,
+                                search_q,
+                                "songs",
+                                8,
+                                register_art,
+                                remember_artist,
+                            )
+                        search_items = await asyncio.wait_for(
+                            coro,
+                            timeout=min(_CHARTS_AUX_REQ_TIMEOUT_S, rem),
+                        )
+                    except Exception:
+                        return
+                    search_results_cache[q_key] = [
+                        item
+                        for item in search_items
+                        if isinstance(item, Song) and _VIDEO_ID_RE.fullmatch(item.ref.id)
+                    ]
+
+            await asyncio.gather(*(_run_search(qk, sq) for qk, sq in pending_queries))
+
+            for row, q_key in unresolved_omv_rows:
+                if row.vid in counterpart_map or q_key not in search_results_cache:
+                    continue
+                matched_cp = _resolve_playlist_row_from_search_items(
+                    row,
+                    row.credits,
+                    search_results_cache[q_key],
+                )
+                if matched_cp is not None and matched_cp.atv_vid != row.vid and matched_cp.credits:
+                    counterpart_map[row.vid] = matched_cp
+
+    # Step C: classify every row strictly via classify_track_evidence
+    songs = _classify_chart_rows(
+        parsed_rows,
+        chart_id=playlist_bid,
+        vtype_map=vtype_map,
+        counterpart_map=counterpart_map,
+        atv_meta_map=atv_meta_map,
+    )
+    if not songs:
+        return [], None
+
+    meta = ChartMeta(
+        source_id="youtube_music_charts",
+        source_label="YouTube Charts",
+        chart_id=playlist_bid,
+        chart_title=playlist_title,
+        market=ctx.market,
+        market_label=market_label,
+        cadence=cadence,
+    )
+    items: list[Item] = list(songs[:effective_limit])
+    return items, meta
 
 
 def _parse_search_payload(
