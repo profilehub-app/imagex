@@ -843,7 +843,7 @@ export const MusicSong: React.FC<MusicSongProps> = ({
             >
               <div className="flex items-center justify-between gap-3">
                 <h2 className="text-lg font-bold text-[var(--tl-text-primary,#f1f5f9)]">
-                  {t.queue.tabLyrics}
+                  {t.player.tabLyrics}
                 </h2>
                 {isCurrent && onOpenLyrics && (
                   <button
