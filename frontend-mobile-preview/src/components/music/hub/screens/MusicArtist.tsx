@@ -8,16 +8,27 @@ import { getLikedSongIds, getOfflineSongIds } from '../../../../services/musicAc
  * - Sections: Top Songs (top 5), Albums (release_type='album'), Singles & EPs, Related Artists
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, BellOff, Check, Heart, Plus, Radio, Shuffle } from 'lucide-react';
-import type { ArtistDetail, Item, Song } from '../../../../types/musicCatalog';
+import {
+  isArtist,
+  type Album,
+  type Artist,
+  type ArtistDetail,
+  type Item,
+  type Song,
+} from '../../../../types/musicCatalog';
 import type { MusicQueueContextSource, MusicRouteState } from '../../../../types/musicHub';
 import { useAppStore } from '../../../../store/useAppStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
 import { useMusicPlayerStore } from '../../../../store/useMusicPlayerStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
 import { translations } from '../../../../i18n/translations';
-import { getCatalogArtist, MusicCatalogApiError } from '../../../../services/musicCatalogApi';
+import {
+  getCatalogArtist,
+  MusicCatalogApiError,
+  searchCatalog,
+} from '../../../../services/musicCatalogApi';
 import {
   findReleaseForRecording,
   pickArtworkFromCandidates,
@@ -43,6 +54,104 @@ export interface MusicArtistProps {
   onOpenSongMenu: (song: Song) => void;
   onAtmosphericColor?: (hex: string | null) => void;
   onLanAuthRequired?: () => void;
+}
+
+function isOpaqueRemoteArtistId(id: string): boolean {
+  return /^UC[A-Za-z0-9_-]{4,}$/.test(id.trim());
+}
+
+function normalizeMatchText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeAlbumRefId(id: string): string {
+  return id.replace(/^catalog:[^:]+:/i, '').trim();
+}
+
+function albumTitleYearKey(album: Album): string {
+  const normTitle = normalizeMatchText(album.title);
+  const yearPart = album.year != null ? String(album.year) : '';
+  return `${normTitle}|${yearPart}`;
+}
+
+export function findTrustedSavedRemoteArtistId(
+  savedArtists: Record<string, { artist_key: string; name: string }>,
+  provider: string,
+  query: string,
+): string | null {
+  const target = normalizeMatchText(query);
+  if (!target) return null;
+  const keyPrefix = `${provider}:`;
+  const matchedIds = new Set<string>();
+  for (const entry of Object.values(savedArtists || {})) {
+    if (!entry?.artist_key?.startsWith(keyPrefix)) continue;
+    const rawId = entry.artist_key.slice(keyPrefix.length).trim();
+    if (!isOpaqueRemoteArtistId(rawId)) continue;
+    if (normalizeMatchText(entry.name || '') === target) {
+      matchedIds.add(rawId);
+    }
+  }
+  return matchedIds.size === 1 ? Array.from(matchedIds)[0] : null;
+}
+
+export function pickBestRemoteArtistId(items: Item[], query: string): string | null {
+  const target = normalizeMatchText(query);
+  if (!target) return null;
+  const candidates = items.filter(
+    (item): item is Artist => isArtist(item) && isOpaqueRemoteArtistId(item.ref.id),
+  );
+  if (candidates.length === 0) return null;
+  const uniqueExactIds = Array.from(
+    new Set(
+      candidates
+        .filter((c) => normalizeMatchText(c.title) === target)
+        .map((c) => c.ref.id),
+    ),
+  );
+  return uniqueExactIds.length === 1 ? uniqueExactIds[0] : null;
+}
+
+export function mergeArtistDetail(prev: ArtistDetail | null, next: ArtistDetail): ArtistDetail {
+  if (!prev) return next;
+  if (prev.artist.ref.id && next.artist.ref.id && prev.artist.ref.id !== next.artist.ref.id) {
+    return prev;
+  }
+  return {
+    artist: {
+      ...prev.artist,
+      ...next.artist,
+      title: next.artist.title || prev.artist.title,
+      art: next.artist.art ?? prev.artist.art,
+    },
+    banner: next.banner ?? prev.banner,
+    top_songs: next.top_songs.items.length >= prev.top_songs.items.length ? next.top_songs : prev.top_songs,
+    albums: next.albums.items.length >= prev.albums.items.length ? next.albums : prev.albums,
+    singles_eps: next.singles_eps.items.length >= prev.singles_eps.items.length ? next.singles_eps : prev.singles_eps,
+    related_artists: next.related_artists.items.length >= prev.related_artists.items.length ? next.related_artists : prev.related_artists,
+  };
+}
+
+function waitAbortable(ms: number, signal: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      resolve(false);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export const MusicArtist: React.FC<MusicArtistProps> = ({
@@ -86,43 +195,149 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
 
   const [remoteDetail, setRemoteDetail] = useState<ArtistDetail | null>(null);
   const [loading, setLoading] = useState(false);
+  const requestSeqRef = useRef(0);
+  const onLanAuthRequiredRef = useRef(onLanAuthRequired);
+  onLanAuthRequiredRef.current = onLanAuthRequired;
+  const savedArtistsRef = useRef(savedArtists);
+  savedArtistsRef.current = savedArtists;
 
   useEffect(() => {
-    if (scope === 'device' || offlineOnly) {
-      setRemoteDetail(null);
+    const reqSeq = ++requestSeqRef.current;
+    setRemoteDetail(null);
+
+    if (offlineOnly || !artistId.trim()) {
+      setLoading(false);
       return;
     }
+
     const ctrl = new AbortController();
+    const isStale = () => ctrl.signal.aborted || requestSeqRef.current !== reqSeq;
+    const market = language === 'pt-BR' ? 'BR' : 'US';
     setLoading(true);
+
     void (async () => {
       try {
-        const res = await getCatalogArtist(provider, artistId, {
+        const trustedSavedId =
+          scope === 'device' || !isOpaqueRemoteArtistId(artistId)
+            ? findTrustedSavedRemoteArtistId(savedArtistsRef.current, provider, artistId)
+            : null;
+        const needsResolution = !trustedSavedId && (scope === 'device' || !isOpaqueRemoteArtistId(artistId));
+        let resolvedArtistId: string | null = trustedSavedId ?? (needsResolution ? null : artistId);
+
+        if (needsResolution) {
+          for (let attempt = 0; attempt < 2 && !resolvedArtistId; attempt++) {
+            if (isStale()) return;
+            let shouldRetry = false;
+            try {
+              const searchRes = await searchCatalog(provider, artistId, 'artists', {
+                locale: language,
+                market,
+                limit: 5,
+                signal: ctrl.signal,
+                bypassCache: attempt > 0,
+              });
+              if (isStale()) return;
+              resolvedArtistId = pickBestRemoteArtistId(searchRes.data.items, artistId);
+              const hasRetryableIssue = Boolean(searchRes.issues?.some((issue) => issue.retryable));
+              if (!resolvedArtistId && (searchRes.partial || hasRetryableIssue)) {
+                shouldRetry = true;
+              }
+            } catch (err) {
+              if (err instanceof MusicCatalogApiError && err.requiresLanPairing) {
+                onLanAuthRequiredRef.current?.();
+                return;
+              }
+              if (ctrl.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+                return;
+              }
+              shouldRetry = true;
+            }
+
+            if (!resolvedArtistId && shouldRetry && attempt === 0) {
+              const ok = await waitAbortable(700, ctrl.signal);
+              if (!ok || isStale()) return;
+            } else {
+              break;
+            }
+          }
+
+        }
+
+        if (!resolvedArtistId || isStale()) return;
+        const firstRes = await getCatalogArtist(provider, resolvedArtistId, {
           locale: language,
-          market: language === 'pt-BR' ? 'BR' : 'US',
+          market,
           signal: ctrl.signal,
         });
-        setRemoteDetail(res.data);
+        if (isStale()) return;
+        setRemoteDetail((prev) => mergeArtistDetail(prev, firstRes.data));
+        setLoading(false);
+
+        const isIncomplete =
+          firstRes.partial === true || Boolean(firstRes.issues?.some((issue) => issue.retryable));
+        if (isIncomplete) {
+          const ok = await waitAbortable(900, ctrl.signal);
+          if (!ok || isStale()) return;
+          try {
+            const retryRes = await getCatalogArtist(provider, resolvedArtistId, {
+              locale: language,
+              market,
+              bypassCache: true,
+              signal: ctrl.signal,
+            });
+            if (isStale()) return;
+            if (!retryRes.data?.artist?.ref?.id || retryRes.data.artist.ref.id === resolvedArtistId) {
+              setRemoteDetail((prev) => mergeArtistDetail(prev, retryRes.data));
+            }
+          } catch (retryErr) {
+            if (retryErr instanceof MusicCatalogApiError && retryErr.requiresLanPairing) {
+              onLanAuthRequiredRef.current?.();
+            }
+          }
+        }
       } catch (err) {
         if (err instanceof MusicCatalogApiError && err.requiresLanPairing) {
-          onLanAuthRequired?.();
+          onLanAuthRequiredRef.current?.();
         }
-        setRemoteDetail(null);
+        if (!isStale()) {
+          setRemoteDetail(null);
+        }
       } finally {
-        setLoading(false);
+        if (!isStale()) {
+          setLoading(false);
+        }
       }
     })();
-    return () => ctrl.abort();
-  }, [provider, scope, artistId, language, offlineOnly, onLanAuthRequired]);
+
+    return () => {
+      ctrl.abort();
+    };
+  }, [provider, scope, artistId, language, offlineOnly]);
 
   const artistName = remoteDetail?.artist.title || artistId;
-  const artistNameLow = artistName.toLowerCase();
-  const artistKey = `${scope === 'device' ? 'device' : provider}:${artistId}`;
-  const savedArtist = savedArtists[artistKey];
+  const artistNameNorm = normalizeMatchText(artistName);
+  const artistIdNorm = normalizeMatchText(artistId);
+  const remoteArtistRef = remoteDetail?.artist.ref ?? null;
+  const remoteArtistKey = remoteArtistRef
+    ? `${remoteArtistRef.provider}:${remoteArtistRef.id}`
+    : null;
+  const localArtistKey = `device:${artistId}`;
+  const fallbackArtistKey = `${scope === 'device' ? 'device' : provider}:${artistId}`;
+  const artistKey = remoteArtistKey ?? fallbackArtistKey;
+  const savedArtist =
+    (remoteArtistKey ? savedArtists[remoteArtistKey] : undefined) ??
+    savedArtists[fallbackArtistKey] ??
+    savedArtists[localArtistKey] ??
+    (remoteDetail?.artist.title ? savedArtists[`device:${remoteDetail.artist.title}`] : undefined);
 
   // Local confirmed releases & liked songs for this artist
-  const localAlbums = useMemo(() => {
+  const localAlbums = useMemo<Album[]>(() => {
+    const matchesArtist = (name: string) => {
+      const norm = normalizeMatchText(name);
+      return norm === artistNameNorm || (scope === 'device' && norm === artistIdNorm);
+    };
     return Object.values(releases)
-      .filter((r) => r.album_artist.toLowerCase() === artistNameLow)
+      .filter((r) => matchesArtist(r.album_artist))
       .map((rel) => ({
         ref: { provider: 'device', kind: 'album' as const, id: rel.release_id },
         title: rel.album_title,
@@ -142,19 +357,27 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
         track_count: rel.total_tracks ?? rel.tracks.length,
         explicit: null,
       }));
-  }, [releases, savedAlbums, recordings, offlineIndex, listeningHistory, artistNameLow]);
+  }, [releases, savedAlbums, recordings, offlineIndex, listeningHistory, artistNameNorm, artistIdNorm, scope]);
 
   const likedByArtistCount = useMemo(() => {
     return Object.keys(likedTracks).filter((recId) => {
       const rec = recordings[recId];
-      return rec?.track_artists.some((a) => a.toLowerCase() === artistNameLow);
+      return rec?.track_artists.some((a) => {
+        const norm = normalizeMatchText(a);
+        return norm === artistNameNorm || (scope === 'device' && norm === artistIdNorm);
+      });
     }).length;
-  }, [likedTracks, recordings, artistNameLow]);
+  }, [likedTracks, recordings, artistNameNorm, artistIdNorm, scope]);
 
   const topSongs: Song[] = useMemo(() => {
     if (remoteDetail?.top_songs.items.length) return remoteDetail.top_songs.items;
     return Object.values(recordings)
-      .filter((r) => r.track_artists.some((a) => a.toLowerCase() === artistNameLow))
+      .filter((r) =>
+        r.track_artists.some((a) => {
+          const norm = normalizeMatchText(a);
+          return norm === artistNameNorm || (scope === 'device' && norm === artistIdNorm);
+        }),
+      )
       .slice(0, 10)
       .map((r) => {
         const off = offlineIndex[r.recording_id];
@@ -183,7 +406,7 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
           can_export: Boolean(r.track_id),
         };
       });
-  }, [remoteDetail, recordings, releases, savedAlbums, listeningHistory, artistNameLow, offlineIndex]);
+  }, [remoteDetail, recordings, releases, savedAlbums, listeningHistory, artistNameNorm, artistIdNorm, scope, offlineIndex]);
 
   const topRows = useMemo<TrackListRow[]>(
     () =>
@@ -195,7 +418,36 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
     [topSongs],
   );
 
-  const albumsList = remoteDetail?.albums.items.length ? remoteDetail.albums.items : localAlbums;
+  const albumsList = useMemo<Album[]>(() => {
+    const remoteAlbums = remoteDetail?.albums.items ?? [];
+    if (remoteAlbums.length === 0) return localAlbums;
+    if (localAlbums.length === 0) return remoteAlbums;
+
+    const seenIds = new Set<string>();
+    const seenTitleYear = new Set<string>();
+    const merged: Album[] = [];
+
+    for (const item of remoteAlbums) {
+      const normId = normalizeAlbumRefId(item.ref.id);
+      if (normId) seenIds.add(normId);
+      seenTitleYear.add(albumTitleYearKey(item));
+      merged.push(item);
+    }
+
+    for (const item of localAlbums) {
+      const normId = normalizeAlbumRefId(item.ref.id);
+      const titleYear = albumTitleYearKey(item);
+      if ((normId && seenIds.has(normId)) || seenTitleYear.has(titleYear)) {
+        continue;
+      }
+      if (normId) seenIds.add(normId);
+      seenTitleYear.add(titleYear);
+      merged.push(item);
+    }
+
+    return merged;
+  }, [remoteDetail, localAlbums]);
+
   const singlesList = remoteDetail?.singles_eps.items || [];
   const relatedList = remoteDetail?.related_artists.items || [];
 
@@ -293,7 +545,11 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
                 activeIcon={<Check size={16} />}
                 iconSize={16}
                 label={savedArtist ? dt.following : dt.follow}
-                onClick={() => void toggleFollowArtist(artistRecord)}
+                onClick={() =>
+                  void toggleFollowArtist(
+                    savedArtist && savedArtist.artist_key !== artistKey ? savedArtist : artistRecord,
+                  )
+                }
                 className="h-11 text-xs font-bold"
                 shellClassName={`px-4 ${
                   savedArtist
@@ -308,7 +564,13 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
                 aria-pressed={Boolean(savedArtist?.notify_releases)}
                 aria-label={t.topBar.notifications}
                 title={t.topBar.notifications}
-                onClick={() => void toggleArtistNotifications(artistRecord)}
+                onClick={() =>
+                  void toggleArtistNotifications(
+                    savedArtist && savedArtist.artist_key !== artistKey
+                      ? { ...artistRecord, artist_key: savedArtist.artist_key }
+                      : artistRecord,
+                  )
+                }
                 icon={<BellOff size={18} />}
                 activeIcon={<Bell size={18} />}
                 iconSize={18}

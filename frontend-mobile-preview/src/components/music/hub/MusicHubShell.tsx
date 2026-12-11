@@ -784,6 +784,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
       case 'artist':
         return (
           <MusicArtist
+            key={`${route.scope}:${route.provider}:${route.id}`}
             provider={route.provider || 'youtube_music'}
             scope={route.scope || 'remote'}
             artistId={route.id || ''}
@@ -794,7 +795,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
             onToggleLikeSong={(s) => void handleToggleLikeSong(s)}
             onOpenSongMenu={openSongMenu}
             onAtmosphericColor={setAtmosphericHex}
-            onLanAuthRequired={() => setLocalLanPrompt(true)}
+            onLanAuthRequired={handleLanAuthRequired}
           />
         );
       case 'album':

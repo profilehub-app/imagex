@@ -210,9 +210,15 @@ async function catalogGet<T>(
       if (sessionGeneration !== startGen || isMusicCatalogCacheSafeModeLocked()) {
         throw new MusicCatalogApiError(403, 'music_unclassified_in_safe_mode');
       }
-      if (data.issues?.some((issue) =>
-        issue.retryable && (op === 'search' || op === 'playlist' || (op === 'home' && issue.section === 'editorial_remote'))
-      )) {
+      const skipCacheForArtist =
+        (op === 'artist' || op === 'artist_section') &&
+        (data.partial === true || Boolean(data.issues?.some((issue) => issue.retryable)));
+      if (
+        skipCacheForArtist ||
+        data.issues?.some((issue) =>
+          issue.retryable && (op === 'search' || op === 'playlist' || (op === 'home' && issue.section === 'editorial_remote'))
+        )
+      ) {
         return data;
       }
       if (data.freshness === 'fresh') {

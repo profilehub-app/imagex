@@ -1004,11 +1004,15 @@ class MusicCatalogEngine:
                 if self.cache.safety_generation != start_gen:
                     raise CatalogSafeModeError("music_unclassified_in_safe_mode")
 
-                # A transient discovery failure should not replace a usable snapshot.
-                if any(
+                # A transient discovery failure or incomplete artist response should not replace a usable snapshot.
+                skip_cache_for_discovery = any(
                     issue.retryable and (op in ("search", "playlist") or (op == "home" and issue.section == "editorial_remote"))
                     for issue in res.issues
-                ):
+                )
+                skip_cache_for_artist = op in ("artist", "artist_section") and (
+                    res.partial or any(issue.retryable for issue in res.issues)
+                )
+                if skip_cache_for_discovery or skip_cache_for_artist:
                     stale = self.cache.get_stale(key)
                     if isinstance(stale, Result):
                         return stale.model_copy(
