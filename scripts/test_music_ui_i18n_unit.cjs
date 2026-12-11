@@ -59,4 +59,32 @@ assert.deepStrictEqual(ptKeys, enKeys, 'pt-BR and en-US musicLab translation key
 const sidebarMatches = trSrc.match(/musicLab:\s*"Music Lab"/g) || [];
 assert.strictEqual(sidebarMatches.length, 2, 'sidebar.musicLab must exist in both pt-BR and en-US');
 
-console.log(`PASS: test_music_ui_i18n_unit.cjs (${expectedFiles.length} isolated components, ${ptKeys.length} bilingual keys verified)`);
+// 3. Verify PT-BR / EN-US key parity for remote playlist pagination & partial-save keys in musicHubTranslations.ts
+const musicHubTrPath = path.join(rootDir, 'frontend-mobile-preview', 'src', 'i18n', 'musicHubTranslations.ts');
+const musicHubTrSrc = fs.readFileSync(musicHubTrPath, 'utf8');
+const requiredRemotePlaylistKeys = [
+  'tracksLoadedOfTotal',
+  'tracksLoadedCount',
+  'playlistFilteredNotice',
+  'playlistWindowLimitNotice',
+  'playlistPartialNotice',
+  'preparingPlaybackQueue',
+  'loadMoreFailed',
+  'playlistReload',
+  'saveIncompleteTitle',
+  'saveIncompleteWindowBody',
+  'saveIncompleteRetryableBody',
+  'saveIncompleteCount',
+  'saveIncompleteCountOfTotal',
+  'savePartialAnyway',
+];
+for (const key of requiredRemotePlaylistKeys) {
+  const matches = musicHubTrSrc.match(new RegExp(`^\\s*${key}:\\s*'`, 'gm')) || [];
+  assert.strictEqual(
+    matches.length,
+    2,
+    `musicHubTranslations.ts must define '${key}' in both pt-BR and en-US (found ${matches.length})`,
+  );
+}
+
+console.log(`PASS: test_music_ui_i18n_unit.cjs (${expectedFiles.length} isolated components, ${ptKeys.length} bilingual keys + ${requiredRemotePlaylistKeys.length} remote playlist keys verified)`);

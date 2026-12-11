@@ -15,6 +15,7 @@ import unicodedata
 MIN_ARTIST_SIMILARITY = 0.85
 MIN_TITLE_SIMILARITY = 0.88
 MIN_ACCEPT_SCORE = 70
+MIN_PLAYLIST_ACCEPT_SCORE = 75
 
 _NEGATIVE_VIDEO_TYPES = frozenset({
     "MUSIC_VIDEO_TYPE_OMV",
@@ -48,6 +49,33 @@ _NEGATIVE_TERM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     for term in _NEGATIVE_TITLE_TERMS
 )
 
+_PLAYLIST_EXTRA_NEGATIVE_TERMS: tuple[str, ...] = (
+    "acoustic",
+    "unplugged",
+    "parody",
+    "nightcore",
+    "demo",
+)
+
+_PLAYLIST_NEGATIVE_TERM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = _NEGATIVE_TERM_PATTERNS + tuple(
+    (term, re.compile(rf"(?<!\w){re.escape(term)}(?!\w)"))
+    for term in _PLAYLIST_EXTRA_NEGATIVE_TERMS
+)
+
+_PLAYLIST_REQUIRED_EDITION_TERMS: tuple[str, ...] = (
+    "live",
+    "remix",
+    "acoustic",
+    "unplugged",
+    "instrumental",
+    "radio edit",
+)
+
+_PLAYLIST_REQUIRED_EDITION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (term, re.compile(rf"(?<!\w){re.escape(term)}(?!\w)"))
+    for term in _PLAYLIST_REQUIRED_EDITION_TERMS
+)
+
 _TOPIC_SUFFIX_RE = re.compile(r"\s*-\s*topic\s*$", re.IGNORECASE)
 _FEAT_PAREN_RE = re.compile(
     r"\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring)\s+[^)\]]+[\)\]]",
@@ -59,6 +87,28 @@ _FEAT_INLINE_RE = re.compile(
 )
 _OFFICIAL_AUDIO_NOISE_RE = re.compile(
     r"\s*[\(\[]\s*(?:official\s+audio|audio\s+only|audio|album\s+version)\s*[\)\]]\s*$",
+    re.IGNORECASE,
+)
+_OFFICIAL_VIDEO_WRAPPER_RE = re.compile(
+    r"\s*[\(\[]\s*(?:"
+    r"official\s+(?:(?:hd|4k|uhd)\s+)?(?:music\s+)?video"
+    r"|official\s+music\s+(?:hd|4k|uhd)\s+video"
+    r"|music\s+video"
+    r"|v[ií]deo\s+oficial"
+    r"|clipe\s+oficial"
+    r"|videoclipe\s+oficial"
+    r")\s*[\)\]]",
+    re.IGNORECASE,
+)
+_OFFICIAL_VIDEO_SUFFIX_RE = re.compile(
+    r"\s*[-–—|]\s*(?:"
+    r"official\s+(?:(?:hd|4k|uhd)\s+)?(?:music\s+)?video"
+    r"|official\s+music\s+(?:hd|4k|uhd)\s+video"
+    r"|music\s+video"
+    r"|v[ií]deo\s+oficial"
+    r"|clipe\s+oficial"
+    r"|videoclipe\s+oficial"
+    r")\s*$",
     re.IGNORECASE,
 )
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
@@ -95,6 +145,17 @@ def normalize_title_base(title: str) -> str:
         folded = _FEAT_PAREN_RE.sub("", folded).strip()
     folded = _FEAT_INLINE_RE.sub("", folded).strip()
     return _NON_ALNUM_RE.sub(" ", folded).strip()
+
+
+def clean_expected_music_video_title(title: str) -> str:
+    """Strip official video wrapper suffixes from an expected OMV title while preserving musical editions."""
+    raw = (title or "").strip()
+    if not raw:
+        return ""
+    cleaned = _OFFICIAL_VIDEO_WRAPPER_RE.sub("", raw).strip()
+    cleaned = _OFFICIAL_VIDEO_SUFFIX_RE.sub("", cleaned).strip()
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    return cleaned or raw
 
 
 def duration_tolerance_ms(expected_ms: int) -> int:
@@ -323,17 +384,262 @@ def select_best_album_track_candidate(
     return best
 
 
+def score_playlist_audio_candidate(
+    expected: ExpectedAlbumTrack,
+    candidate: AlbumTrackCandidate,
+    *,
+    source_is_omv: bool = False,
+) -> CandidateScoreResult:
+    """Validate hard rejects and compute deterministic 0-100 playlist audio score (min 75)."""
+    # 1. Hard reject: only official ATV audio tracks are eligible
+    vtype = (candidate.video_type or "").strip()
+    if vtype != "MUSIC_VIDEO_TYPE_ATV":
+        reason = f"rejected_video_type:{vtype}" if vtype in _NEGATIVE_VIDEO_TYPES else "non_atv_video_type"
+        return CandidateScoreResult(accepted=False, score=0, reject_reason=reason)
+
+    # 2. Hard reject: negative video/edition terms in candidate title absent in expected context
+    cleaned_expected_title = clean_expected_music_video_title(expected.title)
+    cand_title_full = normalize_text(candidate.title)
+    expected_context = " ".join(
+        part
+        for part in (
+            normalize_text(cleaned_expected_title),
+            normalize_text(expected.version_tag or ""),
+            normalize_text(expected.edition_label or ""),
+            normalize_text(expected.album_title or ""),
+        )
+        if part
+    )
+    for term, pattern in _PLAYLIST_NEGATIVE_TERM_PATTERNS:
+        if pattern.search(cand_title_full) and not pattern.search(expected_context):
+            return CandidateScoreResult(
+                accepted=False,
+                score=0,
+                reject_reason=f"negative_term:{term}",
+            )
+
+    expected_title_norm = normalize_text(cleaned_expected_title)
+    cand_edition_context = " ".join(
+        part
+        for part in (
+            cand_title_full,
+            normalize_text(candidate.version_tag or ""),
+        )
+        if part
+    )
+    for term, pattern in _PLAYLIST_REQUIRED_EDITION_PATTERNS:
+        if pattern.search(expected_title_norm) and not pattern.search(cand_edition_context):
+            return CandidateScoreResult(
+                accepted=False,
+                score=0,
+                reject_reason=f"missing_required_edition:{term}",
+            )
+
+    # 3. Hard reject: missing artist credits or artist similarity < 0.85
+    exp_artists_norm = [n for raw in expected.artists if (n := normalize_artist(raw))]
+    cand_artists_norm = [n for raw in candidate.artists if (n := normalize_artist(raw))]
+    if not exp_artists_norm or not cand_artists_norm:
+        return CandidateScoreResult(
+            accepted=False,
+            score=0,
+            reject_reason="artist_mismatch",
+            artist_similarity=0.0,
+        )
+    artist_sim = _best_artist_similarity(expected.artists, candidate.artists)
+    if artist_sim < MIN_ARTIST_SIMILARITY:
+        return CandidateScoreResult(
+            accepted=False,
+            score=0,
+            reject_reason="artist_mismatch",
+            artist_similarity=artist_sim,
+        )
+
+    # 4. Hard reject: base title similarity < 0.88
+    exp_title_base = normalize_title_base(cleaned_expected_title)
+    cand_title_base = normalize_title_base(candidate.title)
+    title_sim = _similarity(exp_title_base, cand_title_base)
+    if title_sim < MIN_TITLE_SIMILARITY:
+        return CandidateScoreResult(
+            accepted=False,
+            score=0,
+            reject_reason="title_mismatch",
+            title_similarity=title_sim,
+            artist_similarity=artist_sim,
+        )
+
+    # 5. Hard reject: duration guard
+    dur_delta: int | None = None
+    if (
+        expected.expected_duration_ms is not None
+        and expected.expected_duration_ms > 0
+        and candidate.duration_ms is not None
+        and candidate.duration_ms > 0
+    ):
+        dur_delta = abs(candidate.duration_ms - expected.expected_duration_ms)
+        if not source_is_omv:
+            tol_ms = duration_tolerance_ms(expected.expected_duration_ms)
+            if dur_delta > tol_ms:
+                return CandidateScoreResult(
+                    accepted=False,
+                    score=0,
+                    reject_reason="duration_mismatch",
+                    title_similarity=title_sim,
+                    artist_similarity=artist_sim,
+                )
+        else:
+            ratio = candidate.duration_ms / expected.expected_duration_ms
+            if ratio < 0.55 or ratio > 1.65:
+                return CandidateScoreResult(
+                    accepted=False,
+                    score=0,
+                    reject_reason="duration_mismatch",
+                    title_similarity=title_sim,
+                    artist_similarity=artist_sim,
+                )
+
+    # 6. Deterministic scoring (0-100, minimum 75)
+    score = 0
+    breakdown: list[str] = []
+
+    if title_sim >= 0.96:
+        score += 35
+        breakdown.append("title_sim_96:+35")
+    elif title_sim >= 0.90:
+        score += 25
+        breakdown.append("title_sim_90:+25")
+    else:
+        score += 15
+        breakdown.append("title_sim_88:+15")
+
+    if artist_sim >= 0.95:
+        score += 35
+        breakdown.append("artist_sim_95:+35")
+    elif artist_sim >= 0.90:
+        score += 25
+        breakdown.append("artist_sim_90:+25")
+    else:
+        score += 15
+        breakdown.append("artist_sim_85:+15")
+
+    exp_alb_id = (expected.album_id or "").strip()
+    cand_alb_id = (candidate.album_id or "").strip()
+    exp_alb_title = normalize_text(expected.album_title or "")
+    cand_alb_title = normalize_text(candidate.album_title or "")
+    if exp_alb_id and cand_alb_id and exp_alb_id == cand_alb_id:
+        score += 25
+        breakdown.append("album_id:+25")
+    elif exp_alb_title and cand_alb_title and exp_alb_title == cand_alb_title:
+        score += 15
+        breakdown.append("album_title:+15")
+    elif cand_alb_id:
+        score += 10
+        breakdown.append("has_album_id:+10")
+
+    if dur_delta is not None:
+        if dur_delta <= 5000:
+            score += 15
+            breakdown.append("duration_5s:+15")
+        elif source_is_omv and dur_delta <= 25000:
+            score += 10
+            breakdown.append("duration_omv_25s:+10")
+        elif source_is_omv and dur_delta <= 45000:
+            score += 5
+            breakdown.append("duration_omv_45s:+5")
+
+    exp_tag = normalize_text(expected.version_tag or expected.edition_label or "")
+    if exp_tag:
+        cand_tag_haystack = " ".join(
+            part
+            for part in (
+                normalize_text(candidate.version_tag or ""),
+                cand_title_full,
+                cand_alb_title,
+            )
+            if part
+        )
+        if exp_tag in cand_tag_haystack:
+            score += 10
+            breakdown.append("edition_or_version:+10")
+
+    if candidate.from_counterpart:
+        score += 15
+        breakdown.append("from_counterpart:+15")
+
+    final_score = min(100, score)
+    accepted = final_score >= MIN_PLAYLIST_ACCEPT_SCORE
+    return CandidateScoreResult(
+        accepted=accepted,
+        score=final_score,
+        reject_reason=None if accepted else "score_below_threshold",
+        title_similarity=title_sim,
+        artist_similarity=artist_sim,
+        breakdown=tuple(breakdown),
+    )
+
+
+def select_best_playlist_audio_candidate(
+    expected: ExpectedAlbumTrack,
+    candidates: Sequence[AlbumTrackCandidate],
+    *,
+    source_is_omv: bool = False,
+) -> tuple[AlbumTrackCandidate, CandidateScoreResult] | None:
+    """Return the highest-scoring accepted playlist audio candidate, or None if none pass."""
+    exp_alb_id = (expected.album_id or "").strip()
+    exp_alb_title = normalize_text(expected.album_title or "")
+    best: tuple[AlbumTrackCandidate, CandidateScoreResult] | None = None
+    best_key: tuple[int, int, int, int, float, float] | None = None
+
+    for cand in candidates:
+        res = score_playlist_audio_candidate(expected, cand, source_is_omv=source_is_omv)
+        if not res.accepted:
+            continue
+        cand_alb_id = (cand.album_id or "").strip()
+        cand_alb_title = normalize_text(cand.album_title or "")
+        exact_album_match = int(
+            (bool(exp_alb_id) and bool(cand_alb_id) and exp_alb_id == cand_alb_id)
+            or (bool(exp_alb_title) and bool(cand_alb_title) and exp_alb_title == cand_alb_title)
+        )
+        has_album_id = int(bool(cand_alb_id))
+        if (
+            expected.expected_duration_ms is not None
+            and expected.expected_duration_ms > 0
+            and cand.duration_ms is not None
+            and cand.duration_ms > 0
+        ):
+            dur_delta_or_large = abs(cand.duration_ms - expected.expected_duration_ms)
+        else:
+            dur_delta_or_large = 10**9
+
+        key = (
+            res.score,
+            exact_album_match,
+            has_album_id,
+            -dur_delta_or_large,
+            res.title_similarity,
+            res.artist_similarity,
+        )
+        if best_key is None or key > best_key:
+            best = (cand, res)
+            best_key = key
+
+    return best
+
+
 __all__ = [
     "AlbumTrackCandidate",
     "CandidateScoreResult",
     "ExpectedAlbumTrack",
     "MIN_ACCEPT_SCORE",
     "MIN_ARTIST_SIMILARITY",
+    "MIN_PLAYLIST_ACCEPT_SCORE",
     "MIN_TITLE_SIMILARITY",
+    "clean_expected_music_video_title",
     "duration_tolerance_ms",
     "normalize_artist",
     "normalize_text",
     "normalize_title_base",
     "score_album_track_candidate",
+    "score_playlist_audio_candidate",
     "select_best_album_track_candidate",
+    "select_best_playlist_audio_candidate",
 ]

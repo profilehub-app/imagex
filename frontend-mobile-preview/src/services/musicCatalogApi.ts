@@ -210,7 +210,7 @@ async function catalogGet<T>(
         throw new MusicCatalogApiError(403, 'music_unclassified_in_safe_mode');
       }
       if (data.issues?.some((issue) =>
-        issue.retryable && (op === 'search' || (op === 'home' && issue.section === 'editorial_remote'))
+        issue.retryable && (op === 'search' || op === 'playlist' || (op === 'home' && issue.section === 'editorial_remote'))
       )) {
         return data;
       }

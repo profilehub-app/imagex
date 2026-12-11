@@ -78,6 +78,7 @@ MAX_VALIDATION_DETAILS_PER_CALL = 8
 DEFAULT_RESPONSE_BUDGET_S = 12.0
 
 WINDOW_CAP_COLLECTION = 100
+WINDOW_CAP_PLAYLIST = 500
 WINDOW_CAP_SEARCH = 100
 WINDOW_CAP_RADIO = 50
 MAX_SHELVES_PER_PAGE = 12
@@ -470,6 +471,17 @@ class _CacheEntry:
 
 
 @dataclass
+class _ResumablePlaylistSnapshot:
+    session: Any
+    base_cache_key: str
+
+    def estimate_cache_bytes(self) -> int:
+        if hasattr(self.session, "estimate_cache_bytes") and callable(self.session.estimate_cache_bytes):
+            return max(1024, int(self.session.estimate_cache_bytes()))
+        return 8192
+
+
+@dataclass
 class _CursorRecord:
     token: str
     snapshot_key: str
@@ -525,6 +537,8 @@ class CatalogSnapshotCache:
         try:
             if hasattr(payload, "model_dump_json"):
                 return len(payload.model_dump_json().encode("utf-8"))
+            if hasattr(payload, "estimate_cache_bytes") and callable(payload.estimate_cache_bytes):
+                return max(1024, int(payload.estimate_cache_bytes()))
             return len(json.dumps(payload, default=str).encode("utf-8"))
         except Exception:
             return 1024
@@ -977,7 +991,7 @@ class MusicCatalogEngine:
 
                 # A transient discovery failure should not replace a usable snapshot.
                 if any(
-                    issue.retryable and (op == "search" or (op == "home" and issue.section == "editorial_remote"))
+                    issue.retryable and (op in ("search", "playlist") or (op == "home" and issue.section == "editorial_remote"))
                     for issue in res.issues
                 ):
                     stale = self.cache.get_stale(key)
@@ -1554,21 +1568,371 @@ class MusicCatalogEngine:
             fetcher=lambda: prov.song(ctx, song_id),
         )
 
+    @staticmethod
+    def _build_playlist_page_result(
+        *,
+        base_res: Result[PlaylistDetail],
+        items: list[Entry],
+        next_cur: str | None,
+        page_partial: bool,
+        page_issues: list[Issue],
+        origin_incomplete: bool,
+    ) -> Result[PlaylistDetail]:
+        merged_issues: list[Issue] = []
+        seen_keys: set[tuple[str, str, bool]] = set()
+        has_window_limit = False
+        for iss in list(base_res.issues) + list(page_issues):
+            if iss.code == "catalog_window_limit":
+                if has_window_limit:
+                    continue
+                has_window_limit = True
+                iss = Issue(section="playlist", code="catalog_window_limit", retryable=False)
+            key = (iss.section, iss.code, iss.retryable)
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            merged_issues.append(iss)
+
+        if origin_incomplete:
+            has_incomplete_marker = any(
+                i.code in ("catalog_window_limit", "catalog_validation_limit") or i.retryable
+                for i in merged_issues
+            )
+            if not has_incomplete_marker:
+                merged_issues.append(Issue(section="playlist", code="catalog_window_limit", retryable=False))
+
+        playlist_obj = (
+            base_res.data.playlist.model_copy(update={"track_count": None})
+            if origin_incomplete
+            else base_res.data.playlist
+        )
+        return Result[PlaylistDetail](
+            schema_version=1,
+            data=PlaylistDetail(
+                playlist=playlist_obj,
+                description=base_res.data.description,
+                entries=Page[Entry](items=items, next_cursor=next_cur),
+            ),
+            partial=base_res.partial or page_partial or origin_incomplete,
+            issues=merged_issues,
+            fetched_at=base_res.fetched_at,
+            freshness=base_res.freshness,
+        )
+
+    def _build_resumable_playlist_page_result(
+        self,
+        *,
+        session: Any,
+        offset: int,
+        limit: int,
+        snapshot_key: str,
+        base_cache_key: str,
+        plid: str,
+        scope: str,
+        params_h: str,
+        step_had_retryable_error: bool,
+        made_progress: bool,
+    ) -> Result[PlaylistDetail]:
+        has_pending = session.verified_up_to_index < len(session.raw_rows)
+        capped_accepted: list[Entry] = list(session.accepted_entries[:WINDOW_CAP_PLAYLIST])
+        hit_window_cap = len(session.accepted_entries) > WINDOW_CAP_PLAYLIST or (
+            session.origin_has_more and len(capped_accepted) >= WINDOW_CAP_PLAYLIST
+        )
+        page_items = capped_accepted[offset : offset + limit]
+        next_offset = offset + len(page_items)
+
+        can_advance_more = (next_offset < len(capped_accepted)) or (
+            has_pending and len(capped_accepted) < WINDOW_CAP_PLAYLIST
+        )
+        stalled_on_error = step_had_retryable_error and not made_progress and len(page_items) == 0
+
+        if can_advance_more and not stalled_on_error:
+            next_cursor: str | None = self.cache.issue_cursor(
+                snapshot_key=snapshot_key,
+                offset=next_offset,
+                op="playlist",
+                section=plid,
+                scope=scope,
+                params_hash=params_h,
+            )
+        else:
+            next_cursor = None
+
+        fetched_at = getattr(session, "fetched_at", None) or utc_rfc3339_now()
+
+        if has_pending and next_cursor is not None:
+            issues: list[Issue] = []
+            if session.legitimately_filtered_positions:
+                issues.append(Issue(section="playlist", code="catalog_mixed_collection_filtered", retryable=False))
+            if session.origin_window_limited:
+                issues.append(Issue(section="playlist", code="catalog_window_limit", retryable=False))
+            if step_had_retryable_error or session.browse_incomplete:
+                issues.append(Issue(section="playlist", code="catalog_validation_limit", retryable=True))
+            playlist_obj = session.playlist.model_copy(update={"track_count": None})
+            return Result[PlaylistDetail](
+                schema_version=1,
+                data=PlaylistDetail(
+                    playlist=playlist_obj,
+                    description=session.description,
+                    entries=Page[Entry](items=page_items, next_cursor=next_cursor),
+                ),
+                partial=bool(issues),
+                issues=issues,
+                fetched_at=fetched_at,
+                freshness="fresh",
+            )
+
+        # Finalized (all raw_rows verified, or window cap reached, or stalled on error)
+        effective_window_limited = bool(session.origin_window_limited or hit_window_cap)
+        effective_incomplete = bool(
+            session.browse_incomplete
+            or step_had_retryable_error
+            or (has_pending and next_cursor is None and not effective_window_limited)
+        )
+        final_issues: list[Issue] = []
+        if session.legitimately_filtered_positions:
+            final_issues.append(Issue(section="playlist", code="catalog_mixed_collection_filtered", retryable=False))
+        if effective_window_limited:
+            final_issues.append(Issue(section="playlist", code="catalog_window_limit", retryable=False))
+        if effective_incomplete:
+            final_issues.append(Issue(section="playlist", code="catalog_validation_limit", retryable=True))
+        if not capped_accepted and not effective_incomplete and not effective_window_limited and not has_pending:
+            final_issues.append(Issue(section="playlist", code="catalog_no_verified_music", retryable=False))
+
+        origin_has_more_effective = bool(session.origin_has_more or hit_window_cap)
+        if (
+            not origin_has_more_effective
+            and not effective_incomplete
+            and not effective_window_limited
+            and not has_pending
+            and len(session.legitimately_filtered_positions) == 0
+        ):
+            track_count: int | None = len(capped_accepted)
+        else:
+            track_count = None
+
+        final_partial = bool(final_issues) or effective_window_limited or origin_has_more_effective or effective_incomplete
+        playlist_obj = session.playlist.model_copy(update={"track_count": track_count})
+
+        # Populate base cache once verification completes cleanly without retryable issues
+        if not has_pending and not effective_incomplete and not any(i.retryable for i in final_issues):
+            finalized_res = Result[PlaylistDetail](
+                schema_version=1,
+                data=PlaylistDetail(
+                    playlist=playlist_obj,
+                    description=session.description,
+                    entries=Page[Entry](
+                        items=capped_accepted,
+                        next_cursor="__origin_has_more__" if origin_has_more_effective else None,
+                    ),
+                ),
+                partial=final_partial,
+                issues=list(final_issues),
+                fetched_at=fetched_at,
+                freshness="fresh",
+            )
+            self.cache.put_snapshot(base_cache_key, finalized_res, ttl_s=OP_TTL_SECONDS["playlist"])
+
+        return Result[PlaylistDetail](
+            schema_version=1,
+            data=PlaylistDetail(
+                playlist=playlist_obj,
+                description=session.description,
+                entries=Page[Entry](items=page_items, next_cursor=next_cursor),
+            ),
+            partial=final_partial,
+            issues=final_issues,
+            fetched_at=fetched_at,
+            freshness="fresh",
+        )
+
     async def playlist(self, provider_id: str, ctx: Ctx, id: str, page: PageSpec) -> Result[PlaylistDetail]:
         prov = self.registry.get(provider_id)
         self._assert_operation(prov.descriptor, "playlist")
         plid = validate_opaque_id(id)
-        return await self._execute_cached(
-            provider_id=prov.descriptor.provider,
+        pid = prov.descriptor.provider
+        p_hash = _params_hash(pid, ctx.locale, ctx.market, plid, page.limit)
+
+        if page.cursor:
+            self._assert_not_safe_mode()
+            rec = self.cache.resolve_cursor(
+                page.cursor,
+                op="playlist",
+                section=plid,
+                scope=ctx.scope,
+                params_hash=p_hash,
+            )
+            snap = self.cache.get_snapshot_for_cursor(rec.snapshot_key)
+            if snap is None:
+                raise CatalogCursorExpiredError("catalog_cursor_expired")
+            if isinstance(snap, _ResumablePlaylistSnapshot):
+                session = snap.session
+                target_count = min(WINDOW_CAP_PLAYLIST, rec.offset + page.limit)
+                step_err = False
+                made_progress = True
+                if len(session.accepted_entries) < target_count and session.verified_up_to_index < len(session.raw_rows):
+                    start_gen = self.cache.safety_generation
+                    self._check_provider_suspension(pid)
+                    async with session.lock:
+                        if len(session.accepted_entries) < target_count and session.verified_up_to_index < len(session.raw_rows):
+                            before_idx = session.verified_up_to_index
+                            slot = self._get_slot(pid, ctx.scope)
+                            async with slot:
+                                _, step_err = await prov.advance_playlist_session(  # type: ignore[attr-defined]
+                                    session,
+                                    ctx,
+                                    target_accepted_count=target_count,
+                                    max_validation_details=MAX_VALIDATION_DETAILS_PER_CALL,
+                                )
+                            made_progress = session.verified_up_to_index > before_idx
+                    self._assert_not_safe_mode()
+                    if self.cache.safety_generation != start_gen:
+                        raise CatalogSafeModeError("music_unclassified_in_safe_mode")
+                return self._build_resumable_playlist_page_result(
+                    session=session,
+                    offset=rec.offset,
+                    limit=page.limit,
+                    snapshot_key=rec.snapshot_key,
+                    base_cache_key=snap.base_cache_key,
+                    plid=plid,
+                    scope=ctx.scope,
+                    params_h=p_hash,
+                    step_had_retryable_error=step_err,
+                    made_progress=made_progress,
+                )
+
+            base_entries, origin_more, base_res = snap
+            items, next_cur, partial, issues = self._paginate_window(
+                full_items=base_entries,
+                origin_has_more=origin_more,
+                window_cap=WINDOW_CAP_PLAYLIST,
+                offset=rec.offset,
+                limit=page.limit,
+                snapshot_key=rec.snapshot_key,
+                op="playlist",
+                section=plid,
+                scope=ctx.scope,
+                params_h=p_hash,
+            )
+            return self._build_playlist_page_result(
+                base_res=base_res,
+                items=items,
+                next_cur=next_cur,
+                page_partial=partial,
+                page_issues=issues,
+                origin_incomplete=origin_more or len(base_entries) > WINDOW_CAP_PLAYLIST,
+            )
+
+        base_cache_key = _cache_key(
+            provider=pid,
+            scope=ctx.scope,
+            locale=ctx.locale,
+            market=ctx.market,
+            op="playlist",
+            entity_or_query=plid,
+            filter_name="playlists",
+            limit=WINDOW_CAP_PLAYLIST,
+        )
+        supports_resumable = callable(getattr(prov, "open_playlist_session", None)) and callable(
+            getattr(prov, "advance_playlist_session", None)
+        )
+        if supports_resumable:
+            self._assert_not_safe_mode()
+            cached = self.cache.get_fresh(base_cache_key)
+            if cached is None:
+                neg_err = self.cache.get_negative(base_cache_key)
+                if neg_err is not None:
+                    raise neg_err
+                self._check_provider_suspension(pid)
+                start_gen = self.cache.safety_generation
+                slot = self._get_slot(pid, ctx.scope)
+                async with slot:
+                    session = await prov.open_playlist_session(ctx, plid, window_cap=WINDOW_CAP_PLAYLIST)  # type: ignore[attr-defined]
+                    if session is not None:
+                        before_idx = session.verified_up_to_index
+                        _, step_err = await prov.advance_playlist_session(  # type: ignore[attr-defined]
+                            session,
+                            ctx,
+                            target_accepted_count=min(WINDOW_CAP_PLAYLIST, page.limit),
+                            max_validation_details=MAX_VALIDATION_DETAILS_PER_CALL,
+                        )
+                        made_progress = session.verified_up_to_index > before_idx
+                self._assert_not_safe_mode()
+                if self.cache.safety_generation != start_gen:
+                    raise CatalogSafeModeError("music_unclassified_in_safe_mode")
+                if session is not None:
+                    has_pending = session.verified_up_to_index < len(session.raw_rows)
+                    snap_key = f"win|playlist|{pid}|{ctx.scope}|{plid}|{p_hash}"
+                    if has_pending or len(session.accepted_entries) > page.limit or session.origin_has_more:
+                        self.cache.put_snapshot(
+                            snap_key,
+                            _ResumablePlaylistSnapshot(session=session, base_cache_key=base_cache_key),
+                            ttl_s=OP_TTL_SECONDS["playlist"],
+                        )
+                    return self._build_resumable_playlist_page_result(
+                        session=session,
+                        offset=0,
+                        limit=page.limit,
+                        snapshot_key=snap_key,
+                        base_cache_key=base_cache_key,
+                        plid=plid,
+                        scope=ctx.scope,
+                        params_h=p_hash,
+                        step_had_retryable_error=step_err,
+                        made_progress=made_progress,
+                    )
+
+        def _fetch_playlist() -> Awaitable[Result[PlaylistDetail]]:
+            pl_params = inspect.signature(prov.playlist).parameters
+            kwargs: dict[str, Any] = {}
+            if "window_cap" in pl_params:
+                kwargs["window_cap"] = WINDOW_CAP_PLAYLIST
+            if supports_resumable and "skip_innertube" in pl_params:
+                kwargs["skip_innertube"] = True
+            return prov.playlist(ctx, plid, PageSpec(limit=50, cursor=None), **kwargs)  # type: ignore[call-arg]
+
+        res = await self._execute_cached(
+            provider_id=pid,
             ctx=ctx,
             op="playlist",
             entity_or_query=plid,
             filter_name="playlists",
-            limit=page.limit,
-            cursor=page.cursor,
+            limit=WINDOW_CAP_PLAYLIST,
+            cursor=None,
             section="playlist",
-            fetcher=lambda: prov.playlist(ctx, plid, page),
+            fetcher=_fetch_playlist,
         )
+
+        all_entries = list(res.data.entries.items)
+        origin_more = res.data.entries.next_cursor is not None
+        if len(all_entries) > page.limit or len(all_entries) > WINDOW_CAP_PLAYLIST or origin_more:
+            snap_key = f"win|playlist|{pid}|{ctx.scope}|{plid}|{p_hash}"
+            self.cache.put_snapshot(
+                snap_key,
+                (all_entries, origin_more, res),
+                ttl_s=OP_TTL_SECONDS["playlist"],
+            )
+            items, next_cur, partial, issues = self._paginate_window(
+                full_items=all_entries,
+                origin_has_more=origin_more,
+                window_cap=WINDOW_CAP_PLAYLIST,
+                offset=0,
+                limit=page.limit,
+                snapshot_key=snap_key,
+                op="playlist",
+                section=plid,
+                scope=ctx.scope,
+                params_h=p_hash,
+            )
+            return self._build_playlist_page_result(
+                base_res=res,
+                items=items,
+                next_cur=next_cur,
+                page_partial=partial,
+                page_issues=issues,
+                origin_incomplete=origin_more or len(all_entries) > WINDOW_CAP_PLAYLIST,
+            )
+        return res
 
     async def radio(self, provider_id: str, ctx: Ctx, song_id: str, page: PageSpec) -> Result[Radio]:
         prov = self.registry.get(provider_id)
@@ -1739,6 +2103,7 @@ __all__ = [
     "TrackEvidence",
     "ValidationBudget",
     "WINDOW_CAP_COLLECTION",
+    "WINDOW_CAP_PLAYLIST",
     "WINDOW_CAP_RADIO",
     "WINDOW_CAP_SEARCH",
     "classify_collection",

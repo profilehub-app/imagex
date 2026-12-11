@@ -68,6 +68,8 @@ from ..music_catalog_models import (
 from ..music_library import MusicLibrary
 from .youtube import PlaylistLinkError, YouTubePreviewError, public_playlist_preview
 from .ytmusic_innertube import (
+    InnertubePlaylistSession,
+    advance_innertube_playlist_session,
     fetch_innertube_album,
     fetch_innertube_artist,
     fetch_innertube_charts,
@@ -79,6 +81,7 @@ from .ytmusic_innertube import (
     fetch_innertube_radio,
     fetch_innertube_search,
     fetch_innertube_song,
+    open_innertube_playlist_session,
 )
 
 PROVIDER_ID = "youtube_music"
@@ -1027,7 +1030,55 @@ class YoutubeMusicCatalogProvider:
             )
         )
 
-    async def playlist(self, ctx: Ctx, id: str, page: PageSpec) -> Result[PlaylistDetail]:
+    async def open_playlist_session(
+        self,
+        ctx: Ctx,
+        id: str,
+        *,
+        window_cap: int = 500,
+    ) -> InnertubePlaylistSession | None:
+        if self._custom_playlist_preview or not self._live_remote_enabled():
+            return None
+        lib = self._library_factory()
+        cat = await run_in_threadpool(lib.catalogue)
+        for pl in cat.get("playlists") or []:
+            if str(pl["id"]) == id:
+                return None
+        try:
+            return await open_innertube_playlist_session(
+                ctx,
+                id,
+                self._register_art_obj,
+                self._remember_artist,
+                max_items=window_cap,
+            )
+        except Exception:
+            return None
+
+    async def advance_playlist_session(
+        self,
+        session: InnertubePlaylistSession,
+        ctx: Ctx,
+        *,
+        target_accepted_count: int,
+        max_validation_details: int = 8,
+    ) -> tuple[bool, bool]:
+        return await advance_innertube_playlist_session(
+            session,
+            ctx,
+            target_accepted_count=target_accepted_count,
+            max_validation_details=max_validation_details,
+        )
+
+    async def playlist(
+        self,
+        ctx: Ctx,
+        id: str,
+        page: PageSpec,
+        *,
+        window_cap: int | None = None,
+        skip_innertube: bool = False,
+    ) -> Result[PlaylistDetail]:
         # 1. Check local SQLite playlists first
         lib = self._library_factory()
         cat = await run_in_threadpool(lib.catalogue)
@@ -1048,6 +1099,12 @@ class YoutubeMusicCatalogProvider:
                             song=self._local_track_to_song(tr),
                         )
                     )
+                if window_cap is not None:
+                    local_items = entries[:window_cap]
+                    local_next = "__origin_has_more__" if len(entries) > window_cap else None
+                else:
+                    local_items = entries[: page.limit]
+                    local_next = None
                 return Result[PlaylistDetail](
                     data=PlaylistDetail(
                         playlist=Playlist(
@@ -1057,16 +1114,27 @@ class YoutubeMusicCatalogProvider:
                             track_count=len(entries),
                         ),
                         description=None,
-                        entries=Page[Entry](items=entries[: page.limit], next_cursor=None),
+                        entries=Page[Entry](items=local_items, next_cursor=local_next),
                     )
                 )
 
         # 2. Live YouTube Music InnerTube playlist browse (unless custom preview injected by tests)
-        if not self._custom_playlist_preview and self._live_remote_enabled():
+        if not skip_innertube and not self._custom_playlist_preview and self._live_remote_enabled():
             try:
-                remote_pl = await fetch_innertube_playlist(
-                    ctx, id, page.limit, self._register_art_obj, self._remember_artist
-                )
+                if window_cap is not None:
+                    remote_pl = await fetch_innertube_playlist(
+                        ctx,
+                        id,
+                        page.limit,
+                        self._register_art_obj,
+                        self._remember_artist,
+                        max_items=window_cap,
+                        truncate_to_limit=False,
+                    )
+                else:
+                    remote_pl = await fetch_innertube_playlist(
+                        ctx, id, page.limit, self._register_art_obj, self._remember_artist
+                    )
                 if remote_pl is not None:
                     pl_detail, pl_issues, pl_partial = remote_pl
                     return Result[PlaylistDetail](
@@ -1141,6 +1209,20 @@ class YoutubeMusicCatalogProvider:
             stable_eid = eid or derive_playlist_entry_id(pl_ref, pos, resolved_id)
             out_entries.append(Entry(entry_id=stable_eid, position=pos, song=song))
 
+        fb_issues = list(classification.issues)
+        fb_window_limited = False
+        if window_cap is not None:
+            fb_items = out_entries[:window_cap]
+            fb_window_limited = len(out_entries) > window_cap
+            fb_next = "__origin_has_more__" if fb_window_limited else None
+        else:
+            fb_items = out_entries[: page.limit]
+            fb_next = None
+
+        if fb_window_limited and not any(i.code == "catalog_window_limit" for i in fb_issues):
+            fb_issues.append(Issue(section="playlist", code="catalog_window_limit", retryable=False))
+
+        fb_track_count = None if fb_window_limited else classification.track_count_known
         return Result[PlaylistDetail](
             data=PlaylistDetail(
                 playlist=Playlist(
@@ -1148,13 +1230,13 @@ class YoutubeMusicCatalogProvider:
                     title=str(preview.get("title") or id),
                     art=None,
                     owner_name=None,
-                    track_count=classification.track_count_known,
+                    track_count=fb_track_count,
                 ),
                 description=None,
-                entries=Page[Entry](items=out_entries[: page.limit], next_cursor=None),
+                entries=Page[Entry](items=fb_items, next_cursor=fb_next),
             ),
-            partial=bool(classification.issues) or not bool(preview.get("complete", True)),
-            issues=classification.issues,
+            partial=bool(fb_issues) or fb_window_limited or not bool(preview.get("complete", True)),
+            issues=fb_issues,
         )
 
     async def song(self, ctx: Ctx, song_id: str) -> Result[Song]:

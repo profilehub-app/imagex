@@ -640,3 +640,1791 @@ def test_album_refresh_bypasses_cache_and_sqlite_and_strips_prefix(tmp_path: Pat
         assert calls == ["MPREb_invincible", "MPREb_invincible"]
 
     asyncio.run(_run())
+
+
+def _make_playlist_row(
+    video_id: str,
+    title: str,
+    artist: str,
+    *,
+    video_type: str | None = "MUSIC_VIDEO_TYPE_ATV",
+    duration_text: str = "3:10",
+    set_video_id: str | None = None,
+    playlist_id: str | None = "RDCLAK5uy_relax_test",
+    vtype_in_col0_only: bool = False,
+) -> dict:
+    overlay_we: dict = {"videoId": video_id}
+    if playlist_id:
+        overlay_we["playlistId"] = playlist_id
+    if video_type and not vtype_in_col0_only:
+        overlay_we["watchEndpointMusicSupportedConfigs"] = {
+            "watchEndpointMusicConfig": {"musicVideoType": video_type}
+        }
+    col0_run: dict = {"text": title}
+    if vtype_in_col0_only and video_type:
+        col0_run["navigationEndpoint"] = {
+            "watchEndpoint": {
+                "videoId": video_id,
+                "watchEndpointMusicSupportedConfigs": {
+                    "watchEndpointMusicConfig": {"musicVideoType": video_type}
+                },
+            }
+        }
+    rend: dict = {
+        "overlay": {
+            "musicItemThumbnailOverlayRenderer": {
+                "content": {
+                    "musicPlayButtonRenderer": {
+                        "playNavigationEndpoint": {"watchEndpoint": overlay_we}
+                    }
+                }
+            }
+        },
+        "flexColumns": [
+            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [col0_run]}}},
+            {
+                "musicResponsiveListItemFlexColumnRenderer": {
+                    "text": {
+                        "runs": [
+                            {
+                                "text": artist,
+                                "navigationEndpoint": {
+                                    "browseEndpoint": {
+                                        "browseId": f"UC{artist.replace(' ', '')[:10]}",
+                                        "browseEndpointContextSupportedConfigs": {
+                                            "browseEndpointContextMusicConfig": {
+                                                "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                                            }
+                                        },
+                                    }
+                                },
+                            }
+                        ]
+                    }
+                }
+            },
+        ],
+        "fixedColumns": [
+            {"musicResponsiveListItemFixedColumnRenderer": {"text": {"runs": [{"text": duration_text}]}}}
+        ],
+    }
+    if set_video_id:
+        rend["playlistItemData"] = {"videoId": video_id, "playlistSetVideoId": set_video_id}
+    return {"musicResponsiveListItemRenderer": rend}
+
+
+def _make_panel_renderer(
+    video_id: str,
+    title: str,
+    artist: str,
+    video_type: str,
+    duration_text: str = "3:25",
+    album_id: str | None = None,
+) -> dict:
+    runs: list[dict] = [
+        {
+            "text": artist,
+            "navigationEndpoint": {
+                "browseEndpoint": {
+                    "browseId": f"UC{artist.replace(' ', '')[:10]}",
+                    "browseEndpointContextSupportedConfigs": {
+                        "browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ARTIST"}
+                    },
+                }
+            },
+        }
+    ]
+    if album_id:
+        runs.append({"text": " • "})
+        runs.append(
+            {
+                "text": "Album Title",
+                "navigationEndpoint": {
+                    "browseEndpoint": {
+                        "browseId": album_id,
+                        "browseEndpointContextSupportedConfigs": {
+                            "browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ALBUM"}
+                        },
+                    }
+                },
+            }
+        )
+    return {
+        "playlistPanelVideoRenderer": {
+            "videoId": video_id,
+            "title": {"runs": [{"text": title}]},
+            "longBylineText": {"runs": runs},
+            "lengthText": {"runs": [{"text": duration_text}]},
+            "navigationEndpoint": {
+                "watchEndpoint": {
+                    "videoId": video_id,
+                    "watchEndpointMusicSupportedConfigs": {
+                        "watchEndpointMusicConfig": {"musicVideoType": video_type}
+                    },
+                }
+            },
+        }
+    }
+
+
+def _wrap_next_panel(contents: list[dict]) -> dict:
+    return {
+        "contents": {
+            "singleColumnMusicWatchNextResultsRenderer": {
+                "tabbedRenderer": {
+                    "watchNextTabbedResultsRenderer": {
+                        "tabs": [
+                            {
+                                "tabRenderer": {
+                                    "content": {
+                                        "musicQueueRenderer": {
+                                            "content": {
+                                                "playlistPanelRenderer": {"contents": contents}
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    }
+
+
+def test_fetch_innertube_playlist_editorial_mix_counterpart_and_duplicates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Build 98 raw playlist rows:
+    # - 88 standard ATV tracks (pos 1..88)
+    # - pos 89: OMV with ATV in counterpart (resolved via /next batch)
+    # - pos 90: OMV with ATV in primaryRenderer (bidirectional pairing via /next batch)
+    # - pos 91: vtype=None in overlay, ATV in col0_runs[0] (no short-circuit)
+    # - pos 92: vtype=None in browse, confirmed ATV via /next batch
+    # - pos 93: legitimate duplicate of pos 1 with distinct playlistSetVideoId
+    # - pos 94: UGC (omitted)
+    # - pos 95: PODCAST_EPISODE (omitted)
+    # - pos 96: SHORT (omitted)
+    # - pos 97: LIVE (omitted)
+    # - pos 98: OMV without ATV counterpart (omitted)
+    raw_rows: list[dict] = []
+    for i in range(1, 89):
+        vid = f"AtvTrk{i:05d}"
+        raw_rows.append(_make_playlist_row(vid, f"Track {i}", f"Artist {i}", set_video_id=f"set_{i}"))
+
+    raw_rows.append(
+        _make_playlist_row(
+            "OmvFwd00089",
+            "OMV Forward",
+            "Artist 89",
+            video_type="MUSIC_VIDEO_TYPE_OMV",
+            duration_text="4:15",
+            set_video_id="set_89",
+        )
+    )
+    raw_rows.append(
+        _make_playlist_row(
+            "OmvRev00090",
+            "OMV Reverse",
+            "Artist 90",
+            video_type="MUSIC_VIDEO_TYPE_OMV",
+            duration_text="4:30",
+            set_video_id="set_90",
+        )
+    )
+    raw_rows.append(
+        _make_playlist_row(
+            "Col0Atv0091",
+            "Col0 ATV",
+            "Artist 91",
+            video_type="MUSIC_VIDEO_TYPE_ATV",
+            vtype_in_col0_only=True,
+            set_video_id="set_91",
+        )
+    )
+    raw_rows.append(
+        _make_playlist_row(
+            "NextAtv0092",
+            "Next Confirmed ATV",
+            "Artist 92",
+            video_type=None,
+            set_video_id="set_92",
+        )
+    )
+    # Duplicate of pos 1 with different playlistSetVideoId
+    raw_rows.append(_make_playlist_row("AtvTrk00001", "Track 1", "Artist 1", set_video_id="set_93_dup"))
+    # Negatives
+    raw_rows.append(_make_playlist_row("UgcVid00094", "UGC Clip", "User 94", video_type="MUSIC_VIDEO_TYPE_UGC"))
+    raw_rows.append(_make_playlist_row("PodEp000095", "Podcast Ep", "Host 95", video_type="MUSIC_VIDEO_TYPE_PODCAST_EPISODE"))
+    raw_rows.append(_make_playlist_row("ShortV00096", "Short Clip", "User 96", video_type="MUSIC_VIDEO_TYPE_SHORT"))
+    raw_rows.append(_make_playlist_row("LiveVd00097", "Live Video", "Band 97", video_type="MUSIC_VIDEO_TYPE_LIVE"))
+    raw_rows.append(_make_playlist_row("OmvNoCp0098", "OMV Unmatched", "Artist 98", video_type="MUSIC_VIDEO_TYPE_OMV"))
+    assert len(raw_rows) == 98
+
+    next_calls: list[dict] = []
+
+    async def fake_post(endpoint: str, body: dict, _ctx: Ctx, **_kwargs):
+        if endpoint == "browse":
+            assert body == {"browseId": "VLRDCLAK5uy_relax_test"}
+            return {
+                "contents": {
+                    "twoColumnBrowseResultsRenderer": {
+                        "tabs": [
+                            {
+                                "tabRenderer": {
+                                    "content": {
+                                        "sectionListRenderer": {
+                                            "contents": [
+                                                {
+                                                    "musicResponsiveHeaderRenderer": {
+                                                        "title": {"runs": [{"text": "Relax FM Test"}]},
+                                                        "straplineTextOne": {"runs": [{"text": "YouTube Music"}]},
+                                                    }
+                                                }
+                                            ]
+                                        }
+                                    }
+                                }
+                            }
+                        ],
+                        "secondaryContents": {
+                            "sectionListRenderer": {
+                                "contents": [{"musicPlaylistShelfRenderer": {"contents": raw_rows}}]
+                            }
+                        },
+                    }
+                }
+            }
+        if endpoint == "next":
+            next_calls.append(dict(body))
+            assert body.get("enablePersistentPlaylistPanel") is True
+            assert body.get("isAudioOnly") is True
+            if str(body.get("playlistId") or "").startswith("RDCLAK"):
+                assert not str(body["playlistId"]).startswith("VL")
+                return _wrap_next_panel(
+                    [
+                        # Forward wrapper: OMV primary, ATV counterpart
+                        {
+                            "playlistPanelVideoWrapperRenderer": {
+                                "primaryRenderer": _make_panel_renderer(
+                                    "OmvFwd00089", "OMV Forward", "Artist 89", "MUSIC_VIDEO_TYPE_OMV", "4:15"
+                                ),
+                                "counterpart": [
+                                    {
+                                        "counterpartRenderer": _make_panel_renderer(
+                                            "AtvFwd00089",
+                                            "OMV Forward",
+                                            "Artist 89",
+                                            "MUSIC_VIDEO_TYPE_ATV",
+                                            "3:33",
+                                            album_id="MPREb_alb89",
+                                        )
+                                    }
+                                ],
+                            }
+                        },
+                        # Reverse wrapper: ATV primary, OMV counterpart
+                        {
+                            "playlistPanelVideoWrapperRenderer": {
+                                "primaryRenderer": _make_panel_renderer(
+                                    "AtvRev00090",
+                                    "OMV Reverse",
+                                    "Artist 90",
+                                    "MUSIC_VIDEO_TYPE_ATV",
+                                    "3:44",
+                                    album_id="MPREb_alb90",
+                                ),
+                                "counterpart": [
+                                    {
+                                        "counterpartRenderer": _make_panel_renderer(
+                                            "OmvRev00090", "OMV Reverse", "Artist 90", "MUSIC_VIDEO_TYPE_OMV", "4:30"
+                                        )
+                                    }
+                                ],
+                            }
+                        },
+                        # Direct ATV confirmation for pos 92
+                        _make_panel_renderer("NextAtv0092", "Next Confirmed ATV", "Artist 92", "MUSIC_VIDEO_TYPE_ATV", "3:12"),
+                    ]
+                )
+            # Per-video fallback for OmvNoCp0098: returns only OMV, no ATV counterpart
+            return _wrap_next_panel(
+                [_make_panel_renderer("OmvNoCp0098", "OMV Unmatched", "Artist 98", "MUSIC_VIDEO_TYPE_OMV", "4:00")]
+            )
+        if endpoint == "search":
+            return {}
+        raise AssertionError(f"Unexpected endpoint {endpoint}")
+
+    monkeypatch.setattr(ytmusic_innertube, "_innertube_post", fake_post)
+
+    result = asyncio.run(
+        ytmusic_innertube.fetch_innertube_playlist(
+            Ctx(locale="pt-BR", market="BR"),
+            "RDCLAK5uy_relax_test",
+            20,
+            lambda *_a: None,
+            max_items=500,
+            truncate_to_limit=False,
+        )
+    )
+    assert result is not None
+    detail, issues, partial = result
+    assert partial is True
+    assert any(i.code == "catalog_mixed_collection_filtered" for i in issues)
+
+    entries = detail.entries.items
+    # 93 playable + 1 unavailable official OMV at pos 98; 4 non-music negatives (94..97) omitted
+    assert len(entries) == 94
+    assert [e.position for e in entries] == [*range(1, 94), 98]
+
+    by_pos = {e.position: e for e in entries}
+    # Forward OMV -> ATV
+    assert by_pos[89].song.ref.id == "AtvFwd00089"
+    assert by_pos[89].song.duration_ms == 213_000
+    assert by_pos[89].song.album is not None and by_pos[89].song.album.id == "MPREb_alb89"
+    assert by_pos[89].song.can_stream is True
+    assert by_pos[89].song.can_save_offline is True
+
+    # Reverse OMV -> ATV
+    assert by_pos[90].song.ref.id == "AtvRev00090"
+    assert by_pos[90].song.duration_ms == 224_000
+    assert by_pos[90].song.album is not None and by_pos[90].song.album.id == "MPREb_alb90"
+
+    # col0 fallback & /next confirmation
+    assert by_pos[91].song.ref.id == "Col0Atv0091"
+    assert by_pos[92].song.ref.id == "NextAtv0092"
+
+    # Duplicate preserved with distinct entry_id
+    assert by_pos[1].song.ref.id == "AtvTrk00001"
+    assert by_pos[93].song.ref.id == "AtvTrk00001"
+    assert by_pos[1].entry_id == "set_1"
+    assert by_pos[93].entry_id == "set_93_dup"
+
+    # Unresolvable OMV at pos 98 preserved as unavailable music entry (never streams OMV ID)
+    assert by_pos[98].song.available is False
+    assert by_pos[98].song.can_stream is False
+    assert by_pos[98].song.can_save_offline is False
+    assert by_pos[98].song.unavailable_reason == "album_audio_unavailable_only_music_video"
+    assert by_pos[98].song.ref.id.startswith("unavail_")
+
+    # Negatives omitted and OMV ID never leaked
+    returned_ids = {e.song.ref.id for e in entries}
+    assert returned_ids.isdisjoint({"UgcVid00094", "PodEp000095", "ShortV00096", "LiveVd00097", "OmvNoCp0098"})
+    # Batch /next called once + 1 per-video fallback for unmatched OMV
+    assert len(next_calls) == 2
+
+
+def test_fetch_innertube_playlist_multipage_continuations_and_import_compat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    browse_bodies: list[dict] = []
+
+    def _cont_item(tok: str) -> dict:
+        return {
+            "continuationItemRenderer": {
+                "continuationEndpoint": {"continuationCommand": {"token": tok}}
+            }
+        }
+
+    page1_rows = [_make_playlist_row(f"Pg1Trk{i:05d}", f"Song {i}", "Artist A") for i in range(1, 51)]
+    page2_rows = [_make_playlist_row(f"Pg2Trk{i:05d}", f"Song {i}", "Artist B") for i in range(51, 101)]
+    page3_rows = [_make_playlist_row(f"Pg3Trk{i:05d}", f"Song {i}", "Artist C") for i in range(101, 116)]
+
+    async def fake_post(endpoint: str, body: dict, _ctx: Ctx, **_kwargs):
+        assert endpoint == "browse"
+        browse_bodies.append(dict(body))
+        if "browseId" in body:
+            return {
+                "header": {"musicDetailHeaderRenderer": {"title": {"runs": [{"text": "Big Editorial Playlist"}]}}},
+                "contents": {
+                    "twoColumnBrowseResultsRenderer": {
+                        "secondaryContents": {
+                            "sectionListRenderer": {
+                                "contents": [
+                                    {
+                                        "musicPlaylistShelfRenderer": {
+                                            "contents": [*page1_rows, _cont_item("tok_page_2")]
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                },
+            }
+        if body == {"continuation": "tok_page_2"}:
+            return {
+                "onResponseReceivedActions": [
+                    {
+                        "appendContinuationItemsAction": {
+                            "continuationItems": [*page2_rows, _cont_item("tok_page_3")]
+                        }
+                    }
+                ]
+            }
+        if body == {"continuation": "tok_page_3"}:
+            return {
+                "continuationContents": {
+                    "musicPlaylistShelfContinuation": {"contents": page3_rows}
+                }
+            }
+        raise AssertionError(f"Unexpected body: {body}")
+
+    monkeypatch.setattr(ytmusic_innertube, "_innertube_post", fake_post)
+
+    # 1. Full window mode (engine)
+    res_full = asyncio.run(
+        ytmusic_innertube.fetch_innertube_playlist(
+            Ctx(locale="pt-BR", market="BR"),
+            "RDCLAK5uy_big_pl",
+            20,
+            lambda *_a: None,
+            max_items=500,
+            truncate_to_limit=False,
+        )
+    )
+    assert res_full is not None
+    detail_full, issues_full, partial_full = res_full
+    assert issues_full == []
+    assert partial_full is False
+    assert len(detail_full.entries.items) == 115
+    assert [e.position for e in detail_full.entries.items] == list(range(1, 116))
+    assert detail_full.entries.next_cursor is None
+    # Continuation calls MUST NOT include browseId
+    assert browse_bodies[1] == {"continuation": "tok_page_2"}
+    assert browse_bodies[2] == {"continuation": "tok_page_3"}
+
+    # 2. Legacy 3-tuple mode (music_import_service.py compatibility: truncate_to_limit=True default)
+    res_legacy = asyncio.run(
+        ytmusic_innertube.fetch_innertube_playlist(
+            Ctx(locale="pt-BR", market="BR"),
+            "RDCLAK5uy_big_pl",
+            100,
+            lambda *_a: None,
+        )
+    )
+    assert res_legacy is not None
+    pl_detail, pl_issues, pl_partial = res_legacy
+    assert len(pl_detail.entries.items) == 100
+    assert pl_detail.entries.next_cursor is None
+    assert pl_issues == []
+    assert pl_partial is False
+
+
+def test_fetch_innertube_playlist_validation_budget_exhaustion_marks_retryable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw_rows = [
+        _make_playlist_row("AtvGood0001", "Good Song", "Artist Good", video_type="MUSIC_VIDEO_TYPE_ATV", playlist_id=None)
+    ]
+    for i in range(1, 11):
+        raw_rows.append(
+            _make_playlist_row(
+                f"OmvNeed{i:04d}", f"OMV {i}", f"Artist {i}", video_type="MUSIC_VIDEO_TYPE_OMV", playlist_id=None
+            )
+        )
+    per_video_calls: list[str] = []
+
+    async def fake_post(endpoint: str, body: dict, _ctx: Ctx, **_kwargs):
+        if endpoint == "browse":
+            return {
+                "header": {"musicDetailHeaderRenderer": {"title": {"runs": [{"text": "Budget Test"}]}}},
+                "contents": {
+                    "twoColumnBrowseResultsRenderer": {
+                        "secondaryContents": {
+                            "sectionListRenderer": {
+                                "contents": [{"musicPlaylistShelfRenderer": {"contents": raw_rows}}]
+                            }
+                        }
+                    }
+                },
+            }
+        if endpoint == "next":
+            assert body.get("enablePersistentPlaylistPanel") is True
+            assert body.get("isAudioOnly") is True
+            if str(body.get("playlistId") or "") == "RDCLAK5uy_budget_test":
+                return _wrap_next_panel([])
+            assert str(body.get("playlistId") or "").startswith("RDAMVM")
+            per_video_calls.append(str(body.get("videoId")))
+            return _wrap_next_panel([])
+        if endpoint == "search":
+            return {}
+        raise AssertionError(f"Unexpected endpoint {endpoint}")
+
+    monkeypatch.setattr(ytmusic_innertube, "_innertube_post", fake_post)
+
+    res = asyncio.run(
+        ytmusic_innertube.fetch_innertube_playlist(
+            Ctx(locale="pt-BR", market="BR"),
+            "RDCLAK5uy_budget_test",
+            50,
+            lambda *_a: None,
+            max_items=500,
+            truncate_to_limit=False,
+        )
+    )
+    assert res is not None
+    detail, issues, partial = res
+    assert len(per_video_calls) == 8
+    assert partial is True
+    assert any(i.code == "catalog_validation_limit" and i.retryable is True for i in issues)
+    # 1 playable ATV + 8 budget-verified unresolvable OMVs preserved as unavailable; 2 remain pending
+    assert len(detail.entries.items) == 9
+    assert detail.entries.items[0].song.available is True
+    assert all(e.song.available is False and e.song.ref.id.startswith("unavail_") for e in detail.entries.items[1:])
+
+
+def test_fetch_innertube_playlist_completeness_signals_separation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _cont_item(tok: str) -> dict:
+        return {
+            "continuationItemRenderer": {
+                "continuationEndpoint": {"continuationCommand": {"token": tok}}
+            }
+        }
+
+    # 1. Window-limited (max_items=5, 6 raw items where 2 are filtered -> 3 accepted < max_items)
+    raw_window_rows = [
+        _make_playlist_row("AtvWin00001", "Win Song 1", "Artist 1", video_type="MUSIC_VIDEO_TYPE_ATV"),
+        _make_playlist_row("UgcWin00002", "Vlog 2", "Vlogger", video_type="MUSIC_VIDEO_TYPE_UGC"),
+        _make_playlist_row("AtvWin00003", "Win Song 3", "Artist 3", video_type="MUSIC_VIDEO_TYPE_ATV"),
+        _make_playlist_row("UgcWin00004", "Podcast 4", "Host", video_type="MUSIC_VIDEO_TYPE_PODCAST_EPISODE"),
+        _make_playlist_row("AtvWin00005", "Win Song 5", "Artist 5", video_type="MUSIC_VIDEO_TYPE_ATV"),
+        _make_playlist_row("AtvWin00006", "Win Song 6", "Artist 6", video_type="MUSIC_VIDEO_TYPE_ATV"),
+    ]
+
+    async def fake_post_window(endpoint: str, body: dict, _ctx: Ctx, **_kwargs):
+        assert endpoint == "browse"
+        return {
+            "header": {"musicDetailHeaderRenderer": {"title": {"runs": [{"text": "Window Filtered Playlist"}]}}},
+            "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                    "secondaryContents": {
+                        "sectionListRenderer": {
+                            "contents": [{"musicPlaylistShelfRenderer": {"contents": raw_window_rows}}]
+                        }
+                    }
+                }
+            },
+        }
+
+    monkeypatch.setattr(ytmusic_innertube, "_innertube_post", fake_post_window)
+    res_win = asyncio.run(
+        ytmusic_innertube.fetch_innertube_playlist(
+            Ctx(locale="pt-BR", market="BR"),
+            "RDCLAK5uy_win_filter",
+            10,
+            lambda *_a: None,
+            max_items=5,
+            truncate_to_limit=False,
+        )
+    )
+    assert res_win is not None
+    detail_win, issues_win, partial_win = res_win
+    assert len(detail_win.entries.items) == 3
+    assert partial_win is True
+    assert detail_win.playlist.track_count is None
+    assert detail_win.entries.next_cursor == "__origin_has_more__"
+    assert any(i.code == "catalog_window_limit" and i.retryable is False for i in issues_win)
+    assert any(i.code == "catalog_mixed_collection_filtered" and i.retryable is False for i in issues_win)
+    assert not any(i.code == "catalog_validation_limit" for i in issues_win)
+
+    # Also verify truncate_to_limit=True still carries catalog_window_limit and track_count=None
+    res_win_trunc = asyncio.run(
+        ytmusic_innertube.fetch_innertube_playlist(
+            Ctx(locale="pt-BR", market="BR"),
+            "RDCLAK5uy_win_filter",
+            10,
+            lambda *_a: None,
+            max_items=5,
+            truncate_to_limit=True,
+        )
+    )
+    assert res_win_trunc is not None
+    detail_trunc, issues_trunc, partial_trunc = res_win_trunc
+    assert partial_trunc is True
+    assert detail_trunc.playlist.track_count is None
+    assert detail_trunc.entries.next_cursor is None
+    assert any(i.code == "catalog_window_limit" and i.retryable is False for i in issues_trunc)
+
+    # 2. Incomplete continuation (browse continuation raises/times out)
+    async def fake_post_cont_fail(endpoint: str, body: dict, _ctx: Ctx, **_kwargs):
+        assert endpoint == "browse"
+        if "browseId" in body:
+            return {
+                "header": {"musicDetailHeaderRenderer": {"title": {"runs": [{"text": "Cont Fail Playlist"}]}}},
+                "contents": {
+                    "twoColumnBrowseResultsRenderer": {
+                        "secondaryContents": {
+                            "sectionListRenderer": {
+                                "contents": [
+                                    {
+                                        "musicPlaylistShelfRenderer": {
+                                            "contents": [
+                                                _make_playlist_row("AtvCnt00001", "Song 1", "Artist 1"),
+                                                _make_playlist_row("AtvCnt00002", "Song 2", "Artist 2"),
+                                                _cont_item("tok_timeout"),
+                                            ]
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                },
+            }
+        raise asyncio.TimeoutError("continuation timed out")
+
+    monkeypatch.setattr(ytmusic_innertube, "_innertube_post", fake_post_cont_fail)
+    res_fail = asyncio.run(
+        ytmusic_innertube.fetch_innertube_playlist(
+            Ctx(locale="pt-BR", market="BR"),
+            "RDCLAK5uy_cont_fail",
+            20,
+            lambda *_a: None,
+            max_items=500,
+            truncate_to_limit=False,
+        )
+    )
+    assert res_fail is not None
+    detail_fail, issues_fail, partial_fail = res_fail
+    assert len(detail_fail.entries.items) == 2
+    assert partial_fail is True
+    assert detail_fail.playlist.track_count is None
+    assert any(i.code == "catalog_validation_limit" and i.retryable is True for i in issues_fail)
+    assert not any(i.code == "catalog_window_limit" for i in issues_fail)
+
+    # 3. Complete origin with legitimately filtered tracks only
+    async def fake_post_filtered_only(endpoint: str, body: dict, _ctx: Ctx, **_kwargs):
+        assert endpoint == "browse"
+        return {
+            "header": {"musicDetailHeaderRenderer": {"title": {"runs": [{"text": "Complete Filtered Playlist"}]}}},
+            "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                    "secondaryContents": {
+                        "sectionListRenderer": {
+                            "contents": [
+                                {
+                                    "musicPlaylistShelfRenderer": {
+                                        "contents": [
+                                            _make_playlist_row("AtvFlt00001", "Song 1", "Artist 1"),
+                                            _make_playlist_row("UgcFlt00002", "Vlog 2", "Vlogger", video_type="MUSIC_VIDEO_TYPE_UGC"),
+                                            _make_playlist_row("AtvFlt00003", "Song 3", "Artist 3"),
+                                        ]
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+        }
+
+    monkeypatch.setattr(ytmusic_innertube, "_innertube_post", fake_post_filtered_only)
+    res_flt = asyncio.run(
+        ytmusic_innertube.fetch_innertube_playlist(
+            Ctx(locale="pt-BR", market="BR"),
+            "RDCLAK5uy_complete_flt",
+            20,
+            lambda *_a: None,
+            max_items=500,
+            truncate_to_limit=False,
+        )
+    )
+    assert res_flt is not None
+    detail_flt, issues_flt, partial_flt = res_flt
+    assert len(detail_flt.entries.items) == 2
+    assert detail_flt.entries.next_cursor is None
+    assert [i.code for i in issues_flt] == ["catalog_mixed_collection_filtered"]
+    assert issues_flt[0].retryable is False
+    assert not any(i.code == "catalog_window_limit" for i in issues_flt)
+    assert not any(i.code == "catalog_validation_limit" for i in issues_flt)
+
+
+def test_resumable_playlist_pagination_resolves_all_legitimate_tracks_with_budget_8(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reproduce real-world bug: 25 rows with many OMV/vtype=None, empty Step A, budget=8 per HTTP call.
+
+    Verifies that Page 1 consumes <= 8 per-video /next calls, emits next_cursor instead of
+    dropping unverified items, resumes cleanly across subsequent HTTP calls without re-verifying
+    duplicates, filters ONLY real non-music/unverified-OMV items, and caches once complete.
+    """
+    from src.server.music_catalog_engine import MusicCatalogEngine, MusicCatalogRegistry
+
+    raw_rows: list[dict] = []
+    # Positions 1..20: OMV or vtype=None (Step A returns empty -> needs per-video fallback)
+    # - Pos 5: genuine UGC in /next (must be filtered)
+    # - Pos 10: legitimate duplicate of pos 2 (same vid, distinct playlistSetVideoId -> 0 extra /next calls!)
+    # - Pos 12: OMV without ATV counterpart in /next (must be filtered)
+    # - Pos 21..25: ATV directly in browse (0 /next calls)
+    for pos in range(1, 21):
+        if pos == 10:
+            raw_rows.append(
+                _make_playlist_row(
+                    "UnkTrk00002",
+                    "Song 2",
+                    "Artist 2",
+                    video_type=None,
+                    set_video_id="set_pos_10_dup",
+                    playlist_id=None,
+                )
+            )
+            continue
+        if pos == 5:
+            raw_rows.append(
+                _make_playlist_row(
+                    "UgcRes00005",
+                    "Vlog 5",
+                    "Creator 5",
+                    video_type=None,
+                    set_video_id="set_pos_5",
+                    playlist_id=None,
+                )
+            )
+            continue
+        if pos == 12:
+            raw_rows.append(
+                _make_playlist_row(
+                    "OmvNoC00012",
+                    "Video Only 12",
+                    "Artist 12",
+                    video_type="MUSIC_VIDEO_TYPE_OMV",
+                    set_video_id="set_pos_12",
+                    playlist_id=None,
+                )
+            )
+            continue
+        if pos % 2 == 1:
+            raw_rows.append(
+                _make_playlist_row(
+                    f"OmvTrk{pos:05d}",
+                    f"Song {pos}",
+                    f"Artist {pos}",
+                    video_type="MUSIC_VIDEO_TYPE_OMV",
+                    set_video_id=f"set_pos_{pos}",
+                    playlist_id=None,
+                )
+            )
+        else:
+            raw_rows.append(
+                _make_playlist_row(
+                    f"UnkTrk{pos:05d}",
+                    f"Song {pos}",
+                    f"Artist {pos}",
+                    video_type=None,
+                    set_video_id=f"set_pos_{pos}",
+                    playlist_id=None,
+                )
+            )
+
+    for pos in range(21, 26):
+        raw_rows.append(
+            _make_playlist_row(
+                f"AtvBrw{pos:05d}",
+                f"Song {pos}",
+                f"Artist {pos}",
+                video_type="MUSIC_VIDEO_TYPE_ATV",
+                set_video_id=f"set_pos_{pos}",
+            )
+        )
+    assert len(raw_rows) == 25
+
+    browse_calls = 0
+    step_a_calls: list[dict] = []
+    step_b_calls: list[dict] = []
+
+    async def fake_post(endpoint: str, body: dict, _ctx: Ctx, **_kwargs):
+        nonlocal browse_calls
+        if endpoint == "browse":
+            browse_calls += 1
+            return {
+                "header": {"musicDetailHeaderRenderer": {"title": {"runs": [{"text": "Resumable Mix"}]}}},
+                "contents": {
+                    "twoColumnBrowseResultsRenderer": {
+                        "secondaryContents": {
+                            "sectionListRenderer": {
+                                "contents": [{"musicPlaylistShelfRenderer": {"contents": raw_rows}}]
+                            }
+                        }
+                    }
+                },
+            }
+        if endpoint == "next":
+            assert body.get("enablePersistentPlaylistPanel") is True
+            assert body.get("isAudioOnly") is True
+            pl_id = str(body.get("playlistId") or "")
+            if pl_id == "RDCLAK5uy_resumable_test":
+                step_a_calls.append(dict(body))
+                assert body.get("videoId") == "OmvTrk00001"
+                return _wrap_next_panel([])  # Empty Step A forces Step B fallback
+            vid = str(body.get("videoId") or "")
+            assert pl_id == f"RDAMVM{vid}"
+            step_b_calls.append(dict(body))
+            if vid == "UgcRes00005":
+                return _wrap_next_panel(
+                    [_make_panel_renderer(vid, "Vlog 5", "Creator 5", "MUSIC_VIDEO_TYPE_UGC", "2:10")]
+                )
+            if vid == "OmvNoC00012":
+                return _wrap_next_panel(
+                    [_make_panel_renderer(vid, "Video Only 12", "Artist 12", "MUSIC_VIDEO_TYPE_OMV", "4:05")]
+                )
+            if vid.startswith("OmvTrk"):
+                num = int(vid[-5:])
+                atv_id = f"AtvCpt{num:05d}"
+                return _wrap_next_panel(
+                    [
+                        {
+                            "playlistPanelVideoWrapperRenderer": {
+                                "primaryRenderer": _make_panel_renderer(
+                                    vid, f"Song {num}", f"Artist {num}", "MUSIC_VIDEO_TYPE_OMV", "4:00"
+                                ),
+                                "counterpart": [
+                                    {
+                                        "counterpartRenderer": _make_panel_renderer(
+                                            atv_id,
+                                            f"Song {num}",
+                                            f"Artist {num}",
+                                            "MUSIC_VIDEO_TYPE_ATV",
+                                            "3:30",
+                                        )
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                )
+            if vid.startswith("UnkTrk"):
+                num = int(vid[-5:])
+                return _wrap_next_panel(
+                    [_make_panel_renderer(vid, f"Song {num}", f"Artist {num}", "MUSIC_VIDEO_TYPE_ATV", "3:20")]
+                )
+            return _wrap_next_panel([])
+        if endpoint == "search":
+            return {}
+        raise AssertionError(f"Unexpected endpoint {endpoint}")
+
+    monkeypatch.setattr(ytmusic_innertube, "_innertube_post", fake_post)
+
+    prov = YoutubeMusicCatalogProvider(lambda: MusicLibrary(tmp_path / "resumable.sqlite3"), enable_live_remote=True)
+    reg = MusicCatalogRegistry()
+    reg.register(prov)
+    engine = MusicCatalogEngine(reg)
+    ctx = Ctx(locale="pt-BR", market="BR")
+
+    # Page 1: must consume at most 8 per-video /next calls and issue next_cursor
+    p1 = asyncio.run(engine.playlist("youtube_music", ctx, "RDCLAK5uy_resumable_test", PageSpec(limit=50)))
+    assert len(step_a_calls) == 1
+    assert len(step_b_calls) == 8
+    assert p1.data.entries.next_cursor is not None
+    assert p1.partial is True
+    assert p1.data.playlist.track_count is None
+    # Intermediate page with clean cursor advance must NOT emit catalog_validation_limit
+    assert not any(i.code == "catalog_validation_limit" for i in p1.issues)
+    # Pos 1..8 verified: pos 5 is UGC so 7 accepted on page 1
+    assert [e.position for e in p1.data.entries.items] == [1, 2, 3, 4, 6, 7, 8]
+
+    collected = list(p1.data.entries.items)
+    cursor = p1.data.entries.next_cursor
+    page_num = 1
+    last_page = p1
+    while cursor is not None:
+        calls_before = len(step_b_calls)
+        nxt = asyncio.run(
+            engine.playlist("youtube_music", ctx, "RDCLAK5uy_resumable_test", PageSpec(limit=50, cursor=cursor))
+        )
+        assert (len(step_b_calls) - calls_before) <= 8
+        collected.extend(nxt.data.entries.items)
+        cursor = nxt.data.entries.next_cursor
+        last_page = nxt
+        page_num += 1
+        assert page_num <= 6
+
+    # All 24 music tracks present in exact original order (pos 5 UGC omitted; pos 12 unresolvable OMV preserved unavailable)
+    expected_positions = [p for p in range(1, 26) if p != 5]
+    assert [e.position for e in collected] == expected_positions
+    assert len(collected) == 24
+
+    # Duplicate at pos 10 preserved with same song id as pos 2, distinct entry_id, and NOT re-fetched
+    by_pos = {e.position: e for e in collected}
+    assert by_pos[2].song.ref.id == "UnkTrk00002"
+    assert by_pos[10].song.ref.id == "UnkTrk00002"
+    assert by_pos[2].entry_id != by_pos[10].entry_id
+    # Pos 12 unresolvable OMV preserved unavailable with synthetic ID (never OMV video ID)
+    assert by_pos[12].song.available is False
+    assert by_pos[12].song.can_stream is False
+    assert by_pos[12].song.unavailable_reason == "album_audio_unavailable_only_music_video"
+    assert by_pos[12].song.ref.id.startswith("unavail_")
+    # Unique vids in pos 1..20 is 19 (pos 10 duplicates pos 2) -> exactly 19 Step B calls total!
+    assert len(step_b_calls) == 19
+    assert len({c["videoId"] for c in step_b_calls}) == 19
+
+    # Final page has next_cursor=None, catalog_mixed_collection_filtered, NO catalog_validation_limit
+    assert last_page.data.entries.next_cursor is None
+    assert [i.code for i in last_page.issues] == ["catalog_mixed_collection_filtered"]
+    assert last_page.issues[0].retryable is False
+
+    # Subsequent page-1 call hits finalized base cache with 0 extra network calls
+    browse_before = browse_calls
+    step_b_before = len(step_b_calls)
+    cached_p1 = asyncio.run(engine.playlist("youtube_music", ctx, "RDCLAK5uy_resumable_test", PageSpec(limit=50)))
+    assert browse_calls == browse_before
+    assert len(step_b_calls) == step_b_before
+    assert len(cached_p1.data.entries.items) == 24
+    assert cached_p1.data.entries.next_cursor is None
+
+
+def test_playlist_next_payloads_menu_fallback_null_safety_and_strict_rejection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify Step A alt playlistId fallback, Step B watch_playlist_id, menu watchEndpoint fallback,
+    null-safety, and strict rejection of OMV/unknown items without positive audio evidence.
+    """
+    row_watch_pl = _make_playlist_row(
+        "UnkMnu00001",
+        "Menu Vtype Track",
+        "Artist M",
+        video_type=None,
+        set_video_id="set_m1",
+        playlist_id="RDCLAK5uy_alt_watch_pl",
+    )
+    # Also test explicit JSON null in watchEndpointMusicSupportedConfigs
+    row_watch_pl["musicResponsiveListItemRenderer"]["overlay"]["musicItemThumbnailOverlayRenderer"]["content"][
+        "musicPlayButtonRenderer"
+    ]["playNavigationEndpoint"]["watchEndpoint"]["watchEndpointMusicSupportedConfigs"] = None
+
+    row_no_evidence = _make_playlist_row(
+        "UnkNoEv0002",
+        "Unknown No Evidence",
+        "Artist X",
+        video_type=None,
+        set_video_id="set_x2",
+        playlist_id=None,
+    )
+    row_omv_unmatched = _make_playlist_row(
+        "OmvNoEv0003",
+        "OMV No Counterpart",
+        "Artist Y",
+        video_type="MUSIC_VIDEO_TYPE_OMV",
+        set_video_id="set_y3",
+        playlist_id="RDCLAK5uy_row_watch_pl",
+    )
+
+    next_payloads: list[dict] = []
+    search_queries: list[str] = []
+
+    async def fake_post(endpoint: str, body: dict, _ctx: Ctx, **_kwargs):
+        if endpoint == "browse":
+            return {
+                "header": {"musicDetailHeaderRenderer": {"title": {"runs": [{"text": "Payload & Guard Test"}]}}},
+                "contents": {
+                    "twoColumnBrowseResultsRenderer": {
+                        "secondaryContents": {
+                            "sectionListRenderer": {
+                                "contents": [
+                                    {
+                                        "musicPlaylistShelfRenderer": {
+                                            "contents": [row_watch_pl, row_no_evidence, row_omv_unmatched]
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                },
+            }
+        if endpoint == "next":
+            next_payloads.append(dict(body))
+            pl_id = body.get("playlistId")
+            vid = body.get("videoId")
+            # First Step A attempt with alt watch_playlist_id returns empty -> should retry with playlist_id
+            if pl_id == "RDCLAK5uy_alt_watch_pl" and len(next_payloads) == 1:
+                return _wrap_next_panel([])
+            if pl_id == "RDCLAK5uy_payload_pl":
+                # Return panel renderer with vtype=None on navigationEndpoint (explicit null)
+                # and MUSIC_VIDEO_TYPE_ATV only inside menu watchEndpoint!
+                return _wrap_next_panel(
+                    [
+                        {
+                            "playlistPanelVideoRenderer": {
+                                "videoId": "UnkMnu00001",
+                                "title": {"runs": [{"text": "Menu Vtype Track"}]},
+                                "longBylineText": None,
+                                "shortBylineText": {"runs": [{"text": "Artist M"}]},
+                                "navigationEndpoint": {
+                                    "watchEndpoint": {
+                                        "videoId": "UnkMnu00001",
+                                        "watchEndpointMusicSupportedConfigs": None,
+                                    }
+                                },
+                                "menu": {
+                                    "menuRenderer": {
+                                        "items": [
+                                            {
+                                                "menuNavigationItemRenderer": {
+                                                    "navigationEndpoint": {
+                                                        "watchEndpoint": {
+                                                            "videoId": "UnkMnu00001",
+                                                            "watchEndpointMusicSupportedConfigs": {
+                                                                "watchEndpointMusicConfig": {
+                                                                    "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                                                                }
+                                                            },
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        ]
+                                    }
+                                },
+                            }
+                        }
+                    ]
+                )
+            # Step B for UnkNoEv0002 and OmvNoEv0003: return no ATV / no counterpart
+            if vid == "UnkNoEv0002":
+                return _wrap_next_panel([])
+            if vid == "OmvNoEv0003":
+                return _wrap_next_panel(
+                    [_make_panel_renderer("OmvNoEv0003", "OMV No Counterpart", "Artist Y", "MUSIC_VIDEO_TYPE_OMV", "3:50")]
+                )
+            return _wrap_next_panel([])
+        if endpoint == "search":
+            search_queries.append(str(body.get("query") or ""))
+            return {}
+        raise AssertionError(f"Unexpected endpoint {endpoint}")
+
+    monkeypatch.setattr(ytmusic_innertube, "_innertube_post", fake_post)
+
+    session = asyncio.run(
+        ytmusic_innertube.open_innertube_playlist_session(
+            Ctx(locale="pt-BR", market="BR"),
+            "RDCLAK5uy_payload_pl",
+            lambda *_a: None,
+        )
+    )
+    assert session is not None
+    has_pending, step_err = asyncio.run(
+        ytmusic_innertube.advance_innertube_playlist_session(
+            session,
+            Ctx(locale="pt-BR", market="BR"),
+            target_accepted_count=50,
+            max_validation_details=8,
+        )
+    )
+    assert has_pending is False
+    assert step_err is False
+
+    # Step A tried alt_watch_pl first, got 0 rows, retried with playlist_id
+    assert next_payloads[0] == {
+        "playlistId": "RDCLAK5uy_alt_watch_pl",
+        "videoId": "UnkMnu00001",
+        "enablePersistentPlaylistPanel": True,
+        "isAudioOnly": True,
+    }
+    assert next_payloads[1] == {
+        "playlistId": "RDCLAK5uy_payload_pl",
+        "videoId": "UnkMnu00001",
+        "enablePersistentPlaylistPanel": True,
+        "isAudioOnly": True,
+    }
+    # Step B sent enablePersistentPlaylistPanel + RDAMVM{vid} for unknown row; skipped redundant /next for OMV
+    # because Step A returned rows with 0 counterpart hits (anonymous session), going directly to audio search!
+    step_b_by_vid = {p["videoId"]: p for p in next_payloads[2:]}
+    assert list(step_b_by_vid.keys()) == ["UnkNoEv0002"]
+    assert step_b_by_vid["UnkNoEv0002"]["playlistId"] == "RDAMVMUnkNoEv0002"
+    assert step_b_by_vid["UnkNoEv0002"]["enablePersistentPlaylistPanel"] is True
+    assert search_queries == ["OMV No Counterpart Artist Y"]
+
+    # UnkMnu00001 playable; UnkNoEv0002 strictly filtered; OmvNoEv0003 preserved unavailable (never OMV ID!)
+    assert len(session.accepted_entries) == 2
+    assert session.accepted_entries[0].song.ref.id == "UnkMnu00001"
+    assert session.accepted_entries[0].song.available is True
+    assert session.accepted_entries[1].position == 3
+    assert session.accepted_entries[1].song.available is False
+    assert session.accepted_entries[1].song.can_stream is False
+    assert session.accepted_entries[1].song.can_save_offline is False
+    assert session.accepted_entries[1].song.unavailable_reason == "album_audio_unavailable_only_music_video"
+    assert session.accepted_entries[1].song.ref.id.startswith("unavail_")
+    assert session.accepted_entries[1].song.ref.id != "OmvNoEv0003"
+    assert session.legitimately_filtered_positions == [2]
+    assert session.diagnostics.raw_rows_total == 3
+    assert session.diagnostics.next_batch_vtype_hits == 1
+    assert session.diagnostics.budget_used_total == 2
+    assert session.diagnostics.fallback_unresolved == 2
+    assert session.diagnostics.unavailable_music_tracks == 1
+    assert session.diagnostics.accepted_total == 2
+    assert session.diagnostics.legitimately_filtered_total == 1
+
+
+def _make_search_song_renderer(
+    video_id: str,
+    title: str,
+    artist: str,
+    *,
+    video_type: str = "MUSIC_VIDEO_TYPE_ATV",
+    duration_text: str = "4:41",
+    album_id: str | None = "MPREb_default_alb",
+    album_title: str | None = "Official Album",
+) -> dict:
+    sub_runs: list[dict] = [
+        {
+            "text": artist,
+            "navigationEndpoint": {
+                "browseEndpoint": {
+                    "browseId": f"UC_{artist.replace(' ', '_')}",
+                    "browseEndpointContextSupportedConfigs": {
+                        "browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ARTIST"}
+                    },
+                }
+            },
+        }
+    ]
+    if album_id and album_title:
+        sub_runs.append({"text": " • "})
+        sub_runs.append(
+            {
+                "text": album_title,
+                "navigationEndpoint": {
+                    "browseEndpoint": {
+                        "browseId": album_id,
+                        "browseEndpointContextSupportedConfigs": {
+                            "browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ALBUM"}
+                        },
+                    }
+                },
+            }
+        )
+    sub_runs.append({"text": " • "})
+    sub_runs.append({"text": duration_text})
+
+    return {
+        "musicResponsiveListItemRenderer": {
+            "flexColumns": [
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": title}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": sub_runs}}},
+            ],
+            "overlay": {
+                "musicItemThumbnailOverlayRenderer": {
+                    "content": {
+                        "musicPlayButtonRenderer": {
+                            "playNavigationEndpoint": {
+                                "watchEndpoint": {
+                                    "videoId": video_id,
+                                    "watchEndpointMusicSupportedConfigs": {
+                                        "watchEndpointMusicConfig": {"musicVideoType": video_type}
+                                    },
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        }
+    }
+
+
+def _wrap_search_songs(items: list[dict]) -> dict:
+    return {
+        "contents": {
+            "tabbedSearchResultsRenderer": {
+                "tabs": [
+                    {
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{"musicShelfRenderer": {"contents": items}}]
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    }
+
+
+def test_relax_fm_anonymous_omv_majority_resolves_via_verified_audio_search_and_preserves_unavailable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reproduce live Relax FM pattern: anonymous /next returns rows with 0 counterpart wrappers.
+
+    - Pos 1: "Thinking Out Loud (Official Music Video)" (OMV, 4:57) -> resolves via verified audio search
+      to official ATV recording (4:41), skipping redundant per-video /next!
+    - Pos 2..11: 10 more OMV tracks -> resolved via verified audio search across paginated calls (budget <= 8/call)
+    - Pos 12: legitimate duplicate of Pos 1 (same OMV vid, distinct playlistSetVideoId) -> 0 extra budget!
+    - Pos 13: UGC non-music item -> strictly omitted (catalog_mixed_collection_filtered)
+    - Pos 14: Short non-music item -> strictly omitted
+    - Pos 15: OMV music track with no verifiable ATV (only a cover/acoustic/live or empty search) -> preserved
+      at exact position 15 with available=False, synthetic unavail_... ID, unavailable_reason
+    - Pos 16..18: pre-existing ATV tracks (e.g. Set Fire to the Rain) -> 0 budget cost, exact order preserved
+    """
+    from src.server.music_catalog_engine import MusicCatalogEngine, MusicCatalogRegistry
+
+    raw_rows: list[dict] = [
+        _make_playlist_row(
+            "lp-EO5I60KA",
+            "Thinking Out Loud (Official Music Video)",
+            "Ed Sheeran",
+            video_type="MUSIC_VIDEO_TYPE_OMV",
+            duration_text="4:57",
+            set_video_id="set_relax_1",
+        )
+    ]
+    for pos in range(2, 12):
+        raw_rows.append(
+            _make_playlist_row(
+                f"OmvRlx{pos:05d}",
+                f"Relax Song {pos} (Official Video)",
+                f"Relax Artist {pos}",
+                video_type="MUSIC_VIDEO_TYPE_OMV",
+                duration_text="4:10",
+                set_video_id=f"set_relax_{pos}",
+            )
+        )
+    # Pos 12: legitimate duplicate of Pos 1
+    raw_rows.append(
+        _make_playlist_row(
+            "lp-EO5I60KA",
+            "Thinking Out Loud (Official Music Video)",
+            "Ed Sheeran",
+            video_type="MUSIC_VIDEO_TYPE_OMV",
+            duration_text="4:57",
+            set_video_id="set_relax_12_dup",
+        )
+    )
+    # Pos 13 & 14: non-music UGC & Short
+    raw_rows.append(
+        _make_playlist_row(
+            "UgcRlx00013",
+            "Relax Vlog Clip",
+            "Random Vlogger",
+            video_type="MUSIC_VIDEO_TYPE_UGC",
+            duration_text="1:45",
+            set_video_id="set_relax_13",
+        )
+    )
+    raw_rows.append(
+        _make_playlist_row(
+            "ShtRlx00014",
+            "Short Sunset",
+            "Shorts Creator",
+            video_type="MUSIC_VIDEO_TYPE_SHORT",
+            duration_text="0:35",
+            set_video_id="set_relax_14",
+        )
+    )
+    # Pos 15: official OMV music track whose search only returns a karaoke/acoustic/cover (no valid ATV)
+    raw_rows.append(
+        _make_playlist_row(
+            "OmvNoAtv015",
+            "Rare Acoustic Balladless (Official Video)",
+            "Rare Singer",
+            video_type="MUSIC_VIDEO_TYPE_OMV",
+            duration_text="3:50",
+            set_video_id="set_relax_15",
+        )
+    )
+    # Pos 16..18: pre-existing ATV tracks
+    raw_rows.append(
+        _make_playlist_row(
+            "AtvAdele016",
+            "Set Fire to the Rain",
+            "Adele",
+            video_type="MUSIC_VIDEO_TYPE_ATV",
+            duration_text="4:02",
+            set_video_id="set_relax_16",
+        )
+    )
+    raw_rows.append(
+        _make_playlist_row(
+            "AtvRlx00017",
+            "Someone Like You",
+            "Adele",
+            video_type="MUSIC_VIDEO_TYPE_ATV",
+            duration_text="4:45",
+            set_video_id="set_relax_17",
+        )
+    )
+    raw_rows.append(
+        _make_playlist_row(
+            "AtvRlx00018",
+            "Hello",
+            "Adele",
+            video_type="MUSIC_VIDEO_TYPE_ATV",
+            duration_text="4:55",
+            set_video_id="set_relax_18",
+        )
+    )
+
+    next_calls: list[dict] = []
+    search_calls: list[str] = []
+
+    async def fake_post(endpoint: str, body: dict, _ctx: Ctx, **_kwargs):
+        if endpoint == "browse":
+            return {
+                "header": {"musicDetailHeaderRenderer": {"title": {"runs": [{"text": "Relax FM"}]}}},
+                "contents": {
+                    "twoColumnBrowseResultsRenderer": {
+                        "secondaryContents": {
+                            "sectionListRenderer": {
+                                "contents": [{"musicPlaylistShelfRenderer": {"contents": raw_rows}}]
+                            }
+                        }
+                    }
+                },
+            }
+        if endpoint == "next":
+            next_calls.append(dict(body))
+            # Anonymous Step A: returns OMV rows with NO counterpart wrappers (next_batch_rows > 0, counterpart_hits == 0)
+            return _wrap_next_panel(
+                [
+                    _make_panel_renderer(
+                        "lp-EO5I60KA", "Thinking Out Loud (Official Music Video)", "Ed Sheeran", "MUSIC_VIDEO_TYPE_OMV", "4:57"
+                    ),
+                    _make_panel_renderer("AtvAdele016", "Set Fire to the Rain", "Adele", "MUSIC_VIDEO_TYPE_ATV", "4:02"),
+                ]
+            )
+        if endpoint == "search":
+            q = str(body.get("query") or "")
+            search_calls.append(q)
+            if "Thinking Out Loud" in q:
+                return _wrap_search_songs(
+                    [
+                        # Acoustic decoy must be rejected
+                        _make_search_song_renderer(
+                            "AtvDecoy001", "Thinking Out Loud (Acoustic)", "Ed Sheeran", duration_text="4:40"
+                        ),
+                        # Official ATV album track must be selected
+                        _make_search_song_renderer(
+                            "AtvEdTol001",
+                            "Thinking Out Loud",
+                            "Ed Sheeran",
+                            duration_text="4:41",
+                            album_id="MPREb_ed_x",
+                            album_title="x (Deluxe Edition)",
+                        ),
+                    ]
+                )
+            if "Rare Acoustic Balladless" in q:
+                # Only karaoke & cover ATVs returned -> must reject all and preserve unavailable
+                return _wrap_search_songs(
+                    [
+                        _make_search_song_renderer(
+                            "AtvBadKar15", "Rare Acoustic Balladless (Karaoke)", "Rare Singer", duration_text="3:50"
+                        ),
+                        _make_search_song_renderer(
+                            "AtvBadCov15", "Rare Acoustic Balladless (Cover)", "Tribute Band", duration_text="3:50"
+                        ),
+                    ]
+                )
+            for pos in range(2, 12):
+                if f"Relax Song {pos}" in q:
+                    return _wrap_search_songs(
+                        [
+                            _make_search_song_renderer(
+                                f"AtvRlx{pos:05d}",
+                                f"Relax Song {pos}",
+                                f"Relax Artist {pos}",
+                                duration_text="3:58",
+                                album_id=f"MPREb_rlx_{pos}",
+                                album_title=f"Relax Album {pos}",
+                            )
+                        ]
+                    )
+            return _wrap_search_songs([])
+        raise AssertionError(f"Unexpected endpoint {endpoint}")
+
+    monkeypatch.setattr(ytmusic_innertube, "_innertube_post", fake_post)
+
+    prov = YoutubeMusicCatalogProvider(lambda: MusicLibrary(tmp_path / "relax_fm.sqlite3"), enable_live_remote=True)
+    reg = MusicCatalogRegistry()
+    reg.register(prov)
+    engine = MusicCatalogEngine(reg)
+    ctx = Ctx(locale="pt-BR", market="BR")
+
+    # Page 1: strict budget <= 8 searches, 0 redundant per-video /next calls!
+    p1 = asyncio.run(engine.playlist("youtube_music", ctx, "RDCLAK5uy_m6NvYpXUfCq6apREWwehPCDLji5YxnagQ", PageSpec(limit=50)))
+    assert len(next_calls) == 1  # ONLY Step A batch /next; skipped redundant per-video /next for OMVs!
+    assert len(search_calls) == 8  # Strict ValidationBudget(max_details=8)
+    assert p1.data.entries.next_cursor is not None
+
+    collected = list(p1.data.entries.items)
+    cursor = p1.data.entries.next_cursor
+    last_page = p1
+    while cursor is not None:
+        searches_before = len(search_calls)
+        nxt = asyncio.run(
+            engine.playlist(
+                "youtube_music",
+                ctx,
+                "RDCLAK5uy_m6NvYpXUfCq6apREWwehPCDLji5YxnagQ",
+                PageSpec(limit=50, cursor=cursor),
+            )
+        )
+        assert (len(search_calls) - searches_before) <= 8
+        collected.extend(nxt.data.entries.items)
+        cursor = nxt.data.entries.next_cursor
+        last_page = nxt
+
+    # Still only 1 /next call total (Step A) and 12 unique search calls (pos 1..11 + pos 15; pos 12 dup = 0 budget!)
+    assert len(next_calls) == 1
+    assert len(search_calls) == 12
+    assert last_page.data.entries.next_cursor is None
+    assert [i.code for i in last_page.issues] == ["catalog_mixed_collection_filtered"]
+
+    # Exact positions preserved: 1..12, 15..18 (pos 13 UGC and pos 14 Short omitted)
+    assert [e.position for e in collected] == [*range(1, 13), 15, 16, 17, 18]
+    by_pos = {e.position: e for e in collected}
+
+    # Pos 1: Thinking Out Loud resolved to verified ATV recording (NOT OMV lp-EO5I60KA)
+    assert by_pos[1].song.ref.id == "AtvEdTol001"
+    assert by_pos[1].song.available is True
+    assert by_pos[1].song.can_stream is True
+    assert by_pos[1].song.can_save_offline is True
+    assert by_pos[1].song.duration_ms == 281_000
+
+    # Pos 12: legitimate duplicate of Pos 1 preserved with same ATV ID & distinct entry_id
+    assert by_pos[12].song.ref.id == "AtvEdTol001"
+    assert by_pos[12].entry_id == "set_relax_12_dup"
+    assert by_pos[12].entry_id != by_pos[1].entry_id
+
+    # Pos 15: unresolvable OMV preserved at exact position as unavailable music entry
+    assert by_pos[15].song.available is False
+    assert by_pos[15].song.can_stream is False
+    assert by_pos[15].song.can_save_offline is False
+    assert by_pos[15].song.can_export is False
+    assert by_pos[15].song.duration_ms is None
+    assert by_pos[15].song.unavailable_reason == "album_audio_unavailable_only_music_video"
+    assert by_pos[15].song.ref.id.startswith("unavail_")
+    assert by_pos[15].song.ref.id != "OmvNoAtv015"
+    assert by_pos[15].entry_id == "set_relax_15"
+
+    # Pos 16..18: pre-existing ATV tracks preserved
+    assert by_pos[16].song.ref.id == "AtvAdele016"
+    assert by_pos[17].song.ref.id == "AtvRlx00017"
+    assert by_pos[18].song.ref.id == "AtvRlx00018"
+
+    # No OMV or UGC or Short IDs ever leaked into returned song refs
+    returned_ids = {e.song.ref.id for e in collected}
+    assert returned_ids.isdisjoint({"lp-EO5I60KA", "OmvNoAtv015", "UgcRlx00013", "ShtRlx00014"})
+
+
+def test_playlist_search_cache_revalidates_duration_and_reuses_valid_duplicate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cached raw search results must be re-validated per entry (duration/edition/artist/album):
+    a 360s OMV must NOT reuse a cached 180s ATV (duration_mismatch), while a valid duplicate
+    reuses the cached search without issuing an extra network call."""
+    raw_rows = [
+        _make_playlist_row(
+            "OmvGld00001",
+            "Golden Hour",
+            "JVKE",
+            video_type="MUSIC_VIDEO_TYPE_OMV",
+            duration_text="3:00",  # 180_000 ms
+            set_video_id="set_cache_1",
+        ),
+        _make_playlist_row(
+            "OmvGld00002",
+            "Golden Hour",
+            "JVKE",
+            video_type="MUSIC_VIDEO_TYPE_OMV",
+            duration_text="6:00",  # 360_000 ms -> ratio 180/360 = 0.50 < 0.55 (duration_mismatch)
+            set_video_id="set_cache_2",
+        ),
+        _make_playlist_row(
+            "OmvGld00003",
+            "Golden Hour (Official Music Video)",
+            "JVKE",
+            video_type="MUSIC_VIDEO_TYPE_OMV",
+            duration_text="3:05",  # 185_000 ms -> valid duplicate
+            set_video_id="set_cache_3",
+        ),
+    ]
+    search_calls: list[str] = []
+
+    async def fake_post(endpoint: str, body: dict, _ctx: Ctx, **_kwargs):
+        if endpoint == "browse":
+            return {
+                "header": {"musicDetailHeaderRenderer": {"title": {"runs": [{"text": "Cache Reval"}]}}},
+                "contents": {
+                    "twoColumnBrowseResultsRenderer": {
+                        "secondaryContents": {
+                            "sectionListRenderer": {
+                                "contents": [{"musicPlaylistShelfRenderer": {"contents": raw_rows}}]
+                            }
+                        }
+                    }
+                },
+            }
+        if endpoint == "next":
+            return _wrap_next_panel(
+                [_make_panel_renderer("OmvGld00001", "Golden Hour", "JVKE", "MUSIC_VIDEO_TYPE_OMV", "3:00")]
+            )
+        if endpoint == "search":
+            search_calls.append(str(body.get("query") or ""))
+            return _wrap_search_songs(
+                [
+                    _make_search_song_renderer(
+                        "AtvGld00180",
+                        "Golden Hour",
+                        "JVKE",
+                        duration_text="3:00",  # 180_000 ms
+                        album_id="MPREb_golden",
+                        album_title="this is what ____ feels like",
+                    )
+                ]
+            )
+        raise AssertionError(f"Unexpected endpoint {endpoint}")
+
+    monkeypatch.setattr(ytmusic_innertube, "_innertube_post", fake_post)
+
+    prov = YoutubeMusicCatalogProvider(lambda: MusicLibrary(tmp_path / "cache_reval.sqlite3"), enable_live_remote=True)
+    reg = MusicCatalogRegistry()
+    reg.register(prov)
+    engine = MusicCatalogEngine(reg)
+    ctx = Ctx(locale="pt-BR", market="BR")
+
+    page = asyncio.run(engine.playlist("youtube_music", ctx, "PLcacheReval001", PageSpec(limit=50)))
+    items = list(page.data.entries.items)
+    assert page.data.entries.next_cursor is None
+    assert len(search_calls) == 1  # Single search shared across all 3 rows
+    assert [e.position for e in items] == [1, 2, 3]
+
+    # Pos 1 (180s) -> accepted
+    assert items[0].song.ref.id == "AtvGld00180"
+    assert items[0].song.available is True
+    assert items[0].song.can_stream is True
+
+    # Pos 2 (360s) -> MUST be rejected (duration_mismatch) and preserved as unavailable
+    assert items[1].song.available is False
+    assert items[1].song.can_stream is False
+    assert items[1].song.can_save_offline is False
+    assert items[1].song.unavailable_reason == "album_audio_unavailable_only_music_video"
+    assert items[1].song.ref.id.startswith("unavail_")
+    assert items[1].song.ref.id != "AtvGld00180"
+
+    # Pos 3 (185s valid duplicate) -> reuses cached search result and resolves ATV
+    assert items[2].song.ref.id == "AtvGld00180"
+    assert items[2].song.available is True
+    assert items[2].song.can_stream is True
+
+
+def test_playlist_search_cache_negative_does_not_contaminate_other_version_or_duration(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A negative match on a Live edition must not block the Studio edition, and a negative
+    duration match on a 360s row must not block a subsequent 180s row sharing the raw results."""
+    raw_rows = [
+        _make_playlist_row(
+            "OmvHtlLiv01",
+            "Hotel California (Live) [Official Video]",
+            "Eagles",
+            video_type="MUSIC_VIDEO_TYPE_OMV",
+            duration_text="7:10",
+            set_video_id="set_neg_1",
+        ),
+        _make_playlist_row(
+            "OmvHtlStd02",
+            "Hotel California (Official Music Video)",
+            "Eagles",
+            video_type="MUSIC_VIDEO_TYPE_OMV",
+            duration_text="6:30",
+            set_video_id="set_neg_2",
+        ),
+        _make_playlist_row(
+            "OmvEch36003",
+            "Echoes",
+            "Pink Artist",
+            video_type="MUSIC_VIDEO_TYPE_OMV",
+            duration_text="6:00",  # 360_000 ms -> rejects 180s ATV
+            set_video_id="set_neg_3",
+        ),
+        _make_playlist_row(
+            "OmvEch18004",
+            "Echoes",
+            "Pink Artist",
+            video_type="MUSIC_VIDEO_TYPE_OMV",
+            duration_text="3:00",  # 180_000 ms -> accepts 180s ATV from raw cache!
+            set_video_id="set_neg_4",
+        ),
+    ]
+    search_calls: list[str] = []
+
+    async def fake_post(endpoint: str, body: dict, _ctx: Ctx, **_kwargs):
+        if endpoint == "browse":
+            return {
+                "header": {"musicDetailHeaderRenderer": {"title": {"runs": [{"text": "Neg Isolation"}]}}},
+                "contents": {
+                    "twoColumnBrowseResultsRenderer": {
+                        "secondaryContents": {
+                            "sectionListRenderer": {
+                                "contents": [{"musicPlaylistShelfRenderer": {"contents": raw_rows}}]
+                            }
+                        }
+                    }
+                },
+            }
+        if endpoint == "next":
+            return _wrap_next_panel(
+                [_make_panel_renderer("OmvHtlLiv01", "Hotel California (Live)", "Eagles", "MUSIC_VIDEO_TYPE_OMV", "7:10")]
+            )
+        if endpoint == "search":
+            q = str(body.get("query") or "")
+            search_calls.append(q)
+            if "Hotel California" in q:
+                # Only studio ATV exists (no Live ATV)
+                return _wrap_search_songs(
+                    [
+                        _make_search_song_renderer(
+                            "AtvHtlStd02",
+                            "Hotel California",
+                            "Eagles",
+                            duration_text="6:31",
+                            album_id="MPREb_hc",
+                            album_title="Hotel California",
+                        )
+                    ]
+                )
+            if "Echoes" in q:
+                return _wrap_search_songs(
+                    [
+                        _make_search_song_renderer(
+                            "AtvEch18004",
+                            "Echoes",
+                            "Pink Artist",
+                            duration_text="3:00",
+                            album_id="MPREb_echo",
+                            album_title="Echoes Album",
+                        )
+                    ]
+                )
+            return _wrap_search_songs([])
+        raise AssertionError(f"Unexpected endpoint {endpoint}")
+
+    monkeypatch.setattr(ytmusic_innertube, "_innertube_post", fake_post)
+
+    prov = YoutubeMusicCatalogProvider(lambda: MusicLibrary(tmp_path / "neg_iso.sqlite3"), enable_live_remote=True)
+    reg = MusicCatalogRegistry()
+    reg.register(prov)
+    engine = MusicCatalogEngine(reg)
+    ctx = Ctx(locale="pt-BR", market="BR")
+
+    page = asyncio.run(engine.playlist("youtube_music", ctx, "PLnegIso001", PageSpec(limit=50)))
+    items = list(page.data.entries.items)
+    assert page.data.entries.next_cursor is None
+    # 3 distinct queries: "Hotel California (Live) Eagles", "Hotel California Eagles", "Echoes Pink Artist"
+    assert len(search_calls) == 3
+
+    # Pos 1 (Live): rejected because only studio ATV exists
+    assert items[0].song.available is False
+    assert items[0].song.can_stream is False
+    assert items[0].song.unavailable_reason == "album_audio_unavailable_only_music_video"
+
+    # Pos 2 (Studio): NOT contaminated by Pos 1 negative; resolves studio ATV
+    assert items[1].song.available is True
+    assert items[1].song.can_stream is True
+    assert items[1].song.ref.id == "AtvHtlStd02"
+
+    # Pos 3 (Echoes 360s): rejected (duration_mismatch)
+    assert items[2].song.available is False
+    assert items[2].song.can_stream is False
+
+    # Pos 4 (Echoes 180s): NOT contaminated by Pos 3 negative; reuses raw cache and resolves ATV
+    assert items[3].song.available is True
+    assert items[3].song.can_stream is True
+    assert items[3].song.ref.id == "AtvEch18004"
+
+
+def test_playlist_search_cache_transient_error_is_not_cached_as_not_found(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transient search failure must not poison search_results_cache as not-found;
+    retried continuation must re-query and resolve the ATV recording."""
+    raw_rows = [
+        _make_playlist_row(
+            "OmvRet00001",
+            "Retry Track",
+            "Retry Artist",
+            video_type="MUSIC_VIDEO_TYPE_OMV",
+            duration_text="3:30",
+            set_video_id="set_retry_1",
+        ),
+    ]
+    attempts = {"search": 0}
+
+    async def fake_post(endpoint: str, body: dict, _ctx: Ctx, **_kwargs):
+        if endpoint == "browse":
+            return {
+                "header": {"musicDetailHeaderRenderer": {"title": {"runs": [{"text": "Transient Retry"}]}}},
+                "contents": {
+                    "twoColumnBrowseResultsRenderer": {
+                        "secondaryContents": {
+                            "sectionListRenderer": {
+                                "contents": [{"musicPlaylistShelfRenderer": {"contents": raw_rows}}]
+                            }
+                        }
+                    }
+                },
+            }
+        if endpoint == "next":
+            return _wrap_next_panel(
+                [_make_panel_renderer("OmvRet00001", "Retry Track", "Retry Artist", "MUSIC_VIDEO_TYPE_OMV", "3:30")]
+            )
+        if endpoint == "search":
+            attempts["search"] += 1
+            if attempts["search"] == 1:
+                raise RuntimeError("transient upstream 503")
+            return _wrap_search_songs(
+                [
+                    _make_search_song_renderer(
+                        "AtvRet00001",
+                        "Retry Track",
+                        "Retry Artist",
+                        duration_text="3:30",
+                        album_id="MPREb_retry",
+                        album_title="Retry Album",
+                    )
+                ]
+            )
+        raise AssertionError(f"Unexpected endpoint {endpoint}")
+
+    monkeypatch.setattr(ytmusic_innertube, "_innertube_post", fake_post)
+
+    ctx = Ctx(locale="pt-BR", market="BR")
+    session = asyncio.run(
+        ytmusic_innertube.open_innertube_playlist_session(ctx, "PLtransient001", lambda *_a: None)
+    )
+    assert session is not None
+
+    has_pending_1, step_err_1 = asyncio.run(
+        ytmusic_innertube.advance_innertube_playlist_session(
+            session, ctx, target_accepted_count=50, max_validation_details=8
+        )
+    )
+    assert has_pending_1 is True
+    assert step_err_1 is True
+    assert session.search_results_cache == {}  # Transient error MUST NOT be cached as not-found
+    assert session.diagnostics.unavailable_music_tracks == 0
+    assert len(session.accepted_entries) == 0
+
+    has_pending_2, step_err_2 = asyncio.run(
+        ytmusic_innertube.advance_innertube_playlist_session(
+            session, ctx, target_accepted_count=50, max_validation_details=8
+        )
+    )
+    assert attempts["search"] == 2
+    assert has_pending_2 is False
+    assert step_err_2 is False
+    assert len(session.accepted_entries) == 1
+    assert session.accepted_entries[0].song.ref.id == "AtvRet00001"
+    assert session.accepted_entries[0].song.available is True
+    assert session.accepted_entries[0].song.can_stream is True

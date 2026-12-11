@@ -61,6 +61,7 @@ export interface MusicTrackListProps {
     like: string;
     unlike: string;
     albumAudioUnavailable?: string;
+    unavailable?: string;
   };
   onPlayRow: (row: TrackListRow, allRows: TrackListRow[]) => void;
   onToggleLike?: (song: Song) => void;
@@ -347,7 +348,11 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
                   className="mt-0.5 inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-400"
                 >
                   <AlertCircle size={14} className="shrink-0" aria-hidden="true" />
-                  <span className="truncate">{labels.albumAudioUnavailable || 'Áudio do álbum indisponível'}</span>
+                  <span className="truncate">
+                    {song.unavailable_reason === 'album_audio_unavailable_only_music_video'
+                      ? labels.albumAudioUnavailable || 'Áudio do álbum indisponível'
+                      : labels.unavailable || labels.albumAudioUnavailable || 'Áudio do álbum indisponível'}
+                  </span>
                 </span>
               )}
               {row.downloadStatus && (

@@ -674,3 +674,559 @@ def test_engine_coalescing_rate_limit_stale_and_safe_mode() -> None:
             await engine.home("fake_music_a", ctx, PageSpec())
 
     asyncio.run(_run())
+
+
+def test_engine_playlist_window_pagination_cursors_410_422_and_safe_mode() -> None:
+    from src.server.music_catalog_engine import WINDOW_CAP_PLAYLIST
+
+    assert WINDOW_CAP_PLAYLIST == 500
+
+    class _WindowPlaylistProvider(_FakeMusicProvider):
+        def __init__(self, total_items: int, *, origin_more: bool = False) -> None:
+            super().__init__("fake_music_pl", "Fake Playlist")
+            self.total_items = total_items
+            self.origin_more = origin_more
+            self.seen_window_caps: list[int | None] = []
+
+        async def playlist(
+            self,
+            ctx: Ctx,
+            id: str,
+            page: PageSpec,
+            *,
+            window_cap: int | None = None,
+        ) -> Result[PlaylistDetail]:
+            self._bump("playlist")
+            self.seen_window_caps.append(window_cap)
+            pid = self.descriptor.provider
+            pl_ref = PlaylistRef(provider=pid, id=id)
+            entries = [
+                Entry(
+                    entry_id=f"e_{i}",
+                    position=i,
+                    song=Song(ref=SongRef(provider=pid, id=f"song_{i}"), title=f"Track {i}"),
+                )
+                for i in range(1, self.total_items + 1)
+            ]
+            return Result[PlaylistDetail](
+                data=PlaylistDetail(
+                    playlist=Playlist(ref=pl_ref, title=f"Playlist {id}", track_count=self.total_items),
+                    description="Editorial description",
+                    entries=Page[Entry](
+                        items=entries,
+                        next_cursor="__origin_has_more__" if self.origin_more else None,
+                    ),
+                )
+            )
+
+    async def _run() -> None:
+        clock = _FakeClock(3000.0)
+        safe_mode = {"locked": False}
+        reg = MusicCatalogRegistry()
+        prov = _WindowPlaylistProvider(total_items=115, origin_more=False)
+        reg.register(prov)
+        engine = MusicCatalogEngine(reg, safe_mode_check=lambda: safe_mode["locked"], clock=clock)
+        ctx_br = Ctx(locale="pt-BR", market="BR")
+
+        # Page 1 (limit=50)
+        p1 = await engine.playlist("fake_music_pl", ctx_br, "pl_big", PageSpec(limit=50))
+        assert prov.seen_window_caps == [WINDOW_CAP_PLAYLIST]
+        assert len(p1.data.entries.items) == 50
+        assert p1.data.entries.next_cursor is not None
+        assert p1.data.entries.next_cursor != "__origin_has_more__"
+        assert p1.data.playlist.title == "Playlist pl_big"
+        assert p1.data.description == "Editorial description"
+
+        # limit=20 reuses the same base cached snapshot (no extra provider call!)
+        p1_small = await engine.playlist("fake_music_pl", ctx_br, "pl_big", PageSpec(limit=20))
+        assert len(p1_small.data.entries.items) == 20
+        assert prov.calls["playlist"] == 1
+
+        # Cursor mismatch: wrong playlist_id -> 422
+        with pytest.raises(CatalogInvalidArgumentError):
+            await engine.playlist("fake_music_pl", ctx_br, "pl_other", PageSpec(limit=50, cursor=p1.data.entries.next_cursor))
+        # Cursor mismatch: wrong market -> 422
+        with pytest.raises(CatalogInvalidArgumentError):
+            await engine.playlist(
+                "fake_music_pl", Ctx(locale="pt-BR", market="US"), "pl_big", PageSpec(limit=50, cursor=p1.data.entries.next_cursor)
+            )
+        # Cursor mismatch: wrong limit -> 422
+        with pytest.raises(CatalogInvalidArgumentError):
+            await engine.playlist("fake_music_pl", ctx_br, "pl_big", PageSpec(limit=20, cursor=p1.data.entries.next_cursor))
+
+        # Page 2 -> 50 items
+        p2 = await engine.playlist("fake_music_pl", ctx_br, "pl_big", PageSpec(limit=50, cursor=p1.data.entries.next_cursor))
+        assert len(p2.data.entries.items) == 50
+        assert p2.data.entries.items[0].position == 51
+        assert p2.data.entries.next_cursor is not None
+        assert p2.data.playlist.title == "Playlist pl_big"
+        assert p2.data.description == "Editorial description"
+
+        # Page 3 -> 15 items, next_cursor=None
+        p3 = await engine.playlist("fake_music_pl", ctx_br, "pl_big", PageSpec(limit=50, cursor=p2.data.entries.next_cursor))
+        assert len(p3.data.entries.items) == 15
+        assert p3.data.entries.items[0].position == 101
+        assert p3.data.entries.items[-1].position == 115
+        assert p3.data.entries.next_cursor is None
+
+        # Safe Mode blocks cursor resolution BEFORE resolve_cursor -> 403
+        safe_mode["locked"] = True
+        with pytest.raises(CatalogSafeModeError):
+            await engine.playlist("fake_music_pl", ctx_br, "pl_big", PageSpec(limit=50, cursor=p1.data.entries.next_cursor))
+        safe_mode["locked"] = False
+
+        # Expired cursor -> 410
+        clock.advance(601.0)
+        with pytest.raises(CatalogCursorExpiredError):
+            await engine.playlist("fake_music_pl", ctx_br, "pl_big", PageSpec(limit=50, cursor=p1.data.entries.next_cursor))
+
+        # Internal sentinel MUST NEVER leak when len(items) <= page.limit and origin_more=True
+        prov_small_more = _WindowPlaylistProvider(total_items=10, origin_more=True)
+        prov_small_more.descriptor = prov_small_more.descriptor.model_copy(update={"provider": "fake_music_more"})
+        reg.register(prov_small_more)
+        res_more = await engine.playlist("fake_music_more", ctx_br, "pl_short_more", PageSpec(limit=20))
+        assert len(res_more.data.entries.items) == 10
+        assert res_more.data.entries.next_cursor is None
+
+    asyncio.run(_run())
+
+
+def test_engine_playlist_does_not_cache_retryable_validation_limit() -> None:
+    from src.server.music_catalog_models import Issue
+
+    class _RetryablePlaylistProvider(_FakeMusicProvider):
+        def __init__(self) -> None:
+            super().__init__("fake_music_retry", "Fake Retry")
+            self.attempts = 0
+
+        async def playlist(
+            self,
+            ctx: Ctx,
+            id: str,
+            page: PageSpec,
+            *,
+            window_cap: int | None = None,
+        ) -> Result[PlaylistDetail]:
+            self.attempts += 1
+            pid = self.descriptor.provider
+            pl_ref = PlaylistRef(provider=pid, id=id)
+            if self.attempts == 1:
+                return Result[PlaylistDetail](
+                    data=PlaylistDetail(
+                        playlist=Playlist(ref=pl_ref, title="Degraded Playlist"),
+                        entries=Page[Entry](
+                            items=[Entry(entry_id="e1", position=1, song=Song(ref=SongRef(provider=pid, id="s1"), title="S1"))],
+                            next_cursor=None,
+                        ),
+                    ),
+                    partial=True,
+                    issues=[Issue(section="playlist", code="catalog_validation_limit", retryable=True)],
+                )
+            return Result[PlaylistDetail](
+                data=PlaylistDetail(
+                    playlist=Playlist(ref=pl_ref, title="Recovered Playlist", track_count=2),
+                    entries=Page[Entry](
+                        items=[
+                            Entry(entry_id="e1", position=1, song=Song(ref=SongRef(provider=pid, id="s1"), title="S1")),
+                            Entry(entry_id="e2", position=2, song=Song(ref=SongRef(provider=pid, id="s2"), title="S2")),
+                        ],
+                        next_cursor=None,
+                    ),
+                ),
+                partial=False,
+                issues=[],
+            )
+
+    async def _run() -> None:
+        reg = MusicCatalogRegistry()
+        prov = _RetryablePlaylistProvider()
+        reg.register(prov)
+        engine = MusicCatalogEngine(reg)
+        ctx = Ctx(locale="pt-BR", market="BR")
+
+        first = await engine.playlist("fake_music_retry", ctx, "pl_retry", PageSpec(limit=20))
+        assert first.partial is True
+        assert any(i.code == "catalog_validation_limit" and i.retryable for i in first.issues)
+        assert prov.attempts == 1
+
+        # Second call must NOT serve poisoned snapshot from cache
+        second = await engine.playlist("fake_music_retry", ctx, "pl_retry", PageSpec(limit=20))
+        assert prov.attempts == 2
+        assert second.partial is False
+        assert len(second.data.entries.items) == 2
+
+        # Third call hits fresh cache
+        third = await engine.playlist("fake_music_retry", ctx, "pl_retry", PageSpec(limit=20))
+        assert prov.attempts == 2
+        assert len(third.data.entries.items) == 2
+
+    asyncio.run(_run())
+
+
+def test_engine_playlist_completeness_signals_separation() -> None:
+    from src.server.music_catalog_models import Issue
+
+    class _ScenarioPlaylistProvider(_FakeMusicProvider):
+        def __init__(self) -> None:
+            super().__init__("fake_music_sep", "Fake Separation")
+            self.cont_attempts = 0
+
+        async def playlist(
+            self,
+            ctx: Ctx,
+            id: str,
+            page: PageSpec,
+            *,
+            window_cap: int | None = None,
+        ) -> Result[PlaylistDetail]:
+            pid = self.descriptor.provider
+            pl_ref = PlaylistRef(provider=pid, id=id)
+
+            def _entries(n: int) -> list[Entry]:
+                return [
+                    Entry(
+                        entry_id=f"{id}_e{i}",
+                        position=i,
+                        song=Song(ref=SongRef(provider=pid, id=f"{id}_s{i}"), title=f"Track {i}"),
+                    )
+                    for i in range(1, n + 1)
+                ]
+
+            if id == "pl_win_filtered":
+                # 4 accepted items (< WINDOW_CAP_PLAYLIST), but origin hit window cap
+                return Result[PlaylistDetail](
+                    data=PlaylistDetail(
+                        playlist=Playlist(ref=pl_ref, title="Window Filtered", track_count=4),
+                        entries=Page[Entry](items=_entries(4), next_cursor="__origin_has_more__"),
+                    ),
+                    partial=True,
+                    issues=[
+                        Issue(section="playlist", code="catalog_mixed_collection_filtered", retryable=False),
+                        Issue(section="playlist", code="catalog_window_limit", retryable=False),
+                    ],
+                )
+            if id == "pl_win_implicit":
+                # Origin reports more via sentinel without pre-emitting catalog_window_limit
+                return Result[PlaylistDetail](
+                    data=PlaylistDetail(
+                        playlist=Playlist(ref=pl_ref, title="Window Implicit", track_count=4),
+                        entries=Page[Entry](items=_entries(4), next_cursor="__origin_has_more__"),
+                    ),
+                    partial=False,
+                    issues=[],
+                )
+            if id == "pl_cont_timeout":
+                self.cont_attempts += 1
+                if self.cont_attempts == 1:
+                    return Result[PlaylistDetail](
+                        data=PlaylistDetail(
+                            playlist=Playlist(ref=pl_ref, title="Cont Timeout", track_count=2),
+                            entries=Page[Entry](items=_entries(2), next_cursor="__origin_has_more__"),
+                        ),
+                        partial=True,
+                        issues=[Issue(section="playlist", code="catalog_validation_limit", retryable=True)],
+                    )
+                return Result[PlaylistDetail](
+                    data=PlaylistDetail(
+                        playlist=Playlist(ref=pl_ref, title="Cont Recovered", track_count=4),
+                        entries=Page[Entry](items=_entries(4), next_cursor=None),
+                    ),
+                    partial=False,
+                    issues=[],
+                )
+            if id == "pl_filtered_only":
+                return Result[PlaylistDetail](
+                    data=PlaylistDetail(
+                        playlist=Playlist(ref=pl_ref, title="Complete Filtered", track_count=None),
+                        entries=Page[Entry](items=_entries(4), next_cursor=None),
+                    ),
+                    partial=True,
+                    issues=[Issue(section="playlist", code="catalog_mixed_collection_filtered", retryable=False)],
+                )
+            raise AssertionError(f"Unexpected id: {id}")
+
+    async def _run() -> None:
+        reg = MusicCatalogRegistry()
+        prov = _ScenarioPlaylistProvider()
+        reg.register(prov)
+        engine = MusicCatalogEngine(reg)
+        ctx = Ctx(locale="pt-BR", market="BR")
+
+        # 1a. Window-limited + filtered (< WINDOW_CAP_PLAYLIST): visible on page 1 and last page without duplication
+        p1 = await engine.playlist("fake_music_sep", ctx, "pl_win_filtered", PageSpec(limit=2))
+        assert len(p1.data.entries.items) == 2
+        assert p1.data.entries.next_cursor is not None
+        assert p1.partial is True
+        assert p1.data.playlist.track_count is None
+        assert [i.code for i in p1.issues].count("catalog_window_limit") == 1
+        assert any(i.code == "catalog_mixed_collection_filtered" and not i.retryable for i in p1.issues)
+
+        p2 = await engine.playlist("fake_music_sep", ctx, "pl_win_filtered", PageSpec(limit=2, cursor=p1.data.entries.next_cursor))
+        assert len(p2.data.entries.items) == 2
+        assert p2.data.entries.next_cursor is None
+        assert p2.partial is True
+        assert p2.data.playlist.track_count is None
+        assert [i.code for i in p2.issues].count("catalog_window_limit") == 1
+
+        # 1b. Implicit origin_more without provider issue still gets catalog_window_limit, partial=True, track_count=None
+        imp = await engine.playlist("fake_music_sep", ctx, "pl_win_implicit", PageSpec(limit=10))
+        assert len(imp.data.entries.items) == 4
+        assert imp.data.entries.next_cursor is None
+        assert imp.partial is True
+        assert imp.data.playlist.track_count is None
+        assert [i.code for i in imp.issues] == ["catalog_window_limit"]
+        assert imp.issues[0].retryable is False
+
+        # 2. Incomplete continuation: emits catalog_validation_limit (retryable=True), NO catalog_window_limit, no cache poison
+        fail1 = await engine.playlist("fake_music_sep", ctx, "pl_cont_timeout", PageSpec(limit=10))
+        assert fail1.partial is True
+        assert fail1.data.playlist.track_count is None
+        assert fail1.data.entries.next_cursor is None
+        assert [i.code for i in fail1.issues] == ["catalog_validation_limit"]
+        assert fail1.issues[0].retryable is True
+        assert prov.cont_attempts == 1
+
+        recovered = await engine.playlist("fake_music_sep", ctx, "pl_cont_timeout", PageSpec(limit=10))
+        assert prov.cont_attempts == 2
+        assert recovered.partial is False
+        assert recovered.data.playlist.track_count == 4
+        assert recovered.issues == []
+
+        # 3. Complete origin with legitimately filtered tracks only: NO catalog_window_limit, NO catalog_validation_limit
+        flt1 = await engine.playlist("fake_music_sep", ctx, "pl_filtered_only", PageSpec(limit=2))
+        assert flt1.data.entries.next_cursor is not None
+        assert [i.code for i in flt1.issues] == ["catalog_mixed_collection_filtered"]
+        assert flt1.issues[0].retryable is False
+
+        flt2 = await engine.playlist("fake_music_sep", ctx, "pl_filtered_only", PageSpec(limit=2, cursor=flt1.data.entries.next_cursor))
+        assert flt2.data.entries.next_cursor is None
+        assert [i.code for i in flt2.issues] == ["catalog_mixed_collection_filtered"]
+        assert flt2.issues[0].retryable is False
+
+    asyncio.run(_run())
+
+
+def test_engine_resumable_playlist_session_cursor_410_422_safe_mode_and_error_stall() -> None:
+    from dataclasses import dataclass, field
+
+    @dataclass
+    class _FakeResumableSession:
+        playlist: Playlist
+        description: str | None
+        raw_rows: list[int]
+        verified_up_to_index: int = 0
+        accepted_entries: list[Entry] = field(default_factory=list)
+        legitimately_filtered_positions: list[int] = field(default_factory=list)
+        origin_has_more: bool = False
+        origin_window_limited: bool = False
+        browse_incomplete: bool = False
+        step_had_retryable_error: bool = False
+        lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+        fetched_at: str = "2026-12-10T00:00:00Z"
+
+        def estimate_cache_bytes(self) -> int:
+            return 4096
+
+    class _FakeResumableProvider(_FakeMusicProvider):
+        def __init__(self) -> None:
+            super().__init__("fake_resumable", "Fake Resumable")
+            self.fail_next_step = False
+            self.open_calls = 0
+
+        async def open_playlist_session(self, ctx: Ctx, id: str, *, window_cap: int = 500):
+            self.open_calls += 1
+            pl_ref = PlaylistRef(provider=self.descriptor.provider, id=id)
+            return _FakeResumableSession(
+                playlist=Playlist(ref=pl_ref, title=f"Resumable {id}", track_count=None),
+                description="Desc",
+                raw_rows=list(range(1, 13)),  # 12 raw rows
+            )
+
+        async def advance_playlist_session(
+            self,
+            session: _FakeResumableSession,
+            ctx: Ctx,
+            *,
+            target_accepted_count: int,
+            max_validation_details: int = 8,
+        ) -> tuple[bool, bool]:
+            if self.fail_next_step:
+                self.fail_next_step = False
+                session.step_had_retryable_error = True
+                return (session.verified_up_to_index < len(session.raw_rows), True)
+            # First step (0..4): all 4 rows filtered -> 0 accepted entries, still pending!
+            # Subsequent steps: 4 rows per step, all accepted
+            step_end = min(len(session.raw_rows), session.verified_up_to_index + 4)
+            for idx in range(session.verified_up_to_index, step_end):
+                pos = session.raw_rows[idx]
+                if pos <= 4:
+                    session.legitimately_filtered_positions.append(pos)
+                else:
+                    session.accepted_entries.append(
+                        Entry(
+                            entry_id=f"e_{pos}",
+                            position=pos,
+                            song=Song(ref=SongRef(provider=self.descriptor.provider, id=f"s_{pos}"), title=f"Track {pos}"),
+                        )
+                    )
+            session.verified_up_to_index = step_end
+            return (session.verified_up_to_index < len(session.raw_rows), False)
+
+    async def _run() -> None:
+        clock = _FakeClock(5000.0)
+        safe_mode = {"locked": False}
+        reg = MusicCatalogRegistry()
+        prov = _FakeResumableProvider()
+        reg.register(prov)
+        engine = MusicCatalogEngine(reg, safe_mode_check=lambda: safe_mode["locked"], clock=clock)
+        ctx = Ctx(locale="pt-BR", market="BR")
+
+        # Page 1: 0 accepted items (positions 1..4 filtered), but 8 raw rows remain -> MUST still emit next_cursor!
+        p1 = await engine.playlist("fake_resumable", ctx, "pl_res", PageSpec(limit=50))
+        assert len(p1.data.entries.items) == 0
+        assert p1.data.entries.next_cursor is not None
+        assert p1.partial is True
+        assert [i.code for i in p1.issues] == ["catalog_mixed_collection_filtered"]
+
+        # Mismatched params on resumable cursor -> 422
+        with pytest.raises(CatalogInvalidArgumentError):
+            await engine.playlist("fake_resumable", ctx, "pl_other", PageSpec(limit=50, cursor=p1.data.entries.next_cursor))
+        with pytest.raises(CatalogInvalidArgumentError):
+            await engine.playlist("fake_resumable", ctx, "pl_res", PageSpec(limit=20, cursor=p1.data.entries.next_cursor))
+
+        # Safe Mode on resumable cursor -> 403
+        safe_mode["locked"] = True
+        with pytest.raises(CatalogSafeModeError):
+            await engine.playlist("fake_resumable", ctx, "pl_res", PageSpec(limit=50, cursor=p1.data.entries.next_cursor))
+        safe_mode["locked"] = False
+
+        # Page 2: advances positions 5..8 -> 4 accepted items + next_cursor
+        p2 = await engine.playlist("fake_resumable", ctx, "pl_res", PageSpec(limit=50, cursor=p1.data.entries.next_cursor))
+        assert [e.position for e in p2.data.entries.items] == [5, 6, 7, 8]
+        assert p2.data.entries.next_cursor is not None
+
+        # Page 3: advances positions 9..12 -> 4 accepted items, next_cursor=None, finalized
+        p3 = await engine.playlist("fake_resumable", ctx, "pl_res", PageSpec(limit=50, cursor=p2.data.entries.next_cursor))
+        assert [e.position for e in p3.data.entries.items] == [9, 10, 11, 12]
+        assert p3.data.entries.next_cursor is None
+        assert [i.code for i in p3.issues] == ["catalog_mixed_collection_filtered"]
+        assert prov.open_calls == 1
+
+        # Expired cursor -> 410
+        clock.advance(601.0)
+        with pytest.raises(CatalogCursorExpiredError):
+            await engine.playlist("fake_resumable", ctx, "pl_res", PageSpec(limit=50, cursor=p2.data.entries.next_cursor))
+
+        # Error stall protection: if a step makes 0 progress on error with 0 items, stops issuing cursor and marks retryable
+        prov.fail_next_step = True
+        stalled = await engine.playlist("fake_resumable", ctx, "pl_stall", PageSpec(limit=50))
+        assert stalled.data.entries.next_cursor is None
+        assert stalled.partial is True
+        assert any(i.code == "catalog_validation_limit" and i.retryable is True for i in stalled.issues)
+
+    asyncio.run(_run())
+
+
+def test_engine_resumable_playlist_unavailable_music_tracks_preserve_track_count_without_error_issues() -> None:
+    """Preserving unavailable official music tracks (available=False) is neither an incomplete origin
+    nor a window limit: when no rows were legitimately filtered and all rows are verified,
+    track_count equals len(accepted_entries) and issues is empty.
+    """
+    from dataclasses import dataclass, field as dc_field
+
+    @dataclass
+    class _UnavailSession:
+        playlist: Playlist
+        description: str | None = None
+        raw_rows: list[int] = dc_field(default_factory=lambda: [1, 2, 3])
+        verified_up_to_index: int = 0
+        accepted_entries: list[Entry] = dc_field(default_factory=list)
+        legitimately_filtered_positions: list[int] = dc_field(default_factory=list)
+        origin_has_more: bool = False
+        origin_window_limited: bool = False
+        browse_incomplete: bool = False
+        step_had_retryable_error: bool = False
+        lock: asyncio.Lock = dc_field(default_factory=asyncio.Lock)
+        fetched_at: str = "2026-04-12T00:00:00Z"
+
+        def estimate_cache_bytes(self) -> int:
+            return 512
+
+    class _FakeUnavailProvider(_FakeMusicProvider):
+        def __init__(self) -> None:
+            super().__init__("fake_unavail_pl", "Fake Unavail PL")
+
+        async def open_playlist_session(self, ctx: Ctx, id: str, *, window_cap: int = 500) -> _UnavailSession:
+            return _UnavailSession(
+                playlist=Playlist(
+                    ref=PlaylistRef(provider=self.descriptor.provider, id=id),
+                    title="Official Music Only",
+                    track_count=None,
+                )
+            )
+
+        async def advance_playlist_session(
+            self,
+            session: _UnavailSession,
+            ctx: Ctx,
+            *,
+            target_accepted_count: int,
+            max_validation_details: int = 8,
+        ) -> tuple[bool, bool]:
+            session.accepted_entries.extend(
+                [
+                    Entry(
+                        entry_id="e_1",
+                        position=1,
+                        song=Song(
+                            ref=SongRef(provider=self.descriptor.provider, id="AtvPlay0001"),
+                            title="Playable Song 1",
+                            available=True,
+                            can_stream=True,
+                            can_save_offline=True,
+                        ),
+                    ),
+                    Entry(
+                        entry_id="e_2",
+                        position=2,
+                        song=Song(
+                            ref=SongRef(provider=self.descriptor.provider, id="unavail_abcdef123456"),
+                            title="OMV Only Song 2",
+                            duration_ms=None,
+                            available=False,
+                            unavailable_reason="album_audio_unavailable_only_music_video",
+                            can_stream=False,
+                            can_save_offline=False,
+                            can_export=False,
+                        ),
+                    ),
+                    Entry(
+                        entry_id="e_3",
+                        position=3,
+                        song=Song(
+                            ref=SongRef(provider=self.descriptor.provider, id="AtvPlay0003"),
+                            title="Playable Song 3",
+                            available=True,
+                            can_stream=True,
+                            can_save_offline=True,
+                        ),
+                    ),
+                ]
+            )
+            session.verified_up_to_index = len(session.raw_rows)
+            return (False, False)
+
+    async def _run() -> None:
+        reg = MusicCatalogRegistry()
+        reg.register(_FakeUnavailProvider())
+        engine = MusicCatalogEngine(reg)
+        res = await engine.playlist("fake_unavail_pl", Ctx(locale="pt-BR", market="BR"), "pl_unavail", PageSpec(limit=50))
+        assert res.data.entries.next_cursor is None
+        assert len(res.data.entries.items) == 3
+        assert res.data.playlist.track_count == 3
+        assert res.issues == []
+        assert res.partial is False
+        assert res.data.entries.items[1].song.available is False
+        assert res.data.entries.items[1].song.unavailable_reason == "album_audio_unavailable_only_music_video"
+
+    asyncio.run(_run())

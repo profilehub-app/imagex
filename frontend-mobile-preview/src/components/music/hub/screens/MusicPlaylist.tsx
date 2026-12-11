@@ -9,7 +9,7 @@
  */
 
 import type { MusicPlaylistTrackActions } from '../parts/MusicTrackMenu';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookmarkPlus,
   Check,
@@ -27,7 +27,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { refKey, type PlaylistDetail, type Song } from '../../../../types/musicCatalog';
+import { refKey, type Issue, type PlaylistDetail, type Song } from '../../../../types/musicCatalog';
 import type { MusicQueueContextSource, MusicRouteState } from '../../../../types/musicHub';
 import { useAppStore } from '../../../../store/useAppStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
@@ -70,6 +70,19 @@ import {
   MusicPlaylistSortMenu,
   type PlaylistSortMode,
 } from '../parts/MusicPlaylistSortMenu';
+import {
+  buildPlaylistPlaybackSource,
+  classifyRemotePlaylistOrigin,
+  computePlayablePlaylistSongs,
+  computeVisiblePlaylistRows,
+  getPlaylistPlaybackActionState,
+  hasIncompleteOrigin,
+  hasMoreLocalPages,
+  mergePlaylistIssues,
+  mergeRemotePlaylistEntries,
+  remoteEntriesToTrackRows,
+  shuffleSongs,
+} from './remotePlaylistState';
 
 export interface MusicPlaylistProps {
   provider?: string;
@@ -131,6 +144,12 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
   const deletePlaylist = useMusicStore((s) => s.deletePlaylist);
   const [savingRemotePlaylist, setSavingRemotePlaylist] = useState(false);
   const [sharedSaveError, setSharedSaveError] = useState(false);
+  const [preparingPlaybackQueue, setPreparingPlaybackQueue] = useState<'play' | 'shuffle' | null>(null);
+  const [pendingPartialSave, setPendingPartialSave] = useState<{
+    detail: PlaylistDetail;
+    issues: Issue[];
+    partial: boolean;
+  } | null>(null);
   const [syncUi, setSyncUi] = useState<PlaylistSyncUiState>(() => musicPlaylistSync.getState());
   const [pendingRemoval, setPendingRemoval] = useState<{
     playlistId: string;
@@ -171,7 +190,19 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
     };
   }, [localPlaylist?.playlist_id, linkedImport?.source_url, offlineOnly]);
 
+  const market = language === 'pt-BR' ? 'BR' : 'US';
   const [remoteDetail, setRemoteDetail] = useState<PlaylistDetail | null>(null);
+  const [remotePartial, setRemotePartial] = useState(false);
+  const [remoteIssues, setRemoteIssues] = useState<Issue[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+  const [cursorExpired, setCursorExpired] = useState(false);
+  const [reloadToken, setReloadToken] = useState(0);
+  const remoteGenRef = useRef(0);
+  const loadMoreAbortRef = useRef<AbortController | null>(null);
+  const bypassCacheNextRef = useRef(false);
+
   const sharedId = remoteDetail && `catalog-playlist:${remoteDetail.playlist.ref.provider}:${remoteDetail.playlist.ref.id}`;
   const savedRemotePlaylistId = sharedId && playlists.some(playlist => playlist.playlist_id === sharedId) ? sharedId : null;
   const [loading, setLoading] = useState(false);
@@ -192,31 +223,258 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
   }, [playlistId]);
 
   useEffect(() => {
+    const gen = ++remoteGenRef.current;
+    loadMoreAbortRef.current?.abort();
+    loadMoreAbortRef.current = null;
+    setLoadingMore(false);
+    setLoadMoreError(null);
+    setCursorExpired(false);
+    setPreparingPlaybackQueue(null);
+    setPendingPartialSave(null);
+    setSharedSaveError(false);
+
     if (isPersonal || scope === 'device' || offlineOnly) {
+      bypassCacheNextRef.current = false;
       setRemoteDetail(null);
+      setRemotePartial(false);
+      setRemoteIssues([]);
+      setNextCursor(null);
+      setLoading(false);
       return;
     }
+
     const ctrl = new AbortController();
+    const bypassCache = bypassCacheNextRef.current;
+    bypassCacheNextRef.current = false;
     setLoading(true);
     void (async () => {
       try {
         const res = await getCatalogPlaylist(provider, playlistId, {
           locale: language,
-          market: language === 'pt-BR' ? 'BR' : 'US',
+          market,
+          limit: 50,
+          bypassCache,
           signal: ctrl.signal,
         });
+        if (ctrl.signal.aborted || remoteGenRef.current !== gen) return;
         setRemoteDetail(res.data);
+        setRemotePartial(Boolean(res.partial));
+        setRemoteIssues(Array.isArray(res.issues) ? res.issues : []);
+        setNextCursor(res.data.entries.next_cursor ?? null);
       } catch (err) {
+        if (ctrl.signal.aborted || remoteGenRef.current !== gen) return;
         if (err instanceof MusicCatalogApiError && err.requiresLanPairing) {
           onLanAuthRequired?.();
         }
         setRemoteDetail(null);
+        setRemotePartial(false);
+        setRemoteIssues([]);
+        setNextCursor(null);
       } finally {
-        setLoading(false);
+        if (remoteGenRef.current === gen) {
+          setLoading(false);
+        }
       }
     })();
-    return () => ctrl.abort();
-  }, [isPersonal, scope, provider, playlistId, language, offlineOnly, onLanAuthRequired]);
+    return () => {
+      ctrl.abort();
+      loadMoreAbortRef.current?.abort();
+      loadMoreAbortRef.current = null;
+    };
+  }, [isPersonal, scope, provider, playlistId, language, market, offlineOnly, reloadToken, onLanAuthRequired]);
+
+  const handleReloadRemotePlaylist = useCallback(() => {
+    if (isPersonal || scope === 'device' || offlineOnly) return;
+    bypassCacheNextRef.current = true;
+    setReloadToken((n) => n + 1);
+  }, [isPersonal, scope, offlineOnly]);
+
+  const handleLoadMore = useCallback(async () => {
+    if (isPersonal || scope === 'device' || offlineOnly || !nextCursor || loadingMore || loading) return;
+    const gen = remoteGenRef.current;
+    loadMoreAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    loadMoreAbortRef.current = ctrl;
+    setLoadingMore(true);
+    setLoadMoreError(null);
+    setCursorExpired(false);
+    try {
+      const page = await getCatalogPlaylist(provider, playlistId, {
+        locale: language,
+        market,
+        limit: 50,
+        cursor: nextCursor,
+        allowPersistentSnapshot: false,
+        signal: ctrl.signal,
+      });
+      if (ctrl.signal.aborted || remoteGenRef.current !== gen) return;
+      setRemoteDetail((prev) => {
+        if (!prev) return page.data;
+        return {
+          ...prev,
+          playlist: {
+            ...prev.playlist,
+            track_count: page.data.playlist.track_count ?? prev.playlist.track_count,
+          },
+          entries: {
+            items: mergeRemotePlaylistEntries(prev.entries.items, page.data.entries.items),
+            next_cursor: page.data.entries.next_cursor ?? null,
+          },
+        };
+      });
+      setNextCursor(page.data.entries.next_cursor ?? null);
+      setRemotePartial((prev) => prev || Boolean(page.partial));
+      if (Array.isArray(page.issues) && page.issues.length > 0) {
+        setRemoteIssues((prev) => mergePlaylistIssues(prev, page.issues));
+      }
+    } catch (err) {
+      if (ctrl.signal.aborted || remoteGenRef.current !== gen) return;
+      if (err instanceof MusicCatalogApiError) {
+        if (err.requiresLanPairing) {
+          onLanAuthRequired?.();
+        }
+        if (err.isCursorExpired) {
+          setCursorExpired(true);
+          setNextCursor(null);
+          return;
+        }
+      }
+      setLoadMoreError(dt.loadMoreFailed);
+    } finally {
+      if (loadMoreAbortRef.current === ctrl) {
+        loadMoreAbortRef.current = null;
+      }
+      if (remoteGenRef.current === gen) {
+        setLoadingMore(false);
+      }
+    }
+  }, [
+    isPersonal,
+    scope,
+    offlineOnly,
+    nextCursor,
+    loadingMore,
+    loading,
+    provider,
+    playlistId,
+    language,
+    market,
+    onLanAuthRequired,
+    dt.loadMoreFailed,
+  ]);
+
+  const loadAllRemotePlaylistPages = useCallback(async (): Promise<
+    | { ok: true; detail: PlaylistDetail; partial: boolean; issues: Issue[] }
+    | { ok: false; reason: 'cursor_expired' | 'error' }
+    | null
+  > => {
+    if (isPersonal || scope === 'device' || offlineOnly || !remoteDetail) return null;
+    if (!hasMoreLocalPages(nextCursor)) {
+      return {
+        ok: true,
+        detail: remoteDetail,
+        partial: remotePartial,
+        issues: remoteIssues,
+      };
+    }
+
+    const gen = remoteGenRef.current;
+    loadMoreAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    loadMoreAbortRef.current = ctrl;
+    setLoadMoreError(null);
+    setCursorExpired(false);
+
+    const ref = remoteDetail.playlist.ref;
+    let mergedItems = [...remoteDetail.entries.items];
+    let latestTrackCount = remoteDetail.playlist.track_count;
+    let anyPartial = remotePartial;
+    let allIssues = [...remoteIssues];
+    let cursor: string | null = nextCursor;
+    const seenCursors = new Set<string>();
+    let currentDetail: PlaylistDetail = remoteDetail;
+
+    try {
+      while (hasMoreLocalPages(cursor)) {
+        if (seenCursors.has(cursor!) || mergedItems.length >= 2000) {
+          throw new Error('playlist_manifest_incomplete');
+        }
+        seenCursors.add(cursor!);
+        const page = await getCatalogPlaylist(ref.provider, ref.id, {
+          locale: language,
+          market,
+          limit: 50,
+          cursor,
+          allowPersistentSnapshot: false,
+          signal: ctrl.signal,
+        });
+        if (ctrl.signal.aborted || remoteGenRef.current !== gen) return null;
+        if (
+          page.data.playlist.ref.id !== ref.id ||
+          page.data.playlist.ref.provider !== ref.provider
+        ) {
+          throw new Error('playlist_manifest_changed');
+        }
+        mergedItems = mergeRemotePlaylistEntries(mergedItems, page.data.entries.items);
+        latestTrackCount = page.data.playlist.track_count ?? latestTrackCount;
+        anyPartial = anyPartial || Boolean(page.partial);
+        allIssues = mergePlaylistIssues(allIssues, page.issues);
+        cursor = page.data.entries.next_cursor ?? null;
+        currentDetail = {
+          ...remoteDetail,
+          playlist: {
+            ...remoteDetail.playlist,
+            track_count: latestTrackCount,
+          },
+          entries: {
+            items: mergedItems,
+            next_cursor: cursor,
+          },
+        };
+        setRemoteDetail(currentDetail);
+        setNextCursor(cursor);
+        setRemotePartial(anyPartial);
+        setRemoteIssues(allIssues);
+      }
+
+      return {
+        ok: true,
+        detail: currentDetail,
+        partial: anyPartial,
+        issues: allIssues,
+      };
+    } catch (err) {
+      if (ctrl.signal.aborted || remoteGenRef.current !== gen) return null;
+      if (err instanceof MusicCatalogApiError) {
+        if (err.requiresLanPairing) {
+          onLanAuthRequired?.();
+        }
+        if (err.isCursorExpired) {
+          setCursorExpired(true);
+          setNextCursor(null);
+          return { ok: false, reason: 'cursor_expired' };
+        }
+      }
+      setLoadMoreError(dt.loadMoreFailed);
+      return { ok: false, reason: 'error' };
+    } finally {
+      if (loadMoreAbortRef.current === ctrl) {
+        loadMoreAbortRef.current = null;
+      }
+    }
+  }, [
+    isPersonal,
+    scope,
+    offlineOnly,
+    remoteDetail,
+    nextCursor,
+    remotePartial,
+    remoteIssues,
+    language,
+    market,
+    onLanAuthRequired,
+    dt.loadMoreFailed,
+  ]);
 
   const likedIds = useMemo(() => getLikedSongIds(likedTracks, recordings, aliases), [likedTracks, recordings, aliases]);
   const offlineIds = useMemo(() => getOfflineSongIds(offlineIndex, recordings, aliases), [offlineIndex, recordings, aliases]);
@@ -242,6 +500,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
           rec?.source_ref && ['youtube', 'youtube_music'].includes(rec.source_ref.provider) && rec.source_ref.external_id
             ? rec.source_ref.external_id
             : null;
+        const hasPlayableSource = Boolean(rec && (off || rec.track_id || ytId));
         const song: Song = {
           ref: ytId
             ? { provider: 'youtube_music', kind: 'song', id: ytId }
@@ -257,10 +516,15 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
           album: rel ? { provider: 'device', kind: 'album', id: rel.release_id } : null,
           duration_ms: rec?.duration_ms ?? null,
           explicit: null,
-          available: Boolean(rec),
-          can_stream: Boolean(rec),
-          can_save_offline: Boolean(rec && (ytId || rec.track_id) && !offlineIndex[ent.recording_id]),
+          available: hasPlayableSource,
+          can_stream: hasPlayableSource,
+          can_save_offline: Boolean(rec && (ytId || rec.track_id) && !off),
           can_export: Boolean(rec?.track_id),
+          unavailable_reason: hasPlayableSource
+            ? null
+            : ent.recording_id.includes(':unavail_')
+              ? 'album_audio_unavailable_only_music_video'
+              : null,
         };
         return {
           entryId: ent.entry_id,
@@ -272,51 +536,21 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
       });
     }
     if (remoteDetail) {
-      return remoteDetail.entries.items.map((ent) => ({
-        entryId: ent.entry_id,
-        position: ent.position,
-        song: ent.song,
-        albumTitle: null,
-        addedAt: null,
-      }));
+      return remoteEntriesToTrackRows(remoteDetail.entries.items);
     }
     return [];
   }, [localPlaylist, remoteDetail, recordings, releases, offlineIndex]);
 
-  const visibleRows = useMemo(() => {
-    const q = filterText.trim().toLowerCase();
-    let list = baseRows.filter((row) => {
-      if (onlyDownloaded && !offlineIds.has(row.song.ref.id)) return false;
-      if (!q) return true;
-      return `${row.song.title} ${row.song.artists.map((a) => a.name).join(' ')} ${row.albumTitle || ''}`
-        .toLowerCase()
-        .includes(q);
-    });
-    if (sortMode === 'title') {
-      list = [...list].sort((a, b) => a.song.title.localeCompare(b.song.title));
-    } else if (sortMode === 'artist') {
-      list = [...list].sort((a, b) =>
-        (a.song.artists[0]?.name || '').localeCompare(b.song.artists[0]?.name || ''),
-      );
-    } else if (sortMode === 'album') {
-      list = [...list].sort((a, b) => {
-        const albumA = (a.albumTitle || '').trim();
-        const albumB = (b.albumTitle || '').trim();
-        if (!albumA && !albumB) return a.position - b.position;
-        if (!albumA) return 1;
-        if (!albumB) return -1;
-        return albumA.localeCompare(albumB) || a.song.title.localeCompare(b.song.title);
-      });
-    } else if (sortMode === 'recent') {
-      list = [...list].sort((a, b) => {
-        const tsA = a.addedAt ?? 0;
-        const tsB = b.addedAt ?? 0;
-        if (tsA !== tsB) return tsB - tsA;
-        return b.position - a.position;
-      });
-    }
-    return list;
-  }, [baseRows, filterText, onlyDownloaded, offlineIds, sortMode]);
+  const visibleRows = useMemo(
+    () =>
+      computeVisiblePlaylistRows(baseRows, {
+        filterText,
+        onlyDownloaded,
+        offlineIds,
+        sortMode,
+      }),
+    [baseRows, filterText, onlyDownloaded, offlineIds, sortMode],
+  );
 
   const removePreview = useMemo(
     () =>
@@ -416,21 +650,84 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
   };
 
   // Automatically skip unavailable / pending_match entries during continuous playback (§5.5)
-  const playableSongs = visibleRows
-    .map((r) => r.song)
-    .filter((s) => s.available && (!offlineOnly || offlineIds.has(s.ref.id)));
+  const playableSongs = computePlayablePlaylistSongs(visibleRows, {
+    offlineOnly,
+    offlineIds,
+  });
 
-  const playbackSource: MusicQueueContextSource = {
-    kind: 'playlist',
+  const playbackSource: MusicQueueContextSource = buildPlaylistPlaybackSource({
     scope,
-    id: playlistId,
-    title: title,
-    selectionKey: JSON.stringify([scope, scope === 'remote' ? provider : null, playlistId, playableSongs.map(({ ref }) => [ref.provider, ref.id])]),
-  };
+    provider,
+    playlistId,
+    title,
+    playableSongs,
+  });
   const isCurrentInPlaylist = queueSource?.kind === playbackSource.kind
     && queueSource.selectionKey === playbackSource.selectionKey
     && playableSongs.some(({ ref }) => ref.provider === playerCurrentEntry?.ref?.provider && ref.id === playerCurrentEntry?.ref?.id);
   const isPlaylistPlaying = isCurrentInPlaylist && playerStatus === 'playing';
+  const canToggleCurrentPlayback = isCurrentInPlaylist && (playerStatus === 'playing' || playerStatus === 'paused');
+  const isPreparingQueue = preparingPlaybackQueue !== null;
+  const playbackFilterRef = useRef({
+    filterText,
+    onlyDownloaded,
+    sortMode,
+    offlineOnly,
+    offlineIds,
+  });
+  playbackFilterRef.current = {
+    filterText,
+    onlyDownloaded,
+    sortMode,
+    offlineOnly,
+    offlineIds,
+  };
+  const playbackActions = getPlaylistPlaybackActionState({
+    isPersonal,
+    offlineOnly,
+    playableSongsCount: playableSongs.length,
+    nextCursor,
+    cursorExpired,
+    isCurrentInPlaylist: canToggleCurrentPlayback,
+    isPreparingQueue,
+    savingRemotePlaylist,
+  });
+
+  const startRemoteMultiPagePlayback = async (mode: 'play' | 'shuffle') => {
+    if (preparingPlaybackQueue !== null || !remoteDetail || cursorExpired) return;
+    const gen = remoteGenRef.current;
+    setPreparingPlaybackQueue(mode);
+    try {
+      const result = await loadAllRemotePlaylistPages();
+      if (!result || !result.ok || remoteGenRef.current !== gen) return;
+      const liveFilters = playbackFilterRef.current;
+      const fullBaseRows = remoteEntriesToTrackRows(result.detail.entries.items);
+      const fullVisibleRows = computeVisiblePlaylistRows(fullBaseRows, {
+        filterText: liveFilters.filterText,
+        onlyDownloaded: liveFilters.onlyDownloaded,
+        offlineIds: liveFilters.offlineIds,
+        sortMode: liveFilters.sortMode,
+      });
+      const fullPlayableSongs = computePlayablePlaylistSongs(fullVisibleRows, {
+        offlineOnly: liveFilters.offlineOnly,
+        offlineIds: liveFilters.offlineIds,
+      });
+      if (!fullPlayableSongs.length) return;
+      const fullSource = buildPlaylistPlaybackSource({
+        scope,
+        provider,
+        playlistId,
+        title: result.detail.playlist.title,
+        playableSongs: fullPlayableSongs,
+      });
+      const queue = mode === 'shuffle' ? shuffleSongs(fullPlayableSongs) : fullPlayableSongs;
+      onPlaySong(queue[0], queue, fullSource);
+    } finally {
+      if (remoteGenRef.current === gen) {
+        setPreparingPlaybackQueue(null);
+      }
+    }
+  };
 
   const handlePlayAll = () => {
     if (isPlaylistPlaying) {
@@ -441,15 +738,102 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
       setPlayerPlaying(true);
       return;
     }
+    if (!playbackActions.canStartNewQueue) return;
+    if (playbackActions.needsMultiPageLoad) {
+      void startRemoteMultiPagePlayback('play');
+      return;
+    }
     if (playableSongs[0]) {
       onPlaySong(playableSongs[0], playableSongs, playbackSource);
     }
   };
 
   const handleShuffle = () => {
+    if (!playbackActions.canStartNewQueue) return;
+    if (playbackActions.needsMultiPageLoad) {
+      void startRemoteMultiPagePlayback('shuffle');
+      return;
+    }
     if (!playableSongs.length) return;
-    const shuffled = [...playableSongs].sort(() => Math.random() - 0.5);
+    const shuffled = shuffleSongs(playableSongs);
     onPlaySong(shuffled[0], shuffled, playbackSource);
+  };
+
+  const persistRemotePlaylistSnapshot = async (detail: PlaylistDetail) => {
+    const ref = detail.playlist.ref;
+    const art = detail.playlist.art?.path;
+    setSavingRemotePlaylist(true);
+    setSharedSaveError(false);
+    try {
+      const snapshot = await saveCatalogPlaylist({
+        playlist_id: `catalog-playlist:${ref.provider}:${ref.id}`,
+        name: detail.playlist.title,
+        description: detail.description?.slice(0, 500) || '',
+        cover_url: art?.startsWith('/api/music/') ? art : null,
+        tracks: detail.entries.items.map(({ song: row }) => ({
+          release_id: row.album?.id || null,
+          recording: {
+            recording_id: `rec:${row.ref.provider}:${row.ref.id}`,
+            track_id: null,
+            title: row.title,
+            version_tag: row.version_tag,
+            recording_type: 'unknown',
+            track_artists: row.artists.map((a) => a.name),
+            featuring_artists: row.featuring.map((a) => a.name),
+            duration_ms: row.duration_ms || null,
+            recording_year: null,
+            isrc: null,
+            source_ref:
+              row.available && row.can_stream && row.ref.provider === 'youtube_music' && !row.ref.id.startsWith('unavail_')
+                ? { provider: 'youtube', external_id: row.ref.id, source_url: null }
+                : null,
+            manual_override_fields: [],
+          },
+        })),
+      });
+      await adoptSharedCatalogPlaylist(snapshot, true);
+      setPendingPartialSave(null);
+      playMusicUiSound('save', true);
+    } catch {
+      setSharedSaveError(true);
+    } finally {
+      setSavingRemotePlaylist(false);
+    }
+  };
+
+  const handleSaveRemotePlaylist = async () => {
+    if (savedRemotePlaylistId) {
+      onNavigate({ screen: 'playlist', scope: 'device', id: savedRemotePlaylistId });
+      return;
+    }
+    if (savingRemotePlaylist || !remoteDetail || cursorExpired) return;
+    const gen = remoteGenRef.current;
+    setSavingRemotePlaylist(true);
+    setSharedSaveError(false);
+    const result = await loadAllRemotePlaylistPages();
+    if (!result || remoteGenRef.current !== gen) {
+      if (remoteGenRef.current === gen) {
+        setSavingRemotePlaylist(false);
+      }
+      return;
+    }
+    if (!result.ok) {
+      setSavingRemotePlaylist(false);
+      if (result.reason !== 'cursor_expired') {
+        setSharedSaveError(true);
+      }
+      return;
+    }
+    if (hasIncompleteOrigin(result.issues, result.partial, false)) {
+      setSavingRemotePlaylist(false);
+      setPendingPartialSave({
+        detail: result.detail,
+        issues: result.issues,
+        partial: result.partial,
+      });
+      return;
+    }
+    await persistRemotePlaylistSnapshot(result.detail);
   };
 
   const handleFindDuplicates = () => {
@@ -509,7 +893,26 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
         subtitle={description || undefined}
         metaLine={
           <span className="inline-flex flex-wrap items-center gap-1.5">
-            <span>{t.rail.tracksCount.replace('{count}', String(baseRows.length))}</span>
+            <span>
+              {(() => {
+                if (isPersonal || !remoteDetail) {
+                  return t.rail.tracksCount.replace('{count}', String(baseRows.length));
+                }
+                const total = remoteDetail.playlist.track_count;
+                if (total != null) {
+                  if (baseRows.length < total) {
+                    return dt.tracksLoadedOfTotal
+                      .replace('{loaded}', String(baseRows.length))
+                      .replace('{total}', String(total));
+                  }
+                  return t.rail.tracksCount.replace('{count}', String(baseRows.length));
+                }
+                if (hasMoreLocalPages(nextCursor) || hasIncompleteOrigin(remoteIssues, remotePartial, cursorExpired)) {
+                  return dt.tracksLoadedCount.replace('{count}', String(baseRows.length));
+                }
+                return t.rail.tracksCount.replace('{count}', String(baseRows.length));
+              })()}
+            </span>
             {linkedImport && (
               <>
                 <span aria-hidden="true">·</span>
@@ -533,7 +936,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
         isPlaying={isPlaylistPlaying}
         backLabel={t.back}
         onBack={onBack}
-        onPlay={playableSongs.length || isPlaylistPlaying ? handlePlayAll : undefined}
+        onPlay={playbackActions.canPlay ? handlePlayAll : undefined}
         onAtmosphericColor={onAtmosphericColor}
         actions={
           <>
@@ -541,8 +944,15 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
               <span className="music-slot-wrap">
                 <MusicPlayButton
                   onClick={handlePlayAll}
-                  disabled={playableSongs.length === 0 && !isPlaylistPlaying}
-                  aria-label={isPlaylistPlaying ? t.player.pause : dt.menu.playNow}
+                  busy={preparingPlaybackQueue === 'play'}
+                  disabled={!playbackActions.canPlay}
+                  aria-label={
+                    preparingPlaybackQueue === 'play'
+                      ? dt.preparingPlaybackQueue
+                      : isPlaylistPlaying
+                        ? t.player.pause
+                        : dt.menu.playNow
+                  }
                   aria-pressed={isPlaylistPlaying}
                   className="w-11 h-11 disabled:opacity-45"
                   iconSize={22}
@@ -552,11 +962,24 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                 <button
                   type="button"
                   onClick={handleShuffle}
-                  disabled={playableSongs.length === 0}
-                  aria-label={dt.shuffle}
+                  disabled={!playbackActions.canShuffle}
+                  aria-busy={preparingPlaybackQueue === 'shuffle' || undefined}
+                  aria-label={
+                    preparingPlaybackQueue === 'shuffle'
+                      ? dt.preparingPlaybackQueue
+                      : dt.shuffle
+                  }
                   className="music-tier1 w-11 h-11 min-w-[44px] min-h-[44px] rounded-full inline-flex items-center justify-center border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] disabled:opacity-45"
                 >
-                  <Shuffle size={18} />
+                  {preparingPlaybackQueue === 'shuffle' ? (
+                    <RefreshCw
+                      size={18}
+                      aria-hidden="true"
+                      className={!disableAnimations ? 'animate-spin' : undefined}
+                    />
+                  ) : (
+                    <Shuffle size={18} aria-hidden="true" />
+                  )}
                 </button>
               </span>
               {!isPersonal && remoteDetail && (
@@ -568,64 +991,8 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                     activeIcon={<Check size={14} />}
                     iconSize={14}
                     label={savedRemotePlaylistId ? dt.savedInLibrary : dt.saveToLibrary}
-                    disabled={savingRemotePlaylist}
-                    onClick={() => {
-                      if (savedRemotePlaylistId) {
-                        onNavigate({ screen: 'playlist', scope: 'device', id: savedRemotePlaylistId });
-                        return;
-                      }
-                      void (async () => {
-                        setSavingRemotePlaylist(true);
-                        setSharedSaveError(false);
-                        try {
-                          const ref = remoteDetail.playlist.ref;
-                          const rows = [...remoteDetail.entries.items];
-                          const seen = new Set<string>();
-                          let cursor = remoteDetail.entries.next_cursor;
-                          while (cursor) {
-                            if (seen.has(cursor) || rows.length >= 2000) throw new Error('playlist_manifest_incomplete');
-                            seen.add(cursor);
-                            const page = await getCatalogPlaylist(ref.provider, ref.id, { cursor, locale: language, limit: 50, allowPersistentSnapshot: false });
-                            if (page.data.playlist.ref.id !== ref.id || page.data.playlist.ref.provider !== ref.provider) throw new Error('playlist_manifest_changed');
-                            rows.push(...page.data.entries.items);
-                            cursor = page.data.entries.next_cursor;
-                          }
-                          const art = remoteDetail.playlist.art?.path;
-                          const snapshot = await saveCatalogPlaylist({
-                            playlist_id: `catalog-playlist:${ref.provider}:${ref.id}`,
-                            name: remoteDetail.playlist.title,
-                            description: remoteDetail.description?.slice(0, 500) || '',
-                            cover_url: art?.startsWith('/api/music/') ? art : null,
-                            tracks: rows.map(({ song: row }) => ({
-                              release_id: row.album?.id || null,
-                              recording: {
-                                recording_id: `rec:${row.ref.provider}:${row.ref.id}`,
-                                track_id: null,
-                                title: row.title,
-                                version_tag: row.version_tag,
-                                recording_type: 'unknown',
-                                track_artists: row.artists.map((a) => a.name),
-                                featuring_artists: row.featuring.map((a) => a.name),
-                                duration_ms: row.duration_ms || null,
-                                recording_year: null,
-                                isrc: null,
-                                source_ref:
-                                  row.ref.provider === 'youtube_music'
-                                    ? { provider: 'youtube', external_id: row.ref.id, source_url: null }
-                                    : null,
-                                manual_override_fields: [],
-                              },
-                            })),
-                          });
-                          await adoptSharedCatalogPlaylist(snapshot, true);
-                          playMusicUiSound('save', true);
-                        } catch {
-                          setSharedSaveError(true);
-                        } finally {
-                          setSavingRemotePlaylist(false);
-                        }
-                      })();
-                    }}
+                    disabled={savingRemotePlaylist || isPreparingQueue || (!savedRemotePlaylistId && cursorExpired)}
+                    onClick={() => void handleSaveRemotePlaylist()}
                     className="h-11 text-xs font-bold disabled:opacity-50"
                     shellClassName="px-4 border-[var(--tl-accent-border,rgba(56,189,248,0.45))] bg-[var(--tl-accent-soft,rgba(56,189,248,0.14))] text-[var(--music-accent-strong)]"
                   />
@@ -798,6 +1165,43 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
         }
       />
       {sharedSaveError && <p role="alert" className="px-3 text-sm text-rose-300">{t.albumDownload.playlistSaveFailed}</p>}
+      {!isPersonal && remoteDetail && (remotePartial || remoteIssues.length > 0) && (() => {
+        const originStatus = classifyRemotePlaylistOrigin(remoteIssues, remotePartial, false);
+        const notices: string[] = [];
+        if (originStatus.hasWindowLimit) {
+          notices.push(dt.playlistWindowLimitNotice);
+        }
+        if (originStatus.hasValidationOrRetryableIncomplete) {
+          notices.push(dt.playlistPartialNotice);
+        }
+        if (originStatus.hasFilteredTracks) {
+          notices.push(dt.playlistFilteredNotice);
+        }
+        if (notices.length === 0) return null;
+        return (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--tl-border,rgba(148,163,184,0.2))] bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] px-3.5 py-2.5 text-xs text-[var(--tl-text-secondary,#94a3b8)]"
+          >
+            <span className="min-w-0 flex-1 leading-relaxed">{notices.join(' ')}</span>
+            {(originStatus.hasRetryableIssue || originStatus.hasValidationOrRetryableIncomplete) && (
+              <button
+                type="button"
+                disabled={loading || isPreparingQueue}
+                onClick={handleReloadRemotePlaylist}
+                className="music-tier1 min-h-[44px] px-3.5 rounded-full inline-flex items-center justify-center gap-1.5 text-xs font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] disabled:opacity-50 shrink-0"
+              >
+                <RefreshCw
+                  size={13}
+                  aria-hidden="true"
+                  className={loading && !disableAnimations ? 'animate-spin' : undefined}
+                />
+                <span>{loading ? t.loading : dt.playlistReload}</span>
+              </button>
+            )}
+          </div>
+        );
+      })()}
       {isPersonal && (batch || completed > 0 || Boolean(removeFeedback)) && (
         <div className="px-3 flex flex-wrap items-center gap-2 text-sm">
           {(batch || completed > 0) && (
@@ -930,6 +1334,13 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                   <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
                     {row.song.artists.map((a) => a.name).join(', ')}
                   </p>
+                  {!row.song.available && (
+                    <p className="truncate text-[11px] font-medium text-amber-400">
+                      {row.song.unavailable_reason === 'album_audio_unavailable_only_music_video'
+                        ? dt.albumAudioUnavailable
+                        : dt.menu.unavailable}
+                    </p>
+                  )}
                   {statusFor(row.song) && <p className="truncate text-[11px] text-slate-300">{statusFor(row.song)}</p>}
                 </div>
               </button>
@@ -998,11 +1409,64 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
             moreOptions: t.moreOptions,
             like: dt.menu.like,
             unlike: dt.menu.unlike,
+            albumAudioUnavailable: dt.albumAudioUnavailable,
+            unavailable: dt.menu.unavailable,
           }}
           onPlayRow={(row) => onPlaySong(row.song, playableSongs, playbackSource)}
           onToggleLike={onToggleLikeSong}
           onOpenMenu={onOpenSongMenu}
         />
+      )}
+
+      {!isPersonal && remoteDetail && (nextCursor || loadMoreError || cursorExpired) && (
+        <div className="flex flex-col items-center gap-2.5 pt-2">
+          {cursorExpired ? (
+            <>
+              <p role="alert" className="text-xs text-[var(--tl-text-secondary,#94a3b8)] text-center">
+                {dt.loadMoreFailed}
+              </p>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={handleReloadRemotePlaylist}
+                className="music-tier1 min-h-[44px] px-6 rounded-full inline-flex items-center justify-center gap-2 text-sm font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] disabled:opacity-50"
+              >
+                <RefreshCw
+                  size={14}
+                  aria-hidden="true"
+                  className={loading && !disableAnimations ? 'animate-spin' : undefined}
+                />
+                <span>{loading ? t.loading : dt.playlistReload}</span>
+              </button>
+            </>
+          ) : (
+            <>
+              {loadMoreError && (
+                <p role="alert" className="text-xs text-rose-300 text-center">
+                  {loadMoreError}
+                </p>
+              )}
+              {nextCursor && (
+                <button
+                  type="button"
+                  onClick={() => void handleLoadMore()}
+                  disabled={loadingMore || loading || isPreparingQueue || savingRemotePlaylist}
+                  aria-busy={loadingMore}
+                  className="music-tier1 min-h-[44px] px-6 rounded-full inline-flex items-center justify-center gap-2 text-sm font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] disabled:opacity-50"
+                >
+                  {loadingMore && (
+                    <RefreshCw
+                      size={14}
+                      aria-hidden="true"
+                      className={!disableAnimations ? 'animate-spin' : undefined}
+                    />
+                  )}
+                  <span>{loadingMore ? t.loading : loadMoreError ? t.retry : dt.loadMore}</span>
+                </button>
+              )}
+            </>
+          )}
+        </div>
       )}
 
       <MusicBottomSheet
@@ -1069,6 +1533,95 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
         }
         onClose={() => setShareOpen(false)}
       />
+
+      <MusicBottomSheet
+        open={Boolean(pendingPartialSave && !isPersonal && remoteDetail)}
+        onClose={() => { if (!savingRemotePlaylist) setPendingPartialSave(null); }}
+        title={dt.saveIncompleteTitle}
+        closeLabel={t.close}
+        dragHandleLabel={t.sheet.dragHandle}
+      >
+        {pendingPartialSave && (() => {
+          const originStatus = classifyRemotePlaylistOrigin(
+            pendingPartialSave.issues,
+            pendingPartialSave.partial,
+            false,
+          );
+          const loadedCount = pendingPartialSave.detail.entries.items.length;
+          const totalCount = pendingPartialSave.detail.playlist.track_count;
+          const countSummary =
+            totalCount != null && loadedCount < totalCount
+              ? dt.saveIncompleteCountOfTotal
+                  .replace('{loaded}', String(loadedCount))
+                  .replace('{total}', String(totalCount))
+              : dt.saveIncompleteCount.replace('{count}', String(loadedCount));
+          return (
+            <div className="space-y-4">
+              <div className="space-y-2">
+                {originStatus.hasWindowLimit && (
+                  <p className="text-sm text-[var(--tl-text-secondary,#cbd5e1)]">
+                    {dt.saveIncompleteWindowBody}
+                  </p>
+                )}
+                {originStatus.hasValidationOrRetryableIncomplete && (
+                  <p className="text-sm text-[var(--tl-text-secondary,#cbd5e1)]">
+                    {dt.saveIncompleteRetryableBody}
+                  </p>
+                )}
+                <p className="text-sm font-medium text-[var(--tl-text-primary,#f1f5f9)]">
+                  {countSummary}
+                </p>
+                {originStatus.hasFilteredTracks && (
+                  <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)]">
+                    {dt.playlistFilteredNotice}
+                  </p>
+                )}
+              </div>
+              {sharedSaveError && (
+                <p role="alert" className="text-sm text-rose-300">
+                  {t.albumDownload.playlistSaveFailed}
+                </p>
+              )}
+              <div className="flex flex-col sm:flex-row flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={savingRemotePlaylist}
+                  onClick={() => void persistRemotePlaylistSnapshot(pendingPartialSave.detail)}
+                  className="flex-1 min-h-[44px] px-4 rounded-full text-sm font-bold bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] hover:opacity-95 disabled:opacity-50"
+                >
+                  {savingRemotePlaylist ? t.loading : dt.savePartialAnyway}
+                </button>
+                {(originStatus.hasRetryableIssue || originStatus.hasValidationOrRetryableIncomplete) && (
+                  <button
+                    type="button"
+                    disabled={savingRemotePlaylist || loading}
+                    onClick={() => {
+                      setPendingPartialSave(null);
+                      handleReloadRemotePlaylist();
+                    }}
+                    className="flex-1 min-h-[44px] px-4 rounded-full text-sm font-semibold inline-flex items-center justify-center gap-1.5 border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      size={14}
+                      aria-hidden="true"
+                      className={loading && !disableAnimations ? 'animate-spin' : undefined}
+                    />
+                    <span>{dt.playlistReload}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={savingRemotePlaylist}
+                  onClick={() => setPendingPartialSave(null)}
+                  className="flex-1 min-h-[44px] px-4 rounded-full text-sm font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] disabled:opacity-50"
+                >
+                  {dt.cancel}
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+      </MusicBottomSheet>
 
       <MusicBottomSheet
         open={Boolean(confirmRemoveDownloadsOpen && localPlaylist)}

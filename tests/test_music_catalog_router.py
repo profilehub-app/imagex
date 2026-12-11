@@ -245,3 +245,171 @@ def test_catalog_v1_rate_limit_header_and_lan_app_parity(tmp_path: Path, monkeyp
     # New allowed root icon files in music_lan_app.py
     assert lan_client.get("/app-icon.png").status_code == 200
     assert lan_client.get("/apple-touch-icon.png").status_code == 200
+
+
+def test_catalog_v1_playlist_http_pagination_and_cursor_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _row(idx: int) -> dict:
+        vid = f"PlHttp{idx:05d}"
+        return {
+            "musicResponsiveListItemRenderer": {
+                "overlay": {
+                    "musicItemThumbnailOverlayRenderer": {
+                        "content": {
+                            "musicPlayButtonRenderer": {
+                                "playNavigationEndpoint": {
+                                    "watchEndpoint": {
+                                        "videoId": vid,
+                                        "watchEndpointMusicSupportedConfigs": {
+                                            "watchEndpointMusicConfig": {
+                                                "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                                            }
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "flexColumns": [
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": f"Track {idx}"}]}}},
+                    {
+                        "musicResponsiveListItemFlexColumnRenderer": {
+                            "text": {
+                                "runs": [
+                                    {
+                                        "text": f"Artist {idx}",
+                                        "navigationEndpoint": {
+                                            "browseEndpoint": {
+                                                "browseId": f"UCArt{idx:05d}",
+                                                "browseEndpointContextSupportedConfigs": {
+                                                    "browseEndpointContextMusicConfig": {
+                                                        "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                                                    }
+                                                },
+                                            }
+                                        },
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                ],
+                "fixedColumns": [
+                    {"musicResponsiveListItemFixedColumnRenderer": {"text": {"runs": [{"text": "3:05"}]}}}
+                ],
+                "playlistItemData": {"videoId": vid, "playlistSetVideoId": f"set_{idx}"},
+            }
+        }
+
+    page1 = [_row(i) for i in range(1, 61)]
+    page2 = [_row(i) for i in range(61, 116)]
+
+    async def fake_post(endpoint: str, body: dict, _ctx, **_kwargs):
+        assert endpoint == "browse"
+        if "browseId" in body:
+            return {
+                "header": {"musicDetailHeaderRenderer": {"title": {"runs": [{"text": "HTTP Big Playlist"}]}}},
+                "contents": {
+                    "twoColumnBrowseResultsRenderer": {
+                        "secondaryContents": {
+                            "sectionListRenderer": {
+                                "contents": [
+                                    {
+                                        "musicPlaylistShelfRenderer": {
+                                            "contents": [
+                                                *page1,
+                                                {
+                                                    "continuationItemRenderer": {
+                                                        "continuationEndpoint": {
+                                                            "continuationCommand": {"token": "tok_http_2"}
+                                                        }
+                                                    }
+                                                },
+                                            ]
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                },
+            }
+        if body == {"continuation": "tok_http_2"}:
+            return {
+                "onResponseReceivedActions": [
+                    {"appendContinuationItemsAction": {"continuationItems": page2}}
+                ]
+            }
+        raise AssertionError(f"Unexpected body: {body}")
+
+    monkeypatch.setattr(ytmusic_innertube, "_innertube_post", fake_post)
+
+    safe_mode = {"locked": False}
+    registry = MusicCatalogRegistry()
+    registry.register(
+        YoutubeMusicCatalogProvider(lambda: MusicLibrary(tmp_path / "pl_http.sqlite3"), enable_live_remote=True)
+    )
+    app = _make_app(tmp_path, safe_mode=safe_mode, registry=registry)
+    client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
+
+    collected: list[dict] = []
+    cursor: str | None = None
+    first_cursor: str | None = None
+    pages = 0
+    while True:
+        params = {"limit": 50, "market": "BR"}
+        if cursor:
+            params["cursor"] = cursor
+        resp = client.get("/api/music/catalog/v1/youtube_music/playlists/RDCLAK5uy_http_big", params=params)
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["data"]["playlist"]["title"] == "HTTP Big Playlist"
+        entries = body["data"]["entries"]["items"]
+        collected.extend(entries)
+        cursor = body["data"]["entries"]["next_cursor"]
+        assert cursor != "__origin_has_more__"
+        if pages == 0:
+            first_cursor = cursor
+        pages += 1
+        if cursor is None:
+            break
+
+    assert pages == 3
+    assert len(collected) == 115
+    assert [e["position"] for e in collected] == list(range(1, 116))
+    assert first_cursor is not None
+
+    # Mismatched limit / market / playlist_id -> 422
+    assert (
+        client.get(
+            "/api/music/catalog/v1/youtube_music/playlists/RDCLAK5uy_http_big",
+            params={"limit": 20, "market": "BR", "cursor": first_cursor},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.get(
+            "/api/music/catalog/v1/youtube_music/playlists/RDCLAK5uy_http_big",
+            params={"limit": 50, "market": "US", "cursor": first_cursor},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.get(
+            "/api/music/catalog/v1/youtube_music/playlists/RDCLAK5uy_other",
+            params={"limit": 50, "market": "BR", "cursor": first_cursor},
+        ).status_code
+        == 422
+    )
+
+    # Safe Mode -> 403
+    safe_mode["locked"] = True
+    assert (
+        client.get(
+            "/api/music/catalog/v1/youtube_music/playlists/RDCLAK5uy_http_big",
+            params={"limit": 50, "market": "BR", "cursor": first_cursor},
+        ).status_code
+        == 403
+    )
