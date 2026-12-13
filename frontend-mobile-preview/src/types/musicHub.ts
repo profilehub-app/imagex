@@ -2,7 +2,7 @@
  * Canonical TypeScript contracts for Music Hub Shell, Player, Preferences, and IDB v2–v5 records.
  * Strictly aligned with docs/music-plan-3-uiux.md §4.4 & §10.1.
  */
-import type { Art, Ref } from './musicCatalog';
+import type { Art, ArtOwner, CatalogOccurrence, Ref } from './musicCatalog';
 import type { AudioTelemetry, QualityProfile } from './musicLab';
 
 export type MusicScreenId =
@@ -80,6 +80,8 @@ export interface MusicQueueContextSource {
 }
 
 export interface MusicQueueEntry {
+  catalogOccurrence?: CatalogOccurrence;
+  artOwner?: ArtOwner | null;
   entry_id: string;
   kind: 'song' | 'episode' | 'chapter';
   ref: Ref | null;
@@ -200,6 +202,10 @@ export interface MusicPlaylistEntryV2 {
 // ── IDB v2 Record Contracts (§4.4) ────────────────────────────────────────────
 
 export interface ListeningHistoryRecord {
+  album_ref?: Ref<'album'> | null;
+  artOwner?: ArtOwner | null;
+  catalogOccurrence?: CatalogOccurrence;
+  version_tag?: string | null;
   entity_key: string;
   kind: 'song' | 'episode' | 'chapter';
   ref: Ref | null;
@@ -244,6 +250,10 @@ export interface LastPlayerSessionRecord {
   positionSec: number;
   userQueue: MusicQueueEntry[];
   contextQueue: MusicQueueEntry[];
+  /** Original remaining order before shuffle; absent in older snapshots. */
+  contextBaseOrder?: MusicQueueEntry[];
+  /** The source was still loading or failed when this snapshot was captured. */
+  contextIncomplete?: boolean;
   shuffle: boolean;
   repeat: 'off' | 'all' | 'one';
   updated_at: number;

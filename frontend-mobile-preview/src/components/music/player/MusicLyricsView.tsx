@@ -11,6 +11,7 @@
 
 import { MusicPlayButton } from '../hub/parts/MusicActionButton';
 import { MusicSafeImage } from '../hub/parts/MusicSafeImage';
+import { useMusicPlayerCover } from '../../../hooks/useMusicEditionCover';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Disc3,
@@ -57,6 +58,7 @@ export const MusicLyricsView: React.FC<MusicLyricsViewProps> = ({
   const lt = t.lyrics;
 
   const currentEntry = useMusicPlayerStore((s) => s.currentEntry);
+  const artwork = useMusicPlayerCover(open ? currentEntry : null, language);
   const status = useMusicPlayerStore((s) => s.status);
   const setPlaying = useMusicPlayerStore((s) => s.setPlaying);
   const requestSeek = useMusicPlayerStore((s) => s.requestSeek);
@@ -335,7 +337,7 @@ export const MusicLyricsView: React.FC<MusicLyricsViewProps> = ({
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-11 h-11 rounded-xl overflow-hidden bg-slate-800 shrink-0 flex items-center justify-center">
             <MusicSafeImage
-              src={currentEntry.art?.path ? currentEntry.art.path : null}
+              src={artwork}
               alt={currentEntry.title}
               className="w-full h-full object-cover"
               fallback={(

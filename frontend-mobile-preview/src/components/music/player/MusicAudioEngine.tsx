@@ -30,7 +30,8 @@ import { extractIdbCoverKey } from '../../../services/musicCoverArt';
 import { getCoverBlobRevision, subscribeCoverBlobCache } from '../../../services/musicCoverBlobCache';
 import { useMusicPlayerCover } from '../../../hooks/useMusicEditionCover';
 import { getStreamAudioUrl } from '../../../services/musicApi';
-import { getEpisodeStreamUrl } from '../../../services/musicCatalogApi';
+import { matchesOccurrence, offlineAudioMatchesQueueSource, recordingMatchesQueueSource } from '../../../services/musicPlaybackIdentity';
+import { getEpisodeStreamUrl, readyStreamUrl, verifiedStreamUrl, warmVerifiedStream } from '../../../services/musicCatalogApi';
 import { registerMusicSafetyCleanup } from '../../../services/musicSafetySession';
 import {
   attachMusicPlaybackFocusCoordinator,
@@ -260,6 +261,13 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
 
   const refreshedForGenRef = useRef<number>(-1);
   const preResolvedNextIdRef = useRef<string | null>(null);
+  const warmup = useRef<AbortController | null>(null);
+  const upcomingId = (userQueue[0] ?? contextQueue[0])?.entry_id;
+  useEffect(() => () => {
+    warmup.current?.abort();
+    warmup.current = null;
+    preResolvedNextIdRef.current = null;
+  }, [generation, upcomingId, localOnly, offlineModeManual, safeModeEnabled, repeat, sleepTimerMode, connectMode]);
   const lastCheckpointAtRef = useRef<number>(0);
   const audibleSecondsRef = useRef<number>(0);
   const lastTimeTickRef = useRef<number>(0);
@@ -401,11 +409,40 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     }
   };
 
+  function readyRemoteSource(entry: MusicQueueEntry): string | null {
+    if (entry.catalogOccurrence) {
+      return matchesOccurrence(entry) ? readyStreamUrl(entry.catalogOccurrence) : null;
+    }
+    const recId = entry.recording_id;
+    const rec = recId ? useMusicStore.getState().recordings[recId] : undefined;
+    if (entry.kind === 'episode' && entry.ref) {
+      return getEpisodeStreamUrl(entry.ref.provider, entry.ref.id);
+    }
+
+    const remoteSongRef = entry.kind === 'song' && entry.ref && entry.ref.provider !== 'device' ? entry.ref : null;
+    const cachedAccess = getCachedPreResolvedAccess(entry, remoteSongRef?.id ?? rec?.source_ref?.external_id ?? null);
+    const rawStreamKey =
+      remoteSongRef?.id ||
+      rec?.track_id ||
+      rec?.source_ref?.external_id ||
+      (entry.ref && entry.ref.provider !== 'device' ? entry.ref.id : recId) ||
+      entry.entry_id;
+    const streamKey = rawStreamKey.startsWith('rec:youtube_music:')
+      ? rawStreamKey.slice('rec:youtube_music:'.length)
+      : rawStreamKey;
+    return cachedAccess?.stream_path || getStreamAudioUrl(streamKey);
+  }
+
   const resolveEntryAudioSource = async (
     entry: MusicQueueEntry,
+    signal?: AbortSignal,
   ): Promise<{ url: string; isObjectUrl: boolean; playbackSource: 'offline_blob' | 'remote_stream' } | null> => {
     const recId = entry.recording_id;
-    const offEntry = recId ? useMusicStore.getState().offlineIndex[recId] : undefined;
+    const musicState = useMusicStore.getState();
+    const rec = recId ? musicState.recordings[recId] : undefined;
+    const candidateOffline = recId ? musicState.offlineIndex[recId] : undefined;
+    const offEntry = recordingMatchesQueueSource(entry, rec) && offlineAudioMatchesQueueSource(entry, candidateOffline)
+      ? candidateOffline : undefined;
     const epRec =
       entry.kind === 'episode' && entry.ref?.id
         ? useMusicStore.getState().podcastEpisodes[entry.ref.id]
@@ -427,29 +464,10 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       return null;
     }
 
-    if (entry.kind === 'episode' && entry.ref) {
-      return {
-        url: getEpisodeStreamUrl(entry.ref.provider, entry.ref.id),
-        isObjectUrl: false,
-        playbackSource: 'remote_stream',
-      };
-    }
-
-    const rec = recId ? useMusicStore.getState().recordings[recId] : undefined;
-    const cachedAccess = getCachedPreResolvedAccess(entry, rec?.source_ref?.external_id ?? null);
-    const rawStreamKey =
-      rec?.track_id ||
-      rec?.source_ref?.external_id ||
-      (entry.ref && entry.ref.provider !== 'device' ? entry.ref.id : recId) ||
-      entry.entry_id;
-    const streamKey = rawStreamKey.startsWith('rec:youtube_music:')
-      ? rawStreamKey.slice('rec:youtube_music:'.length)
-      : rawStreamKey;
-    return {
-      url: cachedAccess?.stream_path || getStreamAudioUrl(streamKey),
-      isObjectUrl: false,
-      playbackSource: 'remote_stream',
-    };
+    if (entry.catalogOccurrence && !matchesOccurrence(entry)) throw new Error('catalog_recording_changed');
+    const url = readyRemoteSource(entry) ?? (entry.catalogOccurrence
+      ? await verifiedStreamUrl(entry.catalogOccurrence, false, signal) : null);
+    return url ? { url, isObjectUrl: false, playbackSource: 'remote_stream' } : null;
   };
 
   const preloadNextOfflineBlob = async (nextEntry: MusicQueueEntry) => {
@@ -459,7 +477,9 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
 
     const recId = nextEntry.recording_id ?? null;
     const musicState = useMusicStore.getState();
-    const offEntry = recId ? musicState.offlineIndex[recId] : undefined;
+    const candidateOffline = recId ? musicState.offlineIndex[recId] : undefined;
+    const offEntry = recordingMatchesQueueSource(nextEntry, recId ? musicState.recordings[recId] : undefined) &&
+      offlineAudioMatchesQueueSource(nextEntry, candidateOffline) ? candidateOffline : undefined;
     const epRec =
       nextEntry.kind === 'episode' && nextEntry.ref?.id
         ? musicState.podcastEpisodes[nextEntry.ref.id]
@@ -713,9 +733,88 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     return () => { active = false; };
   }, [selectedArtwork, artworkRevision]);
 
+  function startDeckPlayback(el: HTMLAudioElement, generation: number, retryAbort = true) {
+    const src = el.getAttribute('src');
+    const isCurrent = () => useMusicPlayerStore.getState().generation === generation &&
+      el === getActiveEl() && el.getAttribute('src') === src;
+    playInFlightGenRef.current = generation;
+    el.play()
+      .then(() => {
+        if (!isCurrent()) return;
+        if (playInFlightGenRef.current === generation) {
+          playInFlightGenRef.current = null;
+        }
+        const latest = useMusicPlayerStore.getState();
+        if (latest.generation === generation) {
+          if (latest.status === 'paused' || latest.status === 'idle' || latest.status === 'ended') {
+            el.pause();
+          } else {
+            setStatus('playing', null);
+          }
+        }
+      })
+      .catch((err) => {
+        if (!isCurrent() || playInFlightGenRef.current !== generation) return;
+        playInFlightGenRef.current = null;
+        const latest = useMusicPlayerStore.getState();
+        if (latest.status !== 'resolving' && latest.status !== 'playing' && latest.status !== 'buffering') return;
+        const errName = err && typeof err === 'object' ? (err as { name?: string }).name : undefined;
+        // A source change can abort play after canplay already fired. Retry only
+        // for the same native element, generation and outstanding play intent.
+        if (errName === 'AbortError' && retryAbort && el.paused && !el.error &&
+            !latest.progressiveContext?.waiting && latest.connectMode !== 'remote_controlling') {
+          startDeckPlayback(el, generation, false);
+          return;
+        }
+        if (errName !== 'NotAllowedError') {
+          // Media errors are handled by onError, including one lease refresh.
+          if (!el.error && el.paused) setStatus('error', 'stream_playback_error');
+          return;
+        }
+        setStatus('paused', null);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('imagex:music-autoplay-blocked'));
+        }
+      });
+  }
+
+  // Zustand publishes synchronously inside the tap handler. Use the existing native
+  // element before returning to WebKit, without waiting for React effects or artwork.
+  useEffect(() => {
+    if (!isIosWebKit()) return;
+    return useMusicPlayerStore.subscribe((next, prev) => {
+      const entry = next.currentEntry;
+      if (!entry || next.connectMode === 'remote_controlling' || next.progressiveContext?.waiting ||
+          (next.status !== 'resolving' && next.status !== 'playing') ||
+          (next.generation === prev.generation && prev.status !== 'paused') ||
+          (navigator.userActivation && !navigator.userActivation.isActive) ||
+          selectIsMusicLockedForAudio(useContentSafetyStore.getState(), localOnlyRef.current)) return;
+      const el = getActiveEl();
+      if (!el || playInFlightGenRef.current === next.generation) return;
+      const deck = activeDeckRef.current;
+      if (!isDeckEventForActiveGeneration(deck, el, next.generation)) {
+        const library = useMusicStore.getState();
+        if (next.generation === prev.generation || localOnlyRef.current ||
+            useMusicPreferencesStore.getState().offlineModeManual ||
+            (entry.recording_id && library.offlineIndex[entry.recording_id]) ||
+            (entry.kind === 'episode' && entry.ref && library.podcastEpisodes[entry.ref.id]?.offline_blob_key)) return;
+        const url = readyRemoteSource(entry);
+        if (!url) return;
+        if (el.getAttribute('src') === url) el.currentTime = 0;
+        setDeckSrc(deck, url);
+        bindDeckMedia(deck, url, next.generation);
+      }
+      claimAudioFocusForMusic();
+      void ensureAudioGraphIfNeeded()?.resumeIfSuspended();
+      applyVolumeAndMaster();
+      startDeckPlayback(el, next.generation);
+    });
+  }, [volume, muted, eqEnabled, eqBands, monoAudio, balance, loudnessMode, crossfadeSeconds, immersiveSpectrum]);
+
   // 6. Resolve audio source when currentEntry/generation changes
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     cancelCrossfade();
     clearWaitTimers();
     refreshedForGenRef.current = -1;
@@ -797,7 +896,19 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         durationSec: currentEntry.duration_ms ? currentEntry.duration_ms / 1000 : null,
       });
 
-      const resolved = await resolveEntryAudioSource(currentEntry);
+      if (loadedDeckGenRef.current !== generation) getActiveEl()?.pause();
+      let resolved;
+      try {
+        resolved = await resolveEntryAudioSource(currentEntry, controller.signal);
+      } catch {
+        if (!cancelled && useMusicPlayerStore.getState().generation === generation) {
+          clearDeckMedia(activeDeckRef.current);
+          setDeckSrc(activeDeckRef.current, null);
+          setStatus('error', 'stream_playback_error');
+        }
+        if (prevObjUrl) URL.revokeObjectURL(prevObjUrl);
+        return;
+      }
       if (cancelled || useMusicPlayerStore.getState().generation !== generation) {
         if (resolved?.isObjectUrl) URL.revokeObjectURL(resolved.url);
         return;
@@ -857,6 +968,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [currentEntry?.entry_id, generation, safeModeEnabled, onlineRecoveryNonce]);
 
@@ -889,6 +1001,9 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
 
     // Case A: In-place replacement of offline audio for the currently loaded track
     if (currentOfflineRev > prevRev) {
+      // The library item can be linked to a different catalog occurrence. Keep
+      // the current deck and position when its replacement is not this source.
+      if (!offlineAudioMatchesQueueSource(currentEntry, offlineIndex[currentEntryRecId])) return;
       let cancelled = false;
       const wasPlaying = useMusicPlayerStore.getState().status === 'playing';
       const snapGen = useMusicPlayerStore.getState().generation;
@@ -897,7 +1012,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       clearStandby();
 
       void (async () => {
-        const resolved = await resolveEntryAudioSource(currentEntry);
+        const resolved = await resolveEntryAudioSource(currentEntry).catch(() => null);
         if (cancelled || useMusicPlayerStore.getState().generation !== snapGen) {
           if (resolved?.isObjectUrl) URL.revokeObjectURL(resolved.url);
           return;
@@ -1044,8 +1159,10 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   useEffect(() => {
     const activeId = activeDeckRef.current;
     const el = getDeckEl(activeId);
-    const activeSrc = activeId === 'A' ? deckASrc : deckBSrc;
-    if (!el) return;
+    const bound = deckMediaRef.current[activeId];
+    const activeSrc = bound.gen === generation ? bound.src : (activeId === 'A' ? deckASrc : deckBSrc);
+    const latest = useMusicPlayerStore.getState();
+    if (!el || generation !== latest.generation || status !== latest.status) return;
 
     applyVolumeAndMaster();
     el.playbackRate = activePlaybackRate;
@@ -1083,37 +1200,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           graph.setDeckGains(activeId === 'A' ? 1 : 0, activeId === 'B' ? 1 : 0, 0.01);
         }
         if (el.paused && playInFlightGenRef.current !== generation) {
-          playInFlightGenRef.current = generation;
-          el.play()
-            .then(() => {
-              if (playInFlightGenRef.current === generation) {
-                playInFlightGenRef.current = null;
-              }
-              const latest = useMusicPlayerStore.getState();
-              if (latest.generation === generation) {
-                if (latest.status === 'paused' || latest.status === 'idle' || latest.status === 'ended') {
-                  el.pause();
-                } else {
-                  setStatus('playing', null);
-                }
-              }
-            })
-            .catch((err) => {
-              if (playInFlightGenRef.current === generation) {
-                playInFlightGenRef.current = null;
-              }
-              const errName = err && typeof err === 'object' ? (err as { name?: string }).name : undefined;
-              // Ignore AbortError caused by rapid track switch / src reload; onCanPlay will start playback
-              if (errName === 'AbortError') {
-                return;
-              }
-              if (useMusicPlayerStore.getState().generation === generation) {
-                setStatus('paused', null);
-              }
-              if (errName === 'NotAllowedError' && typeof window !== 'undefined') {
-                window.dispatchEvent(new CustomEvent('imagex:music-autoplay-blocked'));
-              }
-            });
+          startDeckPlayback(el, generation);
         }
       }
     } else if (status === 'paused' || status === 'idle' || status === 'ended') {
@@ -1190,7 +1277,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   const preloadNextOnStandby = async (nextEntry: MusicQueueEntry) => {
     if (standbyStateRef.current?.entryId === nextEntry.entry_id) return;
     const snapGen = useMusicPlayerStore.getState().generation;
-    const resolved = await resolveEntryAudioSource(nextEntry);
+    const resolved = await resolveEntryAudioSource(nextEntry).catch(() => null);
     if (!resolved) return;
     const latestPlayer = useMusicPlayerStore.getState();
     const latestNext = latestPlayer.userQueue[0] || latestPlayer.contextQueue[0] || null;
@@ -1333,7 +1420,10 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       if (localBlobRecoveryGenRef.current !== snapGen) {
         localBlobRecoveryGenRef.current = snapGen;
         const recId = entry.recording_id;
-        const offEntry = recId ? useMusicStore.getState().offlineIndex[recId] : undefined;
+        const state = useMusicStore.getState();
+        const candidateOffline = recId ? state.offlineIndex[recId] : undefined;
+        const offEntry = recordingMatchesQueueSource(entry, recId ? state.recordings[recId] : undefined) &&
+          offlineAudioMatchesQueueSource(entry, candidateOffline) ? candidateOffline : undefined;
         const epRec =
           entry.kind === 'episode' && entry.ref?.id
             ? useMusicStore.getState().podcastEpisodes[entry.ref.id]
@@ -1341,7 +1431,9 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         const blobKey = offEntry?.blob_key || epRec?.offline_blob_key || null;
         if (blobKey) {
           const stored = await getAudioBlob(blobKey).catch(() => undefined);
-          if (stored?.blob && useMusicPlayerStore.getState().generation === snapGen) {
+          if (stored?.blob && useMusicPlayerStore.getState().generation === snapGen &&
+              recordingMatchesQueueSource(entry, recId ? useMusicStore.getState().recordings[recId] : undefined) &&
+              offlineAudioMatchesQueueSource(entry, recId ? useMusicStore.getState().offlineIndex[recId] : undefined)) {
             const newUrl = URL.createObjectURL(stored.blob);
             const prevObjUrl = activeObjectUrlRef.current;
             activeObjectUrlRef.current = newUrl;
@@ -1403,18 +1495,36 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       entry.ref &&
       entry.ref.provider !== 'device'
     ) {
+      if (entry.catalogOccurrence && !matchesOccurrence(entry)) {
+        setStatus('error', 'stream_playback_error');
+        return;
+      }
       refreshedForGenRef.current = snapGen;
-      const refreshed = await silentRefreshRemoteStream(
+      const failedSrc = el.getAttribute('src');
+      const refreshed = entry.catalogOccurrence
+        ? await verifiedStreamUrl(entry.catalogOccurrence, true).then(stream_path => ({ stream_path })).catch(() => null)
+        : await silentRefreshRemoteStream(
         entry,
         snapGen,
         () => useMusicPlayerStore.getState().generation,
       );
-      if (refreshed?.stream_path && useMusicPlayerStore.getState().generation === snapGen) {
+      const latest = useMusicPlayerStore.getState();
+      if (latest.generation !== snapGen || latest.connectMode === 'remote_controlling' ||
+          latest.progressiveContext?.waiting || latest.playbackSource === 'offline_blob' ||
+          localOnlyRef.current || useMusicPreferencesStore.getState().offlineModeManual ||
+          selectIsMusicLockedForAudio(useContentSafetyStore.getState(), localOnlyRef.current) ||
+          el !== getDeckEl(deckId) || el.getAttribute('src') !== failedSrc ||
+          !isDeckEventForActiveGeneration(deckId, el, snapGen)) return;
+      if (refreshed?.stream_path) {
+        clearWaitTimers();
         const refreshedUrl = `${refreshed.stream_path}${refreshed.stream_path.includes('?') ? '&' : '?'}r=${Date.now()}`;
         deckMediaRef.current[deckId] = { gen: -1, src: null };
+        playInFlightGenRef.current = null;
         setDeckSrc(deckId, refreshedUrl);
         bindDeckMedia(deckId, refreshedUrl, snapGen);
         if (savedTime > 1) requestSeek(savedTime);
+        // A new src resets native playback. Buffering only waits on the old src.
+        if (latest.status === 'buffering') setStatus('resolving', null);
         return;
       }
     }
@@ -1450,35 +1560,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           !safeModeEnabled &&
           ps.connectMode !== 'remote_controlling'
         ) {
-          playInFlightGenRef.current = ps.generation;
-          el.play()
-            .then(() => {
-              if (playInFlightGenRef.current === ps.generation) {
-                playInFlightGenRef.current = null;
-              }
-              const latest = useMusicPlayerStore.getState();
-              if (latest.generation === ps.generation) {
-                if (latest.status === 'paused' || latest.status === 'idle' || latest.status === 'ended') {
-                  el.pause();
-                } else {
-                  setStatus('playing', null);
-                }
-              }
-            })
-            .catch((err) => {
-              if (playInFlightGenRef.current === ps.generation) {
-                playInFlightGenRef.current = null;
-              }
-              const errName = err && typeof err === 'object' ? (err as { name?: string }).name : undefined;
-              if (errName === 'NotAllowedError') {
-                if (useMusicPlayerStore.getState().generation === ps.generation) {
-                  setStatus('paused', null);
-                }
-                if (typeof window !== 'undefined') {
-                  window.dispatchEvent(new CustomEvent('imagex:music-autoplay-blocked'));
-                }
-              }
-            });
+          startDeckPlayback(el, ps.generation);
         }
       }}
       onLoadedMetadata={(e) => {
@@ -1529,6 +1611,9 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         if (deckId !== activeDeckRef.current) return;
         if (crossfadingEntryIdRef.current) return;
         if (e.currentTarget.ended || isHandingOffRef.current) return;
+        // WebKit can dispatch the previous resource's queued pause after
+        // play() on the replacement has already cleared the paused flag.
+        if (!e.currentTarget.paused || e.currentTarget.error) return;
         const ps = useMusicPlayerStore.getState();
         if (!isDeckEventForActiveGeneration(deckId, e.currentTarget, ps.generation)) return;
         clearWaitTimers();
@@ -1561,7 +1646,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
             if (
               latest.generation === waitGen &&
               loadedDeckGenRef.current === waitGen &&
-              (latest.status === 'playing' || latest.status === 'buffering')
+              (latest.status === 'resolving' || latest.status === 'playing' || latest.status === 'buffering')
             ) {
               setStalledSince(Date.now());
             }
@@ -1603,13 +1688,26 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
 
         // T-15s Pre-Resolution of Next Track (§4.2) — skipped in offline localOnly mode
         if (
-          !localOnlyRef.current &&
+          !localOnlyRef.current && !offlineModeManual && !safeModeEnabled &&
+          repeat !== 'one' && sleepTimerMode !== 'end_of_item' && connectMode !== 'remote_controlling' &&
           nextEntry &&
+          (!nextEntry.catalogOccurrence || matchesOccurrence(nextEntry)) &&
+          !(nextEntry.recording_id && offlineIndex[nextEntry.recording_id]) &&
           remainingSec <= PRE_RESOLVE_LEAD_SECONDS &&
           preResolvedNextIdRef.current !== nextEntry.entry_id
         ) {
           preResolvedNextIdRef.current = nextEntry.entry_id;
-          void preResolveQueueEntry(nextEntry);
+          if (nextEntry.catalogOccurrence) {
+            // Prime the verified transport without an unlocked secondary element.
+            const controller = new AbortController();
+            warmup.current = controller;
+            const { signal } = controller;
+            void verifiedStreamUrl(nextEntry.catalogOccurrence, false, signal)
+              .then(url => warmVerifiedStream(url, signal))
+              .catch(() => undefined);
+          } else {
+            void preResolveQueueEntry(nextEntry);
+          }
         }
 
         // Pre-buffer Standby Deck for Gapless / Dual-Deck Crossfade
@@ -1686,10 +1784,15 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
             ref: currentEntry.ref,
             recording_id: currentEntry.recording_id,
             release_id: currentEntry.release_id,
+            album_ref: currentEntry.album_ref,
+            artOwner: currentEntry.artOwner,
+            catalogOccurrence: currentEntry.catalogOccurrence,
+            version_tag: currentEntry.version_tag,
             title: currentEntry.title,
             artist_display: currentEntry.artist_display,
             art: currentEntry.art,
-            cover_blob_key: currentEntry.cover_blob_key ?? null,
+            cover_blob_key: (selectedArtwork && extractIdbCoverKey(selectedArtwork)) ??
+              (currentEntry.catalogOccurrence ? null : currentEntry.cover_blob_key ?? null),
             position_ms: Math.round(cur * 1000),
             duration_ms: dur > 0 ? Math.round(dur * 1000) : currentEntry.duration_ms,
             completed: dur > 0 ? cur / dur >= 0.9 : false,
@@ -1729,6 +1832,8 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           repeat !== 'one' &&
           sleepTimerMode !== 'end_of_item' &&
           nextEntry &&
+          recordingMatchesQueueSource(nextEntry, nextEntry.recording_id ? useMusicStore.getState().recordings[nextEntry.recording_id] : undefined) &&
+          offlineAudioMatchesQueueSource(nextEntry, nextEntry.recording_id ? useMusicStore.getState().offlineIndex[nextEntry.recording_id] : undefined) &&
           preloadedNextOfflineRef.current?.entryId === nextEntry.entry_id
         ) {
           const preloaded = preloadedNextOfflineRef.current;

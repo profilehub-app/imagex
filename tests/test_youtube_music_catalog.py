@@ -713,6 +713,127 @@ def _make_playlist_row(
     return {"musicResponsiveListItemRenderer": rend}
 
 
+def test_panel_type_must_belong_to_renderer_video() -> None:
+    renderer = _make_panel_renderer("Video000001", "Song", "Artist", "MUSIC_VIDEO_TYPE_ATV")["playlistPanelVideoRenderer"]
+    renderer["navigationEndpoint"]["watchEndpoint"]["videoId"] = "Other000001"
+    assert ytmusic_innertube._extract_panel_renderer_vid_and_vtype(renderer) == ("Video000001", None)
+
+
+def test_playlist_entry_identity_survives_audio_resolution() -> None:
+    from types import SimpleNamespace
+    from src.server.music_catalog_models import Credit, Playlist, PlaylistRef
+
+    playlist = Playlist(ref=PlaylistRef(provider="youtube_music", id="PLsource"), title="Playlist")
+    row = ytmusic_innertube._RawPlaylistRow(
+        position=3, title="Song", credits=[Credit(name="Artist")], album_ref=None, art=None,
+        duration_ms=200000, explicit=False, vid="Video000001", vtype="MUSIC_VIDEO_TYPE_OMV",
+        watch_playlist_id=None, eid=None,
+    )
+    def session(counterparts):
+        return SimpleNamespace(playlist=playlist, counterpart_map=counterparts, vtype_map={},
+            fetched_fallback_vids=set(), search_results_cache={},
+            diagnostics=ytmusic_innertube.PlaylistVerificationDiagnostics(),
+            accepted_entries=[], legitimately_filtered_positions=[])
+    unresolved = session({})
+    ytmusic_innertube._classify_and_append_playlist_row(unresolved, row)
+    candidate = ytmusic_innertube._PlaylistCounterpartInfo(
+        atv_vid="Audio000001", duration_ms=200000, album_ref=None, art=None,
+        credits=[Credit(name="Artist")], title="Song",
+    )
+    resolved = session({row.vid: candidate})
+    ytmusic_innertube._classify_and_append_playlist_row(resolved, row)
+    assert unresolved.accepted_entries[0].song.available is False
+    assert resolved.accepted_entries[0].song.ref.id == "Audio000001"
+    assert unresolved.accepted_entries[0].entry_id == resolved.accepted_entries[0].entry_id
+
+
+def test_playlist_unknown_without_artist_is_not_mistaken_for_a_filtered_video() -> None:
+    from types import SimpleNamespace
+    from src.server.music_catalog_models import Playlist, PlaylistRef
+
+    session = SimpleNamespace(
+        playlist=Playlist(ref=PlaylistRef(provider="youtube_music", id="PLsource"), title="Playlist"),
+        counterpart_map={}, vtype_map={}, fetched_fallback_vids=set(), search_results_cache={},
+        diagnostics=ytmusic_innertube.PlaylistVerificationDiagnostics(),
+        accepted_entries=[], legitimately_filtered_positions=[],
+    )
+    row = ytmusic_innertube._RawPlaylistRow(
+        position=4, title="Unknown", credits=[], album_ref=None, art=None, duration_ms=None,
+        explicit=False, vid="Video000001", vtype=None, watch_playlist_id=None, eid=None,
+    )
+    ytmusic_innertube._classify_and_append_playlist_row(session, row)
+    assert session.legitimately_filtered_positions == []
+    assert len(session.accepted_entries) == 1
+    entry = session.accepted_entries[0]
+    assert entry.position == 4 and entry.catalog_source_id == row.vid
+    assert entry.song.unavailable_reason == "playlist_audio_unconfirmed"
+    assert not entry.song.available and not entry.song.can_stream
+    assert entry.song.ref.id != row.vid
+
+
+def test_playlist_counterpart_must_match_song_artist_and_edition() -> None:
+    from src.server.music_catalog_models import AlbumRef, Credit
+
+    ref = AlbumRef(provider="youtube_music", id="MPREb_original")
+    row = ytmusic_innertube._RawPlaylistRow(
+        position=1, title="Song (Official Video)", credits=[Credit(name="Artist")],
+        album_ref=ref, art=None, duration_ms=600000, explicit=False,
+        vid="Video000001", vtype="MUSIC_VIDEO_TYPE_OMV", watch_playlist_id=None, eid="entry",
+    )
+    def candidate(title: str, artist: str, album: AlbumRef | None):
+        return ytmusic_innertube._PlaylistCounterpartInfo(
+            atv_vid="Audio000001", duration_ms=200000, album_ref=album, art=None,
+            credits=[Credit(name=artist)], title=title,
+        )
+    match = ytmusic_innertube._playlist_counterpart_matches_row
+    assert match(row, candidate("Song", "Artist", ref))
+    assert not match(row, candidate("Different Song", "Artist", ref))
+    assert not match(row, candidate("Song", "Other Artist", ref))
+    assert not match(row, candidate("Song (Live)", "Artist", ref))
+    assert not match(row, candidate("Song", "Artist", AlbumRef(provider="youtube_music", id="MPREb_other")))
+    assert not match(row, candidate("Song", "Artist", AlbumRef(provider="other", id=ref.id)))
+    assert not match(row, candidate("Song", "Artist", None))
+
+
+def test_playlist_audio_search_rejects_a_different_explicit_edition() -> None:
+    from src.server.music_catalog_models import AlbumRef, Credit, Song, SongRef
+
+    row = ytmusic_innertube._RawPlaylistRow(
+        position=1, title="Song", credits=[Credit(name="Artist")],
+        album_ref=AlbumRef(provider="youtube_music", id="MPREb_expected"), art=None,
+        duration_ms=200000, explicit=False, vid="Video000001", vtype="MUSIC_VIDEO_TYPE_OMV",
+        watch_playlist_id=None, eid="entry",
+    )
+    song = Song(ref=SongRef(provider="youtube_music", id="Audio000001"), title="Song",
+                artists=[Credit(name="Artist")], duration_ms=200000,
+                album=AlbumRef(provider="youtube_music", id="MPREb_other"))
+    song._source_audio_type = "MUSIC_VIDEO_TYPE_ATV"
+    assert ytmusic_innertube._resolve_playlist_row_from_search_items(row, row.credits, [song]) is None
+    song.album = None
+    assert ytmusic_innertube._resolve_playlist_row_from_search_items(row, row.credits, [song]) is None
+    song.album = AlbumRef(provider="other", id=row.album_ref.id)
+    assert ytmusic_innertube._resolve_playlist_row_from_search_items(row, row.credits, [song]) is None
+    song.album = row.album_ref
+    assert ytmusic_innertube._resolve_playlist_row_from_search_items(row, row.credits, [song]).atv_vid == "Audio000001"
+    song._source_audio_type = None
+    assert ytmusic_innertube._resolve_playlist_row_from_search_items(row, row.credits, [song]) is None
+    assert "_source_audio_type" not in song.model_dump()
+
+
+def test_ambiguous_panel_counterparts_are_not_selected() -> None:
+    primary = _make_panel_renderer("Video000001", "Song", "Artist", "MUSIC_VIDEO_TYPE_OMV")
+    audio_a = _make_panel_renderer("Audio000001", "Song", "Artist", "MUSIC_VIDEO_TYPE_ATV")
+    audio_b = _make_panel_renderer("Audio000002", "Song", "Artist", "MUSIC_VIDEO_TYPE_ATV")
+    row = {"playlistPanelVideoWrapperRenderer": {"primaryRenderer": primary, "counterpart": [
+        {"counterpartRenderer": audio_a}, {"counterpartRenderer": audio_b},
+    ]}}
+    types, counterparts, metadata = {}, {}, {}
+    ytmusic_innertube._index_playlist_next_rows([row], lambda *_: None, None,
+        vtype_map=types, counterpart_map=counterparts, atv_meta_map=metadata)
+    assert set(metadata) == {"Audio000001", "Audio000002"}
+    assert "Video000001" not in counterparts
+
+
 def _make_panel_renderer(
     video_id: str,
     title: str,
@@ -1739,25 +1860,30 @@ def test_playlist_next_payloads_menu_fallback_null_safety_and_strict_rejection(
     assert step_b_by_vid["UnkNoEv0002"]["enablePersistentPlaylistPanel"] is True
     assert search_queries == ["OMV No Counterpart Artist Y"]
 
-    # UnkMnu00001 playable; UnkNoEv0002 strictly filtered; OmvNoEv0003 preserved unavailable (never OMV ID!)
-    assert len(session.accepted_entries) == 2
+    # Unknown evidence keeps its position without becoming playable or a verified exclusion.
+    assert len(session.accepted_entries) == 3
     assert session.accepted_entries[0].song.ref.id == "UnkMnu00001"
     assert session.accepted_entries[0].song.available is True
-    assert session.accepted_entries[1].position == 3
+    assert session.accepted_entries[1].position == 2
     assert session.accepted_entries[1].song.available is False
     assert session.accepted_entries[1].song.can_stream is False
     assert session.accepted_entries[1].song.can_save_offline is False
-    assert session.accepted_entries[1].song.unavailable_reason == "album_audio_unavailable_only_music_video"
-    assert session.accepted_entries[1].song.ref.id.startswith("unavail_")
-    assert session.accepted_entries[1].song.ref.id != "OmvNoEv0003"
-    assert session.legitimately_filtered_positions == [2]
+    assert session.accepted_entries[1].song.unavailable_reason == "playlist_audio_unconfirmed"
+    assert session.accepted_entries[1].song.ref.id != "UnkNoEv0002"
+    assert session.accepted_entries[2].position == 3
+    assert session.accepted_entries[2].song.available is False
+    assert session.accepted_entries[2].song.can_stream is False
+    assert session.accepted_entries[2].song.unavailable_reason == "album_audio_unavailable_only_music_video"
+    assert session.accepted_entries[2].song.ref.id.startswith("unavail_")
+    assert session.accepted_entries[2].song.ref.id != "OmvNoEv0003"
+    assert session.legitimately_filtered_positions == []
     assert session.diagnostics.raw_rows_total == 3
     assert session.diagnostics.next_batch_vtype_hits == 1
     assert session.diagnostics.budget_used_total == 2
     assert session.diagnostics.fallback_unresolved == 2
-    assert session.diagnostics.unavailable_music_tracks == 1
-    assert session.diagnostics.accepted_total == 2
-    assert session.diagnostics.legitimately_filtered_total == 1
+    assert session.diagnostics.unavailable_music_tracks == 2
+    assert session.diagnostics.accepted_total == 3
+    assert session.diagnostics.legitimately_filtered_total == 0
 
 
 def _make_search_song_renderer(
@@ -1825,6 +1951,19 @@ def _make_search_song_renderer(
             },
         }
     }
+
+
+def test_search_audio_evidence_stays_internal_and_is_not_recreated_from_json() -> None:
+    from src.server.music_catalog_models import Song
+
+    renderer = _make_search_song_renderer("Audio000001", "Song", "Artist")["musicResponsiveListItemRenderer"]
+    parsed = ytmusic_innertube._parse_responsive_list_item(renderer, lambda *_: None)
+    assert isinstance(parsed, Song)
+    assert parsed._source_audio_type == "MUSIC_VIDEO_TYPE_ATV"
+    restored = Song.model_validate(parsed.model_dump())
+    assert restored._source_audio_type is None
+    video = _make_search_song_renderer("Video000001", "Song", "Artist", video_type="MUSIC_VIDEO_TYPE_OMV")
+    assert ytmusic_innertube._parse_responsive_list_item(video["musicResponsiveListItemRenderer"], lambda *_: None) is None
 
 
 def _wrap_search_songs(items: list[dict]) -> dict:

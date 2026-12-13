@@ -9,6 +9,7 @@ import {
   isIdbCoverUri,
   normalizeEditionCoverRef,
   offlineCoverBelongsToEdition,
+  selectTrackArtCandidates,
   toIdbCoverUri,
 } from '../services/musicCoverArt';
 import { getCoverBlobRevision, subscribeCoverBlobCache } from '../services/musicCoverBlobCache';
@@ -107,17 +108,24 @@ export function useMusicEditionCover({
 export function useMusicPlayerCover(entry: MusicQueueEntry | null, locale: 'pt-BR' | 'en-US', localOnly = false): string | null {
   const releases = useMusicStore((s) => entry?.kind === 'song' && !entry.album_ref ? s.releases : null);
   const offline = useMusicStore((s) => entry?.recording_id ? s.offlineIndex[entry.recording_id] : undefined);
+  const recordingCover = useMusicStore((s) => entry?.recording_id ? s.recordings[entry.recording_id]?.cover_url : null);
   const edition = useMemo(() => entry?.kind === 'song' ? getQueueCoverEdition(entry, releases ?? {}, offline) : null,
     [entry, releases, offline]);
-  const offlineMatches = !edition || !offline?.release_id ||
-    offlineCoverBelongsToEdition(edition, offline);
+  const offlineMatches = edition ? Boolean(offline?.release_id && offlineCoverBelongsToEdition(edition, offline))
+    : Boolean(offline?.audio_source && entry?.ref?.provider === offline.audio_source.provider &&
+      entry.ref.id === offline.audio_source.id);
+  const recordingCoverMatches = !entry?.catalogOccurrence && !edition;
   const offlineCover = offlineMatches ? offline?.cover_blob_key : null;
-  const suppliedCover = offlineMatches || entry?.cover_blob_key !== offline?.cover_blob_key ? entry?.cover_blob_key : null;
+  const suppliedCover = offlineMatches || (!entry?.catalogOccurrence && entry?.cover_blob_key !== offline?.cover_blob_key)
+    ? entry?.cover_blob_key : null;
+  const own = entry?.artOwner || entry?.catalogOccurrence
+    ? selectTrackArtCandidates({ ref: entry.ref, edition }, [{ path: entry.art?.path, owner: entry.artOwner }])
+    : [entry?.art?.path];
   return useMusicEditionCover({
     identity: entry?.entry_id ?? null,
     edition,
     locale,
     localOnly,
-    candidates: [entry?.art?.path, toIdbCoverUri(suppliedCover), toIdbCoverUri(offlineCover), entry?.album_art?.path],
+    candidates: [...own, recordingCoverMatches ? recordingCover : null, toIdbCoverUri(suppliedCover), toIdbCoverUri(offlineCover), entry?.album_art?.path],
   });
 }

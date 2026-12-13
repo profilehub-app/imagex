@@ -25,12 +25,16 @@ import {
   X,
 } from 'lucide-react';
 import { refKey, type Album, type AlbumDetail, type Ref, type Song } from '../../../../types/musicCatalog';
-import type { MusicQueueContextSource, MusicRouteState } from '../../../../types/musicHub';
+import type { MusicQueueEntry, MusicQueueContextSource, MusicRouteState } from '../../../../types/musicHub';
+import { collectionSelectionKey } from '../../../../services/musicQueueSelection';
 import { useAppStore } from '../../../../store/useAppStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
 import { translations } from '../../../../i18n/translations';
-import { getCatalogAlbum, MusicCatalogApiError } from '../../../../services/musicCatalogApi';
+import { usePendingTrackPlay } from '../../../../hooks/usePendingTrackPlay';
+import { MusicCollectionReader } from '../../../../services/musicCollectionReader';
+import { startProgressivePlaylistPlayback } from '../../../../services/musicProgressivePlaylistPlayback';
+import { MusicCatalogApiError } from '../../../../services/musicCatalogApi';
 import { artworkFromStoredCover, editionReleaseId, sameCoverEdition } from '../../../../services/musicCoverArt';
 import { useMusicEditionCover } from '../../../../hooks/useMusicEditionCover';
 import { MusicHero } from '../parts/MusicHero';
@@ -41,7 +45,6 @@ import {
   albumDownloadId,
   cancelAlbumDownload,
   canDownloadAlbumSong,
-  completeAlbum,
   dismissAlbumDownloadError,
   getActiveFailedTracks,
   hasActiveBatchError,
@@ -62,7 +65,8 @@ export interface MusicReleaseProps {
   isOfflineShell?: boolean;
   onNavigate: (next: MusicRouteState) => void;
   onBack: () => void;
-  onPlaySong: (song: Song, queue?: Song[], source?: MusicQueueContextSource) => void;
+  onPlaySong: (song: Song, queue?: Song[], source?: MusicQueueContextSource, index?: number) => void;
+  onBuildQueueEntry: (song: Song, source: MusicQueueContextSource) => MusicQueueEntry;
   onToggleLikeSong: (song: Song) => void;
   onOpenSongMenu: (song: Song) => void;
   onAtmosphericColor?: (hex: string | null) => void;
@@ -77,6 +81,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   onNavigate,
   onBack,
   onPlaySong,
+  onBuildQueueEntry,
   onToggleLikeSong,
   onOpenSongMenu,
   onAtmosphericColor,
@@ -111,12 +116,17 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   const offlineOnly = isOfflineShell || offlineModeManual;
 
   const [remoteSnapshot, setRemoteDetail] = useState<{ key: string; value: AlbumDetail } | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const readerRef = React.useRef<MusicCollectionReader<AlbumDetail> | null>(null);
+  const [albumPagesLoading, setAlbumPagesLoading] = useState(false);
+  const [albumPagesError, setAlbumPagesError] = useState(false);
+  const [albumReload, setAlbumReload] = useState(0);
   const [filterText, setFilterText] = useState('');
   const [onlyDownloaded, setOnlyDownloaded] = useState(false);
   const [confirmBatchOpen, setConfirmBatchOpen] = useState(false);
   const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
-  const [removingDownloads, setRemovingDownloads] = useState(false);
+  const [removingMode, setRemovingMode] = useState<'batch' | 'all' | null>(null);
+  const removingDownloads = removingMode !== null;
   const [removeFeedback, setRemoveFeedback] = useState<string | null>(null);
   const [saveError, setSaveError] = useState(false);
   const [savingMetadata, setSavingMetadata] = useState(false);
@@ -124,8 +134,12 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   const [detachedSnapshot, setDetachedDetail] = useState<{ key: string; value: AlbumDetail } | null>(null);
 
   const downloadId = scope === 'remote' ? albumDownloadId({ provider, kind: 'album', id: albumId }) : albumId;
-  const selectedEdition: Ref<'album'> = { provider: scope === 'remote' ? provider : 'device', kind: 'album', id: albumId };
-  const routeKey = JSON.stringify([scope, provider, albumId]);
+  // Older device links use the raw browse id instead of the namespaced release id.
+  const catalogId = scope === 'device' ? /^(?:catalog:youtube_music:)?((?:MPREb_|OLAK5uy_)[\w-]+)$/.exec(albumId)?.[1] : undefined;
+  const selectedEdition: Ref<'album'> = catalogId
+    ? { provider: 'youtube_music', kind: 'album', id: catalogId }
+    : { provider: scope === 'remote' ? provider : 'device', kind: 'album', id: albumId };
+  const routeKey = JSON.stringify([scope, provider, albumId, language, offlineOnly]);
   const remoteDetail = !offlineOnly && remoteSnapshot?.key === routeKey ? remoteSnapshot.value : null;
   const detachedDetail = detachedSnapshot?.key === routeKey ? detachedSnapshot.value : null;
 
@@ -145,28 +159,33 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   const sharedRelease = Boolean(localRelease?.release_id.startsWith('catalog:'));
 
   useEffect(() => {
-    if (scope === 'device' || offlineOnly || (localRelease && !provider)) {
+    if ((scope === 'device' && !catalogId) || offlineOnly || (localRelease && !provider && !catalogId)) {
       setRemoteDetail(null);
+      setLoading(false);
       return;
     }
     const ctrl = new AbortController();
     setLoading(true);
+    setAlbumPagesError(false);
+    setAlbumPagesLoading(false);
     void (async () => {
       try {
-        const res = await getCatalogAlbum(provider, albumId, {
-          locale: language,
-          market: language === 'pt-BR' ? 'BR' : 'US',
-          limit: 50,
-          signal: ctrl.signal,
-        });
-        if (!ctrl.signal.aborted) {
-          setRemoteDetail({ key: routeKey, value: res.data });
-          if (res.data.tracks.next_cursor) {
-            void completeAlbum(res.data, ctrl.signal).then(full => {
-              if (!ctrl.signal.aborted) setRemoteDetail({ key: routeKey, value: full });
-            }).catch(() => undefined);
+        const reader = await MusicCollectionReader.open('album', {
+          provider: catalogId ? 'youtube_music' : provider, id: catalogId || albumId, locale: language, market: language === 'pt-BR' ? 'BR' : 'US',
+          refresh: albumReload > 0, display: true,
+        }, ctrl.signal);
+        if (ctrl.signal.aborted) return;
+        setAlbumPagesLoading(true);
+        void reader.watchForDisplay(ctrl.signal, current => {
+          if (readerRef.current && readerRef.current !== current) pendingPlay.cancel();
+          readerRef.current = current;
+          setRemoteDetail({ key: routeKey, value: current.current().detail });
+        }).catch(error => {
+          if (!ctrl.signal.aborted) {
+            if (error instanceof MusicCatalogApiError && error.requiresLanPairing) onLanAuthRequired?.();
+            setAlbumPagesError(true);
           }
-        }
+        }).finally(() => { if (!ctrl.signal.aborted) setAlbumPagesLoading(false); });
       } catch (err) {
         if (ctrl.signal.aborted) return;
         captureDiagnosticError('music.album_load', err, {
@@ -176,13 +195,14 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
         if (err instanceof MusicCatalogApiError && err.requiresLanPairing) {
           onLanAuthRequired?.();
         }
+        setAlbumPagesError(true);
         setRemoteDetail(null);
       } finally {
         if (!ctrl.signal.aborted) setLoading(false);
       }
     })();
-    return () => ctrl.abort();
-  }, [provider, scope, albumId, language, offlineOnly, onLanAuthRequired, routeKey]);
+    return () => { ctrl.abort(); readerRef.current = null; };
+  }, [provider, scope, albumId, language, offlineOnly, onLanAuthRequired, routeKey, albumReload]);
 
   const likedIds = useMemo(() => getLikedSongIds(likedTracks, recordings, entityAliases), [likedTracks, recordings, entityAliases]);
   const offlineIds = useMemo(() => getOfflineSongIds(offlineIndex, recordings, entityAliases), [offlineIndex, recordings, entityAliases]);
@@ -205,13 +225,17 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
     };
     const tracks = localRelease.tracks.map((rt) => {
       const rec = rt.recording || recordings[rt.recording_id];
-      const hasOfflineCopy = Boolean(offlineIndex[rt.recording_id]);
-      const hasLocalTrack = Boolean(rec?.track_id);
+      const offline = offlineIndex[rt.recording_id];
+      const saved = offline?.audio_source;
+      const hasOfflineCopy = Boolean(offline && (!catalogId || (saved?.provider === 'youtube_music' &&
+        saved.edition_id === catalogId && saved.version === rec?.version_tag && saved.id === rec?.source_ref?.external_id)));
+      const hasLocalTrack = Boolean(rec?.track_id && !catalogId);
       const hasValidRemoteRef = Boolean(
         rec?.source_ref?.external_id &&
         /^[A-Za-z0-9_-]{11}$/.test(rec.source_ref.external_id),
       );
-      const hasPlayableSource = hasOfflineCopy || hasLocalTrack || hasValidRemoteRef;
+      const checking = Boolean(catalogId && !offlineOnly && !albumPagesError && !hasOfflineCopy && !hasLocalTrack);
+      const hasPlayableSource = hasOfflineCopy || hasLocalTrack || (!catalogId && hasValidRemoteRef);
       const song: Song = {
         ref: { provider: 'device', kind: 'song', id: rt.recording_id },
         title: rec?.title || rt.recording_id,
@@ -226,9 +250,9 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
         explicit: null,
         available: hasPlayableSource,
         can_stream: hasPlayableSource,
-        can_save_offline: !hasOfflineCopy && (hasLocalTrack || hasValidRemoteRef),
+        can_save_offline: hasPlayableSource && !hasOfflineCopy && (hasLocalTrack || hasValidRemoteRef),
         can_export: hasLocalTrack,
-        unavailable_reason: hasPlayableSource ? null : 'album_audio_unavailable_only_music_video',
+        unavailable_reason: hasPlayableSource ? null : checking ? 'audio_pending' : 'playlist_audio_unconfirmed',
       };
       return {
         song,
@@ -243,7 +267,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
       alternate_editions: [],
       tracks: { items: tracks, next_cursor: null },
     };
-  }, [remoteDetail, detachedDetail, localRelease, recordings, offlineIndex]);
+  }, [remoteDetail, detachedDetail, localRelease, recordings, offlineIndex, catalogId, offlineOnly, albumPagesError]);
 
   const allRows = useMemo<TrackListRow[]>(() => {
     if (!detail) return [];
@@ -271,8 +295,8 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
             ? dl.trackFailed
             : (effectiveBatchState ? dl[effectiveBatchState] : undefined) || undefined;
       return {
-        entryId: `${row.song.ref.provider}:${row.song.ref.id}:${row.disc_number ?? 1}:${row.track_number ?? idx + 1}`,
-        position: idx + 1,
+        entryId: row.entry_id ?? `${row.song.ref.provider}:${row.song.ref.id}:${row.disc_number ?? 1}:${row.track_number ?? idx + 1}`,
+        position: row.position ?? idx + 1,
         discNumber: row.disc_number,
         trackNumber: row.track_number,
         song: row.song,
@@ -302,7 +326,8 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
     [confirmRemoveOpen, downloadId, allRows, offlineIndex],
   );
 
-  const matchingDetailArt = detail && sameCoverEdition(selectedEdition, detail.album.ref) ? detail.album.art : null;
+  const pendingPlay = usePendingTrackPlay(visibleRows, JSON.stringify([routeKey, filterText, onlyDownloaded, offlineOnly]), albumPagesError, offlineOnly);
+  const matchingDetailArt = detail && (sameCoverEdition(selectedEdition, detail.album.ref) || (catalogId && detail.album.ref.id === albumId)) ? detail.album.art : null;
   const heroCover = useMusicEditionCover({
     identity: routeKey,
     edition: selectedEdition,
@@ -377,30 +402,56 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
     title: detail.album.title,
     ref: selectedEdition,
     album_art: matchingDetailArt,
-    selectionKey: JSON.stringify([scope, scope === 'remote' ? provider : null, albumId, playable.map(({ ref }) => [ref.provider, ref.id])]),
+    selectionKey: collectionSelectionKey({
+      kind: 'album', scope, provider, id: albumId, locale: language,
+      market: language === 'pt-BR' ? 'BR' : 'US', offlineOnly, filterText, onlyDownloaded,
+    }),
   };
   const releaseTrackIsCurrent = queueSource?.kind === playbackSource.kind
     && queueSource.selectionKey === playbackSource.selectionKey
     && playable.some(({ ref }) => ref.provider === currentEntry?.ref?.provider && ref.id === currentEntry?.ref?.id);
-  const isReleasePlaying = releaseTrackIsCurrent && playerStatus === 'playing';
+  const releaseStarting = releaseTrackIsCurrent && (playerStatus === 'resolving' || playerStatus === 'buffering');
+  const isReleasePlaying = releaseTrackIsCurrent && (playerStatus === 'playing' || releaseStarting);
+  const startRow = (row: TrackListRow) => {
+    const reader = readerRef.current;
+    if (pendingPlay.defer(row, reader) || !row.song.available) return;
+    if (!reader || !detail.manifest) {
+      onPlaySong(row.song, playable, playbackSource, playable.indexOf(row.song));
+      return;
+    }
+    onPlaySong(row.song, [row.song], playbackSource, 0);
+    const query = filterText.trim().toLowerCase();
+    startProgressivePlaylistPlayback({
+      reader, player: useMusicPlayerStore, selectedId: row.entryId,
+      ordered: !useMusicPlayerStore.getState().shuffle, initialOccurrenceIds: [row.entryId],
+      toQueue: entries => entries.filter(({ song }) => song.available &&
+        (!onlyDownloaded || offlineIds.has(song.ref.id)) &&
+        (!query || [song.title, song.version_tag, ...song.artists.map(a => a.name)].join(' ').toLowerCase().includes(query)))
+        .map(entry => ({ occurrenceId: entry.entry_id, entry: onBuildQueueEntry(entry.song, playbackSource) })),
+    });
+  };
+  pendingPlay.play.current = startRow;
   const handlePlayAll = () => {
-    if (releaseTrackIsCurrent && (playerStatus === 'paused' || playerStatus === 'playing')) {
+    if (pendingPlay.waitingId) return pendingPlay.cancel();
+    if (releaseTrackIsCurrent && (playerStatus === 'paused' || isReleasePlaying)) {
       setPlaying(!isReleasePlaying);
       return;
     }
-    if (playable[0]) onPlaySong(playable[0], playable, playbackSource);
+    const first = visibleRows.find(row => row.song.available || row.song.unavailable_reason === 'audio_pending');
+    if (first) startRow(first);
   };
   const download = () => {
     setRemoveFeedback(null);
     void startAlbumDownload(detail, quality);
   };
-  const handleConfirmRemoveDownloads = async () => {
+  const handleConfirmRemoveDownloads = async (confirmedAllRecordingIds?: readonly string[]) => {
     if (removingDownloads) return;
-    setRemovingDownloads(true);
+    setRemovingMode(confirmedAllRecordingIds ? 'all' : 'batch');
     try {
       const res = await removeCollectionDownloads({
         collectionId: downloadId,
         songs: allRows.map((r) => r.song),
+        confirmedAllRecordingIds,
       });
       if (res.failedCount > 0) {
         setRemoveFeedback(
@@ -421,7 +472,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
       }
       setConfirmRemoveOpen(false);
     } finally {
-      setRemovingDownloads(false);
+      setRemovingMode(null);
     }
   };
   const saveMetadata = async () => {
@@ -470,6 +521,13 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
 
   const handleShuffle = () => {
     if (!playable.length) return;
+    if (readerRef.current) {
+      const player = useMusicPlayerStore.getState();
+      if (!player.shuffle) player.toggleShuffle();
+      const rows = visibleRows.filter(row => row.song.available);
+      startRow(rows[Math.floor(Math.random() * rows.length)]);
+      return;
+    }
     const shuffled = [...playable].sort(() => Math.random() - 0.5);
     onPlaySong(shuffled[0], shuffled, playbackSource);
   };
@@ -532,8 +590,9 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
               <span className="music-slot-wrap">
                 <MusicPlayButton
                   onClick={handlePlayAll}
-                  disabled={!isReleasePlaying && !visibleRows.some(({ song }) => song.available)}
-                  aria-label={isReleasePlaying ? t.player.pause : dt.menu.playNow}
+                  busy={releaseStarting || Boolean(pendingPlay.waitingId)}
+                  disabled={!isReleasePlaying && !visibleRows.some(({ song }) => song.available || song.unavailable_reason === 'audio_pending')}
+                  aria-label={isReleasePlaying || pendingPlay.waitingId ? t.player.pause : dt.menu.playNow}
                   aria-pressed={isReleasePlaying}
                   className="w-11 h-11 disabled:opacity-45"
                   iconSize={22}
@@ -559,7 +618,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
                   activeIcon={<Check size={18} />}
                   aria-pressed={isSaved}
                   aria-label={isSaved ? dt.savedInLibrary : dt.saveToLibrary}
-                  disabled={savingMetadata}
+                  disabled={savingMetadata || (!isSaved && (albumPagesLoading || albumPagesError))}
                   onClick={() => void saveMetadata()}
                   className="w-11 h-11"
                   shellClassName={
@@ -574,7 +633,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
                 const batchStates = Object.values(batch?.states || {});
                 const batchSavedCount = batchStates.filter((st) => st === 'saved').length;
                 const batchFailedCount = hasActiveError ? (batch?.errorRevision ?? activeFailedTracks.length) : 0;
-                const canTriggerDownload = !offlineOnly && downloadCandidates.length > 0;
+                const canTriggerDownload = !albumPagesLoading && !albumPagesError && !offlineOnly && downloadCandidates.length > 0;
                 const dlState = isDownloading
                   ? 'downloading'
                   : isFullyDownloaded
@@ -800,6 +859,9 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
 
       {/* Full-Width Tracklist */}
       <MusicTrackList
+        waitingId={pendingPlay.waitingId}
+        onPrepareRow={id => readerRef.current?.prepare(id)}
+        onVisiblePending={ids => readerRef.current?.setVisible(ids)}
         useCanvasOnTouch
         rows={visibleRows}
         density={density}
@@ -823,11 +885,24 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
           like: dt.menu.like,
           unlike: dt.menu.unlike,
           albumAudioUnavailable: dt.albumAudioUnavailable,
+          audioChecking: dt.audioChecking,
+          playlistAudioUnconfirmed: dt.playlistAudioUnconfirmed,
         }}
-        onPlayRow={(row, all) => onPlaySong(row.song, all.map((r) => r.song), playbackSource)}
+        onPlayRow={startRow}
         onToggleLike={onToggleLikeSong}
         onOpenMenu={onOpenSongMenu}
       />
+
+      {albumPagesLoading && <p role="status" className="text-center text-xs text-[var(--tl-text-secondary)]">{t.loading}</p>}
+      {albumPagesError && (
+        <div role="alert" className="flex flex-col items-center gap-2 text-xs text-[var(--tl-text-secondary)]">
+          <span>{dt.loadMoreFailed}</span>
+          <button type="button" onClick={() => setAlbumReload(value => value + 1)}
+            className="music-tier1 min-h-[44px] px-4 rounded-full inline-flex items-center justify-center border border-[var(--tl-border-strong)]">
+            {t.retry}
+          </button>
+        </div>
+      )}
 
       {/* Batch Offline Confirmation Sheet (§5.5) */}
       <MusicBottomSheet
@@ -876,44 +951,67 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
         {(() => {
           const removableCount = removePreview?.removableRecordingIds.length ?? 0;
           const keptSharedCount = removePreview?.keptSharedRecordingIds.length ?? 0;
-          const allShared = removableCount === 0 && keptSharedCount > 0;
+          const allOfflineIds = [
+            ...(removePreview?.removableRecordingIds ?? []),
+            ...(removePreview?.keptSharedRecordingIds ?? []),
+          ];
+          const hasBothOptions = removableCount > 0 && keptSharedCount > 0;
           return (
             <div className="space-y-4">
               <p className="text-sm text-[var(--tl-text-secondary,#cbd5e1)]">
                 {dl.removeConfirmBody}
               </p>
-              {allShared ? (
-                <p className="text-sm font-medium text-[var(--tl-text-primary,#f1f5f9)]">
-                  {dl.removeConfirmAllShared.replace('{count}', String(keptSharedCount))}
-                </p>
-              ) : (
-                <div className="space-y-1.5">
+              <div className="space-y-2">
+                {removableCount > 0 && (
                   <p className="text-sm font-medium text-[var(--tl-text-primary,#f1f5f9)]">
                     {dl.removeConfirmCount.replace('{count}', String(removableCount))}
                   </p>
-                  {keptSharedCount > 0 && (
-                    <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)]">
-                      {dl.removeConfirmSharedNote.replace('{count}', String(keptSharedCount))}
-                    </p>
-                  )}
-                </div>
-              )}
-              <div className="flex flex-col sm:flex-row gap-2">
-                {!allShared && (
+                )}
+                {keptSharedCount > 0 && (
+                  <p
+                    role="note"
+                    className="rounded-xl border border-amber-400/25 bg-amber-500/10 px-3 py-2.5 text-xs leading-relaxed text-[var(--tl-text-primary,#f1f5f9)]"
+                  >
+                    {dl.removeConfirmSharedImpact.replace('{count}', String(keptSharedCount))}
+                  </p>
+                )}
+              </div>
+              <div className={hasBothOptions ? 'flex flex-col gap-2' : 'flex flex-col sm:flex-row gap-2'}>
+                {removableCount > 0 && (
                   <button
                     type="button"
-                    disabled={removingDownloads || removableCount === 0}
+                    disabled={removingDownloads}
                     onClick={() => void handleConfirmRemoveDownloads()}
-                    className="flex-1 min-h-[44px] rounded-full text-sm font-bold bg-rose-500 text-white hover:bg-rose-600 disabled:opacity-50"
+                    className="w-full sm:flex-1 min-h-[44px] px-4 py-2.5 rounded-full text-sm font-bold bg-rose-500 text-white hover:bg-rose-600 transition-colors disabled:opacity-50"
                   >
-                    {removingDownloads ? dl.removingDownloads : dl.removeConfirmButton}
+                    {removingMode === 'batch'
+                      ? dl.removingDownloads
+                      : hasBothOptions
+                        ? dl.removeConfirmOnlyBatch
+                        : dl.removeConfirmButton}
+                  </button>
+                )}
+                {keptSharedCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={removingDownloads}
+                    onClick={() => void handleConfirmRemoveDownloads(allOfflineIds)}
+                    className={
+                      hasBothOptions
+                        ? 'w-full min-h-[44px] px-4 py-2.5 rounded-full text-sm font-semibold border border-rose-400/50 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 transition-colors disabled:opacity-50'
+                        : 'w-full sm:flex-1 min-h-[44px] px-4 py-2.5 rounded-full text-sm font-bold bg-rose-500 text-white hover:bg-rose-600 transition-colors disabled:opacity-50'
+                    }
+                  >
+                    {removingMode === 'all'
+                      ? dl.removingDownloads
+                      : dl.removeConfirmAll.replace('{count}', String(allOfflineIds.length))}
                   </button>
                 )}
                 <button
                   type="button"
                   disabled={removingDownloads}
                   onClick={() => setConfirmRemoveOpen(false)}
-                  className="flex-1 min-h-[44px] rounded-full text-sm font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] text-[var(--tl-text-primary,#f1f5f9)] disabled:opacity-50"
+                  className="w-full sm:flex-1 min-h-[44px] px-4 py-2.5 rounded-full text-sm font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors disabled:opacity-50"
                 >
                   {dt.cancel}
                 </button>

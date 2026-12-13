@@ -13,6 +13,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
+const ts = require('../frontend-mobile-preview/node_modules/typescript');
 
 const ROOT = path.resolve(__dirname, '..');
 const SRC = path.join(ROOT, 'frontend-mobile-preview', 'src');
@@ -454,7 +456,7 @@ test('4. clearTrackBatchState clears target songRefKeys without affecting siblin
   });
 });
 
-test('5. patchQueueEntryByRecordingId updates currentEntry, userQueue, contextQueue, autoplayQueue and persists session', () => {
+test('5. offline replacement preserves catalog queue identity and updates only compatible durations', () => {
   const playerSrc = readSrc('store/useMusicPlayerStore.ts');
   assert.ok(playerSrc.includes('patchQueueEntryByRecordingId:'));
   assert.ok(playerSrc.includes('userQueue: s.userQueue.map(applyPatch)'));
@@ -462,31 +464,46 @@ test('5. patchQueueEntryByRecordingId updates currentEntry, userQueue, contextQu
   assert.ok(playerSrc.includes('autoplayQueue: s.autoplayQueue.map(applyPatch)'));
   assert.ok(playerSrc.includes('persistSessionSnapshot'));
 
-  let persistedSnap = null;
-  const state = {
-    currentEntry: { entry_id: 'e1', recording_id: 'rec:1', ref: { provider: 'youtube_music', kind: 'song', id: 'OLD11111111' }, duration_ms: 500000 },
-    userQueue: [{ entry_id: 'e2', recording_id: 'rec:1', ref: { provider: 'youtube_music', kind: 'song', id: 'OLD11111111' }, duration_ms: 500000 }],
-    contextQueue: [{ entry_id: 'e3', recording_id: 'rec:2', ref: { provider: 'youtube_music', kind: 'song', id: 'OTHER111111' }, duration_ms: 180000 }],
-    autoplayQueue: [{ entry_id: 'e4', recording_id: 'rec:1', ref: { provider: 'youtube_music', kind: 'song', id: 'OLD11111111' }, duration_ms: 500000 }],
-  };
+  const compiled = ts.transpileModule(readSrc('services/musicPlaybackIdentity.ts'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS },
+  }).outputText;
+  const context = { exports: {} };
+  vm.runInNewContext(compiled, context);
+  const apply = context.exports.patchQueueEntryForOfflineReplacement;
+  const remote = { recording_id: 'rec:1', ref: { provider: 'youtube_music', kind: 'song', id: 'OLD11111111' }, duration_ms: 500000 };
+  const changedSource = { provider: 'youtube', externalId: 'NEW22222222', durationMs: 240000 };
+  assert.equal(apply(remote, 'rec:1', changedSource), remote);
+  assert.equal(apply(remote, 'rec:1', { ...changedSource, provider: 'other', externalId: remote.ref.id }), remote);
+  const sameSource = apply(remote, 'rec:1', { ...changedSource, externalId: remote.ref.id });
+  assert.equal(sameSource.ref.id, remote.ref.id);
+  assert.equal(sameSource.duration_ms, 240000);
+  const local = { ...remote, ref: { provider: 'device', kind: 'song', id: 'rec:1' } };
+  assert.equal(apply(local, 'rec:1', changedSource).duration_ms, 240000);
+  assert.equal(apply(remote, 'rec:other', changedSource), remote);
+});
 
-  const applyPatch = (entry) =>
-    entry.recording_id !== 'rec:1'
-      ? entry
-      : { ...entry, ref: { ...entry.ref, id: 'NEW22222222' }, duration_ms: 240000 };
-
-  state.currentEntry = applyPatch(state.currentEntry);
-  state.userQueue = state.userQueue.map(applyPatch);
-  state.contextQueue = state.contextQueue.map(applyPatch);
-  state.autoplayQueue = state.autoplayQueue.map(applyPatch);
-  persistedSnap = { currentEntry: state.currentEntry };
-
-  assert.equal(state.currentEntry.ref.id, 'NEW22222222');
-  assert.equal(state.currentEntry.duration_ms, 240000);
-  assert.equal(state.userQueue[0].ref.id, 'NEW22222222');
-  assert.equal(state.contextQueue[0].ref.id, 'OTHER111111');
-  assert.equal(state.autoplayQueue[0].ref.id, 'NEW22222222');
-  assert.equal(persistedSnap.currentEntry.ref.id, 'NEW22222222');
+test('catalog offline proof must agree with the queue even when the blob matches the original binding', () => {
+  const context = { exports: {} };
+  vm.runInNewContext(ts.transpileModule(readSrc('services/musicPlaybackIdentity.ts'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS },
+  }).outputText, context);
+  const { recordingMatchesQueueSource, offlineAudioMatchesQueueSource } = context.exports;
+  const audio = { provider: 'youtube_music', id: 'song', edition_id: 'release', version: 'live' };
+  const entry = { kind: 'song', ref: { provider: audio.provider, id: audio.id },
+    album_ref: { provider: audio.provider, id: audio.edition_id }, version_tag: audio.version,
+    catalogOccurrence: { audio } };
+  const recording = { source_ref: { provider: 'youtube', external_id: audio.id }, version_tag: audio.version };
+  const saved = { audio_source: { ...audio } };
+  assert.equal(recordingMatchesQueueSource(entry, recording), true);
+  assert.equal(offlineAudioMatchesQueueSource(entry, saved), true);
+  for (const patch of [{ album_ref: { ...entry.album_ref, id: 'another' } },
+    { album_ref: { ...entry.album_ref, provider: 'other' } }, { version_tag: null },
+    { ref: undefined }, { ref: { provider: 'device', id: audio.id } }, { catalogOccurrence: {} }]) {
+    assert.equal(offlineAudioMatchesQueueSource({ ...entry, ...patch }, saved), false, JSON.stringify(patch));
+    assert.equal(recordingMatchesQueueSource({ ...entry, ...patch }, recording), false, JSON.stringify(patch));
+  }
+  assert.equal(offlineAudioMatchesQueueSource(entry, { audio_source: { ...audio, edition_id: 'another' } }), false);
+  assert.equal(offlineAudioMatchesQueueSource(entry, undefined), false);
 });
 
 test('6. handleSaveSongOffline supports scope=device without track_id using source_ref.external_id', () => {
@@ -514,7 +531,7 @@ test('9. Catalog refresh, patchRecordingSource, useMusicStore sync, AudioEngine,
   const catalogApi = readSrc('services/musicCatalogApi.ts');
   assert.ok(catalogApi.includes('refresh?: boolean;'));
   assert.ok(catalogApi.includes('export async function invalidateCatalogAlbumCache('));
-  assert.ok(catalogApi.includes("refresh: '1'"));
+  assert.ok(catalogApi.includes("params.set('refresh', '1')"));
 
   const musicApi = readSrc('services/musicApi.ts');
   assert.ok(musicApi.includes('export function patchRecordingSource('));

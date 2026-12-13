@@ -29,10 +29,34 @@ import {
   editionRefFromReleaseId,
   exactEditionCoverCandidates,
   orderEditionCoverUrls,
-  resolvePlaylistCoverCandidates,
+  resolvePlaylistCoverDisplay,
 } from '../../../services/musicCoverArt';
-import { useMusicCoverNetworkAllowed } from '../../../hooks/useMusicEditionCover';
+import { useMusicCoverNetworkAllowed, useMusicEditionCover } from '../../../hooks/useMusicEditionCover';
 import { MusicCoverMosaic } from './parts/MusicCoverMosaic';
+
+function RailEditionCover({ id, title, covers }: { id: string; title: string; covers: string[] }) {
+  const locale = useAppStore(state => state.settings.language);
+  const host = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    if (!host.current || typeof IntersectionObserver === 'undefined') {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
+    observer.observe(host.current);
+    return () => observer.disconnect();
+  }, []);
+  const path = useMusicEditionCover({
+    identity: visible ? id : null, edition: editionRefFromReleaseId(id), candidates: covers, locale,
+  });
+  return (
+    <div ref={host} className="w-11 h-11 rounded-lg shrink-0 bg-[var(--tl-surface-elevated)] flex items-center justify-center text-[var(--tl-text-secondary)]">
+      {path ? <MusicCoverMosaic covers={[path]} alt={title} sizeClass="w-11 h-11" roundedClass="rounded-lg" iconSize={16} singleCover />
+        : <Disc3 size={17} />}
+    </div>
+  );
+}
 
 export interface MusicLibraryRailProps {
   route: MusicRouteState;
@@ -347,7 +371,7 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
 
         {/* User Playlists */}
         {filteredPlaylists.map((pl) => {
-          const plCovers = resolvePlaylistCoverCandidates(pl, {
+          const plCoverDisplay = resolvePlaylistCoverDisplay(pl, {
             recordings,
             releases,
             offlineIndex,
@@ -366,9 +390,10 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
                   : 'hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
               }`}
             >
-              {plCovers.length > 0 ? (
+              {plCoverDisplay.covers.length > 0 ? (
                 <MusicCoverMosaic
-                  covers={plCovers}
+                  covers={plCoverDisplay.covers}
+                  primaryCoverCount={plCoverDisplay.primaryCoverCount}
                   alt={pl.name}
                   sizeClass="w-11 h-11"
                   roundedClass="rounded-lg"
@@ -412,20 +437,7 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
                 : 'hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
             }`}
           >
-            {relCovers.length > 0 ? (
-              <MusicCoverMosaic
-                covers={relCovers}
-                alt={rel.album_title}
-                sizeClass="w-11 h-11"
-                roundedClass="rounded-lg"
-                iconSize={16}
-                singleCover
-              />
-            ) : (
-              <div className="w-11 h-11 rounded-lg shrink-0 bg-[var(--tl-surface-elevated,#1e293b)] flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)]">
-                <Disc3 size={17} />
-              </div>
-            )}
+            <RailEditionCover id={rel.release_id} title={rel.album_title} covers={relCovers} />
             {!isCompact && (
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-medium text-[var(--tl-text-primary,#f1f5f9)] truncate">

@@ -95,7 +95,7 @@ export const MusicPodcast: React.FC<MusicPodcastProps> = ({
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
   const [descExpanded, setDescExpanded] = useState(false);
@@ -103,16 +103,26 @@ export const MusicPodcast: React.FC<MusicPodcastProps> = ({
   const [failedDownloadIds, setFailedDownloadIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
+    setLoadingMore(false);
+    setLoading(false);
     if (!podcastId || offlineOnly) return;
     let active = true;
     const ctrl = new AbortController();
     setLoading(true);
     setErrorMsg(null);
 
-    void getCatalogPodcast(provider, podcastId, { locale: language, limit: 25, signal: ctrl.signal })
-      .then(async (res) => {
+    void (async () => {
+      const seen = new Set<string>();
+      const ids = new Set<string>();
+      let cursor: string | null = null;
+      do {
+        const res = await getCatalogPodcast(provider, podcastId, { locale: language, limit: 25, cursor, signal: ctrl.signal });
         if (!active) return;
         const p = res.data.show;
+        if (p.ref.provider !== provider || p.ref.id !== podcastId || res.partial ||
+            res.data.episodes.items.some(ep => ep.ref.provider !== provider || ep.podcast.id !== podcastId || ep.podcast.provider !== provider || !ep.ref.id)) {
+          throw new Error('podcast_page_invalid');
+        }
         const showRec: PodcastShowRecord = {
           podcast_id: p.ref.id,
           provider: p.ref.provider,
@@ -139,41 +149,51 @@ export const MusicPodcast: React.FC<MusicPodcastProps> = ({
           can_save_offline: ep.can_save_offline,
           updated_at: Date.now(),
         }));
-        await upsertPodcastShowLocal(showRec);
-        await upsertPodcastEpisodesLocal(epRecs);
-        setNextCursor(res.data.episodes.next_cursor);
-      })
+        if (!cursor) await upsertPodcastShowLocal(showRec);
+        if (!active) return;
+        const fresh = epRecs.filter(ep => {
+          if (ids.has(ep.episode_id)) return false;
+          ids.add(ep.episode_id);
+          return true;
+        });
+        await upsertPodcastEpisodesLocal(fresh);
+        if (!active) return;
+        setLoading(false);
+        cursor = res.data.episodes.next_cursor;
+        if (cursor && (seen.has(cursor) || !fresh.length)) throw new Error('podcast_cursor_stalled');
+        if (cursor) seen.add(cursor);
+        setLoadingMore(Boolean(cursor));
+      } while (cursor && active);
+    })()
       .catch((err) => {
         if (!active || (err instanceof DOMException && err.name === 'AbortError')) return;
         if (err instanceof MusicCatalogApiError && err.requiresLanPairing) {
           onLanAuthRequired?.();
         }
-        if (!podcastShows[podcastId]) {
-          setErrorMsg(t.states.errorDesc);
-        }
+        setErrorMsg(t.states.errorDesc);
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (active) { setLoading(false); setLoadingMore(false); }
       });
 
     return () => {
       active = false;
       ctrl.abort();
     };
-  }, [podcastId, provider, language, offlineOnly]);
+  }, [podcastId, provider, language, offlineOnly, reload]);
 
   const show = podcastShows[podcastId] || null;
   const sub = podcastSubscriptions[podcastId] || null;
 
   const episodes = useMemo(() => {
-    const list = Object.values(podcastEpisodes).filter((ep) => ep.podcast_id === podcastId);
+    const list = Object.values(podcastEpisodes).filter((ep) => ep.podcast_id === podcastId && ep.provider === provider);
     list.sort((a, b) => {
       const da = a.published_at || '';
       const db = b.published_at || '';
       return sortOrder === 'newest' ? db.localeCompare(da) : da.localeCompare(db);
     });
     return list;
-  }, [podcastEpisodes, podcastId, sortOrder]);
+  }, [podcastEpisodes, podcastId, provider, sortOrder]);
 
   const continueEpisode = useMemo(() => {
     const inProgress = episodes
@@ -186,38 +206,6 @@ export const MusicPodcast: React.FC<MusicPodcastProps> = ({
     return episodes.find((ep) => !podcastProgress[ep.episode_id]?.played) || episodes[0] || null;
   }, [episodes, podcastProgress]);
 
-  const handleLoadMore = async () => {
-    if (!nextCursor || loadingMore || offlineOnly) return;
-    setLoadingMore(true);
-    try {
-      const res = await getCatalogPodcast(provider, podcastId, {
-        locale: language,
-        limit: 25,
-        cursor: nextCursor,
-      });
-      const epRecs: PodcastEpisodeRecord[] = res.data.episodes.items.map((ep) => ({
-        episode_id: ep.ref.id,
-        podcast_id: podcastId,
-        provider: ep.ref.provider,
-        title: ep.title,
-        published_at: ep.published_at,
-        duration_ms: ep.duration_ms,
-        description: ep.description,
-        explicit: ep.explicit,
-        art: ep.art,
-        chapters: ep.chapters,
-        can_stream: ep.can_stream,
-        can_save_offline: ep.can_save_offline,
-        updated_at: Date.now(),
-      }));
-      await upsertPodcastEpisodesLocal(epRecs);
-      setNextCursor(res.data.episodes.next_cursor);
-    } catch {
-      // keep existing items on transient failure
-    } finally {
-      setLoadingMore(false);
-    }
-  };
 
   const handleSaveOffline = async (ep: PodcastEpisodeRecord) => {
     if (downloadingIds[ep.episode_id]) return;
@@ -261,8 +249,8 @@ export const MusicPodcast: React.FC<MusicPodcastProps> = ({
         variant="error"
         title={t.states.errorTitle}
         description={errorMsg || t.states.errorDesc}
-        actionLabel={t.back}
-        onAction={() => onNavigate({ screen: 'library', tab: 'podcasts' })}
+        actionLabel={offlineOnly ? t.back : t.retry}
+        onAction={() => offlineOnly ? onNavigate({ screen: 'library', tab: 'podcasts' }) : setReload(n => n + 1)}
       />
     );
   }
@@ -420,9 +408,16 @@ export const MusicPodcast: React.FC<MusicPodcastProps> = ({
             return (
               <div
                 key={ep.episode_id}
+                style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 144px' }}
                 className="rounded-xl p-3.5 bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.14))] hover:border-[var(--tl-border-strong,rgba(148,163,184,0.3))] transition-colors space-y-2.5"
               >
                 <div className="flex items-start gap-3">
+                  <MusicSafeImage
+                    src={ep.art?.path ?? showArtSrc}
+                    alt=""
+                    className="w-11 h-11 shrink-0 rounded-lg object-cover"
+                    fallback={<Mic2 aria-hidden="true" className="w-11 h-11 p-2 shrink-0 text-[var(--tl-text-secondary)]" />}
+                  />
                   <button
                     type="button"
                     onClick={() =>
@@ -548,15 +543,16 @@ export const MusicPodcast: React.FC<MusicPodcastProps> = ({
         </div>
       )}
 
-      {nextCursor && !offlineOnly && (
+      {loadingMore && <p role="status" className="text-center text-xs text-[var(--tl-text-secondary)]">{t.loading}</p>}
+      {errorMsg && !offlineOnly && (
         <div className="flex justify-center pt-2">
           <button
             type="button"
             disabled={loadingMore}
-            onClick={() => void handleLoadMore()}
+            onClick={() => setReload(n => n + 1)}
             className="min-h-[44px] px-5 rounded-full text-sm font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
           >
-            {loadingMore ? t.loading : pt.loadMoreEpisodes}
+            {t.retry}
           </button>
         </div>
       )}

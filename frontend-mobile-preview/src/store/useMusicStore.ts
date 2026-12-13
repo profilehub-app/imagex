@@ -7,6 +7,7 @@ import { create } from 'zustand';
 import {
   addTrackToPlaylist,
   adoptCatalogPlaylist,
+  acknowledgePlaylistCompletion,
   applySyncedEntitiesDb,
   bulkImportPlaylistTracks as bulkImportPlaylistTracksDb,
   clearListeningHistoryAndEvents,
@@ -63,6 +64,7 @@ import {
   putRelease,
   removeOfflinePodcastEpisode,
   removeOfflineTrack,
+  removeUserPlaylistEntry,
   replaceOfflineTrackAudio,
   type ReplaceOfflineTrackAudioInput,
   type ReplaceOfflineTrackAudioResult,
@@ -191,7 +193,13 @@ export interface MusicStoreState {
     coverUrl?: string | null,
     folderId?: string | null,
   ) => Promise<MusicUserPlaylist>;
-  adoptSharedCatalogPlaylist: (snapshot: SavedCatalogPlaylist, restore?: boolean) => Promise<void>;
+  adoptSharedCatalogPlaylist: (
+    snapshot: SavedCatalogPlaylist,
+    restore?: boolean,
+    completionBaseline?: SavedCatalogPlaylist,
+    sourceRecordingIds?: readonly (string | null)[],
+    baseRevision?: number,
+  ) => Promise<{ addedCount: number }>;
   renamePlaylist: (
     playlistId: string,
     name: string,
@@ -262,6 +270,7 @@ export interface MusicStoreState {
   renamePlaylistFolder: (folderId: string, name: string) => Promise<PlaylistFolderRecord | null>;
   removePlaylistFolder: (folderId: string) => Promise<void>;
   applySyncedLibraryEntities: (entities: SyncEntityRecord[]) => Promise<void>;
+  acknowledgeCompletion: (id: string, mutationId: string) => Promise<void>;
   togglePin: (record: PinnedItemRecord) => Promise<PinnedItemRecord[]>;
   addRecentSearch: (queryRaw: string, filter?: RecentSearchRecord['filter']) => Promise<void>;
   removeRecentSearch: (queryNorm: string) => Promise<void>;
@@ -505,6 +514,12 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         hydrating: false,
         hydrationError: null,
       });
+      for (const playlist of pls) {
+        if (playlist.completionPending && !musicLibrarySync.readOutbox().some(m =>
+          m.entity_type === 'playlist' && m.entity_id === playlist.playlist_id)) {
+          musicLibrarySync.enqueueUpsert('playlist', playlist.playlist_id, playlist);
+        }
+      }
     } catch (err) {
       set({
         hydrating: false,
@@ -584,25 +599,44 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     return created;
   },
 
-  adoptSharedCatalogPlaylist: async (snapshot, restore = false) => {
+  acknowledgeCompletion: async (id, mutationId) => {
+    await acknowledgePlaylistCompletion(id, mutationId);
+    set(s => ({ playlists: s.playlists.map(p => {
+      if (p.playlist_id !== id || p.completionPending?.mutationId !== mutationId) return p;
+      const { completionPending: _done, ...playlist } = p;
+      return playlist;
+    }) }));
+  },
+
+  adoptSharedCatalogPlaylist: async (snapshot, restore = false, completionBaseline, sourceRecordingIds, baseRevision) => {
     const hiddenKey = `imagex_music_hidden_playlist:${snapshot.playlist_id}`;
     try {
-      if (!restore && localStorage.getItem(hiddenKey)) return;
+      if (!restore && !completionBaseline && localStorage.getItem(hiddenKey)) return { addedCount: 0 };
     } catch { /* Storage unavailable. */ }
-    const { playlist, recordings } = await adoptCatalogPlaylist(snapshot);
+    const { playlist, recordings, addedCount, completionCommitted } = await adoptCatalogPlaylist(
+      snapshot,
+      completionBaseline,
+      sourceRecordingIds,
+      baseRevision,
+    );
     if (restore) {
       try { localStorage.removeItem(hiddenKey); } catch { /* Storage unavailable. */ }
     }
     set((state) => {
-      if (state.playlists.some(item => item.playlist_id === playlist.playlist_id)) return state;
+      const exists = state.playlists.some(item => item.playlist_id === playlist.playlist_id);
+      if (exists && !completionBaseline) return state;
       return {
-        playlists: [playlist, ...state.playlists],
+        playlists: exists
+          ? state.playlists.map(item => item.playlist_id === playlist.playlist_id ? playlist : item)
+          : [playlist, ...state.playlists],
         recordings: { ...Object.fromEntries(recordings.map(recording => [recording.recording_id, recording])), ...state.recordings },
       };
     });
-    if (restore) {
+    // A legacy entry can gain verified playback evidence without changing the count.
+    if (restore || completionCommitted) {
       musicLibrarySync.enqueueUpsert('playlist', playlist.playlist_id, playlist);
     }
+    return { addedCount };
   },
 
   renamePlaylist: async (playlistId, name, description, folderId) => {
@@ -675,16 +709,8 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
   },
 
   removeFromPlaylist: async (playlistId, entryId) => {
-    const target = get().playlists.find((p) => p.playlist_id === playlistId);
-    if (!target) return;
-    const remaining = target.entries.filter((e) => e.entry_id !== entryId);
-    const nextRemoved = Array.from(
-      new Set([...(target.removed_entry_ids || []), entryId]),
-    ).slice(-500);
-    const updated = await updateUserPlaylist(playlistId, {
-      entries: remaining,
-      removed_entry_ids: nextRemoved,
-    });
+    const updated = await removeUserPlaylistEntry(playlistId, entryId);
+    if (!updated) return;
     set((s) => ({
       playlists: s.playlists.map((p) => (p.playlist_id === playlistId ? updated : p)),
     }));
@@ -814,6 +840,7 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     invalidatePreResolvedAccess(input.newExternalId);
 
     useMusicPlayerStore.getState().patchQueueEntryByRecordingId(input.recordingId, {
+      provider: result.recording.source_ref?.provider,
       externalId: input.newExternalId,
       durationMs: result.recording.duration_ms,
     });

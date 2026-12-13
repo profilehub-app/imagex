@@ -1,3 +1,4 @@
+import { MusicCollectionReader } from '../../../../services/musicCollectionReader';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
@@ -13,7 +14,6 @@ import { translations } from '../../../../i18n/translations';
 import { findLocalRecordingIdForSong, getOfflineSongIds } from '../../../../services/musicActions';
 import { getCoverUrl } from '../../../../services/musicApi';
 import {
-  getCatalogAlbum,
   getCatalogArtist,
   getCatalogRadio,
   getCatalogSong,
@@ -62,6 +62,7 @@ interface MusicSongProps {
 }
 
 function mergeSongs(base?: Song, catalog?: Song, fallback?: Song): Song | undefined {
+  if (base?.catalogOccurrence) return base;
   if (catalog && base) {
     const baseHasArtistRef = base.artists.some((a) => Boolean(a.artist));
     const catalogHasArtistRef = catalog.artists.some((a) => Boolean(a.artist));
@@ -98,7 +99,7 @@ function formatDurationMs(ms: number | null): string | null {
 
 export const MusicSong: React.FC<MusicSongProps> = ({
   songRef,
-  initialSong,
+  initialSong: openedSong,
   isOfflineShell,
   safeModeLocked,
   onNavigate,
@@ -139,6 +140,23 @@ export const MusicSong: React.FC<MusicSongProps> = ({
   const setPlaying = useMusicPlayerStore((s) => s.setPlaying);
   const requestSeek = useMusicPlayerStore((s) => s.requestSeek);
 
+  // Keep the exact queue snapshot available if radio has no entry for this recording.
+  const [playingSong] = useState<Song | undefined>(() => {
+    const entry = currentEntry;
+    if (safeModeLocked || entry?.kind !== 'song') return;
+    const matches = entry.ref?.kind === 'song' && entry.ref.id === id && entry.ref.provider === provider;
+    if (!matches && !(provider === 'device' && entry.recording_id === id)) return;
+    return {
+      ref: songRef, title: entry.title, version_tag: entry.version_tag,
+      artists: entry.artist_display ? [{ name: entry.artist_display, artist: null }] : [],
+      featuring: [], album: entry.album_ref ?? null, art: entry.art ?? entry.album_art ?? null,
+      duration_ms: entry.duration_ms, explicit: entry.explicit, catalogOccurrence: entry.catalogOccurrence,
+      artOwner: entry.artOwner, available: true, can_stream: true, can_save_offline: Boolean(entry.catalogOccurrence),
+      can_export: false,
+    };
+  });
+  const initialSong = playingSong?.catalogOccurrence ? playingSong : openedSong ?? playingSong;
+
   const [catalogSong, setCatalogSong] = useState<Song>();
   const [requestError, setRequestError] = useState<'not_found' | 'error'>();
   const [retry, setRetry] = useState(0);
@@ -158,7 +176,7 @@ export const MusicSong: React.FC<MusicSongProps> = ({
     !initialSong || !initialSong.album || !initialSong.artists.some((a) => a.artist),
   );
   const fetchCatalogSong = Boolean(
-    id && provider !== 'device' && !safeModeLocked && !offlineOnly && needsEnrichment,
+    id && provider !== 'device' && !initialSong?.catalogOccurrence && !safeModeLocked && !offlineOnly && needsEnrichment,
   );
 
   useEffect(() => {
@@ -235,7 +253,7 @@ export const MusicSong: React.FC<MusicSongProps> = ({
     if (song.album?.id) {
       const direct =
         releases[song.album.id] || releases[`catalog:${song.album.provider}:${song.album.id}`];
-      if (direct) return direct;
+      if (direct || song.catalogOccurrence) return direct ?? null;
     }
     const targetRec = resolvedRecordingId || localRecordingId;
     return (
@@ -288,14 +306,16 @@ export const MusicSong: React.FC<MusicSongProps> = ({
       return;
     }
     const ctrl = new AbortController();
-    void getCatalogAlbum(songAlbumProvider, songAlbumId, {
-      locale: language,
-      market,
-      limit: 50,
-      signal: ctrl.signal,
-    })
-      .then((res) => {
-        if (!ctrl.signal.aborted) setAlbumDetail(res.data);
+    setAlbumDetail(null);
+    void MusicCollectionReader.open('album', {
+      provider: songAlbumProvider, id: songAlbumId, locale: language, market,
+    }, ctrl.signal)
+      .then(async reader => {
+        if (ctrl.signal.aborted) return;
+        const publish = () => { if (!ctrl.signal.aborted) setAlbumDetail(reader.current().detail); };
+        reader.subscribe(publish);
+        publish();
+        await reader.awaitSettled();
       })
       .catch((err: unknown) => {
         if (ctrl.signal.aborted) return;

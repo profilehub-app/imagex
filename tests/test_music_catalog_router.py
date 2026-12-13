@@ -20,6 +20,65 @@ from src.server.music_sources import ytmusic_innertube
 from src.server.music_sources.youtube_music_catalog import YoutubeMusicCatalogProvider
 
 
+@pytest.mark.parametrize("kind", ["album", "playlist"])
+def test_collection_manifest_client_contract(tmp_path, monkeypatch, kind):
+    import json
+    import subprocess
+    from src.server import music_catalog_models as models
+    from src.server.music_catalog_engine import CatalogInvalidArgumentError
+
+    registry = MusicCatalogRegistry()
+    provider = YoutubeMusicCatalogProvider(lambda: MusicLibrary(tmp_path / "isolated.sqlite"))
+    registry.register(provider)
+    pid = provider.descriptor.provider
+    safe = {"locked": False}
+    manifest = models.Manifest(session_id="session", revision="revision", first_position=1, through_position=2,
+                               origin_exhausted=False, filtered_positions=[1], total_exact=3)
+    pending = models.Song(ref=models.SongRef(provider=pid, id="pending_2"), title="Pending", available=False)
+    row = dict(entry_id="occ2", position=2, song=pending, art_owner=None,
+               resolution=models.Resolution(status="pending", seq=0, audio=None, reason=None))
+
+    async def fetch(ctx, collection_kind, entity_id, page):
+        assert ctx.market == "BR" and collection_kind == kind and entity_id == "group"
+        if kind == "album":
+            detail = models.AlbumDetail(
+                manifest=manifest, album=models.Album(ref=models.AlbumRef(provider=pid, id=entity_id), title="A"),
+                tracks=models.Page[models.AlbumRow](items=[models.AlbumRow(**row, disc_number=2)], next_cursor="more"))
+        else:
+            detail = models.PlaylistDetail(
+                manifest=manifest, playlist=models.Playlist(ref=models.PlaylistRef(provider=pid, id=entity_id), title="P"),
+                entries=models.Page[models.Entry](items=[models.Entry(**row)], next_cursor="more"))
+        return models.Result(data=detail)
+
+    async def verify(ctx, collection_kind, entity_id, req):
+        if req.entry_ids != ["occ2"]:
+            raise CatalogInvalidArgumentError()
+        return models.VerificationResponse(session_id="session", revision="revision",
+                                           updates=[models.VerificationUpdate(**row)])
+
+    monkeypatch.setattr(provider, "collection_manifest", fetch, raising=False)
+    monkeypatch.setattr(provider, "verify_collection", verify, raising=False)
+    client = TestClient(_make_app(tmp_path, safe_mode=safe, registry=registry),
+                        base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
+    base = f"/api/music/catalog/v1/{pid}/{kind}s/group"
+    response = client.get(base + "?market=BR&manifest=1")
+    assert response.status_code == 200, response.text
+    assert client.get(base + "?manifest=1&refresh=1&cursor=more").status_code == 422
+    body = {"session_id": "session", "revision": "revision", "entry_ids": ["occ2"]}
+    url = base + "/verification?market=BR"
+    headers = {"Origin": "http://127.0.0.1"}
+    assert client.post(url, json=body).status_code == 403
+    for bad in [["other"], [], ["occ2", "occ2"], ["https://example.invalid"]]:
+        assert client.post(url, json={**body, "entry_ids": bad}, headers=headers).status_code == 422
+    verified = client.post(url, json=body, headers=headers)
+    assert verified.status_code == 200, verified.text
+    safe["locked"] = True
+    assert client.post(url, json=body, headers=headers).status_code == 403
+    subprocess.run(["node", "scripts/check_music_manifest_contract.cjs"], check=True,
+                   cwd=Path(__file__).resolve().parents[1], text=True,
+                   input=json.dumps([kind, pid, response.json(), verified.json(), models.MAX_VERIFICATION_BATCH]))
+
+
 def _make_app(
     tmp_path: Path,
     *,

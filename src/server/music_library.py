@@ -7,6 +7,7 @@ before Safe Mode is integrated.
 from __future__ import annotations
 
 from contextlib import closing, contextmanager
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -354,6 +355,9 @@ class MusicLibrary:
                 if statement.strip():
                     db.execute(statement)
             db.execute("CREATE TABLE IF NOT EXISTS saved_catalog_playlists (playlist_id TEXT PRIMARY KEY, snapshot_json TEXT NOT NULL)")
+            db.execute("""CREATE TABLE IF NOT EXISTS catalog_completion_receipts (
+                playlist_id TEXT NOT NULL, device_id TEXT NOT NULL, mutation_id TEXT NOT NULL,
+                fingerprint TEXT NOT NULL, PRIMARY KEY(playlist_id,device_id,mutation_id))""")
             if version == 2:
                 for statement in _V3_SCHEMA.strip().split(";"):
                     if statement.strip():
@@ -1402,10 +1406,6 @@ class MusicLibrary:
                 if rid and rid not in removed_set:
                     removed_set.add(rid)
                     removed_ordered.append(rid)
-        if len(removed_ordered) > 500:
-            removed_ordered = removed_ordered[-500:]
-            removed_set = set(removed_ordered)
-
         seen_entry_ids: set[str] = set()
         merged_entries: list[dict[str, Any]] = []
         for ent in server_entries:
@@ -1459,6 +1459,42 @@ class MusicLibrary:
 
         return merged, metadata_conflict
 
+    @staticmethod
+    def _preserves_completion(original: dict, incoming: dict) -> bool:
+        # A completion may add occurrences and renumber positions, never edit a surviving entry.
+        def entries(data):
+            rows = data.get("entries", [])
+            if not isinstance(rows, list):
+                raise ValueError()
+            result = {}
+            for row in rows:
+                key = row.get("entry_id")
+                if not isinstance(key, str) or not key or key in result or not isinstance(row.get("recording_id"), str):
+                    raise ValueError()
+                result[key] = {k: v for k, v in row.items() if k != "playlist_position"}
+            return result
+
+        def removals(data, key):
+            values = data.get(key, [])
+            if not isinstance(values, list) or not all(isinstance(v, str) and v for v in values):
+                raise ValueError()
+            return set(values)
+
+        try:
+            old, new = entries(original), entries(incoming)
+            removed = removals(incoming, "removed_entry_ids")
+            if (removed.intersection(new) or not removals(original, "removed_entry_ids") <= removed or
+                    not removals(original, "removedSourceKeys") <= removals(incoming, "removedSourceKeys")):
+                return False
+            if [key for key in new if key in old] != list(old):
+                return False
+            if any(new[key] != item for key, item in old.items()):
+                return False
+            return all(incoming.get(k) == v for k, v in original.items()
+                       if k not in {"entries", "updated_at", "sourceMap", "removedSourceKeys", "removed_entry_ids"})
+        except (ValueError, TypeError, AttributeError):
+            return False
+
     def apply_library_sync_mutations(
         self,
         mutations: list[dict[str, Any]],
@@ -1473,6 +1509,8 @@ class MusicLibrary:
         merged_keys: list[str] = []
         conflicts: list[dict[str, Any]] = []
         conflict_keys: list[str] = []
+        acknowledged: list[str] = []
+        rebase: dict[str, int] = {}
 
         with self._transaction(write=True) as db:
             row = db.execute(
@@ -1486,6 +1524,20 @@ class MusicLibrary:
                 entity_key = f"{entity_type}:{entity_id}"
                 deleted = bool(mut.get("deleted", False))
                 payload = None if deleted else mut.get("payload")
+                completion = mut.get("completion_id") if (not deleted and entity_type == "playlist"
+                    and entity_id.startswith("catalog-playlist:") and isinstance(payload, dict)) else None
+                if completion:
+                    fingerprint = sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+                    receipt = db.execute(
+                        "SELECT fingerprint FROM catalog_completion_receipts WHERE playlist_id=? AND device_id=? AND mutation_id=?",
+                        (entity_id, device_id or "", completion),
+                    ).fetchone()
+                    if receipt:
+                        if receipt["fingerprint"] == fingerprint:
+                            acknowledged.append(completion)
+                        else:
+                            conflict_keys.append(entity_key)
+                        continue
                 raw_mut_base = mut.get("base_revision")
                 mut_base_rev = (
                     max(0, int(raw_mut_base))
@@ -1503,8 +1555,20 @@ class MusicLibrary:
                 is_concurrent = (
                     existing is not None
                     and int(existing["revision"]) > mut_base_rev
-                    and (not device_id or existing["updated_by"] != device_id)
+                    and (bool(completion) or not device_id or existing["updated_by"] != device_id)
                 )
+                if completion:
+                    original = json.loads(existing["payload_json"] or "{}") if existing else {}
+                    if not existing or existing["deleted"] or not self._preserves_completion(original, payload):
+                        conflict_keys.append(entity_key)
+                        continue
+
+                    if is_concurrent and original != payload:
+                        # Safe to retry once at this revision only because preservation was
+                        # checked above. A subsequent edit must pass the same check again.
+                        rebase[completion] = int(existing["revision"])
+                        conflict_keys.append(entity_key)
+                        continue
 
                 if is_concurrent and existing is not None:
                     existing_deleted = bool(existing["deleted"])
@@ -1517,11 +1581,14 @@ class MusicLibrary:
 
                     # Identical state -> clean no-op, no conflict
                     if existing_deleted == deleted and existing_payload == payload:
+                        if completion:
+                            acknowledged.append(completion)
                         continue
 
                     # Playlist concurrent edit: preserve additions from BOTH devices
                     if (
                         entity_type == "playlist"
+                        and not completion
                         and not existing_deleted
                         and not deleted
                         and isinstance(existing_payload, dict)
@@ -1669,6 +1736,10 @@ class MusicLibrary:
                         "DELETE FROM saved_catalog_playlists WHERE playlist_id = ?",
                         (entity_id,),
                     )
+                if completion:
+                    db.execute("INSERT INTO catalog_completion_receipts VALUES (?,?,?,?)",
+                               (entity_id, device_id or "", completion, fingerprint))
+                    acknowledged.append(completion)
                 applied += 1
                 if entity_type not in touched_types:
                     touched_types.append(entity_type)
@@ -1721,6 +1792,8 @@ class MusicLibrary:
         return {
             "revision": current_rev,
             "applied": applied,
+            "completion_acks": acknowledged,
+            "completion_rebase": rebase,
             "entity_types": touched_types,
             "merged_keys": merged_keys,
             "conflict_keys": conflict_keys,

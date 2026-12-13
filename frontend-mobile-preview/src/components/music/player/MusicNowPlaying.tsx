@@ -188,6 +188,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
       : 'paused'
     : status;
   const isPlaying = effectiveStatus === 'playing';
+  const playPending = !isRemote && (status === 'resolving' || status === 'buffering');
   const isSpoken = !isRemote && Boolean(currentEntry && (currentEntry.kind === 'episode' || currentEntry.kind === 'chapter'));
   const speedKey = currentEntry?.ref?.id || currentEntry?.entry_id || 'default';
   const currentSpeed = spokenSpeedByEntity[speedKey] ?? 1;
@@ -472,10 +473,11 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
             </button>
             <MusicPlayButton
               onClick={() => musicTransport.togglePlay()}
-              aria-label={isPlaying ? pt.pause : pt.play}
+              busy={playPending}
+              aria-label={isPlaying || playPending ? pt.pause : pt.play}
               className="w-11 h-11"
               iconSize={22}
-              aria-pressed={isPlaying}
+              aria-pressed={isPlaying || playPending}
             />
           </div>
         )}
@@ -671,7 +673,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
               </div>
             )}
 
-            <div className="flex-1 min-h-0 overflow-y-auto p-4">{renderTabBody()}</div>
+            <div data-music-player-scroll className="flex-1 min-h-0 overflow-y-auto p-4">{renderTabBody()}</div>
           </div>
         </div>
 

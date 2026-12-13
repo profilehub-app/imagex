@@ -156,10 +156,10 @@ export const MusicTransport: React.FC<MusicTransportProps> = ({
         <span className="music-slot-wrap">
           <MusicPlayButton
             onClick={onTogglePlay}
-            aria-label={isPlaying ? labels.pause : labels.play}
+            aria-label={isPlaying || isBusy ? labels.pause : labels.play}
             className={largePlayButton ? 'w-16 h-16' : isSpoken ? 'w-11 h-11' : 'w-10 h-10'}
             iconSize={largePlayButton ? 28 : 18}
-            aria-pressed={isPlaying}
+            aria-pressed={isPlaying || isBusy}
             busy={isBusy}
           />
         </span>

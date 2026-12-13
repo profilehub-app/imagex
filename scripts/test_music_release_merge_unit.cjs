@@ -226,6 +226,15 @@ async function runTests() {
       dbPath,
       (id) => {
         if (id === './musicReleaseMerge') return mergeMod;
+        if (id === './musicSha256') return loadTsModule(ts,
+          path.join(path.dirname(dbPath), 'musicSha256.ts'),
+          name => { throw new Error('Unexpected digest dependency ' + name); }, {});
+        if (id === './musicPlaylistCompletion') return loadTsModule(ts,
+          path.join(path.dirname(dbPath), 'musicPlaylistCompletion.ts'),
+          name => { throw new Error('Unexpected completion dependency ' + name); }, {});
+        if (id === './musicPlayerSessionSegments') return loadTsModule(ts,
+          path.join(path.dirname(dbPath), 'musicPlayerSessionSegments.ts'),
+          name => { throw new Error('Unexpected segment dependency ' + name); }, {});
         throw new Error(`Unexpected import in musicOfflineDb: ${id}`);
       },
       { indexedDB: fake.indexedDB },

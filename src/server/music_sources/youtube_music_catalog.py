@@ -6,9 +6,12 @@ new dependencies.
 """
 from __future__ import annotations
 
+import asyncio
 from collections import OrderedDict
 import hashlib
+import inspect
 import io
+import unicodedata
 import ipaddress
 import os
 from pathlib import Path
@@ -247,6 +250,29 @@ def _default_ytdlp_search(query: str, limit: int) -> list[dict[str, Any]]:
     return [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
 
 
+def _is_trending_shelf(shelf: Shelf) -> bool:
+    sid = (shelf.id or "").strip().lower()
+    if sid == "charts" or sid.startswith("ytm_em_alta_") or sid.startswith("ytm_trending_"):
+        return True
+    norm_title = unicodedata.normalize("NFKD", shelf.title or "")
+    norm_title = "".join(ch for ch in norm_title if not unicodedata.combining(ch))
+    norm_title = " ".join(norm_title.lower().split())
+    return norm_title in ("em alta", "trending", "trending songs", "musicas em alta")
+
+
+def _parse_offset_cursor(cursor: str | None) -> int:
+    if not cursor:
+        return 0
+    raw = cursor.strip()
+    if raw.startswith("offset:"):
+        try:
+            val = int(raw.split(":", 1)[1])
+            return max(0, val)
+        except ValueError:
+            return 0
+    return 0
+
+
 class YoutubeMusicCatalogProvider:
     """First real catalog provider combining local SQLite library + anonymous YouTube Music."""
 
@@ -273,6 +299,8 @@ class YoutubeMusicCatalogProvider:
         self._art_registry: OrderedDict[str, tuple[str, str]] = OrderedDict()  # art_id -> (url, role)
         self._remote_shelves: OrderedDict[str, Shelf] = OrderedDict()
         self._artist_name_by_id: OrderedDict[str, str] = OrderedDict()
+        from .collection_sessions import CollectionSessions
+        self.collection_sessions = CollectionSessions(self._register_art_obj, self._remember_artist)
 
         self.descriptor = Descriptor(
             provider=PROVIDER_ID,
@@ -576,17 +604,51 @@ class YoutubeMusicCatalogProvider:
                 partial = True
                 issues.append(Issue(section="editorial_remote", code="catalog_provider_unavailable", retryable=True))
         elif self._live_remote_enabled():
-            try:
-                fetched = await fetch_innertube_home(ctx, self._register_art_obj, self._remember_artist)
-                if fetched:
-                    remote_shelves = list(fetched)
-                    self._remember_shelves(remote_shelves)
-                else:
-                    partial = True
-                    issues.append(Issue(section="editorial_remote", code="catalog_provider_unavailable", retryable=True))
-            except Exception:
+            home_res, charts_res = await asyncio.gather(
+                fetch_innertube_home(ctx, self._register_art_obj, self._remember_artist),
+                fetch_innertube_charts(ctx, 20, self._register_art_obj, self._remember_artist),
+                return_exceptions=True,
+            )
+            if isinstance(home_res, Exception) or not home_res:
                 partial = True
                 issues.append(Issue(section="editorial_remote", code="catalog_provider_unavailable", retryable=True))
+            else:
+                remote_shelves = list(home_res)
+
+            chart_items: list[Item] = []
+            chart_meta = None
+            if not isinstance(charts_res, Exception) and isinstance(charts_res, tuple) and len(charts_res) == 2:
+                chart_items, chart_meta = charts_res
+
+            if chart_items and chart_meta is not None:
+                trending_title = "Em alta" if ctx.locale == "pt-BR" else "Trending"
+                charts_shelf = Shelf(
+                    id="charts",
+                    title=trending_title,
+                    eyebrow=chart_meta.market_label,
+                    items=list(chart_items[:20]),
+                    has_more=True,
+                )
+                aligned: list[Shelf] = []
+                replaced = False
+                for sh in remote_shelves:
+                    if _is_trending_shelf(sh):
+                        if not replaced:
+                            aligned.append(charts_shelf)
+                            replaced = True
+                    else:
+                        aligned.append(sh)
+                if not replaced:
+                    aligned.append(charts_shelf)
+                remote_shelves = aligned
+            else:
+                # Never synthesize fake chart items or expose unranked generic trending as regional charts
+                remote_shelves = [sh for sh in remote_shelves if not _is_trending_shelf(sh)]
+                partial = True
+                issues.append(Issue(section="charts", code="catalog_provider_unavailable", retryable=True))
+
+            if remote_shelves:
+                self._remember_shelves(remote_shelves)
         else:
             # Anonymous editorial fallback (§9.4)
             partial = True
@@ -951,6 +1013,37 @@ class YoutubeMusicCatalogProvider:
             issues=detail.issues,
         )
 
+    async def _fetch_remote_album(
+        self,
+        ctx: Ctx,
+        remote_id: str,
+        page: PageSpec,
+    ) -> Result[AlbumDetail] | None:
+        offset = _parse_offset_cursor(page.cursor)
+        album_issues: list[Issue] = []
+        params = inspect.signature(fetch_innertube_album).parameters
+        if "offset" in params and "issues_out" in params:
+            remote_alb = await fetch_innertube_album(
+                ctx,
+                remote_id,
+                page.limit,
+                self._register_art_obj,
+                self._remember_artist,
+                offset=offset,
+                issues_out=album_issues,
+            )
+        else:
+            remote_alb = await fetch_innertube_album(
+                ctx, remote_id, page.limit, self._register_art_obj, self._remember_artist
+            )
+        if remote_alb is None:
+            return None
+        return Result[AlbumDetail](
+            data=remote_alb,
+            partial=bool(album_issues),
+            issues=album_issues,
+        )
+
     async def album(
         self,
         ctx: Ctx,
@@ -963,11 +1056,9 @@ class YoutubeMusicCatalogProvider:
         if refresh:
             if self._live_remote_enabled() and (remote_id.startswith("MPREb_") or remote_id.startswith("OLAK5uy_")):
                 try:
-                    remote_alb = await fetch_innertube_album(
-                        ctx, remote_id, page.limit, self._register_art_obj, self._remember_artist
-                    )
-                    if remote_alb is not None:
-                        return Result[AlbumDetail](data=remote_alb)
+                    remote_res = await self._fetch_remote_album(ctx, remote_id, page)
+                    if remote_res is not None:
+                        return remote_res
                 except Exception as exc:
                     raise CatalogProviderUnavailableError("catalog_provider_unavailable") from exc
             raise CatalogNotFoundError("catalog_not_found")
@@ -982,11 +1073,9 @@ class YoutubeMusicCatalogProvider:
         if rel is None:
             if self._live_remote_enabled() and (remote_id.startswith("MPREb_") or remote_id.startswith("OLAK5uy_")):
                 try:
-                    remote_alb = await fetch_innertube_album(
-                        ctx, remote_id, page.limit, self._register_art_obj, self._remember_artist
-                    )
-                    if remote_alb is not None:
-                        return Result[AlbumDetail](data=remote_alb)
+                    remote_res = await self._fetch_remote_album(ctx, remote_id, page)
+                    if remote_res is not None:
+                        return remote_res
                 except Exception as exc:
                     raise CatalogProviderUnavailableError("catalog_provider_unavailable") from exc
             raise CatalogNotFoundError("catalog_not_found")
@@ -1030,15 +1119,27 @@ class YoutubeMusicCatalogProvider:
             )
             rows.append(AlbumRow(song=song, disc_number=rt.disc_number, track_number=rt.track_number))
 
+        offset = _parse_offset_cursor(page.cursor)
+        page_rows = rows[offset : offset + page.limit]
+        next_cursor = f"offset:{offset + page.limit}" if (offset + page.limit) < len(rows) else None
         return Result[AlbumDetail](
             data=AlbumDetail(
                 album=album_obj,
                 release_date=rel.release_date,
                 total_discs=rel.total_discs or 1,
                 alternate_editions=[],
-                tracks=Page[AlbumRow](items=rows[: page.limit], next_cursor=None),
+                tracks=Page[AlbumRow](items=page_rows, next_cursor=next_cursor),
             )
         )
+
+    async def collection_manifest(self, ctx, kind, entity_id, page):
+        if not self._live_remote_enabled() or self._custom_playlist_preview:
+            from ..music_catalog_engine import CatalogCapabilityError
+            raise CatalogCapabilityError()
+        return await self.collection_sessions.page(ctx, kind, entity_id, page)
+
+    async def verify_collection(self, ctx, kind, entity_id, request):
+        return await self.collection_sessions.verify(ctx, kind, entity_id, request)
 
     async def open_playlist_session(
         self,
@@ -1217,7 +1318,8 @@ class YoutubeMusicCatalogProvider:
                 can_export=False,
             )
             stable_eid = eid or derive_playlist_entry_id(pl_ref, pos, resolved_id)
-            out_entries.append(Entry(entry_id=stable_eid, position=pos, song=song))
+            raw_vid = str(row.get("video_id") or "").strip() or None
+            out_entries.append(Entry(entry_id=stable_eid, position=pos, song=song, catalog_source_id=raw_vid))
 
         fb_issues = list(classification.issues)
         fb_window_limited = False

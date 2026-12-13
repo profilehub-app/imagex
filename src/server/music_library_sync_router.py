@@ -1,5 +1,6 @@
 """FastAPI sub-router for IMAGEX Music Shared LAN Library Sync (Frente B).
 
+                "completion_rebase": result.get("completion_rebase") or {},
 Mounted inside `create_music_router()` under `/api/music/library/*`.
 - Uses instance-scoped SQLite storage (`library_sync_entities` + `library_sync_conflicts`
   + server-monotonic `revision`) protected by `sync_guard(request)` so loopback PC and
@@ -45,6 +46,8 @@ _FORBIDDEN_LOCAL_KEYS = frozenset(
         "offline_saved_at",
         "blob_key",
         "integrity_sha256",
+        "completionPending",
+        "binding_id",
     }
 )
 
@@ -74,6 +77,7 @@ def sanitize_sync_payload(value: Any) -> Any:
 
 class LibrarySyncMutationInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    completion_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{8,100}$")
     entity_type: SyncEntityType
     entity_id: str = Field(min_length=1, max_length=240)
     payload: dict[str, Any] | None = None
@@ -121,6 +125,10 @@ def create_music_library_sync_router(
         active_guard(request)
         sanitized_mutations: list[dict[str, Any]] = []
         for mut in payload.mutations:
+            if mut.completion_id and (mut.entity_type != "playlist" or mut.deleted or not payload.device_id or
+                    not mut.entity_id.startswith("catalog-playlist:") or not mut.payload or
+                    mut.payload.get("playlist_id") != mut.entity_id or not isinstance(mut.payload.get("entries"), list)):
+                raise HTTPException(422, "invalid_catalog_completion", headers=_HEADERS)
             cleaned_payload = None
             if not mut.deleted:
                 if mut.payload is None:
@@ -144,6 +152,7 @@ def create_music_library_sync_router(
                     "payload": cleaned_payload,
                     "deleted": mut.deleted,
                     "base_revision": mut.base_revision,
+                    "completion_id": mut.completion_id,
                 }
             )
 
@@ -165,6 +174,7 @@ def create_music_library_sync_router(
             {
                 "revision": result["revision"],
                 "applied": result["applied"],
+                "completion_acks": result.get("completion_acks") or [],
                 "merged_keys": result.get("merged_keys") or [],
                 "conflict_keys": result.get("conflict_keys") or [],
                 "conflicts": result.get("conflicts") or [],

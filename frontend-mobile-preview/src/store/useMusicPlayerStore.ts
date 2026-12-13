@@ -24,6 +24,7 @@ import {
   saveLastPlayerSession,
 } from '../services/musicOfflineDb';
 import { useMusicPreferencesStore } from './useMusicPreferencesStore';
+import { patchQueueEntryForOfflineReplacement } from '../services/musicPlaybackIdentity';
 
 function genEntryId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -31,6 +32,11 @@ function genEntryId(): string {
   }
   return `qe_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
+
+let persistenceEpoch = 0;
+useMusicPreferencesStore.subscribe?.((state, previous) => {
+  if (state.privateSessionUntil !== previous.privateSessionUntil) persistenceEpoch++;
+});
 
 export function withFreshEntryId(entry: Omit<MusicQueueEntry, 'entry_id'> & { entry_id?: string }): MusicQueueEntry {
   return {
@@ -50,7 +56,29 @@ function fisherYatesShuffle<T>(items: readonly T[]): T[] {
   return arr;
 }
 
+type QueueComparison = (a: MusicQueueEntry, b: MusicQueueEntry) => number;
+
+function bySourcePosition(a: MusicQueueEntry, b: MusicQueueEntry): number {
+  return a.catalogOccurrence && b.catalogOccurrence
+    ? a.catalogOccurrence.position - b.catalogOccurrence.position : 0;
+}
+
+function editableStart(queue: MusicQueueEntry[], frozen?: ReadonlySet<string>) {
+  if (!frozen?.size) return 0;
+  for (let i = queue.length - 1; i >= 0; i--) {
+    if (frozen.has(queue[i].entry_id)) return i + 1;
+  }
+  return 0;
+}
+
 export interface MusicPlayerStore extends MusicPlayerStoreState {
+  sessionPersistenceFailed: boolean;
+  progressiveContext: {
+    id: string; seen: string[]; state: 'loading' | 'error' | 'complete'; waiting: boolean;
+    frozenBase?: ReadonlySet<string>;
+    frozenShuffle?: ReadonlySet<string>;
+    retry?: () => Promise<void>;
+  } | null;
   resumePositionSec: number;
   seekRequestSec: number | null;
   seekRequestNonce: number;
@@ -74,6 +102,10 @@ export interface MusicPlayerStore extends MusicPlayerStoreState {
     seekable?: boolean;
   }) => void;
   setStalledSince: (ts: number | null) => void;
+  beginProgressiveContext: (seenOccurrenceIds: readonly string[], retry?: () => Promise<void>) => string;
+  resumeProgressiveContext: (id: string) => void;
+  appendProgressiveContext: (id: string, items: readonly { occurrenceId: string; entry: MusicQueueEntry }[], compare?: QueueComparison) => void;
+  finishProgressiveContext: (id: string, failed?: boolean, canRetry?: boolean) => void;
 
   playNextInQueue: (entry: MusicQueueEntry) => void;
   addToUserQueue: (entry: MusicQueueEntry) => void;
@@ -84,7 +116,7 @@ export interface MusicPlayerStore extends MusicPlayerStoreState {
   setAutoplayQueue: (entries: MusicQueueEntry[]) => void;
   patchQueueEntryByRecordingId: (
     recordingId: string,
-    patch: { externalId?: string | null; durationMs?: number | null },
+    patch: { provider?: string | null; externalId?: string | null; durationMs?: number | null },
   ) => void;
   jumpToQueueEntry: (layer: 'user' | 'context' | 'autoplay', entryId: string) => void;
 
@@ -113,6 +145,8 @@ export interface MusicPlayerStore extends MusicPlayerStoreState {
 }
 
 const INITIAL_STATE: MusicPlayerStoreState & {
+  sessionPersistenceFailed: boolean;
+  progressiveContext: MusicPlayerStore['progressiveContext'];
   resumePositionSec: number;
   seekRequestSec: number | null;
   seekRequestNonce: number;
@@ -126,9 +160,11 @@ const INITIAL_STATE: MusicPlayerStoreState & {
   playbackSource: null,
   activeTelemetry: null,
   errorCode: null,
+  sessionPersistenceFailed: false,
   stalledSince: null,
 
   contextSource: null,
+  progressiveContext: null,
   currentEntry: null,
   userQueue: [],
   contextQueue: [],
@@ -182,6 +218,7 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
       errorCode: null,
       stalledSince: null,
       contextSource,
+      progressiveContext: null,
       currentEntry: current,
       contextBaseOrder: remainingBase,
       contextQueue,
@@ -199,6 +236,17 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
   setPlaying: (playing) => {
     const s = get();
     if (!s.currentEntry) return;
+    if (playing && s.progressiveContext?.waiting) {
+      if (s.userQueue.length || s.contextQueue.length) {
+        get().nextTrack(false);
+      } else if (s.progressiveContext.state === 'loading') {
+        set({ status: 'buffering', errorCode: null });
+      } else if (s.progressiveContext.state === 'complete') {
+        set({ progressiveContext: null });
+        get().nextTrack(false);
+      }
+      return;
+    }
     set({
       status: playing ? 'playing' : 'paused',
       errorCode: playing ? null : s.errorCode,
@@ -216,6 +264,78 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
     })),
 
   setStalledSince: (ts) => set({ stalledSince: ts }),
+
+  beginProgressiveContext: (seenOccurrenceIds, retry) => {
+    const id = genEntryId();
+    set({ progressiveContext: { id, seen: [...new Set(seenOccurrenceIds)], state: 'loading', waiting: false, retry } });
+    return id;
+  },
+
+  resumeProgressiveContext: (id) => {
+    set((s) => s.progressiveContext?.id === id && s.progressiveContext.state === 'error'
+      ? { progressiveContext: { ...s.progressiveContext, state: 'loading' } }
+      : s);
+  },
+
+  appendProgressiveContext: (id, items, compare = bySourcePosition) => {
+    let advance = false;
+    set((s) => {
+      const progress = s.progressiveContext;
+      if (!progress || progress.id !== id || progress.state !== 'loading') return s;
+      const seen = new Set(progress.seen);
+      const added: MusicQueueEntry[] = [];
+      for (const item of items) {
+        if (!item.occurrenceId || seen.has(item.occurrenceId)) continue;
+        seen.add(item.occurrenceId);
+        added.push(withFreshEntryId({ ...item.entry, entry_id: undefined }));
+      }
+      if (!added.length) return s;
+      const base = [...s.contextBaseOrder];
+      const start = editableStart(base, progress.frozenBase);
+      const nextQueue = s.shuffle ? [...s.contextQueue] : base;
+      const shuffleStart = s.shuffle ? editableStart(nextQueue, progress.frozenShuffle) : 0;
+      for (const entry of added) {
+        // Binary insertion preserves the old entries and their IDs. A manual
+        // move freezes the edited prefix even if a late title sorts before it.
+        let lo = start;
+        let hi = base.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (compare(base[mid], entry) <= 0) lo = mid + 1;
+          else hi = mid;
+        }
+        base.splice(lo, 0, entry);
+        if (s.shuffle) {
+          const index = shuffleStart + Math.floor(Math.random() * (nextQueue.length - shuffleStart + 1));
+          nextQueue.splice(index, 0, entry);
+        }
+      }
+      advance = progress.waiting && s.status === 'buffering';
+      return {
+        contextQueue: nextQueue,
+        contextBaseOrder: base,
+        progressiveContext: { ...progress, seen: [...seen] },
+      };
+    });
+    if (advance) get().nextTrack(false);
+  },
+
+  finishProgressiveContext: (id, failed = false, canRetry = true) => {
+    const s = get();
+    const progress = s.progressiveContext;
+    if (!progress || progress.id !== id) return;
+    if (failed) {
+      set({ progressiveContext: { ...progress, state: 'error', retry: canRetry ? progress.retry : undefined },
+        ...(progress.waiting && s.status === 'buffering' ? { status: 'paused' as const } : {}) });
+      return;
+    }
+    if (progress.waiting && s.status !== 'buffering') {
+      set({ progressiveContext: { ...progress, state: 'complete', retry: undefined } });
+      return;
+    }
+    set({ progressiveContext: null });
+    if (progress.waiting && s.status === 'buffering') get().nextTrack(false);
+  },
 
   playNextInQueue: (entry) => {
     const wrapped = withFreshEntryId({ ...entry, entry_id: undefined });
@@ -265,7 +385,16 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
       const [moved] = list.splice(fromIndex, 1);
       list.splice(toIndex, 0, moved);
       if (layer === 'user') return { userQueue: list };
-      return s.shuffle ? { contextQueue: list } : { contextQueue: list, contextBaseOrder: list };
+      const progress = s.progressiveContext;
+      const key = s.shuffle ? 'frozenShuffle' : 'frozenBase';
+      const end = Math.max(fromIndex + 1, toIndex + 1, editableStart(list, progress?.[key]));
+      return {
+        contextQueue: list,
+        ...(!s.shuffle && { contextBaseOrder: list }),
+        ...(progress && { progressiveContext: {
+          ...progress, [key]: new Set(list.slice(0, end).map(entry => entry.entry_id)),
+        } }),
+      };
     });
   },
 
@@ -282,20 +411,8 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
 
   patchQueueEntryByRecordingId: (recordingId, patch) => {
     if (!recordingId) return;
-    const applyPatch = (entry: MusicQueueEntry): MusicQueueEntry => {
-      if (entry.recording_id !== recordingId) return entry;
-      const nextRef =
-        patch.externalId && entry.ref && entry.ref.provider !== 'device'
-          ? { ...entry.ref, id: patch.externalId }
-          : entry.ref;
-      const nextDurationMs =
-        patch.durationMs !== undefined ? patch.durationMs : entry.duration_ms;
-      return {
-        ...entry,
-        ref: nextRef,
-        duration_ms: nextDurationMs,
-      };
-    };
+    const applyPatch = (entry: MusicQueueEntry): MusicQueueEntry =>
+      patchQueueEntryForOfflineReplacement(entry, recordingId, patch);
 
     let touchedCurrent = false;
     set((s) => {
@@ -333,6 +450,7 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
         status: 'resolving',
         currentEntry: target,
         userQueue: s.userQueue.slice(idx + 1),
+        progressiveContext: s.progressiveContext ? { ...s.progressiveContext, waiting: false } : null,
         sessionHistory: pushHistory(s.currentEntry),
         resumePositionSec: 0,
       });
@@ -349,6 +467,7 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
         currentEntry: target,
         userQueue: [],
         contextQueue: nextContext,
+        progressiveContext: s.progressiveContext ? { ...s.progressiveContext, waiting: false } : null,
         contextBaseOrder: s.contextBaseOrder.filter((e) => nextContext.some((n) => n.entry_id === e.entry_id)),
         sessionHistory: pushHistory(s.currentEntry),
         resumePositionSec: 0,
@@ -366,6 +485,7 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
       contextQueue: [],
       contextBaseOrder: [],
       autoplayQueue: s.autoplayQueue.slice(idx + 1),
+      progressiveContext: null,
       sessionHistory: pushHistory(s.currentEntry),
       resumePositionSec: 0,
     });
@@ -402,6 +522,7 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
         errorCode: null,
         currentEntry: next,
         userQueue: rest,
+        progressiveContext: s.progressiveContext ? { ...s.progressiveContext, waiting: false } : null,
         sessionHistory: nextHistory,
         resumePositionSec: 0,
       });
@@ -417,11 +538,25 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
         errorCode: null,
         currentEntry: next,
         contextQueue: rest,
+        progressiveContext: s.progressiveContext ? { ...s.progressiveContext, waiting: false } : null,
         contextBaseOrder: s.contextBaseOrder.filter((e) => e.entry_id !== next.entry_id),
         sessionHistory: nextHistory,
         resumePositionSec: 0,
       });
       return next;
+    }
+
+    // A partial context is neither the end of the playlist nor an invitation to radio.
+    if (s.progressiveContext?.state === 'complete') {
+      set({ progressiveContext: null });
+      return get().nextTrack(false);
+    }
+    if (s.progressiveContext) {
+      set({
+        progressiveContext: { ...s.progressiveContext, waiting: true },
+        status: s.progressiveContext.state === 'loading' ? 'buffering' : 'paused',
+      });
+      return null;
     }
 
     // Repeat 'all': recycle sessionHistory + currentEntry
@@ -482,6 +617,7 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
       errorCode: null,
       currentEntry: prevEntry,
       contextQueue: restoredContext,
+      progressiveContext: s.progressiveContext ? { ...s.progressiveContext, waiting: false } : null,
       contextBaseOrder: restoredBase,
       sessionHistory: restHistory,
       resumePositionSec: 0,
@@ -496,7 +632,10 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
       const nextContext = nextShuffle
         ? fisherYatesShuffle(s.contextBaseOrder)
         : [...s.contextBaseOrder];
-      return { shuffle: nextShuffle, contextQueue: nextContext };
+      return {
+        shuffle: nextShuffle, contextQueue: nextContext,
+        ...(s.progressiveContext && { progressiveContext: { ...s.progressiveContext, frozenShuffle: undefined } }),
+      };
     });
   },
 
@@ -551,6 +690,7 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
 
   persistSessionSnapshot: async (positionSec) => {
     if (useMusicPreferencesStore.getState().isPrivateSessionActive()) return;
+    const epoch = persistenceEpoch;
     const s = get();
     if (!s.currentEntry) return;
     const snap: LastPlayerSessionRecord = {
@@ -558,37 +698,45 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
       contextSource: s.contextSource,
       currentEntry: s.currentEntry,
       positionSec: Math.max(0, Number.isFinite(positionSec) ? positionSec : 0),
-      userQueue: s.userQueue.slice(0, 100),
-      contextQueue: s.contextQueue.slice(0, 200),
+      userQueue: s.userQueue,
+      contextQueue: s.contextQueue,
+      contextBaseOrder: s.contextBaseOrder,
+      contextIncomplete: Boolean(s.progressiveContext && s.progressiveContext.state !== 'complete'),
       shuffle: s.shuffle,
       repeat: s.repeat,
       updated_at: Date.now(),
     };
     try {
-      await saveLastPlayerSession(snap);
+      await saveLastPlayerSession(snap, () => epoch === persistenceEpoch &&
+        !useMusicPreferencesStore.getState().isPrivateSessionActive());
+      if (epoch === persistenceEpoch && get().sessionPersistenceFailed) set({ sessionPersistenceFailed: false });
     } catch {
-      // Ignore IDB quota/private-mode errors
+      if (epoch === persistenceEpoch) set({ sessionPersistenceFailed: true });
     }
   },
 
   rehydrateLastSession: async (safeModeLocked = false) => {
-    if (safeModeLocked) return false;
+    if (safeModeLocked || useMusicPreferencesStore.getState().isPrivateSessionActive()) return false;
+    const epoch = persistenceEpoch;
     if (get().currentEntry) return false;
     const startGen = get().generation;
     try {
       const snap = await getLastPlayerSession();
       const restoredEntry = snap?.currentEntry;
       if (!snap || !restoredEntry) return false;
-      if (get().currentEntry || get().generation !== startGen) return false;
+      if (epoch !== persistenceEpoch || get().currentEntry || get().generation !== startGen) return false;
       set((s) => ({
         generation: s.generation + 1,
         // ALWAYS rehydrate paused — never autoplay after reload or iOS suspension (§4.1)
         status: 'paused',
         contextSource: snap.contextSource,
         currentEntry: restoredEntry,
-        userQueue: Array.isArray(snap.userQueue) ? snap.userQueue.slice(0, 100) : [],
-        contextQueue: Array.isArray(snap.contextQueue) ? snap.contextQueue.slice(0, 200) : [],
-        contextBaseOrder: Array.isArray(snap.contextQueue) ? snap.contextQueue.slice(0, 200) : [],
+        userQueue: Array.isArray(snap.userQueue) ? [...snap.userQueue] : [],
+        contextQueue: Array.isArray(snap.contextQueue) ? [...snap.contextQueue] : [],
+        contextBaseOrder: Array.isArray(snap.contextBaseOrder) ? [...snap.contextBaseOrder]
+          : Array.isArray(snap.contextQueue) ? [...snap.contextQueue] : [],
+        progressiveContext: snap.contextIncomplete
+          ? { id: genEntryId(), seen: [], state: 'error', waiting: false } : null,
         shuffle: Boolean(snap.shuffle),
         repeat: snap.repeat || 'off',
         resumePositionSec: Math.max(0, Number(snap.positionSec) || 0),
@@ -596,11 +744,13 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
       }));
       return true;
     } catch {
+      if (epoch === persistenceEpoch && get().generation === startGen) set({ sessionPersistenceFailed: true });
       return false;
     }
   },
 
   dismissPlayer: () => {
+    const epoch = ++persistenceEpoch;
     const prev = get();
     set({
       ...INITIAL_STATE,
@@ -610,7 +760,9 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
       shuffle: prev.shuffle,
       repeat: prev.repeat,
     });
-    void clearLastPlayerSession().catch(() => undefined);
+    void clearLastPlayerSession().catch(() => {
+      if (epoch === persistenceEpoch) set({ sessionPersistenceFailed: true });
+    });
   },
 
   resetForSafeMode: () => {

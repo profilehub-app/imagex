@@ -11,7 +11,6 @@
  *  6. Deferred IDB writes while `document.visibilityState === 'hidden'` & `preload="auto"` for `offline_blob`
  *  7. Windows minimized resilience: no `requestAnimationFrame` in standby preload or dual-deck crossfade
  */
-
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -23,6 +22,193 @@ const SRC = path.join(ROOT, 'frontend-mobile-preview', 'src');
 function readSrc(rel) {
   return fs.readFileSync(path.join(SRC, rel), 'utf8').replace(/\r\n/g, '\n');
 }
+
+test('lease replacement re-arms a buffering deck and respects pause or a superseding source', async () => {
+  const ts = require('../frontend-mobile-preview/node_modules/typescript');
+  const src = readSrc('components/music/player/MusicAudioEngine.tsx');
+  const code = ts.transpileModule(src.slice(src.indexOf('const handleDeckError = async'), src.indexOf('const renderDeck =')),
+    { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
+  for (const mode of ['buffering', 'pause', 'replaced', 'offline', 'locked', 'remote']) {
+    let url = '/expired', offline = false, locked = false;
+    const state = { generation: 7, playbackSource: 'remote_stream', status: 'buffering',
+      currentEntry: { ref: { provider: 'youtube_music' }, catalogOccurrence: {} } };
+    const el = { getAttribute: () => url, currentTime: 31 };
+    const calls = [];
+    const env = {
+      activeDeckRef: { current: 'A' }, safeModeEnabled: false, getDeckEl: () => el, matchesOccurrence: () => true,
+      useMusicPlayerStore: { getState: () => state }, isDeckEventForActiveGeneration: () => true,
+      localOnlyRef: { current: false }, useMusicPreferencesStore: { getState: () => ({ offlineModeManual: offline }) },
+      useContentSafetyStore: { getState: () => ({}) }, selectIsMusicLockedForAudio: () => locked,
+      isHandingOffRef: {}, refreshedForGenRef: {}, playInFlightGenRef: {}, deckMediaRef: { current: {} },
+      verifiedStreamUrl: async () => {
+        if (mode === 'pause') state.status = 'paused';
+        if (mode === 'replaced') url = '/other';
+        if (mode === 'remote') state.connectMode = 'remote_controlling';
+        offline = mode === 'offline';
+        locked = mode === 'locked';
+        return '/renewed';
+      },
+      clearWaitTimers() {}, setDeckSrc: (_, value) => calls.push(value.split('?')[0]),
+      bindDeckMedia() {}, requestSeek: value => calls.push(value), setStatus: value => calls.push(value),
+    };
+    const recover = new Function(...Object.keys(env), code + '\nreturn handleDeckError;')(...Object.values(env));
+    await recover('A');
+    assert.deepEqual(calls, mode === 'buffering' ? ['/renewed', 31, 'resolving'] :
+      mode === 'pause' ? ['/renewed', 31] : [], mode);
+  }
+});
+
+test('WebKit tap starts the bound element before yielding and respects offline, identity and generation', async () => {
+  const ts = require('../frontend-mobile-preview/node_modules/typescript');
+  const src = readSrc('components/music/player/MusicAudioEngine.tsx');
+  const part = (start, end) => src.slice(src.indexOf(start), src.indexOf(end, src.indexOf(start)));
+  const code = ts.transpileModule(
+    part('  function readyRemoteSource(', '  const resolveEntryAudioSource') +
+    part('  function startDeckPlayback(', '  // 6. Resolve audio source'),
+    { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
+  let listener, offline = false, locked = false, url, plays = 0, complete, state;
+  const identity = {};
+  new Function('exports', ts.transpileModule(readSrc('services/musicPlaybackIdentity.ts'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS },
+  }).outputText)(identity);
+  const statuses = [];
+  const noop = () => {};
+  const el = { getAttribute: () => url, play() { plays++; return new Promise(resolve => { complete = resolve; }); } };
+  const env = {
+    matchesOccurrence: identity.matchesOccurrence,
+    useEffect: fn => fn(), isIosWebKit: () => true, navigator: { userActivation: { isActive: true } },
+    useMusicPlayerStore: { subscribe(fn) { listener = fn; }, getState: () => state },
+    useMusicStore: { getState: () => ({ recordings: {}, offlineIndex: {} }) },
+    useMusicPreferencesStore: { getState: () => ({ offlineModeManual: offline }) },
+    useContentSafetyStore: { getState: noop }, selectIsMusicLockedForAudio: () => locked,
+    getActiveEl: () => el, readyStreamUrl: () => '/verified', isDeckEventForActiveGeneration: () => false,
+    playInFlightGenRef: { current: null }, activeDeckRef: { current: 'A' }, localOnlyRef: { current: false },
+    setDeckSrc: (_, next) => { url = next; }, bindDeckMedia: noop, claimAudioFocusForMusic: noop,
+    ensureAudioGraphIfNeeded: noop, applyVolumeAndMaster: noop, setStatus: value => statuses.push(value),
+    volume: 1, muted: false, eqEnabled: false, eqBands: [], monoAudio: false, balance: 0,
+    loudnessMode: 'off', crossfadeSeconds: 0, immersiveSpectrum: false,
+  };
+  new Function(...Object.keys(env), code)(...Object.values(env));
+  const audio = { id: 'track', provider: 'youtube_music', edition_id: 'album', version: null };
+  const entry = { kind: 'song', ref: { id: audio.id, provider: audio.provider }, album_ref: { id: 'album', provider: audio.provider },
+    version_tag: null, catalogOccurrence: { audio } };
+  const tap = () => listener(state = { generation: 2, currentEntry: entry, status: 'resolving' }, { generation: 1 });
+  offline = true; tap(); offline = false;
+  locked = true; tap(); locked = false;
+  entry.album_ref.id = 'other'; tap(); entry.album_ref.id = 'album';
+  assert.equal(plays, 0);
+  tap(); tap();
+  assert.equal(plays, 1);
+  assert.equal(url, '/verified');
+  state = { generation: 3 };
+  complete();
+  await Promise.resolve();
+  assert.deepEqual(statuses, []);
+});
+
+test('native play retries a transient interruption once, respecting pause, source and gesture rejection', async () => {
+  const ts = require('../frontend-mobile-preview/node_modules/typescript');
+  const src = readSrc('components/music/player/MusicAudioEngine.tsx');
+  const code = ts.transpileModule(src.slice(src.indexOf('  function startDeckPlayback('),
+    src.indexOf('  // Zustand publishes')), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
+  for (const [mode, expected, count] of [
+    ['transient', ['playing'], 2], ['repeated', ['error'], 2], ['pause', [], 1],
+    ['renewed', [], 1], ['NotAllowedError', ['paused'], 1], ['NotSupportedError', ['error'], 1],
+  ]) {
+    const state = { generation: 3, status: 'resolving' };
+    let attempts = 0, url = '/a';
+    const statuses = [];
+    const el = { paused: true, getAttribute: () => url, play: async () => {
+      attempts++;
+      if (mode === 'pause') state.status = 'paused';
+      if (mode === 'renewed') url = '/b';
+      if (mode === 'transient' && attempts > 1) return;
+      throw new DOMException('play', mode.startsWith('Not') ? mode : 'AbortError');
+    }};
+    const env = { useMusicPlayerStore: { getState: () => state }, playInFlightGenRef: { current: null },
+      getActiveEl: () => el, setStatus: value => statuses.push(value) };
+    const start = new Function(...Object.keys(env), code + '\nreturn startDeckPlayback;')(...Object.values(env));
+    start(el, state.generation);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts, count, mode);
+    assert.deepEqual(statuses, expected, mode);
+  }
+});
+
+test('a queued pause from the previous source cannot pause the current playing track', () => {
+  const src = readSrc('components/music/player/MusicAudioEngine.tsx');
+  const body = src.split('onPause={(e) => {')[1].split('onWaiting={() => {')[0].trim().slice(0, -2);
+  const statuses = [];
+  const env = { deckId: 'A', activeDeckRef: { current: 'A' }, crossfadingEntryIdRef: {}, isHandingOffRef: {},
+    useMusicPlayerStore: { getState: () => ({ status: 'playing', generation: 1 }) },
+    isDeckEventForActiveGeneration: () => true, clearWaitTimers() {}, flushPendingListeningEvents() {},
+    persistSessionSnapshot() {}, setStatus: status => statuses.push(status) };
+  const pause = new Function(...Object.keys(env), 'e', body).bind(null, ...Object.values(env));
+  pause({ currentTarget: { paused: false } });
+  pause({ currentTarget: { paused: true, error: {} } });
+  assert.deepEqual(statuses, []);
+  pause({ currentTarget: { paused: true } });
+  assert.deepEqual(statuses, ['paused']);
+});
+
+test('pending tap follows the last selected occurrence, never a new generation or a pause', () => {
+  const ts = require('../frontend-mobile-preview/node_modules/typescript');
+  const code = ts.transpileModule(readSrc('hooks/usePendingTrackPlay.ts'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  let state = { generation: 1, status: 'buffering' };
+  let transportChanged;
+  const refs = [];
+  let index = 0;
+  const actions = [];
+  const mod = {};
+  new Function('exports', 'require', code)(mod, () => ({
+    useRef(initial) { const id = index++; return refs[id] ??= { current: initial }; },
+    useState(initial) {
+      const id = index++;
+      const ref = refs[id] ??= { current: initial };
+      return [ref.current, value => { ref.current = value; }];
+    },
+    useEffect(fn) { fn(); },
+    useContentSafetyStore: () => false,
+    useMusicPlayerStore: { getState: () => state, subscribe(fn) { transportChanged = fn; } },
+  }));
+  const pending = ['A', 'B'].map(id => ({ entryId: 'local' + id, catalogEntryId: id,
+    song: { unavailable_reason: 'audio_pending', available: false } }));
+  const available = pending.map(row => ({ ...row, song: { available: true } }));
+  const render = (rows, route = 'playlist') => {
+    index = 0;
+    const result = mod.usePendingTrackPlay(rows, route, false, false);
+    result.play.current = row => actions.push(row.entryId);
+    return result;
+  };
+  const reader = { prioritize(id, selected) { assert.equal(selected, true); actions.push(id); } };
+  const original = render(pending);
+  original.defer(pending[0], reader);
+  original.defer(pending[1], reader);
+  state.status = 'playing';
+  render(available);
+  assert.deepEqual(actions, ['A', 'B', 'localB']);
+  render(pending).defer(pending[0], reader);
+  state.generation++;
+  render(available);
+  render(pending).defer(pending[1], reader);
+  state.status = 'paused';
+  render(available);
+  render(pending).defer(pending[0], reader);
+  render(available, 'other');
+  assert.deepEqual(actions, ['A', 'B', 'localB', 'A', 'B', 'A']);
+  state.status = 'playing';
+  render(pending).defer(pending[1], reader);
+  assert.equal(render(pending).waitingId, 'localB');
+  transportChanged({ ...state, status: 'paused' });
+  transportChanged(state);
+  assert.equal(render(available).waitingId, null);
+  render(pending).defer(pending[0], reader);
+  render(pending).defer(pending[0], reader);
+  assert.equal(render(available).waitingId, null);
+  assert.deepEqual(actions.slice(6), ['B', 'A']);
+});
 
 function loadMusicAudioGraph() {
   const src = readSrc('services/musicAudioGraph.ts');

@@ -57,7 +57,8 @@ assert.ok(homeSrc.includes('composed.isColdStart'));
 
 const exploreSrc = read('components/music/hub/screens/MusicExplore.tsx');
 assert.ok(exploreSrc.includes("mode: 'explore' | 'mood'"));
-assert.ok(exploreSrc.includes('MusicMoodStripGrid') && exploreSrc.includes('MusicCategoryCardGrid'));
+assert.ok(exploreSrc.includes('<MusicCategoryCardGrid'));
+assert.ok(exploreSrc.includes("onSelect={(slug) => onNavigate({ screen: 'mood', provider, id: slug })}"));
 
 const searchSrc = read('components/music/hub/screens/MusicSearch.tsx');
 assert.ok(searchSrc.includes('onlyLibrary') && searchSrc.includes('topResult'));

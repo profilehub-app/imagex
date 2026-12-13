@@ -77,6 +77,8 @@ export interface Card<K extends Kind> {
 }
 
 export interface Song extends Card<'song'> {
+  catalogOccurrence?: CatalogOccurrence;
+  artOwner?: ArtOwner | null;
   artists: Credit[];
   featuring: Credit[];
   version_tag: string | null;
@@ -167,19 +169,87 @@ export interface ArtistDetail {
   related_artists: Page<Artist>;
 }
 
-export interface AlbumRow {
+export interface Manifest {
+  session_id: string;
+  revision: string;
+  first_position: number;
+  through_position: number;
+  filtered_positions: number[];
+  total_exact: number | null;
+  origin_exhausted: boolean;
+}
+
+export interface VerifiedAudio {
+  provider: string;
+  id: string;
+  edition_id: string | null;
+  version: string | null;
+  duration_ms: number | null;
+  binding_id: string;
+}
+
+/** Stable evidence only. Short-lived media bindings never enter IndexedDB. */
+export interface CatalogOccurrence {
+  entry_id: string;
+  source_id: string | null;
+  kind: 'album' | 'playlist';
+  collection_id: string;
+  locale: 'pt-BR' | 'en-US';
+  market: string;
+  position: number;
+  audio: Omit<VerifiedAudio, 'binding_id'>;
+}
+
+export type Resolution = { seq: number; reason: string | null } & (
+  | { status: 'verified'; audio: VerifiedAudio }
+  | { status: 'pending' | 'retryable_error' | 'unavailable'; audio: null }
+);
+
+export interface ArtOwner {
+  provider: string;
+  kind: 'recording' | 'edition';
+  id: string;
+  edition_id: string | null;
+}
+
+export interface VerificationUpdate {
+  entry_id: string;
+  position: number;
+  song: Song;
+  art_owner: ArtOwner | null;
+  resolution: Resolution;
+}
+
+export interface VerificationResponse {
+  session_id: string;
+  revision: string;
+  updates: VerificationUpdate[];
+}
+
+interface ManifestFields {
+  resolution?: Resolution;
+  art_owner?: ArtOwner | null;
+  source_occurrence_id?: string | null;
+}
+
+export interface AlbumRow extends ManifestFields {
+  entry_id?: string;
+  position?: number;
+  catalog_source_id?: string | null;
   song: Song;
   disc_number: number | null;
   track_number: number | null;
 }
 
-export interface Entry {
+export interface Entry extends ManifestFields {
   entry_id: string;
   position: number;
   song: Song;
+  catalog_source_id?: string | null;
 }
 
 export interface AlbumDetail {
+  manifest?: Manifest;
   album: Album;
   release_date: string | null;
   total_discs: number | null;
@@ -188,6 +258,7 @@ export interface AlbumDetail {
 }
 
 export interface PlaylistDetail {
+  manifest?: Manifest;
   playlist: Playlist;
   description: string | null;
   entries: Page<Entry>;

@@ -3,7 +3,7 @@ import type { MusicReleaseEdition, StoredCoverBlob } from '../types/musicLab';
 import { useMusicPreferencesStore } from '../store/useMusicPreferencesStore';
 import { useMusicStore } from '../store/useMusicStore';
 import { getCoverUrl, isMusicAccessDenied, musicAccessChanged, rememberMusicAccess } from './musicApi';
-import { decodeCatalogErrorDetail, getCatalogAlbum, MusicCatalogApiError, readCachedCatalogAlbum } from './musicCatalogApi';
+import { decodeCatalogErrorDetail, getCollectionManifest, MusicCatalogApiError, readCachedCatalogAlbum } from './musicCatalogApi';
 import {
   editionReleaseId,
   exactEditionCoverCandidates,
@@ -22,8 +22,13 @@ const RECOVERY_TIMEOUT_MS = 15_000;
 const RETRY_MS = 60_000;
 const MISSING_MS = 10 * RETRY_MS;
 const MAX_RECOVERIES = 2;
+const MAX_ATTEMPTS_PER_WINDOW = 2;
+const attempts = new Map<string, { until: number; count: number }>();
 const MAX_COVER_BYTES = 8 * 1024 * 1024;
 const IMAGE_MIME = /^image\/(?:jpeg|png|webp|avif)$/;
+// Music-library imports can carry a provider image URL instead of a local proxy path.
+// Only image resources of the supported music CDNs may be probed directly.
+const IMPORTED_ART = /^https:\/\/(?:i\.scdn\.co\/image\/[a-f0-9]{40,64}|is\d-ssl\.mzstatic\.com\/image\/thumb\/[a-zA-Z0-9_./%-]+)$/i;
 const EMBEDDED_IMAGE = /^(?:blob:|data:image\/(?:png|jpeg|webp|avif);base64,)/;
 
 const probes = new Map<string, { result: Promise<boolean>; until: number; abort: () => void }>();
@@ -64,6 +69,7 @@ function decodeImage(src: string, signal: AbortSignal): Promise<HTMLImageElement
   if (signal.aborted) return Promise.resolve(null);
   return new Promise((resolve) => {
     const image = new Image();
+    image.referrerPolicy = 'no-referrer';
     const abort = () => {
       image.removeAttribute('src');
       resolve(null);
@@ -86,7 +92,8 @@ function probeImage(path: string, revision = 0): Promise<boolean> {
     result: decodeImage(path, deadline.signal)
       .then((image) => {
         probe.until = Date.now() + (image ? MISSING_MS : deadline.signal.aborted ? 0 : RETRY_MS);
-        return Boolean(image);
+        return Boolean(image && (!IMPORTED_ART.test(path) ||
+          Math.abs(image.naturalWidth / image.naturalHeight - 1) <= 0.08));
       }).finally(deadline.dispose),
     until: Infinity,
     abort: deadline.abort,
@@ -145,7 +152,8 @@ export async function findUsableEditionCover(
   }
   for (const candidate of candidates) {
     if (signal.aborted || !permitsOnline(online)) return null;
-    if (/^\/api\/music\/(?!metadata\/covers\/)/.test(candidate) && await probeImage(candidate)) return candidate;
+    if ((/^\/api\/music\/(?!metadata\/covers\/)/.test(candidate) || IMPORTED_ART.test(candidate)) &&
+        await probeImage(candidate)) return candidate;
   }
   return null;
 }
@@ -223,7 +231,7 @@ async function recoverEditionCover(
     if (!cover && mayPublish() && ref.provider === 'youtube_music' && isYoutubeMusicAlbumId(ref.id)) {
       // Capture the attempt even if demand disappears while the catalog request is in flight.
       remember(cooldown, releaseId, Date.now() + RETRY_MS);
-      const result = await getCatalogAlbum(ref.provider, ref.id, {
+      const result = await getCollectionManifest('album', ref.provider, ref.id, {
         locale, market: locale === 'pt-BR' ? 'BR' : 'US', limit: 1, refresh: true, signal,
       });
       const album = result.data.album;
@@ -294,6 +302,8 @@ export function requestEditionCover(
   let active = recoveries.get(key);
   if (!active) {
     if ((cooldown.get(key) ?? 0) > Date.now()) return Promise.resolve(null);
+    const budget = attempts.get(key);
+    if (budget && budget.until > Date.now() && budget.count >= MAX_ATTEMPTS_PER_WINDOW) return Promise.resolve(null);
     const controller = new AbortController();
     let finish!: (path: string | null) => void;
     const result = new Promise<string | null>((resolve) => { finish = resolve; });
@@ -301,8 +311,12 @@ export function requestEditionCover(
       result, finish, controller, consumers: 0, started: false,
       run: () => {
         recovery.started = true;
+        const window = budget && budget.until > Date.now() ? budget : { count: 0, until: Date.now() + MISSING_MS };
+        window.count++;
+        remember(attempts, key, window);
         running += 1;
         void recoverEditionCover(ref, locale, controller.signal).then(finish).finally(() => {
+          if (controller.signal.aborted) window.count--;
           if (recoveries.get(key) === recovery) recoveries.delete(key);
           running -= 1;
           startWaitingRecoveries();
@@ -344,11 +358,12 @@ function clearRecoveries(): void {
   for (const probe of probes.values()) probe.abort();
   probes.clear();
   cooldown.clear();
+  attempts.clear();
 }
 
 function cancelCoverNetworks(): void {
   for (const [key, probe] of probes) {
-    if (!key.startsWith('/api/')) continue;
+    if (!key.startsWith('/api/') && !key.startsWith('https://')) continue;
     probe.abort();
     probes.delete(key);
   }

@@ -25,11 +25,44 @@ const coverArt = loadTsModule('frontend-mobile-preview/src/services/musicCoverAr
   './musicApi': { getCoverUrl: (coverId) => `/api/music/metadata/covers/${coverId}` },
 });
 
+// Similar names do not establish recording identity or the selected edition.
+const identityRecording = {
+  recording_id: 'rec:one', title: 'Same Song', track_artists: ['Artist'],
+  source_ref: { provider: 'youtube_music', external_id: 'video-one' },
+};
+const otherHistory = { recording_id: 'rec:other', entity_key: 'other', title: 'Same Song',
+  artist_display: 'Artist', art: { path: '/wrong', role: 'cover' }, ref: { provider: 'youtube_music', id: 'video-other' } };
+assert.deepEqual(coverArt.resolveRecordingCoverCandidates(identityRecording, { listeningHistory: [otherHistory] }), []);
+const sameHistory = { ...otherHistory, recording_id: 'rec:one', release_id: 'edition-two' };
+const targetRelease = { release_id: 'edition-one', tracks: [{ recording_id: 'rec:one' }], cover_art: null };
+assert.ok(!coverArt.resolveRecordingCoverCandidates(identityRecording, { release: targetRelease, listeningHistory: [sameHistory] }).includes('/wrong'));
+const wrongOffline = { recording_id: 'rec:one', release_id: 'edition-two', cover_blob_key: 'wrong-cover' };
+assert.ok(!coverArt.resolveReleaseCoverCandidates(targetRelease, { offlineIndex: [wrongOffline] }).includes('idb-cover:wrong-cover'));
+assert.ok(!coverArt.resolveRecordingCoverCandidates(identityRecording, { release: targetRelease, offline: wrongOffline }).includes('idb-cover:wrong-cover'));
+
 const musicHome = loadTsModule('frontend-mobile-preview/src/services/musicHome.ts', {
   '../types/musicCatalog': { refKey: (ref) => `${ref.provider}:${ref.kind}:${ref.id}` },
   './musicApi': { getCoverUrl: (coverId) => `/api/music/metadata/covers/${coverId}` },
   './musicCoverArt': coverArt,
 });
+
+// Old history rows stored a raw browse id. Reopening must preserve the exact edition
+// even if the previous artwork URL has expired or no release was saved locally.
+const oldRow = { kind: 'song', recording_id: 'rec:one', entity_key: 'rec:one',
+  ref: { provider: 'youtube_music', kind: 'song', id: 'AudioTrack1' },
+  release_id: 'MPREb_target', art: { role: 'cover', path: '/expired' } };
+for (const id of ['MPREb_target', 'catalog:youtube_music:MPREb_target']) {
+  const restored = musicHome.localSongFromHistory({ ...oldRow, release_id: id }, {}, {}, {});
+  assert.deepEqual(restored.album, { provider: 'youtube_music', kind: 'album', id: 'MPREb_target' });
+}
+const occurrence = { audio: { provider: 'youtube_music', id: 'AudioTrack1', edition_id: 'MPREb_target', version: 'Live' } };
+const checkpoint = JSON.parse(JSON.stringify({ ...oldRow, release_id: 'MPREb_other', catalogOccurrence: occurrence,
+  artOwner: { provider: 'youtube_music', kind: 'edition', id: 'MPREb_target', edition_id: 'MPREb_target' } }));
+const resumed = musicHome.localSongFromHistory(checkpoint, {}, {}, {});
+assert.equal(resumed.album.id, 'MPREb_target');
+assert.equal(resumed.version_tag, 'Live');
+assert.deepEqual(resumed.catalogOccurrence, occurrence);
+assert.deepEqual(resumed.artOwner, checkpoint.artOwner);
 
 // 1. Offline track & catalog release WITHOUT rel.cover_art or rec.cover_url still resolve covers retroactively!
 const releaseId = 'catalog:youtube_music:MPREb_xscape';
@@ -194,9 +227,9 @@ const mustContain = [
   ['frontend-mobile-preview/src/services/musicActions.ts', 'cacheRemoteCoverBlob'],
   ['frontend-mobile-preview/src/store/useMusicStore.ts', 'findUnambiguousCoverRelease'],
   ['frontend-mobile-preview/src/components/music/hub/MusicLibraryRail.tsx', 'exactEditionCoverCandidates'],
-  ['frontend-mobile-preview/src/components/music/hub/screens/MusicLibrary.tsx', 'resolvePlaylistCoverCandidates'],
+  ['frontend-mobile-preview/src/components/music/hub/screens/MusicLibrary.tsx', 'resolvePlaylistCoverDisplay'],
   ['frontend-mobile-preview/src/components/music/hub/screens/MusicRelease.tsx', 'useMusicEditionCover'],
-  ['frontend-mobile-preview/src/components/music/hub/screens/MusicPlaylist.tsx', 'resolvePlaylistCoverCandidates'],
+  ['frontend-mobile-preview/src/components/music/hub/screens/MusicPlaylist.tsx', 'resolvePlaylistCoverDisplay'],
   ['frontend-mobile-preview/src/components/music/hub/screens/MusicArtist.tsx', 'resolveReleaseCoverCandidates'],
   ['frontend-mobile-preview/src/components/music/hub/screens/MusicSearch.tsx', 'resolveRecordingCoverCandidates'],
   ['frontend-mobile-preview/src/components/music/hub/parts/MusicContextPanel.tsx', 'toIdbCoverUri'],
@@ -224,6 +257,20 @@ const editions = {
   ...releases,
 };
 assert.equal(coverArt.findUnambiguousCoverRelease(firstRecording, editions), undefined);
+assert.equal(coverArt.findReleaseForRecording(firstRecording, editions), undefined);
+assert.equal(coverArt.findReleaseForRecording(firstRecording, editions,
+  { release_id: wrongReleaseId }, 'missing-edition'), undefined);
+assert.equal(coverArt.findSavedAlbumForRelease(releases[releaseId], [{
+  title: releases[releaseId].album_title, artist_display: releases[releaseId].album_artist,
+  release_id: wrongReleaseId,
+}]), undefined);
+assert.deepEqual(coverArt.resolveRecordingCoverCandidates({
+  ...recordings[firstRecording], cover_url: '/unscoped-cover',
+}, {
+  requestedReleaseId: releaseId, release: editions[wrongReleaseId],
+  offline: { release_id: wrongReleaseId, cover_blob_key: 'other-cover' },
+  listeningHistory: [{ recording_id: firstRecording, release_id: wrongReleaseId, art: { path: '/other' } }],
+}), [`idb-cover:catalog-cover:${releaseId}`]);
 const exact = coverArt.exactEditionCoverCandidates(requestedEdition, {
   releases: editions,
   savedAlbums: [{
@@ -277,7 +324,7 @@ async function testEditionRecovery() {
   globalThis.Image = class FixtureImage {
     naturalWidth = 500;
     naturalHeight = 500;
-    async decode() { if (!this.src.startsWith('blob:')) throw new Error('bad image'); }
+    async decode() { if (!this.src.startsWith('blob:') && !this.src.startsWith('https://')) throw new Error('bad image'); }
     removeAttribute() { this.src = ''; }
   };
   Object.defineProperty(globalThis, 'navigator', {
@@ -307,7 +354,8 @@ async function testEditionRecovery() {
       MusicCatalogApiError: CatalogError,
       decodeCatalogErrorDetail: (_, status) => String(status),
       readCachedCatalogAlbum: async () => cachedAlbum,
-      getCatalogAlbum: async (provider, id) => {
+      getCollectionManifest: async (kind, provider, id) => {
+        assert.strictEqual(kind, 'album');
         catalogCalls += 1;
         if (!successfulRefresh) throw new CatalogError(503);
         if (refreshEntered) {
@@ -345,6 +393,13 @@ async function testEditionRecovery() {
   assert.equal(await coordinator.findUsableEditionCover([coverUri, 'idb-cover:valid-track-cover'], false, signal,
     'idb-cover:valid-track-cover'), 'idb-cover:valid-track-cover', 'a new candidate does not replace a valid displayed cover');
   assert.equal(await coordinator.findUsableEditionCover(['/api/music/broken.jpg', coverUri], true, signal), coverUri);
+  const imported = 'https://i.scdn.co/image/' + 'a'.repeat(40);
+  assert.equal(await coordinator.findUsableEditionCover([imported], true, signal), imported);
+  assert.equal(await coordinator.findUsableEditionCover([imported], false, signal), null);
+  for (const invalid of ['https://i.ytimg.com/vi/example/default.jpg', imported + '?redirect=1',
+    imported.replace('i.scdn.co', 'i.scdn.co.example.org')]) {
+    assert.equal(await coordinator.findUsableEditionCover([invalid], true, signal), null);
+  }
   assert.equal(await coordinator.requestEditionCover(requestedEdition, 'en-US', signal), coverUri);
   assert.equal(catalogCalls + libraryReads, 0, 'a usable IDB cover needs zero lookups');
   stored.clear();

@@ -41,7 +41,7 @@ export const MusicShelf: React.FC<MusicShelfProps> = ({
   items,
   hasMore = false,
   showAllLabel = 'Show all',
-  preserveVerticalWheel = false,
+  preserveVerticalWheel = true,
   playLabel = 'Play',
   radioBadgeLabel = 'RADIO',
   isRadioShelf = false,

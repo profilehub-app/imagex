@@ -116,6 +116,8 @@ export const MusicEpisode: React.FC<MusicEpisodeProps> = ({
       .then(async (res) => {
         if (!active) return;
         const ep = res.data;
+        if (ep.ref.provider !== provider || ep.ref.id !== episodeId || ep.podcast.provider !== provider ||
+            (episode && ep.podcast.id !== episode.podcast_id)) throw new Error('podcast_episode_mismatch');
         const rec: PodcastEpisodeRecord = {
           episode_id: ep.ref.id,
           podcast_id: ep.podcast.id,

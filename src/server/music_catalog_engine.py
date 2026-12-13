@@ -34,6 +34,9 @@ from .music_catalog_models import (
     Playlist,
     PlaylistDetail,
     PlaylistRef,
+    MAX_VERIFICATION_BATCH,
+    VerificationRequest,
+    VerificationResponse,
     PodcastDetail,
     ProvidersData,
     Radio,
@@ -76,7 +79,7 @@ OP_TTL_SECONDS: dict[str, float] = {
 
 MAX_CONCURRENT_PER_PROVIDER_SCOPE = 2
 MAX_QUEUED_PER_PROVIDER_SCOPE = 8
-MAX_VALIDATION_DETAILS_PER_CALL = 8
+MAX_VALIDATION_DETAILS_PER_CALL = MAX_VERIFICATION_BATCH
 DEFAULT_RESPONSE_BUDGET_S = 12.0
 
 WINDOW_CAP_COLLECTION = 100
@@ -1004,15 +1007,18 @@ class MusicCatalogEngine:
                 if self.cache.safety_generation != start_gen:
                     raise CatalogSafeModeError("music_unclassified_in_safe_mode")
 
-                # A transient discovery failure or incomplete artist response should not replace a usable snapshot.
+                # A transient discovery failure or incomplete artist/album response should not replace a usable snapshot.
                 skip_cache_for_discovery = any(
-                    issue.retryable and (op in ("search", "playlist") or (op == "home" and issue.section == "editorial_remote"))
+                    issue.retryable and (op in ("search", "playlist") or (op == "home" and issue.section in ("editorial_remote", "charts")))
                     for issue in res.issues
                 )
                 skip_cache_for_artist = op in ("artist", "artist_section") and (
                     res.partial or any(issue.retryable for issue in res.issues)
                 )
-                if skip_cache_for_discovery or skip_cache_for_artist:
+                skip_cache_for_album = op == "album" and (
+                    res.partial or any(issue.retryable for issue in res.issues)
+                )
+                if skip_cache_for_discovery or skip_cache_for_artist or skip_cache_for_album:
                     stale = self.cache.get_stale(key)
                     if isinstance(stale, Result):
                         return stale.model_copy(
@@ -1571,6 +1577,45 @@ class MusicCatalogEngine:
             section=section,
             fetcher=lambda: prov.artist_section(ctx, aid, section, page),
         )
+
+    async def collection_manifest(
+        self, provider_id: str, ctx: Ctx, kind: Literal["album", "playlist"], entity_id: str,
+        page: PageSpec, *, refresh: bool = False,
+    ) -> Result[AlbumDetail] | Result[PlaylistDetail]:
+        self._assert_not_safe_mode()
+        if refresh and page.cursor:
+            raise CatalogInvalidArgumentError()
+        provider = self.registry.get(provider_id)
+        self._assert_operation(provider.descriptor, kind)
+        self._check_provider_suspension(provider_id)
+        fetch = getattr(provider, "collection_manifest", None)
+        if fetch is None:
+            raise CatalogCapabilityError()
+        result = await fetch(ctx, kind, validate_opaque_id(entity_id), page)
+        self._assert_not_safe_mode()
+        if not result.data.manifest or ctx.safety_generation != self.cache.safety_generation:
+            raise CatalogCursorExpiredError()
+        return result
+
+    async def verify_collection(
+        self, provider_id: str, ctx: Ctx, kind: Literal["album", "playlist"], entity_id: str,
+        request: VerificationRequest,
+    ) -> VerificationResponse:
+        self._assert_not_safe_mode()
+        provider = self.registry.get(provider_id)
+        self._assert_operation(provider.descriptor, kind)
+        self._check_provider_suspension(provider_id)
+        verify = getattr(provider, "verify_collection", None)
+        if verify is None:
+            raise CatalogCapabilityError()
+        result = await verify(ctx, kind, validate_opaque_id(entity_id), request)
+        self._assert_not_safe_mode()
+        if ctx.safety_generation != self.cache.safety_generation:
+            raise CatalogCursorExpiredError()
+        if (result.session_id != request.session_id or result.revision != request.revision or
+                [item.entry_id for item in result.updates] != request.entry_ids):
+            raise CatalogUpstreamInvalidError()
+        return result
 
     async def album(
         self,

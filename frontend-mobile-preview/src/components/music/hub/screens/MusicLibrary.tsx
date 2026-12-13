@@ -43,7 +43,7 @@ import {
   orderEditionCoverUrls,
   findReleaseForRecording,
   pickArtworkFromCandidates,
-  resolvePlaylistCoverCandidates,
+  resolvePlaylistCoverDisplay,
   resolveRecordingCoverCandidates,
   toIdbCoverUri,
 } from '../../../../services/musicCoverArt';
@@ -557,6 +557,13 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
             {filteredPlaylists.map((pl) => {
               const pinKey = `playlist:${pl.playlist_id}`;
               const isPinned = pinnedKeys.has(pinKey);
+              const plCoverDisplay = resolvePlaylistCoverDisplay(pl, {
+                recordings,
+                releases,
+                offlineIndex,
+                savedAlbums,
+                listeningHistory,
+              });
               return (
                 <div
                   key={pl.playlist_id}
@@ -570,13 +577,8 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
                     className={`flex-1 min-w-0 text-left ${viewMode === 'grid' ? 'space-y-2' : 'flex items-center gap-3'}`}
                   >
                     <MusicCoverMosaic
-                      covers={resolvePlaylistCoverCandidates(pl, {
-                        recordings,
-                        releases,
-                        offlineIndex,
-                        savedAlbums,
-                        listeningHistory,
-                      })}
+                      covers={plCoverDisplay.covers}
+                      primaryCoverCount={plCoverDisplay.primaryCoverCount}
                       alt={pl.name}
                       sizeClass={viewMode === 'grid' ? 'w-full aspect-square' : 'w-12 h-12'}
                       roundedClass="rounded-xl"

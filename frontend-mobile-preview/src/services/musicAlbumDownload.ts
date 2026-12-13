@@ -312,7 +312,17 @@ export function toRecording(song: Song, recordingId: string, coverUrl?: string |
   };
 }
 
-export async function completeAlbum(detail: AlbumDetail, signal?: AbortSignal): Promise<AlbumDetail> {
+export async function completeAlbum(
+  detail: AlbumDetail,
+  signal?: AbortSignal,
+  options?: { locale?: 'pt-BR' | 'en-US'; market?: string; onPage?: (detail: AlbumDetail) => void },
+): Promise<AlbumDetail> {
+  if (detail.manifest) {
+    if (!detail.manifest.origin_exhausted || detail.tracks.next_cursor || detail.tracks.items.length > 2000 ||
+        detail.tracks.items.some(row => !row.resolution || row.resolution.status === 'pending' ||
+          row.resolution.status === 'retryable_error')) throw new Error('album_manifest_incomplete');
+    return detail;
+  }
   if (!detail.tracks.next_cursor) return detail;
   const items = [...detail.tracks.items];
   const cursors = new Set<string>();
@@ -321,10 +331,25 @@ export async function completeAlbum(detail: AlbumDetail, signal?: AbortSignal): 
     if (cursors.has(cursor) || items.length >= 2000) throw new Error('album_manifest_incomplete');
     cursors.add(cursor);
     const { provider, id } = detail.album.ref;
-    const result = await getCatalogAlbum(provider, id, { cursor, limit: 50, signal, allowPersistentSnapshot: false });
+    const result = await getCatalogAlbum(provider, id, { cursor, limit: 50, signal, locale: options?.locale, market: options?.market, allowPersistentSnapshot: false });
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     if (result.data.album.ref.id !== id || result.data.album.ref.provider !== provider) throw new Error('album_manifest_changed');
-    items.push(...result.data.tracks.items);
+    if (result.partial || result.issues?.some((issue) => issue.retryable)) throw new Error('album_manifest_incomplete');
+    for (const row of result.data.tracks.items) {
+      const existing = row.disc_number != null && row.track_number != null
+        ? items.find((item) => item.disc_number === row.disc_number && item.track_number === row.track_number)
+        : undefined;
+      if (existing) {
+        if (existing.song.ref.provider !== row.song.ref.provider || existing.song.ref.id !== row.song.ref.id) {
+          throw new Error('album_manifest_changed');
+        }
+        continue;
+      }
+      items.push(row);
+    }
+    if (items.length > 2000) throw new Error('album_manifest_incomplete');
     cursor = result.data.tracks.next_cursor;
+    options?.onPage?.({ ...detail, tracks: { items: [...items], next_cursor: cursor } });
   }
   return { ...detail, tracks: { items, next_cursor: null } };
 }
@@ -677,9 +702,34 @@ function normalizeTrackTitle(raw: string): string {
     .normalize('NFKD')
     .replace(/[̀-ͯ]/g, '')
     .toLowerCase()
-    .replace(/\([^)]*\)/g, ' ')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
+}
+
+/** Only select an unambiguous row from the requested edition. */
+export function selectAlbumReplacementRow(
+  rows: AlbumDetail['tracks']['items'],
+  expected: { title: string; versionTag: string | null; externalId: string | null; disc: number | null; track: number | null },
+): AlbumDetail['tracks']['items'][number] | undefined {
+  const title = normalizeTrackTitle(expected.title);
+  const version = normalizeTrackTitle(expected.versionTag || '');
+  const compatible = rows.filter(({ song }) => {
+    const rowVersion = normalizeTrackTitle(song.version_tag || '');
+    return (!version || version === rowVersion || normalizeTrackTitle(song.title).includes(version)) &&
+      (!rowVersion || rowVersion === version || title.includes(rowVersion));
+  });
+  if (expected.externalId) {
+    const exact = compatible.filter(({ song }) => song.ref.id === expected.externalId);
+    if (exact.length === 1) return exact[0];
+    if (exact.length > 1) return undefined;
+  }
+  if (!title) return undefined;
+  const matches = compatible.filter(({ song }) => normalizeTrackTitle(song.title) === title);
+  if (expected.track != null) {
+    const positioned = matches.filter(row => (row.disc_number ?? 1) === (expected.disc ?? 1) && row.track_number === expected.track);
+    return positioned.length === 1 ? positioned[0] : undefined;
+  }
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 export function replaceAlbumTrackOffline(
@@ -718,44 +768,29 @@ export function replaceAlbumTrackOffline(
 
       if (normalizedAlbumId) {
         await invalidateCatalogAlbumCache('youtube_music', normalizedAlbumId).catch(() => undefined);
-        const albumRes = await getCatalogAlbum('youtube_music', normalizedAlbumId, {
-          refresh: true,
-          allowPersistentSnapshot: false,
-          signal: params.signal,
-        });
-        const fullAlbum = albumRes.data.tracks.next_cursor
-          ? await completeAlbum(albumRes.data, params.signal)
-          : albumRes.data;
+        const { MusicCollectionReader } = await import('./musicCollectionReader');
+        const { useAppStore } = await import('../store/useAppStore');
+        const locale = useAppStore.getState().settings.language;
+        const reader = await MusicCollectionReader.open('album', {
+          provider: 'youtube_music', id: normalizedAlbumId, locale,
+          market: locale === 'pt-BR' ? 'BR' : 'US', refresh: true,
+        }, params.signal ?? new AbortController().signal);
+        const snapshot = await reader.awaitSettled().finally(() => reader.close());
+        const fullAlbum = await completeAlbum(snapshot.detail, params.signal);
 
         const localRelease =
           (rawReleaseId ? store.releases[rawReleaseId] : undefined) ??
           store.releases[`catalog:youtube_music:${normalizedAlbumId}`] ??
           store.releases[normalizedAlbumId];
         const localTrackEntry = localRelease?.tracks.find((tr) => tr.recording_id === recordingId);
-        const expectedTitle = normalizeTrackTitle(rec?.title || params.song?.title || '');
         const currentExtId = rec?.source_ref?.external_id || (params.song?.ref.provider !== 'device' ? params.song?.ref.id : null);
-
-        const rows = fullAlbum.tracks.items;
-        const foundRow =
-          (localTrackEntry
-            ? rows.find(
-                (r) =>
-                  (r.disc_number ?? 1) === (localTrackEntry.disc_number ?? 1) &&
-                  r.track_number === localTrackEntry.track_number &&
-                  (!expectedTitle || normalizeTrackTitle(r.song.title) === expectedTitle),
-              )
-            : undefined) ??
-          (expectedTitle
-            ? rows.find((r) => normalizeTrackTitle(r.song.title) === expectedTitle)
-            : undefined) ??
-          (currentExtId ? rows.find((r) => r.song.ref.id === currentExtId) : undefined) ??
-          (localTrackEntry
-            ? rows.find(
-                (r) =>
-                  (r.disc_number ?? 1) === (localTrackEntry.disc_number ?? 1) &&
-                  r.track_number === localTrackEntry.track_number,
-              )
-            : undefined);
+        const foundRow = selectAlbumReplacementRow(fullAlbum.tracks.items, {
+          title: rec?.title || params.song?.title || '',
+          versionTag: rec?.version_tag ?? params.song?.version_tag ?? null,
+          externalId: currentExtId ?? null,
+          disc: localTrackEntry?.disc_number ?? null,
+          track: localTrackEntry?.track_number ?? null,
+        });
 
         if (!foundRow) {
           store.setOfflineJobState(recordingId, 'error', {
@@ -805,7 +840,7 @@ export function replaceAlbumTrackOffline(
         messageKey: 'replacing_audio',
       });
 
-      const audioRes = await downloadCatalogAudio('youtube_music', newExternalId, quality, params.signal);
+      const audioRes = await downloadCatalogAudio('youtube_music', newExternalId, quality, params.signal, matchedSong?.catalogOccurrence);
       const mime = audioRes.headers.get('Content-Type')?.split(';')[0] || '';
       const expectedDigest = audioRes.headers.get('X-ImageX-Audio-SHA256') || '';
       const expectedLength = audioRes.headers.get('Content-Length');
@@ -873,6 +908,9 @@ export function replaceAlbumTrackOffline(
         saved_at: Date.now(),
         byte_size: audioBlobData.size,
         integrity_sha256: digest,
+        audio_source: { provider: 'youtube_music', id: newExternalId,
+          edition_id: matchedSong?.catalogOccurrence?.audio.edition_id,
+          version: matchedSong?.catalogOccurrence?.audio.version },
       };
       const alias: EntityAliasRecord = {
         ref_key: `youtube_music:song:${newExternalId}`,
@@ -1020,6 +1058,8 @@ export interface PartitionCollectionOfflineRemovalsResult {
 export interface RemoveCollectionDownloadsParams {
   collectionId: string;
   songs: readonly Song[];
+  /** Explicit confirmation from the dialog; never widens beyond the displayed copies. */
+  confirmedAllRecordingIds?: readonly string[];
 }
 
 export interface RemoveCollectionDownloadsResult {
@@ -1280,7 +1320,7 @@ const inflightCollectionRemovals = new Map<string, Promise<RemoveCollectionDownl
 export function removeCollectionDownloads(
   params: RemoveCollectionDownloadsParams,
 ): Promise<RemoveCollectionDownloadsResult> {
-  const { collectionId, songs } = params;
+  const { collectionId, songs, confirmedAllRecordingIds } = params;
   const aliases = getCollectionIdAliases(collectionId);
 
   for (const alias of aliases) {
@@ -1302,11 +1342,18 @@ export function removeCollectionDownloads(
   const runPromise = (async (): Promise<RemoveCollectionDownloadsResult> => {
     const preview = previewCollectionOfflineRemoval(collectionId, songs);
     const { removableRecordingIds, keptSharedRecordingIds, totalOfflineCount } = preview;
+    const confirmed = confirmedAllRecordingIds ? new Set(confirmedAllRecordingIds) : null;
+    const toRemove = confirmed
+      ? [...removableRecordingIds, ...keptSharedRecordingIds].filter((id) => confirmed.has(id))
+      : removableRecordingIds;
+    const keptSharedCount = confirmed
+      ? keptSharedRecordingIds.filter((id) => !confirmed.has(id)).length
+      : keptSharedRecordingIds.length;
 
     let removedCount = 0;
     let failedCount = 0;
 
-    for (const recId of removableRecordingIds) {
+    for (const recId of toRemove) {
       try {
         await useMusicStore.getState().removeOffline(recId, { skipQuotaRefresh: true });
         removedCount += 1;
@@ -1392,7 +1439,7 @@ export function removeCollectionDownloads(
 
     return {
       removedCount,
-      keptSharedCount: keptSharedRecordingIds.length,
+      keptSharedCount,
       failedCount,
       totalOfflineBefore: totalOfflineCount,
     };

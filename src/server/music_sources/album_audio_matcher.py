@@ -152,7 +152,10 @@ def clean_expected_music_video_title(title: str) -> str:
     raw = (title or "").strip()
     if not raw:
         return ""
-    cleaned = _OFFICIAL_VIDEO_WRAPPER_RE.sub("", raw).strip()
+    # A resolution label is decoration only when attached to an explicit video wrapper.
+    cleaned = _OFFICIAL_VIDEO_WRAPPER_RE.sub(
+        "", re.sub(r"\s+(?:HD|UHD|4K)$", "", raw, flags=re.I) if _OFFICIAL_VIDEO_WRAPPER_RE.search(raw) else raw
+    ).strip()
     cleaned = _OFFICIAL_VIDEO_SUFFIX_RE.sub("", cleaned).strip()
     cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
     return cleaned or raw
@@ -199,6 +202,12 @@ class ExpectedAlbumTrack:
     expected_duration_ms: int | None = None
     edition_label: str | None = None
     version_tag: str | None = None
+    source_id: str | None = None
+    source_type: str | None = None
+    primary_artist_id: str | None = None
+    isrc: str | None = None
+    explicit: bool | None = None
+    video_duration_ms: int | None = None
 
 
 @dataclass(frozen=True)
@@ -212,6 +221,121 @@ class AlbumTrackCandidate:
     duration_ms: int | None = None
     version_tag: str | None = None
     from_counterpart: bool = False
+    counterpart_of: str | None = None
+    listed_in_edition: str | None = None
+    primary_artist_id: str | None = None
+    isrc: str | None = None
+    explicit: bool | None = None
+
+
+@dataclass(frozen=True)
+class AudioDecision:
+    status: str
+    candidate: AlbumTrackCandidate | None
+    reason: str | None
+    rejected: tuple[tuple[str, str], ...]
+
+
+def _identity_text(value: str) -> str:
+    # Retain non-Latin scripts. Empty ASCII transliterations cannot prove equality.
+    return " ".join(re.findall(r"[^\W_]+", _strip_accents_lower(value), flags=re.UNICODE))
+
+
+def _recording_title(title: str) -> str:
+    return _identity_text(_OFFICIAL_AUDIO_NOISE_RE.sub("", clean_expected_music_video_title(title)))
+
+
+def official_track_title(title: str, artists: tuple[str, ...]) -> str:
+    """Remove a redundant artist prefix only when it matches the credited artist."""
+    clean = clean_expected_music_video_title(title)
+    parts = re.split(r"\s+[-–—]\s+", clean, maxsplit=1)
+    if len(parts) == 2 and artists and parts[1] and _identity_text(parts[0]) == _identity_text(artists[0]):
+        return parts[1]
+    return clean
+
+
+def matches_catalog_title(expected: ExpectedAlbumTrack, candidate_title: str) -> bool:
+    """Compare musical titles without discarding arbitrary parenthesized versions."""
+    if expected.source_type != "MUSIC_VIDEO_TYPE_OMV":
+        title = _recording_title(expected.title)
+        return bool(title and title == _recording_title(candidate_title))
+    clean = official_track_title(expected.title, expected.artists)
+    title = _recording_title(clean)
+    if not title:
+        return False
+    if title == _recording_title(candidate_title):
+        return True
+    # The provider sometimes annotates the audio title with the film it comes from.
+    # Only this exact attribution is optional. Keep any mix, remaster or edit suffix.
+    film = re.fullmatch(r'(.+?)\s+\(From\s+"[^"]+"\s+Soundtrack\)', candidate_title, re.I)
+    if film and title == _recording_title(film[1]):
+        return True
+    # A joint video credit can be represented by an explicit featured credit on the audio.
+    duet = re.fullmatch(r"(.+?)\s+(?:and|&)\s+(.+?)\s+[-–—]\s+(.+)", clean, re.I)
+    feat = re.fullmatch(r"(.+?)\s+\((?:feat\.?|ft\.?|featuring)\s+([^)]+)\)", candidate_title, re.I)
+    return bool(duet and feat and expected.artists and
+                _identity_text(duet[1]) == _identity_text(expected.artists[0]) and
+                _identity_text(duet[2]) == _identity_text(feat[2]) and
+                _recording_title(duet[3]) == _recording_title(feat[1]))
+
+
+def _reject_catalog_audio(expected: ExpectedAlbumTrack, item: AlbumTrackCandidate) -> str | None:
+    if item.video_type != "MUSIC_VIDEO_TYPE_ATV" or not item.video_id:
+        return "unconfirmed_audio_type"
+    direct = expected.source_id == item.video_id
+    if direct and expected.source_type not in (None, "MUSIC_VIDEO_TYPE_ATV"):
+        return "video_source"
+    paired = expected.source_id and item.counterpart_of == expected.source_id and item.from_counterpart
+    listed = expected.album_id and item.listed_in_edition == expected.album_id
+    if not (direct or paired or listed):
+        return "missing_recording_link"
+    if expected.album_id and expected.album_id != item.album_id:
+        return "missing_edition_proof"
+    if expected.isrc and item.isrc and expected.isrc.upper() != item.isrc.upper():
+        return "wrong_isrc"
+    if expected.explicit is not None and item.explicit is not None and item.explicit != expected.explicit:
+        return "explicit_mismatch"
+    if not expected.artists or not item.artists:
+        return "missing_credit"
+    if expected.primary_artist_id and item.primary_artist_id:
+        if expected.primary_artist_id != item.primary_artist_id:
+            return "wrong_artist"
+    else:
+        names = [_identity_text(_TOPIC_SUFFIX_RE.sub("", name)) for name in (expected.artists[0], item.artists[0])]
+        if not names[0] or names[0] != names[1]:
+            return "wrong_artist"
+    if expected.artists[1:] and not {_identity_text(x) for x in expected.artists[1:]}.issubset(
+            {_identity_text(x) for x in item.artists[1:]}):
+        return "missing_guest_credit"
+    if not matches_catalog_title(expected, item.title):
+        return "wrong_title_or_version"
+    if _identity_text(expected.version_tag or "") != _identity_text(item.version_tag or ""):
+        return "wrong_version"
+    duration = expected.expected_duration_ms
+    if duration and item.duration_ms and abs(duration - item.duration_ms) > duration_tolerance_ms(duration):
+        return "duration_mismatch"
+    return None
+
+
+def decide_catalog_audio(expected: ExpectedAlbumTrack, candidates: Sequence[AlbumTrackCandidate],
+                         evidence_complete: bool = True) -> AudioDecision:
+    rejected = []
+    groups: dict[tuple[str, str | None, str | None], list[AlbumTrackCandidate]] = {}
+    for item in candidates:
+        reason = _reject_catalog_audio(expected, item)
+        if reason:
+            rejected.append((item.video_id, reason))
+            continue
+        identity = "isrc:" + item.isrc.upper() if item.isrc else "id:" + item.video_id
+        groups.setdefault((identity, item.album_id, item.version_tag), []).append(item)
+    if not evidence_complete:
+        return AudioDecision("retryable_error", None, "incomplete_evidence", tuple(rejected))
+    if len(groups) != 1:
+        reason = "ambiguous_pair" if groups else (rejected[0][1] if rejected else "no_album_audio")
+        return AudioDecision("unavailable", None, reason, tuple(rejected))
+    best = min(next(iter(groups.values())), key=lambda c: (
+        c.video_id != expected.source_id, not c.from_counterpart, c.video_id))
+    return AudioDecision("verified", best, None, tuple(rejected))
 
 
 @dataclass(frozen=True)

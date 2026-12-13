@@ -43,6 +43,27 @@ function loadVirtualHook() {
 }
 
 const useMusicVirtualList = loadVirtualHook();
+// Run the actual queue renderer with simulated viewport coordinates. No browser layout is implied.
+{
+  const queue = readRepo('frontend-mobile-preview/src/components/music/player/MusicQueue.tsx');
+  assert(!queue.includes('contextQueue.slice(0, 50)'));
+  const body = queue.slice(queue.indexOf('function QueueRows('), queue.indexOf('export const MusicQueue:'));
+  const code = ts.transpileModule(body, { fileName: 'QueueRows.tsx',
+    compilerOptions: { target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.React } }).outputText;
+  const react = { useRef: () => ({ current: null }), useCallback: fn => fn, useMemo: fn => fn(),
+    createElement: (_type, _props, children) => children };
+  const renderRows = new Function('React', 'useState', 'useMusicVirtualList', code + '\nreturn QueueRows;')(
+    react, () => ['slot-1', () => {}], useMusicVirtualList);
+  for (const count of [51, 54, 80, 81, 1500, 2001]) {
+    const entries = Array.from({ length: count }, (_, i) => ({ entry_id: 'slot-' + i }));
+    mockScrollTop = count * 60 - mockViewportHeight;
+    const rendered = renderRows({ entries, render: e => e.entry_id });
+    assert(rendered.includes('slot-' + (count - 1)));
+    assert(rendered.includes('slot-1'));
+    if (count > 80) assert(rendered.length <= 28);
+    else assert.equal(rendered.length, count);
+  }
+}
 const TOTAL_TRACKS = 1500;
 const tracks = Array.from({ length: TOTAL_TRACKS }, (_, i) => ({
   id: `track_${i}`,

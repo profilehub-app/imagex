@@ -9,14 +9,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import ipaddress
-from typing import AsyncIterator, Callable
+from typing import AsyncIterator, Awaitable, Callable
 from urllib.parse import urljoin, urlsplit
 
 import httpx
 
 from .telemetry import AudioStreamMetrics, AudioTelemetry, build_telemetry, is_codec_lossless
 
-_CHUNK_SIZE = 64 * 1024
 _MAX_REDIRECTS = 5
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
@@ -32,6 +31,8 @@ class ResolvedAudioStream:
     mime_type: str
     headers: dict[str, str]
     telemetry: AudioTelemetry
+    resolved_id: str | None = None
+    duration_ms: int | None = None
 
 
 def validate_stream_url(url: str) -> str:
@@ -125,6 +126,11 @@ def resolve_public_youtube_audio_stream(video_id: str, *, prefer_aac: bool = Fal
     if not isinstance(info, dict):
         raise StreamUnavailableError("stream_audio_unavailable")
 
+    # yt-dlp may follow redirects or resolve a different entry. Never label
+    # that stream as the requested item without checking its resolved identity.
+    if info.get("id") != video_id:
+        raise StreamUnavailableError("stream_identity_mismatch")
+
     best = _select_best_audio_format(info.get("formats") or [], prefer_aac=prefer_aac)
     if not best or not isinstance(best.get("url"), str):
         raise StreamUnavailableError("stream_audio_unavailable")
@@ -169,6 +175,9 @@ def resolve_public_youtube_audio_stream(video_id: str, *, prefer_aac: bool = Fal
         mime_type=_mime_for_format(container, codec),
         headers=http_headers,
         telemetry=telemetry,
+        resolved_id=video_id,
+        duration_ms=round(info["duration"] * 1000) if isinstance(info.get("duration"), (int, float))
+        and 0 < info["duration"] < 1e8 else None,
     )
 
 
@@ -196,7 +205,7 @@ async def _send_with_validated_redirects(
 
 
 async def open_proxied_audio_stream(
-    resolver: Callable[[], ResolvedAudioStream],
+    resolver: Callable[[ResolvedAudioStream | None], Awaitable[ResolvedAudioStream]],
     *,
     range_header: str | None = None,
     method: str = "GET",
@@ -204,8 +213,9 @@ async def open_proxied_audio_stream(
 ) -> tuple[int, dict[str, str], AsyncIterator[bytes] | None, ResolvedAudioStream]:
     """Open an upstream audio stream with hop-validated redirects, Range passthrough, and 1 retry on 403/410."""
     last_error: str = "stream_upstream_failed"
+    resolved = None
     for attempt in range(2):
-        resolved = resolver()
+        resolved = await resolver(resolved)
         safe_url = validate_stream_url(resolved.url)
         req_headers = dict(resolved.headers)
         if range_header:
@@ -257,7 +267,7 @@ async def open_proxied_audio_stream(
 
         async def _chunk_iterator() -> AsyncIterator[bytes]:
             try:
-                async for chunk in response.aiter_bytes(_CHUNK_SIZE):
+                async for chunk in response.aiter_bytes():
                     if chunk:
                         yield chunk
             finally:

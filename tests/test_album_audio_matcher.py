@@ -6,6 +6,7 @@ from src.server.music_sources.album_audio_matcher import (
     ExpectedAlbumTrack,
     MIN_PLAYLIST_ACCEPT_SCORE,
     clean_expected_music_video_title,
+    decide_catalog_audio,
     duration_tolerance_ms,
     normalize_artist,
     normalize_text,
@@ -15,6 +16,52 @@ from src.server.music_sources.album_audio_matcher import (
     select_best_album_track_candidate,
     select_best_playlist_audio_candidate,
 )
+
+
+def test_catalog_video_credit_and_film_attribution_keep_version_constraints():
+    from dataclasses import replace
+    video = ExpectedAlbumTrack(title="Band and Guest - Song (Official Video) HD", artists=("Band",),
+                               source_id="clip", source_type="MUSIC_VIDEO_TYPE_OMV")
+    track = AlbumTrackCandidate(video_id="recording", title="Song (feat. Guest)", artists=("Band",),
+                                  video_type="MUSIC_VIDEO_TYPE_ATV", counterpart_of="clip", from_counterpart=True)
+    assert decide_catalog_audio(video, [track]).candidate == track
+    for wrong in ("Song (feat. Someone)", "Song (Live) (feat. Guest)", "Song", "Song (feat. Guest) [Remix]"):
+        assert not decide_catalog_audio(video, [replace(track, title=wrong)]).candidate
+    film = replace(track, title='Song (From "Movie" Soundtrack)')
+    single = replace(video, title="Band - Song (Official Video) HD")
+    assert decide_catalog_audio(single, [film]).candidate == film
+    for wrong in ('Song (From "Movie" Soundtrack) (Demo)', 'Song (Remastered)', 'Song (Radio Edit)'):
+        assert not decide_catalog_audio(single, [replace(film, title=wrong)]).candidate
+    assert not decide_catalog_audio(single, [replace(film, from_counterpart=False)]).candidate
+
+
+def test_catalog_audio_requires_independent_binding_and_matching_version():
+    from dataclasses import replace
+    expected = ExpectedAlbumTrack(title="Luz (Demo)", artists=("Artista",), album_id="edition",
+                                  source_id="clip", source_type="MUSIC_VIDEO_TYPE_OMV",
+                                  expected_duration_ms=180000, video_duration_ms=780000,
+                                  primary_artist_id="artist", explicit=True, isrc="recording")
+    candidate = AlbumTrackCandidate(video_id="audio", title=expected.title, artists=expected.artists,
+                                    album_id=expected.album_id, video_type="MUSIC_VIDEO_TYPE_ATV",
+                                    from_counterpart=True, counterpart_of="clip", duration_ms=180000)
+    assert decide_catalog_audio(expected, [candidate]).candidate == candidate
+    assert decide_catalog_audio(expected, [candidate], False).status == "retryable_error"
+    for change in [
+        dict(video_type=None), dict(video_id="clip"), dict(album_id=None), dict(album_id="other"),
+        dict(counterpart_of="other"), dict(title="Luz"), dict(version_tag="live"), dict(explicit=False),
+        dict(primary_artist_id="other"), dict(isrc="other"), dict(duration_ms=expected.video_duration_ms),
+    ]:
+        assert decide_catalog_audio(expected, [replace(candidate, **change)]).status == "unavailable", change
+    for sign in (-1, 1):
+        limit = duration_tolerance_ms(expected.expected_duration_ms)
+        for extra in (0, 1):
+            item = replace(candidate, duration_ms=expected.expected_duration_ms + sign * (limit + extra))
+            assert bool(decide_catalog_audio(expected, [item]).candidate) == (not extra)
+    textual = replace(candidate, from_counterpart=False, counterpart_of=None)
+    assert not decide_catalog_audio(expected, [textual]).candidate
+    listed = replace(textual, listed_in_edition="edition")
+    assert decide_catalog_audio(expected, [listed]).candidate
+    assert decide_catalog_audio(expected, [listed, replace(candidate, video_id="other")]).reason == "ambiguous_pair"
 
 
 def _invincible_expected(**overrides) -> ExpectedAlbumTrack:

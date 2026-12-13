@@ -404,20 +404,22 @@ for (const sym of [
 for (const sym of [
   'loadAllRemotePlaylistPages',
   'preparingPlaybackQueue',
-  'pendingPartialSave',
+  'result.detail.manifest?.origin_exhausted',
   'hasIncompleteOrigin(result.issues, result.partial, false)',
   'classifyRemotePlaylistOrigin(',
   'getPlaylistPlaybackActionState({',
   'if (!playbackActions.canStartNewQueue) return;',
-  'if (playbackActions.needsMultiPageLoad)',
+  'if (playbackActions.needsMultiPageLoad && !playableSongs.length)',
+  'initialOccurrenceIds: [selected.entryId]',
+  'reader.awaitSettled()',
   'onPlay={playbackActions.canPlay ? handlePlayAll : undefined}',
   'disabled={!playbackActions.canPlay}',
   'disabled={!playbackActions.canShuffle}',
   'setCursorExpired(false);',
   'dt.playlistWindowLimitNotice',
-  'dt.saveIncompleteTitle',
-  'dt.savePartialAnyway',
-  'onPlayRow={(row) => onPlaySong(row.song, playableSongs, playbackSource)}',
+  'result.detail.manifest.filtered_positions.length',
+  'onPlayRow={(row) => playPlaylistRow(row)}',
+  'playableRows.findIndex(item => item.entryId === row.entryId)',
   'confirmRemoveDownloadsOpen',
 ]) {
   assert.ok(playlistSrc.includes(sym), `MusicPlaylist.tsx missing required wiring: ${sym}`);
@@ -431,6 +433,8 @@ assert.ok(
   !playlistSrc.includes('disabled={isPreparingQueue || savingRemotePlaylist || playableSongs.length === 0}'),
   'MusicPlaylist.tsx still uses legacy Shuffle disabled guard',
 );
+
+assert.ok(!playlistSrc.includes('dt.savePartialAnyway'), 'Partial collections must not be saved as complete');
 
 // 7. Unavailable remote playlist rows (album_audio_unavailable_only_music_video):
 //    - excluded from playable queues

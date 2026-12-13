@@ -1,7 +1,8 @@
-import type { Entry, Issue, Song } from '../../../../types/musicCatalog';
+import type { Entry, Issue, PlaylistDetail, Result, Song } from '../../../../types/musicCatalog';
 import type { MusicQueueContextSource } from '../../../../types/musicHub';
 import type { TrackListRow } from '../parts/MusicTrackList';
 import type { PlaylistSortMode } from '../parts/MusicPlaylistSortMenu';
+import { collectionSelectionKey } from '../../../../services/musicQueueSelection';
 
 export interface RemotePlaylistOriginStatus {
   incompleteOrigin: boolean;
@@ -40,15 +41,125 @@ export function mergeRemotePlaylistEntries(
   incoming: readonly Entry[],
 ): Entry[] {
   if (incoming.length === 0) return [...existing];
-  const seenEntryIds = new Set(existing.map((item) => item.entry_id));
+  const indexByEntryId = new Map(existing.map((item, index) => [item.entry_id, index]));
+  const occupiedPositions = new Set(existing.map(item => item.position));
   const merged = [...existing];
   for (const item of incoming) {
-    if (!seenEntryIds.has(item.entry_id)) {
-      seenEntryIds.add(item.entry_id);
-      merged.push(item);
+    const index = indexByEntryId.get(item.entry_id);
+    if (index !== undefined) {
+      if (merged[index].position !== item.position) throw new Error('playlist_manifest_changed');
+      merged[index] = item;
+      continue;
     }
+    if (occupiedPositions.has(item.position)) throw new Error('playlist_manifest_changed');
+    indexByEntryId.set(item.entry_id, merged.length);
+    occupiedPositions.add(item.position);
+    merged.push(item);
   }
   return merged;
+}
+
+export interface PlaylistReaderSnapshot {
+  detail: PlaylistDetail;
+  partial: boolean;
+  issues: Issue[];
+}
+
+/** One cursor owner shared by automatic paging and actions waiting for the manifest. */
+export class RemotePlaylistReader {
+  private readonly abort = new AbortController();
+  private readonly seen = new Set<string>();
+  private readonly listeners = new Set<(snapshot: PlaylistReaderSnapshot) => void>();
+  private owners = 1;
+  private initialOwnerReleased = false;
+  private pending: Promise<PlaylistReaderSnapshot> | null = null;
+  private snapshot: PlaylistReaderSnapshot;
+
+  constructor(
+    initial: PlaylistReaderSnapshot,
+    private readonly fetchPage: (cursor: string, signal: AbortSignal) => Promise<Result<PlaylistDetail>>,
+    private readonly publish: (snapshot: PlaylistReaderSnapshot) => void,
+  ) {
+    this.snapshot = initial;
+  }
+
+  close(): void {
+    if (this.initialOwnerReleased) return;
+    this.initialOwnerReleased = true;
+    this.releaseOwner();
+  }
+
+  /** A player consumer can outlive the screen; release is idempotent. */
+  retain(): () => void {
+    if (this.abort.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+    this.owners += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.releaseOwner();
+    };
+  }
+
+  subscribe(listener: (snapshot: PlaylistReaderSnapshot) => void): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  private releaseOwner(): void {
+    this.owners -= 1;
+    if (this.owners === 0) {
+      this.listeners.clear();
+      this.abort.abort();
+    }
+  }
+
+  current(): PlaylistReaderSnapshot {
+    return this.snapshot;
+  }
+
+  readNext(): Promise<PlaylistReaderSnapshot> {
+    if (this.pending) return this.pending;
+    if (this.abort.signal.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'));
+    const cursor = this.snapshot.detail.entries.next_cursor;
+    if (!cursor) return Promise.resolve(this.snapshot);
+    if (this.seen.has(cursor)) return Promise.reject(new Error('playlist_cursor_repeated'));
+    const before = this.snapshot;
+    const task = (async () => {
+      const page = await this.fetchPage(cursor, this.abort.signal);
+      if (this.abort.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      const expected = before.detail.playlist.ref;
+      const actual = page.data.playlist.ref;
+      if (expected.provider !== actual.provider || expected.id !== actual.id) {
+        throw new Error('playlist_manifest_changed');
+      }
+      const items = mergeRemotePlaylistEntries(before.detail.entries.items, page.data.entries.items);
+      this.seen.add(cursor);
+      this.snapshot = {
+        detail: {
+          ...before.detail,
+          playlist: { ...before.detail.playlist, track_count: page.data.playlist.track_count ?? before.detail.playlist.track_count },
+          entries: { items, next_cursor: page.data.entries.next_cursor ?? null },
+        },
+        partial: before.partial || Boolean(page.partial),
+        issues: mergePlaylistIssues(before.issues, page.issues),
+      };
+      this.publish(this.snapshot);
+      for (const listener of this.listeners) {
+        try { listener(this.snapshot); } catch { /* A consumer cannot invalidate the cursor. */ }
+      }
+      return this.snapshot;
+    })();
+    this.pending = task;
+    void task.finally(() => { if (this.pending === task) this.pending = null; }).catch(() => undefined);
+    return task;
+  }
+
+  async readAll(): Promise<PlaylistReaderSnapshot> {
+    while (this.snapshot.detail.entries.next_cursor) await this.readNext();
+    if (this.abort.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+    return this.snapshot;
+  }
 }
 
 /**
@@ -154,37 +265,33 @@ export function computeVisiblePlaylistRows(
 ): TrackListRow[] {
   const { filterText, onlyDownloaded, offlineIds, sortMode } = options;
   const q = filterText.trim().toLowerCase();
-  let list = baseRows.filter((row) => {
+  const list = baseRows.filter((row) => {
     if (onlyDownloaded && !offlineIds.has(row.song.ref.id)) return false;
     if (!q) return true;
     return `${row.song.title} ${row.song.artists.map((a) => a.name).join(' ')} ${row.albumTitle || ''}`
       .toLowerCase()
       .includes(q);
   });
-  if (sortMode === 'title') {
-    list = [...list].sort((a, b) => a.song.title.localeCompare(b.song.title));
-  } else if (sortMode === 'artist') {
-    list = [...list].sort((a, b) =>
-      (a.song.artists[0]?.name || '').localeCompare(b.song.artists[0]?.name || ''),
-    );
-  } else if (sortMode === 'album') {
-    list = [...list].sort((a, b) => {
-      const albumA = (a.albumTitle || '').trim();
-      const albumB = (b.albumTitle || '').trim();
-      if (!albumA && !albumB) return a.position - b.position;
-      if (!albumA) return 1;
-      if (!albumB) return -1;
-      return albumA.localeCompare(albumB) || a.song.title.localeCompare(b.song.title);
-    });
-  } else if (sortMode === 'recent') {
-    list = [...list].sort((a, b) => {
-      const tsA = a.addedAt ?? 0;
-      const tsB = b.addedAt ?? 0;
-      if (tsA !== tsB) return tsB - tsA;
-      return b.position - a.position;
-    });
-  }
+  if (sortMode !== 'custom') list.sort((a, b) => comparePlaylistRows(a, b, sortMode));
   return list;
+}
+
+export function comparePlaylistRows(a: TrackListRow, b: TrackListRow, mode: PlaylistSortMode): number {
+  const position = a.position - b.position;
+  if (mode === 'recent') return (b.addedAt ?? 0) - (a.addedAt ?? 0) || -position;
+  if (mode === 'artist') {
+    return (a.song.artists[0]?.name || '').localeCompare(b.song.artists[0]?.name || '') || position;
+  }
+  if (mode === 'album') {
+    const albumA = (a.albumTitle || '').trim();
+    const albumB = (b.albumTitle || '').trim();
+    if (!albumA && !albumB) return position;
+    if (!albumA) return 1;
+    if (!albumB) return -1;
+    return albumA.localeCompare(albumB) || a.song.title.localeCompare(b.song.title) || position;
+  }
+  if (mode === 'title') return a.song.title.localeCompare(b.song.title) || position;
+  return position;
 }
 
 export function computePlayablePlaylistSongs(
@@ -205,20 +312,20 @@ export function buildPlaylistPlaybackSource(params: {
   provider: string;
   playlistId: string;
   title: string;
-  playableSongs: readonly Song[];
+  locale: string;
+  market: string;
+  offlineOnly: boolean;
+  filterText: string;
+  onlyDownloaded: boolean;
+  sortMode: PlaylistSortMode;
 }): MusicQueueContextSource {
-  const { scope, provider, playlistId, title, playableSongs } = params;
+  const { scope, provider, playlistId, title } = params;
   return {
     kind: 'playlist',
     scope,
     id: playlistId,
     title,
-    selectionKey: JSON.stringify([
-      scope,
-      scope === 'remote' ? provider : null,
-      playlistId,
-      playableSongs.map(({ ref }) => [ref.provider, ref.id]),
-    ]),
+    selectionKey: collectionSelectionKey({ ...params, kind: 'playlist', id: playlistId }),
   };
 }
 

@@ -136,14 +136,22 @@ export interface LikedTrackRecord {
 }
 
 export interface MusicPlaylistEntry {
+  catalogOccurrence?: import('./musicCatalog').CatalogOccurrence;
+  artOwner?: import('./musicCatalog').ArtOwner | null;
+  source_occurrence_id?: string | null;
+  catalog_source_id?: string | null;
   entry_id: string;
   recording_id: string;
   release_id: string | null;
   playlist_position: number; // 1..N, strictly independent of album track_number
   added_at: number;
+  art_path?: string | null;
 }
 
 export interface MusicUserPlaylist {
+  sourceMap?: Record<string, { entry_id: string; source_id: string; position: number; verified?: MusicPlaylistEntry }>;
+  removedSourceKeys?: string[];
+  completionPending?: { mutationId: string; baseRevision: number; recordingIds: string[] };
   playlist_id: string;
   name: string;
   description: string;
@@ -166,6 +174,8 @@ export interface OfflineIndexRecord {
   saved_at: number;
   byte_size: number;
   integrity_sha256: string;
+  /** Source requested when these exact bytes were saved; absent for legacy blobs. */
+  audio_source?: { provider: string; id: string; edition_id?: string | null; version?: string | null } | null;
 }
 
 export interface StoredAudioBlob {

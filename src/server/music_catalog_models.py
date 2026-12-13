@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 import re
 from typing import Annotated, Any, Generic, Literal, TypeVar, Union
 
-from pydantic import BaseModel, ConfigDict, Discriminator, Field, PositiveInt, SerializerFunctionWrapHandler, Tag, field_validator, model_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, PositiveInt, PrivateAttr, SerializerFunctionWrapHandler, Tag, field_validator, model_serializer, model_validator
 
 Filter = Literal["all", "songs", "albums", "artists", "playlists", "podcasts", "episodes"]
 Kind = Literal["song", "album", "artist", "playlist", "mood", "podcast", "episode"]
@@ -140,6 +140,8 @@ class Credit(_CatalogBaseModel):
 
 
 class Song(_CatalogBaseModel):
+    # Internal, transient provider evidence; never accepted from or sent to clients.
+    _source_audio_type: str | None = PrivateAttr(default=None)
     ref: SongRef
     title: str
     art: Art | None = None
@@ -462,16 +464,123 @@ class ArtistDetail(_CatalogBaseModel):
         return self
 
 
-class AlbumRow(_CatalogBaseModel):
+OpaqueId = Annotated[str, Field(strict=True, min_length=1, max_length=256, pattern=r"^[A-Za-z0-9._~:@!$&'()*+,;=-]+$")]
+Ordinal = Annotated[int, Field(strict=True, ge=1)]
+Count = Annotated[int, Field(strict=True, ge=0)]
+MAX_VERIFICATION_BATCH = 8
+
+
+class Manifest(_CatalogBaseModel):
+    session_id: OpaqueId
+    revision: OpaqueId
+    first_position: Ordinal
+    through_position: Count
+    filtered_positions: list[Ordinal]
+    total_exact: Count | None
+    origin_exhausted: bool
+
+
+class VerifiedAudio(_CatalogBaseModel):
+    provider: OpaqueId
+    id: OpaqueId
+    edition_id: OpaqueId | None
+    version: str | None
+    duration_ms: Ordinal | None
+    binding_id: OpaqueId
+
+
+class Resolution(_CatalogBaseModel):
+    status: Literal["pending", "verified", "unavailable", "retryable_error"]
+    seq: Count
+    reason: str | None
+    audio: VerifiedAudio | None
+
+    @model_validator(mode="after")
+    def _check_audio(self) -> "Resolution":
+        if (self.status == "verified") != (self.audio is not None):
+            raise ValueError("inconsistent audio verification")
+        return self
+
+
+class ArtOwner(_CatalogBaseModel):
+    provider: OpaqueId
+    kind: Literal["recording", "edition"]
+    id: OpaqueId
+    edition_id: OpaqueId | None
+
+
+class VerificationRequest(_CatalogBaseModel):
+    session_id: OpaqueId
+    revision: OpaqueId
+    entry_ids: list[OpaqueId] = Field(min_length=1, max_length=MAX_VERIFICATION_BATCH)
+
+    @field_validator("entry_ids")
+    @classmethod
+    def _unique(cls, ids: list[str]) -> list[str]:
+        if len(set(ids)) != len(ids):
+            raise ValueError("duplicate occurrence")
+        return ids
+
+
+class VerificationUpdate(_CatalogBaseModel):
+    entry_id: OpaqueId
+    position: Ordinal
+    resolution: Resolution
+    song: Song
+    art_owner: ArtOwner | None
+
+    @model_validator(mode="after")
+    def _check_identity(self) -> "VerificationUpdate":
+        song, audio = self.song, self.resolution.audio
+        if audio:
+            if not song.available or (song.ref.provider, song.ref.id) != (audio.provider, audio.id):
+                raise ValueError("audio identity mismatch")
+            if song.album and (song.album.provider, song.album.id) != (audio.provider, audio.edition_id):
+                raise ValueError("audio edition mismatch")
+        elif song.available or song.can_stream or song.can_save_offline or song.can_export:
+            raise ValueError("unverified audio cannot be used")
+        if song.art and not self.art_owner:
+            raise ValueError("missing art provenance")
+        return self
+
+
+class VerificationResponse(_CatalogBaseModel):
+    session_id: OpaqueId
+    revision: OpaqueId
+    updates: list[VerificationUpdate]
+
+
+class _ManifestRow(_CatalogBaseModel):
+    resolution: Resolution | None = None
+    art_owner: ArtOwner | None = None
+    source_occurrence_id: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize_row(self, handler: SerializerFunctionWrapHandler) -> Any:
+        data = handler(self)
+        if self.resolution is None:
+            for key in ("resolution", "art_owner", "source_occurrence_id"):
+                data.pop(key, None)
+            if isinstance(self, AlbumRow):
+                for key in ("entry_id", "position", "catalog_source_id"):
+                    data.pop(key, None)
+        return data
+
+
+class AlbumRow(_ManifestRow):
+    entry_id: OpaqueId | None = None
+    position: Ordinal | None = None
+    catalog_source_id: str | None = None
     song: Song
     disc_number: PositiveInt | None = None
     track_number: PositiveInt | None = None
 
 
-class Entry(_CatalogBaseModel):
+class Entry(_ManifestRow):
     entry_id: str
     position: PositiveInt
     song: Song
+    catalog_source_id: str | None = None
 
     @field_validator("entry_id")
     @classmethod
@@ -482,7 +591,44 @@ class Entry(_CatalogBaseModel):
         return val
 
 
-class AlbumDetail(_CatalogBaseModel):
+class _ManifestDetail(_CatalogBaseModel):
+    manifest: Manifest | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize_detail(self, handler: SerializerFunctionWrapHandler) -> Any:
+        data = handler(self)
+        if self.manifest is None:
+            data.pop("manifest", None)
+        return data
+
+    @model_validator(mode="after")
+    def _validate_page(self) -> "_ManifestDetail":
+        m = self.manifest
+        if not m:
+            return self
+        page = self.tracks if isinstance(self, AlbumDetail) else self.entries
+        positions = list(m.filtered_positions)
+        ids = set()
+        previous = 0
+        for row in page.items:
+            VerificationUpdate(entry_id=row.entry_id, position=row.position, resolution=row.resolution,
+                               song=row.song, art_owner=row.art_owner)
+            if row.entry_id in ids or row.position <= previous:
+                raise ValueError("invalid occurrence order")
+            previous = row.position
+            ids.add(row.entry_id)
+            positions.append(row.position)
+        if (m.origin_exhausted == bool(page.next_cursor) or
+                len(positions) != m.through_position - m.first_position + 1 or
+                not positions and (m.first_position != 1 or not m.origin_exhausted) or
+                sorted(positions) != list(range(m.first_position, m.first_position + len(positions))) or
+                m.total_exact is not None and (m.through_position > m.total_exact or
+                m.origin_exhausted and m.through_position != m.total_exact)):
+            raise ValueError("inconsistent manifest coverage")
+        return self
+
+
+class AlbumDetail(_ManifestDetail):
     album: Album
     release_date: str | None = None
     total_discs: PositiveInt | None = None
@@ -490,7 +636,7 @@ class AlbumDetail(_CatalogBaseModel):
     tracks: Page[AlbumRow] = Field(default_factory=lambda: Page[AlbumRow](items=[], next_cursor=None))
 
 
-class PlaylistDetail(_CatalogBaseModel):
+class PlaylistDetail(_ManifestDetail):
     playlist: Playlist
     description: str | None = None
     entries: Page[Entry] = Field(default_factory=lambda: Page[Entry](items=[], next_cursor=None))

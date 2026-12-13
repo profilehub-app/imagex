@@ -5,6 +5,8 @@
  */
 
 import { MusicSafeImage } from './MusicSafeImage';
+import { useTrackCover } from './MusicTrackCover';
+import type { Song } from '../../../../types/musicCatalog';
 import React from 'react';
 import { Disc3 } from 'lucide-react';
 import { MusicPlayButton } from './MusicActionButton';
@@ -13,7 +15,7 @@ export interface MusicEditorialPickCardProps {
   badge: string;
   title: string;
   subtitle: string;
-  coverUrl?: string | null;
+  song: Song;
   playLabel: string;
   onOpen: () => void;
   onPlay: () => void;
@@ -23,11 +25,12 @@ export const MusicEditorialPickCard: React.FC<MusicEditorialPickCardProps> = ({
   badge,
   title,
   subtitle,
-  coverUrl,
+  song,
   playLabel,
   onOpen,
   onPlay,
 }) => {
+  const coverUrl = useTrackCover(song);
   return (
     <article className="snap-start shrink-0 w-[min(74vw,240px)] sm:w-[210px] aspect-[3/4] rounded-2xl overflow-hidden relative bg-[var(--tl-surface-elevated,#151e30)] border border-[var(--tl-border,rgba(148,163,184,0.18))] group">
       <button

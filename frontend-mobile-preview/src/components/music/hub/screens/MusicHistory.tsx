@@ -5,6 +5,8 @@
  * with instant filter and confirmed Clear History.
  */
 
+import { MusicTrackCover } from '../parts/MusicTrackCover';
+import { localSongFromHistory } from '../../../../services/musicHome';
 import { MusicSafeImage } from '../parts/MusicSafeImage';
 import React, { useMemo, useState } from 'react';
 import { Clock, Disc3, Play, Search, Trash2 } from 'lucide-react';
@@ -53,6 +55,10 @@ export const MusicHistory: React.FC<MusicHistoryProps> = ({ onNavigate, onPlaySo
   const ht = t.history;
 
   const listeningHistory = useMusicStore((s) => s.listeningHistory);
+  const recordings = useMusicStore(s => s.recordings);
+  const releases = useMusicStore(s => s.releases);
+  const offlineIndex = useMusicStore(s => s.offlineIndex);
+  const asSong = (item: ListeningHistoryRecord) => localSongFromHistory(item, offlineIndex, recordings, releases);
   const clearHistoryAndEvents = useMusicStore((s) => s.clearHistoryAndEvents);
 
   const [query, setQuery] = useState('');
@@ -79,25 +85,7 @@ export const MusicHistory: React.FC<MusicHistoryProps> = ({ onNavigate, onPlaySo
       onNavigate({ screen: 'episode', provider: item.ref.provider, id: item.ref.id });
       return;
     }
-    const song: Song = {
-      ref:
-        item.ref && item.ref.kind === 'song'
-          ? { provider: item.ref.provider, kind: 'song', id: item.ref.id }
-          : { provider: 'device', kind: 'song', id: item.entity_key },
-      title: item.title,
-      art: item.art,
-      artists: [{ name: item.artist_display || 'Unknown Artist', artist: null }],
-      featuring: [],
-      version_tag: null,
-      album: item.release_id ? { provider: 'device', kind: 'album', id: item.release_id } : null,
-      duration_ms: item.duration_ms,
-      explicit: null,
-      available: true,
-      can_stream: true,
-      can_save_offline: false,
-      can_export: false,
-    };
-    onPlaySong(song);
+    onPlaySong(asSong(item));
   };
 
   return (
@@ -175,14 +163,14 @@ export const MusicHistory: React.FC<MusicHistoryProps> = ({ onNavigate, onPlaySo
                       className="w-full p-2.5 rounded-xl bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.14))] hover:border-[var(--tl-border-strong,rgba(148,163,184,0.3))] flex items-center gap-3 text-left"
                     >
                       <div className="w-11 h-11 rounded-lg overflow-hidden bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center shrink-0">
-                        <MusicSafeImage
+                        {item.kind === 'song' ? <MusicTrackCover song={asSong(item)} iconSize={18} roundedClass="rounded-lg" /> : <MusicSafeImage
                           src={item.art?.path ? item.art.path : null}
                           alt={item.title}
                           className="w-full h-full object-cover"
                           fallback={(
                             <Disc3 size={18} className="text-[var(--tl-text-secondary,#94a3b8)]" />
                           )}
-                        />
+                        />}
                       </div>
                       <div className="min-w-0 flex-1">
                         <p className="text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate">

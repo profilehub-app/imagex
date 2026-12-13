@@ -68,6 +68,8 @@ export interface SyncEntityRecord {
 }
 
 export interface SyncMutation {
+  completion_id?: string;
+  completionConflict?: boolean;
   entity_type: SyncEntityType;
   entity_id: string;
   payload: Record<string, unknown> | null;
@@ -97,6 +99,8 @@ export interface SyncPullResponse {
 }
 
 export interface SyncPushResponse {
+  completion_acks?: string[];
+  completion_rebase?: Record<string, number>;
   revision: number;
   applied: number;
   merged_keys?: string[];
@@ -118,11 +122,14 @@ export interface MusicLibrarySyncStoreBridge {
     pinnedItems: PinnedItemRecord[];
     hydrateOfflineLibrary?: () => Promise<void>;
     applySyncedLibraryEntities: (entities: SyncEntityRecord[]) => Promise<void>;
+    acknowledgeCompletion?: (id: string, mutationId: string) => Promise<void>;
   };
   subscribe?: (listener: (state: { hydrated?: boolean }) => void) => () => void;
 }
 
 const FORBIDDEN_KEYS = new Set([
+  'completionPending',
+  'binding_id',
   'cover_blob_key',
   'offline_blob_key',
   'offline_byte_size',
@@ -277,6 +284,8 @@ export class MusicLibrarySyncService {
               ? Math.floor(item.base_revision)
               : undefined;
           deduped.set(makeEntityKey(et, eid), {
+            ...(item.completion_id && item.completionConflict === true && { completionConflict: true }),
+            ...(et === 'playlist' && typeof item.completion_id === 'string' && { completion_id: item.completion_id }),
             entity_type: et,
             entity_id: eid,
             payload,
@@ -367,6 +376,7 @@ export class MusicLibrarySyncService {
 
     const sanitized = sanitizeSyncPayload(entityType, payload);
     if (!sanitized) return;
+    const completion = entityType === 'playlist' ? (payload as MusicUserPlaylist)?.completionPending : undefined;
 
     // Guarantee playback on remote devices by bundling matching recordings
     if (entityType === 'liked_track') {
@@ -380,7 +390,8 @@ export class MusicLibrarySyncService {
       for (const entry of sanitized.entries) {
         if (entry && typeof entry === 'object') {
           const recId = (entry as Record<string, unknown>).recording_id;
-          if (typeof recId === 'string' && recId && !seenRecIds.has(recId)) {
+          if (typeof recId === 'string' && recId && !seenRecIds.has(recId) &&
+              (!completion || completion.recordingIds.includes(recId))) {
             seenRecIds.add(recId);
             this.bundleRecordingIfPresent(recId);
           }
@@ -393,6 +404,7 @@ export class MusicLibrarySyncService {
       entity_id: cleanId,
       payload: sanitized,
       deleted: false,
+      ...(completion && { completion_id: completion.mutationId, base_revision: completion.baseRevision }),
     });
     this.scheduleFlush();
   }
@@ -657,6 +669,8 @@ export class MusicLibrarySyncService {
     mergedKeys: string[];
     conflictKeys: string[];
     conflicts: SyncConflictRecord[];
+    completionAcks?: string[];
+    completionRebase?: Record<string, number>;
   }> {
     const res = await fetch('/api/music/library/sync', {
       method: 'POST',
@@ -673,6 +687,8 @@ export class MusicLibrarySyncService {
       const data = (await res.json()) as SyncPushResponse;
       return {
         ok: true,
+        completionAcks: data.completion_acks ?? [],
+        completionRebase: data.completion_rebase ?? {},
         revision: typeof data?.revision === 'number' ? data.revision : baseRevision,
         entities: Array.isArray(data?.entities) ? data.entities : [],
         mergedKeys: Array.isArray(data?.merged_keys) ? data.merged_keys : [],
@@ -693,6 +709,8 @@ export class MusicLibrarySyncService {
         mergedKeys: [...left.mergedKeys, ...right.mergedKeys],
         conflictKeys: [...left.conflictKeys, ...right.conflictKeys],
         conflicts: [...left.conflicts, ...right.conflicts],
+        completionRebase: { ...left.completionRebase, ...right.completionRebase },
+        completionAcks: [...(left.completionAcks ?? []), ...(right.completionAcks ?? [])],
       };
     }
     if ((res.status === 413 || res.status === 422) && chunk.length === 1) {
@@ -846,8 +864,10 @@ export class MusicLibrarySyncService {
 
   public async flushOutbox(signal?: AbortSignal): Promise<boolean> {
     if (!this.isOnline()) return false;
-    const snapshot = this.readOutbox();
-    if (snapshot.length === 0) return true;
+    const queue = this.readOutbox();
+    const snapshot = queue.filter(item => !item.completionConflict);
+    let complete = snapshot.length === queue.length;
+    if (snapshot.length === 0) return complete;
 
     let baseRevision = this.getLastRevision();
 
@@ -863,12 +883,40 @@ export class MusicLibrarySyncService {
 
       const pushResult = await this.pushChunkWithIsolation(chunk, baseRevision, signal);
       if (!pushResult.ok) return false;
+      const unconfirmed = new Set<string>();
+      for (const item of chunk) {
+        if (!item.completion_id) continue;
+        const key = makeEntityKey(item.entity_type, item.entity_id);
+        const revision = pushResult.completionRebase?.[item.completion_id];
+        if (revision !== undefined && Number.isSafeInteger(revision) && revision > (item.base_revision ?? 0) &&
+            (this.outboxKeySeq.get(key) ?? 0) === sentSeqByKey.get(key)) {
+          const retry = await this.pushChunkWithIsolation([{ ...item, base_revision: revision }], pushResult.revision, signal);
+          if (retry.ok) {
+            pushResult.revision = retry.revision;
+            pushResult.entities.push(...retry.entities);
+            pushResult.completionAcks?.push(...(retry.completionAcks ?? []));
+          }
+        }
+        if (!pushResult.completionAcks?.includes(item.completion_id)) {
+          complete = false;
+          unconfirmed.add(key);
+          continue;
+        }
+        if ((this.outboxKeySeq.get(key) ?? 0) === sentSeqByKey.get(key)) {
+          await this.storeBridge?.getState().acknowledgeCompletion?.(item.entity_id, item.completion_id);
+        }
+      }
 
       // Remove only mutations from this chunk that were not superseded while POST was in flight
       const latest = this.readOutbox();
       const remaining = latest.filter((m) => {
         const k = makeEntityKey(m.entity_type, m.entity_id);
         const sentSeq = sentSeqByKey.get(k);
+        if (unconfirmed.has(k)) {
+          if (pushResult.conflictKeys.includes(k) && (this.outboxKeySeq.get(k) ?? 0) === sentSeq)
+            m.completionConflict = true;
+          return true;
+        }
         if (sentSeq === undefined) return true;
         const currentSeq = this.outboxKeySeq.get(k) ?? 0;
         return currentSeq !== sentSeq;
@@ -899,7 +947,7 @@ export class MusicLibrarySyncService {
       this.setLastRevision(baseRevision);
     }
 
-    return true;
+    return complete;
   }
 }
 

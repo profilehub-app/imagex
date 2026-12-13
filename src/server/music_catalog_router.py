@@ -29,6 +29,7 @@ from .music_catalog_models import (
     MediaAccess,
     PodcastDetail,
     Result,
+    VerificationRequest,
     utc_rfc3339_now,
     validate_opaque_id,
     validate_provider_id,
@@ -54,6 +55,7 @@ class PodcastFeedAddInput(BaseModel):
 
 class CatalogFileActionInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    binding_id: str | None = Field(default=None, min_length=1, max_length=128)
     quality: QualityProfile = "source_original"
     supported_audio_codecs: list[str] | None = Field(default=None, max_length=32)
     recording_id: str | None = Field(default=None, min_length=1, max_length=128)
@@ -342,13 +344,15 @@ def create_music_catalog_router(deps: MusicRouterDeps) -> APIRouter:
         limit: int = Query(default=20),
         cursor: str | None = Query(default=None),
         refresh: bool = Query(default=False),
+        manifest: bool = Query(default=False),
     ):
         deps.guard(request)
         pid, aid = _validate_ids(provider, album_id)
         ctx = _build_ctx(request, deps, locale, market)
         page = _build_page(limit, cursor)
         try:
-            res = await deps.engine.album(pid, ctx, aid, page, refresh=refresh)
+            res = (await deps.engine.collection_manifest(pid, ctx, "album", aid, page, refresh=refresh)
+                   if manifest else await deps.engine.album(pid, ctx, aid, page, refresh=refresh))
         except CatalogError as exc:
             _raise_catalog_http(exc)
         deps.guard(request)
@@ -363,17 +367,38 @@ def create_music_catalog_router(deps: MusicRouterDeps) -> APIRouter:
         market: str = Query(default="ZZ"),
         limit: int = Query(default=20),
         cursor: str | None = Query(default=None),
+        manifest: bool = Query(default=False),
+        refresh: bool = Query(default=False),
     ):
         deps.guard(request)
         pid, plid = _validate_ids(provider, playlist_id)
         ctx = _build_ctx(request, deps, locale, market)
         page = _build_page(limit, cursor)
         try:
-            res = await deps.engine.playlist(pid, ctx, plid, page)
+            res = (await deps.engine.collection_manifest(pid, ctx, "playlist", plid, page, refresh=refresh)
+                   if manifest else await deps.engine.playlist(pid, ctx, plid, page))
         except CatalogError as exc:
             _raise_catalog_http(exc)
         deps.guard(request)
         return JSONResponse(res.model_dump(mode="json"), headers=_HEADERS)
+
+    @router.post("/{provider}/{collection_kind}/{entity_id}/verification")
+    async def verify_collection(
+        provider: str, collection_kind: Literal["playlists", "albums"], entity_id: str,
+        payload: VerificationRequest, request: Request, locale: str = Query(default="pt-BR"),
+        market: str = Query(default="ZZ"),
+    ):
+        deps.guard(request)
+        pid, eid = _validate_ids(provider, entity_id)
+        ctx = _build_ctx(request, deps, locale, market)
+        try:
+            result = await deps.engine.verify_collection(
+                pid, ctx, "playlist" if collection_kind == "playlists" else "album", eid, payload,
+            )
+        except CatalogError as exc:
+            _raise_catalog_http(exc)
+        deps.guard(request)
+        return JSONResponse(result.model_dump(mode="json"), headers=_HEADERS)
 
     @router.get("/{provider}/radio/{song_id}")
     async def get_radio(
@@ -622,6 +647,16 @@ def create_music_catalog_router(deps: MusicRouterDeps) -> APIRouter:
         deps.guard(request)
         return JSONResponse(result.model_dump(mode="json"), headers=_HEADERS)
 
+    def authorize_file_action(prov, sid, payload, request):
+        if not payload.binding_id:
+            return
+        try:
+            request.state.catalog_audio = prov.collection_sessions.authorized_audio(
+                payload.binding_id, deps.owner_scope_for_request(request), deps.engine.cache.safety_generation, sid,
+            )
+        except CatalogError as exc:
+            _raise_catalog_http(exc)
+
     @router.post("/{provider}/songs/{song_id}/offline")
     def save_song_offline(
         provider: str,
@@ -637,6 +672,7 @@ def create_music_catalog_router(deps: MusicRouterDeps) -> APIRouter:
             _raise_catalog_http(exc)
         if pid != "youtube_music":
             raise HTTPException(409, "catalog_capability_unavailable", headers=_HEADERS)
+        authorize_file_action(prov, sid, payload, request)
         if payload.device_only:
             if deps.prepare_youtube_device_audio is None:
                 raise HTTPException(503, "audio_tools_unavailable", headers=_HEADERS)
@@ -666,6 +702,10 @@ def create_music_catalog_router(deps: MusicRouterDeps) -> APIRouter:
             prov = deps.engine.registry.get(pid)
         except CatalogError as exc:
             _raise_catalog_http(exc)
+        authorize_file_action(prov, sid, payload, request)
+        # Local aliases do not attest that their bytes belong to the bound recording.
+        if payload.binding_id:
+            raise HTTPException(409, "catalog_capability_unavailable", headers=_HEADERS)
         resolver = getattr(prov, "resolve_local_track_id", None)
         local_track_id = resolver(sid) if resolver is not None else None
         if not local_track_id:

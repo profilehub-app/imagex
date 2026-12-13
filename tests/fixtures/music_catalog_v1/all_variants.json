@@ -640,6 +640,7 @@
         "items": [
           {
             "entry_id": "ent_pos_1",
+            "catalog_source_id": null,
             "position": 1,
             "song": {
               "ref": {
@@ -669,6 +670,7 @@
           },
           {
             "entry_id": "ent_pos_3",
+            "catalog_source_id": null,
             "position": 3,
             "song": {
               "ref": {

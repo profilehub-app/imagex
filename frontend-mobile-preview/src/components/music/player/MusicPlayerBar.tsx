@@ -376,6 +376,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
       : 'paused'
     : status;
   const isPlaying = effectiveStatus === 'playing';
+  const playPending = !isRemote && (status === 'resolving' || status === 'buffering');
   const isSpoken = !isRemote && Boolean(currentEntry && (currentEntry.kind === 'episode' || currentEntry.kind === 'chapter'));
   const recId = !isRemote ? currentEntry?.recording_id : null;
   const isLiked = Boolean(recId && likedTracks[recId]);
@@ -464,8 +465,15 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
       return;
     }
     navigateToView('music-lab');
-    if (currentEntry?.release_id) {
-      navigateMusicRoute({ screen: 'album', scope: 'device', id: currentEntry.release_id });
+    const ref = currentEntry?.ref;
+    if (currentEntry?.kind === 'song' && (ref?.kind === 'song' || currentEntry.recording_id)) {
+      const remote = ref?.kind === 'song' && ref.provider !== 'device';
+      navigateMusicRoute({
+        screen: 'song', scope: remote ? 'remote' : 'device', provider: remote ? ref.provider : undefined,
+        id: remote ? ref.id : currentEntry.recording_id ?? ref?.id,
+      });
+    } else if (currentEntry?.kind === 'episode' && ref?.kind === 'episode') {
+      navigateMusicRoute({ screen: 'episode', scope: 'remote', provider: ref.provider, id: ref.id });
     } else {
       setNowPlayingOpen(true);
     }
@@ -703,10 +711,11 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
           <span className="music-slot-wrap">
             <MusicPlayButton
               onClick={() => musicTransport.togglePlay()}
-              aria-label={isPlaying ? pt.pause : pt.play}
+              busy={playPending}
+              aria-label={isPlaying || playPending ? pt.pause : pt.play}
               className="w-11 h-11"
               iconSize={20}
-              aria-pressed={isPlaying}
+              aria-pressed={isPlaying || playPending}
             />
           </span>
 

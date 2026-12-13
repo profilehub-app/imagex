@@ -21,6 +21,7 @@ import {
 } from '../../../../types/musicCatalog';
 import { MusicPlayButton } from './MusicActionButton';
 import { MusicCoverMosaic } from './MusicCoverMosaic';
+import { MusicTrackCover } from './MusicTrackCover';
 
 export interface MusicEntityCardProps {
   item: Item;
@@ -117,12 +118,12 @@ export const MusicEntityCard: React.FC<MusicEntityCardProps> = ({
             </span>
           )}
           <div className={isUnavailableSong ? 'opacity-80' : undefined}>
-            <MusicCoverMosaic
+            {isSong(item) ? <MusicTrackCover song={item} roundedClass="rounded-xl" iconSize={28} /> : <MusicCoverMosaic
               covers={covers}
               alt={item.title}
               roundedClass={artist ? 'rounded-full' : 'rounded-xl'}
               iconSize={28}
-            />
+            />}
           </div>
           {resolvedUnavailableLabel && (
             <span

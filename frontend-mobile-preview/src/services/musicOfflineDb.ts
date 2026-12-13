@@ -6,7 +6,10 @@
  */
 
 import { mergeReleaseEdition, recoverReleaseTracksFromOffline } from './musicReleaseMerge';
+import { joinPlayerSession, splitPlayerSession, validatedSegmentKeys, type PlayerQueueSegment, type SegmentedPlayerSession } from './musicPlayerSessionSegments';
 import type { SavedCatalogPlaylist } from './musicApi';
+import { catalogEntry, compatibleRecording, planCompletion, MAX_CATALOG_PLAYLIST_TRACKS, CATALOG_PLAYLIST_LIMIT_ERROR } from './musicPlaylistCompletion';
+import { computeSha256Hex } from './musicSha256';
 import type {
   LikedTrackRecord,
   MusicPlaylistEntry,
@@ -473,45 +476,105 @@ export async function listUserPlaylists(): Promise<MusicUserPlaylist[]> {
   return rows.sort((a, b) => b.updated_at - a.updated_at);
 }
 
-export async function adoptCatalogPlaylist(snapshot: SavedCatalogPlaylist): Promise<{
+export async function adoptCatalogPlaylist(
+  snapshot: SavedCatalogPlaylist,
+  completionBaseline?: SavedCatalogPlaylist,
+  sourceRecordingIds: readonly (string | null)[] = [],
+  baseRevision = 0,
+): Promise<{
   playlist: MusicUserPlaylist;
   recordings: MusicRecording[];
+  addedCount: number;
+  completionCommitted: boolean;
 }> {
+  if (snapshot.tracks.length > MAX_CATALOG_PLAYLIST_TRACKS) throw new Error(CATALOG_PLAYLIST_LIMIT_ERROR);
   const db = await openMusicOfflineDb();
+  const id = snapshot.playlist_id;
+  const timestamp = Date.now();
+  const proposedIds: string[] = [];
+  const repeats = new Map<string, number>();
+  for (const [index, track] of snapshot.tracks.entries()) {
+    // Preserve IDs of original imports and legacy tombstones with no source metadata.
+    if (!completionBaseline || (!track.source_occurrence_id && !track.catalog_source_id)) {
+      proposedIds.push(`${id}:${index + 1}`);
+      continue;
+    }
+    const identity = JSON.stringify([track.catalog_source_id, track.release_id, track.recording.version_tag]);
+    const ordinal = (repeats.get(identity) ?? 0) + 1;
+    repeats.set(identity, ordinal);
+    const bytes = new TextEncoder().encode(JSON.stringify([id, track.source_occurrence_id || [identity, ordinal]]));
+    proposedIds.push('occ:' + await computeSha256Hex(bytes.buffer));
+  }
+  const created = completionBaseline ? undefined : createPlaylistRecord(snapshot.name, snapshot.description, snapshot.cover_url);
   const tx = db.transaction([STORE_NAMES.user_playlists, STORE_NAMES.recordings], 'readwrite');
   const done = txDone(tx);
   const playlists = tx.objectStore(STORE_NAMES.user_playlists);
   const tracks = tx.objectStore(STORE_NAMES.recordings);
-  const existing = await reqToPromise<MusicUserPlaylist | undefined>(playlists.get(snapshot.playlist_id));
-  if (existing) { await done; return { playlist: existing, recordings: [] }; }
-  const created = createPlaylistRecord(snapshot.name, snapshot.description, snapshot.cover_url);
-  const playlist = {
-    ...created,
-    playlist_id: snapshot.playlist_id,
-    entries: snapshot.tracks.map(({ recording, release_id }, i) => ({
-      entry_id: `${snapshot.playlist_id}:${i + 1}`,
-      recording_id: recording.recording_id,
-      release_id,
-      playlist_position: i + 1,
-      added_at: created.created_at + i,
-    })),
-  };
   const recordings: MusicRecording[] = [];
   try {
-    for (const { recording } of snapshot.tracks) {
-      if (!await reqToPromise(tracks.getKey(recording.recording_id))) {
+    const existing = await reqToPromise<MusicUserPlaylist | undefined>(playlists.get(id));
+    let playlist: MusicUserPlaylist;
+    let additions = snapshot.tracks;
+    if (completionBaseline) {
+      if (!existing) throw new Error('catalog_playlist_baseline_changed');
+      // Read and plan against the latest state inside the same transaction, including edits during fetch.
+      const plan = planCompletion(completionBaseline, existing, snapshot, sourceRecordingIds, timestamp, proposedIds);
+      if (plan.kind === 'conflict') throw new Error(plan.reason);
+      if (plan.kind === 'no_change') {
+        await done;
+        return { playlist: existing, recordings, addedCount: 0, completionCommitted: false };
+      }
+      additions = plan.additions;
+      playlist = {
+        ...existing, entries: plan.entries, updated_at: timestamp, sourceMap: plan.sourceMap,
+        removedSourceKeys: plan.removedSourceKeys,
+        completionPending: {
+          mutationId: crypto.getRandomValues(new Uint32Array(4)).join('-'),
+          baseRevision: existing.completionPending?.baseRevision ?? baseRevision,
+          recordingIds: [...(existing.completionPending?.recordingIds ?? [])],
+        },
+      };
+    } else if (existing) {
+      await done;
+      return { playlist: existing, recordings, addedCount: 0, completionCommitted: false };
+    } else {
+      playlist = { ...created!, playlist_id: id, updated_at: timestamp,
+        entries: additions.map((track, i) => catalogEntry(track, proposedIds[i], i + 1, timestamp + i)) };
+    }
+    for (const { recording } of additions) {
+      const prior = await reqToPromise<MusicRecording | undefined>(tracks.get(recording.recording_id));
+      if (!prior) {
         tracks.add(recording);
         recordings.push(recording);
+      } else if (completionBaseline && !compatibleRecording(prior, recording)) {
+        throw new Error('catalog_playlist_recording_mismatch');
       }
     }
-    playlists.add(playlist);
+    if (playlist.completionPending) {
+      playlist.completionPending.recordingIds.push(...recordings.map(r => r.recording_id));
+    }
+    if (existing) playlists.put(playlist);
+    else playlists.add(playlist);
+    await done;
+    return { playlist, recordings, addedCount: additions.length, completionCommitted: Boolean(completionBaseline) };
   } catch (error) {
-    try { tx.abort(); } catch { /* May have already aborted. */ }
+    try { tx.abort(); } catch { /* already aborted */ }
     await done.catch(() => undefined);
     throw error;
   }
+}
+
+export async function acknowledgePlaylistCompletion(playlistId: string, mutationId: string): Promise<void> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.user_playlists, 'readwrite');
+  const done = txDone(tx);
+  const store = tx.objectStore(STORE_NAMES.user_playlists);
+  const item = await reqToPromise<MusicUserPlaylist | undefined>(store.get(playlistId));
+  if (item?.completionPending?.mutationId === mutationId) {
+    delete item.completionPending;
+    store.put(item);
+  }
   await done;
-  return { playlist, recordings };
 }
 
 export async function updateUserPlaylist(
@@ -544,12 +607,35 @@ export async function updateUserPlaylist(
         : existing.entries,
     removed_entry_ids:
       changes.removed_entry_ids !== undefined
-        ? Array.from(new Set(changes.removed_entry_ids.filter((x) => typeof x === 'string' && x.trim()))).slice(-500)
+        ? Array.from(new Set(changes.removed_entry_ids.filter((x) => typeof x === 'string' && x.trim())))
         : existing.removed_entry_ids,
     updated_at: Date.now(),
   };
   store.put(updated);
   await txDone(tx);
+  return updated;
+}
+
+/** Remove against the latest committed playlist in the same transaction. */
+export async function removeUserPlaylistEntry(playlistId: string, entryId: string): Promise<MusicUserPlaylist | null> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(STORE_NAMES.user_playlists, 'readwrite');
+  const done = txDone(tx);
+  const store = tx.objectStore(STORE_NAMES.user_playlists);
+  const existing = await reqToPromise<MusicUserPlaylist | undefined>(store.get(playlistId));
+  if (!existing || !existing.entries.some(entry => entry.entry_id === entryId)) {
+    await done;
+    return null;
+  }
+  const updated: MusicUserPlaylist = {
+    ...existing,
+    entries: existing.entries.filter(entry => entry.entry_id !== entryId)
+      .map((entry, index) => ({ ...entry, playlist_position: index + 1 })),
+    removed_entry_ids: Array.from(new Set([...(existing.removed_entry_ids ?? []), entryId])),
+    updated_at: Date.now(),
+  };
+  store.put(updated);
+  await done;
   return updated;
 }
 
@@ -863,7 +949,11 @@ export async function listListeningHistory(): Promise<ListeningHistoryRecord[]> 
   return rows.sort((a, b) => b.last_played_at - a.last_played_at);
 }
 
-export async function clearListeningHistoryAndEvents(): Promise<void> {
+export function clearListeningHistoryAndEvents(): Promise<void> {
+  return serializeSessionWrite(clearHistoryTransaction);
+}
+
+async function clearHistoryTransaction(): Promise<void> {
   const db = await openMusicOfflineDb();
   const tx = db.transaction(
     [STORE_NAMES.listening_history, STORE_NAMES.listening_events, STORE_NAMES.last_player_session],
@@ -873,6 +963,7 @@ export async function clearListeningHistoryAndEvents(): Promise<void> {
   tx.objectStore(STORE_NAMES.listening_events).clear();
   tx.objectStore(STORE_NAMES.last_player_session).clear();
   await txDone(tx);
+  lastQueues = undefined;
 }
 
 export async function appendListeningEvent(record: ListeningEventRecord): Promise<void> {
@@ -903,30 +994,82 @@ export async function listListeningEvents(): Promise<ListeningEventRecord[]> {
   return rows.sort((a, b) => b.occurred_at - a.occurred_at);
 }
 
-export async function saveLastPlayerSession(session: LastPlayerSessionRecord): Promise<void> {
+let sessionWrites = Promise.resolve();
+let lastQueues: Pick<LastPlayerSessionRecord, 'userQueue' | 'contextQueue' | 'contextBaseOrder'> & {
+  generation: string;
+} | undefined;
+
+function serializeSessionWrite(write: () => Promise<void>): Promise<void> {
+  const result = sessionWrites.then(write);
+  sessionWrites = result.catch(() => undefined);
+  return result;
+}
+
+async function sessionTransaction<T>(
+  mode: IDBTransactionMode,
+  work: (store: IDBObjectStore, previous?: SegmentedPlayerSession) => Promise<T>,
+): Promise<T> {
   const db = await openMusicOfflineDb();
-  const tx = db.transaction(STORE_NAMES.last_player_session, 'readwrite');
-  tx.objectStore(STORE_NAMES.last_player_session).put({
-    ...session,
-    session_key: 'active',
-    userQueue: session.userQueue.slice(0, 200),
-    contextQueue: session.contextQueue.slice(0, 200),
-    updated_at: Date.now(),
+  const tx = db.transaction(STORE_NAMES.last_player_session, mode);
+  const done = txDone(tx);
+  try {
+    const store = tx.objectStore(STORE_NAMES.last_player_session);
+    const header = await reqToPromise<SegmentedPlayerSession | undefined>(store.get('active'));
+    const result = await work(store, header);
+    await done;
+    return result;
+  } catch (error) {
+    try { tx.abort(); } catch { /* request already aborted */ }
+    await done.catch(() => undefined);
+    throw error;
+  }
+}
+
+export function saveLastPlayerSession(session: LastPlayerSessionRecord, allowed = () => true): Promise<void> {
+  return serializeSessionWrite(async () => {
+    if (!allowed()) return;
+    const { userQueue, contextQueue, contextBaseOrder } = session;
+    const cached = lastQueues;
+    const unchanged = cached && cached.userQueue === userQueue && cached.contextQueue === contextQueue &&
+      cached.contextBaseOrder === contextBaseOrder;
+    const next = { ...session, session_key: 'active' as const, updated_at: Date.now() };
+    const parts = unchanged ? null : splitPlayerSession(next);
+    const generation = await sessionTransaction('readwrite', async (store, previous) => {
+      if (!allowed()) return;
+      const keys = validatedSegmentKeys(previous);
+      if (unchanged && previous?.segment_generation === cached.generation) {
+        store.put({ ...previous, ...next, userQueue: [], contextQueue: [], contextBaseOrder: [] });
+        return cached.generation;
+      }
+      // Another tab can replace the header between position checkpoints.
+      const { header, segments } = parts ?? splitPlayerSession(next);
+      for (const segment of segments) store.put(segment);
+      for (const key of keys.slice(segments.length)) store.delete(key);
+      store.put(header);
+      return header.segment_generation;
+    });
+    if (generation) lastQueues = { generation, userQueue, contextQueue, contextBaseOrder };
   });
-  await txDone(tx);
 }
 
 export async function getLastPlayerSession(): Promise<LastPlayerSessionRecord | undefined> {
-  const db = await openMusicOfflineDb();
-  const tx = db.transaction(STORE_NAMES.last_player_session, 'readonly');
-  return reqToPromise(tx.objectStore(STORE_NAMES.last_player_session).get('active'));
+  await sessionWrites;
+  return sessionTransaction('readonly', async (store, header) => {
+    if (!header) return undefined;
+    const segments = await Promise.all(validatedSegmentKeys(header).map(key =>
+      reqToPromise<PlayerQueueSegment | undefined>(store.get(key))));
+    return joinPlayerSession(header, segments);
+  });
 }
 
-export async function clearLastPlayerSession(): Promise<void> {
-  const db = await openMusicOfflineDb();
-  const tx = db.transaction(STORE_NAMES.last_player_session, 'readwrite');
-  tx.objectStore(STORE_NAMES.last_player_session).delete('active');
-  await txDone(tx);
+export function clearLastPlayerSession(): Promise<void> {
+  return serializeSessionWrite(async () => {
+    await sessionTransaction('readwrite', async (store, previous) => {
+      for (const key of validatedSegmentKeys(previous)) store.delete(key);
+      store.delete('active');
+    });
+    lastQueues = undefined;
+  });
 }
 
 export async function toggleSavedAlbum(record: SavedAlbumRecord): Promise<boolean> {

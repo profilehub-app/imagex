@@ -27,13 +27,41 @@ import { useMusicPlayerStore } from '../../../store/useMusicPlayerStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
 import { useMusicStore } from '../../../store/useMusicStore';
 import { translations } from '../../../i18n/translations';
-import { toIdbCoverUri } from '../../../services/musicCoverArt';
+import { MusicQueueCover } from '../hub/parts/MusicTrackCover';
 import { useMusicPlayerCover } from '../../../hooks/useMusicEditionCover';
+import { useMusicVirtualList } from '../../../hooks/useMusicVirtualList';
 import { formatMusicClock } from './MusicTransport';
 
 export interface MusicQueueProps {
   onShowUndoToast?: (message: string, onUndo: () => void) => void;
   onSavedPlaylist?: (playlistId: string) => void;
+}
+
+function QueueRows({ entries, render }: {
+  entries: MusicQueueEntry[];
+  render: (entry: MusicQueueEntry) => React.ReactElement;
+}) {
+  const list = React.useRef<HTMLDivElement>(null);
+  const [focus, setFocus] = useState<string | null>(null);
+  const getItemKey = React.useCallback((index: number) => entries[index].entry_id, [entries]);
+  const pinnedKeys = React.useMemo(() => focus ? new Set([focus]) : undefined, [focus]);
+  const enabled = entries.length > 80;
+  const virtual = useMusicVirtualList({
+    enabled, count: entries.length, estimateSize: 60, dynamicHeight: enabled, pinnedKeys,
+    getItemKey, scrollElementRef: list, scrollAncestor: '[data-music-player-scroll]',
+  });
+  if (!enabled) return <>{entries.map(render)}</>;
+  return (
+    <div ref={list} className="relative" style={{ height: virtual.totalSize }}>
+      {virtual.virtualItems.map(item => (
+        <div key={item.key} ref={el => virtual.measureElement(item.index, el)}
+          className="absolute inset-x-0 top-0 pb-1" style={{ transform: `translateY(${item.start}px)` }}
+          onFocus={() => setFocus(item.key)} onBlur={() => setFocus(null)}>
+          {render(entries[item.index])}
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export const MusicQueue: React.FC<MusicQueueProps> = ({ onShowUndoToast, onSavedPlaylist }) => {
@@ -46,6 +74,8 @@ export const MusicQueue: React.FC<MusicQueueProps> = ({ onShowUndoToast, onSaved
   const contextSource = useMusicPlayerStore((s) => s.contextSource);
   const userQueue = useMusicPlayerStore((s) => s.userQueue);
   const contextQueue = useMusicPlayerStore((s) => s.contextQueue);
+  const progress = useMusicPlayerStore(s => s.progressiveContext);
+  const incomplete = Boolean(progress && progress.state !== 'complete');
   const autoplayQueue = useMusicPlayerStore((s) => s.autoplayQueue);
   const sessionHistory = useMusicPlayerStore((s) => s.sessionHistory);
   const removeQueueEntry = useMusicPlayerStore((s) => s.removeQueueEntry);
@@ -80,7 +110,7 @@ export const MusicQueue: React.FC<MusicQueueProps> = ({ onShowUndoToast, onSaved
   };
 
   const handleSaveQueueAsPlaylist = async () => {
-    if (savingPlaylist) return;
+    if (savingPlaylist || incomplete) return;
     const all = [
       ...(currentEntry ? [currentEntry] : []),
       ...userQueue,
@@ -115,15 +145,7 @@ export const MusicQueue: React.FC<MusicQueueProps> = ({ onShowUndoToast, onSaved
     >
       <button type="button" onClick={onClick} className="flex-1 min-w-0 flex items-center gap-2.5 text-left">
         <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
-          <MusicSafeImage
-            src={entry.art?.path ? entry.art.path : null}
-            fallbackSrc={toIdbCoverUri(entry.cover_blob_key)}
-            alt={entry.title}
-            className="w-full h-full object-cover"
-            fallback={(
-              <Disc3 size={16} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-            )}
-          />
+          <MusicQueueCover entry={entry} />
         </div>
         <div className="min-w-0 flex-1">
           <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
@@ -188,7 +210,7 @@ export const MusicQueue: React.FC<MusicQueueProps> = ({ onShowUndoToast, onSaved
         {tab === 'queue' && (currentEntry || userQueue.length > 0 || contextQueue.length > 0) && (
           <MusicActionButton
             busy={savingPlaylist}
-            disabled={savingPlaylist}
+            disabled={savingPlaylist || incomplete}
             onClick={() => void handleSaveQueueAsPlaylist()}
             icon={<ListPlus size={14} />}
             iconSize={14}
@@ -248,23 +270,32 @@ export const MusicQueue: React.FC<MusicQueueProps> = ({ onShowUndoToast, onSaved
                   {qt.clearUserQueue}
                 </button>
               </div>
-              {userQueue.map((entry) =>
-                renderRow(entry, 'user', () => jumpToQueueEntry('user', entry.entry_id)),
-              )}
+              <QueueRows entries={userQueue} render={entry =>
+                renderRow(entry, 'user', () => jumpToQueueEntry('user', entry.entry_id))} />
             </section>
           )}
 
           {/* Layer 2: contextQueue ("Próximas de: [Origem]") */}
-          {contextQueue.length > 0 && (
+          {(contextQueue.length > 0 || incomplete) && (
             <section className="space-y-1">
               <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--tl-text-secondary,#94a3b8)] px-2 truncate">
                 {contextSource?.title
                   ? qt.layerContextFrom.replace('{source}', contextSource.title)
                   : qt.layerContextDefault}
               </h3>
-              {contextQueue.slice(0, 50).map((entry) =>
-                renderRow(entry, 'context', () => jumpToQueueEntry('context', entry.entry_id)),
+              {incomplete && (
+                <div role="status" className="flex items-center gap-2 px-2 text-xs text-[var(--tl-text-secondary)]">
+                  <span>{progress?.state === 'loading' ? qt.queueLoading : progress?.retry ? qt.queueIncomplete : qt.queueReopen}</span>
+                  {progress?.state === 'error' && progress.retry && (
+                    <button type="button" onClick={() => void progress.retry?.()}
+                      className="music-tier1 inline-flex h-11 shrink-0 items-center justify-center px-2 font-semibold leading-tight text-[var(--tl-accent-text)]">
+                      {t.retry}
+                    </button>
+                  )}
+                </div>
               )}
+              <QueueRows entries={contextQueue} render={entry =>
+                renderRow(entry, 'context', () => jumpToQueueEntry('context', entry.entry_id))} />
             </section>
           )}
 

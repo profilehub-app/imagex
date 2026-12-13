@@ -20,6 +20,10 @@ import type {
 } from '../types/musicLab';
 import { getCoverUrl } from './musicApi';
 import {
+  editionRefFromReleaseId,
+  findUnambiguousCoverRelease,
+  isYoutubeMusicAlbumId,
+  normalizeEditionCoverRef,
   findReleaseForRecording,
   pickArtworkFromCandidates,
   resolvePlaylistCoverCandidates,
@@ -80,7 +84,7 @@ function resolvePlaylistCoverUrl(
   );
 }
 
-function localSongFromHistory(
+export function localSongFromHistory(
   rec: ListeningHistoryRecord,
   offlineIndex: Record<string, OfflineIndexRecord>,
   recordings: Record<string, MusicRecording>,
@@ -91,10 +95,21 @@ function localSongFromHistory(
   const recId = rec.recording_id || rec.entity_key;
   const off = rec.recording_id ? offlineIndex[rec.recording_id] : offlineIndex[recId];
   const isOffline = Boolean(off);
+  const audio = rec.catalogOccurrence?.audio;
+  const inferred = !audio && !rec.album_ref && !rec.release_id
+    ? findUnambiguousCoverRelease(recId, releases, off) : undefined;
+  const releaseId = rec.release_id ?? inferred?.release_id;
+  const album: Song['album'] = audio
+    ? audio.edition_id ? { provider: audio.provider, kind: 'album', id: audio.edition_id } : null
+    : rec.album_ref ? normalizeEditionCoverRef(rec.album_ref)
+    : releaseId && rec.ref?.provider === 'youtube_music' && isYoutubeMusicAlbumId(releaseId)
+      ? { provider: rec.ref.provider, kind: 'album', id: releaseId }
+      : releaseId ? editionRefFromReleaseId(releaseId) : null;
   let art = rec.art;
-  if (!art) {
+  // The shared cover resolver looks up the exact edition, including expired proxy URLs.
+  if (!art && !audio && (!album || album.provider === 'device')) {
     const localRec = recordings[recId];
-    const rel = findReleaseForRecording(recId, releases, off, rec.release_id);
+    const rel = album ? releases[album.id] : inferred;
     if (localRec) {
       art = pickArtworkFromCandidates(
         resolveRecordingCoverCandidates(localRec, {
@@ -121,22 +136,6 @@ function localSongFromHistory(
       const idbUri = toIdbCoverUri(rec.cover_blob_key);
       if (idbUri) art = pickArtworkFromCandidates([idbUri]);
     }
-    if (!art) {
-      const normArtist = (rec.artist_display || '').trim().toLowerCase();
-      const artistRel = normArtist
-        ? Object.values(releases).find(
-            (r) => r.cover_art?.cover_id && r.album_artist.trim().toLowerCase() === normArtist,
-          )
-        : undefined;
-      if (artistRel?.cover_art?.cover_id) {
-        art = {
-          path: getCoverUrl(artistRel.cover_art.cover_id),
-          role: 'cover',
-          width: artistRel.cover_art.width,
-          height: artistRel.cover_art.height,
-        };
-      }
-    }
   }
   return {
     ref: rec.ref?.kind === 'song' ? (rec.ref as Song['ref']) : { provider: 'device', kind: 'song', id: recId },
@@ -144,8 +143,10 @@ function localSongFromHistory(
     art,
     artists: [{ name: rec.artist_display || 'Unknown Artist', artist: null }],
     featuring: [],
-    version_tag: null,
-    album: rec.release_id ? { provider: 'device', kind: 'album', id: rec.release_id } : null,
+    version_tag: rec.version_tag ?? audio?.version ?? null,
+    catalogOccurrence: rec.catalogOccurrence,
+    artOwner: rec.artOwner,
+    album,
     duration_ms: rec.duration_ms,
     explicit: null,
     available: true,

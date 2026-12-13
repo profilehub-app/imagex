@@ -273,3 +273,27 @@ def test_device_only_emits_duration_header_without_altering_telemetry(tmp_path, 
     # AudioTelemetry schema (extra="forbid") remains completely intact
     parsed_telemetry = AudioTelemetry.model_validate_json(resp.headers["x-imagex-audio-telemetry"])
     assert parsed_telemetry.processing_mode == "stream_copy"
+def test_catalog_playlist_snapshot_rejects_overflow_without_truncation():
+    from pydantic import ValidationError
+    from src.server.music_router import CatalogPlaylistSnapshot
+
+    track = {"recording": {"recording_id": "recording", "title": "Track"}}
+    payload = {"playlist_id": "catalog-playlist:provider:id", "name": "List", "tracks": [track] * 2000}
+    assert len(CatalogPlaylistSnapshot.model_validate(payload).tracks) == 2000
+    payload["tracks"].append(track)
+    with pytest.raises(ValidationError) as error:
+        CatalogPlaylistSnapshot.model_validate(payload)
+    assert error.value.errors()[0]["type"] == "too_long"
+
+
+def test_catalog_playlist_track_accepts_only_same_origin_catalog_art():
+    from pydantic import ValidationError
+    from src.server.music_router import CatalogPlaylistTrack
+
+    base = {"recording": {"recording_id": "recording", "title": "Track"}, "release_id": None}
+    art = "/api/music/catalog/v1/youtube_music/art/ea_123"
+    assert CatalogPlaylistTrack.model_validate({**base, "art_path": art}).model_dump()["art_path"] == art
+    assert CatalogPlaylistTrack.model_validate(base).art_path is None
+    for unsafe in ("https://example.com/art", "//example.com/art", "/api/music/catalog/v1/youtube_music/art/../other"):
+        with pytest.raises(ValidationError):
+            CatalogPlaylistTrack.model_validate({**base, "art_path": unsafe})

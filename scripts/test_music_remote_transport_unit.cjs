@@ -212,6 +212,13 @@ assert.deepStrictEqual(localCalls, [
   ['cycleRepeat'],
 ]);
 
+for (const pending of ['resolving', 'buffering']) {
+  localPlayerState.status = pending;
+  localCtrl.togglePlay();
+  assert.deepEqual(localCalls.pop(), ['setPlaying', false]);
+}
+localPlayerState.status = 'paused';
+
 // 3. resolveRemoteProgressSec interpolates while playing, freezes when paused, and clamps to duration_sec
 const playingDev = {
   position_sec: 40,

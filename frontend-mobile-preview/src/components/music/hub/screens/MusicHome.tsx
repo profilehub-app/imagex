@@ -38,6 +38,11 @@ import { MusicEditorialPickCard } from '../parts/MusicEditorialPickCard';
 import { MusicPlayButton } from '../parts/MusicActionButton';
 import { CANONICAL_MOOD_CATALOG } from '../parts/MusicCategoryCardGrid';
 import { MusicScreenState } from '../parts/MusicScreenState';
+import {
+  getChartRankForItem,
+  getUnavailableLabelForChartItem,
+  isRedundantTrendingShelf,
+} from '../parts/MusicTrendingChartsControls';
 
 export interface MusicHomeProps {
   isOfflineShell?: boolean;
@@ -76,6 +81,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
   const presavedReleases = useMusicStore((s) => s.presavedReleases);
 
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
+  const chartsMarket = useMusicPreferencesStore((s) => s.chartsMarket || 'BR');
   const explicitFilter = useMusicPreferencesStore((s) => s.explicitFilter);
   const onboardingGenres = useMusicPreferencesStore((s) => s.onboardingGenres);
   const onboardingDismissed = useMusicPreferencesStore((s) => s.onboardingDismissed);
@@ -126,7 +132,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
       try {
         const res = await getCatalogHome('youtube_music', {
           locale: language,
-          market: language === 'pt-BR' ? 'BR' : 'US',
+          market: chartsMarket,
           signal: ctrl.signal,
           bypassCache: homeRetry > 0,
         });
@@ -147,7 +153,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
       }
     })();
     return () => ctrl.abort();
-  }, [homeRetry, language, offlineOnly, safeModeLocked, onLanAuthRequired]);
+  }, [homeRetry, language, chartsMarket, offlineOnly, safeModeLocked, onLanAuthRequired]);
 
   // Live Podcast Discovery shelves when user picks the Podcasts chip on Home
   useEffect(() => {
@@ -799,14 +805,14 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
           <h2 className="text-xl font-bold text-[var(--tl-text-primary,#f1f5f9)]">
             {t.recommendations.throwbackTitle}
           </h2>
-          <div className="flex gap-3 overflow-x-auto pb-2 snap-x snap-mandatory no-scrollbar">
+          <div data-preserve-vertical-wheel="true" className="flex gap-3 overflow-x-auto pb-2 snap-x snap-mandatory no-scrollbar">
             {rediscoverySongs.map((song) => (
               <MusicEditorialPickCard
                 key={refKey(song.ref)}
                 badge={t.recommendations.throwbackBadge}
                 title={song.title}
                 subtitle={song.artists.map((artist) => artist.name).join(', ')}
-                coverUrl={song.art?.path}
+                song={song}
                 playLabel={dt.menu.playNow}
                 onOpen={() => onOpenSong(song)}
                 onPlay={() => onPlaySong(song, rediscoverySongs)}
@@ -832,7 +838,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
               {t.showAll}
             </button>
           </div>
-          <div className="flex gap-3 overflow-x-auto pb-1 no-scrollbar">
+          <div data-preserve-vertical-wheel="true" className="flex gap-3 overflow-x-auto pb-1 no-scrollbar">
             {Object.values(presavedReleases).slice(0, 6).map((rel) => (
               <button
                 key={rel.release_key}
@@ -851,36 +857,60 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
 
       {/* Composed Shelves */}
       <div className="relative z-10 space-y-6">
-        {visibleShelves.map((shelf) => (
-          <MusicShelf
-            key={shelf.id}
-            id={shelf.id}
-            title={shelf.title}
-            eyebrow={shelf.eyebrow}
-            items={shelf.items}
-            hasMore={shelf.has_more}
-            showAllLabel={t.showAll}
-            preserveVerticalWheel={shelf.id === 'local_continue_listening'}
-            playLabel={dt.menu.playNow}
-            radioBadgeLabel={dt.kindLabels.radio}
-            offlineIds={offlineIds}
-            kindLabelFor={kindLabelFor}
-            onShowAll={(shelfId) => {
-              const isBackendShelf = shelf.id === 'local_releases' || !shelf.id.startsWith('local_');
-              onNavigate({
-                screen: 'collection',
-                provider: isBackendShelf ? 'youtube_music' : undefined,
-                scope: isBackendShelf ? 'remote' : 'device',
-                id: shelfId,
-              });
-            }}
-            onOpenItem={handleOpenItem}
-            onPlayItem={(item) => {
-              if (isSong(item)) onPlaySong(item);
-              else handleOpenItem(item);
-            }}
-          />
-        ))}
+        {visibleShelves.map((shelf) => {
+          const hasChartRanks = shelf.items.some(
+            (item) => isSong(item) && typeof item.chart_rank === 'number' && item.chart_rank > 0,
+          );
+          const isTrendingShelf = isRedundantTrendingShelf(shelf) || hasChartRanks;
+          return (
+            <MusicShelf
+              key={shelf.id}
+              id={shelf.id}
+              title={shelf.title}
+              eyebrow={shelf.eyebrow}
+              items={shelf.items}
+              hasMore={shelf.has_more || isTrendingShelf}
+              showAllLabel={t.showAll}
+              playLabel={dt.menu.playNow}
+              radioBadgeLabel={dt.kindLabels.radio}
+              showRank={isTrendingShelf}
+              rankFor={isTrendingShelf ? getChartRankForItem : undefined}
+              unavailableLabelFor={(item) => getUnavailableLabelForChartItem(item, dt.trending)}
+              offlineIds={offlineIds}
+              kindLabelFor={kindLabelFor}
+              onShowAll={(shelfId) => {
+                if (isTrendingShelf) {
+                  onNavigate({
+                    screen: 'collection',
+                    provider: 'youtube_music',
+                    scope: 'remote',
+                    id: 'charts',
+                  });
+                  return;
+                }
+                const isBackendShelf = shelf.id === 'local_releases' || !shelf.id.startsWith('local_');
+                onNavigate({
+                  screen: 'collection',
+                  provider: isBackendShelf ? 'youtube_music' : undefined,
+                  scope: isBackendShelf ? 'remote' : 'device',
+                  id: shelfId,
+                });
+              }}
+              onOpenItem={handleOpenItem}
+              onPlayItem={(item) => {
+                if (isSong(item)) {
+                  if (!item.available) return;
+                  const playableSongs = shelf.items.filter(
+                    (it): it is Song => isSong(it) && it.available,
+                  );
+                  onPlaySong(item, playableSongs.length > 0 ? playableSongs : [item]);
+                } else {
+                  handleOpenItem(item);
+                }
+              }}
+            />
+          );
+        })}
 
         {visibleShelves.length === 0 && !composed.isColdStart && (
           <MusicScreenState

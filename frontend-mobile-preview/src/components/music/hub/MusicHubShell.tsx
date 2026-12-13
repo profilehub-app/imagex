@@ -31,6 +31,7 @@ import {
 import { pairLanDevice } from '../../../services/musicApi';
 import { albumDownloadId, replaceAlbumTrackOffline } from '../../../services/musicAlbumDownload';
 import { artworkFromStoredCover, editionReleaseId, localCoverReadUrl, shareableSavedAlbumArtwork } from '../../../services/musicCoverArt';
+import { selectPlayableQueue } from '../../../services/musicQueueSelection';
 import { registerMusicSafetyCleanup } from '../../../services/musicSafetySession';
 import {
   exportDiscoveredSongToFile,
@@ -279,6 +280,11 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     }, 5000);
   }, []);
 
+  const sessionPersistenceFailed = useMusicPlayerStore(state => state.sessionPersistenceFailed);
+  useEffect(() => {
+    if (sessionPersistenceFailed) showStatusToast(dt.sessionPersistenceFailed);
+  }, [sessionPersistenceFailed, showStatusToast, dt.sessionPersistenceFailed]);
+
   const viewport = useMobileViewport({
     theme,
     atmosphericHex,
@@ -522,15 +528,17 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     return withFreshEntryId({
       kind: 'song',
       ref: s.ref,
+      catalogOccurrence: s.catalogOccurrence,
+      artOwner: s.artOwner,
       recording_id: recId,
-      release_id: albumRef?.id ?? off?.release_id ?? null,
+      release_id: albumRef?.id ?? (s.catalogOccurrence ? null : off?.release_id ?? null),
       album_ref: albumRef,
       album_art: editionArt && { ...editionArt, path: localCoverReadUrl(editionArt.path) ?? editionArt.path },
       title: s.title,
       version_tag: s.version_tag,
       artist_display: artistDisplay,
       album_title: null,
-      art: s.ref.provider === 'device' && albumRef ? null : s.art ?? null,
+      art: s.art ?? null,
       cover_blob_key: off?.cover_blob_key ?? null,
       duration_ms: s.duration_ms,
       explicit: s.explicit,
@@ -538,23 +546,20 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   }, []);
 
   const handlePlaySong = useCallback(
-    (song: Song, queueSongs?: Song[], source?: MusicQueueContextSource) => {
+    (song: Song, queueSongs?: Song[], source?: MusicQueueContextSource, selectedIndex?: number) => {
       if (!song.available) return;
-      const sourceList = queueSongs && queueSongs.length > 0 ? queueSongs.filter((q) => q.available) : [song];
-      const activeList = sourceList.some((q) => q.ref.id === song.ref.id) ? sourceList : [song, ...sourceList];
+      const selection = selectPlayableQueue(song, queueSongs, selectedIndex);
+      const activeList = selection.songs;
 
       const { recordings: latestRecordings, entityAliases: latestAliases } = useMusicStore.getState();
       const entries = [];
       const queueIds: string[] = [];
-      let startIndex = 0;
+      const startIndex = selection.startIndex;
 
       for (let i = 0; i < activeList.length; i += 1) {
         const s = activeList[i];
         const existingId = findLocalRecordingIdForSong(s, latestRecordings, latestAliases);
         const recId = existingId || songToRecording(s).recording_id;
-        if (s.ref.id === song.ref.id && s.ref.provider === song.ref.provider) {
-          startIndex = entries.length;
-        }
         queueIds.push(recId);
         entries.push(songToQueueEntry(s, recId, source));
       }
@@ -820,7 +825,12 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
             isOfflineShell={isOfflineShell}
             onNavigate={handleNavigate}
             onBack={handleBack}
-            onPlaySong={(s, q, source) => void handlePlaySong(s, q, source)}
+            onPlaySong={handlePlaySong}
+            onBuildQueueEntry={(s, source) => {
+              const { recordings, entityAliases } = useMusicStore.getState();
+              return songToQueueEntry(s, findLocalRecordingIdForSong(s, recordings, entityAliases) ||
+                songToRecording(s).recording_id, source);
+            }}
             onToggleLikeSong={(s) => void handleToggleLikeSong(s)}
             onOpenSongMenu={openSongMenu}
             onAtmosphericColor={setAtmosphericHex}
@@ -872,12 +882,17 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
             isOfflineShell={isOfflineShell}
             onNavigate={handleNavigate}
             onBack={handleBack}
-            onPlaySong={(s, q, source) => void handlePlaySong(s, q, source)}
+            onPlaySong={(s, q, source, index) => void handlePlaySong(s, q, source, index)}
+            onBuildQueueEntry={(s, source) => {
+              const { recordings: currentRecordings, entityAliases: currentAliases } = useMusicStore.getState();
+              const recId = findLocalRecordingIdForSong(s, currentRecordings, currentAliases) || songToRecording(s).recording_id;
+              return songToQueueEntry(s, recId, source);
+            }}
             onToggleLikeSong={(s) => void handleToggleLikeSong(s)}
             onOpenSongMenu={openSongMenu}
             onShowUndoToast={showUndoToast}
             onAtmosphericColor={setAtmosphericHex}
-            onLanAuthRequired={() => setLocalLanPrompt(true)}
+            onLanAuthRequired={handleLanAuthRequired}
           />
         );
       case 'imports':

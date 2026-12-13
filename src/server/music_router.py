@@ -1,9 +1,13 @@
 """Opt-in loopback music experiment. Never mounted by default."""
+import asyncio
 import base64
+from collections import OrderedDict
+import time
 from hashlib import file_digest, sha256
 import hmac
 from io import BytesIO
 import ipaddress
+import logging
 import os
 from pathlib import Path
 import re
@@ -13,9 +17,11 @@ import sqlite3
 from stat import S_ISREG
 from tempfile import SpooledTemporaryFile, TemporaryDirectory
 from threading import BoundedSemaphore, Lock
-from typing import Callable
+from typing import Callable, Literal
+from .music_catalog_models import ArtOwner
 from urllib.parse import unquote
 import uuid
+from weakref import WeakValueDictionary
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
@@ -105,10 +111,36 @@ _LAN_COOKIE_MAX_AGE = 400 * 24 * 60 * 60
 _MIN_LAN_TOKEN_LEN = 24
 
 
+class SavedCatalogAudio(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    provider: str = Field(pattern=r"^[a-z0-9_]+$", max_length=64)
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]+$", max_length=128)
+    edition_id: str | None = Field(default=None, max_length=256)
+    version: str | None = Field(default=None, max_length=256)
+    duration_ms: int | None = Field(default=None, gt=0)
+
+
+class SavedCatalogOccurrence(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    entry_id: str = Field(min_length=1, max_length=256)
+    source_id: str | None = Field(default=None, max_length=256)
+    kind: Literal["album", "playlist"]
+    collection_id: str = Field(min_length=1, max_length=256)
+    locale: Literal["pt-BR", "en-US"]
+    market: str = Field(pattern=r"^[A-Z]{2}$")
+    position: int = Field(ge=1)
+    audio: SavedCatalogAudio
+
+
 class CatalogPlaylistTrack(BaseModel):
     model_config = ConfigDict(extra="forbid")
     recording: MusicRecording
+    catalogOccurrence: SavedCatalogOccurrence | None = None
+    artOwner: ArtOwner | None = None
+    source_occurrence_id: str | None = Field(default=None, max_length=256)
+    catalog_source_id: str | None = Field(default=None, max_length=256)
     release_id: str | None = Field(default=None, max_length=128)
+    art_path: str | None = Field(default=None, pattern=r"^/api/music/catalog/v1/[a-z0-9_]+/art/[A-Za-z0-9_-]+$", max_length=2048)
 
 
 class CatalogPlaylistSnapshot(BaseModel):
@@ -303,6 +335,15 @@ class MusicExportInput(BaseModel):
     release_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
+class _RedactCatalogMedia(logging.Filter):
+    def filter(self, record):
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
+            if args[2].startswith("/api/music/media/catalog/"):
+                record.args = (*args[:2], "/api/music/media/catalog/[redacted]", *args[3:])
+        return True
+
+
 def create_music_router(
     data: Path, ffprobe: Path | None, safe_mode_enabled, *,
     ffmpeg_path: Callable[[], str | None] | None = None,
@@ -399,8 +440,8 @@ def create_music_router(
         if safe_mode_enabled():
             raise HTTPException(403, "music_unclassified_in_safe_mode", headers=_HEADERS)
 
-    def _owner_scope_for_request(request: Request) -> str:
-        raw_dev = (request.headers.get("x-imagex-device-id") or "").strip()
+    def _owner_scope_for_request(request: Request, media_device: str = "") -> str:
+        raw_dev = (request.headers.get("x-imagex-device-id") or media_device).strip()
         device_id = raw_dev if _DEVICE_ID_RE.fullmatch(raw_dev) else "default"
         if is_local_request(request):
             return f"loopback:{device_id}"
@@ -687,6 +728,12 @@ def create_music_router(
                     musicbrainz_user_agent=os.getenv("IMAGEX_MUSICBRAINZ_USER_AGENT", "").strip(),
                 )
                 guard(request)
+                approved = getattr(request.state, "catalog_audio", None)
+                if approved:
+                    from .music_sources.album_audio_matcher import duration_tolerance_ms
+                    if approved.id != video_id or (approved.duration_ms and (not exported.duration_ms or
+                            abs(approved.duration_ms - exported.duration_ms) > duration_tolerance_ms(approved.duration_ms))):
+                        raise HTTPException(409, "catalog_recording_changed", headers=_HEADERS)
                 if device_only:
                     with exported.output_path.open("rb") as result_file:
                         digest = file_digest(result_file, "sha256").hexdigest()
@@ -696,6 +743,7 @@ def create_music_router(
                     device_headers = {
                         **_HEADERS,
                         "X-ImageX-Audio-SHA256": digest,
+                        "X-ImageX-Audio-Id": video_id,
                         "X-ImageX-Audio-Telemetry": exported.telemetry.model_dump_json(),
                     }
                     if exported.duration_ms is not None and exported.duration_ms > 0:
@@ -1014,14 +1062,72 @@ def create_music_router(
 
         if not re.fullmatch(r"[A-Za-z0-9_-]{11}", item_id):
             raise HTTPException(422, "invalid_stream_id")
+        return await _serve_audio(request, item_id)
 
+    access_logger = logging.getLogger("uvicorn.access")
+    if not any(isinstance(item, _RedactCatalogMedia) for item in access_logger.filters):
+        access_logger.addFilter(_RedactCatalogMedia())
+
+    @router.api_route("/media/catalog/{binding_id}", methods=["GET", "HEAD"])
+    async def catalog_audio(binding_id: str, request: Request, device: str = ""):
+        from .music_catalog_engine import CatalogError
+        guard(request)
         try:
-            status_code, resp_headers, iterator, _ = await open_proxied_audio_stream(
-                lambda: (
-                    stream_resolver(item_id)
-                    if stream_resolver is not None
-                    else resolve_public_youtube_audio_stream(item_id, prefer_aac=True)
-                ),
+            sessions = active_registry.get("youtube_music").collection_sessions
+            audio = sessions.authorized_audio(binding_id, _owner_scope_for_request(request, device),
+                                              catalog_engine.cache.safety_generation)
+        except CatalogError as exc:
+            raise HTTPException(exc.status_code, exc.detail, headers=_HEADERS) from None
+        return await _serve_audio(request, audio.id, approved=audio)
+
+    # Browsers probe a file with multiple Range requests. Keep the descriptor and
+    # its two-byte probe only in RAM. Recheck access and recording on every request.
+    stream_cache = OrderedDict()
+    stream_locks = WeakValueDictionary()
+    extraction_slots = asyncio.Semaphore(3)
+
+    async def _serve_audio(request: Request, item_id: str, approved=None):
+        scope = _owner_scope_for_request(request, request.query_params.get("device", ""))
+        key = (catalog_engine.cache.safety_generation, scope, item_id)
+
+        async def resolve(rejected: ResolvedAudioStream | None):
+            lock = stream_locks.setdefault(key, asyncio.Lock())
+            async with lock:
+                cached = stream_cache.get(key)
+                if cached and cached[0] > time.monotonic() and cached[1] is not rejected:
+                    return checked(cached[1])
+                stream_cache.pop(key, None)
+                async with extraction_slots:
+                    guard(request)
+                    if stream_resolver:
+                        stream = await run_in_threadpool(stream_resolver, item_id)
+                    else:
+                        stream = await run_in_threadpool(resolve_public_youtube_audio_stream, item_id, prefer_aac=True)
+                guard(request)
+                stream_cache[key] = (time.monotonic() + 90, checked(stream), None)
+                while len(stream_cache) > 64:
+                    stream_cache.popitem(last=False)
+                return stream
+
+        def checked(stream):
+            if approved:
+                from .music_sources.album_audio_matcher import duration_tolerance_ms
+                if stream.resolved_id != approved.id:
+                    raise StreamUnavailableError("stream_identity_mismatch")
+                if (approved.duration_ms and stream.duration_ms and
+                        abs(approved.duration_ms - stream.duration_ms) > duration_tolerance_ms(approved.duration_ms)):
+                    raise StreamUnavailableError("stream_duration_mismatch")
+            return stream
+
+        probe = approved and request.method == "GET" and request.headers.get("range") == "bytes=0-1"
+        try:
+            cached = stream_cache.get(key)
+            if probe and cached and cached[0] > time.monotonic() and cached[2]:
+                checked(cached[1])
+                payload, headers = cached[2]
+                return Response(content=payload, status_code=206, headers=headers)
+            status_code, resp_headers, iterator, resolved = await open_proxied_audio_stream(
+                resolve,
                 range_header=request.headers.get("range"),
                 method=request.method,
                 client_factory=stream_client_factory,
@@ -1032,6 +1138,23 @@ def create_music_router(
         guard(request)
         if request.method == "HEAD" or iterator is None:
             return Response(status_code=status_code, headers=resp_headers)
+        if (probe and status_code == 206 and resp_headers.get("Content-Length") == "2" and
+                re.fullmatch(r"bytes 0-1/[1-9][0-9]*", resp_headers.get("Content-Range", ""))):
+            payload = bytearray()
+            try:
+                async for chunk in iterator:
+                    if len(payload) + len(chunk) > 2:
+                        raise HTTPException(502, "invalid_stream_probe", headers=_HEADERS)
+                    payload.extend(chunk)
+            finally:
+                await iterator.aclose()
+            if len(payload) != 2:
+                raise HTTPException(502, "invalid_stream_probe", headers=_HEADERS)
+            guard(request)
+            cached = stream_cache.get(key)
+            if cached and cached[1] is resolved:
+                stream_cache[key] = (cached[0], resolved, (bytes(payload), resp_headers))
+            return Response(content=bytes(payload), status_code=206, headers=resp_headers)
         return StreamingResponse(iterator, status_code=status_code, headers=resp_headers)
 
     def _export_local_track_by_id(

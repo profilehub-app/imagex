@@ -204,6 +204,7 @@ export const MusicPopoutMiniPlayer: React.FC = () => {
   if (!pipContainer || (!currentEntry && !isRemote)) return null;
 
   const isPlaying = isRemote ? Boolean(controlledDevice?.is_playing) : status === 'playing';
+  const playPending = !isRemote && (status === 'resolving' || status === 'buffering');
   const recId = !isRemote ? currentEntry?.recording_id : null;
   const isLiked = Boolean(recId && likedTracks[recId]);
   const upcoming = isRemote ? [] : [...userQueue, ...contextQueue].slice(0, 4);
@@ -253,10 +254,11 @@ export const MusicPopoutMiniPlayer: React.FC = () => {
             </button>
             <MusicPlayButton
               onClick={() => musicTransport.togglePlay()}
-              aria-label={isPlaying ? pt.pause : pt.play}
+              busy={playPending}
+              aria-label={isPlaying || playPending ? pt.pause : pt.play}
               className="w-8 h-8"
               iconSize={15}
-              aria-pressed={isPlaying}
+              aria-pressed={isPlaying || playPending}
             />
             <button
               type="button"

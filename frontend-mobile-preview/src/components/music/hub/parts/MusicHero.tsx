@@ -18,6 +18,7 @@ export interface MusicHeroProps {
   subtitle?: React.ReactNode;
   metaLine?: React.ReactNode;
   covers: string[];
+  primaryCoverCount?: number;
   circularArt?: boolean;
   bannerUrl?: string | null;
   playLabel?: string;
@@ -41,6 +42,7 @@ export const MusicHero: React.FC<MusicHeroProps> = ({
   subtitle,
   metaLine,
   covers,
+  primaryCoverCount = 0,
   circularArt = false,
   bannerUrl = null,
   playLabel = 'Play',
@@ -204,6 +206,7 @@ export const MusicHero: React.FC<MusicHeroProps> = ({
           >
             <MusicCoverMosaic
               covers={covers}
+              primaryCoverCount={primaryCoverCount}
               alt={title}
               sizeClass="w-full aspect-square"
               roundedClass={circularArt ? 'rounded-full' : 'rounded-xl'}

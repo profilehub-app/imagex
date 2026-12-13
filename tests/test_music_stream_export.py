@@ -26,6 +26,7 @@ from src.server.music_sources.local import LocalMusicImport
 from src.server.music_sources.stream_proxy import (
     ResolvedAudioStream,
     StreamUnavailableError,
+    resolve_public_youtube_audio_stream,
     validate_stream_url,
 )
 from src.server.music_sources.tagger import read_embedded_tags
@@ -34,6 +35,35 @@ from src.server.music_sources.youtube_music_catalog import YoutubeMusicCatalogPr
 
 FFMPEG = shutil.which("ffmpeg")
 FFPROBE = shutil.which("ffprobe")
+
+
+def test_stream_resolver_rejects_redirected_or_missing_video_identity(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    payload = {"id": "different01", "formats": [{"url": "https://cdn.example.com/audio", "acodec": "aac", "vcodec": "none"}]}
+
+    class FakeYoutubeDL:
+        def __init__(self, _options):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            pass
+
+        def extract_info(self, _url, download=False):
+            return payload
+
+    monkeypatch.setitem(sys.modules, "yt_dlp", SimpleNamespace(YoutubeDL=FakeYoutubeDL))
+    with pytest.raises(StreamUnavailableError, match="stream_identity_mismatch"):
+        resolve_public_youtube_audio_stream("requested01")
+    payload.pop("id")
+    with pytest.raises(StreamUnavailableError, match="stream_identity_mismatch"):
+        resolve_public_youtube_audio_stream("requested01")
+    payload["id"] = "requested01"
+    assert resolve_public_youtube_audio_stream("requested01").url == "https://cdn.example.com/audio"
 
 
 def _make_cover_jpeg() -> bytes:
@@ -150,6 +180,13 @@ def test_stream_zero_disk_range_206_and_retry_on_expired_url(tmp_path):
     assert res.headers["x-imagex-processing-mode"] == "stream_only"
     assert calls["resolve"] == 2
 
+    again = client.get("/api/music/stream/dQw4w9WgXcQ", headers={"Range": "bytes=0-9"})
+    assert again.status_code == 206
+    assert calls["resolve"] == 2
+    other = client.get("/api/music/stream/dQw4w9WgXcQ", headers={"X-ImageX-Device-Id": "second-device"})
+    assert other.status_code == 200
+    assert calls["resolve"] == 3
+
     # ZERO files written to disk during streaming!
     assert list(tmp_path.rglob("*")) == []
 
@@ -204,7 +241,7 @@ def test_collection_page_reads_preserve_track_identity_during_range_playback(
             items.append(row)
         return Result(data=detail_model.model_validate({
             kind: {"ref": {"provider": "youtube_music", "id": collection_id}, "title": "Fixture"},
-            rows_key: {"items": items, "next_cursor": "fixture-second-page" if start == 0 else None},
+            rows_key: {"items": items, "next_cursor": "fixture-second-page" if start + len(items) < len(ids) else None},
         }))
 
     monkeypatch.setattr(provider, kind, fetch_page)
@@ -234,12 +271,20 @@ def test_collection_page_reads_preserve_track_identity_during_range_playback(
 
         first = read_page()
         current = first["items"][0]["song"]["ref"]["id"]
+        files_before_stream = {path.relative_to(tmp_path) for path in tmp_path.rglob('*')}
         first_chunk = client.get(f"/api/music/stream/{current}", headers={"Range": "bytes=0-6"})
-        assert first["next_cursor"] == "fixture-second-page"
+        assert {path.relative_to(tmp_path) for path in tmp_path.rglob('*')} == files_before_stream
+        assert first["next_cursor"]
+        if kind == "album":
+            assert first["next_cursor"] == "fixture-second-page"
         second = read_page(cursor=first["next_cursor"])
-        assert read_page() == first
+        repeated_first = read_page()
+        assert repeated_first["items"] == first["items"]
+        assert bool(repeated_first["next_cursor"]) == bool(first["next_cursor"])
         assert read_page(cursor=first["next_cursor"]) == second
+        files_before_final_stream = {path.relative_to(tmp_path) for path in tmp_path.rglob('*')}
         final_chunk = client.get(f"/api/music/stream/{current}", headers={"Range": f"bytes=7-{len(payload) - 1}"})
+        assert {path.relative_to(tmp_path) for path in tmp_path.rglob('*')} == files_before_final_stream
 
     items = first["items"] + second["items"]
     assert [row["song"]["ref"]["id"] for row in items] == ids
@@ -247,14 +292,18 @@ def test_collection_page_reads_preserve_track_identity_during_range_playback(
     if kind == "playlist":
         assert len({row["entry_id"] for row in items}) == 4
     assert second["next_cursor"] is None
-    assert pages == [("fixture-collection", None, 2), ("fixture-collection", "fixture-second-page", 2)]
+    if kind == "album":
+        assert pages == [("fixture-collection", None, 2), ("fixture-collection", "fixture-second-page", 2)]
+    else:
+        # The playlist engine snapshots the provider window and issues its own
+        # scoped opaque cursor, rather than exposing the provider's cursor.
+        assert pages == [("fixture-collection", None, 50)]
     assert first_chunk.status_code == final_chunk.status_code == 206
     assert first_chunk.headers["content-range"] == f"bytes 0-6/{len(payload)}"
     assert final_chunk.headers["content-range"] == f"bytes 7-{len(payload) - 1}/{len(payload)}"
     assert first_chunk.headers["accept-ranges"] == final_chunk.headers["accept-ranges"] == "bytes"
     assert first_chunk.content + final_chunk.content == payload
     assert requests == [(f"/{ids[0]}.m4a", "bytes=0-6"), (f"/{ids[0]}.m4a", f"bytes=7-{len(payload) - 1}")]
-    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.skipif(not (FFMPEG and FFPROBE), reason="ffmpeg/ffprobe required")
@@ -466,3 +515,47 @@ def test_stream_follows_valid_https_redirect_hop(tmp_path):
         "https://cdn.audio.example/start.m4a",
         "https://edge2.audio.example/final.m4a",
     ]
+
+
+@pytest.mark.parametrize("resource_id, duration, expected", [
+    ("audio000001", 239000, 206), ("video000001", 239000, 502), ("audio000001", 800000, 502),
+])
+def test_bound_media_only_emits_verified_recording(tmp_path, resource_id, duration, expected):
+    from dataclasses import replace
+    import time
+    from src.server.music_catalog_engine import Ctx
+    from src.server.music_catalog_models import VerifiedAudio
+
+    registry = MusicCatalogRegistry()
+    provider = YoutubeMusicCatalogProvider(lambda: MusicLibrary(tmp_path / "catalogue.sqlite3"))
+    registry.register(provider)
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers.get("Range"))
+        return httpx.Response(206, content=b"OK", headers={"Content-Type": "audio/mp4",
+                              "Content-Range": "bytes 0-1/16", "Content-Length": "2"})
+
+    def resolver(item):
+        assert item == "audio000001"
+        return replace(_make_resolved(), resolved_id=resource_id, duration_ms=duration)
+
+    app = FastAPI()
+    app.include_router(create_music_router(tmp_path, None, lambda: False, catalog_registry=registry,
+        stream_resolver=resolver, stream_client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler))))
+    client = TestClient(app, base_url="http://127.0.0.1:8100", client=("127.0.0.1", 50000))
+    audio = VerifiedAudio(provider="youtube_music", id="audio000001", duration_ms=240000,
+                          binding_id="lease_001", edition_id="edition", version=None)
+    provider.collection_sessions.bindings[audio.binding_id] = (time.monotonic()+60, Ctx(), "entry", audio)
+    path = "/api/music/media/catalog/lease_001"
+    assert client.get(path + "?device=another_device").status_code == 410
+    result = client.get(path, headers={"Range": "bytes=0-1"})
+    assert result.status_code == expected, result.text
+    if expected == 206:
+        repeated = client.get(path, headers={"Range": "bytes=0-1"})
+        assert repeated.status_code == 206 and repeated.content == result.content == b"OK"
+        assert repeated.headers["content-range"] == "bytes 0-1/16"
+        assert client.get(path + "?device=another_device", headers={"Range": "bytes=0-1"}).status_code == 410
+        provider.collection_sessions.bindings.clear()
+        assert client.get(path, headers={"Range": "bytes=0-1"}).status_code == 410
+    assert seen == (["bytes=0-1"] if expected == 206 else [])

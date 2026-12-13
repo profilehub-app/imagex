@@ -10,6 +10,8 @@ import type {
   VerificationStatus,
 } from '../types/musicLab';
 
+import { MAX_CATALOG_PLAYLIST_TRACKS, CATALOG_PLAYLIST_LIMIT_ERROR } from './musicPlaylistCompletion';
+
 const API_BASE = '/api/music';
 const offlineMusicAccessKey = 'imagex_offline_music_access_v1';
 export const musicAccessChanged = 'imagex:music-access-changed';
@@ -19,7 +21,10 @@ export interface SavedCatalogPlaylist {
   name: string;
   description: string;
   cover_url: string | null;
-  tracks: Array<{ recording: MusicRecording; release_id: string | null }>;
+  tracks: Array<{ recording: MusicRecording; release_id: string | null; art_path?: string | null;
+    catalog_source_id?: string | null; source_occurrence_id?: string | null;
+    artOwner?: import('../types/musicCatalog').ArtOwner | null;
+    catalogOccurrence?: import('../types/musicCatalog').CatalogOccurrence | null }>;
 }
 
 export function canReadOfflineMusic(): boolean {
@@ -204,6 +209,9 @@ export function listSavedCatalogPlaylists(signal?: AbortSignal): Promise<{ playl
 }
 
 export function saveCatalogPlaylist(snapshot: SavedCatalogPlaylist): Promise<SavedCatalogPlaylist> {
+  if (snapshot.tracks.length > MAX_CATALOG_PLAYLIST_TRACKS) {
+    return Promise.reject(new Error(CATALOG_PLAYLIST_LIMIT_ERROR));
+  }
   return apiJson('/playlists/saved-catalog', { method: 'PUT', body: JSON.stringify(snapshot) });
 }
 

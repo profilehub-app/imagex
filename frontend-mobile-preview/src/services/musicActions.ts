@@ -6,6 +6,8 @@
  * with idempotent alias reconciliation.
  */
 
+import { computeSha256Hex } from './musicSha256';
+export { computeSha256Hex } from './musicSha256';
 import { refKey, type MediaAccess, type Song } from '../types/musicCatalog';
 import type { EntityAliasRecord } from '../types/musicHub';
 import type {
@@ -145,68 +147,6 @@ export async function resolveSongPlaybackTarget(
 }
 
 
-const SHA256_K = new Uint32Array([
-  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-]);
-
-function sha256HexFallback(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  const len = bytes.length;
-  const bitLenHi = Math.floor(len / 0x20000000);
-  const bitLenLo = (len << 3) >>> 0;
-  const paddedLen = ((len + 9 + 63) >> 6) << 6;
-  const padded = new Uint8Array(paddedLen);
-  padded.set(bytes);
-  padded[len] = 0x80;
-  const view = new DataView(padded.buffer);
-  view.setUint32(paddedLen - 8, bitLenHi, false);
-  view.setUint32(paddedLen - 4, bitLenLo, false);
-
-  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
-  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
-  const w = new Uint32Array(64);
-
-  for (let offset = 0; offset < paddedLen; offset += 64) {
-    for (let i = 0; i < 16; i += 1) {
-      w[i] = view.getUint32(offset + (i << 2), false);
-    }
-    for (let i = 16; i < 64; i += 1) {
-      const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
-      const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
-      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
-    }
-    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
-    for (let i = 0; i < 64; i += 1) {
-      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
-      const ch = (e & f) ^ (~e & g);
-      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
-      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
-      const maj = (a & b) ^ (a & c) ^ (b & c);
-      const temp2 = (S0 + maj) >>> 0;
-      h = g; g = f; f = e; e = (d + temp1) >>> 0;
-      d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
-    }
-    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
-    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
-  }
-  return [h0, h1, h2, h3, h4, h5, h6, h7].map((n) => n.toString(16).padStart(8, '0')).join('');
-}
-
-export async function computeSha256Hex(bytes: ArrayBuffer): Promise<string> {
-  if (typeof crypto !== 'undefined' && crypto.subtle && typeof crypto.subtle.digest === 'function') {
-    const hash = await crypto.subtle.digest('SHA-256', bytes);
-    return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
-  }
-  return sha256HexFallback(bytes);
-}
-
 export async function saveDiscoveredSongOffline(
   song: Song,
   opts: {
@@ -225,10 +165,12 @@ export async function saveDiscoveredSongOffline(
   },
 ): Promise<{ recording: MusicRecording; alias: EntityAliasRecord }> {
   const existing = opts.existingRecording;
-  const localTrackId = existing?.track_id;
+  // A catalog selection must fetch that catalog item. An associated local
+  // track can be another recording even when an alias links both records.
+  const localTrackId = song.ref.provider === 'device' ? existing?.track_id : null;
   const audioRes = localTrackId
     ? await fetch(getTrackAudioUrl(localTrackId), { cache: 'no-store', credentials: 'same-origin', signal: opts.signal })
-    : await downloadCatalogAudio(song.ref.provider, song.ref.id, opts.quality, opts.signal);
+    : await downloadCatalogAudio(song.ref.provider, song.ref.id, opts.quality, opts.signal, song.catalogOccurrence);
   rememberMusicAccess(audioRes.status, true);
   if (audioRes.status !== 200) {
     throw new Error(`offline_audio_fetch_${audioRes.status}`);
@@ -297,6 +239,9 @@ export async function saveDiscoveredSongOffline(
     saved_at: Date.now(),
     byte_size: audioBlobData.size,
     integrity_sha256: digest,
+    audio_source: localTrackId ? null : { provider: song.ref.provider, id: song.ref.id,
+      ...(song.catalogOccurrence ? { edition_id: song.catalogOccurrence.audio.edition_id,
+        version: song.catalogOccurrence.audio.version } : {}) },
   };
 
   const storedAudio: StoredAudioBlob = {
@@ -330,5 +275,5 @@ export async function exportDiscoveredSongToFile(
   if (!song.can_export) {
     throw new Error('catalog_capability_unavailable');
   }
-  return exportCatalogSong(song.ref.provider, song.ref.id, { quality });
+  return exportCatalogSong(song.ref.provider, song.ref.id, { quality, occurrence: song.catalogOccurrence });
 }

@@ -1,6 +1,40 @@
 """Frente B Backend Tests: Shared LAN Library Sync (v7 SQLite, conflict-safe merge, conflict preservation, public tunnel guard, SSE)."""
 from __future__ import annotations
 
+
+
+def test_completion_preserves_middle_insertion_and_idempotent_receipt(tmp_path, monkeypatch):
+    monkeypatch.delenv("IMAGEX_MUSIC_LAN_TOKEN", raising=False)
+    app = FastAPI()
+    app.include_router(create_music_router(tmp_path, None, lambda: False, desktop_host=True))
+    client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
+    pid = "catalog-playlist:youtube_music:example"
+    url = "/api/music/library/sync"
+
+    def push(order, revision, token=None, device="desktop_001", *, replacement=False, removed=("z",)):
+        rows = [dict(entry_id=k, recording_id=k, playlist_position=i + 1, release_id="edition", added_at=42)
+                for i, k in enumerate(order)]
+        if replacement:
+            rows[0]["release_id"] = "other"
+        data = dict(playlist_id=pid, entries=rows, removed_entry_ids=list(removed))
+        mutation = dict(entity_type="playlist", entity_id=pid, payload=data, completion_id=token)
+        response = client.post(url, headers=LOCAL_HEADERS, json=dict(device_id=device, base_revision=revision,
+                                                                      mutations=[mutation]))
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    revision = push("ac", 0)["revision"]
+    token = "completion_0001"
+    first = push("abc", revision, token)
+    assert first["completion_acks"] == [token] and first["applied"] == 1
+    retry = push("abc", revision, token)
+    assert retry["completion_acks"] == [token] and retry["revision"] == first["revision"]
+    assert push("abcd", first["revision"], token)["completion_acks"] == []
+    assert not push("abcd", first["revision"], "completion_02", replacement=True)["applied"]
+    assert not push("abcd", first["revision"], "completion_03", removed=())["applied"]
+    assert not push("abcd", revision, "completion_04", device="mobile_0001")["applied"]
+    assert [e["entry_id"] for e in first["entities"][0]["payload"]["entries"]] == list("abc")
+
 import sqlite3
 from pathlib import Path
 
@@ -791,3 +825,13 @@ def test_private_tailscale_serve_and_direct_ip_allowed_without_pairing(
     r_pub_xff = ts_serve_client.get("/api/music/library/sync?since=0", headers=public_xff_headers)
     assert r_pub_xff.status_code == 403
     assert r_pub_xff.json()["detail"] == "public_tunnel_sync_disabled_without_auth"
+def test_playlist_merge_preserves_old_removals_after_more_than_500_changes():
+    from src.server.music_library import MusicLibrary
+
+    removed = [f"entry-{i}" for i in range(650)]
+    stale = {"entries": [{"entry_id": removed[0], "recording_id": "old", "playlist_position": 1}]}
+    current = {"entries": [], "removed_entry_ids": removed}
+    merged, _ = MusicLibrary._merge_playlist_payloads(stale, current)
+    assert len(merged["removed_entry_ids"]) == 650
+    assert removed[0] in merged["removed_entry_ids"]
+    assert merged["entries"] == []

@@ -143,7 +143,7 @@ export function createMusicTransportController(overrides?: Partial<MusicTranspor
       }
       const ps = deps.getPlayerState();
       if (!ps.currentEntry) return;
-      ps.setPlaying(ps.status !== 'playing');
+      ps.setPlaying(ps.status !== 'playing' && ps.status !== 'resolving' && ps.status !== 'buffering');
     },
 
     play(): void {

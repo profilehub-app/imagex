@@ -10,6 +10,12 @@
 
 import type {
   AlbumDetail,
+  AlbumRow,
+  CatalogOccurrence,
+  Entry,
+  Manifest,
+  VerificationUpdate,
+  VerificationResponse,
   Album,
   ArtistDetail,
   ArtistSection,
@@ -116,6 +122,10 @@ export function getOrCreateMusicDeviceId(): string {
 
 export function resetMusicCatalogClientSession(lockSafeMode = false): void {
   sessionGeneration += 1;
+  for (const pending of bindingRequests.values()) pending.controller.abort();
+  bindingRequests.clear();
+  mediaBindings.clear();
+  displayCollections.clear();
   sessionRamCache.clear();
   inflightRequests.clear();
   setMusicCatalogCacheSafeModeLocked(lockSafeMode);
@@ -155,6 +165,30 @@ function sessionTtlMs(op: string): number {
   return 300_000;
 }
 
+function collectionPageWithCursor(op: string, result: unknown): boolean {
+  if (op !== 'playlist' && op !== 'album') return false;
+  const value = result as { data?: { entries?: { next_cursor?: unknown }; tracks?: { next_cursor?: unknown } } } | null;
+  const page = op === 'playlist' ? value?.data?.entries : value?.data?.tracks;
+  return typeof page?.next_cursor === 'string' && page.next_cursor.length > 0;
+}
+
+/** Old offline snapshots may contain expired opaque cursors. Keep their rows but never resume them. */
+function stripSnapshotCollectionCursor<T>(op: string, result: Result<T>): Result<T> {
+  if (!collectionPageWithCursor(op, result)) return result;
+  const data = result.data as T & Record<string, unknown>;
+  const pageKey = op === 'playlist' ? 'entries' : 'tracks';
+  const page = data[pageKey] as Record<string, unknown>;
+  const issues = result.issues ?? [];
+  return {
+    ...result,
+    data: { ...data, [pageKey]: { ...page, next_cursor: null } },
+    partial: true,
+    issues: issues.some(issue => issue.code === 'catalog_validation_limit' && issue.retryable)
+      ? issues
+      : [...issues, { section: op, code: 'catalog_validation_limit', retryable: true }],
+  };
+}
+
 async function catalogGet<T>(
   op: string,
   path: string,
@@ -164,6 +198,7 @@ async function catalogGet<T>(
   if (isMusicCatalogCacheSafeModeLocked()) {
     throw new MusicCatalogApiError(403, 'music_unclassified_in_safe_mode');
   }
+  if (opts?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   const startGen = sessionGeneration;
   const cacheKey = canonicalCacheKey || `${op}|${path}`;
   const inflightKey = `${op}|${path}`;
@@ -172,9 +207,10 @@ async function catalogGet<T>(
 
   if (!bypass) {
     const cached = sessionRamCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
+    if (cached && cached.expiresAt > Date.now() && !hasCursor && !collectionPageWithCursor(op, cached.value)) {
       return cached.value as Result<T>;
     }
+    if (cached && (hasCursor || collectionPageWithCursor(op, cached.value))) sessionRamCache.delete(cacheKey);
   }
 
   const existing = inflightRequests.get(inflightKey);
@@ -220,13 +256,16 @@ async function catalogGet<T>(
           issue.retryable && (op === 'search' || op === 'playlist' || (op === 'home' && issue.section === 'editorial_remote'))
         )
       ) {
+        sessionRamCache.delete(cacheKey);
         return data;
       }
-      if (data.freshness === 'fresh') {
+      if (data.freshness === 'fresh' && !hasCursor && !collectionPageWithCursor(op, data)) {
         sessionRamCache.set(cacheKey, { value: data, expiresAt: Date.now() + sessionTtlMs(op) });
         if (opts?.allowPersistentSnapshot !== false || opts?.refresh) {
           void writeCatalogSnapshot(cacheKey, op, data, hasCursor);
         }
+      } else {
+        sessionRamCache.delete(cacheKey);
       }
       return data;
     } catch (err) {
@@ -243,8 +282,12 @@ async function catalogGet<T>(
         !isMusicCatalogCacheSafeModeLocked()
       ) {
         const snap = await readCatalogSnapshot<Result<T>>(cacheKey);
+        if (opts?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        if (sessionGeneration !== startGen || isMusicCatalogCacheSafeModeLocked()) {
+          throw new MusicCatalogApiError(403, 'music_unclassified_in_safe_mode');
+        }
         if (snap) {
-          return { ...snap, freshness: 'stale' as const, partial: true };
+          return { ...stripSnapshotCollectionCursor(op, snap), freshness: 'stale' as const, partial: true };
         }
       }
       throw err;
@@ -370,6 +413,7 @@ export function getCatalogArtistSection(
 }
 
 export async function invalidateCatalogAlbumCache(provider: string, albumId: string): Promise<void> {
+  displayCollections.clear();
   const cleanId = (albumId || '').replace(/^catalog:[^:]+:/, '').trim();
   const ids = Array.from(new Set([albumId, cleanId].filter(Boolean)));
   for (const id of ids) {
@@ -381,6 +425,227 @@ export async function invalidateCatalogAlbumCache(provider: string, albumId: str
     }
     await deleteCatalogSnapshotsByPrefix(prefix);
   }
+}
+
+export const MAX_VERIFICATION_BATCH = 8;
+// Complete, short-lived views only. Never persist a cursor or a media lease.
+const displayCollections = new Map<string, { value: unknown; expires: number }>();
+export function displayCacheScope() {
+  return isMusicCatalogCacheSafeModeLocked() || typeof window === 'undefined'
+    ? null : JSON.stringify([sessionGeneration, getOrCreateMusicDeviceId()]);
+}
+export function recentCollection<T>(scope: string, key: string, save?: T, previous?: T): T | undefined {
+  if (scope !== displayCacheScope()) return;
+  const id = scope + key;
+  const cached = displayCollections.get(id);
+  if (save) {
+    if (previous) {
+      // A resumed view may advance its checks, never extend the original TTL
+      // or overwrite a newer refresh.
+      if (cached?.value === previous && cached.expires > Date.now()) cached.value = save;
+      return;
+    }
+    displayCollections.delete(id);
+    displayCollections.set(id, { value: save, expires: Date.now() + 45_000 });
+    if (displayCollections.size > 8) displayCollections.delete(displayCollections.keys().next().value!);
+    return;
+  }
+  if (cached && cached.expires > Date.now()) return cached.value as T;
+  displayCollections.delete(id);
+}
+const mediaBindings = new Map<string, { value: string; expires: number }>();
+type BindingRequest = { controller: AbortController; result: Promise<string>; consumers: number };
+const bindingRequests = new Map<string, BindingRequest>();
+// Renew before the server expires its 10 minute lease, including after a suspended tab.
+const MEDIA_LEASE_MS = 9 * 60_000;
+function bindingKey(occurrence: CatalogOccurrence) {
+  const { provider, id, edition_id, version } = occurrence.audio;
+  return JSON.stringify([provider, occurrence.kind, occurrence.collection_id, occurrence.entry_id,
+    occurrence.market, occurrence.locale, occurrence.source_id, occurrence.position, id, edition_id, version]);
+}
+
+export function rememberBinding(occurrence: CatalogOccurrence, binding: string) {
+  mediaBindings.set(bindingKey(occurrence), { value: binding, expires: Date.now() + MEDIA_LEASE_MS });
+  if (mediaBindings.size > 4096) mediaBindings.delete(mediaBindings.keys().next().value!);
+}
+
+export async function catalogBinding(occurrence: CatalogOccurrence, refresh = false, signal?: AbortSignal) {
+  if (signal?.aborted || isMusicCatalogCacheSafeModeLocked()) throw new DOMException('Aborted', 'AbortError');
+  const key = bindingKey(occurrence);
+  const cached = mediaBindings.get(key);
+  if (cached && !refresh && cached.expires > Date.now()) return cached.value;
+  if (refresh) mediaBindings.delete(key);
+  let pending = bindingRequests.get(key);
+  if (!pending) {
+    const controller = new AbortController();
+    const result = renewBinding(occurrence, controller.signal).finally(() => {
+      if (bindingRequests.get(key)?.controller === controller) bindingRequests.delete(key);
+    });
+    pending = { controller, result, consumers: 0 };
+    bindingRequests.set(key, pending);
+  }
+  const request = pending;
+  request.consumers++;
+  return new Promise<string>((resolve, reject) => {
+    const cancel = () => {
+      if (--request.consumers === 0 && bindingRequests.get(key) === request) {
+        bindingRequests.delete(key);
+        request.controller.abort();
+      }
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
+    request.result.then(resolve, reject).finally(() => signal?.removeEventListener('abort', cancel));
+  });
+}
+
+async function renewBinding(occurrence: CatalogOccurrence, signal: AbortSignal) {
+  const { kind, collection_id: collection, market, locale, audio } = occurrence;
+  const options = { locale, market, signal, limit: 50 };
+  let cursor: string | null = null;
+  let revision: string | undefined;
+  do {
+    const result: Result<AlbumDetail | PlaylistDetail> = await getCollectionManifest(
+      kind, audio.provider, collection, { ...options, cursor });
+    const manifest = result.data.manifest!;
+    if (revision && manifest.revision !== revision) manifestError();
+    revision = manifest.revision;
+    const page = 'entries' in result.data ? result.data.entries : result.data.tracks;
+    const row = page.items.find(r => r.position === occurrence.position);
+    if (row?.entry_id && occurrence.source_id && row.catalog_source_id === occurrence.source_id) {
+      const actual = row.resolution?.audio ?? (await verifyCollection(kind, audio.provider, collection,
+        manifest, [row.entry_id], options))[0].resolution.audio;
+      if (!actual || actual.id !== audio.id || actual.provider !== audio.provider ||
+          actual.version !== audio.version || actual.edition_id !== audio.edition_id) break;
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      rememberBinding(occurrence, actual.binding_id);
+      return actual.binding_id;
+    }
+    if (manifest.through_position >= occurrence.position || page.next_cursor === cursor) break;
+    cursor = page.next_cursor;
+  } while (cursor);
+  throw new MusicCatalogApiError(409, 'catalog_recording_changed');
+}
+
+function boundStreamPath(key: string) {
+  return `/api/music/media/catalog/${encodeURIComponent(key)}?device=${encodeURIComponent(getOrCreateMusicDeviceId())}`;
+}
+
+export function readyStreamUrl(occurrence: CatalogOccurrence): string | null {
+  if (isMusicCatalogCacheSafeModeLocked()) return null;
+  const cached = mediaBindings.get(bindingKey(occurrence));
+  return cached && cached.expires > Date.now() ? boundStreamPath(cached.value) : null;
+}
+
+/** Prime WebKit's initial range negotiation without loading a second audio element. */
+export async function warmVerifiedStream(url: string, signal: AbortSignal) {
+  if (signal.aborted || isMusicCatalogCacheSafeModeLocked() || !url.startsWith('/api/music/media/catalog/')) return;
+  const res = await fetch(url, { signal, headers: { Range: 'bytes=0-1' }, cache: 'no-store', redirect: 'error' });
+  if (res.status === 206 && res.headers.get('content-length') === '2') await res.arrayBuffer();
+  else await res.body?.cancel();
+}
+
+export async function verifiedStreamUrl(occurrence: CatalogOccurrence, refresh = false, signal?: AbortSignal) {
+  return boundStreamPath(await catalogBinding(occurrence, refresh, signal));
+}
+type CollectionKind = 'album' | 'playlist';
+
+function manifestError(): never {
+  throw new MusicCatalogApiError(502, 'catalog_manifest_invalid');
+}
+
+function validateOccurrence(row: Entry | AlbumRow | VerificationUpdate, provider: string): void {
+  const { song, resolution: r, art_owner: owner } = row;
+  if (!row.entry_id || !Number.isSafeInteger(row.position) || !(row.position! > 0) ||
+      !r || !Number.isSafeInteger(r.seq) || r.seq < 0 || song?.ref?.provider !== provider ||
+      song.ref.kind !== 'song' || !song.ref.id || !song.title ||
+      (song.art && (!owner || owner.provider !== provider || !owner.id ||
+        !['recording', 'edition'].includes(owner.kind)))) manifestError();
+  if (r.status === 'verified') {
+    const audio = r.audio;
+    if (!song.available || !audio?.binding_id || audio.id !== song.ref.id || audio.provider !== provider ||
+      (song.album && (audio.edition_id !== song.album.id || song.album.provider !== provider))) manifestError();
+  } else if (!['pending', 'retryable_error', 'unavailable'].includes(r.status) || r.audio !== null ||
+      song.available !== false || song.can_stream !== false || song.can_save_offline !== false ||
+      song.can_export !== false) manifestError();
+}
+
+export function validateManifestPage(result: Result<PlaylistDetail | AlbumDetail>, kind: CollectionKind,
+  provider: string, id: string): void {
+  const detail = result?.data;
+  const m = detail?.manifest;
+  if (!m || !m.session_id || !m.revision || result.schema_version !== 1 || result.freshness !== 'fresh' ||
+      !Number.isSafeInteger(m.first_position) || m.first_position < 1 ||
+      !Number.isSafeInteger(m.through_position) || typeof m.origin_exhausted !== 'boolean' ||
+      !Array.isArray(m.filtered_positions) || ('entries' in detail) !== (kind === 'playlist')) manifestError();
+  const [ref, page] = 'entries' in detail ? [detail.playlist.ref, detail.entries] : [detail.album.ref, detail.tracks];
+  if (ref.provider !== provider || ref.id !== id || ref.kind !== kind || !Array.isArray(page.items) ||
+      (m.origin_exhausted ? page.next_cursor !== null : typeof page.next_cursor !== 'string' || !page.next_cursor) ||
+      (m.total_exact !== null && (!Number.isSafeInteger(m.total_exact) || m.total_exact < m.through_position ||
+        (m.origin_exhausted && m.total_exact !== m.through_position)))) manifestError();
+  const positions = new Set<number>();
+  const ids = new Set<string>();
+  const visit = (n: number) => {
+    if (!Number.isSafeInteger(n) || n < m.first_position || n > m.through_position || positions.has(n)) manifestError();
+    positions.add(n);
+  };
+  m.filtered_positions.forEach(visit);
+  let previous = 0;
+  for (const row of page.items) {
+    validateOccurrence(row, provider);
+    if (!row.entry_id || !row.position || row.position <= previous || ids.has(row.entry_id)) manifestError();
+    ids.add(row.entry_id);
+    visit(row.position);
+    previous = row.position;
+  }
+  if (positions.size !== m.through_position - m.first_position + 1 ||
+      (!positions.size && (m.first_position !== 1 || !m.origin_exhausted))) manifestError();
+}
+
+async function manifestRequest<T>(path: string, signal?: AbortSignal, payload?: unknown): Promise<T> {
+  const gen = sessionGeneration;
+  if (isMusicCatalogCacheSafeModeLocked()) throw new MusicCatalogApiError(403, 'music_unclassified_in_safe_mode');
+  const res = await fetch(CATALOG_BASE + path, {
+    credentials: 'same-origin', cache: 'no-store', signal,
+    method: payload ? 'POST' : 'GET', body: payload ? JSON.stringify(payload) : undefined,
+    headers: { Accept: 'application/json', 'X-ImageX-Device-Id': getOrCreateMusicDeviceId(),
+      ...(payload ? { 'Content-Type': 'application/json' } : {}) },
+  });
+  const body = await res.json().catch(() => null);
+  if (signal?.aborted || gen !== sessionGeneration || isMusicCatalogCacheSafeModeLocked()) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+  rememberMusicAccess(res.status);
+  if (!res.ok) throw new MusicCatalogApiError(res.status, decodeCatalogErrorDetail(body, res.status),
+    Number(res.headers.get('retry-after')) || null);
+  if (!body) manifestError();
+  return body;
+}
+
+export async function getCollectionManifest<K extends CollectionKind>(
+  kind: K, provider: string, id: string, opts: CatalogQueryOptions,
+): Promise<Result<K extends 'album' ? AlbumDetail : PlaylistDetail>> {
+  const path = `/${encodeURIComponent(provider)}/${kind}s/${encodeURIComponent(id)}`;
+  const result = await manifestRequest<Result<K extends 'album' ? AlbumDetail : PlaylistDetail>>(
+    path + buildQuery(opts, { manifest: '1' }), opts.signal);
+  validateManifestPage(result, kind, provider, id);
+  return result;
+}
+
+export async function verifyCollection(kind: CollectionKind, provider: string, id: string,
+  manifest: Manifest, ids: string[], opts: CatalogQueryOptions): Promise<VerificationUpdate[]> {
+  if (!ids.length || ids.length > MAX_VERIFICATION_BATCH || new Set(ids).size !== ids.length) manifestError();
+  const path = `/${encodeURIComponent(provider)}/${kind}s/${encodeURIComponent(id)}/verification`;
+  const result = await manifestRequest<VerificationResponse>(
+    path + buildQuery({ market: opts.market, locale: opts.locale }), opts.signal,
+    { session_id: manifest.session_id, revision: manifest.revision, entry_ids: ids });
+  if (result.session_id !== manifest.session_id || result.revision !== manifest.revision ||
+      !Array.isArray(result.updates) || result.updates.length !== ids.length) manifestError();
+  result.updates.forEach((row, index) => {
+    validateOccurrence(row, provider);
+    if (row.entry_id !== ids[index]) manifestError();
+  });
+  return result.updates;
 }
 
 export function getCatalogAlbum(
@@ -475,6 +740,7 @@ export async function saveCatalogSongOffline(
     supported_audio_codecs?: string[];
     recording_id?: string | null;
     release_id?: string | null;
+    occurrence?: CatalogOccurrence;
   } = {},
 ): Promise<{ id: string; source_id: string; title: string; telemetry: AudioTelemetry }> {
   const res = await fetch(
@@ -487,6 +753,7 @@ export async function saveCatalogSongOffline(
         'X-ImageX-Device-Id': getOrCreateMusicDeviceId(),
       },
       body: JSON.stringify({
+        binding_id: payload.occurrence ? await catalogBinding(payload.occurrence) : undefined,
         quality: payload.quality ?? 'source_original',
         supported_audio_codecs: payload.supported_audio_codecs ?? detectSupportedAudioCodecs(),
         recording_id: payload.recording_id ?? null,
@@ -506,16 +773,30 @@ export async function saveCatalogSongOffline(
   return res.json();
 }
 
-export async function downloadCatalogAudio(provider: string, id: string, quality: QualityProfile, signal?: AbortSignal): Promise<Response> {
+export async function downloadCatalogAudio(provider: string, id: string, quality: QualityProfile, signal?: AbortSignal,
+  occurrence?: CatalogOccurrence, renew = false): Promise<Response> {
+  const binding_id = occurrence ? await catalogBinding(occurrence, renew, signal) : undefined;
   const response = await fetch(`${CATALOG_BASE}/${encodeURIComponent(provider)}/songs/${encodeURIComponent(id)}/offline`, {
     method: 'POST',
     cache: 'no-store',
     credentials: 'same-origin',
     signal,
     headers: { 'Content-Type': 'application/json', 'X-ImageX-Device-Id': getOrCreateMusicDeviceId() },
-    body: JSON.stringify({ quality, supported_audio_codecs: detectSupportedAudioCodecs(), device_only: true }),
+    body: JSON.stringify({ quality, supported_audio_codecs: detectSupportedAudioCodecs(), device_only: true, binding_id }),
   });
   rememberMusicAccess(response.status, true);
+  if (occurrence && response.status === 410 && !renew) {
+    return downloadCatalogAudio(provider, id, quality, signal, occurrence, true);
+  }
+  if (occurrence && response.ok) {
+    const expected = occurrence.audio.duration_ms;
+    const actual = Number(response.headers.get('X-ImageX-Audio-Duration-Ms'));
+    if (response.headers.get('X-ImageX-Audio-Id') !== occurrence.audio.id ||
+        (expected && (!Number.isFinite(actual) || actual <= 0 || Math.abs(actual - expected) > Math.max(5000, Math.floor(expected * 0.03))))) {
+      await response.body?.cancel();
+      throw new MusicCatalogApiError(409, 'catalog_recording_changed');
+    }
+  }
   if (response.status !== 200) {
     const body = await response.json().catch(() => null);
     throw new MusicCatalogApiError(response.status, decodeCatalogErrorDetail(body, response.status));
@@ -531,6 +812,7 @@ export async function exportCatalogSong(
     supported_audio_codecs?: string[];
     recording_id?: string | null;
     release_id?: string | null;
+    occurrence?: CatalogOccurrence;
   } = {},
 ): Promise<{ blob: Blob; filename: string }> {
   const res = await fetch(
@@ -543,6 +825,7 @@ export async function exportCatalogSong(
         'X-ImageX-Device-Id': getOrCreateMusicDeviceId(),
       },
       body: JSON.stringify({
+        binding_id: payload.occurrence ? await catalogBinding(payload.occurrence) : undefined,
         quality: payload.quality ?? 'source_original',
         supported_audio_codecs: payload.supported_audio_codecs ?? detectSupportedAudioCodecs(),
         recording_id: payload.recording_id ?? null,

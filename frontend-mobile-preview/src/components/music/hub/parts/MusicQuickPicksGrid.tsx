@@ -6,7 +6,7 @@
 import React, { useMemo, useRef } from 'react';
 import { ChevronLeft, ChevronRight, MoreHorizontal, Play, WifiOff } from 'lucide-react';
 import type { Song } from '../../../../types/musicCatalog';
-import { MusicCoverMosaic } from './MusicCoverMosaic';
+import { MusicTrackCover } from './MusicTrackCover';
 
 export interface MusicQuickPicksGridProps {
   title: string;
@@ -95,6 +95,7 @@ export const MusicQuickPicksGrid: React.FC<MusicQuickPicksGridProps> = ({
       {/* Horizontal columns: 85vw snap on mobile (15% peek), 2 cols tablet, 3 cols desktop */}
       <div
         ref={scrollerRef}
+        data-preserve-vertical-wheel="true"
         className="music-quick-picks-scroller flex gap-3 overflow-x-auto snap-x snap-mandatory pb-1 no-scrollbar"
       >
         {columns.map((col, colIdx) => (
@@ -122,9 +123,8 @@ export const MusicQuickPicksGrid: React.FC<MusicQuickPicksGridProps> = ({
                     className="relative w-12 h-12 rounded-lg overflow-hidden shrink-0 disabled:opacity-50"
                     aria-label={song.title}
                   >
-                    <MusicCoverMosaic
-                      covers={song.art?.path ? [song.art.path] : []}
-                      alt={song.title}
+                    <MusicTrackCover
+                      song={song}
                       sizeClass="w-12 h-12"
                       roundedClass="rounded-lg"
                       iconSize={18}

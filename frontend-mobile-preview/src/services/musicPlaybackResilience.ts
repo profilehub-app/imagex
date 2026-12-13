@@ -25,7 +25,7 @@ const preResolvedCache = new Map<string, CachedMediaAccess>();
 const PRE_RESOLVE_TTL_MS = 120_000;
 
 function entryCacheKey(entry: MusicQueueEntry): string | null {
-  if (!entry.ref) return null;
+  if (!entry.ref || entry.catalogOccurrence) return null;
   return `${entry.ref.provider}:${entry.ref.kind}:${entry.ref.id}`;
 }
 
@@ -66,6 +66,13 @@ export function getCachedPreResolvedAccess(
     (currentExternalId && currentExternalId.trim()) ||
     (entry.ref && entry.ref.provider !== 'device' ? entry.ref.id : null);
   const streamPath = hit.access.stream_path;
+  if (entry.kind === 'song' && entry.ref?.provider === 'youtube_music' && streamPath) {
+    const expectedPath = `/api/music/stream/${encodeURIComponent(entry.ref.id)}`;
+    if (streamPath.split(/[?#]/, 1)[0] !== expectedPath) {
+      preResolvedCache.delete(key);
+      return null;
+    }
+  }
   if (
     expectedExternalId &&
     streamPath &&
@@ -91,7 +98,7 @@ export async function preResolveQueueEntry(entry: MusicQueueEntry): Promise<Medi
         ? await getCatalogEpisodeActions(entry.ref.provider, entry.ref.id)
         : await getCatalogSongActions(entry.ref.provider, entry.ref.id);
     preResolvedCache.set(key, { access: res.data, resolvedAt: Date.now() });
-    return res.data;
+    return getCachedPreResolvedAccess(entry);
   } catch {
     return null;
   }
@@ -116,7 +123,7 @@ export async function silentRefreshRemoteStream(
         : await getCatalogSongActions(entry.ref.provider, entry.ref.id, { bypassCache: true });
     if (getCurrentGeneration() !== expectedGeneration) return null;
     if (key) preResolvedCache.set(key, { access: res.data, resolvedAt: Date.now() });
-    return res.data;
+    return key ? getCachedPreResolvedAccess(entry) : null;
   } catch {
     return null;
   }

@@ -15,6 +15,8 @@ import {
 
 export interface MusicCoverMosaicProps {
   covers: string[];
+  /** Leading covers that represent the playlist itself, before fallback track artwork. */
+  primaryCoverCount?: number;
   alt: string;
   sizeClass?: string;
   roundedClass?: string;
@@ -23,12 +25,31 @@ export interface MusicCoverMosaicProps {
 }
 
 export const MusicCoverMosaic: React.FC<MusicCoverMosaicProps> = (props) => {
-  const covers = [...new Set(props.covers.map((url) => url?.trim()).filter((url): url is string => Boolean(url)))];
-  return <MusicCoverArtwork {...props} covers={covers} key={JSON.stringify(covers)} />;
+  const rawPrimaryCount = Math.max(0, Math.min(props.primaryCoverCount ?? 0, props.covers.length));
+  const covers: string[] = [];
+  const seen = new Set<string>();
+  let primaryCoverCount = 0;
+  for (let idx = 0; idx < props.covers.length; idx += 1) {
+    const isPrimary = idx < rawPrimaryCount;
+    const url = props.covers[idx]?.trim();
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    covers.push(url);
+    if (isPrimary) primaryCoverCount += 1;
+  }
+  return (
+    <MusicCoverArtwork
+      {...props}
+      covers={covers}
+      primaryCoverCount={primaryCoverCount}
+      key={`${primaryCoverCount}:${JSON.stringify(covers)}`}
+    />
+  );
 };
 
 const MusicCoverArtwork: React.FC<MusicCoverMosaicProps> = ({
   covers,
+  primaryCoverCount = 0,
   alt,
   sizeClass = 'w-full aspect-square',
   roundedClass = 'rounded-xl',
@@ -86,7 +107,8 @@ const MusicCoverArtwork: React.FC<MusicCoverMosaicProps> = ({
   }, [covers, cacheVersion]);
 
   const available = covers.filter((url) => statuses.get(url) !== 'failed');
-  const mosaic = !singleCover && available.length >= 4;
+  const hasAvailablePrimary = covers.slice(0, primaryCoverCount).some((url) => statuses.get(url) !== 'failed');
+  const mosaic = !singleCover && !hasAvailablePrimary && available.length >= 4;
   const loadedCover = singleCover ? available.find((url) => statuses.get(url) === 'loaded') : undefined;
   const visibleCovers = loadedCover ? [loadedCover] : available.slice(0, mosaic ? 4 : 1);
 

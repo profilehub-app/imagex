@@ -15,6 +15,7 @@ import {
   AlertCircle,
   CloudOff,
   Clock,
+  Loader2,
   MoreHorizontal,
   Play,
   Volume2,
@@ -22,10 +23,11 @@ import {
 } from 'lucide-react';
 import type { Song } from '../../../../types/musicCatalog';
 import { useMusicVirtualList } from '../../../../hooks/useMusicVirtualList';
-import { MusicCoverMosaic } from './MusicCoverMosaic';
+import { MusicTrackCover } from './MusicTrackCover';
 
 export interface TrackListRow {
   entryId: string;
+  catalogEntryId?: string;
   position: number;
   discNumber?: number | null;
   trackNumber?: number | null;
@@ -38,6 +40,9 @@ export interface TrackListRow {
 
 export interface MusicTrackListProps {
   rows: TrackListRow[];
+  onVisiblePending?: (ids: string[]) => void;
+  waitingId?: string | null;
+  onPrepareRow?: (id: string) => void;
   density?: 'comfortable' | 'compact';
   showAlbumColumn?: boolean;
   showCover?: boolean;
@@ -61,6 +66,8 @@ export interface MusicTrackListProps {
     like: string;
     unlike: string;
     albumAudioUnavailable?: string;
+    audioChecking?: string;
+    playlistAudioUnconfirmed?: string;
     unavailable?: string;
   };
   onPlayRow: (row: TrackListRow, allRows: TrackListRow[]) => void;
@@ -78,6 +85,9 @@ function formatDurationMs(ms: number | null): string {
 
 export const MusicTrackList: React.FC<MusicTrackListProps> = ({
   rows,
+  onVisiblePending,
+  waitingId,
+  onPrepareRow,
   density = 'comfortable',
   showAlbumColumn = false,
   showCover = true,
@@ -148,6 +158,32 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
     scrollAncestor: scrollWithCanvas ? '.music-hub-canvas' : undefined,
   });
 
+  const tableRef = useRef<HTMLDivElement>(null);
+  const visibleCallback = useRef(onVisiblePending);
+  visibleCallback.current = onVisiblePending;
+  const observePending = Boolean(onVisiblePending);
+  const mountedKeys = shouldVirtualize ? virtualizer.virtualItems.map(item => item.index).join(',') : '';
+  useEffect(() => {
+    if (!observePending || !tableRef.current || typeof IntersectionObserver === 'undefined') return;
+    const elements = Array.from(tableRef.current.querySelectorAll<HTMLElement>('[data-pending-slot]'));
+    const visible = new Set<Element>();
+    let active = true;
+    const observer = new IntersectionObserver(entries => {
+      if (!active) return;
+      for (const entry of entries) {
+        if (entry.isIntersecting) visible.add(entry.target);
+        else visible.delete(entry.target);
+      }
+      visibleCallback.current?.(elements.filter(el => visible.has(el)).map(el => el.dataset.pendingSlot!));
+    });
+    elements.forEach(el => observer.observe(el));
+    return () => {
+      active = false;
+      observer.disconnect();
+      visibleCallback.current?.([]);
+    };
+  }, [observePending, rows, mountedKeys]);
+
   const isActiveSong = useCallback(({ ref }: Song) => {
     if (
       activeSongId &&
@@ -206,7 +242,14 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
     const isActive = isActiveSong(song);
     const isOff = Boolean(offlineIds?.has(song.ref.id));
     const isLiked = Boolean(likedIds?.has(song.ref.id) || (song.ref.provider !== 'device' && likedIds?.has(`rec:${song.ref.provider}:${song.ref.id}`)));
-    const playable = song.available && (!offlineOnlyMode || isOff);
+    const pending = song.unavailable_reason === 'audio_pending';
+    const waiting = row.entryId === waitingId;
+    const prepare = pending && onPrepareRow && !offlineOnlyMode
+      ? (event: React.PointerEvent<HTMLButtonElement>) => {
+          if (event.isPrimary && event.button === 0) onPrepareRow(row.catalogEntryId ?? row.entryId);
+        }
+      : undefined;
+    const playable = (song.available || pending) && (!offlineOnlyMode || isOff);
     const displayTitle = song.version_tag ? `${song.title} (${song.version_tag})` : song.title;
     const artistsText = [
       song.artists.map((a) => a.name).join(', '),
@@ -222,6 +265,7 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
         ref={measureRef}
         style={style}
         role="row"
+        data-pending-slot={pending ? row.catalogEntryId ?? row.entryId : undefined}
         data-music-wave-host="track-row"
         data-current-track={isActive || undefined}
         onFocus={() => setFocusedEntryId(row.entryId)}
@@ -269,11 +313,15 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
           type="button"
           disabled={!playable}
           aria-disabled={!playable || undefined}
+          aria-busy={waiting || undefined}
+          onPointerDown={prepare}
           onClick={() => onPlayRow(row, rows)}
           aria-label={displayTitle}
           className={`relative z-10 w-8 shrink-0 flex items-center justify-center rounded-lg text-xs font-mono tabular-nums text-[var(--tl-text-secondary,#94a3b8)] disabled:cursor-not-allowed ${scrollWithCanvas ? 'h-11' : 'h-8'} ${!playable ? 'opacity-55' : ''}`}
         >
-          {isActive ? (
+          {waiting ? (
+            <Loader2 aria-hidden="true" size={14} className="music-action-spinner music-busy-spinner" />
+          ) : isActive ? (
             disableAnimations ? (
               <Volume2 size={14} className="text-[var(--music-accent-strong)]" />
             ) : (
@@ -294,9 +342,9 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
         {/* Optional Cover */}
         {showCover && (
           <div className={`relative z-10 shrink-0 ${!playable ? 'opacity-55' : ''}`}>
-            <MusicCoverMosaic
-              covers={song.art?.path ? [song.art.path] : []}
-              alt={song.title}
+            <MusicTrackCover
+              song={song}
+              localOnly={offlineOnlyMode}
               sizeClass={density === 'compact' && !isMobileViewport ? 'w-9 h-9' : 'w-11 h-11'}
               roundedClass="rounded-lg"
               iconSize={16}
@@ -306,7 +354,7 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
 
         {/* Column 2: Title & Artists */}
         {(() => {
-          const unavailableDescId = !song.available
+          const unavailableDescId = !song.available && !pending
             ? `track-unavail-${row.entryId.replace(/[^a-zA-Z0-9_-]/g, '_')}`
             : undefined;
           return (
@@ -315,6 +363,8 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
               disabled={!playable}
               aria-disabled={!playable || undefined}
               aria-describedby={unavailableDescId}
+              aria-busy={waiting || undefined}
+              onPointerDown={prepare}
               onClick={() => onPlayRow(row, rows)}
               className="relative z-10 flex-1 min-w-0 text-left disabled:cursor-not-allowed"
             >
@@ -342,16 +392,18 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
                   <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">{artistsText}</p>
                 )}
               </div>
-              {!song.available && (
+              {!song.available && !pending && (
                 <span
                   id={unavailableDescId}
                   className="mt-0.5 inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-400"
                 >
                   <AlertCircle size={14} className="shrink-0" aria-hidden="true" />
                   <span className="truncate">
-                    {song.unavailable_reason === 'album_audio_unavailable_only_music_video'
-                      ? labels.albumAudioUnavailable || 'Áudio do álbum indisponível'
-                      : labels.unavailable || labels.albumAudioUnavailable || 'Áudio do álbum indisponível'}
+                    {song.unavailable_reason === 'playlist_audio_unconfirmed'
+                      ? labels.playlistAudioUnconfirmed || labels.unavailable
+                      : song.unavailable_reason === 'album_audio_unavailable_only_music_video'
+                      ? labels.albumAudioUnavailable || labels.unavailable
+                      : labels.unavailable || labels.albumAudioUnavailable}
                   </span>
                 </span>
               )}
@@ -411,7 +463,7 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
   };
 
   return (
-    <div className="relative w-full" role="table">
+    <div ref={tableRef} className="relative w-full" role="table">
       {/* Sticky Column Header (Desktop) */}
       <div
         role="row"
