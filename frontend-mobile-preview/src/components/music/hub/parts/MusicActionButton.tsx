@@ -94,12 +94,15 @@ export function MusicActionButton({
           <span className="music-btn-icon-upright" aria-hidden="true">
             <span className="music-fx-layer">
               <span className="music-morph-box" style={{ width: iconSize, height: iconSize }}>
-                <span className="music-morph-layer" data-on={!busy && (!activeIcon || !pressed)}>{icon}</span>
-                {activeIcon && <span className="music-morph-layer is-bloom" data-on={!busy && pressed}>{activeIcon}</span>}
-                {busy !== undefined && (
-                  <span className="music-morph-layer is-bloom" data-on={busy}>
+                {busy ? (
+                  <span className="music-morph-layer is-bloom" data-on={true}>
                     <Loader2 size={iconSize} className="music-action-spinner" />
                   </span>
+                ) : (
+                  <>
+                    <span className="music-morph-layer" data-on={!activeIcon || !pressed}>{icon}</span>
+                    {activeIcon && <span className="music-morph-layer is-bloom" data-on={pressed}>{activeIcon}</span>}
+                  </>
                 )}
               </span>
             </span>

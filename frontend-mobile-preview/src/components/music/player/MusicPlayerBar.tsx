@@ -689,7 +689,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
                 {displayTitle}
               </p>
               <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
-                {displayArtist}
+                {playPending ? t.loading : displayArtist}
               </p>
             </div>
           </button>
@@ -712,7 +712,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
             <MusicPlayButton
               onClick={() => musicTransport.togglePlay()}
               busy={playPending}
-              aria-label={isPlaying || playPending ? pt.pause : pt.play}
+              aria-label={playPending ? `${t.loading} ${pt.pause}` : isPlaying ? pt.pause : pt.play}
               className="w-11 h-11"
               iconSize={20}
               aria-pressed={isPlaying || playPending}

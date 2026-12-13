@@ -85,6 +85,7 @@ export const MusicDriveMode: React.FC = () => {
   if (!open || safeModeEnabled || (!currentEntry && !isRemote)) return null;
 
   const isPlaying = isRemote ? Boolean(controlledDevice?.is_playing) : status === 'playing';
+  const playPending = !isRemote && (status === 'resolving' || status === 'buffering');
   const recId = !isRemote ? currentEntry?.recording_id : null;
   const isLiked = Boolean(recId && likedTracks[recId]);
   const nextUp = isRemote ? null : userQueue[0] || contextQueue[0] || null;
@@ -186,10 +187,11 @@ export const MusicDriveMode: React.FC = () => {
         <span className="music-slot-wrap relative z-10">
           <MusicPlayButton
             onClick={() => musicTransport.togglePlay()}
-            aria-label={isPlaying ? pt.pause : pt.play}
+            busy={playPending}
+            aria-label={playPending ? `${t.loading} ${pt.pause}` : isPlaying ? pt.pause : pt.play}
             className="w-[72px] h-[72px]"
             iconSize={34}
-            aria-pressed={isPlaying}
+            aria-pressed={isPlaying || playPending}
           />
         </span>
 

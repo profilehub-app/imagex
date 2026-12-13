@@ -23,6 +23,34 @@ function readSrc(rel) {
   return fs.readFileSync(path.join(SRC, rel), 'utf8').replace(/\r\n/g, '\n');
 }
 
+test('mobile play control renders only the spinner while loading and restores the toggle afterwards', () => {
+  const load = require('node:module').createRequire(path.join(SRC, 'App.tsx'));
+  const ts = load('typescript');
+  const React = load('react');
+  const { renderToStaticMarkup } = load('react-dom/server');
+  const mod = {};
+  const code = ts.transpileModule(readSrc('components/music/hub/parts/MusicActionButton.tsx'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  new Function('exports', 'require', code)(mod, name => name === './musicLivingMotion' ? {} : load(name));
+  const bar = readSrc('components/music/player/MusicPlayerBar.tsx');
+  const busy = new Function('status', 'isRemote', 'return ' + bar.match(/const playPending = ([^;]+);/)[1]);
+  assert.match(bar, /<MusicPlayButton[^]*?busy=\{playPending\}/);
+  assert.match(bar, /playPending \? t.loading : displayArtist/);
+  for (const status of ['resolving', 'buffering', 'playing', 'paused']) {
+    const html = renderToStaticMarkup(React.createElement(mod.MusicPlayButton,
+      { busy: busy(status, false), 'aria-pressed': status !== 'paused' }));
+    if (['resolving', 'buffering'].includes(status)) {
+      assert.match(html, /aria-busy="true"/);
+      assert.match(html, /music-action-spinner/);
+      assert.doesNotMatch(html, /lucide-(play|pause)|disabled=/);
+    } else {
+      assert.doesNotMatch(html, /music-action-spinner|aria-busy/);
+      assert.match(html, status === 'playing' ? /data-on="true"><svg[^>]*lucide-pause/ : /data-on="true"><svg[^>]*lucide-play/);
+    }
+  }
+});
+
 test('lease replacement re-arms a buffering deck and respects pause or a superseding source', async () => {
   const ts = require('../frontend-mobile-preview/node_modules/typescript');
   const src = readSrc('components/music/player/MusicAudioEngine.tsx');
