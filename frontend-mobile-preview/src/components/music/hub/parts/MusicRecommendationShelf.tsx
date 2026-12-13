@@ -96,6 +96,7 @@ export const MusicRecommendationShelf: React.FC<MusicRecommendationShelfProps> =
                   sizeClass="w-full h-full"
                   roundedClass="rounded-xl"
                   iconSize={34}
+                  priority="high"
                 />
                 <span className="absolute right-2 bottom-2 z-20 inline-flex">
                   <MusicPlayButton

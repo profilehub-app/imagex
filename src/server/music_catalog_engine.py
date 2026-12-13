@@ -860,6 +860,10 @@ class MusicCatalogEngine:
             if not task.done():
                 task.cancel()
         self._inflight.clear()
+        for prov in getattr(self.registry, "_providers", {}).values():
+            clear_art = getattr(prov, "clear_art_bytes_cache", None)
+            if callable(clear_art):
+                clear_art()
         return gen
 
     def _assert_not_safe_mode(self) -> None:

@@ -279,6 +279,7 @@ export const musicHubTranslationsPtBR = {
     trending: {
       title: 'Em alta',
       regionLabel: 'Região',
+      regionAuto: 'Automático ({region})',
       updatedAt: 'Atualizado às {time}',
       refreshing: 'Atualizando...',
       staleBanner: 'Ranking desatualizado · não foi possível atualizar agora',
@@ -1079,6 +1080,7 @@ export const musicHubTranslationsEnUS = {
     trending: {
       title: 'Trending',
       regionLabel: 'Region',
+      regionAuto: 'Automatic ({region})',
       updatedAt: 'Updated at {time}',
       refreshing: 'Refreshing...',
       staleBanner: "Outdated chart · couldn't refresh right now",

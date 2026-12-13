@@ -17,6 +17,7 @@ import { getCatalogCollection, MusicCatalogApiError } from '../../../../services
 import { composeMusicHome } from '../../../../services/musicHome';
 import { MusicEntityCard } from '../parts/MusicEntityCard';
 import { MusicScreenState } from '../parts/MusicScreenState';
+import { detectDefaultMusicMarket, resolveEffectiveMusicMarket } from '../../../../services/musicMarket';
 import {
   getChartRankForItem,
   getUnavailableLabelForChartItem,
@@ -79,8 +80,11 @@ export const MusicCollection: React.FC<MusicCollectionProps> = ({
   const dt = t.discovery;
   const tt = dt.trending;
 
-  const chartsMarket = useMusicPreferencesStore((s) => s.chartsMarket || 'BR');
+  const rawChartsMarket = useMusicPreferencesStore((s) => s.chartsMarket);
+  const chartsMarketMode = useMusicPreferencesStore((s) => s.chartsMarketMode);
   const setChartsMarket = useMusicPreferencesStore((s) => s.setChartsMarket);
+  const detectedMarket = detectDefaultMusicMarket({ appLocale: language });
+  const chartsMarket = resolveEffectiveMusicMarket(chartsMarketMode, rawChartsMarket, { appLocale: language });
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
   const offlineOnly = Boolean(isOfflineShell) || offlineModeManual;
 
@@ -271,6 +275,8 @@ export const MusicCollection: React.FC<MusicCollectionProps> = ({
           {isChartsCollection && (
             <MusicChartsRegionSelect
               market={chartsMarket}
+              marketMode={chartsMarketMode}
+              detectedMarket={detectedMarket}
               onChange={setChartsMarket}
               strings={tt}
             />

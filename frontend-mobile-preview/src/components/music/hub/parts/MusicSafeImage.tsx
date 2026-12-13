@@ -3,8 +3,11 @@ import { Disc3, Headphones, Music, User } from 'lucide-react';
 import { isIdbCoverUri } from '../../../../services/musicCoverArt';
 import {
   getCachedResolvedCoverUrl,
+  getCachedSessionCoverUrl,
   getCoverBlobRevision,
+  isCacheableMusicCoverUrl,
   resolveCoverUri,
+  resolveSessionCoverUrl,
   subscribeCoverBlobCache,
 } from '../../../../services/musicCoverBlobCache';
 
@@ -48,8 +51,9 @@ const MusicImageSource: React.FC<MusicSafeImageProps> = ({
 
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(() => {
     if (!activeRawSrc) return null;
-    if (!isIdbCoverUri(activeRawSrc)) return activeRawSrc;
-    return getCachedResolvedCoverUrl(activeRawSrc) ?? null;
+    if (isIdbCoverUri(activeRawSrc)) return getCachedResolvedCoverUrl(activeRawSrc) ?? null;
+    if (isCacheableMusicCoverUrl(activeRawSrc)) return getCachedSessionCoverUrl(activeRawSrc) ?? null;
+    return activeRawSrc;
   });
 
   useEffect(() => {
@@ -57,18 +61,21 @@ const MusicImageSource: React.FC<MusicSafeImageProps> = ({
       setResolvedUrl(null);
       return;
     }
-    if (!isIdbCoverUri(activeRawSrc)) {
+    const isIdb = isIdbCoverUri(activeRawSrc);
+    const isSessionCover = isCacheableMusicCoverUrl(activeRawSrc);
+    if (!isIdb && !isSessionCover) {
       setResolvedUrl(activeRawSrc);
       return;
     }
-    const hit = getCachedResolvedCoverUrl(activeRawSrc);
+    const hit = isIdb ? getCachedResolvedCoverUrl(activeRawSrc) : getCachedSessionCoverUrl(activeRawSrc);
     if (hit) {
       setResolvedUrl(hit);
       return;
     }
     let cancelled = false;
     setResolvedUrl(null);
-    void resolveCoverUri(activeRawSrc).then((blobUrl) => {
+    const loader = isIdb ? resolveCoverUri(activeRawSrc) : resolveSessionCoverUrl(activeRawSrc);
+    void loader.then((blobUrl) => {
       if (cancelled) return;
       if (blobUrl) {
         setResolvedUrl(blobUrl);

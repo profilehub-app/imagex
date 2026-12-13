@@ -24,6 +24,7 @@ import {
 import { MusicShelf } from '../parts/MusicShelf';
 import { MusicEntityCard } from '../parts/MusicEntityCard';
 import { MusicScreenState } from '../parts/MusicScreenState';
+import { detectDefaultMusicMarket, resolveEffectiveMusicMarket } from '../../../../services/musicMarket';
 import {
   getChartRankForItem,
   getUnavailableLabelForChartItem,
@@ -61,8 +62,11 @@ export const MusicExplore: React.FC<MusicExploreProps> = ({
   const tt = dt.trending;
 
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
-  const chartsMarket = useMusicPreferencesStore((s) => s.chartsMarket || 'BR');
+  const rawChartsMarket = useMusicPreferencesStore((s) => s.chartsMarket);
+  const chartsMarketMode = useMusicPreferencesStore((s) => s.chartsMarketMode);
   const setChartsMarket = useMusicPreferencesStore((s) => s.setChartsMarket);
+  const detectedMarket = detectDefaultMusicMarket({ appLocale: language });
+  const chartsMarket = resolveEffectiveMusicMarket(chartsMarketMode, rawChartsMarket, { appLocale: language });
   const offlineOnly = isOfflineShell || offlineModeManual;
 
   const [shelves, setShelves] = useState<Shelf[]>([]);
@@ -386,6 +390,8 @@ export const MusicExplore: React.FC<MusicExploreProps> = ({
           headerExtra={
             <MusicChartsRegionSelect
               market={chartsMarket}
+              marketMode={chartsMarketMode}
+              detectedMarket={detectedMarket}
               onChange={setChartsMarket}
               strings={tt}
             />
@@ -407,6 +413,8 @@ export const MusicExplore: React.FC<MusicExploreProps> = ({
             </h2>
             <MusicChartsRegionSelect
               market={chartsMarket}
+              marketMode={chartsMarketMode}
+              detectedMarket={detectedMarket}
               onChange={setChartsMarket}
               strings={tt}
             />

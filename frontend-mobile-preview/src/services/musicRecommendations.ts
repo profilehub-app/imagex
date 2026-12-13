@@ -57,6 +57,9 @@ export interface R1RankingOptions {
   nowMs?: number;
   events: readonly ListeningEventRecord[];
   listenedEntityIds?: ReadonlySet<string>;
+  knownTrackIds?: ReadonlySet<string>;
+  knownTrackFingerprints?: ReadonlySet<string>;
+  excludeKnownTracks?: boolean;
   feedback?: Record<string, RecommendationFeedbackRecord>;
   explicitFilter?: 'allow' | 'hide_strict';
   onboardingGenres?: readonly string[];
@@ -65,6 +68,21 @@ export interface R1RankingOptions {
 
 function norm(s: string): string {
   return (s || '').trim().toLowerCase();
+}
+
+export function normalizeRecommendationTrackKey(title: string, primaryArtist: string): string {
+  const cleanPart = (raw: string): string =>
+    (raw || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s*\([^)]*\)\s*/g, ' ')
+      .replace(/\s*\[[^\]]*\]\s*/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  const t = cleanPart(title);
+  const a = cleanPart(primaryArtist);
+  return t && a ? `${t}::${a}` : '';
 }
 
 function clamp01(v: number): number {
@@ -195,6 +213,9 @@ export function rankMusicRecommendations(
   const limit = opts.limit ?? 20;
   const feedback = opts.feedback || {};
   const listened = opts.listenedEntityIds || new Set<string>();
+  const knownIds = opts.knownTrackIds || new Set<string>();
+  const knownFingerprints = opts.knownTrackFingerprints || new Set<string>();
+  const excludeKnownTracks = opts.excludeKnownTracks === true;
   const explicitFilter = opts.explicitFilter || 'allow';
 
   const { artistAffinity, genreAffinity, topArtistDisplay, hasPersonalSignals } = buildTasteAffinity(
@@ -203,15 +224,33 @@ export function rankMusicRecommendations(
     opts.onboardingGenres,
   );
 
-  // Deduplicate by refKey & filter hidden / explicit / non-songs
+  // Deduplicate by refKey & filter hidden / explicit / non-songs / known tracks
   const seenRefs = new Set<string>();
+  const seenFingerprints = new Set<string>();
   const scored: R1ScoredItem[] = [];
 
   for (let i = 0; i < candidates.length; i += 1) {
     const cand = candidates[i];
     if (cand.kind !== 'song' || !cand.song.available || !cand.song.can_stream) continue;
     if (seenRefs.has(cand.refKey)) continue;
+
+    const fingerprint = normalizeRecommendationTrackKey(cand.song.title, cand.artistNames[0] || '');
+    if (excludeKnownTracks) {
+      if (
+        cand.fromLibrary ||
+        listened.has(cand.id) ||
+        listened.has(cand.refKey) ||
+        knownIds.has(cand.id) ||
+        knownIds.has(cand.refKey) ||
+        (fingerprint && knownFingerprints.has(fingerprint))
+      ) {
+        continue;
+      }
+      if (fingerprint && seenFingerprints.has(fingerprint)) continue;
+    }
+
     seenRefs.add(cand.refKey);
+    if (fingerprint) seenFingerprints.add(fingerprint);
 
     const fb = feedback[cand.refKey] || feedback[cand.id];
     if (fb?.action === 'hide') continue;

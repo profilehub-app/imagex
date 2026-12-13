@@ -43,6 +43,7 @@ export type SupportedChartsMarket = (typeof SUPPORTED_CHARTS_MARKETS)[number];
 export interface TrendingStrings {
   title: string;
   regionLabel: string;
+  regionAuto?: string;
   updatedAt: string;
   refreshing: string;
   staleBanner: string;
@@ -393,12 +394,16 @@ export function useTrendingCharts({
 
 export interface MusicChartsRegionSelectProps {
   market: string;
+  marketMode?: 'auto' | 'manual';
+  detectedMarket?: string;
   onChange: (market: string) => void;
   strings: TrendingStrings;
 }
 
 export const MusicChartsRegionSelect: React.FC<MusicChartsRegionSelectProps> = ({
   market,
+  marketMode = 'manual',
+  detectedMarket,
   onChange,
   strings,
 }) => {
@@ -406,6 +411,11 @@ export const MusicChartsRegionSelect: React.FC<MusicChartsRegionSelectProps> = (
   if (market && !options.includes(market)) {
     options.unshift(market);
   }
+  const activeAutoRegion = detectedMarket || market;
+  const selectValue = marketMode === 'auto' && strings.regionAuto ? 'AUTO' : market;
+  const autoLabel = strings.regionAuto
+    ? strings.regionAuto.replace('{region}', strings.markets[activeAutoRegion] || activeAutoRegion)
+    : null;
 
   return (
     <label className="relative inline-flex items-center">
@@ -417,10 +427,18 @@ export const MusicChartsRegionSelect: React.FC<MusicChartsRegionSelectProps> = (
       />
       <select
         aria-label={strings.regionLabel}
-        value={market}
+        value={selectValue}
         onChange={(e) => onChange(e.target.value)}
         className="music-tier1 h-9 pl-8 pr-8 rounded-full text-xs font-semibold appearance-none cursor-pointer bg-[var(--tl-surface-elevated,rgba(30,41,59,0.75))] text-[var(--tl-text-primary,#f1f5f9)] border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.16))] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tl-accent,#38bdf8)] transition-colors"
       >
+        {autoLabel && (
+          <option
+            value="AUTO"
+            className="bg-[var(--tl-surface,#0f172a)] text-[var(--tl-text-primary,#f1f5f9)]"
+          >
+            {autoLabel}
+          </option>
+        )}
         {options.map((code) => (
           <option
             key={code}

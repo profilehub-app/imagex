@@ -160,7 +160,7 @@ function buildQuery(opts?: CatalogQueryOptions, extra?: Record<string, string | 
 }
 
 function sessionTtlMs(op: string): number {
-  if (op === 'radio') return 60_000;
+  if (op === 'radio') return 300_000;
   if (op === 'search') return 120_000;
   return 300_000;
 }
@@ -250,17 +250,20 @@ async function catalogGet<T>(
       const skipCacheForArtist =
         (op === 'artist' || op === 'artist_section') &&
         (data.partial === true || Boolean(data.issues?.some((issue) => issue.retryable)));
+      const homeHasEditorialFailure =
+        op === 'home' &&
+        Boolean(data.issues?.some((issue) => issue.retryable && issue.section === 'editorial_remote'));
       if (
         skipCacheForArtist ||
-        data.issues?.some((issue) =>
-          issue.retryable && (op === 'search' || op === 'playlist' || (op === 'home' && issue.section === 'editorial_remote'))
-        )
+        homeHasEditorialFailure ||
+        data.issues?.some((issue) => issue.retryable && (op === 'search' || op === 'playlist'))
       ) {
         sessionRamCache.delete(cacheKey);
         return data;
       }
       if (data.freshness === 'fresh' && !hasCursor && !collectionPageWithCursor(op, data)) {
-        sessionRamCache.set(cacheKey, { value: data, expiresAt: Date.now() + sessionTtlMs(op) });
+        const ttl = op === 'home' && data.partial ? 60_000 : sessionTtlMs(op);
+        sessionRamCache.set(cacheKey, { value: data, expiresAt: Date.now() + ttl });
         if (opts?.allowPersistentSnapshot !== false || opts?.refresh) {
           void writeCatalogSnapshot(cacheKey, op, data, hasCursor);
         }
@@ -308,6 +311,15 @@ export function getCatalogProviders(opts?: CatalogQueryOptions): Promise<Result<
 
 export function getCatalogHome(provider: string, opts?: CatalogQueryOptions): Promise<Result<Feed>> {
   return catalogGet<Feed>('home', `/${encodeURIComponent(provider)}/home${buildQuery(opts)}`, opts);
+}
+
+export async function readCatalogHomeSnapshot(
+  provider: string,
+  opts?: CatalogQueryOptions,
+): Promise<Result<Feed> | null> {
+  if (isMusicCatalogCacheSafeModeLocked()) return null;
+  const path = `/${encodeURIComponent(provider)}/home${buildQuery({ ...opts, refresh: false })}`;
+  return readCatalogSnapshot<Result<Feed>>(`home|${path}`);
 }
 
 export function getCatalogExplore(provider: string, opts?: CatalogQueryOptions): Promise<Result<Feed>> {

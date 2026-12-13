@@ -6,11 +6,19 @@ import type { MusicQueueEntry } from '../../../../types/musicHub';
 import { useAppStore } from '../../../../store/useAppStore';
 import { MusicCoverMosaic, type MusicCoverMosaicProps } from './MusicCoverMosaic';
 
-type Props = Omit<MusicCoverMosaicProps, 'covers' | 'alt'> & { song: Song; localOnly?: boolean };
+type Props = Omit<MusicCoverMosaicProps, 'covers' | 'alt'> & {
+  song: Song;
+  localOnly?: boolean;
+  priority?: 'high' | 'auto';
+};
 
-function VisibleCover({ children, sizeClass = 'w-full aspect-square' }: React.PropsWithChildren<{ sizeClass?: string }>) {
+function VisibleCover({
+  children,
+  sizeClass = 'w-full aspect-square',
+  eager = false,
+}: React.PropsWithChildren<{ sizeClass?: string; eager?: boolean }>) {
   const ref = React.useRef<HTMLDivElement>(null);
-  const [ready, setReady] = React.useState(() => typeof IntersectionObserver === 'undefined');
+  const [ready, setReady] = React.useState(() => eager || typeof IntersectionObserver === 'undefined');
   React.useEffect(() => {
     if (ready || !ref.current) return;
     const observer = new IntersectionObserver(([entry]) => {
@@ -23,7 +31,11 @@ function VisibleCover({ children, sizeClass = 'w-full aspect-square' }: React.Pr
 }
 
 export const MusicTrackCover = React.memo(function MusicTrackCover(props: Props) {
-  return <VisibleCover sizeClass={props.sizeClass}><TrackImage {...props} /></VisibleCover>;
+  return (
+    <VisibleCover sizeClass={props.sizeClass} eager={props.priority === 'high'}>
+      <TrackImage {...props} />
+    </VisibleCover>
+  );
 });
 
 export function useTrackCover(song: Song, localOnly?: boolean) {

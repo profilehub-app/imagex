@@ -32,6 +32,7 @@ export interface MusicEntityCardProps {
   kindLabel?: string;
   radioBadgeLabel?: string;
   playLabel?: string;
+  coverPriority?: 'high' | 'auto';
   onOpen: (item: Item) => void;
   onPlay?: (item: Item) => void;
 }
@@ -45,6 +46,7 @@ export const MusicEntityCard: React.FC<MusicEntityCardProps> = ({
   kindLabel,
   radioBadgeLabel = 'RADIO',
   playLabel = 'Play',
+  coverPriority = 'auto',
   onOpen,
   onPlay,
 }) => {
@@ -118,11 +120,12 @@ export const MusicEntityCard: React.FC<MusicEntityCardProps> = ({
             </span>
           )}
           <div className={isUnavailableSong ? 'opacity-80' : undefined}>
-            {isSong(item) ? <MusicTrackCover song={item} roundedClass="rounded-xl" iconSize={28} /> : <MusicCoverMosaic
+            {isSong(item) ? <MusicTrackCover song={item} roundedClass="rounded-xl" iconSize={28} priority={coverPriority} /> : <MusicCoverMosaic
               covers={covers}
               alt={item.title}
               roundedClass={artist ? 'rounded-full' : 'rounded-xl'}
               iconSize={28}
+              priority={coverPriority}
             />}
           </div>
           {resolvedUnavailableLabel && (

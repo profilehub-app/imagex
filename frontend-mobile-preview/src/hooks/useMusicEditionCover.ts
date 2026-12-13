@@ -13,7 +13,7 @@ import {
   toIdbCoverUri,
 } from '../services/musicCoverArt';
 import { getCoverBlobRevision, subscribeCoverBlobCache } from '../services/musicCoverBlobCache';
-import { findUsableEditionCover, requestEditionCover } from '../services/musicEditionCover';
+import { findUsableEditionCover, getImmediateEditionCover, requestEditionCover } from '../services/musicEditionCover';
 import { useMusicPreferencesStore } from '../store/useMusicPreferencesStore';
 import { useMusicStore } from '../store/useMusicStore';
 import { selectIsMusicLockedForAudio, useContentSafetyStore } from '../store/useContentSafetyStore';
@@ -79,8 +79,12 @@ export function useMusicEditionCover({
     .map(getCoverBlobRevision)
     .join(':');
   const cacheVersion = useSyncExternalStore(subscribeCoverBlobCache, getCandidateRevisions, getCandidateRevisions);
-  const [result, setResult] = useState<{ identity: string; path: string } | null>(null);
-  const lastResult = useRef<typeof result>(null);
+  const [result, setResult] = useState<{ identity: string; path: string } | null>(() => {
+    if (!allowed || !targetIdentity) return null;
+    const immediate = getImmediateEditionCover(candidateUrls, allowNetwork);
+    return immediate ? { identity: targetIdentity, path: immediate } : null;
+  });
+  const lastResult = useRef<typeof result>(result);
 
   useEffect(() => {
     if (!allowed) return;
@@ -101,8 +105,15 @@ export function useMusicEditionCover({
     return () => controller.abort();
   }, [targetIdentity, allowed, candidateUrls, allowNetwork, cacheVersion, provider, editionId, recovery, locale, hydrated]);
 
-  if (!allowed || !result || result.identity !== targetIdentity) return null;
-  return allowNetwork || isIdbCoverUri(result.path) || /^(?:data:|blob:)/.test(result.path) ? result.path : null;
+  const immediate = allowed && targetIdentity && result?.identity !== targetIdentity
+    ? getImmediateEditionCover(candidateUrls, allowNetwork)
+    : null;
+  const effectiveResult = result?.identity === targetIdentity
+    ? result
+    : (immediate && targetIdentity ? { identity: targetIdentity, path: immediate } : null);
+
+  if (!allowed || !effectiveResult || effectiveResult.identity !== targetIdentity) return null;
+  return allowNetwork || isIdbCoverUri(effectiveResult.path) || /^(?:data:|blob:)/.test(effectiveResult.path) ? effectiveResult.path : null;
 }
 
 export function useMusicPlayerCover(entry: MusicQueueEntry | null, locale: 'pt-BR' | 'en-US', localOnly = false): string | null {

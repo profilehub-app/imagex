@@ -178,6 +178,7 @@ export interface MusicPreferencesState {
   onboardingDismissed: boolean;
   autoSyncImportedPlaylists: boolean;
   chartsMarket: string;
+  chartsMarketMode: 'auto' | 'manual';
 }
 
 export type MusicPlaylistEntryState = 'resolved' | 'pending_match' | 'unavailable';

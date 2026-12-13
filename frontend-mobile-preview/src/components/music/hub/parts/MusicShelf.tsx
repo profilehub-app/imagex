@@ -29,6 +29,7 @@ export interface MusicShelfProps {
   unavailableLabelFor?: (item: Item) => string | null;
   offlineIds?: ReadonlySet<string>;
   kindLabelFor?: (item: Item) => string;
+  prioritizeCovers?: boolean;
   onShowAll?: (shelfId: string, title: string) => void;
   onOpenItem: (item: Item) => void;
   onPlayItem?: (item: Item) => void;
@@ -52,6 +53,7 @@ export const MusicShelf: React.FC<MusicShelfProps> = ({
   unavailableLabelFor,
   offlineIds,
   kindLabelFor,
+  prioritizeCovers = false,
   onShowAll,
   onOpenItem,
   onPlayItem,
@@ -113,6 +115,7 @@ export const MusicShelf: React.FC<MusicShelfProps> = ({
               kindLabel={kindLabelFor?.(item)}
               radioBadgeLabel={radioBadgeLabel}
               playLabel={playLabel}
+              coverPriority={prioritizeCovers && idx < 6 ? 'high' : 'auto'}
               onOpen={onOpenItem}
               onPlay={onPlayItem}
             />

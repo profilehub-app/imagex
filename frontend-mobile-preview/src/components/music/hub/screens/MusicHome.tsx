@@ -12,24 +12,41 @@ import { pickArtworkFromCandidates, resolveReleaseCoverCandidates } from '../../
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { CalendarClock, FolderPlus, Link2, Radio, Sparkles, WifiOff, X } from 'lucide-react';
 import { isAlbum, isSong, refKey, type Item, type Shelf, type Song } from '../../../../types/musicCatalog';
-import type { ListeningEventRecord, MusicRouteState } from '../../../../types/musicHub';
+import type { ListeningEventRecord, MusicPlaylistEntryV2, MusicRouteState } from '../../../../types/musicHub';
+import type { MusicPlaylistEntry } from '../../../../types/musicLab';
 import { useAppStore } from '../../../../store/useAppStore';
 import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../../../store/useContentSafetyStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
 import { translations } from '../../../../i18n/translations';
-import { composeMusicHome, localSongFromRecording, selectMusicRediscovery, type HomeShortcutCard } from '../../../../services/musicHome';
+import { composeMusicHome, selectMusicRediscovery, type HomeShortcutCard } from '../../../../services/musicHome';
 import {
   getCatalogExplore,
   getCatalogHome,
   getCatalogRadio,
   MusicCatalogApiError,
+  readCatalogHomeSnapshot,
   searchCatalogAggregated,
 } from '../../../../services/musicCatalogApi';
 import { getOfflineSongIds } from '../../../../services/musicActions';
 import { extractDominantColors } from '../../../../services/colorExtractor';
 import { loadRecentListeningEvents } from '../../../../services/musicListeningEvents';
-import { rankMusicRecommendations, type R1Candidate } from '../../../../services/musicRecommendations';
+import {
+  buildTasteAffinity,
+  normalizeRecommendationTrackKey,
+  rankMusicRecommendations,
+  type R1Candidate,
+} from '../../../../services/musicRecommendations';
+import { prefetchSessionCoverUrls } from '../../../../services/musicCoverBlobCache';
+import {
+  isHomePersonalizedFresh,
+  isHomeRemoteFresh,
+  readHomeSessionCache,
+  writeHomePersonalizedCache,
+  writeHomePodcastCache,
+  writeHomeRemoteCache,
+} from '../../../../services/musicHomeSessionCache';
+import { resolveEffectiveMusicMarket, rotateShelfItemsDaily } from '../../../../services/musicMarket';
 import { MusicQuickAccessGrid } from '../parts/MusicQuickAccessGrid';
 import { MusicQuickPicksGrid } from '../parts/MusicQuickPicksGrid';
 import { MusicShelf } from '../parts/MusicShelf';
@@ -45,6 +62,7 @@ import {
 } from '../parts/MusicTrendingChartsControls';
 
 export interface MusicHomeProps {
+  isActive?: boolean;
   isOfflineShell?: boolean;
   onNavigate: (next: MusicRouteState) => void;
   onPlaySong: (song: Song, queue?: Song[]) => void;
@@ -55,6 +73,7 @@ export interface MusicHomeProps {
 }
 
 export const MusicHome: React.FC<MusicHomeProps> = ({
+  isActive = true,
   isOfflineShell = false,
   onNavigate,
   onPlaySong,
@@ -81,18 +100,23 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
   const presavedReleases = useMusicStore((s) => s.presavedReleases);
 
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
-  const chartsMarket = useMusicPreferencesStore((s) => s.chartsMarket || 'BR');
+  const rawChartsMarket = useMusicPreferencesStore((s) => s.chartsMarket);
+  const chartsMarketMode = useMusicPreferencesStore((s) => s.chartsMarketMode);
+  const resolvedMarket = resolveEffectiveMusicMarket(chartsMarketMode, rawChartsMarket, { appLocale: language });
   const explicitFilter = useMusicPreferencesStore((s) => s.explicitFilter);
   const onboardingGenres = useMusicPreferencesStore((s) => s.onboardingGenres);
   const onboardingDismissed = useMusicPreferencesStore((s) => s.onboardingDismissed);
   const setOnboardingGenres = useMusicPreferencesStore((s) => s.setOnboardingGenres);
   const dismissOnboarding = useMusicPreferencesStore((s) => s.dismissOnboarding);
 
+  const initialSessionSnap = readHomeSessionCache(language, resolvedMarket);
   const [contextChip, setContextChip] = useState<'all' | 'music' | 'podcasts'>('all');
-  const [remoteShelves, setRemoteShelves] = useState<Shelf[]>([]);
-  const [podcastShelves, setPodcastShelves] = useState<Shelf[]>([]);
-  const [personalizedSongs, setPersonalizedSongs] = useState<R1Candidate[]>([]);
-  const [partialRemote, setPartialRemote] = useState(false);
+  const [remoteShelves, setRemoteShelves] = useState<Shelf[]>(() => initialSessionSnap?.remoteShelves ?? []);
+  const [podcastShelves, setPodcastShelves] = useState<Shelf[]>(() => initialSessionSnap?.podcastShelves ?? []);
+  const [personalizedSongs, setPersonalizedSongs] = useState<R1Candidate[]>(
+    () => initialSessionSnap?.personalizedSongs ?? [],
+  );
+  const [partialRemote, setPartialRemote] = useState(() => initialSessionSnap?.partialRemote ?? false);
   const [homeRetry, setHomeRetry] = useState(0);
   const [homeLoading, setHomeLoading] = useState(false);
   const [hoverTintHex, setHoverTintHex] = useState<string | null>(null);
@@ -118,6 +142,16 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
   const safeModeLocked = useContentSafetyStore(selectIsMusicLockedBySafeMode);
   const offlineOnly = isOfflineShell || offlineModeManual;
 
+  const prefetchShelfCovers = useCallback((shelves: readonly Shelf[]) => {
+    const urls: Array<string | null | undefined> = [];
+    for (const shelf of shelves.slice(0, 4)) {
+      for (const item of shelf.items.slice(0, 10)) {
+        if (item.art?.path) urls.push(item.art.path);
+      }
+    }
+    prefetchSessionCoverUrls(urls, 6);
+  }, []);
+
   useEffect(() => {
     if (offlineOnly || safeModeLocked) {
       setRemoteShelves([]);
@@ -126,19 +160,45 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
       setPartialRemote(false);
       return;
     }
+    const cached = readHomeSessionCache(language, resolvedMarket);
+    if (cached && cached.remoteShelves.length > 0) {
+      setRemoteShelves(cached.remoteShelves);
+      setPartialRemote(cached.partialRemote);
+      if (cached.podcastShelves.length > 0) setPodcastShelves(cached.podcastShelves);
+      if (cached.personalizedSongs.length > 0) setPersonalizedSongs(cached.personalizedSongs);
+      if (homeRetry === 0 && isHomeRemoteFresh(cached)) {
+        return;
+      }
+    }
+    if (!isActive && homeRetry === 0) return;
+
     const ctrl = new AbortController();
     setHomeLoading(true);
     void (async () => {
+      if (!cached?.remoteShelves.length && homeRetry === 0) {
+        const idbSnap = await readCatalogHomeSnapshot('youtube_music', {
+          locale: language,
+          market: resolvedMarket,
+        }).catch(() => null);
+        if (!ctrl.signal.aborted && idbSnap?.data?.items?.length) {
+          setRemoteShelves(idbSnap.data.items);
+          prefetchShelfCovers(idbSnap.data.items);
+        }
+      }
       try {
         const res = await getCatalogHome('youtube_music', {
           locale: language,
-          market: chartsMarket,
+          market: resolvedMarket,
           signal: ctrl.signal,
           bypassCache: homeRetry > 0,
         });
         if (ctrl.signal.aborted) return;
-        setRemoteShelves(res.data.items || []);
-        setPartialRemote(res.issues.some((issue) => issue.section === 'editorial_remote' && issue.retryable));
+        const items = res.data.items || [];
+        const isPartial = res.issues.some((issue) => issue.section === 'editorial_remote' && issue.retryable);
+        setRemoteShelves(items);
+        setPartialRemote(isPartial);
+        writeHomeRemoteCache(language, resolvedMarket, items, isPartial);
+        prefetchShelfCovers(items);
       } catch (err) {
         if (ctrl.signal.aborted) return;
         if (err instanceof MusicCatalogApiError && err.isSafeModeBlocked) {
@@ -153,7 +213,16 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
       }
     })();
     return () => ctrl.abort();
-  }, [homeRetry, language, chartsMarket, offlineOnly, safeModeLocked, onLanAuthRequired]);
+  }, [
+    homeRetry,
+    isActive,
+    language,
+    resolvedMarket,
+    offlineOnly,
+    safeModeLocked,
+    onLanAuthRequired,
+    prefetchShelfCovers,
+  ]);
 
   // Live Podcast Discovery shelves when user picks the Podcasts chip on Home
   useEffect(() => {
@@ -163,94 +232,258 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
       try {
         const res = await getCatalogExplore('podcast_rss', {
           locale: language,
-          market: language === 'pt-BR' ? 'BR' : 'US',
+          market: resolvedMarket,
           signal: ctrl.signal,
         });
-        setPodcastShelves(res.data.items || []);
+        const items = res.data.items || [];
+        setPodcastShelves(items);
+        writeHomePodcastCache(language, resolvedMarket, items);
       } catch {
         // Ignore transient podcast discovery failures
       }
     })();
     return () => ctrl.abort();
-  }, [contextChip, language, offlineOnly, safeModeLocked, podcastShelves.length]);
+  }, [contextChip, language, resolvedMarket, offlineOnly, safeModeLocked, podcastShelves.length]);
 
-  const { ytSeedId, seedTitle, seedArtist } = useMemo(() => {
-    const recentLike = Object.values(likedTracks).reduce<(typeof likedTracks)[string] | undefined>(
-      (latest, like) => !latest || like.liked_at > latest.liked_at ? like : latest,
-      undefined,
-    );
-    const recentSong = listeningHistory.find((entry) => entry.kind === 'song');
-    const likedSource = recentLike && recordings[recentLike.recording_id]?.source_ref;
-    const historyId = recentSong?.ref?.provider === 'youtube_music' ? recentSong.ref.id : '';
-    const likedId = likedSource?.provider === 'youtube' ? likedSource.external_id ?? '' : '';
-    const ytSeedId = [likedId, historyId].find((id) => /^[A-Za-z0-9_-]{11}$/.test(id)) ?? '';
-    return {
-      ytSeedId,
-      seedTitle: (ytSeedId && ytSeedId === likedId ? recentLike?.snapshot_title : recentSong?.title) ?? '',
-      seedArtist: recentLike?.snapshot_artist || recentSong?.artist_display || '',
+  const { knownTrackIds, knownTrackFingerprints } = useMemo(() => {
+    const ids = new Set<string>();
+    const fingerprints = new Set<string>();
+    const addFingerprint = (title?: string | null, artist?: string | null) => {
+      const fp = normalizeRecommendationTrackKey(title || '', artist || '');
+      if (fp) fingerprints.add(fp);
     };
-  }, [likedTracks, recordings, listeningHistory]);
+
+    for (const entry of listeningHistory) {
+      if (entry.kind !== 'song') continue;
+      if (entry.entity_key) ids.add(entry.entity_key);
+      if (entry.recording_id) ids.add(entry.recording_id);
+      if (entry.ref) {
+        ids.add(entry.ref.id);
+        ids.add(refKey(entry.ref));
+      }
+      addFingerprint(entry.title, entry.artist_display.split(',')[0]);
+    }
+    for (const like of Object.values(likedTracks)) {
+      ids.add(like.recording_id);
+      const rec = recordings[like.recording_id];
+      if (rec) {
+        addFingerprint(rec.title, rec.track_artists[0]);
+      }
+      addFingerprint(like.snapshot_title, like.snapshot_artist);
+    }
+    for (const rec of Object.values(recordings)) {
+      ids.add(rec.recording_id);
+      const extId = rec.source_ref?.external_id;
+      if (extId) {
+        ids.add(extId);
+        ids.add(refKey({ provider: 'youtube_music', kind: 'song', id: extId }));
+      }
+      addFingerprint(rec.title, rec.track_artists[0]);
+    }
+    for (const off of Object.values(offlineIndex)) {
+      ids.add(off.recording_id);
+      if (off.audio_source?.id) {
+        ids.add(off.audio_source.id);
+        ids.add(refKey({ provider: off.audio_source.provider, kind: 'song', id: off.audio_source.id }));
+      }
+    }
+    for (const pl of playlists) {
+      for (const rawEntry of pl.entries) {
+        const entry = rawEntry as MusicPlaylistEntry & Partial<MusicPlaylistEntryV2>;
+        if (entry.recording_id) ids.add(entry.recording_id);
+        if (entry.ref) {
+          ids.add(entry.ref.id);
+          ids.add(refKey(entry.ref));
+        }
+        addFingerprint(entry.snapshot_title, entry.snapshot_artist);
+      }
+    }
+    for (const alias of Object.values(entityAliases)) {
+      if (ids.has(alias.local_id) || ids.has(alias.ref_key)) {
+        ids.add(alias.local_id);
+        ids.add(alias.ref_key);
+      }
+    }
+    return { knownTrackIds: ids, knownTrackFingerprints: fingerprints };
+  }, [listeningHistory, likedTracks, recordings, offlineIndex, playlists, entityAliases]);
+
+  const { discoverySeeds, seedTitle, seedArtist, topArtists } = useMemo(() => {
+    const seeds: Array<{ id: string; title: string; artist: string }> = [];
+    const seenSeedIds = new Set<string>();
+    const seenArtists = new Set<string>();
+    const pushSeed = (id: string, title: string, artist: string) => {
+      if (!/^[A-Za-z0-9_-]{11}$/.test(id) || seenSeedIds.has(id)) return;
+      const normArt = artist.trim().toLowerCase();
+      if (normArt && seenArtists.has(normArt) && seeds.length > 0) return;
+      seenSeedIds.add(id);
+      if (normArt) seenArtists.add(normArt);
+      seeds.push({ id, title, artist });
+    };
+
+    const sortedLikes = Object.values(likedTracks).sort((a, b) => b.liked_at - a.liked_at);
+    for (const like of sortedLikes) {
+      const rec = recordings[like.recording_id];
+      const src = rec?.source_ref;
+      if (src?.provider === 'youtube' && src.external_id) {
+        pushSeed(
+          src.external_id,
+          like.snapshot_title || rec?.title || '',
+          like.snapshot_artist || rec?.track_artists[0] || '',
+        );
+      }
+      if (seeds.length >= 2) break;
+    }
+
+    for (const entry of listeningHistory) {
+      if (entry.kind !== 'song') continue;
+      if (entry.ref?.provider === 'youtube_music') {
+        pushSeed(entry.ref.id, entry.title, entry.artist_display);
+      }
+      if (seeds.length >= 3) break;
+    }
+
+    const aff = buildTasteAffinity(listeningEvents, Date.now(), onboardingGenres);
+    const rankedArtists = Array.from(aff.artistAffinity.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([k]) => aff.topArtistDisplay.get(k) || k)
+      .filter(Boolean);
+
+    const primary = seeds[0];
+    return {
+      discoverySeeds: seeds,
+      seedTitle: primary?.title ?? '',
+      seedArtist: primary?.artist || rankedArtists[0] || '',
+      topArtists: rankedArtists,
+    };
+  }, [likedTracks, recordings, listeningHistory, listeningEvents, onboardingGenres]);
   const seedGenres = onboardingGenres.slice(0, 2).join(' ');
+  const personalizedKey = useMemo(
+    () =>
+      [
+        language,
+        resolvedMarket,
+        ...discoverySeeds.map((s) => s.id),
+        seedArtist,
+        ...topArtists.slice(0, 2),
+        seedGenres,
+      ].join('|'),
+    [language, resolvedMarket, discoverySeeds, seedArtist, topArtists, seedGenres],
+  );
 
   useEffect(() => {
     if (offlineOnly || safeModeLocked) {
       setPersonalizedSongs([]);
       return;
     }
+    const cached = readHomeSessionCache(language, resolvedMarket);
+    if (isHomePersonalizedFresh(cached, personalizedKey)) {
+      if (cached && cached.personalizedSongs.length > 0) {
+        setPersonalizedSongs(cached.personalizedSongs);
+      }
+      return;
+    }
+    if (!isActive) return;
+
     const ctrl = new AbortController();
     void (async () => {
       try {
         const collected: R1Candidate[] = [];
-        const addSongs = (songs: Song[], seedLabel?: string) => {
-          songs.forEach((song, index) => collected.push({
-            id: song.ref.id,
-            refKey: refKey(song.ref),
-            kind: 'song',
-            song,
-            artistNames: song.artists.map((artist) => artist.name),
-            genres: [],
-            releaseId: song.album ? refKey(song.album) : null,
-            explicit: song.explicit,
-            ...(seedLabel ? {
-              seedLabel,
-              seedProximityRank: index,
-              seedProximityTotal: songs.length,
-            } : {
-              editorialRankIndex: index,
-              editorialTotal: songs.length,
-              fromCatalogSearch: true,
-            }),
-          }));
+        const seenCollected = new Set<string>();
+        const isAlreadyKnown = (song: Song): boolean => {
+          const rk = refKey(song.ref);
+          const fp = normalizeRecommendationTrackKey(song.title, song.artists[0]?.name || '');
+          return (
+            knownTrackIds.has(song.ref.id) ||
+            knownTrackIds.has(rk) ||
+            (Boolean(fp) && knownTrackFingerprints.has(fp))
+          );
         };
-        if (ytSeedId) {
-          const radio = await getCatalogRadio('youtube_music', ytSeedId, {
-            locale: language,
-            market: language === 'pt-BR' ? 'BR' : 'US',
-            signal: ctrl.signal,
-          }).catch(() => null);
-          if (radio?.data?.items?.length) {
-            addSongs(radio.data.items.filter((song) => isSong(song) && song.ref.id !== ytSeedId), seedTitle || undefined);
+        const addSongs = (songs: Song[], seedLabel?: string) => {
+          songs.forEach((song, index) => {
+            const rk = refKey(song.ref);
+            if (seenCollected.has(rk) || isAlreadyKnown(song)) return;
+            seenCollected.add(rk);
+            collected.push({
+              id: song.ref.id,
+              refKey: rk,
+              kind: 'song',
+              song,
+              artistNames: song.artists.map((artist) => artist.name),
+              genres: [],
+              releaseId: song.album ? refKey(song.album) : null,
+              explicit: song.explicit,
+              ...(seedLabel ? {
+                seedLabel,
+                seedProximityRank: index,
+                seedProximityTotal: songs.length,
+              } : {
+                editorialRankIndex: index,
+                editorialTotal: songs.length,
+                fromCatalogSearch: true,
+              }),
+            });
+          });
+        };
+
+        if (discoverySeeds.length > 0) {
+          const radioResults = await Promise.all(
+            discoverySeeds.map((seed) =>
+              getCatalogRadio('youtube_music', seed.id, {
+                locale: language,
+                market: resolvedMarket,
+                signal: ctrl.signal,
+              })
+                .then((radio) => ({ seed, items: radio?.data?.items || [] }))
+                .catch(() => null),
+            ),
+          );
+          for (const entry of radioResults) {
+            if (!entry) continue;
+            const filtered = entry.items.filter(
+              (song) => isSong(song) && song.ref.id !== entry.seed.id,
+            );
+            addSongs(filtered, entry.seed.title || undefined);
           }
         }
-        if (collected.length < 12) {
-          const queries = [...new Set([seedArtist, seedGenres].filter(Boolean))];
+
+        if (collected.length < 15) {
+          const queries = [...new Set([seedArtist, ...topArtists, seedGenres].filter(Boolean))].slice(0, 2);
           const results = await Promise.all(queries.map(async (q) => {
             const sr = await searchCatalogAggregated(q, 'songs', {
               locale: language,
-              market: language === 'pt-BR' ? 'BR' : 'US',
+              market: resolvedMarket,
               signal: ctrl.signal,
             }).catch(() => null);
-            return (sr?.data?.items || []).filter(isSong).slice(0, 10);
+            return (sr?.data?.items || []).filter(isSong).slice(0, 12);
           }));
           for (const songs of results) addSongs(songs);
         }
-        if (!ctrl.signal.aborted) setPersonalizedSongs(collected);
+
+        if (!ctrl.signal.aborted) {
+          setPersonalizedSongs(collected);
+          writeHomePersonalizedCache(language, resolvedMarket, personalizedKey, collected);
+          prefetchSessionCoverUrls(collected.slice(0, 12).map((c) => c.song.art?.path), 6);
+        }
       } catch {
         // Keep local + remote home fallback
       }
     })();
     return () => ctrl.abort();
-  }, [ytSeedId, seedTitle, seedArtist, seedGenres, language, offlineOnly, safeModeLocked]);
+  }, [
+    discoverySeeds,
+    seedArtist,
+    topArtists,
+    seedGenres,
+    personalizedKey,
+    language,
+    resolvedMarket,
+    isActive,
+    offlineOnly,
+    safeModeLocked,
+    knownTrackIds,
+    knownTrackFingerprints,
+  ]);
 
   const composed = useMemo(
     () =>
@@ -267,36 +500,46 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
         remoteShelves: offlineOnly
           ? []
           : remoteShelves.map((shelf) => {
-              if (shelf.id !== 'local_releases') return shelf;
+              if (shelf.id === 'local_releases') {
+                return {
+                  ...shelf,
+                  items: shelf.items.map((item) => {
+                    if (item.art?.path) return item;
+                    const rel = releases[item.ref.id];
+                    const savedRec =
+                      savedAlbums[`${item.ref.provider}:${item.ref.id}`] ||
+                      savedAlbums[`device:${item.ref.id}`];
+                    const cands: Array<string | null | undefined> = [];
+                    if (rel) {
+                      cands.push(
+                        ...resolveReleaseCoverCandidates(rel, {
+                          savedAlbums,
+                          recordings,
+                          offlineIndex,
+                          listeningHistory,
+                        }),
+                      );
+                    }
+                    if (savedRec?.cover_blob_key) cands.push(`idb-cover:${savedRec.cover_blob_key}`);
+                    if (savedRec?.art?.path) cands.push(savedRec.art.path);
+                    const fallbackArt = pickArtworkFromCandidates(cands.filter((c): c is string => Boolean(c)), rel?.cover_art ?? undefined);
+                    return fallbackArt ? { ...item, art: fallbackArt } : item;
+                  }),
+                };
+              }
+              const isRankedCharts =
+                isRedundantTrendingShelf(shelf) ||
+                shelf.items.some((item) => isSong(item) && typeof item.chart_rank === 'number' && item.chart_rank > 0);
+              if (shelf.id.startsWith('local_') || isRankedCharts) return shelf;
               return {
                 ...shelf,
-                items: shelf.items.map((item) => {
-                  if (item.art?.path) return item;
-                  const rel = releases[item.ref.id];
-                  const savedRec =
-                    savedAlbums[`${item.ref.provider}:${item.ref.id}`] ||
-                    savedAlbums[`device:${item.ref.id}`];
-                  const cands: Array<string | null | undefined> = [];
-                  if (rel) {
-                    cands.push(
-                      ...resolveReleaseCoverCandidates(rel, {
-                        savedAlbums,
-                        recordings,
-                        offlineIndex,
-                        listeningHistory,
-                      }),
-                    );
-                  }
-                  if (savedRec?.cover_blob_key) cands.push(`idb-cover:${savedRec.cover_blob_key}`);
-                  if (savedRec?.art?.path) cands.push(savedRec.art.path);
-                  const fallbackArt = pickArtworkFromCandidates(cands.filter((c): c is string => Boolean(c)), rel?.cover_art ?? undefined);
-                  return fallbackArt ? { ...item, art: fallbackArt } : item;
-                }),
+                items: rotateShelfItemsDaily(shelf.items, `${resolvedMarket}:${shelf.id}`),
               };
             }),
       }),
     [
       language,
+      resolvedMarket,
       listeningHistory,
       recordings,
       releases,
@@ -372,24 +615,10 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
   }), [listeningHistory, likedTracks, recordings, releases, offlineIndex, recommendationFeedback, offlineOnly, explicitSongRefs]);
 
   const r1Recommendations = useMemo(() => {
+    if (offlineOnly) return [];
     const candidates: R1Candidate[] = [];
     const seenRefs = new Set<string>();
-    const listenedIds = new Set<string>();
-    for (const entry of listeningHistory) {
-      if (entry.kind !== 'song') continue;
-      listenedIds.add(entry.entity_key);
-      if (entry.recording_id) listenedIds.add(entry.recording_id);
-      if (entry.ref) listenedIds.add(refKey(entry.ref));
-    }
-    for (const like of Object.values(likedTracks)) listenedIds.add(like.recording_id);
-
-    const releasesByRecording = new Map<string, (typeof releases)[string]>();
-    for (const release of Object.values(releases)) {
-      for (const track of release.tracks) {
-        if (!releasesByRecording.has(track.recording_id)) releasesByRecording.set(track.recording_id, release);
-      }
-    }
-
+    const listenedIds = new Set<string>(knownTrackIds);
     const rankedFeedback = { ...recommendationFeedback };
     const alternateRefs = new Map<string, string>();
     for (const recording of Object.values(recordings)) {
@@ -415,58 +644,39 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
       candidates.push(candidate);
     };
 
-    if (!offlineOnly) {
-      // The Home and radio feed supply actual editorial candidates. Search results
-      // are used as candidates without treating the search terms as track metadata.
-      for (const candidate of personalizedSongs) addCandidate(candidate);
-      for (const shelf of remoteShelves) {
-        const songs = shelf.items.filter(isSong);
-        songs.forEach((song, index) => addCandidate({
-          id: song.ref.id,
-          refKey: refKey(song.ref),
-          kind: 'song',
-          song,
-          artistNames: song.artists.map((artist) => artist.name),
-          genres: [],
-          releaseId: song.album ? refKey(song.album) : null,
-          explicit: song.explicit,
-          editorialRankIndex: index,
-          editorialTotal: songs.length,
-        }));
-      }
-    }
-
-    for (const recording of Object.values(recordings)) {
-      const offline = offlineIndex[recording.recording_id];
-      if (offlineOnly && !offline) continue;
-      const release = (offline?.release_id ? releases[offline.release_id] : undefined)
-        ?? releasesByRecording.get(recording.recording_id);
-      const song = localSongFromRecording(recording, release, offline, { savedAlbums, listeningHistory });
-      if (!offline && !recording.track_id && song.ref.provider === 'device') continue;
-      addCandidate({
+    // Online "Made For You" strictly excludes already-known local/listened/liked/playlist tracks.
+    for (const candidate of personalizedSongs) addCandidate(candidate);
+    for (const shelf of remoteShelves) {
+      const songs = shelf.items.filter(isSong);
+      songs.forEach((song, index) => addCandidate({
         id: song.ref.id,
         refKey: refKey(song.ref),
         kind: 'song',
         song,
-        artistNames: recording.track_artists,
+        artistNames: song.artists.map((artist) => artist.name),
         genres: [],
         releaseId: song.album ? refKey(song.album) : null,
         explicit: song.explicit,
-        fromLibrary: true,
-      });
+        editorialRankIndex: index,
+        editorialTotal: songs.length,
+      }));
     }
 
     return rankMusicRecommendations(candidates, {
       events: listeningEvents,
       listenedEntityIds: listenedIds,
+      knownTrackIds,
+      knownTrackFingerprints,
+      excludeKnownTracks: true,
       feedback: rankedFeedback,
       explicitFilter,
       onboardingGenres,
       limit: 12,
     });
   }, [
-    recordings, releases, likedTracks, offlineIndex, savedAlbums, entityAliases, offlineOnly, personalizedSongs,
-    remoteShelves, listeningEvents, listeningHistory, recommendationFeedback, explicitFilter, explicitSongRefs, onboardingGenres,
+    recordings, entityAliases, offlineOnly, personalizedSongs, remoteShelves, listeningEvents,
+    recommendationFeedback, explicitFilter, explicitSongRefs, onboardingGenres,
+    knownTrackIds, knownTrackFingerprints,
   ]);
 
   const stationSongs = useMemo(() => r1Recommendations.map(({ candidate }) => candidate.song), [r1Recommendations]);
@@ -857,7 +1067,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
 
       {/* Composed Shelves */}
       <div className="relative z-10 space-y-6">
-        {visibleShelves.map((shelf) => {
+        {visibleShelves.map((shelf, shelfIdx) => {
           const hasChartRanks = shelf.items.some(
             (item) => isSong(item) && typeof item.chart_rank === 'number' && item.chart_rank > 0,
           );
@@ -878,6 +1088,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
               unavailableLabelFor={(item) => getUnavailableLabelForChartItem(item, dt.trending)}
               offlineIds={offlineIds}
               kindLabelFor={kindLabelFor}
+              prioritizeCovers={shelfIdx < 2}
               onShowAll={(shelfId) => {
                 if (isTrendingShelf) {
                   onNavigate({

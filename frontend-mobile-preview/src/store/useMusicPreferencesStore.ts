@@ -8,6 +8,7 @@ import { create } from 'zustand';
 import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware';
 import type { CustomEqPreset, MusicPreferencesState } from '../types/musicHub';
 import type { QualityProfile } from '../types/musicLab';
+import { detectDefaultMusicMarket, resolveEffectiveMusicMarket } from '../services/musicMarket';
 
 export const MUSIC_PREFERENCES_STORAGE_KEY = 'imagex_music_preferences_v1';
 
@@ -50,7 +51,8 @@ export const DEFAULT_MUSIC_PREFERENCES: MusicPreferencesState = {
   onboardingGenres: [],
   onboardingDismissed: false,
   autoSyncImportedPlaylists: true,
-  chartsMarket: 'BR',
+  chartsMarket: detectDefaultMusicMarket(),
+  chartsMarketMode: 'auto',
 };
 
 const safeLocalStorage: StateStorage = {
@@ -115,6 +117,7 @@ export interface MusicPreferencesStore extends MusicPreferencesState {
   dismissOnboarding: () => void;
   setAutoSyncImportedPlaylists: (enabled: boolean) => void;
   setChartsMarket: (market: string) => void;
+  setChartsMarketMode: (mode: 'auto' | 'manual') => void;
 }
 
 function clamp(n: number, lo: number, hi: number): number {
@@ -123,7 +126,8 @@ function clamp(n: number, lo: number, hi: number): number {
 
 export function normalizeChartsMarket(raw: string): string {
   const cleaned = (raw || '').trim().toUpperCase();
-  return /^[A-Z]{2}$/.test(cleaned) ? cleaned : 'BR';
+  if (cleaned === 'AUTO') return detectDefaultMusicMarket();
+  return /^[A-Z]{2}$/.test(cleaned) ? cleaned : detectDefaultMusicMarket();
 }
 
 export const useMusicPreferencesStore = create<MusicPreferencesStore>()(
@@ -238,12 +242,44 @@ export const useMusicPreferencesStore = create<MusicPreferencesStore>()(
       setOnboardingGenres: (genres) => set({ onboardingGenres: genres.slice(0, 12) }),
       dismissOnboarding: () => set({ onboardingDismissed: true }),
       setAutoSyncImportedPlaylists: (autoSyncImportedPlaylists) => set({ autoSyncImportedPlaylists }),
-      setChartsMarket: (market) => set({ chartsMarket: normalizeChartsMarket(market) }),
+      setChartsMarket: (market) => {
+        const cleaned = (market || '').trim().toUpperCase();
+        if (cleaned === 'AUTO') {
+          set({ chartsMarketMode: 'auto', chartsMarket: detectDefaultMusicMarket() });
+          return;
+        }
+        set({ chartsMarketMode: 'manual', chartsMarket: normalizeChartsMarket(cleaned) });
+      },
+      setChartsMarketMode: (mode) =>
+        set((s) => ({
+          chartsMarketMode: mode,
+          chartsMarket:
+            mode === 'auto'
+              ? detectDefaultMusicMarket()
+              : normalizeChartsMarket(s.chartsMarket),
+        })),
     }),
     {
       name: MUSIC_PREFERENCES_STORAGE_KEY,
       storage: createJSONStorage(() => safeLocalStorage),
-      version: 1,
+      version: 2,
+      migrate: (persistedState: unknown, version: number) => {
+        const state = (persistedState && typeof persistedState === 'object'
+          ? { ...(persistedState as Record<string, unknown>) }
+          : {}) as Partial<MusicPreferencesState>;
+        if (version < 2) {
+          const prevMarket = typeof state.chartsMarket === 'string' ? state.chartsMarket.trim().toUpperCase() : '';
+          // v1 defaulted everyone to 'BR'; keep non-BR manual picks, auto-detect for 'BR'/missing
+          if (prevMarket && prevMarket !== 'BR' && /^[A-Z]{2}$/.test(prevMarket)) {
+            state.chartsMarketMode = 'manual';
+            state.chartsMarket = prevMarket;
+          } else {
+            state.chartsMarketMode = 'auto';
+            state.chartsMarket = detectDefaultMusicMarket();
+          }
+        }
+        return state as MusicPreferencesState;
+      },
       partialize: (state): MusicPreferencesState => ({
         preferredQuality: state.preferredQuality,
         wifiOnlyDownloads: state.wifiOnlyDownloads,
@@ -273,7 +309,8 @@ export const useMusicPreferencesStore = create<MusicPreferencesStore>()(
         onboardingGenres: state.onboardingGenres,
         onboardingDismissed: state.onboardingDismissed,
         autoSyncImportedPlaylists: state.autoSyncImportedPlaylists,
-        chartsMarket: normalizeChartsMarket(state.chartsMarket),
+        chartsMarket: resolveEffectiveMusicMarket(state.chartsMarketMode, state.chartsMarket),
+        chartsMarketMode: state.chartsMarketMode === 'manual' ? 'manual' : 'auto',
       }),
     },
   ),

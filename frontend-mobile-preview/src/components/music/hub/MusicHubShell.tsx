@@ -23,6 +23,7 @@ import type { MusicRecording } from '../../../types/musicLab';
 import { playMusicUiSound } from './parts/musicLivingMotion';
 import {
   getSavedMusicScrollPosition,
+  musicRouteKey,
   navigateMusicRoute,
   parseMusicHash,
   sanitizeColdMusicRoute,
@@ -149,6 +150,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const isOfflineShell = !onOpenMobileMenu;
   const shellRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
+  const homeKeepAliveRef = useRef<HTMLDivElement | null>(null);
   const openedSongs = useRef(new Map<string, Song>());
   const openedHomeCollections = useRef(new Map<string, Shelf>());
   useEffect(() => registerMusicSafetyCleanup(() => {
@@ -211,6 +213,8 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     }
     return sanitized.route;
   });
+  const activeRouteRef = useRef<MusicRouteState>(route);
+  activeRouteRef.current = route;
 
   const [searchQuery, setSearchQuery] = useState<string>(route.q || '');
   const atmosphericRoute = `${route.screen}:${route.scope}:${route.provider}:${route.id}`;
@@ -323,6 +327,10 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
       if (parsed.sanitized || sanitized.changed) {
         navigateMusicRoute(sanitized.route, { replace: true });
       }
+      const prevRoute = activeRouteRef.current;
+      if (canvasRef.current && musicRouteKey(prevRoute) !== musicRouteKey(sanitized.route)) {
+        saveMusicScrollPosition(prevRoute, canvasRef.current.scrollTop);
+      }
       setRoute(sanitized.route);
       if (sanitized.route.q !== undefined) setSearchQuery(sanitized.route.q);
     };
@@ -336,15 +344,24 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     };
   }, []);
 
-  // Restore scroll position when route changes
-  useEffect(() => {
+  // Restore scroll position synchronously before paint when route changes
+  useLayoutEffect(() => {
     const el = canvasRef.current;
     if (!el) return;
     const saved = getSavedMusicScrollPosition(route);
-    requestAnimationFrame(() => {
-      el.scrollTop = saved;
+    el.scrollTop = saved;
+    const raf = requestAnimationFrame(() => {
+      if (canvasRef.current) canvasRef.current.scrollTop = saved;
     });
+    return () => cancelAnimationFrame(raf);
   }, [route]);
+
+  // Keep hidden Home non-interactive while preserving its mounted DOM & decoded images
+  useEffect(() => {
+    const el = homeKeepAliveRef.current as (HTMLDivElement & { inert?: boolean }) | null;
+    if (!el) return;
+    el.inert = route.screen !== 'home';
+  }, [route.screen, safeModeLocked]);
 
   const handleNavigate = useCallback(
     (next: MusicRouteState, opts?: { replace?: boolean }) => {
@@ -727,17 +744,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const renderScreen = () => {
     switch (route.screen) {
       case 'home':
-        return (
-          <MusicHome
-            isOfflineShell={isOfflineShell}
-            onNavigate={handleNavigate}
-            onOpenSong={handleOpenSong}
-            onOpenHomeCollection={handleOpenHomeCollection}
-            onPlaySong={(s, q) => void handlePlaySong(s, q)}
-            onOpenSongMenu={openSongMenu}
-            onLanAuthRequired={handleLanAuthRequired}
-          />
-        );
+        return null;
       case 'explore':
         return (
           <MusicExplore
@@ -1090,9 +1097,30 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
                 </header>
               </div>
             )}
-            <div key={route.screen} className="music-hub-canvas-content music-screen-enter max-w-[1440px] mx-auto w-full">
-              {renderScreen()}
+            <div
+              ref={homeKeepAliveRef}
+              hidden={route.screen !== 'home'}
+              aria-hidden={route.screen !== 'home' || undefined}
+              className={`music-hub-canvas-content max-w-[1440px] mx-auto w-full ${
+                route.screen === 'home' ? 'music-screen-enter' : 'hidden'
+              }`}
+            >
+              <MusicHome
+                isActive={route.screen === 'home'}
+                isOfflineShell={isOfflineShell}
+                onNavigate={handleNavigate}
+                onOpenSong={handleOpenSong}
+                onOpenHomeCollection={handleOpenHomeCollection}
+                onPlaySong={(s, q) => void handlePlaySong(s, q)}
+                onOpenSongMenu={openSongMenu}
+                onLanAuthRequired={handleLanAuthRequired}
+              />
             </div>
+            {route.screen !== 'home' && (
+              <div key={route.screen} className="music-hub-canvas-content music-screen-enter max-w-[1440px] mx-auto w-full">
+                {renderScreen()}
+              </div>
+            )}
           </div>
         </div>
 

@@ -63,6 +63,7 @@ export const MusicQuickAccessGrid: React.FC<MusicQuickAccessGridProps> = ({
                   sizeClass="w-full h-full"
                   roundedClass="rounded-none"
                   iconSize={18}
+                  priority="high"
                 />
               </div>
             )}

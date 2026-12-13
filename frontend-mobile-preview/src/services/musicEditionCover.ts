@@ -13,7 +13,15 @@ import {
   sameCoverEdition,
   toIdbCoverUri,
 } from './musicCoverArt';
-import { getCoverBlobRevision, notifyCoverBlobSaved, resolveCoverUri } from './musicCoverBlobCache';
+import {
+  getCachedResolvedCoverUrl,
+  getCachedSessionCoverUrl,
+  getCoverBlobRevision,
+  isCacheableMusicCoverUrl,
+  notifyCoverBlobSaved,
+  resolveCoverUri,
+  resolveSessionCoverUrl,
+} from './musicCoverBlobCache';
 import { getCoverBlob, putRecoveredCoverBlob } from './musicOfflineDb';
 import { getMusicSafetyGeneration, registerMusicSafetyCleanup } from './musicSafetyCleanup';
 
@@ -88,8 +96,22 @@ function probeImage(path: string, revision = 0): Promise<boolean> {
   const previous = probes.get(key);
   if (previous && previous.until > Date.now()) return previous.result;
   const deadline = withDeadline(PROBE_TIMEOUT_MS);
+  const resolveAndDecode = async (): Promise<HTMLImageElement | null> => {
+    if (typeof isCacheableMusicCoverUrl === 'function' && isCacheableMusicCoverUrl(path)) {
+      const blobUrl = typeof resolveSessionCoverUrl === 'function'
+        ? await resolveSessionCoverUrl(path)
+        : null;
+      if (blobUrl) {
+        return decodeImage(blobUrl, deadline.signal);
+      }
+      if (typeof resolveSessionCoverUrl === 'function') {
+        return null;
+      }
+    }
+    return decodeImage(path, deadline.signal);
+  };
   const probe = {
-    result: decodeImage(path, deadline.signal)
+    result: resolveAndDecode()
       .then((image) => {
         probe.until = Date.now() + (image ? MISSING_MS : deadline.signal.aborted ? 0 : RETRY_MS);
         return Boolean(image && (!IMPORTED_ART.test(path) ||
@@ -100,6 +122,29 @@ function probeImage(path: string, revision = 0): Promise<boolean> {
   };
   remember(probes, key, probe);
   return probe.result;
+}
+
+/** Synchronous RAM-hit lookup so mounted covers paint on frame 1 without waiting for async effects. */
+export function getImmediateEditionCover(candidates: readonly string[], online: boolean): string | null {
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (isIdbCoverUri(candidate)) {
+      if (typeof getCachedResolvedCoverUrl === 'function' && getCachedResolvedCoverUrl(candidate)) {
+        return candidate;
+      }
+    } else if (EMBEDDED_IMAGE.test(candidate)) {
+      return candidate;
+    }
+  }
+  if (!permitsOnline(online)) return null;
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const path = localCoverReadUrl(candidate) ?? candidate;
+    if (typeof getCachedSessionCoverUrl === 'function' && getCachedSessionCoverUrl(path)) {
+      return path;
+    }
+  }
+  return null;
 }
 
 function permitsOnline(requested: boolean): boolean {

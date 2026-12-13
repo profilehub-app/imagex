@@ -411,6 +411,8 @@ def create_music_router(
                     allowed.add(f"https://{netloc}".rstrip("/"))
         return allowed
 
+    _catalog_engine_ref: list[MusicCatalogEngine] = []
+
     def _check_network_and_origin(request: Request, *, require_lan_auth: bool = True) -> None:
         if not request.client:
             raise HTTPException(404)
@@ -438,6 +440,8 @@ def create_music_router(
         ):
             raise HTTPException(403, "local_origin_required")
         if safe_mode_enabled():
+            if _catalog_engine_ref:
+                _catalog_engine_ref[0].invalidate_for_safe_mode()
             raise HTTPException(403, "music_unclassified_in_safe_mode", headers=_HEADERS)
 
     def _owner_scope_for_request(request: Request, media_device: str = "") -> str:
@@ -1731,6 +1735,7 @@ def create_music_router(
         )
         active_registry.register(PodcastRssCatalogProvider(library))
     catalog_engine = MusicCatalogEngine(active_registry, safe_mode_check=safe_mode_enabled)
+    _catalog_engine_ref.append(catalog_engine)
     router_deps = MusicRouterDeps(
         data=data,
         ffprobe=ffprobe,

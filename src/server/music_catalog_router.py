@@ -599,7 +599,10 @@ def create_music_catalog_router(deps: MusicRouterDeps) -> APIRouter:
             fetcher = getattr(prov, "fetch_editorial_art", None)
             if fetcher is None:
                 raise HTTPException(404, "catalog_not_found", headers=_HEADERS)
-            img_bytes, mime = await fetcher(aid)
+            try:
+                img_bytes, mime = await fetcher(aid, safety_generation=deps.engine.cache.safety_generation)
+            except TypeError:
+                img_bytes, mime = await fetcher(aid)
         except CatalogError as exc:
             _raise_catalog_http(exc)
         deps.guard(request)

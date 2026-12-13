@@ -42,9 +42,11 @@ import {
   setDesktopMusicLanAccess,
   updateLocalFolderApi,
 } from '../../../../services/musicApi';
+import { detectDefaultMusicMarket, resolveEffectiveMusicMarket } from '../../../../services/musicMarket';
 import { MusicEqualizer } from '../../player/MusicEqualizer';
 import { MusicStorageBar } from '../parts/MusicStorageBar';
 import { MusicNotificationSettings } from '../parts/MusicNotificationSettings';
+import { MusicChartsRegionSelect } from '../parts/MusicTrendingChartsControls';
 
 export interface MusicPreferencesProps {
   onNavigate: (next: MusicRouteState) => void;
@@ -449,6 +451,19 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
               <option value="allow">{pr.explicitAllow}</option>
               <option value="hide_strict">{pr.explicitHide}</option>
             </select>
+          </div>
+
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">
+              {t.discovery.trending.regionLabel}
+            </span>
+            <MusicChartsRegionSelect
+              market={resolveEffectiveMusicMarket(prefs.chartsMarketMode, prefs.chartsMarket, { appLocale: language })}
+              marketMode={prefs.chartsMarketMode}
+              detectedMarket={detectDefaultMusicMarket({ appLocale: language })}
+              onChange={prefs.setChartsMarket}
+              strings={t.discovery.trending}
+            />
           </div>
         </section>
 

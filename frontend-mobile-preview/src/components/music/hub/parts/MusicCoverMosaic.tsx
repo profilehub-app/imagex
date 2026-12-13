@@ -8,8 +8,11 @@ import { Music } from 'lucide-react';
 import { isIdbCoverUri } from '../../../../services/musicCoverArt';
 import {
   getCachedResolvedCoverUrl,
+  getCachedSessionCoverUrl,
   getCoverBlobCacheVersion,
+  isCacheableMusicCoverUrl,
   resolveCoverUri,
+  resolveSessionCoverUrl,
   subscribeCoverBlobCache,
 } from '../../../../services/musicCoverBlobCache';
 
@@ -22,6 +25,7 @@ export interface MusicCoverMosaicProps {
   roundedClass?: string;
   iconSize?: number;
   singleCover?: boolean;
+  priority?: 'high' | 'auto';
 }
 
 export const MusicCoverMosaic: React.FC<MusicCoverMosaicProps> = (props) => {
@@ -55,6 +59,7 @@ const MusicCoverArtwork: React.FC<MusicCoverMosaicProps> = ({
   roundedClass = 'rounded-xl',
   iconSize = 28,
   singleCover = false,
+  priority = 'auto',
 }) => {
   const cacheVersion = useSyncExternalStore(
     subscribeCoverBlobCache,
@@ -62,11 +67,14 @@ const MusicCoverArtwork: React.FC<MusicCoverMosaicProps> = ({
     getCoverBlobCacheVersion,
   );
   const [statuses, setStatuses] = useState<ReadonlyMap<string, 'loaded' | 'failed'>>(() => new Map());
-  const [resolvedIdbUrls, setResolvedIdbUrls] = useState<ReadonlyMap<string, string>>(() => {
+  const [resolvedBlobUrls, setResolvedBlobUrls] = useState<ReadonlyMap<string, string>>(() => {
     const initial = new Map<string, string>();
     for (const src of covers) {
       if (isIdbCoverUri(src)) {
         const hit = getCachedResolvedCoverUrl(src);
+        if (hit) initial.set(src, hit);
+      } else if (isCacheableMusicCoverUrl(src)) {
+        const hit = getCachedSessionCoverUrl(src);
         if (hit) initial.set(src, hit);
       }
     }
@@ -78,17 +86,21 @@ const MusicCoverArtwork: React.FC<MusicCoverMosaicProps> = ({
   };
 
   useEffect(() => {
-    const idbUris = covers.filter((src) => isIdbCoverUri(src));
-    if (idbUris.length === 0) return;
+    const blobTargets = covers.filter((src) => isIdbCoverUri(src) || isCacheableMusicCoverUrl(src));
+    if (blobTargets.length === 0) return;
 
     let cancelled = false;
-    for (const uri of idbUris) {
-      const hit = getCachedResolvedCoverUrl(uri);
-      void (hit ? Promise.resolve(hit) : resolveCoverUri(uri)).then((blobUrl) => {
+    for (const uri of blobTargets) {
+      const hit = isIdbCoverUri(uri)
+        ? getCachedResolvedCoverUrl(uri)
+        : getCachedSessionCoverUrl(uri);
+      const loader = hit
+        ? Promise.resolve(hit)
+        : (isIdbCoverUri(uri) ? resolveCoverUri(uri) : resolveSessionCoverUrl(uri));
+      void loader.then((blobUrl) => {
         if (cancelled) return;
         if (blobUrl) {
-          if (resolvedIdbUrls.get(uri) === blobUrl) return;
-          setResolvedIdbUrls((prev) => (prev.get(uri) === blobUrl ? prev : new Map(prev).set(uri, blobUrl)));
+          setResolvedBlobUrls((prev) => (prev.get(uri) === blobUrl ? prev : new Map(prev).set(uri, blobUrl)));
           setStatuses((prev) => {
             if (prev.get(uri) !== 'failed') return prev;
             const next = new Map(prev);
@@ -125,10 +137,17 @@ const MusicCoverArtwork: React.FC<MusicCoverMosaicProps> = ({
     >
       {available.length === 0 && <Music size={iconSize} />}
       {visibleCovers.map((src) => {
-        const effectiveSrc = isIdbCoverUri(src)
-          ? (resolvedIdbUrls.get(src) ?? getCachedResolvedCoverUrl(src) ?? null)
+        const needsBlobResolution = isIdbCoverUri(src) || isCacheableMusicCoverUrl(src);
+        const cachedSync = isIdbCoverUri(src)
+          ? getCachedResolvedCoverUrl(src)
+          : isCacheableMusicCoverUrl(src)
+            ? getCachedSessionCoverUrl(src)
+            : null;
+        const effectiveSrc = needsBlobResolution
+          ? (resolvedBlobUrls.get(src) ?? cachedSync ?? null)
           : src;
-        const loaded = Boolean(effectiveSrc) && statuses.get(src) === 'loaded';
+        const isRamBlobReady = Boolean(effectiveSrc && effectiveSrc.startsWith('blob:')) && statuses.get(src) !== 'failed';
+        const loaded = (Boolean(effectiveSrc) && statuses.get(src) === 'loaded') || isRamBlobReady;
         return (
           <div
             key={src}
@@ -141,7 +160,14 @@ const MusicCoverArtwork: React.FC<MusicCoverMosaicProps> = ({
               <img
                 src={effectiveSrc}
                 alt=""
-                loading="lazy"
+                loading={priority === 'high' || effectiveSrc.startsWith('blob:') ? 'eager' : 'lazy'}
+                decoding="async"
+                fetchPriority={priority === 'high' ? 'high' : undefined}
+                ref={(el) => {
+                  if (el && el.complete && el.naturalWidth > 0 && statuses.get(src) !== 'loaded') {
+                    setStatus(src, 'loaded');
+                  }
+                }}
                 onLoad={(event) => setStatus(src, event.currentTarget.naturalWidth > 0 ? 'loaded' : 'failed')}
                 onError={() => setStatus(src, 'failed')}
                 className={`absolute inset-0 h-full w-full object-cover ${loaded ? '' : 'invisible'}`}

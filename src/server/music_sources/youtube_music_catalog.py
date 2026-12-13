@@ -125,6 +125,9 @@ ALL_MOOD_SLUGS = CANONICAL_MOOD_SLUGS | frozenset(slug for slug, _, _ in EXTENDE
 MAX_EDITORIAL_ART_BYTES = 2 * 1024 * 1024  # 2 MiB (§5)
 MAX_EDITORIAL_ART_PIXELS = 8_000_000  # 8 MP (§5)
 _MAX_ART_REGISTRY = 2048
+_MAX_ART_BYTES_CACHE_ITEMS = 256
+_MAX_ART_BYTES_CACHE_TOTAL = 24 * 1024 * 1024  # 24 MiB RAM LRU for instant cover hits
+_ART_DNS_CACHE_TTL_S = 300.0
 _MAX_SHELF_REGISTRY = 128
 _MAX_ARTIST_NAME_CACHE = 512
 _MAX_REDIRECT_HOPS = 5
@@ -163,7 +166,11 @@ def _is_forbidden_ip(ip_str: str) -> bool:
     )
 
 
-def validate_editorial_art_url(url: str) -> str:
+def validate_editorial_art_url(
+    url: str,
+    *,
+    dns_valid_until: dict[str, float] | None = None,
+) -> str:
     """Validate HTTPS scheme, allowlisted host, and non-private DNS resolution."""
     parts = urlsplit((url or "").strip())
     if (
@@ -184,6 +191,10 @@ def validate_editorial_art_url(url: str) -> str:
     except ValueError as exc:
         if str(exc) == "art_ip_literal_forbidden":
             raise
+    import time as _time
+    now = _time.monotonic()
+    if dns_valid_until is not None and dns_valid_until.get(host, 0.0) > now:
+        return parts.geturl()
     try:
         infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     except OSError as exc:
@@ -194,6 +205,8 @@ def validate_editorial_art_url(url: str) -> str:
         sockaddr = info[4]
         if sockaddr and _is_forbidden_ip(str(sockaddr[0])):
             raise ValueError("art_ssrf_blocked")
+    if dns_valid_until is not None:
+        dns_valid_until[host] = now + _ART_DNS_CACHE_TTL_S
     return parts.geturl()
 
 
@@ -297,6 +310,13 @@ class YoutubeMusicCatalogProvider:
         self._art_http_client_factory = art_http_client_factory
         self._enable_live_remote = enable_live_remote
         self._art_registry: OrderedDict[str, tuple[str, str]] = OrderedDict()  # art_id -> (url, role)
+        self._art_bytes_cache: OrderedDict[tuple[int, str], tuple[bytes, str]] = OrderedDict()
+        self._art_bytes_total: int = 0
+        self._last_art_safety_gen: int = 0
+        self._art_inflight: dict[tuple[int, str], asyncio.Task[tuple[bytes, str]]] = {}
+        self._art_dns_valid_until: dict[str, float] = {}
+        self._shared_art_client: httpx.AsyncClient | None = None
+        self._shared_art_client_loop: asyncio.AbstractEventLoop | None = None
         self._remote_shelves: OrderedDict[str, Shelf] = OrderedDict()
         self._artist_name_by_id: OrderedDict[str, str] = OrderedDict()
         from .collection_sessions import CollectionSessions
@@ -375,7 +395,42 @@ class YoutubeMusicCatalogProvider:
             height=max(1, height),
         )
 
-    async def fetch_editorial_art(self, art_id: str) -> tuple[bytes, str]:
+    def clear_art_bytes_cache(self) -> None:
+        self._art_bytes_cache.clear()
+        self._art_bytes_total = 0
+
+    def _store_art_bytes_cache(self, key: tuple[int, str], data: bytes, mime: str) -> None:
+        if len(data) > _MAX_ART_BYTES_CACHE_TOTAL:
+            return
+        old = self._art_bytes_cache.pop(key, None)
+        if old is not None:
+            self._art_bytes_total -= len(old[0])
+        self._art_bytes_cache[key] = (data, mime)
+        self._art_bytes_total += len(data)
+        while (
+            len(self._art_bytes_cache) > _MAX_ART_BYTES_CACHE_ITEMS
+            or self._art_bytes_total > _MAX_ART_BYTES_CACHE_TOTAL
+        ):
+            _, (evicted_bytes, _) = self._art_bytes_cache.popitem(last=False)
+            self._art_bytes_total = max(0, self._art_bytes_total - len(evicted_bytes))
+
+    def _get_shared_art_client(self) -> httpx.AsyncClient:
+        loop = asyncio.get_running_loop()
+        if (
+            self._shared_art_client is None
+            or self._shared_art_client.is_closed
+            or self._shared_art_client_loop is not loop
+        ):
+            self._shared_art_client = httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=3.0, read=6.0, write=3.0, pool=3.0),
+                follow_redirects=False,
+                trust_env=False,
+                limits=httpx.Limits(max_connections=20, max_keepalive_connections=12, keepalive_expiry=60.0),
+            )
+            self._shared_art_client_loop = loop
+        return self._shared_art_client
+
+    async def _download_editorial_art_uncached(self, art_id: str) -> tuple[bytes, str]:
         entry = self._art_registry.get(art_id)
         if entry is None:
             try:
@@ -393,13 +448,14 @@ class YoutubeMusicCatalogProvider:
         if entry is None:
             raise CatalogNotFoundError("catalog_not_found")
         current_url, _ = entry
-        client_factory = self._art_http_client_factory or (
-            lambda: httpx.AsyncClient(timeout=httpx.Timeout(connect=3.0, read=6.0, write=3.0, pool=3.0), follow_redirects=False, trust_env=False)
-        )
-        async with client_factory() as client:
+
+        async def _run_with_client(client: httpx.AsyncClient) -> tuple[bytes, str]:
+            nonlocal current_url
             for _ in range(_MAX_REDIRECT_HOPS + 1):
                 try:
-                    safe_url = await run_in_threadpool(validate_editorial_art_url, current_url)
+                    safe_url = await run_in_threadpool(
+                        lambda u=current_url: validate_editorial_art_url(u, dns_valid_until=self._art_dns_valid_until)
+                    )
                 except ValueError as exc:
                     raise CatalogUpstreamInvalidError("catalog_upstream_invalid") from exc
                 try:
@@ -425,7 +481,40 @@ class YoutubeMusicCatalogProvider:
                     raise
                 except httpx.HTTPError as exc:
                     raise CatalogProviderUnavailableError("catalog_provider_unavailable") from exc
-        raise CatalogUpstreamInvalidError("catalog_upstream_invalid")
+            raise CatalogUpstreamInvalidError("catalog_upstream_invalid")
+
+        if self._art_http_client_factory is not None:
+            async with self._art_http_client_factory() as client:
+                return await _run_with_client(client)
+        return await _run_with_client(self._get_shared_art_client())
+
+    async def fetch_editorial_art(self, art_id: str, *, safety_generation: int = 0) -> tuple[bytes, str]:
+        if safety_generation != self._last_art_safety_gen:
+            self.clear_art_bytes_cache()
+            self._last_art_safety_gen = safety_generation
+
+        cache_key = (safety_generation, art_id)
+        cached = self._art_bytes_cache.get(cache_key)
+        if cached is not None:
+            self._art_bytes_cache.move_to_end(cache_key)
+            return cached
+
+        inflight = self._art_inflight.get(cache_key)
+        if inflight is None:
+            async def _fetch_and_cache() -> tuple[bytes, str]:
+                img_bytes, mime = await self._download_editorial_art_uncached(art_id)
+                if safety_generation == self._last_art_safety_gen:
+                    self._store_art_bytes_cache(cache_key, img_bytes, mime)
+                return img_bytes, mime
+
+            inflight = asyncio.create_task(_fetch_and_cache())
+            self._art_inflight[cache_key] = inflight
+
+        try:
+            return await asyncio.shield(inflight)
+        finally:
+            if inflight.done() and self._art_inflight.get(cache_key) is inflight:
+                self._art_inflight.pop(cache_key, None)
 
     # ── Local SQLite Helpers ─────────────────────────────────────────────────
 
