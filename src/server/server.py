@@ -3182,17 +3182,59 @@ async def _re_resolve_video_stream(target_page: str, target_height: Optional[int
 
 async def _re_resolve_video_stream_impl(target_page: str, target_height: Optional[int] = None):
     """
-    Re-extracts fresh stream URLs via yt-dlp for target_page, updates domain cookies,
-    and returns (fresh_stream_url, all_formats_info).
+    Re-extracts fresh stream URLs for target_page (fast embed XHR first, then yt-dlp),
+    updates domain cookies, and returns (fresh_stream_url, all_formats_info).
     """
     safety = get_content_safety_service()
     safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
+    raw_hdrs = _get_video_download_headers(target_page, target_page)
+
+    embed_xhr_fn = globals().get("_resolve_embed_player_xhr_streams")
+    if callable(embed_xhr_fn):
+        try:
+            embed_data = await embed_xhr_fn(target_page, raw_hdrs, timeout=10.0)
+            if isinstance(embed_data, dict):
+                embed_qualities = embed_data.get("qualities") or []
+                chosen_q = None
+                if target_height:
+                    chosen_q = next(
+                        (q for q in embed_qualities if q.get("height") == target_height and q.get("raw_url")),
+                        None,
+                    )
+                if not chosen_q:
+                    chosen_q = next((q for q in embed_qualities if q.get("raw_url")), None)
+                if chosen_q and chosen_q.get("raw_url"):
+                    fresh_url = str(chosen_q["raw_url"])
+                    safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
+                    safety.assert_url_allowed(fresh_url, allow_safe_asset_rescue=True)
+                    synthetic_formats = [
+                        {
+                            "url": str(q["raw_url"]),
+                            "ext": q.get("ext") or "mp4",
+                            "height": q.get("height"),
+                            "width": round(int(q["height"]) * 16 / 9) if q.get("height") else None,
+                            "format_id": q.get("format_id") or "",
+                            "acodec": "mp4a.40.2" if q.get("has_audio", True) else "none",
+                            "vcodec": "avc1",
+                        }
+                        for q in embed_qualities
+                        if isinstance(q, dict) and q.get("raw_url")
+                    ]
+                    synthetic_info = {
+                        "duration": embed_data.get("duration_seconds") or 0,
+                        "formats": synthetic_formats,
+                    }
+                    return fresh_url, synthetic_info
+        except SafeModeBlockedError:
+            raise
+        except Exception:
+            pass
+
     try:
         import yt_dlp
     except ImportError:
         logger.warning("yt-dlp is not installed; video streams cannot be refreshed.")
-        return [], [getattr(img, "id", str(i)) for i, img in enumerate(getattr(album, "images", [])) if getattr(img, "media_type", None) == "video"]
-    raw_hdrs = _get_video_download_headers(target_page, target_page)
+        return None, None
     cookie_str = raw_hdrs.get("Cookie") or raw_hdrs.get("cookie")
     hdrs = {k: v for k, v in raw_hdrs.items() if k.lower() != "cookie"}
     hdrs.pop("Sec-Fetch-Dest", None)
@@ -3338,6 +3380,15 @@ async def proxy_video_stream(
     if request.method == "OPTIONS":
         return Response(status_code=200, headers=cors_headers)
 
+    if not isinstance(referer, str):
+        referer = None
+    if not isinstance(download, bool):
+        download = False
+    if not isinstance(filename, str):
+        filename = None
+    if not isinstance(height, int) or isinstance(height, bool):
+        height = None
+
     # Unwrap nested proxy URLs if passed inadvertently (handles multiple encoding levels)
     unwrap_count = 0
     while "/api/proxy-video-stream" in url and "url=" in url and unwrap_count < 5:
@@ -3371,6 +3422,25 @@ async def proxy_video_stream(
             if found_target_page.startswith("http://") or found_target_page.startswith("https://"):
                 safety.assert_url_allowed(found_target_page, allow_safe_asset_rescue=stream_rescued)
             referer = found_target_page
+
+    original_request_url = url
+    used_renewed_cache_key = None
+    renewed_cache = globals().get("_renewed_stream_cache")
+    if isinstance(renewed_cache, dict) and not _is_hls_url(url) and not download:
+        cache_key = (int(safety.is_enabled()), safety.get_revision(), original_request_url, height)
+        cached_entry = renewed_cache.get(cache_key)
+        if cached_entry is not None:
+            c_ts, c_fresh_url, c_target_page = cached_entry
+            if (time.time() - c_ts) < 900.0 and c_fresh_url and not _is_hls_url(c_fresh_url):
+                safety.assert_url_allowed(c_fresh_url, allow_safe_asset_rescue=True)
+                if c_target_page and c_target_page.startswith(("http://", "https://")):
+                    safety.assert_url_allowed(c_target_page, allow_safe_asset_rescue=stream_rescued)
+                url = c_fresh_url
+                if c_target_page:
+                    referer = c_target_page
+                used_renewed_cache_key = cache_key
+            else:
+                renewed_cache.pop(cache_key, None)
 
     # Caso 0: Stream DASH de alta resolução (2K/1080p) que requer muxagem automática com áudio via FFmpeg
     clean_v_url, mux_audio_url = split_mux_audio_url(url)
@@ -3470,20 +3540,56 @@ async def proxy_video_stream(
         upstream_ct = upstream_resp.headers.get("content-type", "").lower()
         is_html_response = "text/html" in upstream_ct
         is_redirected_video = redirected_progressive_video(upstream_resp, url, referer)
-        if is_html_response or is_redirected_video or upstream_resp.status_code in (401, 403, 404, 410, 470, 472, 500, 502, 503, 504) or (400 <= upstream_resp.status_code < 500 and upstream_resp.status_code != 416):
+        try:
+            _upstream_final_url = str(getattr(upstream_resp, "url", "") or "")
+        except RuntimeError:
+            _upstream_final_url = ""
+        final_path_low = urllib.parse.urlparse(_upstream_final_url).path.lower()
+        is_placeholder_video = final_path_low.endswith("/na.mp4")
+        if (
+            is_html_response
+            or is_redirected_video
+            or is_placeholder_video
+            or upstream_resp.status_code in (401, 403, 404, 410, 470, 472, 500, 502, 503, 504)
+            or (400 <= upstream_resp.status_code < 500 and upstream_resp.status_code != 416)
+        ):
             logger.info(f"Stream returned HTTP {upstream_resp.status_code} (ct={upstream_ct}). Attempting automatic re-resolution...")
             await upstream_resp.aclose()
 
-            old_url = url
+            if used_renewed_cache_key is not None and isinstance(renewed_cache, dict):
+                renewed_cache.pop(used_renewed_cache_key, None)
+                used_renewed_cache_key = None
+
+            old_url = original_request_url
             target_page, target_height, found_album_id, found_img = _extract_video_info_from_url_or_albums(url, referer)
             if height:
                 target_height = height
             if not target_page and is_html_response and url.startswith("http"):
                 target_page = url
             if target_page:
-                fresh_url, info = await _re_resolve_video_stream(target_page, target_height)
-                if not fresh_url:
-                    fresh_url = await _resolve_best_video_stream("vid", target_page)
+                is_hls_request = _is_hls_url(old_url) or _is_hls_url(url)
+                fresh_url = None
+                info = None
+                if is_hls_request:
+                    embed_xhr_fn = globals().get("_resolve_embed_player_xhr_streams")
+                    if callable(embed_xhr_fn):
+                        try:
+                            embed_data = await embed_xhr_fn(target_page, timeout=10.0)
+                            if isinstance(embed_data, dict) and embed_data.get("master_hls_url"):
+                                fresh_url = str(embed_data["master_hls_url"])
+                        except Exception as hls_exc:
+                            _safe_err_cls = globals().get("SafeModeBlockedError")
+                            if (_safe_err_cls and isinstance(hls_exc, _safe_err_cls)) or type(hls_exc).__name__ == "SafeModeBlockedError":
+                                raise
+                            fresh_url = None
+                    if not fresh_url:
+                        await client.aclose()
+                        fail_status = upstream_resp.status_code if upstream_resp.status_code >= 400 else 502
+                        raise HTTPException(status_code=fail_status, detail="Unable to refresh expired HLS stream", headers=cors_headers)
+                else:
+                    fresh_url, info = await _re_resolve_video_stream(target_page, target_height)
+                    if not fresh_url:
+                        fresh_url = await _resolve_best_video_stream("vid", target_page)
                 if fresh_url:
                     logger.info(f"Successfully re-resolved fresh stream: {fresh_url[:60]}... for height {target_height}")
                     fresh_v, fresh_a = split_mux_audio_url(fresh_url)
@@ -3502,28 +3608,64 @@ async def proxy_video_stream(
                     url = fresh_url
                     upstream_headers = _get_video_download_headers(url, target_page)
                     upstream_headers["Accept"] = "*/*"
-                    if range_header:
+                    if range_header and not _is_hls_url(url):
                         upstream_headers["Range"] = range_header
-                    if is_head and "Range" not in upstream_headers:
+                    if is_head and not _is_hls_url(url) and "Range" not in upstream_headers:
                         upstream_headers["Range"] = "bytes=0-0"
 
                     upstream_req = client.build_request("GET", url, headers=upstream_headers)
                     upstream_resp = await client.send(upstream_req, stream=True)
                     # Validate the refreshed delivery before publishing bytes or
                     # persisting a renewed URL. A fallback can itself be 200/206.
-                    if "text/html" in upstream_resp.headers.get("content-type", "").lower() or redirected_progressive_video(upstream_resp, url, target_page):
+                    try:
+                        _refreshed_final_url = str(getattr(upstream_resp, "url", "") or "")
+                    except RuntimeError:
+                        _refreshed_final_url = ""
+                    refreshed_path_low = urllib.parse.urlparse(_refreshed_final_url).path.lower()
+                    if (
+                        "text/html" in upstream_resp.headers.get("content-type", "").lower()
+                        or redirected_progressive_video(upstream_resp, url, target_page)
+                        or refreshed_path_low.endswith("/na.mp4")
+                    ):
                         await upstream_resp.aclose()
                         await client.aclose()
                         raise HTTPException(status_code=502, detail="Could not confirm the original video stream", headers=cors_headers)
+
+                    if upstream_resp.status_code < 400 and not is_hls_request and isinstance(renewed_cache, dict):
+                        if len(renewed_cache) >= 256:
+                            oldest_key = min(renewed_cache, key=lambda k: renewed_cache[k][0])
+                            renewed_cache.pop(oldest_key, None)
+                        renewed_cache[(int(safety.is_enabled()), safety.get_revision(), old_url, height)] = (
+                            time.time(),
+                            fresh_url,
+                            target_page,
+                        )
 
                     # Persist renewed stream URL in Video Gallery metadata if matching entry exists
                     try:
                         v_meta = video_service._load_metadata()
                         meta_updated = False
+                        target_page_norm = target_page.rstrip("/") if target_page else ""
                         for _vid, ventry in v_meta.items():
-                            if ventry.get("custom_stream_url") == old_url or (target_page and ventry.get("source_url") == target_page):
+                            c_stream = ventry.get("custom_stream_url") or ""
+                            c_unwrapped = c_stream
+                            if "/api/proxy-video-stream" in c_stream and "url=" in c_stream:
+                                try:
+                                    c_unwrapped = urllib.parse.parse_qs(urllib.parse.urlparse(c_stream).query).get("url", [c_stream])[0]
+                                except Exception:
+                                    c_unwrapped = c_stream
+                            v_src = (ventry.get("source_url") or "").rstrip("/")
+                            if (
+                                c_stream == old_url
+                                or c_unwrapped == old_url
+                                or (target_page_norm and v_src == target_page_norm)
+                            ):
                                 ref_param = f"&referer={urllib.parse.quote(target_page)}" if target_page else ""
-                                ventry["custom_stream_url"] = f"/api/proxy-video-stream?url={urllib.parse.quote(fresh_url)}{ref_param}"
+                                h_val = height or ventry.get("height")
+                                h_param = f"&height={int(h_val)}" if isinstance(h_val, int) and h_val > 0 else ""
+                                ventry["custom_stream_url"] = f"/api/proxy-video-stream?url={urllib.parse.quote(fresh_url)}{ref_param}{h_param}"
+                                ventry["stream_status"] = "ok"
+                                ventry["stream_error"] = None
                                 meta_updated = True
                         if meta_updated:
                             video_service._save_metadata(v_meta)
@@ -3799,6 +3941,7 @@ async def proxy_video_stream(
 _qualities_cache: dict[str, tuple[float, dict]] = {}
 _qualities_inflight: dict[str, asyncio.Task] = {}
 _reresolve_inflight: dict[tuple[str, Optional[int]], asyncio.Task] = {}
+_renewed_stream_cache: dict[tuple[int, int, str, Optional[int]], tuple[float, str, Optional[str]]] = {}
 _stream_extract_semaphores: dict[int, asyncio.Semaphore] = {}
 
 
@@ -4244,8 +4387,16 @@ async def _resolve_embed_player_xhr_streams(
                 return None
 
             hls_obj = sources.get("hls")
-            auto_hls = hls_obj.get("auto") if isinstance(hls_obj, dict) else None
-            raw_hls = auto_hls.get("src") if isinstance(auto_hls, dict) else None
+            raw_hls = None
+            if isinstance(hls_obj, dict):
+                auto_hls = hls_obj.get("auto")
+                if isinstance(auto_hls, dict) and isinstance(auto_hls.get("src"), str):
+                    raw_hls = auto_hls.get("src")
+                else:
+                    for h_entry in hls_obj.values():
+                        if isinstance(h_entry, dict) and isinstance(h_entry.get("src"), str) and h_entry.get("src"):
+                            raw_hls = h_entry.get("src")
+                            break
             master_hls_url = _resolve_http_media_url(raw_hls, final_page_url)
 
             from src.core.network_profiles import codec_compatibility_rank
@@ -4529,7 +4680,7 @@ async def get_video_stream_qualities(
             if callable(embed_xhr_fn):
                 _embed_xhr_attempted = True
                 try:
-                    _cached_embed_data = await embed_xhr_fn(target_page, raw_hdrs, timeout=4.0)
+                    _cached_embed_data = await embed_xhr_fn(target_page, raw_hdrs, timeout=10.0)
                     if isinstance(_cached_embed_data, dict):
                         safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
                         safety.assert_ytdlp_info_allowed(info or {}, url=target_page)
@@ -12377,18 +12528,30 @@ async def stream_video(video_id: str, request: Request):
     if not local_exists:
         if video.get("storage_location") == "stream_url" or not video.get("cloud_url"):
             raw_stream = video.get("stream_url") or video.get("source_url") or ""
+            unwrapped_referer = None
+            unwrapped_height = None
             if "/api/proxy-video-stream" in raw_stream and "url=" in raw_stream:
                 try:
                     parsed_q = urllib.parse.parse_qs(urllib.parse.urlparse(raw_stream).query)
                     if "url" in parsed_q and parsed_q["url"]:
                         raw_stream = parsed_q["url"][0]
+                    if "referer" in parsed_q and parsed_q["referer"]:
+                        unwrapped_referer = parsed_q["referer"][0]
+                    if "height" in parsed_q and parsed_q["height"]:
+                        try:
+                            unwrapped_height = int(parsed_q["height"][0])
+                        except ValueError:
+                            unwrapped_height = None
                 except Exception:
                     pass
             if raw_stream and raw_stream.startswith("http"):
                 return await proxy_video_stream(
                     url=raw_stream,
                     request=request,
-                    referer=video.get("source_url") or raw_stream
+                    referer=video.get("source_url") or unwrapped_referer or raw_stream,
+                    download=False,
+                    filename=None,
+                    height=unwrapped_height or (video.get("height") if isinstance(video.get("height"), int) else None),
                 )
 
         cloud_url = video.get("cloud_url") or video.get("source_url")
@@ -13006,18 +13169,30 @@ async def stream_trash_video(trash_id: str, request: Request):
     # Remote / stream_url proxy support
     if item_meta.get("storage_location") == "stream_url" or item_meta.get("custom_stream_url"):
         raw_stream = item_meta.get("custom_stream_url") or item_meta.get("source_url") or ""
+        unwrapped_referer = None
+        unwrapped_height = None
         if "/api/proxy-video-stream" in raw_stream and "url=" in raw_stream:
             try:
                 parsed_q = urllib.parse.parse_qs(urllib.parse.urlparse(raw_stream).query)
                 if "url" in parsed_q and parsed_q["url"]:
                     raw_stream = parsed_q["url"][0]
+                if "referer" in parsed_q and parsed_q["referer"]:
+                    unwrapped_referer = parsed_q["referer"][0]
+                if "height" in parsed_q and parsed_q["height"]:
+                    try:
+                        unwrapped_height = int(parsed_q["height"][0])
+                    except ValueError:
+                        unwrapped_height = None
             except Exception:
                 pass
         if raw_stream and raw_stream.startswith("http"):
             return await proxy_video_stream(
                 request=request,
                 url=raw_stream,
-                referer=item_meta.get("source_url") or raw_stream
+                referer=item_meta.get("source_url") or unwrapped_referer or raw_stream,
+                download=False,
+                filename=None,
+                height=unwrapped_height or (item_meta.get("height") if isinstance(item_meta.get("height"), int) else None),
             )
 
     cloud_url = item_meta.get("cloud_url") or item_meta.get("source_url")

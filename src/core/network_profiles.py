@@ -465,7 +465,7 @@ def matches_embed_player_provider(url: str) -> Tuple[bool, Optional[str], Option
         vid_id = m.group(1)
         embed_tpl = _b64d(_DEDICATED_PROVIDER_B["embed_template"])
         return True, vid_id, embed_tpl.format(id=vid_id)
-    m_dyn = re.search(r"(https?://[^/]+)/(?:video-|embed/)([a-zA-Z0-9]{8,15})(?:/|$)", url)
+    m_dyn = re.search(r"(https?://[^/]+)/(?:video-|embed/)([a-zA-Z0-9]{8,15})(?:/|[?#]|$)", url)
     if m_dyn:
         origin, vid_id = m_dyn.group(1), m_dyn.group(2)
         return True, vid_id, f"{origin}/embed/{vid_id}/"
@@ -491,7 +491,7 @@ def get_embed_xhr_url(vid_id: str, encoded_hash: str, page_url: Optional[str] = 
         host_b = _b64d(_DEDICATED_PROVIDER_B["host_match"])
         if parsed.netloc and host_b not in parsed.netloc:
             origin = f"{parsed.scheme}://{parsed.netloc}"
-            return f"{origin}/xhr/video/{vid_id}?hash={encoded_hash}&device=desktop&domain={parsed.netloc}&fallback=false"
+            return f"{origin}/xhr/video/{vid_id}?hash={encoded_hash}&device=generic&domain={parsed.netloc}&fallback=false&embed=0&supportedFormats=hls,mp4"
     tpl = _b64d(_DEDICATED_PROVIDER_B["xhr_template"])
     return tpl.format(id=vid_id, hash=encoded_hash)
 

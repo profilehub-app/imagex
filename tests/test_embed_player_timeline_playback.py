@@ -116,10 +116,14 @@ def _sample_xhr_payload() -> Dict[str, Any]:
 
 
 def _install_fake_ytdlp(monkeypatch, extract_fn):
+    class _FakeCookieJar(list):
+        def set_cookie(self, c):
+            self.append(c)
+
     class _FakeYoutubeDL:
         def __init__(self, opts):
             self.opts = opts
-            self.cookiejar = types.SimpleNamespace(set_cookie=lambda c: None)
+            self.cookiejar = _FakeCookieJar()
 
         def __enter__(self):
             return self
@@ -669,6 +673,302 @@ async def test_qualities_does_not_duplicate_xhr_call_when_ytdlp_empty_and_xhr_mp
     assert payload["is_hls"] is False
     assert len(payload["qualities"]) == 1
     assert payload["qualities"][0]["height"] == 720
+
+
+def test_embed_xhr_url_and_provider_regex_support_hls_and_query_urls():
+    """get_embed_xhr_url emits device=generic, embed=0, supportedFormats=hls,mp4; regex handles query/fragment."""
+    from src.core.network_profiles import get_embed_xhr_url, matches_embed_player_provider
+
+    no_slash_query = "https://portal-media.example/video-AbCdEf12345?ref=feed#top"
+    matched, vid_id, embed_url = matches_embed_player_provider(no_slash_query)
+    assert matched is True
+    assert vid_id == "AbCdEf12345"
+    assert embed_url == "https://portal-media.example/embed/AbCdEf12345/"
+
+    xhr_url = get_embed_xhr_url("AbCdEf12345", "b36hash", no_slash_query)
+    assert xhr_url.startswith("https://portal-media.example/xhr/video/AbCdEf12345?")
+    assert "device=generic" in xhr_url
+    assert "embed=0" in xhr_url
+    assert "supportedFormats=hls,mp4" in xhr_url
+
+
+@pytest.mark.asyncio
+async def test_reresolve_prefers_embed_xhr_before_ytdlp_and_falls_back(monkeypatch):
+    """_re_resolve_video_stream uses embed XHR first (honoring target_height) and falls back to yt-dlp when None."""
+    ytdlp_calls = 0
+
+    def fail_if_ytdlp(target, download=False):
+        nonlocal ytdlp_calls
+        ytdlp_calls += 1
+        return {
+            "duration": 90,
+            "formats": [
+                {
+                    "format_id": "mp4-720",
+                    "url": "https://cdn.video-platform-b.example/mp4/ytdlp-720.mp4",
+                    "ext": "mp4",
+                    "height": 720,
+                    "width": 1280,
+                    "vcodec": "avc1.4d401f",
+                    "acodec": "mp4a.40.2",
+                }
+            ],
+        }
+
+    _install_fake_ytdlp(monkeypatch, fail_if_ytdlp)
+    monkeypatch.setattr(server, "_get_video_download_headers", lambda u, r=None: {"User-Agent": "TestAgent"})
+
+    async def fake_xhr(target_page: str, raw_headers=None, timeout: float = 6.0):
+        return {
+            "embed_vid": "AbCdEf12345",
+            "final_page_url": target_page,
+            "master_hls_url": "https://cdn.video-platform-b.example/hls/master.m3u8",
+            "qualities": [
+                {"height": 1080, "raw_url": "https://cdn.video-platform-b.example/mp4/xhr-1080.mp4", "ext": "mp4", "format_id": "1080p"},
+                {"height": 720, "raw_url": "https://cdn.video-platform-b.example/mp4/xhr-720.mp4", "ext": "mp4", "format_id": "720p"},
+            ],
+            "duration_seconds": 135.0,
+        }
+
+    monkeypatch.setattr(server, "_resolve_embed_player_xhr_streams", fake_xhr)
+    fresh_url, info = await server._re_resolve_video_stream(EMBED_PAGE_URL, target_height=720)
+    assert fresh_url == "https://cdn.video-platform-b.example/mp4/xhr-720.mp4"
+    assert info["duration"] == 135.0
+    assert ytdlp_calls == 0
+
+    async def none_xhr(target_page: str, raw_headers=None, timeout: float = 6.0):
+        return None
+
+    monkeypatch.setattr(server, "_resolve_embed_player_xhr_streams", none_xhr)
+    fb_url, _ = await server._re_resolve_video_stream(EMBED_PAGE_URL, target_height=720)
+    assert fb_url == "https://cdn.video-platform-b.example/mp4/ytdlp-720.mp4"
+    assert ytdlp_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_stream_video_direct_proxy_call_avoids_query_typeerror_and_preserves_referer(monkeypatch):
+    """Direct call to stream_video / proxy_video_stream without download/filename/height must not crash on Query defaults."""
+    monkeypatch.setattr(
+        server,
+        "_assert_video_safe_or_block",
+        lambda vid: {
+            "id": vid,
+            "storage_location": "stream_url",
+            "stream_url": "/api/proxy-video-stream?url=https%3A%2F%2Fcdn.example.test%2F720p.mp4&referer=https%3A%2F%2Fportal.example.test%2Fvideo-123&height=720",
+            "source_url": None,
+            "full_path": None,
+            "cloud_url": None,
+        },
+    )
+
+    captured = {}
+
+    class _StreamFakeResp:
+        def __init__(self, url: str):
+            self.status_code = 206
+            self.url = url
+            self.history = []
+            self.headers = {
+                "content-type": "video/mp4",
+                "content-length": "4",
+                "content-range": "bytes 0-3/100",
+            }
+
+        async def aiter_bytes(self, chunk_size=65536):
+            yield b"ftyp"
+
+        async def aclose(self):
+            pass
+
+    class _StreamFakeClient:
+        def __init__(self, **kw):
+            pass
+
+        def build_request(self, method, url, headers):
+            captured["url"] = url
+            captured["headers"] = dict(headers)
+            return {"method": method, "url": url, "headers": headers}
+
+        async def send(self, req, stream=True):
+            return _StreamFakeResp(req["url"])
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setattr(server.httpx, "AsyncClient", lambda **kw: _StreamFakeClient(**kw))
+    req = Request({"type": "http", "method": "GET", "headers": [(b"range", b"bytes=0-3")]})
+    resp = await server.stream_video("vid_test_1", req)
+    assert resp.status_code == 206
+    body = b"".join([chunk async for chunk in resp.body_iterator])
+    assert body == b"ftyp"
+    assert captured["url"] == "https://cdn.example.test/720p.mp4"
+    assert captured["headers"].get("Referer") == "https://portal.example.test/video-123"
+
+
+@pytest.mark.asyncio
+async def test_proxy_caches_renewed_urls_and_evicts_stale_cached_url(monkeypatch):
+    """Second Range seek reuses _renewed_stream_cache without re-resolving; if cached URL fails, it evicts and re-resolves."""
+    server._renewed_stream_cache.clear()
+    old_cdn = "https://cdn.video-platform-b.example/expired/720p.mp4"
+    fresh_1 = "https://cdn.video-platform-b.example/fresh1/720p.mp4"
+    fresh_2 = "https://cdn.video-platform-b.example/fresh2/720p.mp4"
+    resolve_calls = 0
+    fresh_1_broken = {"flag": False}
+    upstream_hits: List[str] = []
+
+    async def fake_reresolve(target_page: str, target_height: Optional[int] = None):
+        nonlocal resolve_calls
+        resolve_calls += 1
+        return (fresh_1 if resolve_calls == 1 else fresh_2), {"formats": []}
+
+    class _CacheResp:
+        def __init__(self, status: int, url: str, body: bytes = b"ok"):
+            self.status_code = status
+            self.url = url
+            self.history = []
+            self._body = body
+            self.headers = {"content-type": "video/mp4", "content-length": str(len(body))}
+
+        async def aiter_bytes(self, chunk_size=65536):
+            yield self._body
+
+        async def aclose(self):
+            pass
+
+    class _CacheClient:
+        def __init__(self, **kw):
+            pass
+
+        def build_request(self, method, url, headers):
+            return {"method": method, "url": url, "headers": headers}
+
+        async def send(self, req, stream=True):
+            u = req["url"]
+            upstream_hits.append(u)
+            if u == old_cdn:
+                return _CacheResp(403, u, b"")
+            if u == fresh_1 and fresh_1_broken["flag"]:
+                return _CacheResp(403, u, b"")
+            return _CacheResp(206, u, b"data")
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setattr(server.httpx, "AsyncClient", lambda **kw: _CacheClient(**kw))
+    monkeypatch.setattr(server, "_re_resolve_video_stream", fake_reresolve)
+    monkeypatch.setattr(server, "_extract_video_info_from_url_or_albums", lambda u, r=None: (EMBED_PAGE_URL, 720, None, None))
+    monkeypatch.setattr(server, "_get_video_download_headers", lambda u, r=None: {"User-Agent": "TestAgent"})
+    monkeypatch.setattr(server.video_service, "_load_metadata", lambda: {})
+
+    try:
+        req1 = Request({"type": "http", "method": "GET", "headers": [(b"range", b"bytes=0-3")]})
+        r1 = await server.proxy_video_stream(req1, url=old_cdn, referer=EMBED_PAGE_URL, download=False, filename=None, height=720)
+        assert b"".join([c async for c in r1.body_iterator]) == b"data"
+        assert resolve_calls == 1
+
+        # Second request (seek) skips old_cdn and hits fresh_1 directly via cache
+        upstream_hits.clear()
+        req2 = Request({"type": "http", "method": "GET", "headers": [(b"range", b"bytes=100-103")]})
+        r2 = await server.proxy_video_stream(req2, url=old_cdn, referer=EMBED_PAGE_URL, download=False, filename=None, height=720)
+        assert b"".join([c async for c in r2.body_iterator]) == b"data"
+        assert resolve_calls == 1
+        assert upstream_hits == [fresh_1]
+
+        # If fresh_1 later expires, proxy evicts cache and resolves fresh_2
+        fresh_1_broken["flag"] = True
+        req3 = Request({"type": "http", "method": "GET", "headers": [(b"range", b"bytes=200-203")]})
+        r3 = await server.proxy_video_stream(req3, url=old_cdn, referer=EMBED_PAGE_URL, download=False, filename=None, height=720)
+        assert b"".join([c async for c in r3.body_iterator]) == b"data"
+        assert resolve_calls == 2
+        assert upstream_hits[-1] == fresh_2
+    finally:
+        server._renewed_stream_cache.clear()
+
+
+@pytest.mark.asyncio
+async def test_proxy_renews_expired_hls_via_embed_xhr_without_mp4_substitution_and_rejects_na_mp4(monkeypatch):
+    """Expired HLS renews via embed XHR master_hls_url (never progressive MP4); /na.mp4 triggers re-resolution."""
+    expired_hls = "https://cdn.video-platform-b.example/hls/old/master.m3u8"
+    fresh_hls = "https://cdn.video-platform-b.example/hls/new/master.m3u8"
+    mp4_reresolve_called = False
+
+    async def fail_if_mp4_reresolve(*args, **kwargs):
+        nonlocal mp4_reresolve_called
+        mp4_reresolve_called = True
+        return "https://cdn.video-platform-b.example/mp4/720p.mp4", {}
+
+    async def fake_xhr(target_page: str, raw_headers=None, timeout: float = 6.0):
+        return {"master_hls_url": fresh_hls, "qualities": []}
+
+    class _HlsProxyResp:
+        def __init__(self, status: int, url: str, body: bytes, ct: str):
+            self.status_code = status
+            self.url = url
+            self.history = []
+            self._body = body
+            self.headers = {"content-type": ct}
+
+        async def aread(self):
+            return self._body
+
+        async def aiter_bytes(self, chunk_size=65536):
+            yield self._body
+
+        async def aclose(self):
+            pass
+
+    class _HlsProxyClient:
+        def __init__(self, **kw):
+            pass
+
+        def build_request(self, method, url, headers):
+            return {"method": method, "url": url, "headers": headers}
+
+        async def send(self, req, stream=True):
+            if req["url"] == expired_hls:
+                return _HlsProxyResp(403, expired_hls, b"", "text/plain")
+            if req["url"] == fresh_hls:
+                return _HlsProxyResp(200, fresh_hls, b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\n720.m3u8\n", "application/vnd.apple.mpegurl")
+            if req["url"] == "https://cdn.video-platform-b.example/old/720p.mp4":
+                return _HlsProxyResp(200, "https://static.video-platform-b.example/na.mp4", b"placeholder", "video/mp4")
+            return _HlsProxyResp(206, req["url"], b"real-mp4", "video/mp4")
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setattr(server.httpx, "AsyncClient", lambda **kw: _HlsProxyClient(**kw))
+    monkeypatch.setattr(server, "_re_resolve_video_stream", fail_if_mp4_reresolve)
+    monkeypatch.setattr(server, "_resolve_embed_player_xhr_streams", fake_xhr)
+    monkeypatch.setattr(server, "_extract_video_info_from_url_or_albums", lambda u, r=None: (EMBED_PAGE_URL, 720, None, None))
+    monkeypatch.setattr(server, "_get_video_download_headers", lambda u, r=None: {"User-Agent": "TestAgent"})
+
+    req = Request({"type": "http", "method": "GET", "headers": []})
+    resp = await server.proxy_video_stream(req, url=expired_hls, referer=EMBED_PAGE_URL, download=False, filename=None, height=None)
+    assert resp.status_code == 200
+    assert mp4_reresolve_called is False
+    assert "720.m3u8" in resp.body.decode("utf-8")
+
+    # Now test /na.mp4 placeholder path triggers progressive re-resolution even on 200
+    server._renewed_stream_cache.clear()
+    na_resolved = []
+
+    async def ok_mp4_reresolve(target_page: str, target_height: Optional[int] = None):
+        na_resolved.append(target_page)
+        return "https://cdn.video-platform-b.example/fresh/720p.mp4", {"formats": []}
+
+    monkeypatch.setattr(server, "_re_resolve_video_stream", ok_mp4_reresolve)
+    resp_na = await server.proxy_video_stream(
+        req,
+        url="https://cdn.video-platform-b.example/old/720p.mp4",
+        referer=EMBED_PAGE_URL,
+        download=False,
+        filename=None,
+        height=720,
+    )
+    assert na_resolved == [EMBED_PAGE_URL]
+    assert b"".join([c async for c in resp_na.body_iterator]) == b"real-mp4"
+    server._renewed_stream_cache.clear()
+
 
 async def _async_return(value):
     return value
