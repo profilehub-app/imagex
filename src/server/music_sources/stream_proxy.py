@@ -7,8 +7,11 @@ in memory if an ephemeral upstream URL expires (403/410).
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass
 import ipaddress
+import re
+import struct
 from typing import AsyncIterator, Awaitable, Callable
 from urllib.parse import urljoin, urlsplit
 
@@ -181,6 +184,169 @@ def resolve_public_youtube_audio_stream(video_id: str, *, prefer_aac: bool = Fal
     )
 
 
+_MAX_MP4_HEADER_PROBE_BYTES = 65_536
+_CONTENT_RANGE_START_RE = re.compile(r"^bytes\s+(\d+)-", re.IGNORECASE)
+_PATCHED_MP4_PREFIX_CACHE: OrderedDict[str, bytes] = OrderedDict()
+
+
+def _parse_content_range_start(headers: dict[str, str], status_code: int) -> int:
+    if status_code == 206:
+        cr = headers.get("Content-Range") or headers.get("content-range") or ""
+        m = _CONTENT_RANGE_START_RE.match(cr.strip())
+        if m:
+            return int(m.group(1))
+    return 0
+
+
+def _inspect_and_patch_dash_moov(buf: bytearray) -> int | None:
+    """Zero mvhd/tkhd/mdhd durations in-place for fragmented DASH MP4s with empty stbl.
+
+    YouTube's itag 140 M4A stores the full track duration in moov (mvhd/tkhd/mdhd)
+    even though mvex is present and all samples live in moof fragments (empty stbl).
+    Apple CoreMedia/AVFoundation (iOS Safari) sums moov + moof durations, reporting
+    exactly 2x the real length and playing silence for the second half.
+
+    Returns:
+        - `None` if more header bytes are needed to finish reading `moov`
+        - `0` if this stream is not an affected fragmented DASH MP4
+        - `moov_end` (> 0) if patched in-place (preserving exact byte length/offsets)
+    """
+    n = len(buf)
+    if n < 8:
+        return None
+
+    pos = 0
+    has_ftyp = False
+    moov_start = -1
+    moov_end = -1
+
+    while pos + 8 <= n:
+        size, btype = struct.unpack_from(">I4s", buf, pos)
+        if size == 1 or size < 8:
+            return 0
+        if btype == b"ftyp":
+            has_ftyp = True
+        elif btype == b"moov":
+            if pos + size > n:
+                return None if pos + size <= _MAX_MP4_HEADER_PROBE_BYTES else 0
+            moov_start = pos
+            moov_end = pos + size
+            break
+        elif not has_ftyp:
+            return 0
+        pos += size
+
+    if not has_ftyp:
+        return 0
+    if moov_start < 0:
+        return None if n < _MAX_MP4_HEADER_PROBE_BYTES else 0
+
+    has_mvex = False
+    has_non_empty_stts = False
+    duration_fields: list[tuple[int, int]] = []
+
+    def scan(start: int, end: int) -> None:
+        nonlocal has_mvex, has_non_empty_stts
+        p = start
+        while p + 8 <= end:
+            sz, bt = struct.unpack_from(">I4s", buf, p)
+            if sz < 8 or p + sz > end:
+                break
+            box_end = p + sz
+            if bt == b"mvex":
+                has_mvex = True
+            elif bt == b"stts":
+                if p + 16 <= box_end and struct.unpack_from(">I", buf, p + 12)[0] > 0:
+                    has_non_empty_stts = True
+            elif bt in (b"mvhd", b"mdhd"):
+                if p + 9 <= box_end:
+                    ver = buf[p + 8]
+                    if ver == 0 and p + 28 <= box_end:
+                        if struct.unpack_from(">I", buf, p + 24)[0] != 0:
+                            duration_fields.append((p + 24, 4))
+                    elif ver == 1 and p + 40 <= box_end:
+                        if struct.unpack_from(">Q", buf, p + 32)[0] != 0:
+                            duration_fields.append((p + 32, 8))
+            elif bt == b"tkhd":
+                if p + 9 <= box_end:
+                    ver = buf[p + 8]
+                    if ver == 0 and p + 32 <= box_end:
+                        if struct.unpack_from(">I", buf, p + 28)[0] != 0:
+                            duration_fields.append((p + 28, 4))
+                    elif ver == 1 and p + 44 <= box_end:
+                        if struct.unpack_from(">Q", buf, p + 36)[0] != 0:
+                            duration_fields.append((p + 36, 8))
+            elif bt in (b"trak", b"mdia", b"minf", b"stbl"):
+                scan(p + 8, box_end)
+            p = box_end
+
+    scan(moov_start + 8, moov_end)
+
+    if not has_mvex or has_non_empty_stts or not duration_fields:
+        return 0
+
+    for offset, length in duration_fields:
+        buf[offset : offset + length] = b"\x00" * length
+    return moov_end
+
+
+def _cache_patched_prefix(url: str, prefix: bytes) -> None:
+    _PATCHED_MP4_PREFIX_CACHE[url] = prefix
+    _PATCHED_MP4_PREFIX_CACHE.move_to_end(url)
+    while len(_PATCHED_MP4_PREFIX_CACHE) > 64:
+        _PATCHED_MP4_PREFIX_CACHE.popitem(last=False)
+
+
+async def _normalize_dash_mp4_stream(
+    raw_iter: AsyncIterator[bytes],
+    *,
+    cache_key: str,
+    start_byte: int,
+) -> AsyncIterator[bytes]:
+    try:
+        if start_byte == 0:
+            header_buf = bytearray()
+            resolved_header = False
+            async for chunk in raw_iter:
+                if not chunk:
+                    continue
+                if not resolved_header:
+                    header_buf.extend(chunk)
+                    result = _inspect_and_patch_dash_moov(header_buf)
+                    if result is None and len(header_buf) < _MAX_MP4_HEADER_PROBE_BYTES:
+                        continue
+                    resolved_header = True
+                    if result and result > 0:
+                        _cache_patched_prefix(cache_key, bytes(header_buf[:result]))
+                    yield bytes(header_buf)
+                    header_buf.clear()
+                else:
+                    yield chunk
+            if header_buf:
+                result = _inspect_and_patch_dash_moov(header_buf)
+                if result and result > 0:
+                    _cache_patched_prefix(cache_key, bytes(header_buf[:result]))
+                yield bytes(header_buf)
+        else:
+            cached_prefix = _PATCHED_MP4_PREFIX_CACHE.get(cache_key)
+            pos = start_byte
+            async for chunk in raw_iter:
+                if not chunk:
+                    continue
+                if cached_prefix is not None and pos < len(cached_prefix):
+                    overlap_end = min(len(cached_prefix), pos + len(chunk))
+                    overlap_len = overlap_end - pos
+                    patched_chunk = bytearray(chunk)
+                    patched_chunk[:overlap_len] = cached_prefix[pos:overlap_end]
+                    pos += len(chunk)
+                    yield bytes(patched_chunk)
+                else:
+                    pos += len(chunk)
+                    yield chunk
+    finally:
+        await raw_iter.aclose()
+
+
 async def _send_with_validated_redirects(
     client: httpx.AsyncClient,
     method: str,
@@ -274,6 +440,18 @@ async def open_proxied_audio_stream(
                 await response.aclose()
                 await client.aclose()
 
-        return response.status_code, out_headers, _chunk_iterator(), resolved
+        iterator: AsyncIterator[bytes] = _chunk_iterator()
+        ctype = (out_headers.get("Content-Type") or "").lower()
+        raw_cl = out_headers.get("Content-Length")
+        cl_val = int(raw_cl) if raw_cl and raw_cl.isdigit() else None
+        if ctype.startswith(("audio/mp4", "video/mp4")) and (cl_val is None or cl_val > 8):
+            start_byte = _parse_content_range_start(out_headers, response.status_code)
+            iterator = _normalize_dash_mp4_stream(
+                iterator,
+                cache_key=safe_url,
+                start_byte=start_byte,
+            )
+
+        return response.status_code, out_headers, iterator, resolved
 
     raise StreamUnavailableError(last_error)
