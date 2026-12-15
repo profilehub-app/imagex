@@ -756,7 +756,7 @@ export class WebGLCompositor {
   private renderWebGL2(gl: WebGL2RenderingContext, layers: CompositorLayer[]): void {
     const useColorPass = Boolean(
       this.colorGradePass &&
-        (this.activeColorGrade?.enabled || this.activeZebra?.enabled || this.activeWipe?.enabled) &&
+        (this.activeColorGrade?.enabled || this.activeZebra?.enabled || (this.activeWipe && this.activeWipe.mode !== 'off')) &&
         this.ensurePostFbo(gl, this.canvas.width, this.canvas.height)
     );
     gl.bindFramebuffer(gl.FRAMEBUFFER, useColorPass ? this.postFbo : null);
