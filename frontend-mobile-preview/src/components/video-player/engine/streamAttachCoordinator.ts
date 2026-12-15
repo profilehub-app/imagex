@@ -14,6 +14,9 @@ import {
   PLAYER_STARTUP_TIMEOUT_MS,
   isHlsStreamUrl,
   classifyPlayError,
+  detectIsIosWebKit,
+  getStreamCodecCompatibilityRank,
+  pickInitialStreamCandidate,
   pickFallbackStreamCandidate,
   normalizeComparableStreamUrl,
   clampSeekTime,
@@ -682,6 +685,8 @@ export function toTimelineVideoQualities(
         bitrate: q.bitrate,
         format_id: q.format_id,
         ext: q.ext,
+        ...(q.vcodec !== undefined ? { vcodec: q.vcodec } : {}),
+        ...(q.codec_rank !== undefined ? { codec_rank: q.codec_rank } : {}),
       });
     }
   }
@@ -786,6 +791,8 @@ export function normalizeQualityCandidates(
           bitrate: q.bitrate,
           format_id: q.format_id,
           ext: q.ext,
+          ...(q.vcodec !== undefined ? { vcodec: q.vcodec } : {}),
+          ...(q.codec_rank !== undefined ? { codec_rank: q.codec_rank } : {}),
         });
       }
     } else {
@@ -800,7 +807,8 @@ export function normalizeQualityCandidates(
 
   for (const item of merged) {
     if (typeof item.height === 'number' && item.height > 0) {
-      if (!dedupedByHeight.has(item.height)) {
+      const existing = dedupedByHeight.get(item.height);
+      if (!existing || getStreamCodecCompatibilityRank(item) > getStreamCodecCompatibilityRank(existing)) {
         dedupedByHeight.set(item.height, item);
       }
     } else {
@@ -869,31 +877,81 @@ function resolveCandidateFromRenewalPayload(options: {
   qualities: readonly StreamQualityCandidate[];
   selectedQuality: number | 'auto';
   failedUrls: ReadonlySet<string>;
+  isIosWebKit?: boolean;
+  failureReason?: string;
+  avoidHls?: boolean;
 }): StreamFallbackCandidate | null {
-  const { streamUrl, masterHlsUrl, qualities, selectedQuality, failedUrls } = options;
+  const {
+    streamUrl,
+    masterHlsUrl,
+    qualities,
+    selectedQuality,
+    failedUrls,
+    isIosWebKit = false,
+    failureReason,
+    avoidHls = false,
+  } = options;
   const expandedFailed = expandNormalizedFailedUrls(failedUrls, qualities, masterHlsUrl);
   const safeMasterHls =
     masterHlsUrl && !isUrlInFailedSet(masterHlsUrl, expandedFailed) ? masterHlsUrl : undefined;
+  const isCodecFailure = failureReason === 'decode_error' || failureReason === 'unsupported';
+  const timelineQualities = toTimelineVideoQualities(qualities);
+
+  // If HLS already failed with decode_error/unsupported in this session, prefer a progressive
+  // H.264/MP4 candidate from qualities (or non-HLS streamUrl) before retrying any HLS URL.
+  if (avoidHls) {
+    const progressiveFallback = pickFallbackStreamCandidate({
+      activeStreamUrl: safeMasterHls || 'hls-failed.m3u8',
+      qualities: timelineQualities,
+      masterHlsUrl: undefined,
+      selectedQuality,
+      failedUrls: expandedFailed,
+      isIosWebKit,
+      failureReason: failureReason || 'decode_error',
+    });
+    if (progressiveFallback && !isHlsStreamUrl(progressiveFallback.streamUrl)) {
+      return progressiveFallback;
+    }
+    if (streamUrl && !isHlsStreamUrl(streamUrl) && !isUrlInFailedSet(streamUrl, expandedFailed)) {
+      return { streamUrl, masterHls: undefined };
+    }
+  }
 
   if (streamUrl && !isUrlInFailedSet(streamUrl, expandedFailed)) {
+    const streamIsHls = isHlsStreamUrl(streamUrl);
+    const streamRank = getStreamCodecCompatibilityRank({ streamUrl });
+    if ((isIosWebKit || isCodecFailure) && !streamIsHls && streamRank < 2 && timelineQualities.length > 0) {
+      const safer = pickFallbackStreamCandidate({
+        activeStreamUrl: streamUrl,
+        qualities: timelineQualities,
+        masterHlsUrl: avoidHls ? undefined : safeMasterHls,
+        selectedQuality,
+        failedUrls: expandedFailed,
+        isIosWebKit,
+        failureReason: failureReason || 'decode_error',
+      });
+      if (safer) return safer;
+    }
     const candidateMaster =
-      safeMasterHls || (isHlsStreamUrl(streamUrl) ? streamUrl : undefined);
+      !avoidHls && safeMasterHls ? safeMasterHls : streamIsHls ? streamUrl : undefined;
     return {
       streamUrl,
       masterHls: candidateMaster,
     };
   }
 
-  if (safeMasterHls) {
+  if (safeMasterHls && !avoidHls) {
     return { streamUrl: safeMasterHls, masterHls: safeMasterHls };
   }
 
   return pickFallbackStreamCandidate({
     activeStreamUrl: '',
-    qualities: toTimelineVideoQualities(qualities),
-    masterHlsUrl: undefined,
+    qualities: timelineQualities,
+    masterHlsUrl: safeMasterHls,
     selectedQuality,
     failedUrls: expandedFailed,
+    isIosWebKit,
+    failureReason,
   });
 }
 
@@ -944,6 +1002,7 @@ export interface RunStreamAttachOptions {
   selectedQuality: number | 'auto';
   forceReload?: boolean;
   restorePaused?: boolean;
+  isIosWebKit?: boolean;
   HlsClass?: HlsConstructorLike | null;
   startupTimeoutMs?: number;
   setTimeoutFn?: SetTimeoutFn;
@@ -992,6 +1051,7 @@ interface SharedAttachSessionState {
   masterHlsUrl?: string;
   selectedQuality: number | 'auto';
   diagnostic?: PlaybackDiagnostic | null;
+  hlsDecodeFailed?: boolean;
 }
 
 function buildHlsLevelQualities(levels: HlsLevelLike[]): StreamQualityCandidate[] {
@@ -1059,9 +1119,22 @@ function applyRenewalResolution(params: {
   qualities?: StreamQualityCandidate[];
   sessionState: SharedAttachSessionState;
   failedUrls: ReadonlySet<string>;
+  isIosWebKit?: boolean;
+  failureReason?: string;
+  avoidHls?: boolean;
   onQualitiesUpdated?: (qualities: StreamQualityCandidate[], masterHls?: string) => void;
 }): StreamFallbackCandidate | null {
-  const { streamUrl, masterHls, qualities, sessionState, failedUrls, onQualitiesUpdated } = params;
+  const {
+    streamUrl,
+    masterHls,
+    qualities,
+    sessionState,
+    failedUrls,
+    isIosWebKit,
+    failureReason,
+    avoidHls,
+    onQualitiesUpdated,
+  } = params;
   const nextQualities = Array.isArray(qualities) ? qualities : [];
   if (nextQualities.length > 0) {
     sessionState.qualities = nextQualities;
@@ -1078,6 +1151,9 @@ function applyRenewalResolution(params: {
     qualities: sessionState.qualities,
     selectedQuality: sessionState.selectedQuality,
     failedUrls,
+    isIosWebKit,
+    failureReason,
+    avoidHls,
   });
 }
 
@@ -1293,9 +1369,16 @@ function createFailureHandler(
         : fromMediaError(error);
     if (diagnostic && diagnostic.code !== 'unknown') sessionState.diagnostic = diagnostic;
 
+    const isIos = options.isIosWebKit ?? detectIsIosWebKit();
+    const failureReason = diagnostic?.code ?? sessionState.diagnostic?.code;
+    const isCodecFailure = failureReason === 'decode_error' || failureReason === 'unsupported';
+
     const failedTarget = failedUrl || loadedSrcRef.current || streamUrl;
     if (failedTarget) {
       failedUrlsRef.current.add(failedTarget);
+      if (isCodecFailure && isHlsStreamUrl(failedTarget)) {
+        sessionState.hlsDecodeFailed = true;
+      }
     }
 
     const effectiveFailedSet = expandNormalizedFailedUrls(
@@ -1317,6 +1400,8 @@ function createFailureHandler(
             masterHlsUrl: safeCatalogMaster,
             selectedQuality: sessionState.selectedQuality,
             failedUrls: effectiveFailedSet,
+            isIosWebKit: isIos,
+            failureReason,
           })
         : null;
 
@@ -1360,6 +1445,9 @@ function createFailureHandler(
               qualities: renewed.qualities,
               sessionState,
               failedUrls: failedUrlsRef.current,
+              isIosWebKit: isIos,
+              failureReason,
+              avoidHls: Boolean(sessionState.hlsDecodeFailed),
               onQualitiesUpdated,
             });
           }
@@ -1375,6 +1463,9 @@ function createFailureHandler(
               qualities: fresh.qualities,
               sessionState,
               failedUrls: failedUrlsRef.current,
+              isIosWebKit: isIos,
+              failureReason,
+              avoidHls: Boolean(sessionState.hlsDecodeFailed),
               onQualitiesUpdated,
             });
           }
@@ -1511,6 +1602,7 @@ async function resolveInitialWatchStream(
     onBufferingChange,
   } = options;
 
+  const isIos = options.isIosWebKit ?? detectIsIosWebKit();
   let effectiveStream = streamUrl;
   let effectiveMasterHls = masterHlsUrl;
 
@@ -1572,7 +1664,10 @@ async function resolveInitialWatchStream(
         effectiveMasterHls = fresh.masterHls;
         effectiveStream = fresh.masterHls;
       } else if (fresh.qualities.length > 0) {
-        const pref = fresh.qualities.find((q) => q.height === 720) || fresh.qualities[0];
+        const pref = pickInitialStreamCandidate(fresh.qualities, {
+          isIosWebKit: isIos,
+          failedUrls: postFetchFailed,
+        });
         if (pref?.streamUrl) {
           effectiveStream = pref.streamUrl;
         }
@@ -1601,7 +1696,17 @@ async function resolveInitialWatchStream(
       };
     }
   } else if (!restorePaused && !qualitiesFetchedRef?.current && fetchFreshQualities) {
-    void fetchFreshQualities(false, generation);
+    void fetchFreshQualities(false, generation)
+      .then((fresh) => {
+        if (!fresh || !isCurrent()) return;
+        if (fresh.qualities.length > 0 && sessionState.qualities.length === 0) {
+          sessionState.qualities = fresh.qualities;
+        }
+        if (fresh.masterHls && !sessionState.masterHlsUrl) {
+          sessionState.masterHlsUrl = fresh.masterHls;
+        }
+      })
+      .catch(() => {});
   }
 
   const runtimeFailedSet = expandNormalizedFailedUrls(
@@ -1618,6 +1723,35 @@ async function resolveInitialWatchStream(
       ? effectiveMasterHls
       : effectiveStream;
 
+  // On iOS WebKit auto selection, proactively avoid known AV1/VP9/HEVC progressive candidates
+  // when an untried H.264/standard MP4 candidate is already available in qualities[].
+  if (
+    isIos &&
+    sessionState.selectedQuality === 'auto' &&
+    chosenStream &&
+    !isHlsStreamUrl(chosenStream) &&
+    sessionState.qualities.length > 0
+  ) {
+    const matchedChosen = sessionState.qualities.find(
+      (q) =>
+        q?.streamUrl &&
+        normalizeComparableStreamUrl(q.streamUrl) === normalizeComparableStreamUrl(chosenStream)
+    );
+    const chosenRank = getStreamCodecCompatibilityRank(
+      matchedChosen || { streamUrl: chosenStream }
+    );
+    if (chosenRank < 2) {
+      const safer = pickInitialStreamCandidate(sessionState.qualities, {
+        isIosWebKit: true,
+        preferProgressive: true,
+        failedUrls: runtimeFailedSet,
+      });
+      if (safer?.streamUrl && getStreamCodecCompatibilityRank(safer) >= 2) {
+        chosenStream = safer.streamUrl;
+      }
+    }
+  }
+
   if (chosenStream && isUrlInFailedSet(chosenStream, runtimeFailedSet)) {
     const recovered = pickFallbackStreamCandidate({
       activeStreamUrl: chosenStream,
@@ -1625,6 +1759,8 @@ async function resolveInitialWatchStream(
       masterHlsUrl: effectiveMasterHls,
       selectedQuality: sessionState.selectedQuality,
       failedUrls: runtimeFailedSet,
+      isIosWebKit: isIos,
+      failureReason: sessionState.diagnostic?.code,
     });
     if (recovered && !isUrlInFailedSet(recovered.streamUrl, runtimeFailedSet)) {
       chosenStream = recovered.streamUrl;
@@ -1771,11 +1907,21 @@ function attachHlsTransport(
     enableWorker: true,
     lowLatencyMode: false,
     startLevel: -1,
+    startFragPrefetch: true,
+    capLevelToPlayerSize: true,
+    maxBufferLength: 20,
+    maxMaxBufferLength: 60,
+    backBufferLength: 30,
+    abrEwmaDefaultEstimate: 2_000_000,
+    manifestLoadingTimeOut: 10_000,
+    levelLoadingTimeOut: 10_000,
+    fragLoadingTimeOut: 15_000,
   });
   hlsRef.current = hls;
   hls.loadSource(chosenStream);
   if (ignoringMediaEventsRef) ignoringMediaEventsRef.current = true;
   try {
+    video.preload = 'auto';
     hls.attachMedia(video);
     applyPlaybackRateToVideo(video, playbackIntentRef.current.playbackRate);
   } finally {
@@ -1871,14 +2017,23 @@ async function attachNativeTransport(
   const { options, video, generation, restorePaused, cleanupListeners, restorePosition } = runtime;
   const { loadedSrcRef, playbackIntentRef, ignoringMediaEventsRef, onBufferingChange } = options;
 
+  const prevComparableSrc = normalizeComparableStreamUrl(
+    video.src || video.getAttribute?.('src') || ''
+  );
+  const nextComparableSrc = normalizeComparableStreamUrl(chosenStream);
+  const srcUnchanged = Boolean(prevComparableSrc && prevComparableSrc === nextComparableSrc);
+
   loadedSrcRef.current = chosenStream;
   applyInlineVideoAttrs(video, playbackIntentRef.current.isMuted);
   if (ignoringMediaEventsRef) ignoringMediaEventsRef.current = true;
   try {
     video.preload = 'auto';
     applyPlaybackRateToVideo(video, playbackIntentRef.current.playbackRate);
-    video.src = chosenStream;
-    if (typeof video.load === 'function') {
+    if (!srcUnchanged) {
+      // Assigning a new src already triggers HTML5 resource selection; calling load()
+      // immediately after aborts and double-loads on iOS Safari WebKit.
+      video.src = chosenStream;
+    } else if (typeof video.load === 'function') {
       video.load();
     }
     applyPlaybackRateToVideo(video, playbackIntentRef.current.playbackRate);
@@ -2040,10 +2195,7 @@ export async function runStreamAttachWithGeneration(
     video.volume = clampVolume(playbackIntentRef.current.volume, 1);
   }
 
-  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
-  const isIosWebKit =
-    /iPad|iPhone|iPod/i.test(ua) ||
-    (typeof navigator !== 'undefined' && navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+  const isIosWebKit = options.isIosWebKit ?? detectIsIosWebKit();
   const supportsNativeHls =
     typeof video.canPlayType === 'function' &&
     video.canPlayType('application/vnd.apple.mpegurl') !== '';

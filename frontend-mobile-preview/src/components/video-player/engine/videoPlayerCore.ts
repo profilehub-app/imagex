@@ -10,23 +10,44 @@
 import {
   isHlsStreamUrl,
   classifyPlayError,
+  getStreamCodecCompatibilityRank,
+  pickInitialStreamCandidate,
   pickFallbackStreamCandidate,
   type TimelineVideoQuality,
   type PlayErrorAction,
   type StreamFallbackCandidate,
+  type StreamCodecInspectable,
 } from '../../profile-hub/timeline/timelineModel';
 
 // Re-export stream helpers and conventions from timelineModel
 export {
   isHlsStreamUrl,
   classifyPlayError,
+  getStreamCodecCompatibilityRank,
+  pickInitialStreamCandidate,
   pickFallbackStreamCandidate,
 };
 export type {
   TimelineVideoQuality,
   PlayErrorAction,
   StreamFallbackCandidate,
+  StreamCodecInspectable,
 };
+
+/**
+ * Detects iOS / iPadOS WebKit browsers (Safari, WKWebView, Chrome/Firefox on iOS).
+ */
+export function detectIsIosWebKit(
+  nav?: { userAgent?: string; platform?: string; maxTouchPoints?: number } | null
+): boolean {
+  const target = nav !== undefined ? nav : typeof navigator !== 'undefined' ? navigator : null;
+  if (!target) return false;
+  const ua = typeof target.userAgent === 'string' ? target.userAgent : '';
+  return (
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (target.platform === 'MacIntel' && (target.maxTouchPoints || 0) > 1)
+  );
+}
 
 // --- Canonical Player Constants ---
 export const EDGE_STASH_THRESHOLD_PX = 28;
@@ -47,6 +68,8 @@ export interface StreamQualityCandidate {
   bitrate?: number;
   format_id?: string;
   ext?: string;
+  vcodec?: string | null;
+  codec_rank?: number;
 }
 
 export interface UniversalVideoSource {

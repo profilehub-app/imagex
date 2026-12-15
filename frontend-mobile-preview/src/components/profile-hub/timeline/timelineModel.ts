@@ -23,6 +23,8 @@ export interface TimelineVideoQuality {
   bitrate?: number;
   format_id?: string;
   ext?: string;
+  vcodec?: string | null;
+  codec_rank?: number;
 }
 
 export interface TimelineComment {
@@ -263,6 +265,8 @@ export function isTimelineDataPayload(value: unknown): value is TimelineDataPayl
     && typeof q.height === 'number' && Number.isFinite(q.height)
     && typeof q.label === 'string' && typeof q.streamUrl === 'string'
     && strings(q, ['format_id', 'ext'])
+    && (q.vcodec === undefined || q.vcodec === null || typeof q.vcodec === 'string')
+    && (q.codec_rank === undefined || (typeof q.codec_rank === 'number' && Number.isFinite(q.codec_rank)))
     && (q.bitrate === undefined || (typeof q.bitrate === 'number' && Number.isFinite(q.bitrate)));
   const isRelation = (rel: unknown) => record(rel)
     && (rel.kind === 'quote' || rel.kind === 'repost' || rel.kind === 'reply')
@@ -579,12 +583,16 @@ export function normalizeTimelineQualities(
     const proxied = buildTimelineStreamUrl(q.streamUrl, referer, q.height);
     if (!proxied) continue;
 
-    if (!byHeight.has(q.height)) {
-      byHeight.set(q.height, {
-        ...q,
-        label,
-        streamUrl: proxied,
-      });
+    const nextItem: TimelineVideoQuality = {
+      ...q,
+      label,
+      streamUrl: proxied,
+    };
+    const existing = byHeight.get(q.height);
+    if (!existing) {
+      byHeight.set(q.height, nextItem);
+    } else if (getStreamCodecCompatibilityRank(nextItem) > getStreamCodecCompatibilityRank(existing)) {
+      byHeight.set(q.height, nextItem);
     }
   }
 
@@ -1636,9 +1644,159 @@ export interface StreamFallbackCandidate {
   masterHls?: string;
 }
 
+export interface StreamCodecInspectable {
+  vcodec?: string | null;
+  codec_rank?: number;
+  format_id?: string;
+  streamUrl?: string;
+  ext?: string;
+  height?: number;
+}
+
+/**
+ * Ranks stream codec compatibility for mobile/iOS and universal playback:
+ * 3 = explicit H.264/AVC, 2 = unknown/standard MP4/HLS, 1 = VP9/HEVC/WebM, 0 = AV1.
+ */
+export function getStreamCodecCompatibilityRank(
+  candidate?: StreamCodecInspectable | null
+): number {
+  if (!candidate) return 2;
+  const vcodec = String(candidate.vcodec || '').toLowerCase();
+  const formatId = String(candidate.format_id || '').toLowerCase();
+  const rawUrl = candidate.streamUrl
+    ? unwrapProxiedVideoUrl(candidate.streamUrl).innerUrl || candidate.streamUrl
+    : '';
+  const urlLower = rawUrl.toLowerCase();
+
+  const isAv1 =
+    vcodec.includes('av01') ||
+    vcodec.includes('av1') ||
+    /(?:^|[-_./])av0?1(?:[-_./]|$)/.test(formatId) ||
+    /(?:[-_./])av0?1(?:[-_./?]|$)/.test(urlLower);
+  if (isAv1) return 0;
+
+  const isH264 =
+    vcodec.includes('avc1') ||
+    vcodec.includes('h264') ||
+    vcodec.includes('h.264') ||
+    /(?:^|[-_./])(?:h264|avc1?)(?:[-_./]|$)/.test(formatId) ||
+    /(?:[-_./])(?:h264|avc1)(?:[-_./?]|$)/.test(urlLower);
+
+  const isVp9OrHevc =
+    vcodec.includes('vp9') ||
+    vcodec.includes('vp09') ||
+    vcodec.includes('hev1') ||
+    vcodec.includes('hvc1') ||
+    vcodec.includes('hevc') ||
+    vcodec.includes('h265') ||
+    vcodec.includes('h.265') ||
+    /(?:^|[-_./])(?:vp0?9|hevc|h265|hev1|hvc1)(?:[-_./]|$)/.test(formatId) ||
+    /(?:[-_./])(?:vp0?9|hevc|h265|hev1|hvc1)(?:[-_./?]|$)/.test(urlLower);
+
+  if (isVp9OrHevc && !isH264) return 1;
+  if (isH264) return 3;
+
+  if (typeof candidate.codec_rank === 'number' && Number.isFinite(candidate.codec_rank)) {
+    return candidate.codec_rank;
+  }
+
+  const ext = String(candidate.ext || '').toLowerCase();
+  const pathPart = urlLower.split('?')[0];
+  if (ext === 'webm' || pathPart.endsWith('.webm')) {
+    return 1;
+  }
+
+  return 2;
+}
+
+function resolutionTier(height?: number): number {
+  const h = typeof height === 'number' && Number.isFinite(height) ? height : 0;
+  if (h > 0 && h <= 720) return 0;
+  if (h <= 1080) return 1;
+  return 2;
+}
+
+function compareSafeCandidates(
+  a: { height?: number } & StreamCodecInspectable,
+  b: { height?: number } & StreamCodecInspectable,
+  prioritizeCodecOverResolution: boolean
+): number {
+  const rankDiff = getStreamCodecCompatibilityRank(b) - getStreamCodecCompatibilityRank(a);
+  if (prioritizeCodecOverResolution && rankDiff !== 0) {
+    return rankDiff;
+  }
+  const tierDiff = resolutionTier(a.height) - resolutionTier(b.height);
+  if (tierDiff !== 0) {
+    return tierDiff;
+  }
+  const heightDiff = (b.height || 0) - (a.height || 0);
+  if (heightDiff !== 0) {
+    return heightDiff;
+  }
+  return rankDiff;
+}
+
+/**
+ * Selects the best initial quality candidate from qualities[].
+ * On iOS WebKit (or when preferSafeCodec / preferProgressive is set), avoids AV1/VP9/HEVC
+ * whenever an H.264 or standard MP4 candidate is available.
+ */
+export function pickInitialStreamCandidate<
+  T extends { streamUrl: string; height?: number } & StreamCodecInspectable
+>(
+  qualities: readonly T[],
+  options?: {
+    isIosWebKit?: boolean;
+    preferSafeCodec?: boolean;
+    preferProgressive?: boolean;
+    failedUrls?: ReadonlySet<string>;
+  }
+): T | null {
+  if (!Array.isArray(qualities) || qualities.length === 0) return null;
+  const failed = options?.failedUrls;
+  const available = qualities.filter((q) => Boolean(q?.streamUrl) && !(failed && failed.has(q.streamUrl)));
+  if (available.length === 0) return null;
+
+  const preferSafeCodec = Boolean(options?.isIosWebKit || options?.preferSafeCodec);
+  const preferProgressive = Boolean(options?.preferProgressive);
+
+  if (!preferSafeCodec && !preferProgressive) {
+    return available.find((q) => q.height === 720) || available[0] || null;
+  }
+
+  const progressiveSafe: T[] = [];
+  const hlsSafe: T[] = [];
+  const progressiveUnsafe: T[] = [];
+  const hlsUnsafe: T[] = [];
+
+  for (const q of available) {
+    const rank = getStreamCodecCompatibilityRank(q);
+    const hls = isHlsStreamUrl(q.streamUrl);
+    const isSafe = rank >= 2;
+    if (isSafe && !hls) progressiveSafe.push(q);
+    else if (isSafe && hls) hlsSafe.push(q);
+    else if (!hls) progressiveUnsafe.push(q);
+    else hlsUnsafe.push(q);
+  }
+
+  const sortBucket = (bucket: T[]) =>
+    bucket.sort((a, b) => compareSafeCandidates(a, b, false));
+
+  sortBucket(progressiveSafe);
+  sortBucket(hlsSafe);
+  sortBucket(progressiveUnsafe);
+  sortBucket(hlsUnsafe);
+
+  const ordered = preferProgressive
+    ? [...progressiveSafe, ...hlsSafe, ...progressiveUnsafe, ...hlsUnsafe]
+    : [...progressiveSafe, ...hlsSafe, ...progressiveUnsafe, ...hlsUnsafe];
+
+  return ordered[0] || null;
+}
+
 /**
  * Selects the next untried playable candidate when the active stream fails on a device
- * (e.g. AV1 unsupported on mobile Chrome, broken CDN node, or failing HLS manifest).
+ * (e.g. AV1/HEVC decode error on iOS Safari or mobile Chrome, broken CDN node, or failing HLS manifest).
  */
 export function pickFallbackStreamCandidate(options: {
   activeStreamUrl?: string;
@@ -1646,10 +1804,83 @@ export function pickFallbackStreamCandidate(options: {
   masterHlsUrl?: string;
   selectedQuality: number | 'auto';
   failedUrls: Set<string>;
+  isIosWebKit?: boolean;
+  failureReason?: string;
 }): StreamFallbackCandidate | null {
-  const { activeStreamUrl, qualities, masterHlsUrl, selectedQuality, failedUrls } = options;
+  const {
+    activeStreamUrl,
+    qualities,
+    masterHlsUrl,
+    selectedQuality,
+    failedUrls,
+    isIosWebKit = false,
+    failureReason,
+  } = options;
   const seen = new Set<string>(failedUrls);
   if (activeStreamUrl) seen.add(activeStreamUrl);
+
+  const isCodecFailure = failureReason === 'decode_error' || failureReason === 'unsupported';
+  const preferSafeCodec = Boolean(isIosWebKit || isCodecFailure);
+  const failedWasHls = isHlsStreamUrl(activeStreamUrl);
+
+  const toCandidate = (q: TimelineVideoQuality): StreamFallbackCandidate => ({
+    streamUrl: q.streamUrl,
+    masterHls: isHlsStreamUrl(q.streamUrl) ? q.streamUrl : undefined,
+  });
+
+  if (preferSafeCodec) {
+    const progressiveSafe: TimelineVideoQuality[] = [];
+    const hlsSafe: TimelineVideoQuality[] = [];
+    const progressiveUnsafe: TimelineVideoQuality[] = [];
+    const hlsUnsafe: TimelineVideoQuality[] = [];
+
+    for (const q of qualities) {
+      if (!q?.streamUrl || seen.has(q.streamUrl)) continue;
+      const rank = getStreamCodecCompatibilityRank(q);
+      const hls = isHlsStreamUrl(q.streamUrl);
+      if (rank >= 2 && !hls) progressiveSafe.push(q);
+      else if (rank >= 2 && hls) hlsSafe.push(q);
+      else if (!hls) progressiveUnsafe.push(q);
+      else hlsUnsafe.push(q);
+    }
+
+    const sortBucket = (bucket: TimelineVideoQuality[]) =>
+      bucket.sort((a, b) => compareSafeCandidates(a, b, isCodecFailure));
+
+    sortBucket(progressiveSafe);
+    sortBucket(hlsSafe);
+    sortBucket(progressiveUnsafe);
+    sortBucket(hlsUnsafe);
+
+    const canUseMasterHls = Boolean(masterHlsUrl && !seen.has(masterHlsUrl));
+
+    // When HLS itself failed with decode_error/unsupported, prefer progressive MP4s before any HLS.
+    if (isCodecFailure && failedWasHls) {
+      const ordered = [...progressiveSafe, ...hlsSafe, ...progressiveUnsafe, ...hlsUnsafe];
+      if (ordered.length > 0) return toCandidate(ordered[0]);
+      if (canUseMasterHls) return { streamUrl: masterHlsUrl!, masterHls: masterHlsUrl };
+      return null;
+    }
+
+    // When a progressive MP4 failed with decode_error/unsupported, try safe progressive MP4s (e.g. H.264)
+    // first, then masterHlsUrl (if untried), then remaining safe/unsafe candidates.
+    if (isCodecFailure && !failedWasHls) {
+      if (progressiveSafe.length > 0) return toCandidate(progressiveSafe[0]);
+      if (canUseMasterHls) return { streamUrl: masterHlsUrl!, masterHls: masterHlsUrl };
+      const remaining = [...hlsSafe, ...progressiveUnsafe, ...hlsUnsafe];
+      if (remaining.length > 0) return toCandidate(remaining[0]);
+      return null;
+    }
+
+    // Non-codec failure on iOS WebKit: keep masterHls preference on auto, then safe codecs first.
+    if (selectedQuality === 'auto' && canUseMasterHls) {
+      return { streamUrl: masterHlsUrl!, masterHls: masterHlsUrl };
+    }
+    const ordered = [...progressiveSafe, ...hlsSafe, ...progressiveUnsafe, ...hlsUnsafe];
+    if (ordered.length > 0) return toCandidate(ordered[0]);
+    if (canUseMasterHls) return { streamUrl: masterHlsUrl!, masterHls: masterHlsUrl };
+    return null;
+  }
 
   const ordered: TimelineVideoQuality[] = [];
   const cap720: TimelineVideoQuality[] = [];
@@ -1659,8 +1890,13 @@ export function pickFallbackStreamCandidate(options: {
     if (q.height <= 720) cap720.push(q);
     else higher.push(q);
   }
-  cap720.sort((a, b) => b.height - a.height);
-  higher.sort((a, b) => b.height - a.height);
+  const sortStandard = (a: TimelineVideoQuality, b: TimelineVideoQuality) => {
+    const heightDiff = b.height - a.height;
+    if (heightDiff !== 0) return heightDiff;
+    return getStreamCodecCompatibilityRank(b) - getStreamCodecCompatibilityRank(a);
+  };
+  cap720.sort(sortStandard);
+  higher.sort(sortStandard);
 
   if (selectedQuality === 'auto' && masterHlsUrl && !seen.has(masterHlsUrl)) {
     return { streamUrl: masterHlsUrl, masterHls: masterHlsUrl };
@@ -1668,10 +1904,7 @@ export function pickFallbackStreamCandidate(options: {
   ordered.push(...cap720, ...higher);
   for (const candidate of ordered) {
     if (!seen.has(candidate.streamUrl)) {
-      return {
-        streamUrl: candidate.streamUrl,
-        masterHls: isHlsStreamUrl(candidate.streamUrl) ? candidate.streamUrl : undefined,
-      };
+      return toCandidate(candidate);
     }
   }
   if (masterHlsUrl && !seen.has(masterHlsUrl)) {

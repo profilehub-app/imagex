@@ -10,6 +10,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import {
   isHlsStreamUrl,
+  detectIsIosWebKit,
+  pickInitialStreamCandidate,
   normalizeComparableStreamUrl,
   clampSeekTime,
   type StreamQualityCandidate,
@@ -237,7 +239,7 @@ function resolveActiveStreamUrlFromParts(options: {
   }
   if (masterHlsUrl) return masterHlsUrl;
   if (qualities.length > 0) {
-    const pref = qualities.find((q) => q.height === 720) || qualities[0];
+    const pref = pickInitialStreamCandidate(qualities, { isIosWebKit: detectIsIosWebKit() });
     if (pref?.streamUrl) return pref.streamUrl;
   }
   const rawPost = source?.rawPost as { youtubeId?: string } | undefined;
@@ -967,7 +969,9 @@ export function useUniversalVideoEngine(
             }
             const fresh = await fetchFreshQualities(true, renewalGeneration);
             if (!fresh) return null;
-            const top = fresh.qualities.find((q) => q.height === 720) || fresh.qualities[0];
+            const top = pickInitialStreamCandidate(fresh.qualities, {
+              isIosWebKit: detectIsIosWebKit(),
+            });
             return {
               streamUrl: fresh.masterHls || top?.streamUrl || fresh.progressiveStream,
               masterHls: fresh.masterHls,

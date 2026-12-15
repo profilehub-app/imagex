@@ -402,24 +402,189 @@ def is_av1_format(fmt: dict) -> bool:
         return False
     vcodec = str(fmt.get("vcodec") or "").lower()
     fmt_id = str(fmt.get("format_id") or "").lower()
-    url = str(fmt.get("url") or "").lower()
+    url = str(fmt.get("url") or fmt.get("manifest_url") or "").lower()
     if "av01" in vcodec or "av1" in vcodec:
         return True
-    if "av1-" in fmt_id or "-av1" in fmt_id or fmt_id.startswith("av1"):
+    if "av1-" in fmt_id or "-av1" in fmt_id or fmt_id.startswith("av1") or "_av1" in fmt_id:
         return True
-    return "-av1." in url or "-av1/" in url or "_av1." in url
+    return "-av1." in url or "-av1/" in url or "_av1." in url or "/av1/" in url or ".av1." in url
+
+
+_CODEC_HINT_HEVC_RE = re.compile(r"(?:^|[/_.\-=,&])(?:h265|hevc|hev1|hvc1|dvh1|dvhe)(?:$|[/_.\-=,&])", re.IGNORECASE)
+_CODEC_HINT_VP9_RE = re.compile(r"(?:^|[/_.\-=,&])(?:vp9|vp09)(?:$|[/_.\-=,&])", re.IGNORECASE)
+_CODEC_HINT_H264_RE = re.compile(r"(?:^|[/_.\-=,&])(?:h264|avc1|avc3|x264)(?:$|[/_.\-=,&])", re.IGNORECASE)
+
+
+def normalize_video_codec(fmt: Optional[dict]) -> Optional[str]:
+    """Normaliza o codec de vídeo de um formato para 'h264', 'hevc', 'vp9', 'av1', 'vp8' ou None."""
+    if not isinstance(fmt, dict):
+        return None
+    vcodec = str(fmt.get("vcodec") or "").strip().lower()
+    if vcodec and vcodec not in ("none", "unknown", "null"):
+        if "av01" in vcodec or "av1" in vcodec:
+            return "av1"
+        if any(tok in vcodec for tok in ("avc1", "avc3", "h264", "h.264", "x264")):
+            return "h264"
+        if any(tok in vcodec for tok in ("hev1", "hvc1", "hevc", "h265", "h.265", "x265", "dvh1", "dvhe")):
+            return "hevc"
+        if "vp09" in vcodec or "vp9" in vcodec:
+            return "vp9"
+        if "vp08" in vcodec or "vp8" in vcodec:
+            return "vp8"
+
+    if is_av1_format(fmt):
+        return "av1"
+
+    hint_str = " ".join(
+        str(fmt.get(k) or "")
+        for k in ("format_id", "url", "manifest_url")
+    ).lower()
+    if hint_str.strip():
+        if _CODEC_HINT_HEVC_RE.search(hint_str):
+            return "hevc"
+        if _CODEC_HINT_VP9_RE.search(hint_str):
+            return "vp9"
+        if _CODEC_HINT_H264_RE.search(hint_str):
+            return "h264"
+    return None
 
 
 def codec_compatibility_rank(fmt: dict) -> int:
     """Ordena codecs por compatibilidade universal (Mobile Android/iOS + Desktop): H.264 > desconhecido MP4 > VP9/HEVC > AV1."""
-    if is_av1_format(fmt):
+    norm = normalize_video_codec(fmt)
+    if norm == "av1":
         return 0
-    vcodec = str((fmt or {}).get("vcodec") or "").lower()
-    if "avc1" in vcodec or "h264" in vcodec:
+    if norm == "h264":
         return 3
-    if any(tok in vcodec for tok in ("vp9", "vp09", "hev1", "hvc1", "hevc")):
+    if norm in ("vp9", "hevc"):
         return 1
     return 2
+
+
+def select_best_master_hls_url(info: Optional[dict], formats: List[dict]) -> Optional[str]:
+    """Seleciona a melhor URL de master playlist HLS priorizando fortemente H.264 (avc1) sobre HEVC/VP9/AV1."""
+    candidates: List[Tuple[Tuple[int, int, int, int, int], str]] = []
+    for f in formats or []:
+        if not isinstance(f, dict):
+            continue
+        m_url = f.get("manifest_url")
+        if not m_url or not isinstance(m_url, str):
+            continue
+        fmt_id = str(f.get("format_id") or "")
+        rank = codec_compatibility_rank({
+            "vcodec": f.get("vcodec"),
+            "format_id": fmt_id,
+            "manifest_url": m_url,
+            "url": f.get("url"),
+        })
+        is_yt_master = 1 if (fmt_id in ("234", "233") or fmt_id.startswith(("234-", "233-"))) else 0
+        is_hls_variant = 1 if "hls_variant" in m_url else 0
+        has_av = 1 if (f.get("vcodec") not in (None, "none") and f.get("acodec") not in (None, "none")) else 0
+        height = int(f.get("height") or 0) if isinstance(f.get("height"), (int, float)) else 0
+        candidates.append(((rank, is_yt_master, is_hls_variant, has_av, height), m_url))
+
+    info_manifest = info.get("manifest_url") if isinstance(info, dict) else None
+    if info_manifest and isinstance(info_manifest, str):
+        info_rank = codec_compatibility_rank({"manifest_url": info_manifest, "url": info_manifest})
+        is_hls_variant = 1 if "hls_variant" in info_manifest else 0
+        candidates.append(((info_rank, 0, is_hls_variant, 0, 0), info_manifest))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
+_HLS_CODECS_ATTR_RE = re.compile(r'CODECS\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)
+_HLS_URI_ATTR_RE = re.compile(r'URI\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)
+_HLS_INCOMPAT_VIDEO_CODEC_RE = re.compile(r'\b(?:av01|vp09|vp9|hev1|hvc1|dvh1|dvhe)(?:\.|$|,)', re.IGNORECASE)
+_HLS_AVC_VIDEO_CODEC_RE = re.compile(r'\b(?:avc1|avc3)(?:\.|$|,)', re.IGNORECASE)
+
+
+def _classify_hls_stream_inf(tag_line: str, uri_line: str) -> str:
+    """Classifies an #EXT-X-STREAM-INF variant as 'h264', 'incompat', or 'neutral'."""
+    m = _HLS_CODECS_ATTR_RE.search(tag_line)
+    if m:
+        codecs_val = m.group(1)
+        if _HLS_AVC_VIDEO_CODEC_RE.search(codecs_val):
+            return "h264"
+        if _HLS_INCOMPAT_VIDEO_CODEC_RE.search(codecs_val):
+            return "incompat"
+        return "neutral"
+    uri_norm = normalize_video_codec({"url": uri_line})
+    if uri_norm == "h264":
+        return "h264"
+    if uri_norm in ("av1", "hevc", "vp9"):
+        return "incompat"
+    return "neutral"
+
+
+def rewrite_hls_playlist(
+    text: str,
+    hls_base_url: str,
+    referer: Optional[str] = None,
+    *,
+    filter_incompatible_codecs: bool = True,
+) -> str:
+    """
+    Rewrites an HLS master or media playlist so all relative/absolute URIs
+    (segments, variant playlists, #EXT-X-MAP, #EXT-X-MEDIA, #EXT-X-KEY) route
+    through /api/proxy-video-stream.
+
+    When a master playlist contains BOTH H.264 (avc1) AND incompatible
+    (av01/vp09/hev1/hvc1) #EXT-X-STREAM-INF variants, strips the incompatible
+    variants so iOS Safari native HLS does not pick an undecodable variant and
+    fail with MEDIA_ERR_DECODE. If NO avc1 variant exists, all variants are kept.
+    """
+    lines = text.splitlines()
+
+    if filter_incompatible_codecs and any(l.strip().startswith("#EXT-X-STREAM-INF") for l in lines):
+        # Identify (#EXT-X-STREAM-INF line idx, variant URI line idx, classification)
+        variant_spans: List[Tuple[int, int, str]] = []
+        i = 0
+        while i < len(lines):
+            ls = lines[i].strip()
+            if ls.startswith("#EXT-X-STREAM-INF"):
+                j = i + 1
+                while j < len(lines) and (not lines[j].strip() or lines[j].strip().startswith("#")):
+                    j += 1
+                if j < len(lines):
+                    cls = _classify_hls_stream_inf(ls, lines[j].strip())
+                    variant_spans.append((i, j, cls))
+                    i = j + 1
+                    continue
+            i += 1
+
+        has_avc_variant = any(cls == "h264" for _, _, cls in variant_spans)
+        if has_avc_variant:
+            skip_indices: set[int] = set()
+            for start_i, end_i, cls in variant_spans:
+                if cls == "incompat":
+                    for idx in range(start_i, end_i + 1):
+                        skip_indices.add(idx)
+            if skip_indices:
+                lines = [l for idx, l in enumerate(lines) if idx not in skip_indices]
+
+    ref_suffix = f"&referer={urllib.parse.quote(referer, safe='')}" if referer else ""
+
+    def _to_proxy_uri(raw_uri: str) -> str:
+        raw_clean = raw_uri.strip()
+        if not raw_clean or raw_clean.startswith("/api/proxy-video-stream"):
+            return raw_clean
+        abs_u = urllib.parse.urljoin(hls_base_url, raw_clean)
+        q_u = urllib.parse.quote(abs_u, safe="")
+        return f"/api/proxy-video-stream?url={q_u}{ref_suffix}"
+
+    rewritten: List[str] = []
+    for l in lines:
+        ls = l.strip()
+        if ls and not ls.startswith("#"):
+            rewritten.append(_to_proxy_uri(ls))
+        elif "URI=" in ls or "uri=" in ls:
+            rewritten.append(_HLS_URI_ATTR_RE.sub(lambda m: f'URI="{_to_proxy_uri(m.group(1))}"', ls))
+        else:
+            rewritten.append(l)
+    return "\n".join(rewritten)
 
 
 def get_cookie_domains_for_url(url: str) -> List[str]:
@@ -465,7 +630,7 @@ def matches_embed_player_provider(url: str) -> Tuple[bool, Optional[str], Option
         vid_id = m.group(1)
         embed_tpl = _b64d(_DEDICATED_PROVIDER_B["embed_template"])
         return True, vid_id, embed_tpl.format(id=vid_id)
-    m_dyn = re.search(r"(https?://[^/]+)/(?:video-|embed/)([a-zA-Z0-9]{8,15})(?:/|[?#]|$)", url)
+    m_dyn = re.search(r"(https?://[^/]+)/(?:video-|embed/)([a-zA-Z0-9]{8,15})(?:/|$)", url)
     if m_dyn:
         origin, vid_id = m_dyn.group(1), m_dyn.group(2)
         return True, vid_id, f"{origin}/embed/{vid_id}/"
@@ -491,7 +656,7 @@ def get_embed_xhr_url(vid_id: str, encoded_hash: str, page_url: Optional[str] = 
         host_b = _b64d(_DEDICATED_PROVIDER_B["host_match"])
         if parsed.netloc and host_b not in parsed.netloc:
             origin = f"{parsed.scheme}://{parsed.netloc}"
-            return f"{origin}/xhr/video/{vid_id}?hash={encoded_hash}&device=generic&domain={parsed.netloc}&fallback=false&embed=0&supportedFormats=hls,mp4"
+            return f"{origin}/xhr/video/{vid_id}?hash={encoded_hash}&device=desktop&domain={parsed.netloc}&fallback=false"
     tpl = _b64d(_DEDICATED_PROVIDER_B["xhr_template"])
     return tpl.format(id=vid_id, hash=encoded_hash)
 

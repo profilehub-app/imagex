@@ -95,7 +95,12 @@ async def _read_watch_data(url):
         async with asyncio.timeout(WATCH_TIMEOUT_SECONDS),_slots:
             if source is not None:
                 from .profile_directory_transport import fetch_source_html_shared
-                final,html=await fetch_source_html_shared(source,source.watch_fetch_url())
+                from .watch_html_cache import put_cached_watch_html
+                fetch_url=source.watch_fetch_url()
+                final,html=await fetch_source_html_shared(source,fetch_url)
+                put_cached_watch_html(safe,final,html)
+                if fetch_url and fetch_url!=safe:
+                    put_cached_watch_html(fetch_url,final,html)
                 data=await asyncio.to_thread(html_watch_data,source,html,final)
                 await _enrich_watch_audience(source,data.get('details'))
                 return data
