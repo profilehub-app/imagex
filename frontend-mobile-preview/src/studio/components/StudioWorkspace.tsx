@@ -588,7 +588,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
 
       const durationUs = Math.max(
         2 * US_PER_SEC,
-        Math.round((asset.durationSec ?? (asset.durationUs > 0 ? asset.durationUs / US_PER_SEC : 5)) * US_PER_SEC),
+        Math.round(asset.durationUs && asset.durationUs > 0 ? asset.durationUs : 5 * US_PER_SEC),
       );
       const newClip: StudioClipSpec = {
         id: generateStudioId('clip'),
