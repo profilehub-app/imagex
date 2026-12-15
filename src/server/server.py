@@ -187,6 +187,17 @@ async def on_app_startup():
     _ensure_content_safety_hooks_registered()
     _rebuild_safe_asset_allowlist()
     _reconcile_safety_os_files()
+    try:
+        from .studio.fs_utils import DEFAULT_FILE_LEASES, ensure_studio_dirs, get_studio_root, sweep_tombstones
+        ensure_studio_dirs()
+        sweep_tombstones(get_studio_root(), DEFAULT_FILE_LEASES)
+    except Exception as e_studio_fs:
+        logger.warning(f"Could not initialize Studio directories/tombstones on startup: {e_studio_fs}")
+    try:
+        from .studio.studio_db import init_studio_db
+        init_studio_db()
+    except Exception as e_studio_db_init:
+        logger.warning(f"Could not initialize Studio SQLite database on startup: {e_studio_db_init}")
     from src.core.startup_policy import startup_maintenance_enabled
     if not startup_maintenance_enabled():
         return
@@ -214,6 +225,18 @@ async def on_app_shutdown():
             await _notifications_scheduler.stop()
     except Exception:
         pass
+    try:
+        from .studio.job_runner import shutdown_all_jobs
+        shutdown_all_jobs()
+    except Exception as e_studio_jobs:
+        logger.warning(f"Could not shut down Studio jobs cleanly: {e_studio_jobs}")
+    try:
+        from .studio.studio_db import wal_checkpoint
+        wal_checkpoint()
+    except ImportError:
+        pass
+    except Exception as e_studio_db:
+        logger.warning(f"Could not checkpoint Studio SQLite WAL on shutdown: {e_studio_db}")
 
 
 # Enable CORS for local network and iPhone Safari/Chrome access
@@ -254,6 +277,14 @@ if AUTH_PASSWORD:
         # Allow auth token via query parameter (e.g. /api/videos/{id}/stream?auth=...)
         auth_param = request.query_params.get("auth")
         if auth_param:
+            if request.url.path.startswith("/api/studio/"):
+                from .studio.auth_allowlist import is_studio_query_auth_allowed
+                if not is_studio_query_auth_allowed(request.method, request.url.path):
+                    return Response(
+                        status_code=401,
+                        content="Query auth is restricted to allowlisted GET Studio endpoints.",
+                        headers={"WWW-Authenticate": 'Basic realm="AI Album Agent"'},
+                    )
             try:
                 decoded = base64.b64decode(auth_param).decode("utf-8")
                 username, _, password = decoded.partition(":")
@@ -14144,6 +14175,8 @@ app.include_router(create_notifications_router(service=_notifications_service, c
 app.include_router(create_desktop_background_router())
 from .tailscale_remote_service import create_tailscale_remote_router
 app.include_router(create_tailscale_remote_router())
+from .studio.routes.system_routes import studio_router
+app.include_router(studio_router)
 
 
 def _load_creator_folder_map() -> dict[str, str]:

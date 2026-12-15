@@ -1,0 +1,690 @@
+{
+  "manifestVersion": "1.0.0",
+  "strictSha256Required": true,
+  "models": [
+    {
+      "model_id": "whisper-small-int8",
+      "feature": "captions_core",
+      "runtime": "ctranslate2_int8",
+      "disk_mb": 244,
+      "ram_peak_mb": 900,
+      "min_profile": "balanced",
+      "license": "MIT",
+      "notes": "Auto-Legendas padrão (Core, F8, F9).",
+      "files": [
+        {
+          "filename": "model.bin",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 255852544
+        }
+      ]
+    },
+    {
+      "model_id": "whisper-medium-int8",
+      "feature": "captions_core",
+      "runtime": "ctranslate2_int8",
+      "disk_mb": 765,
+      "ram_peak_mb": 1800,
+      "min_profile": "high",
+      "license": "MIT",
+      "notes": "Auto-Legendas alta precisão (Core, F8, F9).",
+      "files": [
+        {
+          "filename": "model.bin",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 802160640
+        }
+      ]
+    },
+    {
+      "model_id": "whisper-large-v3-turbo-int8",
+      "feature": "captions_ultra",
+      "runtime": "ctranslate2_int8",
+      "disk_mb": 809,
+      "ram_peak_mb": 2100,
+      "min_profile": "ultra",
+      "license": "MIT",
+      "notes": "Precisão estado-da-arte PT-BR (Ultra).",
+      "files": [
+        {
+          "filename": "model.bin",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 848297984
+        }
+      ]
+    },
+    {
+      "model_id": "whisper-large-v3-int8",
+      "feature": "captions_ultra",
+      "runtime": "ctranslate2_int8",
+      "disk_mb": 1536,
+      "ram_peak_mb": 3100,
+      "min_profile": "ultra",
+      "license": "MIT",
+      "notes": "Variante opcional máxima precisão (FOR-15).",
+      "files": [
+        {
+          "filename": "model.bin",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 1610612736
+        }
+      ]
+    },
+    {
+      "model_id": "yunet-face-2023",
+      "feature": "face_detection_shared",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 1,
+      "ram_peak_mb": 80,
+      "min_profile": "performance",
+      "license": "MIT",
+      "notes": "Auto-Reframe, Motion Track, Face Cutout, Face Mesh Crop.",
+      "files": [
+        {
+          "filename": "face_detection_yunet_2023mar.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 235520
+        }
+      ]
+    },
+    {
+      "model_id": "nanotrack-v3-onnx",
+      "feature": "motion_tracking",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 3,
+      "ram_peak_mb": 110,
+      "min_profile": "performance",
+      "license": "Apache-2.0",
+      "notes": "Motion Tracking ROI (F2).",
+      "files": [
+        {
+          "filename": "nanotrack_backbone.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 1600000
+        },
+        {
+          "filename": "nanotrack_head.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 600000
+        }
+      ]
+    },
+    {
+      "model_id": "rife-v4.15-lite-onnx",
+      "feature": "optical_flow",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 14,
+      "ram_peak_mb": 1100,
+      "min_profile": "balanced",
+      "license": "MIT",
+      "notes": "Optical Flow AI Slow-Mo (F3).",
+      "files": [
+        {
+          "filename": "rife_v4_15_lite.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 14680064
+        }
+      ]
+    },
+    {
+      "model_id": "rife-v4.22-fp32-onnx",
+      "feature": "optical_flow",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 44,
+      "ram_peak_mb": 1500,
+      "min_profile": "ultra",
+      "license": "MIT",
+      "notes": "Slow-Mo máxima fidelidade (Ultra).",
+      "files": [
+        {
+          "filename": "rife_v4_22_fp32.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 46137344
+        }
+      ]
+    },
+    {
+      "model_id": "span-x2-fp16",
+      "feature": "ai_upscale",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 2,
+      "ram_peak_mb": 520,
+      "min_profile": "balanced",
+      "license": "Apache-2.0",
+      "notes": "AI Upscale 2x padrão (F3).",
+      "files": [
+        {
+          "filename": "2x_span_fp16.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 1887436
+        }
+      ]
+    },
+    {
+      "model_id": "realesrgan-compact-x2-int8",
+      "feature": "ai_upscale",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 3,
+      "ram_peak_mb": 580,
+      "min_profile": "balanced",
+      "license": "BSD-3-Clause",
+      "notes": "AI Upscale 2x vídeo comprimido (F3).",
+      "files": [
+        {
+          "filename": "srvggnet_compact_x2_int8.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 2621440
+        }
+      ]
+    },
+    {
+      "model_id": "swinir-tiny-x2-fp16",
+      "feature": "ai_upscale",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 12,
+      "ram_peak_mb": 750,
+      "min_profile": "ultra",
+      "license": "Apache-2.0",
+      "notes": "Upscale Ultra unificado (FOR-15).",
+      "files": [
+        {
+          "filename": "swinir_tiny_x2_fp16.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 12582912
+        }
+      ]
+    },
+    {
+      "model_id": "realesrgan-x4plus-onnx",
+      "feature": "ai_upscale",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 64,
+      "ram_peak_mb": 1100,
+      "min_profile": "ultra",
+      "license": "BSD-3-Clause",
+      "notes": "Upscale 4x Ultra com entrada própria (FOR-15).",
+      "files": [
+        {
+          "filename": "realesrgan_x4plus.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 67108864
+        }
+      ]
+    },
+    {
+      "model_id": "modnet-portrait-int8",
+      "feature": "cutout_portrait",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 15,
+      "ram_peak_mb": 450,
+      "min_profile": "performance",
+      "license": "Apache-2.0",
+      "notes": "Auto Cutout pessoas, Body Reshape BG Protect, Body Effects.",
+      "files": [
+        {
+          "filename": "modnet_photographic_int8.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 15728640
+        }
+      ]
+    },
+    {
+      "model_id": "rmbg-1.4-int8",
+      "feature": "cutout_general",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 44,
+      "ram_peak_mb": 750,
+      "min_profile": "balanced",
+      "license": "CC-BY-NC-4.0",
+      "notes": "Auto Cutout objetos gerais (F4).",
+      "files": [
+        {
+          "filename": "rmbg_1_4_quant.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 46137344
+        }
+      ]
+    },
+    {
+      "model_id": "mobilesam-vit-t",
+      "feature": "cutout_custom",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 35,
+      "ram_peak_mb": 550,
+      "min_profile": "balanced",
+      "license": "Apache-2.0",
+      "notes": "Custom Cutout interativo padrão (F4).",
+      "files": [
+        {
+          "filename": "vit_t_encoder_int8.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 24000000
+        },
+        {
+          "filename": "sam_decoder.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 12700000
+        }
+      ]
+    },
+    {
+      "model_id": "sam2-tiny-onnx",
+      "feature": "cutout_custom",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 148,
+      "ram_peak_mb": 1100,
+      "min_profile": "high",
+      "license": "Apache-2.0",
+      "notes": "Custom Cutout alta precisão Pro (F4).",
+      "files": [
+        {
+          "filename": "sam2_hiera_tiny_enc.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 120000000
+        },
+        {
+          "filename": "sam2_hiera_tiny_dec.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 35189248
+        }
+      ]
+    },
+    {
+      "model_id": "bisenet-face-parsing-int8",
+      "feature": "cutout_face",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 13,
+      "ram_peak_mb": 320,
+      "min_profile": "balanced",
+      "license": "MIT",
+      "notes": "Face Cutout 19 classes (F4).",
+      "files": [
+        {
+          "filename": "bisenet_resnet18_celebamask_int8.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 13631488
+        }
+      ]
+    },
+    {
+      "model_id": "mediapipe-facelandmarker-478-fp16",
+      "feature": "retouch_relight",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 6,
+      "ram_peak_mb": 190,
+      "min_profile": "performance",
+      "license": "Apache-2.0",
+      "notes": "Retouch/Reshape/Makeup/Relight (F5) + Stickers (F6).",
+      "files": [
+        {
+          "filename": "face_landmarker_478_fp16.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 5452595
+        }
+      ]
+    },
+    {
+      "model_id": "movenet-lightning-int8",
+      "feature": "body_pose",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 4,
+      "ram_peak_mb": 140,
+      "min_profile": "performance",
+      "license": "Apache-2.0",
+      "notes": "Body Pose 17 keypoints ultrarrápido (F5 + F6).",
+      "files": [
+        {
+          "filename": "movenet_lightning_int8.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 3250585
+        }
+      ]
+    },
+    {
+      "model_id": "yolo11n-pose-fp16",
+      "feature": "body_pose",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 7,
+      "ram_peak_mb": 320,
+      "min_profile": "balanced",
+      "license": "AGPL-3.0",
+      "notes": "Body Pose multi-pessoa / alta precisão (F5 + F6).",
+      "files": [
+        {
+          "filename": "yolo11n_pose_fp16.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 6501171
+        }
+      ]
+    },
+    {
+      "model_id": "depth-anything-v2-small-int8",
+      "feature": "depth_map",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 26,
+      "ram_peak_mb": 520,
+      "min_profile": "balanced",
+      "license": "Apache-2.0",
+      "notes": "Relight 3D Ambient (F5) + 3D Zoom (F6) — nome canônico GAP-A13.",
+      "files": [
+        {
+          "filename": "depth_anything_v2_vits_int8.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 27262976
+        }
+      ]
+    },
+    {
+      "model_id": "depth-anything-v2-small-fp16",
+      "feature": "depth_map",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 49,
+      "ram_peak_mb": 720,
+      "min_profile": "ultra",
+      "license": "Apache-2.0",
+      "notes": "Variante FP16 de alta fidelidade (Ultra).",
+      "files": [
+        {
+          "filename": "depth_anything_v2_vits_fp16.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 51380224
+        }
+      ]
+    },
+    {
+      "model_id": "kokoro-v1.0-int8",
+      "feature": "tts",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 115,
+      "ram_peak_mb": 420,
+      "min_profile": "balanced",
+      "license": "Apache-2.0",
+      "notes": "TTS padrão PT-BR/EN/ES/FR/IT (F7).",
+      "files": [
+        {
+          "filename": "kokoro-v1.0.int8.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 92000000
+        },
+        {
+          "filename": "voices-v1.0.bin",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 28586240
+        }
+      ]
+    },
+    {
+      "model_id": "piper-ptbr-faber-medium",
+      "feature": "tts",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 63,
+      "ram_peak_mb": 140,
+      "min_profile": "performance",
+      "license": "MIT",
+      "notes": "TTS PT-BR ultrarrápido ~18x RTF (F7).",
+      "files": [
+        {
+          "filename": "pt_BR-faber-medium.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 66060288
+        }
+      ]
+    },
+    {
+      "model_id": "uvr-mdx-kim-vocal-2",
+      "feature": "vocal_isolation",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 67,
+      "ram_peak_mb": 540,
+      "min_profile": "balanced",
+      "license": "MIT",
+      "notes": "Separação vocal padrão (F8 + F9); substitui dtln-voice-iso.",
+      "files": [
+        {
+          "filename": "Kim_Vocal_2.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 70044876
+        }
+      ]
+    },
+    {
+      "model_id": "silero-vad-v5-onnx",
+      "feature": "silence_detect",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 3,
+      "ram_peak_mb": 90,
+      "min_profile": "performance",
+      "license": "MIT",
+      "notes": "Detecção de silêncio VAD (F8).",
+      "files": [
+        {
+          "filename": "silero_vad_v5.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 2306867
+        }
+      ]
+    },
+    {
+      "model_id": "rnnoise-std-rnnn",
+      "feature": "podcast_enhance",
+      "runtime": "ffmpeg_arnndn",
+      "disk_mb": 1,
+      "ram_peak_mb": 40,
+      "min_profile": "performance",
+      "license": "BSD-3-Clause",
+      "notes": "Substitui dtln_model_1/2.onnx (FOR-15).",
+      "files": [
+        {
+          "filename": "rnnoise_std.rnnn",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 87040
+        }
+      ]
+    },
+    {
+      "model_id": "siglip-base-patch16-224-vision-int8",
+      "feature": "semantic_search",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 88,
+      "ram_peak_mb": 420,
+      "min_profile": "performance",
+      "license": "Apache-2.0",
+      "notes": "Smart Search vision encoder (F11 Balanced/Performance).",
+      "files": [
+        {
+          "filename": "siglip_base_p16_224_vision_int8.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 92274688
+        }
+      ]
+    },
+    {
+      "model_id": "siglip-base-patch16-224-text-int8",
+      "feature": "semantic_search",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 26,
+      "ram_peak_mb": 95,
+      "min_profile": "performance",
+      "license": "Apache-2.0",
+      "notes": "Smart Search text encoder com spiece.model explícito (FOR-15).",
+      "files": [
+        {
+          "filename": "siglip_base_p16_224_text_int8.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 26464256
+        },
+        {
+          "filename": "spiece.model",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 800000
+        }
+      ]
+    },
+    {
+      "model_id": "siglip-base-patch16-384-vision-int8",
+      "feature": "semantic_search",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 92,
+      "ram_peak_mb": 560,
+      "min_profile": "high",
+      "license": "Apache-2.0",
+      "notes": "Smart Search vision encoder padrão Desktop (F11 High).",
+      "files": [
+        {
+          "filename": "siglip_base_p16_384_vision_int8.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 96468992
+        }
+      ]
+    },
+    {
+      "model_id": "siglip-base-patch16-384-text-int8",
+      "feature": "semantic_search",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 26,
+      "ram_peak_mb": 95,
+      "min_profile": "high",
+      "license": "Apache-2.0",
+      "notes": "Smart Search text encoder High com spiece.model explícito (FOR-15).",
+      "files": [
+        {
+          "filename": "siglip_base_p16_384_text_int8.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 26464256
+        },
+        {
+          "filename": "spiece.model",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 800000
+        }
+      ]
+    },
+    {
+      "model_id": "mobilefacenet-int8",
+      "feature": "face_cluster",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 5,
+      "ram_peak_mb": 85,
+      "min_profile": "performance",
+      "license": "MIT",
+      "notes": "Face clustering 128-d opt-in local (F11).",
+      "files": [
+        {
+          "filename": "mobilefacenet_int8.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 5033164
+        }
+      ]
+    },
+    {
+      "model_id": "gaze-redirect-onnx",
+      "feature": "eye_contact",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 19,
+      "ram_peak_mb": 210,
+      "min_profile": "high",
+      "license": "MIT",
+      "notes": "Eye Contact Correction (F12).",
+      "files": [
+        {
+          "filename": "gaze_redirect.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 19398656
+        }
+      ]
+    },
+    {
+      "model_id": "migan-512-onnx",
+      "feature": "inpainting",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 25,
+      "ram_peak_mb": 380,
+      "min_profile": "balanced",
+      "license": "MIT",
+      "notes": "AI Inpainting rápido < 6% (F12).",
+      "files": [
+        {
+          "filename": "migan_512.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 26214400
+        }
+      ]
+    },
+    {
+      "model_id": "lama-int8-onnx",
+      "feature": "inpainting",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 102,
+      "ram_peak_mb": 640,
+      "min_profile": "balanced",
+      "license": "Apache-2.0",
+      "notes": "AI Inpainting Fourier Conv INT8 (F12).",
+      "files": [
+        {
+          "filename": "lama_int8.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 106954752
+        }
+      ]
+    },
+    {
+      "model_id": "lama-fp16-onnx",
+      "feature": "inpainting",
+      "runtime": "onnxruntime_cpu",
+      "disk_mb": 198,
+      "ram_peak_mb": 980,
+      "min_profile": "high",
+      "license": "Apache-2.0",
+      "notes": "AI Inpainting alta fidelidade (F12).",
+      "files": [
+        {
+          "filename": "lama_fp16.onnx",
+          "url": "",
+          "sha256": "",
+          "size_bytes": 207618048
+        }
+      ]
+    }
+  ]
+}
