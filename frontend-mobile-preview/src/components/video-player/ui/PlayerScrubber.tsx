@@ -9,6 +9,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { formatPlayerClock } from '../engine/videoPlayerCore';
+import type { BufferedPercentRange } from '../engine/sessionBufferTracker';
 import { computeFineScrubMultiplier } from '../engine/usePlayerGestures';
 import { translations } from '../../../i18n/translations';
 import type { Language } from '../../../types';
@@ -17,6 +18,7 @@ export interface PlayerScrubberProps {
   currentTime: number;
   duration: number;
   bufferedPercent?: number;
+  bufferedRanges?: readonly BufferedPercentRange[];
   onSeek?: (time: number) => void;
   onScrubbingChange?: (isScrubbing: boolean) => void;
   renderTrackMarkers?: React.ReactNode | ((params: { duration: number }) => React.ReactNode);
@@ -29,6 +31,7 @@ export const PlayerScrubber: React.FC<PlayerScrubberProps> = ({
   currentTime,
   duration,
   bufferedPercent = 0,
+  bufferedRanges,
   onSeek,
   onScrubbingChange,
   renderTrackMarkers,
@@ -214,7 +217,24 @@ export const PlayerScrubber: React.FC<PlayerScrubberProps> = ({
       onKeyDown={handleKeyDown}
     >
       <div className="uvp-scrubber-track">
-        <div className="uvp-scrubber-buffered" />
+        {bufferedRanges && bufferedRanges.length > 0 ? (
+          bufferedRanges.map((range, idx) => {
+            const safeStart = Math.min(100, Math.max(0, Number.isFinite(range.start) ? range.start : 0));
+            const safeEnd = Math.min(100, Math.max(safeStart, Number.isFinite(range.end) ? range.end : safeStart));
+            return (
+              <div
+                key={`${safeStart}-${safeEnd}-${idx}`}
+                className="uvp-scrubber-buffered-segment"
+                style={{
+                  left: `${safeStart}%`,
+                  width: `${Math.max(0, safeEnd - safeStart)}%`,
+                }}
+              />
+            );
+          })
+        ) : (
+          <div className="uvp-scrubber-buffered" />
+        )}
         <div className="uvp-scrubber-progress" />
         {renderedMarkers}
         <div className="uvp-scrubber-thumb" />

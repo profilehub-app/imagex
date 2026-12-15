@@ -597,7 +597,7 @@ def _detect_rich_html5_tube_portal(
 
     # Signal 2: Inline portal config / related-videos JS state object
     conf_var_match = re.search(r"\b([A-Za-z]{2,12})\.conf\s*=\s*\{", combined_html)
-    has_related_var = bool(re.search(r"\bvar\s+video_related\s*=\s*\[", combined_html))
+    has_related_var = bool(re.search(r"(?:(?:var|let|const)\s+|window\.)?\bvideo_related\s*=\s*\[", combined_html))
 
     # Signal 3: Mosaic thumb-block card DOM + characteristic directory/feed links
     has_mozaique = bool(
@@ -805,10 +805,11 @@ def _detect_rich_html5_tube_portal(
             "likesSelector": "span.rating-good-nbr",
             "dislikesSelector": "span.rating-bad-nbr",
             "commentsCountSelector": "button.comments .badge",
-            "numericIdRegex": r'(?:new\s+HTML5Player\([^,]+,\s*[\'"]?(\d+)[\'"]?|"id_video"\s*:\s*(\d+))',
-            "relatedVarRegex": r"var\s+video_related\s*=\s*(\[.*?\])(?=\s*(?:;\s*(?:\r?\n|$)|\r?\n|$))",
+            "numericIdRegex": r'(?:new\s+HTML5Player\([^,]+,\s*[\'"]?(\d+)[\'"]?|html5player\.setIdVideo\(\s*[\'"]?(\d+)[\'"]?\s*\)|"id_video"\s*:\s*(\d+))',
+            "relatedVarRegex": r"(?:(?:var|let|const)\s+|window\.)?video_related\s*=\s*(\[)",
         },
         "comments": {
+            "method": "POST",
             "listPathTemplate": "/threads/video-comments/get-posts/top/{numeric_id}/0/{page_zero}",
             "sortPathTemplates": {
                 "popular": "/threads/video-comments/get-posts/top/{numeric_id}/0/{page_zero}",

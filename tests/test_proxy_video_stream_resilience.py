@@ -83,6 +83,8 @@ def make_isolated_proxy(send_impl, re_resolve_impl=None, extract_info_impl=None)
             ConnectTimeout=httpx.ConnectTimeout,
             ConnectError=httpx.ConnectError,
             ReadTimeout=httpx.ReadTimeout,
+            RemoteProtocolError=httpx.RemoteProtocolError,
+            ReadError=httpx.ReadError,
             TimeoutException=httpx.TimeoutException,
             NetworkError=httpx.NetworkError,
             HTTPError=httpx.HTTPError,

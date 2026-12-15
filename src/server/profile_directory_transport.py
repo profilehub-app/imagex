@@ -248,7 +248,7 @@ async def _fetch_public_httpx_listing(adapter: DirectoryAdapter, url: str, *, ki
     from .profile_hub_execution_runtime import PublicHTTPSHttpxTransport
     safety = get_content_safety_service()
     safety.assert_url_allowed(url, allow_safe_asset_rescue=True)
-    headers = {**DEFAULT_TRANSPORT_HEADERS, 'Accept-Encoding': 'identity'}
+    headers = {**DEFAULT_TRANSPORT_HEADERS, 'Accept-Encoding': 'gzip, deflate'}
     requested_page = adapter.normalize_url(url, kind=kind)
     seen = set()
     challenges_solved = 0

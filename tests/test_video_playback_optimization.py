@@ -78,6 +78,13 @@ from src.core.network_profiles import (
 from src.server import server
 from src.server.connector_registry import load_connector_bundle
 from src.server.content_safety_service import SafeModeBlockedError
+from src.server.video_session_cache import (
+    VideoSessionCache,
+    clear_video_session_cache,
+    get_cached_video_chunk,
+    get_video_session_cache,
+    put_cached_video_chunk,
+)
 from src.server.watch_html_cache import (
     clear_watch_html_cache,
     get_cached_watch_html,
@@ -163,6 +170,7 @@ class TestCodecAndHlsOptimization(unittest.TestCase):
     def setUp(self):
         server._qualities_cache.clear()
         clear_watch_html_cache()
+        clear_video_session_cache()
 
     def test_codec_normalization_and_ranking(self):
         self.assertEqual(normalize_video_codec({"vcodec": "avc1.640028"}), "h264")
@@ -383,6 +391,7 @@ class TestPooledClientAndFastPathOptimization(unittest.TestCase):
     def setUp(self):
         server._qualities_cache.clear()
         clear_watch_html_cache()
+        clear_video_session_cache()
 
     def test_proxy_video_stream_reuses_shared_client_and_never_closes_it(self):
         seen_client_ids: list[int] = []
@@ -888,6 +897,836 @@ class TestAuditEdgeCases(unittest.TestCase):
         self.assertEqual(len(res["qualities"]), 1)
         self.assertEqual(res["qualities"][0]["vcodec"], "hevc")
         self.assertEqual(res["qualities"][0]["codec_rank"], 1)
+
+
+
+
+class TestEpornerRegressionAndSessionCache(unittest.TestCase):
+    def setUp(self):
+        server._qualities_cache.clear()
+        clear_watch_html_cache()
+        clear_video_session_cache()
+
+    def test_embed_player_fast_path_runs_before_ytdlp_and_returns_hls(self):
+        """Eporner/embed-player URLs MUST run _resolve_embed_player_xhr_streams BEFORE yt-dlp and skip yt-dlp."""
+        import yt_dlp
+
+        embed_url = "https://www.eporner.example/video-AbCdEf12345/demo-clip/"
+        ytdlp_calls: list[str] = []
+        xhr_calls: list[str] = []
+
+        async def fake_embed_xhr(target_page: str, raw_headers=None, timeout: float = 5.0):
+            xhr_calls.append(target_page)
+            return {
+                "embed_vid": "AbCdEf12345",
+                "final_page_url": target_page,
+                "master_hls_url": "https://cdn.eporner.example/hls/AbCdEf12345/master.m3u8",
+                "qualities": [
+                    {
+                        "height": 1080,
+                        "label": "1080p",
+                        "url": "/api/proxy-video-stream?url=https%3A%2F%2Fcdn.eporner.example%2Fmp4%2F1080p.mp4",
+                        "raw_url": "https://cdn.eporner.example/mp4/1080p.mp4",
+                        "vcodec": "h264",
+                        "codec_rank": 3,
+                    }
+                ],
+                "duration_seconds": 300.0,
+                "thumbnail_url": "https://cdn.eporner.example/thumb.jpg",
+            }
+
+        with (
+            mock.patch.object(server, "matches_embed_player_provider", lambda u: (True, "AbCdEf12345", None)),
+            mock.patch.object(server, "_resolve_embed_player_xhr_streams", fake_embed_xhr),
+            mock.patch.object(yt_dlp, "YoutubeDL", lambda *a, **kw: _DummyYDL({"formats": []}, ytdlp_calls)),
+            mock.patch.object(server, "get_content_safety_service", lambda: _PermissiveSafety()),
+        ):
+            tc = TestClient(server.app)
+            resp = tc.get("/api/video-stream-qualities", params={"url": embed_url})
+            self.assertEqual(resp.status_code, 200)
+            data = resp.json()
+
+        self.assertTrue(data["is_hls"])
+        self.assertIn("master.m3u8", data["master_hls_url"])
+        self.assertEqual([q["height"] for q in data["qualities"]], [1080])
+        self.assertEqual(xhr_calls, [embed_url])
+        self.assertEqual(ytdlp_calls, [], "yt-dlp must NOT be invoked when embed-player XHR fast-path succeeds")
+
+    def test_window_initials_fast_path_immediately_skips_embed_player_urls(self):
+        """_resolve_window_initials_stream_fast must short-circuit embed-player URLs with 0 HTTP calls."""
+        embed_with_videos_path = "https://www.eporner.example/videos/video-AbCdEf12345/demo/"
+        http_calls: list[str] = []
+
+        class _FailIfCalledClient:
+            async def get(self, url, *args, **kwargs):
+                http_calls.append(url)
+                raise AssertionError(f"Unexpected HTTP call for embed-player URL: {url}")
+
+        with (
+            mock.patch.object(server, "matches_embed_player_provider", lambda u: (True, "AbCdEf12345", None)),
+            mock.patch.object(server, "get_portal_fast_http_client", lambda: _FailIfCalledClient()),
+            mock.patch.object(server, "get_content_safety_service", lambda: _PermissiveSafety()),
+        ):
+            res = asyncio.run(server._resolve_window_initials_stream_fast(embed_with_videos_path, bypass_cache=True))
+
+        self.assertIsNone(res)
+        self.assertEqual(http_calls, [])
+
+    def test_proxy_video_stream_retries_immediately_on_stale_keepalive_remote_protocol_error(self):
+        """proxy_video_stream must retry immediately on httpx.RemoteProtocolError and succeed."""
+        attempts = 0
+
+        class _OkUpstream:
+            status_code = 206
+            headers = {
+                "content-type": "video/mp4",
+                "content-length": "8",
+                "content-range": "bytes 0-7/100",
+                "accept-ranges": "bytes",
+            }
+            url = "https://cdn.example/stale-socket.mp4"
+
+            async def aiter_bytes(self, chunk_size: int = 65536):
+                yield b"12345678"
+
+            async def aclose(self):
+                pass
+
+        class _FlakyPoolClient:
+            is_closed = False
+
+            def build_request(self, method, url, headers=None):
+                return (method, url, headers)
+
+            async def send(self, req, stream=True):
+                nonlocal attempts
+                attempts += 1
+                if attempts == 1:
+                    raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+                return _OkUpstream()
+
+        flaky_pool = _FlakyPoolClient()
+        sleep_calls: list[float] = []
+
+        async def _fake_sleep(delay: float):
+            sleep_calls.append(delay)
+
+        with (
+            mock.patch.object(server, "get_video_proxy_client", lambda: flaky_pool),
+            mock.patch.object(server, "get_content_safety_service", lambda: _PermissiveSafety()),
+            mock.patch.object(server.asyncio, "sleep", _fake_sleep),
+        ):
+            tc = TestClient(server.app)
+            resp = tc.get(
+                "/api/proxy-video-stream",
+                params={"url": "https://cdn.example/stale-socket.mp4"},
+                headers={"Range": "bytes=0-7"},
+            )
+            self.assertEqual(resp.status_code, 206)
+            self.assertEqual(resp.content, b"12345678")
+
+        self.assertEqual(attempts, 2)
+        self.assertEqual(sleep_calls, [], "RemoteProtocolError retry must be immediate with no 0.5s sleep")
+
+    def test_video_session_cache_hits_segments_ranges_and_hls_playlists_with_zero_upstream_calls(self):
+        """Second GET for same Range chunk, HLS segment, or rewritten .m3u8 serves from RAM with X-ImageX-Video-Cache: HIT."""
+        upstream_calls: list[tuple[str, str | None]] = []
+
+        class _SimpleUpstream:
+            def __init__(self, status_code: int, body: bytes, headers: dict[str, str], url: str):
+                self.status_code = status_code
+                self._body = body
+                self.headers = headers
+                self.url = url
+
+            async def aiter_bytes(self, chunk_size: int = 65536):
+                yield self._body
+
+            async def aread(self):
+                return self._body
+
+            async def aclose(self):
+                pass
+
+        class _CountingPoolClient:
+            is_closed = False
+
+            def build_request(self, method, url, headers=None):
+                return {"method": method, "url": url, "headers": dict(headers or {})}
+
+            async def send(self, req, stream=True):
+                u = req["url"]
+                rng = req["headers"].get("Range")
+                upstream_calls.append((u, rng))
+                if u.endswith(".m3u8"):
+                    body = b"#EXTM3U\n#EXTINF:4.0,\nseg001.ts\n"
+                    return _SimpleUpstream(
+                        200,
+                        body,
+                        {"content-type": "application/vnd.apple.mpegurl", "content-length": str(len(body))},
+                        u,
+                    )
+                if u.endswith(".ts"):
+                    body = b"TS_SEGMENT_BYTES"
+                    return _SimpleUpstream(
+                        200,
+                        body,
+                        {"content-type": "video/mp2t", "content-length": str(len(body))},
+                        u,
+                    )
+                body = b"RANGE_CHUNK_DATA"
+                return _SimpleUpstream(
+                    206,
+                    body,
+                    {
+                        "content-type": "video/mp4",
+                        "content-length": str(len(body)),
+                        "content-range": "bytes 0-15/1000",
+                        "accept-ranges": "bytes",
+                    },
+                    u,
+                )
+
+        pool = _CountingPoolClient()
+        with (
+            mock.patch.object(server, "get_video_proxy_client", lambda: pool),
+            mock.patch.object(server, "get_content_safety_service", lambda: _PermissiveSafety()),
+            mock.patch("src.server.video_session_cache.get_content_safety_service", lambda: _PermissiveSafety()),
+        ):
+            tc = TestClient(server.app)
+
+            # 1) Range 206 chunk: MISS then HIT
+            r1 = tc.get("/api/proxy-video-stream", params={"url": "https://cdn.example/vid.mp4"}, headers={"Range": "bytes=0-15"})
+            r2 = tc.get("/api/proxy-video-stream", params={"url": "https://cdn.example/vid.mp4"}, headers={"Range": "bytes=0-15"})
+            self.assertEqual(r1.status_code, 206)
+            self.assertEqual(r1.headers.get("x-imagex-video-cache"), "MISS")
+            self.assertEqual(r2.status_code, 206)
+            self.assertEqual(r2.headers.get("x-imagex-video-cache"), "HIT")
+            self.assertEqual(r2.content, b"RANGE_CHUNK_DATA")
+            self.assertEqual(r2.headers.get("content-range"), "bytes 0-15/1000")
+
+            # 2) HLS .ts segment: MISS then HIT
+            s1 = tc.get("/api/proxy-video-stream", params={"url": "https://cdn.example/hls/seg001.ts"})
+            s2 = tc.get("/api/proxy-video-stream", params={"url": "https://cdn.example/hls/seg001.ts"})
+            self.assertEqual(s1.status_code, 200)
+            self.assertEqual(s1.headers.get("x-imagex-video-cache"), "MISS")
+            self.assertEqual(s2.status_code, 200)
+            self.assertEqual(s2.headers.get("x-imagex-video-cache"), "HIT")
+            self.assertEqual(s2.content, b"TS_SEGMENT_BYTES")
+
+            # 3) Rewritten HLS .m3u8 playlist: MISS then HIT
+            m1 = tc.get("/api/proxy-video-stream", params={"url": "https://cdn.example/hls/index.m3u8"})
+            m2 = tc.get("/api/proxy-video-stream", params={"url": "https://cdn.example/hls/index.m3u8"})
+            self.assertEqual(m1.status_code, 200)
+            self.assertEqual(m1.headers.get("x-imagex-video-cache"), "MISS")
+            self.assertEqual(m2.status_code, 200)
+            self.assertEqual(m2.headers.get("x-imagex-video-cache"), "HIT")
+            self.assertEqual(m1.content, m2.content)
+            self.assertIn(b"/api/proxy-video-stream?url=", m2.content)
+
+        # Only 3 upstream fetches total (1 per unique resource) despite 6 client requests
+        self.assertEqual(len(upstream_calls), 3)
+
+    def test_video_session_cache_size_cap_lru_eviction_and_safe_mode_isolation(self):
+        """Entries > max_entry_bytes are skipped, LRU enforces max_bytes, and Safe Mode/revision clears cache."""
+        safety = _PermissiveSafety(enabled=False, revision=1, block_urls={"https://cdn.example/blocked.ts"})
+        cache = VideoSessionCache(max_bytes=16, max_entry_bytes=10)
+
+        with mock.patch("src.server.video_session_cache.get_content_safety_service", lambda: safety):
+            # Oversized entry (> 10 bytes) must NOT be cached
+            stored_big = cache.put(
+                "https://cdn.example/big.mp4",
+                "bytes=0-10",
+                status_code=206,
+                content_type="video/mp4",
+                content_range="bytes 0-10/100",
+                accept_ranges="bytes",
+                body_bytes=b"0123456789X",
+            )
+            self.assertFalse(stored_big)
+            self.assertIsNone(cache.get("https://cdn.example/big.mp4", "bytes=0-10"))
+
+            # Store A (8 bytes) and B (8 bytes) -> fills 16 bytes
+            self.assertTrue(
+                cache.put("https://cdn.example/a.ts", None, status_code=200, content_type="video/mp2t", content_range=None, accept_ranges=None, body_bytes=b"AAAAAAAA")
+            )
+            self.assertTrue(
+                cache.put("https://cdn.example/b.ts", None, status_code=200, content_type="video/mp2t", content_range=None, accept_ranges=None, body_bytes=b"BBBBBBBB")
+            )
+            # Touch A so B becomes LRU
+            self.assertIsNotNone(cache.get("https://cdn.example/a.ts", None))
+            # Store C (8 bytes) -> must evict B (LRU), keep A and C (total 16 bytes)
+            self.assertTrue(
+                cache.put("https://cdn.example/c.ts", None, status_code=200, content_type="video/mp2t", content_range=None, accept_ranges=None, body_bytes=b"CCCCCCCC")
+            )
+            self.assertIsNone(cache.get("https://cdn.example/b.ts", None))
+            self.assertIsNotNone(cache.get("https://cdn.example/a.ts", None))
+            self.assertIsNotNone(cache.get("https://cdn.example/c.ts", None))
+            self.assertLessEqual(cache.stats()["bytes"], 16)
+
+            # Enabling Safe Mode immediately clears RAM cache and enforces SafeModeBlockedError
+            safety.enabled = True
+            self.assertIsNone(cache.get("https://cdn.example/a.ts", None))
+            self.assertEqual(cache.stats()["entries"], 0)
+            self.assertEqual(cache.stats()["bytes"], 0)
+            with self.assertRaises(SafeModeBlockedError):
+                cache.get("https://cdn.example/blocked.ts", None)
+
+            # Safety revision bump also clears cache
+            safety.enabled = False
+            self.assertTrue(
+                cache.put("https://cdn.example/d.ts", None, status_code=200, content_type="video/mp2t", content_range=None, accept_ranges=None, body_bytes=b"DDDDDDDD")
+            )
+            safety.revision = 2
+            self.assertIsNone(cache.get("https://cdn.example/d.ts", None))
+            self.assertEqual(cache.stats()["entries"], 0)
+
+
+    def test_cancelled_stream_head_and_download_never_pollute_video_session_cache(self):
+        """Aborted/cancelled streams (iOS Safari seek), HEAD, and download=1 must NEVER write to RAM cache."""
+        clear_video_session_cache()
+        safety = _PermissiveSafety(enabled=False, revision=1)
+
+        class _AbortedStreamResp:
+            def __init__(self, headers, status_code=206):
+                self.status_code = status_code
+                self.headers = headers
+                self.url = "https://cdn.example/seek-abort.mp4"
+                self.closed = False
+
+            async def aiter_bytes(self, chunk_size=65536):
+                yield b"PARTIAL"
+                raise asyncio.CancelledError()
+
+            async def aclose(self):
+                self.closed = True
+
+        class _FullStreamResp:
+            def __init__(self, body, headers, status_code=200):
+                self.status_code = status_code
+                self.headers = headers
+                self.url = "https://cdn.example/download-file.mp4"
+                self._body = body
+                self.closed = False
+
+            async def aiter_bytes(self, chunk_size=65536):
+                yield self._body
+
+            async def aclose(self):
+                self.closed = True
+
+        aborted_resp = _AbortedStreamResp(
+            {"content-type": "video/mp4", "content-length": "100", "content-range": "bytes 0-99/1000", "accept-ranges": "bytes"},
+            status_code=206,
+        )
+        head_resp = _FullStreamResp(
+            b"X",
+            {"content-type": "video/mp4", "content-length": "1", "content-range": "bytes 0-0/1000", "accept-ranges": "bytes"},
+            status_code=206,
+        )
+        dl_resp = _FullStreamResp(
+            b"DOWNLOAD_BYTES",
+            {"content-type": "video/mp4", "content-length": "14"},
+            status_code=200,
+        )
+
+        class _FakeClient:
+            def __init__(self, resp_queue):
+                self.is_closed = False
+                self._queue = list(resp_queue)
+
+            def build_request(self, method, url, headers=None):
+                return httpx.Request(method, url, headers=headers)
+
+            async def send(self, req, stream=True):
+                return self._queue.pop(0)
+
+        fake_client = _FakeClient([aborted_resp, head_resp, dl_resp])
+
+        async def _run():
+            with (
+                mock.patch.object(server, "get_content_safety_service", lambda: safety),
+                mock.patch("src.server.video_session_cache.get_content_safety_service", lambda: safety),
+                mock.patch.object(server, "get_video_proxy_client", lambda: fake_client),
+                mock.patch.object(server, "_get_video_download_headers", lambda u, r=None: {"User-Agent": "TestAgent"}),
+            ):
+                # 1) Cancelled mid-stream during iOS Safari seek
+                from starlette.requests import Request as StarletteRequest
+
+                req_abort = StarletteRequest(
+                    {"type": "http", "method": "GET", "headers": [(b"range", b"bytes=0-99")]}
+                )
+                resp_abort = await server.proxy_video_stream(
+                    request=req_abort,
+                    url="https://cdn.example/seek-abort.mp4",
+                    referer=None,
+                    download=False,
+                    filename=None,
+                    height=None,
+                )
+                chunks = []
+                async for c in resp_abort.body_iterator:
+                    chunks.append(c)
+                self.assertEqual(chunks, [b"PARTIAL"])
+                self.assertTrue(aborted_resp.closed)
+                self.assertIsNone(get_cached_video_chunk("https://cdn.example/seek-abort.mp4", "bytes=0-99"))
+
+                # 2) HEAD request must not cache
+                req_head = StarletteRequest({"type": "http", "method": "HEAD", "headers": []})
+                resp_head = await server.proxy_video_stream(
+                    request=req_head,
+                    url="https://cdn.example/head-only.mp4",
+                    referer=None,
+                    download=False,
+                    filename=None,
+                    height=None,
+                )
+                self.assertEqual(resp_head.status_code, 200)
+                self.assertIsNone(get_cached_video_chunk("https://cdn.example/head-only.mp4", "full"))
+
+                # 3) download=True must not cache
+                req_dl = StarletteRequest({"type": "http", "method": "GET", "headers": []})
+                resp_dl = await server.proxy_video_stream(
+                    request=req_dl,
+                    url="https://cdn.example/download-file.mp4",
+                    referer=None,
+                    download=True,
+                    filename="clip.mp4",
+                    height=None,
+                )
+                dl_chunks = []
+                async for c in resp_dl.body_iterator:
+                    dl_chunks.append(c)
+                self.assertEqual(b"".join(dl_chunks), b"DOWNLOAD_BYTES")
+                self.assertIsNone(get_cached_video_chunk("https://cdn.example/download-file.mp4", "full"))
+
+        asyncio.run(_run())
+
+    def test_embed_player_xhr_not_double_called_when_fast_path_misses_and_ytdlp_raises(self):
+        """If pre-yt-dlp embed XHR returns None and yt-dlp raises, embed XHR must NOT be called a second time."""
+        target = "https://www.eporner.com/video-AbCdEf12345/sample-clip/"
+        xhr_calls = 0
+
+        async def _empty_xhr(target_page, raw_headers=None, timeout=6.0):
+            nonlocal xhr_calls
+            xhr_calls += 1
+            return None
+
+        class _FailingYoutubeDL:
+            def __init__(self, opts):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def extract_info(self, url, download=False):
+                raise RuntimeError("simulated yt-dlp failure")
+
+        fake_ytdlp = types.ModuleType("yt_dlp")
+        fake_ytdlp.YoutubeDL = _FailingYoutubeDL
+        safety = _PermissiveSafety(enabled=False, revision=1)
+
+        with (
+            mock.patch.dict(sys.modules, {"yt_dlp": fake_ytdlp}),
+            mock.patch.object(server, "get_content_safety_service", lambda: safety),
+            mock.patch.object(server, "matches_embed_player_provider", lambda u: (True, "AbCdEf12345", "eporner")),
+            mock.patch.object(server, "_resolve_video_portal_stream_fallback", mock.AsyncMock(return_value=None)),
+            mock.patch.object(server, "_resolve_embed_player_xhr_streams", _empty_xhr),
+            mock.patch.object(server, "_get_video_download_headers", lambda u, r=None: {"User-Agent": "TestAgent"}),
+        ):
+            resp = asyncio.run(server.get_video_stream_qualities(url=target, referer=None, _t="12345"))
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(xhr_calls, 1, "Embed XHR fast-path must not be called twice when yt-dlp raises")
+
+
+
+def _encipher_synthetic_xplayer_url(url: str, seed: int = 0x12345678) -> str:
+    """Enciphers a synthetic URL for version-independent xplayer decipher testing."""
+    import base64
+    raw = bytes((b ^ ((seed + idx * 31) & 0xFF)) for idx, b in enumerate(url.encode("utf-8")))
+    return f"xhtok_{seed:08x}_" + base64.urlsafe_b64encode(raw).decode("ascii")
+
+
+class _StubXHamsterDecipherIE:
+    """Deterministic decipher stub matching XHamsterIE._decipher_format_url across all yt-dlp versions."""
+    def _decipher_format_url(self, format_url: str, format_id: str = "stream"):
+        import base64
+        if not isinstance(format_url, str) or not format_url.startswith("xhtok_"):
+            return None
+        parts = format_url.split("_", 2)
+        if len(parts) != 3:
+            return None
+        try:
+            seed = int(parts[1], 16)
+            raw = base64.urlsafe_b64decode(parts[2].encode("ascii"))
+            return bytes((b ^ ((seed + idx * 31) & 0xFF)) for idx, b in enumerate(raw)).decode("utf-8")
+        except Exception:
+            return None
+
+
+class TestXHamsterDecipherAndIosHlsHardening(unittest.TestCase):
+    def setUp(self):
+        server._qualities_cache.clear()
+        clear_watch_html_cache()
+        clear_video_session_cache()
+
+    def test_window_initials_deciphers_xplayer_tokens_and_skips_ytdlp(self):
+        import urllib.parse
+        import yt_dlp
+
+        hls_url_plain = "https://cdn.xh.example/hls/h264/master.m3u8?tok=hls1"
+        hls_fb_plain = "https://cdn.xh.example/hls/h264/fallback.m3u8?tok=hls2"
+        mp4_1080_plain = "https://cdn.xh.example/mp4/1080_h264.mp4"
+        mp4_720_fb_plain = "https://cdn.xh.example/mp4/720_h264_fb.mp4"
+        std_m3u8_plain = "https://cdn.xh.example/hls/std_only.m3u8"
+
+        hls_tok = _encipher_synthetic_xplayer_url(hls_url_plain, seed=0x11223344)
+        hls_fb_tok = _encipher_synthetic_xplayer_url(hls_fb_plain, seed=0x22334455)
+        mp4_1080_tok = _encipher_synthetic_xplayer_url(mp4_1080_plain, seed=0x33445566)
+        mp4_720_fb_tok = _encipher_synthetic_xplayer_url(mp4_720_fb_plain, seed=0x44556677)
+        std_m3u8_tok = _encipher_synthetic_xplayer_url(std_m3u8_plain, seed=0x55667788)
+
+        # Case A: Flat hls url/fallback + ciphered standard entries (including fallback & .m3u8 in standard)
+        initials_a = {
+            "xplayerSettings": {
+                "sources": {
+                    "hls": {
+                        "url": hls_tok,
+                        "fallback": hls_fb_tok,
+                    },
+                    "standard": {
+                        "h264": [
+                            {"label": "1080p", "url": mp4_1080_tok},
+                            {"label": "720p", "url": "!!!corrupt!!!", "fallback": mp4_720_fb_tok},
+                            {"label": "480p", "url": std_m3u8_tok},
+                        ]
+                    },
+                }
+            }
+        }
+        # Case B: xplayerSettings yields no progressive MP4s -> videoModel.sources fallback (skipping "download")
+        initials_b = {
+            "xplayerSettings": {
+                "sources": {
+                    "hls": {"url": hls_tok},
+                    "standard": {},
+                }
+            },
+            "videoModel": {
+                "sources": {
+                    "download": {
+                        "1080p": {"link": "https://cdn.xh.example/dl/1080.mp4", "size": 12345},
+                    },
+                    "mp4": {
+                        "720p": "https://cdn.xh.example/vm/720.mp4",
+                        "480p": "https://cdn.xh.example/vm/480.mp4",
+                    },
+                }
+            },
+        }
+        html_a = f"<html><script>window.initials={json.dumps(initials_a)};</script></html>"
+        html_b = f"<html><script>window.initials={json.dumps(initials_b)};</script></html>"
+        ytdlp_calls: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if "case-b" in str(request.url):
+                return httpx.Response(200, text=html_b, headers={"content-type": "text/html"})
+            return httpx.Response(200, text=html_a, headers={"content-type": "text/html"})
+
+        mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            with (
+                mock.patch.object(server, "_get_xhamster_decipher_ie", lambda: _StubXHamsterDecipherIE()),
+                mock.patch.object(server, "get_portal_fast_http_client", lambda: mock_client),
+                mock.patch.object(yt_dlp, "YoutubeDL", lambda *a, **kw: _DummyYDL({"formats": []}, ytdlp_calls)),
+                mock.patch.object(server, "get_content_safety_service", lambda: _PermissiveSafety()),
+            ):
+                tc = TestClient(server.app)
+
+                r_a = tc.get("/api/video-stream-qualities", params={"url": "https://xh.example/videos/cipher-case-a-1"})
+                self.assertEqual(r_a.status_code, 200)
+                d_a = r_a.json()
+                self.assertTrue(d_a["is_hls"])
+                self.assertIn(urllib.parse.quote(hls_url_plain), d_a["master_hls_url"])
+                self.assertNotIn(hls_tok, d_a["master_hls_url"])
+                # 480p was a deciphered .m3u8 so it MUST NOT appear as a progressive MP4 quality
+                self.assertEqual([q["height"] for q in d_a["qualities"]], [1080, 720])
+                self.assertIn(urllib.parse.quote(mp4_1080_plain), d_a["qualities"][0]["streamUrl"])
+                self.assertIn(urllib.parse.quote(mp4_720_fb_plain), d_a["qualities"][1]["streamUrl"])
+                self.assertNotIn(mp4_1080_tok, d_a["qualities"][0]["streamUrl"])
+                self.assertEqual(ytdlp_calls, [])
+
+                r_b = tc.get("/api/video-stream-qualities", params={"url": "https://xh.example/videos/cipher-case-b-2"})
+                self.assertEqual(r_b.status_code, 200)
+                d_b = r_b.json()
+                self.assertTrue(d_b["is_hls"])
+                self.assertEqual([q["height"] for q in d_b["qualities"]], [720, 480])
+                self.assertIn(urllib.parse.quote("https://cdn.xh.example/vm/720.mp4"), d_b["qualities"][0]["streamUrl"])
+                self.assertEqual(ytdlp_calls, [])
+        finally:
+            asyncio.run(mock_client.aclose())
+
+    def test_window_initials_rejects_corrupt_cipher_tokens_and_falls_back_to_ytdlp(self):
+        import yt_dlp
+
+        corrupt_initials = {
+            "xplayerSettings": {
+                "sources": {
+                    "hls": {
+                        "h264": {"url": "NOT_A_VALID_CIPHER_TOKEN_12345"},
+                        "url": "###bad_chars###",
+                        "fallback": "http://",
+                    },
+                    "standard": {
+                        "h264": [
+                            {"label": "1080p", "url": "garbage_token_xyz", "fallback": "also_garbage"},
+                        ]
+                    },
+                }
+            }
+        }
+        corrupt_html = f"<html><script>window.initials={json.dumps(corrupt_initials)};</script></html>"
+        ytdlp_calls: list[str] = []
+        fallback_info = {
+            "formats": [
+                {
+                    "format_id": "mp4-720",
+                    "height": 720,
+                    "ext": "mp4",
+                    "vcodec": "avc1.4d401f",
+                    "acodec": "mp4a.40.2",
+                    "tbr": 2200,
+                    "url": "https://cdn.fallback.example/720_clean.mp4",
+                }
+            ]
+        }
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, text=corrupt_html, headers={"content-type": "text/html"})
+
+        mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            with (
+                mock.patch.object(server, "get_portal_fast_http_client", lambda: mock_client),
+                mock.patch.object(yt_dlp, "YoutubeDL", lambda *a, **kw: _DummyYDL(fallback_info, ytdlp_calls)),
+                mock.patch.object(server, "get_content_safety_service", lambda: _PermissiveSafety()),
+            ):
+                # Direct helper returns None instead of broken proxy URLs
+                direct_res = asyncio.run(
+                    server._resolve_window_initials_stream_fast("https://xh.example/videos/corrupt-tok-999")
+                )
+                self.assertIsNone(direct_res)
+
+                # Endpoint falls back cleanly to yt-dlp
+                tc = TestClient(server.app)
+                resp = tc.get("/api/video-stream-qualities", params={"url": "https://xh.example/videos/corrupt-tok-999"})
+                self.assertEqual(resp.status_code, 200)
+                data = resp.json()
+                self.assertEqual(len(ytdlp_calls), 1)
+                self.assertEqual([q["height"] for q in data["qualities"]], [720])
+                self.assertIn("720_clean.mp4", data["qualities"][0]["streamUrl"])
+                self.assertNotIn("garbage_token", json.dumps(data))
+        finally:
+            asyncio.run(mock_client.aclose())
+
+    def test_hls_master_rewrite_strips_incompat_when_neutral_variant_exists(self):
+        mixed_neutral_master = "\n".join([
+            "#EXTM3U",
+            "#EXT-X-VERSION:7",
+            '#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=3840x2160,CODECS="av01.0.12M.08,mp4a.40.2"',
+            "variants/2160_av1.m3u8",
+            '#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=2560x1440,CODECS="hev1.1.6.L150.90,mp4a.40.2"',
+            "variants/1440_hevc.m3u8",
+            "#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720",
+            "variants/720_untagged.m3u8",
+        ])
+        rewritten = rewrite_hls_playlist(
+            mixed_neutral_master,
+            "https://cdn.example/hls/clip_neutral/master.m3u8",
+        )
+        self.assertNotIn("2160_av1.m3u8", rewritten)
+        self.assertNotIn("1440_hevc.m3u8", rewritten)
+        self.assertIn("720_untagged.m3u8", rewritten)
+
+        # When ALL variants are incompatible, keep all of them
+        all_incompat_master = "\n".join([
+            "#EXTM3U",
+            '#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=3840x2160,CODECS="av01.0.12M.08,mp4a.40.2"',
+            "variants/2160_av1.m3u8",
+            '#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=2560x1440,CODECS="hvc1.1.6.L150.90,mp4a.40.2"',
+            "variants/1440_hevc.m3u8",
+        ])
+        rewritten_all_incompat = rewrite_hls_playlist(
+            all_incompat_master,
+            "https://cdn.example/hls/clip_incompat/master.m3u8",
+        )
+        self.assertIn("2160_av1.m3u8", rewritten_all_incompat)
+        self.assertIn("1440_hevc.m3u8", rewritten_all_incompat)
+
+    def test_proxy_video_stream_detects_post_redirect_m3u8_and_rewrites_uris(self):
+        class _RedirectedM3u8Resp:
+            def __init__(self):
+                self.status_code = 200
+                self.url = "https://edge.example/hls/master.m3u8"
+                self.headers = {"content-type": "application/octet-stream"}
+                self._body = (
+                    "#EXTM3U\n"
+                    "#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\n"
+                    "720p/index.m3u8\n"
+                ).encode("utf-8")
+                self.closed = False
+
+            async def aread(self):
+                return self._body
+
+            async def aclose(self):
+                self.closed = True
+
+        class _RedirectFakeClient:
+            def __init__(self, resp):
+                self.is_closed = False
+                self._resp = resp
+
+            def build_request(self, method, url, headers=None):
+                return httpx.Request(method, url, headers=headers)
+
+            async def send(self, req, stream=True):
+                return self._resp
+
+        fake_resp = _RedirectedM3u8Resp()
+        fake_client = _RedirectFakeClient(fake_resp)
+        with (
+            mock.patch.object(server, "get_video_proxy_client", lambda: fake_client),
+            mock.patch.object(server, "get_content_safety_service", lambda: _PermissiveSafety()),
+        ):
+            tc = TestClient(server.app)
+            resp = tc.get(
+                "/api/proxy-video-stream",
+                params={
+                    "url": "https://cdn.example/signed/token",
+                    "referer": "https://xh.example/videos/demo-1",
+                },
+            )
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.headers["content-type"], "application/vnd.apple.mpegurl")
+            self.assertIn(
+                "/api/proxy-video-stream?url=https%3A%2F%2Fedge.example%2Fhls%2F720p%2Findex.m3u8",
+                resp.text,
+            )
+            self.assertTrue(fake_resp.closed)
+
+
+    def test_proxy_video_stream_redirected_m3u8_with_range_206_retries_full_manifest(self):
+        sent_requests: list[tuple[str, dict]] = []
+
+        class _PartialThenFullResp:
+            def __init__(self, status_code, body, headers, final_url):
+                self.status_code = status_code
+                self._body = body
+                self.headers = headers
+                self.url = final_url
+                self.closed = False
+
+            async def aread(self):
+                return self._body
+
+            async def aclose(self):
+                self.closed = True
+
+        partial_resp = _PartialThenFullResp(
+            status_code=206,
+            body=b"#E",
+            headers={
+                "content-type": "application/vnd.apple.mpegurl",
+                "content-range": "bytes 0-1/120",
+                "content-length": "2",
+            },
+            final_url="https://edge.example/hls/master.m3u8",
+        )
+        full_playlist = (
+            "#EXTM3U\n"
+            '#EXT-X-STREAM-INF:BANDWIDTH=8000000,CODECS="av01.0.12M.08,mp4a.40.2"\n'
+            "2160p_av1.m3u8\n"
+            "#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\n"
+            "720p/index.m3u8\n"
+        ).encode("utf-8")
+        full_resp = _PartialThenFullResp(
+            status_code=200,
+            body=full_playlist,
+            headers={
+                "content-type": "application/vnd.apple.mpegurl",
+                "content-length": str(len(full_playlist)),
+            },
+            final_url="https://edge.example/hls/master.m3u8",
+        )
+
+        class _Range206FakeClient:
+            def __init__(self):
+                self.is_closed = False
+
+            def build_request(self, method, url, headers=None):
+                return httpx.Request(method, url, headers=headers)
+
+            async def send(self, req, stream=True):
+                hdrs = {k.lower(): v for k, v in req.headers.items()}
+                sent_requests.append((str(req.url), hdrs))
+                if "range" in hdrs:
+                    return partial_resp
+                return full_resp
+
+        fake_client = _Range206FakeClient()
+        with (
+            mock.patch.object(server, "get_video_proxy_client", lambda: fake_client),
+            mock.patch.object(server, "get_content_safety_service", lambda: _PermissiveSafety()),
+        ):
+            tc = TestClient(server.app)
+            resp = tc.get(
+                "/api/proxy-video-stream",
+                params={
+                    "url": "https://cdn.example/signed/token-range-206",
+                    "referer": "https://xh.example/videos/demo-206",
+                },
+                headers={"Range": "bytes=0-1"},
+            )
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.headers["content-type"], "application/vnd.apple.mpegurl")
+            self.assertNotIn("content-range", resp.headers)
+            self.assertEqual(len(sent_requests), 2)
+            self.assertIn("range", sent_requests[0][1])
+            self.assertNotIn("range", sent_requests[1][1])
+            self.assertEqual(sent_requests[1][0], "https://edge.example/hls/master.m3u8")
+            self.assertTrue(partial_resp.closed)
+            self.assertTrue(full_resp.closed)
+            self.assertNotIn("2160p_av1.m3u8", resp.text)
+            self.assertIn(
+                "/api/proxy-video-stream?url=https%3A%2F%2Fedge.example%2Fhls%2F720p%2Findex.m3u8",
+                resp.text,
+            )
+
+    def test_validate_and_decipher_edge_cases_protocol_relative_whitespace_and_signature_change(self):
+        # Protocol-relative URL normalizes to https://
+        self.assertEqual(
+            server._validate_http_stream_url("  //cdn.example.com/path/video.mp4  "),
+            "https://cdn.example.com/path/video.mp4",
+        )
+        # Bare // or missing netloc or internal whitespace rejected cleanly
+        self.assertIsNone(server._validate_http_stream_url("//"))
+        self.assertIsNone(server._validate_http_stream_url("https://"))
+        self.assertIsNone(server._validate_http_stream_url("https://cdn.example.com/bad url.mp4"))
+        self.assertIsNone(server._validate_http_stream_url("   "))
+        self.assertIsNone(server._validate_http_stream_url(None))
+
+        # Graceful None if yt_dlp decipher signature changes (TypeError) or returns None
+        class _BrokenSigIE:
+            def _decipher_format_url(self, only_one_arg):
+                return "https://should-not-run.example/v.mp4"
+
+        with mock.patch.object(server, "_get_xhamster_decipher_ie", lambda: _BrokenSigIE()):
+            self.assertIsNone(server._decipher_and_validate_xplayer_url("opaque_token_xyz", "hls-url"))
+
+        with mock.patch.object(server, "_get_xhamster_decipher_ie", lambda: None):
+            self.assertIsNone(server._decipher_and_validate_xplayer_url("opaque_token_xyz", "hls-url"))
 
 
 if __name__ == "__main__":

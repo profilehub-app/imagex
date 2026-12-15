@@ -327,8 +327,25 @@ async def _fetch_portal_comment_json(target_url: str, source) -> dict:
     origin_host = (urlsplit(safe_target).hostname or "").lower().removeprefix("www.")
     headers = {**DEFAULT_TRANSPORT_HEADERS, "Accept": "application/json, text/plain, */*"}
     desc = getattr(source, "desc", None)
+    eff_fn = getattr(source, "_effective_comments_cfg", None)
+    comments_cfg = (
+        eff_fn()
+        if callable(eff_fn)
+        else ((getattr(desc, "comments", None) or {}) if desc is not None else {})
+    )
+    configured_method = str(comments_cfg.get("method") or "").strip().upper()
+    method = (
+        configured_method
+        if configured_method in ("GET", "POST")
+        else ("POST" if "/threads/video-comments/" in safe_target else "GET")
+    )
     if desc is not None:
         headers.update(desc.default_headers(source.source_url))
+    if method == "POST":
+        headers["X-Requested-With"] = "XMLHttpRequest"
+        src_parts = urlsplit(source.source_url or safe_target)
+        if src_parts.scheme and src_parts.netloc:
+            headers.setdefault("Origin", f"{src_parts.scheme}://{src_parts.netloc}")
 
     last_exc: Exception | None = None
     for attempt in range(2):
@@ -340,8 +357,19 @@ async def _fetch_portal_comment_json(target_url: str, source) -> dict:
                 headers=headers,
             ) as client:
                 current_url = safe_target
+                req_method = method
                 for _ in range(3):
-                    resp = await client.get(current_url)
+                    resp = await client.request(req_method, current_url)
+                    if resp.status_code in (404, 405) and req_method == "GET" and not configured_method:
+                        req_method = "POST"
+                        post_hdrs = {
+                            **headers,
+                            "X-Requested-With": "XMLHttpRequest",
+                        }
+                        src_parts = urlsplit(source.source_url or current_url)
+                        if src_parts.scheme and src_parts.netloc:
+                            post_hdrs.setdefault("Origin", f"{src_parts.scheme}://{src_parts.netloc}")
+                        resp = await client.request("POST", current_url, headers=post_hdrs)
                     if resp.status_code in (301, 302, 303, 307, 308):
                         loc = resp.headers.get("location")
                         if not loc:
@@ -385,7 +413,14 @@ async def _html_initial(url,parent,sort=None):
         return _html_page(_store.get(token,url,parent))
     source=html_comment_source(url)
     if source is None:return {'status':'unsupported','source_url':url,'entries':[],'reported_total':None,'complete':False,'next_cursor':None,'sort':None,'supported_sorts':[]}
-    final,html=await fetch_source_html_shared(source,source.watch_fetch_url())
+    from .watch_html_cache import get_cached_watch_html, put_cached_watch_html
+    watch_url=source.watch_fetch_url()
+    cached_watch=get_cached_watch_html(watch_url) or (get_cached_watch_html(url) if url!=watch_url else None)
+    if cached_watch is not None:
+        final,html=cached_watch
+    else:
+        final,html=await fetch_source_html_shared(source,watch_url)
+        put_cached_watch_html(watch_url,final,html)
     tree=LexborHTMLParser(html);source.validate_watch_document(tree)
     total=source.engagement(html)['comment_count']
     supported_sorts=list(source.supported_comment_sorts(html))

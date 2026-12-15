@@ -281,7 +281,7 @@ def canonicalize_portal_url(url: str, desc: VideoPortalDescriptor) -> str:
 
 
 def extract_portal_video_id(url_or_html: str, desc: VideoPortalDescriptor) -> Optional[str]:
-    """Extract canonical video ID from URL or HTML using descriptor videoIdRegex."""
+    """Extract canonical video ID from URL or HTML using descriptor videoIdRegex with dot/numeric-id fallback."""
     text = str(url_or_html or "")
     if not text:
         return None
@@ -293,6 +293,11 @@ def extract_portal_video_id(url_or_html: str, desc: VideoPortalDescriptor) -> Op
                 if grp:
                     return str(grp)
             return m.group(0)
+    # Fallback for rich HTML5 tube watch URLs (e.g. /video.abcdef123/... or /video123456/...)
+    # when a previously auto-discovered descriptor saved a generic videoIdRegex.
+    m_dot = re.search(r"/(?:video\.([a-z0-9]+)|video([0-9]+))(?:/|$|[?#])", text, re.IGNORECASE)
+    if m_dot:
+        return str(m_dot.group(1) or m_dot.group(2))
     return None
 
 
@@ -2041,7 +2046,10 @@ def extract_portal_watch_data(
     comment_count = parse_compact_count(comm_node.text()) if comm_node else None
 
     numeric_id = None
-    num_re = watch_cfg.get("numericIdRegex") or r'"id_video"\s*:\s*(\d+)'
+    num_re = (
+        watch_cfg.get("numericIdRegex")
+        or r'(?:new\s+HTML5Player\([^,]+,\s*[\'"]?(\d+)[\'"]?|html5player\.setIdVideo\(\s*[\'"]?(\d+)[\'"]?\s*\)|"id_video"\s*:\s*(\d+))'
+    )
     if isinstance(num_re, str) and num_re and html:
         nm = re.search(num_re, html)
         if nm:
@@ -2050,14 +2058,27 @@ def extract_portal_watch_data(
     # 6. Related videos (JS var first, DOM fallback)
     rel_raw_items: list[dict[str, Any]] = []
     rel_re = watch_cfg.get("relatedVarRegex")
-    if isinstance(rel_re, str) and rel_re and html:
-        rm = re.search(rel_re, html, re.DOTALL)
+    if html and (isinstance(rel_re, str) and rel_re or "video_related" in html):
+        rm = re.search(rel_re, html, re.DOTALL) if isinstance(rel_re, str) and rel_re else None
+        if not rm and "video_related" in html:
+            rm = re.search(r"(?:(?:var|let|const)\s+|window\.)?video_related\s*=\s*(\[)", html)
         if rm:
-            try:
-                rel_json = json.loads(rm.group(1))
+            rel_json = None
+            raw_g1 = rm.group(1) if rm.lastindex else ""
+            if raw_g1 and raw_g1.strip() != "[":
+                try:
+                    rel_json = json.loads(raw_g1)
+                except Exception:
+                    rel_json = None
+            if rel_json is None and rm.lastindex:
+                try:
+                    decoded_obj, _ = json.JSONDecoder().raw_decode(html, rm.start(1))
+                    if isinstance(decoded_obj, list):
+                        rel_json = decoded_obj
+                except Exception:
+                    rel_json = None
+            if rel_json is not None:
                 rel_raw_items = parse_portal_video_json_items(rel_json, canon_url, desc)
-            except Exception:
-                rel_raw_items = []
     if not rel_raw_items:
         rel_raw_items = parse_portal_video_cards(html, canon_url, desc)
 
@@ -2074,7 +2095,7 @@ def extract_portal_watch_data(
             "id": f"{desc.id}:{item.get('id')}",
             "source_url": item.get("originalUrl") or "",
             "title": item.get("title") or "",
-            "thumbnail_url": item.get("thumbnailUrl") or "",
+            "thumbnail_url": item.get("thumbnailUrl") or None,
             "preview_video_url": item.get("previewVideoUrl") or "",
             "duration": item.get("duration") or "",
             "resolution": item.get("resolution") or "",

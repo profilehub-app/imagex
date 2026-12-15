@@ -1820,8 +1820,14 @@ export function pickFallbackStreamCandidate(options: {
   if (activeStreamUrl) seen.add(activeStreamUrl);
 
   const isCodecFailure = failureReason === 'decode_error' || failureReason === 'unsupported';
-  const preferSafeCodec = Boolean(isIosWebKit || isCodecFailure);
   const failedWasHls = isHlsStreamUrl(activeStreamUrl);
+  const isIosHlsPlaybackFailure =
+    Boolean(isIosWebKit && failedWasHls) &&
+    (failureReason === undefined ||
+      failureReason === 'unknown' ||
+      failureReason === 'hls_error' ||
+      isCodecFailure);
+  const preferSafeCodec = Boolean(isIosWebKit || isCodecFailure);
 
   const toCandidate = (q: TimelineVideoQuality): StreamFallbackCandidate => ({
     streamUrl: q.streamUrl,
@@ -1845,7 +1851,7 @@ export function pickFallbackStreamCandidate(options: {
     }
 
     const sortBucket = (bucket: TimelineVideoQuality[]) =>
-      bucket.sort((a, b) => compareSafeCandidates(a, b, isCodecFailure));
+      bucket.sort((a, b) => compareSafeCandidates(a, b, isCodecFailure || isIosHlsPlaybackFailure));
 
     sortBucket(progressiveSafe);
     sortBucket(hlsSafe);
@@ -1854,8 +1860,9 @@ export function pickFallbackStreamCandidate(options: {
 
     const canUseMasterHls = Boolean(masterHlsUrl && !seen.has(masterHlsUrl));
 
-    // When HLS itself failed with decode_error/unsupported, prefer progressive MP4s before any HLS.
-    if (isCodecFailure && failedWasHls) {
+    // When HLS itself failed with decode_error/unsupported (or an opaque/HLS error on iOS Safari),
+    // prefer progressive MP4s before any HLS.
+    if ((isCodecFailure || isIosHlsPlaybackFailure) && failedWasHls) {
       const ordered = [...progressiveSafe, ...hlsSafe, ...progressiveUnsafe, ...hlsUnsafe];
       if (ordered.length > 0) return toCandidate(ordered[0]);
       if (canUseMasterHls) return { streamUrl: masterHlsUrl!, masterHls: masterHlsUrl };

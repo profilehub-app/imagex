@@ -24,7 +24,7 @@ _slots=asyncio.Semaphore(6)
 # Bound queued source reads; sharing applies only while work is in flight, never
 # a stale result cache. Details and related request the same watch document.
 MAX_PENDING_WATCH_READS=32
-PROFILE_AUDIENCE_TIMEOUT_SECONDS=6
+PROFILE_AUDIENCE_TIMEOUT_SECONDS=2.5
 
 
 class _WatchAuthorProfileAdapter:

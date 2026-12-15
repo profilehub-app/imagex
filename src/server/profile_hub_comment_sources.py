@@ -610,8 +610,34 @@ class VideoPortalCommentsSource(HTMLCommentsSource):
             "comment_count": d.get("comment_count"),
         }
 
-    def supported_comment_sorts(self, html) -> tuple[str, ...]:
+    def _effective_comments_cfg(self, html: str = "") -> dict:
         cfg = self.desc.comments or {}
+        if cfg.get("listPathTemplate") or cfg.get("sortPathTemplates"):
+            return cfg
+        cached_cfg = getattr(self, "_inferred_comments_cfg", None)
+        if isinstance(cached_cfg, dict) and cached_cfg:
+            return cached_cfg
+        if html and (
+            "html5player.setIdVideo" in html
+            or "new HTML5Player(" in html
+            or "video_related" in html
+            or "/threads/video-comments/" in html
+        ):
+            inferred = {
+                "method": "POST",
+                "listPathTemplate": "/threads/video-comments/get-posts/top/{numeric_id}/0/{page_zero}",
+                "sortPathTemplates": {
+                    "popular": "/threads/video-comments/get-posts/top/{numeric_id}/0/{page_zero}",
+                    "newest": "/threads/video-comments/get-posts/newest/{numeric_id}/0/{page_zero}",
+                },
+                "pageBaseZero": True,
+            }
+            self._inferred_comments_cfg = inferred
+            return inferred
+        return cfg
+
+    def supported_comment_sorts(self, html) -> tuple[str, ...]:
+        cfg = self._effective_comments_cfg(html if isinstance(html, str) else "")
         templates = cfg.get("sortPathTemplates")
         if not isinstance(templates, dict):
             return ()
@@ -624,6 +650,7 @@ class VideoPortalCommentsSource(HTMLCommentsSource):
     def initial_comment_page_url(self, html: str, *, sort: str | None = None) -> tuple[str | None, str | None]:
         from .video_portal_engine import extract_portal_watch_data
 
+        self._effective_comments_cfg(html)
         watch_data = extract_portal_watch_data(html, self.source_url, self.desc)
         numeric_id = watch_data.get("numeric_id")
         if not numeric_id:
@@ -631,7 +658,7 @@ class VideoPortalCommentsSource(HTMLCommentsSource):
         return self._build_comment_api_url(str(numeric_id), 0, sort=sort), str(numeric_id)
 
     def _build_comment_api_url(self, numeric_id: str, page_zero: int, *, sort: str | None = None) -> str | None:
-        cfg = self.desc.comments or {}
+        cfg = self._effective_comments_cfg()
         templates = cfg.get("sortPathTemplates")
         tmpl = None
         if isinstance(templates, dict) and sort and isinstance(templates.get(sort), str) and templates.get(sort):
@@ -647,7 +674,7 @@ class VideoPortalCommentsSource(HTMLCommentsSource):
 
     def comment_page_identity(self, url: str) -> str:
         # Match the numeric_id formatted inside configured listPathTemplate
-        cfg = self.desc.comments or {}
+        cfg = self._effective_comments_cfg()
         tmpl = str(cfg.get("listPathTemplate") or "")
         safe = https_url(url)
         host = (urlsplit(safe).hostname or "").lower().removeprefix("www.")

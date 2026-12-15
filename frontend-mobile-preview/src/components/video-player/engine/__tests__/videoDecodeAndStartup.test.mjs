@@ -488,9 +488,10 @@ async function runTests() {
       assert.equal(createdHlsConfigs.length, 1);
       assert.equal(createdHlsConfigs[0].startFragPrefetch, true);
       assert.equal(createdHlsConfigs[0].capLevelToPlayerSize, true);
-      assert.equal(createdHlsConfigs[0].maxBufferLength, 20);
+      assert.equal(createdHlsConfigs[0].maxBufferLength, 45);
       assert.equal(createdHlsConfigs[0].maxMaxBufferLength, 60);
-      assert.equal(createdHlsConfigs[0].backBufferLength, 30);
+      assert.equal(createdHlsConfigs[0].backBufferLength, Infinity);
+      assert.notEqual(createdHlsConfigs[0].backBufferLength, 30);
       assert.equal(video.preload, 'auto');
 
       // Manual quality switch to 1080p reuses HLS transport in-place
@@ -545,6 +546,435 @@ async function runTests() {
       assert.equal(reloadAttach.status, 'attached_native');
       assert.equal(video._stats().loadCalls, 1, 'forceReload on unchanged src must call video.load() once');
       reloadAttach.cleanup();
+    });
+
+    // 8. Multi-range buffered extraction & union across seeks (80%-100% -> seek to 0%-10% keeps BOTH)
+    await test('8) Multi-range buffered extraction & union preserves [0, 10] and [80, 100] across seeks', async () => {
+      coord.clearSessionBufferedRanges();
+      const videoUrl = 'https://cdn.example.com/long-video-seek.m3u8';
+
+      const makeTimeRanges = (pairs) => ({
+        length: pairs.length,
+        start: (i) => pairs[i][0],
+        end: (i) => pairs[i][1],
+      });
+
+      const video = createMockVideo();
+      video.duration = 1000;
+      video.src = videoUrl;
+
+      let state = {
+        isPlaying: true,
+        isMuted: true,
+        volume: 1,
+        playbackRate: 1,
+        currentTime: 850,
+        duration: 1000,
+        bufferedPercent: 0,
+        bufferedRanges: [],
+        isBuffering: false,
+        isVideoReady: true,
+        decodedHeight: 720,
+        decodedAspectRatio: 16 / 9,
+        playbackError: null,
+      };
+      const stateMirrorRef = { current: state };
+      const loadedSrcRef = { current: videoUrl };
+      const sessionBufferKeyRef = { current: videoUrl };
+      let rangeStateUpdates = 0;
+
+      const patchState = (patch) => {
+        if ('bufferedRanges' in patch) rangeStateUpdates += 1;
+        state = { ...state, ...patch };
+        stateMirrorRef.current = state;
+      };
+      const updateState = (updater) => {
+        const prevRanges = state.bufferedRanges;
+        state = updater(state);
+        if (state.bufferedRanges !== prevRanges) rangeStateUpdates += 1;
+        stateMirrorRef.current = state;
+      };
+
+      const cleanup = coord.bindVideoElementEvents({
+        video,
+        stateMirrorRef,
+        loadedSrcRef,
+        sessionBufferKeyRef,
+        ignoringMediaEventsRef: { current: false },
+        playbackIntentRef: { current: { isPlaying: true, isMuted: true, playbackRate: 1, volume: 1 } },
+        restorePausedActiveRef: { current: false },
+        activeFailureHandlerRef: { current: async () => {} },
+        mountedRef: { current: true },
+        patchState,
+        updateState,
+      });
+
+      // Step A: User buffers 80%..100% (800s..1000s) near the end of the video
+      video.currentTime = 850;
+      video.buffered = makeTimeRanges([[800, 1000]]);
+      video.dispatch('progress');
+      assert.deepEqual(state.bufferedRanges, [{ start: 80, end: 100 }]);
+      assert.equal(rangeStateUpdates, 1);
+
+      // Step B: Repeating progress with sub-0.5% jitter does NOT trigger redundant state updates
+      video.buffered = makeTimeRanges([[800.4, 999.8]]);
+      video.dispatch('progress');
+      assert.equal(rangeStateUpdates, 1, 'Quantized 0.5% ranges must suppress noisy re-renders');
+
+      // Step C: User seeks back to start (0s) and browser only reports 0%..10% (0s..100s) in video.buffered
+      video.currentTime = 15;
+      video.buffered = makeTimeRanges([[0, 100]]);
+      video.dispatch('timeupdate');
+
+      assert.deepEqual(
+        state.bufferedRanges,
+        [
+          { start: 0, end: 10 },
+          { start: 80, end: 100 },
+        ],
+        'Seeking from 80%-100% back to 0%-10% must preserve BOTH [0, 10] and [80, 100]'
+      );
+
+      // Step D: Overlapping / adjacent intervals within 0.5% tolerance merge cleanly
+      const merged = coord.mergeBufferedPercentRanges([
+        { start: 0, end: 10 },
+        { start: 10.4, end: 25 },
+        { start: 80, end: 100 },
+      ]);
+      assert.deepEqual(merged, [
+        { start: 0, end: 25 },
+        { start: 80, end: 100 },
+      ]);
+
+      cleanup();
+      coord.clearSessionBufferedRanges();
+    });
+
+    // 9. Session buffer memory persists across navigating to another video URL and back, and clears cleanly
+    await test('9) Session buffer memory persists across navigation to another video URL and wipes on clearSessionBufferedRanges()', async () => {
+      coord.clearSessionBufferedRanges();
+
+      const videoA = 'https://cdn.example.com/video-a.mp4';
+      const videoB = 'https://cdn.example.com/video-b.mp4';
+
+      const makeVideoWithRanges = (duration, pairs) => ({
+        duration,
+        buffered: {
+          length: pairs.length,
+          start: (i) => pairs[i][0],
+          end: (i) => pairs[i][1],
+        },
+      });
+
+      // Buffer segments on Video A
+      const rangesA = coord.computeSessionBufferedRanges(
+        makeVideoWithRanges(600, [
+          [0, 60],
+          [480, 600],
+        ]),
+        600,
+        videoA
+      );
+      assert.deepEqual(rangesA, [
+        { start: 0, end: 10 },
+        { start: 80, end: 100 },
+      ]);
+
+      // Navigate away to Related Video B and buffer a different segment
+      const rangesB = coord.computeSessionBufferedRanges(
+        makeVideoWithRanges(300, [[60, 150]]),
+        300,
+        videoB
+      );
+      assert.deepEqual(rangesB, [{ start: 20, end: 50 }]);
+
+      // Press Back to return to Video A -> cached ranges are immediately available from RAM
+      const restoredA = coord.getSessionBufferedRanges(videoA);
+      assert.deepEqual(restoredA, [
+        { start: 0, end: 10 },
+        { start: 80, end: 100 },
+      ]);
+      assert.deepEqual(coord.getSessionBufferedRanges(videoB), [{ start: 20, end: 50 }]);
+
+      // Back navigation with transient retry/cache-buster query tokens must still hit Video A
+      const videoAWithRetry = `${videoA}?_t=170000001&retry=2&cb=99`;
+      assert.deepEqual(coord.getSessionBufferedRanges(videoAWithRetry), [
+        { start: 0, end: 10 },
+        { start: 80, end: 100 },
+      ]);
+      // Distinct identity query params (viewkey / v) MUST remain distinct keys
+      const viewkeyA = 'https://portal.example/view_video.php?viewkey=abc111&_t=1';
+      const viewkeyB = 'https://portal.example/view_video.php?viewkey=xyz999&_t=1';
+      coord.recordSessionBufferedRanges(viewkeyA, [{ start: 10, end: 30 }]);
+      assert.deepEqual(
+        coord.getSessionBufferedRanges('https://portal.example/view_video.php?viewkey=abc111&_t=2'),
+        [{ start: 10, end: 30 }]
+      );
+      assert.deepEqual(coord.getSessionBufferedRanges(viewkeyB), []);
+
+      // Safe Mode lock / clearSessionBufferedRanges() wipes all entries cleanly
+      coord.clearSessionBufferedRanges();
+      assert.deepEqual(coord.getSessionBufferedRanges(videoA), []);
+      assert.deepEqual(coord.getSessionBufferedRanges(videoB), []);
+    });
+
+    // 10. HLS.js config explicitly uses non-evicting backBufferLength: Infinity (never 30)
+    await test('10) HLS.js config uses non-evicting backBufferLength: Infinity and maxBufferLength: 45', async () => {
+      const video = createMockVideo({ supportsNativeHls: false });
+      const refs = createBaseAttachRefs();
+      let capturedConfig = null;
+
+      class InspectHls {
+        static isSupported() {
+          return true;
+        }
+        static Events = {
+          MANIFEST_PARSED: 'hlsManifestParsed',
+          ERROR: 'hlsError',
+        };
+        constructor(config) {
+          capturedConfig = config;
+          this.levels = [];
+          this.currentLevel = -1;
+        }
+        loadSource() {}
+        attachMedia() {}
+        on() {}
+        destroy() {}
+      }
+
+      const attachRes = await coord.runStreamAttachWithGeneration({
+        video,
+        ...refs,
+        isIosWebKit: false,
+        HlsClass: InspectHls,
+        streamUrl: '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.example.com%2Fstream.m3u8',
+        masterHlsUrl: '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.example.com%2Fstream.m3u8',
+        qualities: [],
+        selectedQuality: 'auto',
+      });
+
+      assert.ok(capturedConfig, 'Hls constructor should receive config');
+      assert.equal(capturedConfig.backBufferLength, Infinity, 'backBufferLength must be Infinity to stop evicting buffered video');
+      assert.notEqual(capturedConfig.backBufferLength, 30, 'backBufferLength must never be 30');
+      assert.equal(capturedConfig.maxBufferLength, 45);
+      assert.equal(capturedConfig.startFragPrefetch, true);
+      assert.equal(capturedConfig.capLevelToPlayerSize, true);
+      assert.equal(capturedConfig.manifestLoadingTimeOut, 10_000);
+      assert.equal(capturedConfig.levelLoadingTimeOut, 10_000);
+      assert.equal(capturedConfig.fragLoadingTimeOut, 15_000);
+      attachRes.cleanup();
+    });
+
+    // 11. iOS Safari opaque playback error (video.error = null / { code: 0 } -> unknown) on native HLS recovers to progressive H.264 MP4
+    await test('11) iOS Safari opaque playback error (null / code 0) on native HLS falls back to progressive H.264 MP4 locally and after 1x renewal', async () => {
+      // Part A: Local fallback with qualities[] present (including AV1, HEVC, HLS variant, and H.264 MP4)
+      {
+        const video = createMockVideo({ supportsNativeHls: true });
+        const refs = createBaseAttachRefs();
+        const diagnostics = [];
+        const errors = [];
+        let fatalCalled = false;
+
+        const masterHls = '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.xhamster.com%2Fopaque_master.m3u8';
+        const altHls = '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.xhamster.com%2Fopaque_alt.m3u8';
+        const av1Mp4 = '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.xhamster.com%2F1080p-av1.mp4';
+        const hevcMp4 = '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.xhamster.com%2F720p-hevc.mp4';
+        const h264Mp4 = '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.xhamster.com%2F720p-h264.mp4';
+
+        const qualities = [
+          { height: 1080, label: '1080p HD', streamUrl: av1Mp4, vcodec: 'av01.0.08M.08', codec_rank: 0, ext: 'mp4' },
+          { height: 720, label: '720p HD', streamUrl: hevcMp4, vcodec: 'hev1.1.6.L120.90', codec_rank: 1, ext: 'mp4' },
+          { height: 720, label: '720p HLS', streamUrl: altHls, ext: 'm3u8' },
+          { height: 720, label: '720p HD', streamUrl: h264Mp4, vcodec: 'avc1.64001f', codec_rank: 3, ext: 'mp4' },
+        ];
+
+        const attachRes = await coord.runStreamAttachWithGeneration({
+          video,
+          ...refs,
+          isIosWebKit: true,
+          streamUrl: masterHls,
+          masterHlsUrl: masterHls,
+          qualities,
+          selectedQuality: 'auto',
+          onPlaybackDiagnostic: (d) => diagnostics.push(d),
+          onPlaybackError: (e) => errors.push(e),
+          onFatalFailure: () => {
+            fatalCalled = true;
+          },
+        });
+
+        assert.equal(attachRes.status, 'attached_native');
+        assert.equal(video.src, masterHls);
+
+        // Simulate iOS AVFoundation opaque playback error with video.error = null
+        video.error = null;
+        await attachRes.handleFailure(masterHls, video.error);
+
+        assert.equal(fatalCalled, false, 'Should recover locally instead of surfacing opaque playback error');
+        assert.equal(video.src, h264Mp4, 'Should fall back directly to progressive H.264 MP4');
+        assert.ok(refs.failedUrlsRef.current.has(masterHls), 'Failed native HLS URL must be marked failed');
+        assert.ok(
+          !errors.includes('playback_failed') && errors.every((e) => e === null),
+          `Should not emit playback_failed on recovery (got: ${JSON.stringify(errors)})`
+        );
+        assert.equal(diagnostics.length, 0, 'Should not surface unknown diagnostic on recovery');
+        attachRes.cleanup();
+      }
+
+      // Part B: 1x renewal when qualities[] was initially empty and video.error = { code: 0 }
+      {
+        const video = createMockVideo({ supportsNativeHls: true });
+        const refs = createBaseAttachRefs();
+        let renewCalls = 0;
+        let fatalCalled = false;
+
+        const oldHls = '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.xhamster.com%2Fopaque_v1.m3u8';
+        const newHls = '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.xhamster.com%2Fopaque_v2.m3u8';
+        const h264Mp4 = '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.xhamster.com%2F720p_h264_renewed.mp4';
+
+        const attachRes = await coord.runStreamAttachWithGeneration({
+          video,
+          ...refs,
+          isIosWebKit: true,
+          streamUrl: oldHls,
+          masterHlsUrl: oldHls,
+          qualities: [],
+          selectedQuality: 'auto',
+          renewStream: async () => {
+            renewCalls += 1;
+            return {
+              streamUrl: newHls,
+              masterHls: newHls,
+              qualities: [
+                { height: 720, label: '720p HD', streamUrl: h264Mp4, vcodec: 'avc1.64001f', ext: 'mp4' },
+              ],
+            };
+          },
+          onFatalFailure: () => {
+            fatalCalled = true;
+          },
+        });
+
+        assert.equal(video.src, oldHls);
+
+        // Simulate opaque iOS error with { code: 0 } (fromMediaError -> null -> unknown)
+        video.error = { code: 0 };
+        await attachRes.handleFailure(oldHls, video.error);
+
+        assert.equal(renewCalls, 1, 'Renewal should run once');
+        assert.equal(fatalCalled, false, 'Should recover via renewed progressive H.264 MP4');
+        assert.equal(video.src, h264Mp4, 'Should prefer renewed progressive H.264 MP4 over fresh HLS manifest');
+        attachRes.cleanup();
+      }
+
+      // Part C: Direct unit check on pickFallbackStreamCandidate for iOS HLS opaque/hls_error vs network_error
+      {
+        const failedHls = 'https://cdn.example.com/failed.m3u8';
+        const altMasterHls = 'https://cdn.example.com/alt_master.m3u8';
+        const av1Mp4 = 'https://cdn.example.com/1080p-av1.mp4';
+        const h264Mp4 = 'https://cdn.example.com/720p-h264.mp4';
+        const qualities = [
+          { height: 1080, label: '1080p HD', streamUrl: av1Mp4, vcodec: 'av01.0.08M.08' },
+          { height: 720, label: '720p HD', streamUrl: h264Mp4, vcodec: 'avc1.64001f' },
+        ];
+
+        for (const reason of [undefined, 'unknown', 'hls_error']) {
+          const picked = core.pickFallbackStreamCandidate({
+            activeStreamUrl: failedHls,
+            qualities,
+            masterHlsUrl: altMasterHls,
+            selectedQuality: 'auto',
+            failedUrls: new Set([failedHls]),
+            isIosWebKit: true,
+            failureReason: reason,
+          });
+          assert.equal(
+            picked?.streamUrl,
+            h264Mp4,
+            `iOS HLS failure (${String(reason)}) must pick H.264 MP4 over alt master HLS and AV1`
+          );
+        }
+
+        // Regression guard: network_error on iOS auto still allows untried altMasterHls
+        const networkPicked = core.pickFallbackStreamCandidate({
+          activeStreamUrl: failedHls,
+          qualities,
+          masterHlsUrl: altMasterHls,
+          selectedQuality: 'auto',
+          failedUrls: new Set([failedHls]),
+          isIosWebKit: true,
+          failureReason: 'network_error',
+        });
+        assert.equal(
+          networkPicked?.streamUrl,
+          altMasterHls,
+          'Non-codec network_error on iOS auto must retain existing masterHls preference'
+        );
+
+        // Regression guard: desktop non-iOS unknown error retains existing masterHls preference
+        const desktopPicked = core.pickFallbackStreamCandidate({
+          activeStreamUrl: failedHls,
+          qualities,
+          masterHlsUrl: altMasterHls,
+          selectedQuality: 'auto',
+          failedUrls: new Set([failedHls]),
+          isIosWebKit: false,
+          failureReason: 'unknown',
+        });
+        assert.equal(
+          desktopPicked?.streamUrl,
+          altMasterHls,
+          'Desktop non-iOS behavior must remain unchanged'
+        );
+      }
+    });
+
+    // 12. Exhaustion: ALL candidates fail with opaque unknown (null) on iOS Safari -> bounded 1x renewal, no infinite loop
+    await test('12) All candidates failing with opaque unknown error on iOS Safari stops cleanly after bounded 1x renewal', async () => {
+      const video = createMockVideo({ supportsNativeHls: true });
+      const refs = createBaseAttachRefs();
+      const fatalCodes = [];
+      let renewCalls = 0;
+
+      const hls1 = '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.xhamster.com%2Fdead_opaque1.m3u8';
+      const mp4_1 = '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.xhamster.com%2Fdead_opaque1.mp4';
+      const mp4_2 = '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.xhamster.com%2Fdead_opaque2.mp4';
+
+      let latestFailureHandler = null;
+      const attachRes = await coord.runStreamAttachWithGeneration({
+        video,
+        ...refs,
+        isIosWebKit: true,
+        streamUrl: hls1,
+        masterHlsUrl: hls1,
+        qualities: [{ height: 720, label: '720p HD', streamUrl: mp4_1, vcodec: 'avc1.64001f' }],
+        selectedQuality: 'auto',
+        onFailureHandlerReady: (_gen, handler) => {
+          latestFailureHandler = handler;
+        },
+        renewStream: async () => {
+          renewCalls += 1;
+          return {
+            streamUrl: mp4_2,
+            qualities: [{ height: 480, label: '480p', streamUrl: mp4_2, vcodec: 'avc1.4d401f' }],
+          };
+        },
+        onFatalFailure: (code) => fatalCodes.push(code),
+      });
+
+      await latestFailureHandler(hls1, null);
+      assert.equal(video.src, mp4_1);
+      assert.equal(renewCalls, 0);
+
+      await latestFailureHandler(mp4_1, null);
+      assert.equal(video.src, mp4_2);
+      assert.equal(renewCalls, 1);
+
+      await latestFailureHandler(mp4_2, null);
+      assert.equal(renewCalls, 1, 'Renewal must never exceed 1 attempt on opaque errors');
+      assert.deepEqual(fatalCodes, ['playback_failed']);
+      attachRes.cleanup();
     });
 
     console.log(`\nALL ${results.length} TESTS PASSED.`);

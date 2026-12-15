@@ -141,33 +141,29 @@ def _install_fake_ytdlp(monkeypatch, extract_fn):
 
 @pytest.fixture(autouse=True)
 def _clean_caches():
+    from src.server.watch_html_cache import clear_watch_html_cache
+    from src.server.video_session_cache import clear_video_session_cache
     server._qualities_cache.clear()
     server._qualities_inflight.clear()
+    clear_watch_html_cache()
+    clear_video_session_cache()
     yield
     server._qualities_cache.clear()
     server._qualities_inflight.clear()
+    clear_watch_html_cache()
+    clear_video_session_cache()
 
 
 @pytest.mark.asyncio
 async def test_qualities_enriches_master_hls_via_embed_player_provider(monkeypatch):
-    """When yt-dlp returns only progressive MP4s for an embed-player page, XHR enriches master_hls_url."""
-    _install_fake_ytdlp(
-        monkeypatch,
-        lambda target, download=False: {
-            "formats": [
-                {
-                    "format_id": "mp4-720",
-                    "url": "https://cdn.video-platform-b.example/mp4/720p.mp4",
-                    "ext": "mp4",
-                    "height": 720,
-                    "width": 1280,
-                    "vcodec": "avc1.4d401f",
-                    "acodec": "mp4a.40.2",
-                    "tbr": 1800,
-                }
-            ]
-        },
-    )
+    """For embed-player pages, fast-path XHR resolves adaptive master_hls_url BEFORE yt-dlp."""
+    ytdlp_called = {"count": 0}
+
+    def _fail_if_ytdlp(target, download=False):
+        ytdlp_called["count"] += 1
+        raise AssertionError("yt-dlp should not run when embed-player fast-path succeeds")
+
+    _install_fake_ytdlp(monkeypatch, _fail_if_ytdlp)
 
     calls: List[Dict[str, Any]] = []
 
@@ -177,16 +173,17 @@ async def test_qualities_enriches_master_hls_via_embed_player_provider(monkeypat
             return _FakeResponse(200, json_data=_sample_xhr_payload(), url=url)
         return _FakeResponse(200, text=_sample_embed_html(), set_cookies=["sess_id=tok123; Path=/"], url=url)
 
-    monkeypatch.setattr(server.httpx, "AsyncClient", lambda **kw: _RecordingAsyncClient(handler, calls, **kw))
+    monkeypatch.setattr(server, "get_portal_fast_http_client", lambda: _RecordingAsyncClient(handler, calls))
     monkeypatch.setattr(server, "_get_video_download_headers", lambda u, r=None: {"User-Agent": "TestAgent", "Cookie": "age_verified=1"})
 
     resp = await server.get_video_stream_qualities(url=EMBED_PAGE_URL, referer=None, _t=None)
     assert resp.status_code == 200
     payload = json.loads(resp.body)
+    assert ytdlp_called["count"] == 0
     assert payload["is_hls"] is True
     assert "master.m3u8" in (payload["master_hls_url"] or "")
-    assert len(payload["qualities"]) == 1
-    assert payload["qualities"][0]["height"] == 720
+    heights = [q["height"] for q in payload["qualities"]]
+    assert heights == [2160, 1440, 1080, 720]
     assert len(calls) == 2
     assert "sess_id=tok123" in calls[1]["headers"].get("Cookie", "")
 
@@ -460,6 +457,8 @@ async def test_proxy_hls_rewrite_uses_validated_post_redirect_upstream_url(monke
         def is_url_rescued_by_safe_override(self, url):
             return False
 
+    from src.server.video_session_cache import clear_video_session_cache
+    clear_video_session_cache()
     blocked_upstream = _RedirectedHlsUpstream("https://blocked-edge.portal.example/hls/v2/master.m3u8", manifest)
     endpoint_blocked, _ = make_isolated_proxy(lambda req_, stream: _async_return(blocked_upstream))
     endpoint_blocked.__globals__["urljoin"] = _urljoin

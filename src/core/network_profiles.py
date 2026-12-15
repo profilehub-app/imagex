@@ -531,10 +531,11 @@ def rewrite_hls_playlist(
     (segments, variant playlists, #EXT-X-MAP, #EXT-X-MEDIA, #EXT-X-KEY) route
     through /api/proxy-video-stream.
 
-    When a master playlist contains BOTH H.264 (avc1) AND incompatible
-    (av01/vp09/hev1/hvc1) #EXT-X-STREAM-INF variants, strips the incompatible
-    variants so iOS Safari native HLS does not pick an undecodable variant and
-    fail with MEDIA_ERR_DECODE. If NO avc1 variant exists, all variants are kept.
+    When a master playlist contains ANY safe (H.264 or untagged neutral)
+    #EXT-X-STREAM-INF variant alongside incompatible (av01/vp09/hev1/hvc1)
+    variants, strips the incompatible variants so iOS Safari native HLS does
+    not pick an undecodable variant and fail with MEDIA_ERR_DECODE. All
+    variants are kept only when EVERY variant is incompatible.
     """
     lines = text.splitlines()
 
@@ -555,8 +556,8 @@ def rewrite_hls_playlist(
                     continue
             i += 1
 
-        has_avc_variant = any(cls == "h264" for _, _, cls in variant_spans)
-        if has_avc_variant:
+        has_safe_variant = any(cls in ("h264", "neutral") for _, _, cls in variant_spans)
+        if has_safe_variant:
             skip_indices: set[int] = set()
             for start_i, end_i, cls in variant_spans:
                 if cls == "incompat":
@@ -630,7 +631,7 @@ def matches_embed_player_provider(url: str) -> Tuple[bool, Optional[str], Option
         vid_id = m.group(1)
         embed_tpl = _b64d(_DEDICATED_PROVIDER_B["embed_template"])
         return True, vid_id, embed_tpl.format(id=vid_id)
-    m_dyn = re.search(r"(https?://[^/]+)/(?:video-|embed/)([a-zA-Z0-9]{8,15})(?:/|$)", url)
+    m_dyn = re.search(r"(https?://[^/]+)/(?:video-|embed/)([a-zA-Z0-9]{8,15})(?:/|[?#]|$)", url)
     if m_dyn:
         origin, vid_id = m_dyn.group(1), m_dyn.group(2)
         return True, vid_id, f"{origin}/embed/{vid_id}/"
@@ -656,7 +657,7 @@ def get_embed_xhr_url(vid_id: str, encoded_hash: str, page_url: Optional[str] = 
         host_b = _b64d(_DEDICATED_PROVIDER_B["host_match"])
         if parsed.netloc and host_b not in parsed.netloc:
             origin = f"{parsed.scheme}://{parsed.netloc}"
-            return f"{origin}/xhr/video/{vid_id}?hash={encoded_hash}&device=desktop&domain={parsed.netloc}&fallback=false"
+            return f"{origin}/xhr/video/{vid_id}?hash={encoded_hash}&device=generic&domain={parsed.netloc}&fallback=false&embed=0&supportedFormats=hls,mp4"
     tpl = _b64d(_DEDICATED_PROVIDER_B["xhr_template"])
     return tpl.format(id=vid_id, hash=encoded_hash)
 

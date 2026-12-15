@@ -11,6 +11,27 @@
 import * as HlsNamespace from 'hls.js';
 import { fromHlsError, fromMediaError, type PlaybackDiagnostic } from './playbackDiagnostics';
 import {
+  areBufferedRangesEqual,
+  clearSessionBufferedRanges,
+  computeSessionBufferedRanges,
+  extractVideoBufferedRanges,
+  getSessionBufferedRanges,
+  mergeBufferedPercentRanges,
+  recordSessionBufferedRanges,
+  type BufferedPercentRange,
+} from './sessionBufferTracker';
+
+export {
+  areBufferedRangesEqual,
+  clearSessionBufferedRanges,
+  computeSessionBufferedRanges,
+  extractVideoBufferedRanges,
+  getSessionBufferedRanges,
+  mergeBufferedPercentRanges,
+  recordSessionBufferedRanges,
+};
+export type { BufferedPercentRange };
+import {
   PLAYER_STARTUP_TIMEOUT_MS,
   isHlsStreamUrl,
   classifyPlayError,
@@ -266,6 +287,7 @@ export interface VideoElementStatePatch {
   currentTime: number;
   duration: number;
   bufferedPercent: number;
+  bufferedRanges?: BufferedPercentRange[];
   isBuffering: boolean;
   isVideoReady: boolean;
   decodedHeight: number | null;
@@ -300,6 +322,7 @@ export interface BindVideoElementEventsOptions<T extends VideoElementStatePatch>
   video: AttachableVideoElement;
   stateMirrorRef: { current: T };
   loadedSrcRef: { current: string };
+  sessionBufferKeyRef?: { current: string };
   ignoringMediaEventsRef: { current: boolean };
   playbackIntentRef: { current: PlaybackIntentState };
   restorePausedActiveRef: { current: boolean };
@@ -323,6 +346,7 @@ export function bindVideoElementEvents<T extends VideoElementStatePatch>(
     video,
     stateMirrorRef,
     loadedSrcRef,
+    sessionBufferKeyRef,
     ignoringMediaEventsRef,
     playbackIntentRef,
     restorePausedActiveRef,
@@ -335,6 +359,9 @@ export function bindVideoElementEvents<T extends VideoElementStatePatch>(
     onEnded,
   } = options;
 
+  const resolveSessionBufferKey = (): string =>
+    sessionBufferKeyRef?.current || loadedSrcRef.current || video.src || '';
+
   const syncDimensionsAndMetadataPatch = (): Partial<T> => {
     const dur =
       Number.isFinite(video.duration) && video.duration > 0
@@ -342,6 +369,11 @@ export function bindVideoElementEvents<T extends VideoElementStatePatch>(
         : stateMirrorRef.current.duration;
     const vh = video.videoHeight || 0;
     const vw = video.videoWidth || 0;
+    const nextRanges = computeSessionBufferedRanges(video, dur, resolveSessionBufferKey());
+    const rangesChanged = !areBufferedRangesEqual(
+      nextRanges,
+      stateMirrorRef.current.bufferedRanges
+    );
     return {
       ...(dur > 0 ? { duration: dur } : {}),
       ...(vh > 0
@@ -351,6 +383,7 @@ export function bindVideoElementEvents<T extends VideoElementStatePatch>(
           }
         : {}),
       bufferedPercent: computeBufferedPercent(video, dur),
+      ...(rangesChanged ? { bufferedRanges: nextRanges } : {}),
     } as Partial<T>;
   };
 
@@ -412,6 +445,7 @@ export function bindVideoElementEvents<T extends VideoElementStatePatch>(
         : stateMirrorRef.current.duration;
     const becameReady = cur > 0.05 && !stateMirrorRef.current.isVideoReady;
     const nextBuf = computeBufferedPercent(video, dur);
+    const nextRanges = computeSessionBufferedRanges(video, dur, resolveSessionBufferKey());
 
     updateState((prev) => ({
       ...prev,
@@ -419,14 +453,30 @@ export function bindVideoElementEvents<T extends VideoElementStatePatch>(
       ...(dur > 0 && dur !== prev.duration ? { duration: dur } : {}),
       ...(becameReady ? { isVideoReady: true, isBuffering: false } : {}),
       ...(nextBuf !== prev.bufferedPercent ? { bufferedPercent: nextBuf } : {}),
+      ...(!areBufferedRangesEqual(nextRanges, prev.bufferedRanges)
+        ? { bufferedRanges: nextRanges }
+        : {}),
     }));
     onTimeUpdateFrame?.(cur, dur);
   };
 
   const onProgress = () => {
-    const nextBuf = computeBufferedPercent(video, stateMirrorRef.current.duration);
-    if (nextBuf !== stateMirrorRef.current.bufferedPercent) {
-      patchState({ bufferedPercent: nextBuf } as Partial<T>);
+    const dur =
+      Number.isFinite(video.duration) && video.duration > 0
+        ? video.duration
+        : stateMirrorRef.current.duration;
+    const nextBuf = computeBufferedPercent(video, dur);
+    const nextRanges = computeSessionBufferedRanges(video, dur, resolveSessionBufferKey());
+    const pctChanged = nextBuf !== stateMirrorRef.current.bufferedPercent;
+    const rangesChanged = !areBufferedRangesEqual(
+      nextRanges,
+      stateMirrorRef.current.bufferedRanges
+    );
+    if (pctChanged || rangesChanged) {
+      patchState({
+        ...(pctChanged ? { bufferedPercent: nextBuf } : {}),
+        ...(rangesChanged ? { bufferedRanges: nextRanges } : {}),
+      } as Partial<T>);
     }
   };
 
@@ -897,8 +947,9 @@ function resolveCandidateFromRenewalPayload(options: {
   const isCodecFailure = failureReason === 'decode_error' || failureReason === 'unsupported';
   const timelineQualities = toTimelineVideoQualities(qualities);
 
-  // If HLS already failed with decode_error/unsupported in this session, prefer a progressive
-  // H.264/MP4 candidate from qualities (or non-HLS streamUrl) before retrying any HLS URL.
+  // If HLS already failed with decode_error/unsupported (or an opaque/HLS error on iOS Safari)
+  // in this session, prefer a progressive H.264/MP4 candidate from qualities (or non-HLS streamUrl)
+  // before retrying any HLS URL.
   if (avoidHls) {
     const progressiveFallback = pickFallbackStreamCandidate({
       activeStreamUrl: safeMasterHls || 'hls-failed.m3u8',
@@ -907,7 +958,7 @@ function resolveCandidateFromRenewalPayload(options: {
       selectedQuality,
       failedUrls: expandedFailed,
       isIosWebKit,
-      failureReason: failureReason || 'decode_error',
+      failureReason: isCodecFailure ? failureReason : 'decode_error',
     });
     if (progressiveFallback && !isHlsStreamUrl(progressiveFallback.streamUrl)) {
       return progressiveFallback;
@@ -1372,11 +1423,17 @@ function createFailureHandler(
     const isIos = options.isIosWebKit ?? detectIsIosWebKit();
     const failureReason = diagnostic?.code ?? sessionState.diagnostic?.code;
     const isCodecFailure = failureReason === 'decode_error' || failureReason === 'unsupported';
+    const isIosHlsPlaybackFailure =
+      isIos &&
+      (failureReason === undefined ||
+        failureReason === 'unknown' ||
+        failureReason === 'hls_error' ||
+        isCodecFailure);
 
     const failedTarget = failedUrl || loadedSrcRef.current || streamUrl;
     if (failedTarget) {
       failedUrlsRef.current.add(failedTarget);
-      if (isCodecFailure && isHlsStreamUrl(failedTarget)) {
+      if ((isCodecFailure || isIosHlsPlaybackFailure) && isHlsStreamUrl(failedTarget)) {
         sessionState.hlsDecodeFailed = true;
       }
     }
@@ -1909,9 +1966,9 @@ function attachHlsTransport(
     startLevel: -1,
     startFragPrefetch: true,
     capLevelToPlayerSize: true,
-    maxBufferLength: 20,
+    maxBufferLength: 45,
     maxMaxBufferLength: 60,
-    backBufferLength: 30,
+    backBufferLength: Infinity,
     abrEwmaDefaultEstimate: 2_000_000,
     manifestLoadingTimeOut: 10_000,
     levelLoadingTimeOut: 10_000,

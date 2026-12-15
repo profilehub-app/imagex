@@ -728,6 +728,7 @@ export const UniversalVideoPlayer = forwardRef<
             currentTime={engine.currentTime}
             duration={engine.duration}
             bufferedPercent={engine.bufferedPercent}
+            bufferedRanges={engine.bufferedRanges}
             isFullscreen={isFullscreen}
             isTheater={isTheater}
             density={density}

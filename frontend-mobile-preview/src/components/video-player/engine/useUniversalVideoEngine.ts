@@ -25,11 +25,15 @@ import {
   applyHlsQualityLevel,
   applyInlineVideoAttrs,
   applyPlaybackRateToVideo,
+  areBufferedRangesEqual,
   bindVideoElementEvents,
   buildPlaybackSnapshot,
   clampVolume,
+  clearSessionBufferedRanges,
   computeBufferedPercent,
+  computeSessionBufferedRanges,
   fetchQualitiesGuarded,
+  getSessionBufferedRanges,
   normalizeQualityCandidates,
   resolvePlayableStreamUrl,
   runStreamAttachWithGeneration,
@@ -37,6 +41,7 @@ import {
   teardownMediaTransport,
   toTimelineVideoQualities,
   type AttachableVideoElement,
+  type BufferedPercentRange,
   type ClearTimeoutFn,
   type FetchQualitiesGuardedOptions,
   type BuildPlaybackSnapshotOptions,
@@ -54,6 +59,7 @@ import {
 } from './streamAttachCoordinator';
 
 export {
+  clearSessionBufferedRanges,
   fetchQualitiesGuarded,
   buildPlaybackSnapshot,
   toTimelineVideoQualities,
@@ -61,6 +67,7 @@ export {
   runStreamAttachWithGeneration,
 };
 export type {
+  BufferedPercentRange,
   PlaybackErrorCode,
   AttachableVideoElement,
   HlsLevelLike,
@@ -134,6 +141,7 @@ export interface UseUniversalVideoEngineResult {
   currentTime: number;
   duration: number;
   bufferedPercent: number;
+  bufferedRanges: BufferedPercentRange[];
   playbackRate: number;
   selectedQuality: number | 'auto';
   qualities: StreamQualityCandidate[];
@@ -170,6 +178,7 @@ interface EngineSourceState {
   currentTime: number;
   duration: number;
   bufferedPercent: number;
+  bufferedRanges: BufferedPercentRange[];
   qualities: StreamQualityCandidate[];
   masterHlsUrl: string | undefined;
   selectedQuality: number | 'auto';
@@ -378,6 +387,12 @@ export function useUniversalVideoEngine(
           ? Boolean(initialHandoff.isMuted)
           : Boolean(initialMuted);
 
+    const cachedBufferedRanges = getSessionBufferedRanges(sourceKey);
+    const initialBufferedPercent =
+      cachedBufferedRanges.length > 0
+        ? cachedBufferedRanges[cachedBufferedRanges.length - 1].end
+        : 0;
+
     return {
       boundSourceKey: sourceKey,
       isPlaying: Boolean(resolvedIsPlaying) && !suspended,
@@ -396,7 +411,8 @@ export function useUniversalVideoEngine(
         source.durationSec > 0
           ? source.durationSec
           : 0,
-      bufferedPercent: 0,
+      bufferedPercent: initialBufferedPercent,
+      bufferedRanges: cachedBufferedRanges,
       qualities: incomingQualities,
       masterHlsUrl: incomingMasterHls,
       selectedQuality: validatedQuality,
@@ -536,6 +552,7 @@ export function useUniversalVideoEngine(
         video: video as unknown as AttachableVideoElement,
         stateMirrorRef,
         loadedSrcRef,
+        sessionBufferKeyRef: latestSourceKeyRef,
         ignoringMediaEventsRef,
         playbackIntentRef,
         restorePausedActiveRef,
@@ -1329,6 +1346,7 @@ export function useUniversalVideoEngine(
       callbacksRef.current.onTimeUpdateFrame?.(clamped, knownDuration);
 
       let nextBuffered = stateMirrorRef.current.bufferedPercent;
+      let nextRanges = stateMirrorRef.current.bufferedRanges;
       if (video && video.readyState >= 1) {
         try {
           video.currentTime = clamped;
@@ -1340,10 +1358,21 @@ export function useUniversalVideoEngine(
           video as unknown as AttachableVideoElement,
           knownDuration
         );
+        nextRanges = computeSessionBufferedRanges(
+          video as unknown as AttachableVideoElement,
+          knownDuration,
+          latestSourceKeyRef.current || loadedSrcRef.current || video.src
+        );
       } else {
         pendingResumeTimeRef.current = clamped;
       }
-      patchSourceState({ currentTime: clamped, bufferedPercent: nextBuffered });
+      patchSourceState({
+        currentTime: clamped,
+        bufferedPercent: nextBuffered,
+        ...(!areBufferedRangesEqual(nextRanges, stateMirrorRef.current.bufferedRanges)
+          ? { bufferedRanges: nextRanges }
+          : {}),
+      });
     },
     [patchSourceState]
   );
@@ -1504,6 +1533,7 @@ export function useUniversalVideoEngine(
     currentTime: activeState.currentTime,
     duration: activeState.duration,
     bufferedPercent: activeState.bufferedPercent,
+    bufferedRanges: activeState.bufferedRanges,
     playbackRate: activeState.playbackRate,
     selectedQuality: activeState.selectedQuality,
     qualities: activeState.qualities,

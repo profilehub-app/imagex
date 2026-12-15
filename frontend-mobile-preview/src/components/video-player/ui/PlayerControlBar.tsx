@@ -10,6 +10,7 @@ import React from 'react';
 import { PlayerScrubber } from './PlayerScrubber';
 import { MorphingPlayPauseIcon } from './MorphingPlayPauseIcon';
 import { formatPlayerClock, type UniversalPlayerDensity } from '../engine/videoPlayerCore';
+import type { BufferedPercentRange } from '../engine/sessionBufferTracker';
 import { translations } from '../../../i18n/translations';
 import type { Language } from '../../../types';
 
@@ -20,6 +21,7 @@ export interface PlayerControlBarProps {
   currentTime: number;
   duration: number;
   bufferedPercent?: number;
+  bufferedRanges?: readonly BufferedPercentRange[];
   isFullscreen?: boolean;
   isTheater?: boolean;
   density?: UniversalPlayerDensity;
@@ -48,6 +50,7 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
   currentTime,
   duration,
   bufferedPercent = 0,
+  bufferedRanges,
   isFullscreen = false,
   isTheater = false,
   density = 'cinema',
@@ -82,6 +85,7 @@ export const PlayerControlBar: React.FC<PlayerControlBarProps> = ({
         currentTime={currentTime}
         duration={duration}
         bufferedPercent={bufferedPercent}
+        bufferedRanges={bufferedRanges}
         onSeek={onSeek}
         onScrubbingChange={onScrubbingChange}
         renderTrackMarkers={renderTrackMarkers}

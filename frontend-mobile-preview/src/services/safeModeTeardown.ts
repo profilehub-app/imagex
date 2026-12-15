@@ -1,4 +1,5 @@
 import { clearAllMediaSessions } from '../components/video-player/engine/useMediaSession';
+import { clearSessionBufferedRanges } from '../components/video-player/engine/sessionBufferTracker';
 import { clearTimelineCatalog, setSafeModeCatalogLocked } from './timelineCatalogCache';
 import { clearConnectorSessionCache } from './connectorSessionCache';
 import { MUSIC_MEDIA_SESSION_OWNER_ID } from './musicPlaybackSession';
@@ -83,7 +84,8 @@ export async function runSafeModeTeardown(options?: TeardownOptions): Promise<vo
     }
     runTimelineSafetyTeardown();
 
-    // 1. OS Media Session & active hardware player metadata
+    // 1. OS Media Session, RAM buffer range tracker & active hardware player metadata
+    clearSessionBufferedRanges();
     clearAllMediaSessions(
       musicLocked ? undefined : { preserveOwnerIds: new Set([MUSIC_MEDIA_SESSION_OWNER_ID]) },
     );
