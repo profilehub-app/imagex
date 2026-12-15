@@ -27,7 +27,7 @@ import {
   type PlaybackErrorCode,
 } from '../engine/useUniversalVideoEngine';
 import { usePlayerControlsAutoHide } from '../engine/usePlayerControlsAutoHide';
-import { playbackDiagnosticMessage } from '../engine/playbackDiagnostics';
+import { playbackDiagnosticMessage, type PlaybackDiagnostic } from '../engine/playbackDiagnostics';
 import { usePlayerGestures } from '../engine/usePlayerGestures';
 import { usePlayerShortcuts } from '../engine/usePlayerShortcuts';
 import { useMediaSession } from '../engine/useMediaSession';
@@ -106,6 +106,7 @@ export interface UniversalVideoPlayerProps {
   onNext?: () => void;
   onPrevious?: () => void;
   onErrorFallback?: () => void;
+  onPlaybackDiagnostic?: (diagnostic: PlaybackDiagnostic | null) => void;
   onRenewStream?: () => Promise<any> | any;
   onQualitiesFetched?: (data: {
     qualities: StreamQualityCandidate[];
@@ -153,6 +154,7 @@ export const UniversalVideoPlayer = forwardRef<
     onNext,
     onPrevious,
     onErrorFallback,
+    onPlaybackDiagnostic,
     onRenewStream,
     onQualitiesFetched,
     renderTrackMarkers,
@@ -214,6 +216,7 @@ export const UniversalVideoPlayer = forwardRef<
     suspended,
     preloadMetadata,
     onAutoplayBlocked,
+    onPlaybackDiagnostic,
     onPlaybackStateChange,
     onRenewStream,
     onQualitiesFetched,
@@ -651,51 +654,68 @@ export const UniversalVideoPlayer = forwardRef<
       />
 
       {/* Playback Error Overlay Scrim */}
-      {engine.playbackError && (
-        <div className="uvp-error-scrim" role="alert">
-          <svg
-            width="40"
-            height="40"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            className="text-red-400"
-          >
-            <circle cx="12" cy="12" r="10" />
-            <line x1="12" y1="8" x2="12" y2="12" />
-            <line x1="12" y1="16" x2="12.01" y2="16" />
-          </svg>
-          <p className="text-sm font-medium max-w-xs">
-            {resolveErrorMessage(engine.playbackError)}
-          </p>
-          <div className="flex items-center gap-3 mt-2">
-            <button
-              type="button"
-              className="px-4 py-1.5 rounded-lg bg-[var(--tl-accent)] text-white font-medium text-xs hover:opacity-90 transition-opacity"
-              onClick={(e) => {
-                e.stopPropagation();
-                engine.retryRenewal();
-                engine.play();
-              }}
+      {engine.playbackError && (() => {
+        const isSourceUnavailable = engine.playbackDiagnostic?.code === 'source_unavailable';
+        return (
+          <div className="uvp-error-scrim" role="alert" data-diagnostic-code={engine.playbackDiagnostic?.code || ''}>
+            <svg
+              width="40"
+              height="40"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              className={isSourceUnavailable ? 'text-amber-300/90' : 'text-red-400'}
             >
-              {t.retryStream}
-            </button>
-            {onErrorFallback && (
-              <button
-                type="button"
-                className="px-4 py-1.5 rounded-lg bg-white/20 text-white font-medium text-xs hover:bg-white/30 transition-colors"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onErrorFallback();
-                }}
-              >
-                {t.reloadStream}
-              </button>
-            )}
+              <circle cx="12" cy="12" r="10" />
+              <line x1="12" y1="8" x2="12" y2="12" />
+              <line x1="12" y1="16" x2="12.01" y2="16" />
+            </svg>
+            <p className="text-sm font-medium max-w-xs">
+              {resolveErrorMessage(engine.playbackError)}
+            </p>
+            <div className="flex items-center gap-3 mt-2">
+              {isSourceUnavailable ? (
+                <button
+                  type="button"
+                  className="px-3.5 py-1.5 rounded-lg bg-white/15 border border-white/15 text-white/90 font-medium text-xs hover:bg-white/25 transition-colors"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    engine.retryRenewal();
+                    engine.play();
+                  }}
+                >
+                  {t.recheckStream || (resolvedLanguage === 'en-US' ? 'Re-check' : 'Verificar Novamente')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="px-4 py-1.5 rounded-lg bg-[var(--tl-accent)] text-white font-medium text-xs hover:opacity-90 transition-opacity"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    engine.retryRenewal();
+                    engine.play();
+                  }}
+                >
+                  {t.retryStream}
+                </button>
+              )}
+              {onErrorFallback && (
+                <button
+                  type="button"
+                  className="px-4 py-1.5 rounded-lg bg-white/20 text-white font-medium text-xs hover:bg-white/30 transition-colors"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onErrorFallback();
+                  }}
+                >
+                  {t.reloadStream}
+                </button>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Top Actions Slot */}
       {renderTopActionsSlot && (

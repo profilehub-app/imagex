@@ -574,15 +574,23 @@ def rewrite_hls_playlist(
 
     # Apple AVFoundation (iOS Safari native HLS) always starts playback on the first
     # #EXT-X-STREAM-INF variant. When a master playlist lists ultra-low renditions
-    # (< 480p, e.g. 144p/240p) first, promote the best standard HD/SD startup variant
-    # (preferring 720p, then 480p, then 1080p) to the first slot while preserving all variants.
+    # (< 480p, e.g. 144p/240p) OR heavy high-bitrate renditions (> 720p, e.g. 1080p/2160p)
+    # first, promote the variant closest to 720p within 480..720p (falling back to 480..1080p)
+    # to the first slot while preserving all other variants for smooth ABR upgrades.
     if is_master_playlist:
         surviving_spans = _collect_variant_spans(lines)
-        if len(surviving_spans) >= 2 and 0 < surviving_spans[0][3] < 480:
+        if len(surviving_spans) >= 2 and (
+            0 < surviving_spans[0][3] < 480 or surviving_spans[0][3] > 720
+        ):
             candidate_indices = [
                 k for k, (_, _, _, h_px) in enumerate(surviving_spans)
-                if 480 <= h_px <= 1080
+                if 480 <= h_px <= 720
             ]
+            if not candidate_indices:
+                candidate_indices = [
+                    k for k, (_, _, _, h_px) in enumerate(surviving_spans)
+                    if 480 <= h_px <= 1080
+                ]
             if candidate_indices:
                 best_k = min(
                     candidate_indices,
@@ -600,7 +608,7 @@ def rewrite_hls_playlist(
                     )
 
     ref_suffix = f"&referer={urllib.parse.quote(referer, safe='')}" if referer else ""
-    child_suffix = "&hls_child=1" if is_master_playlist else ""
+    child_suffix = "&hls_child=1"
 
     def _to_proxy_uri(raw_uri: str) -> str:
         raw_clean = raw_uri.strip()

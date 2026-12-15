@@ -13,7 +13,9 @@ from typing import Any, Callable
 from src.core.runtime_paths import get_app_base_dir
 
 _VALID_CLOSE_BEHAVIORS = {"ask", "minimize_to_tray", "quit"}
-_RUN_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
+WINDOWS_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+WINDOWS_STARTUP_APPROVED_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+_RUN_REG_PATH = WINDOWS_RUN_KEY
 _RUN_VALUE_NAME = "ImageX"
 
 
@@ -54,6 +56,58 @@ def build_windows_startup_command() -> str:
     return f'"{launcher}" "{main_script}" --background'
 
 
+def get_windows_startup_status() -> dict[str, Any]:
+    """Inspect HKCU Run and StartupApproved\\Run to verify real Windows 10/11 autostart state."""
+    if sys.platform != "win32":
+        return {
+            "supported": False,
+            "registered": False,
+            "matchesCurrentCommand": False,
+            "disabledByWindows": False,
+            "command": "",
+            "expectedCommand": "",
+        }
+
+    expected = build_windows_startup_command()
+    reg_cmd = ""
+    disabled_by_os = False
+
+    try:
+        import winreg
+
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, WINDOWS_RUN_KEY, 0, winreg.KEY_READ) as key:
+                val, _ = winreg.QueryValueEx(key, _RUN_VALUE_NAME)
+                if isinstance(val, str):
+                    reg_cmd = val
+        except (FileNotFoundError, OSError):
+            reg_cmd = ""
+
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                WINDOWS_STARTUP_APPROVED_KEY,
+                0,
+                winreg.KEY_READ,
+            ) as approved_key:
+                raw, _ = winreg.QueryValueEx(approved_key, _RUN_VALUE_NAME)
+                if isinstance(raw, (bytes, bytearray)) and len(raw) >= 1 and (raw[0] & 1) == 1:
+                    disabled_by_os = True
+        except (FileNotFoundError, OSError):
+            disabled_by_os = False
+    except Exception:
+        pass
+
+    return {
+        "supported": True,
+        "registered": bool(reg_cmd),
+        "matchesCurrentCommand": bool(reg_cmd) and reg_cmd.strip().lower() == expected.strip().lower(),
+        "disabledByWindows": disabled_by_os,
+        "command": reg_cmd,
+        "expectedCommand": expected,
+    }
+
+
 def sync_windows_startup_registry(enabled: bool) -> bool:
     """Create or delete the per-user Windows Startup registry entry (no admin rights needed)."""
     if sys.platform != "win32":
@@ -61,7 +115,12 @@ def sync_windows_startup_registry(enabled: bool) -> bool:
     try:
         import winreg
 
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
+        with winreg.CreateKeyEx(
+            winreg.HKEY_CURRENT_USER,
+            WINDOWS_RUN_KEY,
+            0,
+            winreg.KEY_SET_VALUE,
+        ) as key:
             if enabled:
                 winreg.SetValueEx(key, _RUN_VALUE_NAME, 0, winreg.REG_SZ, build_windows_startup_command())
             else:
@@ -69,6 +128,22 @@ def sync_windows_startup_registry(enabled: bool) -> bool:
                     winreg.DeleteValue(key, _RUN_VALUE_NAME)
                 except FileNotFoundError:
                     pass
+
+        if enabled:
+            try:
+                with winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER,
+                    WINDOWS_STARTUP_APPROVED_KEY,
+                    0,
+                    winreg.KEY_SET_VALUE,
+                ) as approved_key:
+                    try:
+                        winreg.DeleteValue(approved_key, _RUN_VALUE_NAME)
+                    except FileNotFoundError:
+                        pass
+            except (FileNotFoundError, OSError):
+                pass
+
         return True
     except Exception:
         return False
@@ -81,16 +156,26 @@ class DesktopBackgroundService:
         self,
         data_dir: Path | None = None,
         startup_sync_fn: Callable[[bool], bool] | None = None,
+        startup_status_fn: Callable[[], dict[str, Any]] | None = None,
     ):
         self._lock = threading.RLock()
         self.data_dir = Path(data_dir) if data_dir is not None else (get_app_base_dir() / "data")
         self.config_path = self.data_dir / "desktop_background_config.json"
-        self._startup_sync_fn = startup_sync_fn or sync_windows_startup_registry
+        self._startup_sync_fn = startup_sync_fn
+        self._startup_status_fn = startup_status_fn
         self._config = self._load_config()
         self._show_window: Callable[[], Any] | None = None
         self._hide_to_tray: Callable[[], Any] | None = None
         self._quit_app: Callable[[], Any] | None = None
         self._send_notification: Callable[[str, str], Any] | None = None
+
+    def _sync_startup(self, enabled: bool) -> bool:
+        fn = self._startup_sync_fn or sync_windows_startup_registry
+        return fn(enabled)
+
+    def _get_startup_status(self) -> dict[str, Any]:
+        fn = self._startup_status_fn or get_windows_startup_status
+        return fn()
 
     def _load_config(self) -> dict[str, Any]:
         cfg = _default_config()
@@ -129,15 +214,40 @@ class DesktopBackgroundService:
         with self._lock:
             return self._hide_to_tray is not None or self._show_window is not None
 
+    def reconcile_windows_startup(self) -> dict[str, Any]:
+        """Self-heal HKCU Run registration on Windows when enabled and not disabled by OS."""
+        if sys.platform != "win32":
+            return {"reconciled": False, "status": self._get_startup_status()}
+        with self._lock:
+            want_startup = bool(self._config.get("startWithWindows", False))
+        status = self._get_startup_status()
+        reconciled = False
+        if want_startup and not status.get("disabledByWindows", False):
+            if not status.get("registered", False) or not status.get("matchesCurrentCommand", False):
+                if self._sync_startup(True):
+                    reconciled = True
+                    status = self._get_startup_status()
+        return {"reconciled": reconciled, "status": status}
+
     def get_config(self) -> dict[str, Any]:
         with self._lock:
-            return {
+            saved_start = bool(self._config["startWithWindows"])
+            result: dict[str, Any] = {
                 "closeBehavior": str(self._config["closeBehavior"]),
-                "startWithWindows": bool(self._config["startWithWindows"]),
+                "startWithWindows": saved_start,
                 "desktopOsNotificationsEnabled": bool(self._config["desktopOsNotificationsEnabled"]),
                 "windowsSupported": sys.platform == "win32",
                 "desktopHostActive": self.has_desktop_controller(),
             }
+        if sys.platform == "win32":
+            status = self._get_startup_status()
+            disabled_by_os = bool(status.get("disabledByWindows", False))
+            result["startupRegistered"] = bool(status.get("registered", False))
+            result["startupMatchesCurrent"] = bool(status.get("matchesCurrentCommand", False))
+            result["startupDisabledByOs"] = disabled_by_os
+            if saved_start and disabled_by_os:
+                result["startWithWindows"] = False
+        return result
 
     def update_config(self, updates: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
@@ -152,7 +262,7 @@ class DesktopBackgroundService:
 
             if "startWithWindows" in updates and updates["startWithWindows"] is not None:
                 desired = bool(updates["startWithWindows"])
-                ok = self._startup_sync_fn(desired)
+                ok = self._sync_startup(desired)
                 if not ok and sys.platform == "win32":
                     raise RuntimeError("Failed to update Windows Startup registration")
                 self._config["startWithWindows"] = desired

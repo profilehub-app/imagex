@@ -1052,6 +1052,8 @@ export interface RunStreamAttachOptions {
   qualitiesFetchedRef?: { current: boolean };
   selectedQuality: number | 'auto';
   forceReload?: boolean;
+  forceFreshOnRetry?: boolean;
+  preferProgressiveOnRetry?: boolean;
   restorePaused?: boolean;
   isIosWebKit?: boolean;
   HlsClass?: HlsConstructorLike | null;
@@ -1123,6 +1125,27 @@ function buildHlsLevelQualities(levels: HlsLevelLike[]): StreamQualityCandidate[
     }
   }
   return Array.from(deduped.values()).sort((a, b) => (b.height || 0) - (a.height || 0));
+}
+
+export function appendNocacheParam(url: string): string {
+  if (!url || typeof url !== 'string') return url;
+  if (!url.includes('/api/proxy-video-stream') && !url.includes('/api/videos/')) return url;
+  if (/[?&]nocache=1(?:&|$)/i.test(url)) return url;
+  return `${url}${url.includes('?') ? '&' : '?'}nocache=1`;
+}
+
+export function normalizeRenewStreamResult(
+  result: unknown
+): StreamRenewalResolution | null {
+  if (!result) return null;
+  if (typeof result === 'string') {
+    const trimmed = result.trim();
+    return trimmed ? { streamUrl: trimmed } : null;
+  }
+  if (typeof result === 'object') {
+    return result as StreamRenewalResolution;
+  }
+  return null;
 }
 
 export function applyHlsQualityLevel(
@@ -1285,7 +1308,17 @@ function createAttachSessionRuntime(
     });
     onBufferingChange?.(false);
     onDecodedHeight?.(null);
-    onPlaybackDiagnostic?.(diagnostic ?? (code === 'startup_timeout' ? { stage: 'playback', code: 'startup_timeout' } : sessionState.diagnostic ?? null));
+    const preservedSourceUnavailable =
+      sessionState.diagnostic?.code === 'source_unavailable' ? sessionState.diagnostic : null;
+    const effectiveDiagnostic =
+      diagnostic?.code === 'source_unavailable'
+        ? diagnostic
+        : preservedSourceUnavailable ??
+          diagnostic ??
+          (code === 'startup_timeout'
+            ? { stage: 'playback', code: 'startup_timeout' }
+            : sessionState.diagnostic ?? null);
+    onPlaybackDiagnostic?.(effectiveDiagnostic);
     onPlaybackError?.(code);
     onFatalFailure?.(code);
   };
@@ -1418,7 +1451,13 @@ function createFailureHandler(
       : error === 'startup_timeout'
         ? { stage: 'playback' as const, code: 'startup_timeout' as const }
         : fromMediaError(error);
-    if (diagnostic && diagnostic.code !== 'unknown') sessionState.diagnostic = diagnostic;
+    if (
+      diagnostic &&
+      (diagnostic.code === 'source_unavailable' ||
+        (diagnostic.code !== 'unknown' && sessionState.diagnostic?.code !== 'source_unavailable'))
+    ) {
+      sessionState.diagnostic = diagnostic;
+    }
 
     const isIos = options.isIosWebKit ?? detectIsIosWebKit();
     const failureReason = diagnostic?.code ?? sessionState.diagnostic?.code;
@@ -1491,11 +1530,20 @@ function createFailureHandler(
       let renewedCandidate: StreamFallbackCandidate | null = null;
       try {
         if (renewStream) {
-          const renewed = await renewStream(failedTarget, renewalGeneration);
+          const renewed = normalizeRenewStreamResult(
+            await renewStream(failedTarget, renewalGeneration)
+          );
           if (!mountedRef.current || generationRef.current !== renewalGeneration) return;
           if (!isRestoreOrPlayActive()) return;
           if (renewed) {
-            if (renewed.diagnostic && (renewed.diagnostic.code !== 'unknown' || !sessionState.diagnostic)) sessionState.diagnostic = renewed.diagnostic;
+            if (
+              renewed.diagnostic &&
+              (renewed.diagnostic.code === 'source_unavailable' ||
+                (sessionState.diagnostic?.code !== 'source_unavailable' &&
+                  (renewed.diagnostic.code !== 'unknown' || !sessionState.diagnostic)))
+            ) {
+              sessionState.diagnostic = renewed.diagnostic;
+            }
             renewedCandidate = applyRenewalResolution({
               streamUrl: renewed.streamUrl,
               masterHls: renewed.masterHls || renewed.masterHlsUrl,
@@ -1513,7 +1561,14 @@ function createFailureHandler(
           if (!mountedRef.current || generationRef.current !== renewalGeneration) return;
           if (!isRestoreOrPlayActive()) return;
           if (fresh) {
-            if (fresh.diagnostic && (fresh.diagnostic.code !== 'unknown' || !sessionState.diagnostic)) sessionState.diagnostic = fresh.diagnostic;
+            if (
+              fresh.diagnostic &&
+              (fresh.diagnostic.code === 'source_unavailable' ||
+                (sessionState.diagnostic?.code !== 'source_unavailable' &&
+                  (fresh.diagnostic.code !== 'unknown' || !sessionState.diagnostic)))
+            ) {
+              sessionState.diagnostic = fresh.diagnostic;
+            }
             renewedCandidate = applyRenewalResolution({
               streamUrl: fresh.progressiveStream,
               masterHls: fresh.masterHls,
@@ -1660,8 +1715,13 @@ async function resolveInitialWatchStream(
   } = options;
 
   const isIos = options.isIosWebKit ?? detectIsIosWebKit();
+  const preferProgressiveOnRetry = Boolean(options.preferProgressiveOnRetry && isIos);
   let effectiveStream = streamUrl;
-  let effectiveMasterHls = masterHlsUrl;
+  let effectiveMasterHls = preferProgressiveOnRetry ? undefined : masterHlsUrl;
+  if (preferProgressiveOnRetry) {
+    sessionState.hlsDecodeFailed = true;
+    sessionState.masterHlsUrl = undefined;
+  }
 
   const initialFailedSet = expandNormalizedFailedUrls(
     failedUrlsRef.current,
@@ -1672,7 +1732,9 @@ async function resolveInitialWatchStream(
     effectiveMasterHls = undefined;
   }
 
-  if (!effectiveStream && !effectiveMasterHls) {
+  const shouldForceFreshFetch = Boolean(options.forceFreshOnRetry && fetchFreshQualities);
+
+  if (!effectiveStream && !effectiveMasterHls && !shouldForceFreshFetch) {
     markPlaybackFailed('stream_unavailable');
     return {
       kind: 'done',
@@ -1691,9 +1753,9 @@ async function resolveInitialWatchStream(
     !effectiveMasterHls &&
     sessionState.qualities.length === 0;
 
-  if (needsInitialWatchResolution && fetchFreshQualities) {
+  if ((shouldForceFreshFetch || needsInitialWatchResolution) && fetchFreshQualities) {
     onBufferingChange?.(true);
-    const fresh = await fetchFreshQualities(true, generation);
+    const fresh = await fetchFreshQualities(shouldForceFreshFetch, generation);
     if (!isCurrent()) {
       return {
         kind: 'done',
@@ -1707,7 +1769,13 @@ async function resolveInitialWatchStream(
       };
     }
     if (fresh) {
-      if (fresh.diagnostic) sessionState.diagnostic = fresh.diagnostic;
+      if (
+        fresh.diagnostic &&
+        (fresh.diagnostic.code === 'source_unavailable' ||
+          sessionState.diagnostic?.code !== 'source_unavailable')
+      ) {
+        sessionState.diagnostic = fresh.diagnostic;
+      }
       if (fresh.qualities.length > 0) {
         sessionState.qualities = fresh.qualities;
       }
@@ -1716,7 +1784,46 @@ async function resolveInitialWatchStream(
         sessionState.qualities,
         fresh.masterHls
       );
-      if (fresh.masterHls && !isUrlInFailedSet(fresh.masterHls, postFetchFailed)) {
+      const avoidHlsOnIos = Boolean(isIos && sessionState.hlsDecodeFailed);
+      if (avoidHlsOnIos) {
+        const progressiveCandidates = fresh.qualities.filter(
+          (q) => q?.streamUrl && !isHlsStreamUrl(q.streamUrl)
+        );
+        const prefProgressive = progressiveCandidates.length > 0
+          ? pickInitialStreamCandidate(progressiveCandidates, {
+              isIosWebKit: true,
+              preferProgressive: true,
+              failedUrls: postFetchFailed,
+            })
+          : null;
+        if (prefProgressive?.streamUrl) {
+          effectiveMasterHls = undefined;
+          sessionState.masterHlsUrl = undefined;
+          effectiveStream = prefProgressive.streamUrl;
+        } else if (
+          fresh.progressiveStream &&
+          !isHlsStreamUrl(fresh.progressiveStream) &&
+          !isUrlInFailedSet(fresh.progressiveStream, postFetchFailed)
+        ) {
+          effectiveMasterHls = undefined;
+          sessionState.masterHlsUrl = undefined;
+          effectiveStream = fresh.progressiveStream;
+        } else if (fresh.masterHls && !isUrlInFailedSet(fresh.masterHls, postFetchFailed)) {
+          const freshHls = appendNocacheParam(fresh.masterHls);
+          sessionState.masterHlsUrl = freshHls;
+          effectiveMasterHls = freshHls;
+          effectiveStream = freshHls;
+        } else if (fresh.qualities.length > 0) {
+          const pref = pickInitialStreamCandidate(fresh.qualities, {
+            isIosWebKit: true,
+            preferProgressive: true,
+            failedUrls: postFetchFailed,
+          });
+          if (pref?.streamUrl) {
+            effectiveStream = appendNocacheParam(pref.streamUrl);
+          }
+        }
+      } else if (fresh.masterHls && !isUrlInFailedSet(fresh.masterHls, postFetchFailed)) {
         sessionState.masterHlsUrl = fresh.masterHls;
         effectiveMasterHls = fresh.masterHls;
         effectiveStream = fresh.masterHls;
@@ -1733,6 +1840,24 @@ async function resolveInitialWatchStream(
       }
       if (fresh.qualities.length > 0 || fresh.masterHls) {
         onQualitiesUpdated?.(sessionState.qualities, effectiveMasterHls);
+      }
+      if (
+        fresh.diagnostic?.code === 'source_unavailable' &&
+        !fresh.masterHls &&
+        fresh.qualities.length === 0 &&
+        !fresh.progressiveStream
+      ) {
+        markPlaybackFailed('stream_unavailable', fresh.diagnostic);
+        return {
+          kind: 'done',
+          result: {
+            status: 'failed',
+            generation,
+            playPromise: Promise.resolve(),
+            handleFailure,
+            cleanup: cleanupListeners,
+          },
+        };
       }
     }
     if (
@@ -1756,6 +1881,9 @@ async function resolveInitialWatchStream(
     void fetchFreshQualities(false, generation)
       .then((fresh) => {
         if (!fresh || !isCurrent()) return;
+        if (fresh.diagnostic?.code === 'source_unavailable') {
+          sessionState.diagnostic = fresh.diagnostic;
+        }
         if (fresh.qualities.length > 0 && sessionState.qualities.length === 0) {
           sessionState.qualities = fresh.qualities;
         }
@@ -1842,6 +1970,13 @@ async function resolveInitialWatchStream(
         cleanup: cleanupListeners,
       },
     };
+  }
+
+  if (preferProgressiveOnRetry || options.forceFreshOnRetry) {
+    chosenStream = appendNocacheParam(chosenStream);
+    if (effectiveMasterHls) {
+      effectiveMasterHls = appendNocacheParam(effectiveMasterHls);
+    }
   }
 
   return { kind: 'ok', chosenStream, effectiveMasterHls };
@@ -2166,6 +2301,9 @@ export async function runStreamAttachWithGeneration(
     sessionState.qualities = [...qualities];
     sessionState.masterHlsUrl = masterHlsUrl;
     sessionState.selectedQuality = selectedQuality;
+    if (options.preferProgressiveOnRetry && (options.isIosWebKit ?? detectIsIosWebKit())) {
+      sessionState.hlsDecodeFailed = true;
+    }
   }
 
   const noopPrecheck = (status: StreamAttachResult['status']): StreamAttachResult => ({

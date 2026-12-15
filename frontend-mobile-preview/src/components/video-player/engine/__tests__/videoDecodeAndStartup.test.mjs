@@ -171,11 +171,14 @@ async function runTests() {
   try {
     const coreOut = path.join(tmpDir, 'videoPlayerCore.mjs');
     const coordOut = path.join(tmpDir, 'streamAttachCoordinator.mjs');
+    const diagOut = path.join(tmpDir, 'playbackDiagnostics.mjs');
     await bundleModule(path.join(engineDir, 'videoPlayerCore.ts'), coreOut);
     await bundleModule(path.join(engineDir, 'streamAttachCoordinator.ts'), coordOut);
+    await bundleModule(path.join(engineDir, 'playbackDiagnostics.ts'), diagOut);
 
     const core = await import(pathToFileURL(coreOut).href);
     const coord = await import(pathToFileURL(coordOut).href);
+    const diag = await import(pathToFileURL(diagOut).href);
 
     const results = [];
     async function test(name, fn) {
@@ -975,6 +978,258 @@ async function runTests() {
       assert.equal(renewCalls, 1, 'Renewal must never exceed 1 attempt on opaque errors');
       assert.deepEqual(fatalCodes, ['playback_failed']);
       attachRes.cleanup();
+    });
+
+    // 13. iOS Retry after decode_error preserves hlsDecodeFailed, fetches fresh with force=true, switches to progressive H.264 MP4, and sets nocache=1
+    await test('13) iOS Retry after decode_error forces fresh qualities, avoids failing HLS for progressive H.264 MP4, and appends nocache=1', async () => {
+      const video = createMockVideo({ supportsNativeHls: true });
+      const refs = createBaseAttachRefs();
+      const forceCalls = [];
+
+      const cachedHls = '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.xhamster.com%2Fmaster_old.m3u8';
+      const freshHls = '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.xhamster.com%2Fmaster_fresh.m3u8';
+      const freshAv1 = '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.xhamster.com%2F1080p_av1.mp4';
+      const freshH264 = '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.xhamster.com%2F720p_h264.mp4';
+
+      const attachRes = await coord.runStreamAttachWithGeneration({
+        video,
+        ...refs,
+        isIosWebKit: true,
+        streamUrl: cachedHls,
+        masterHlsUrl: cachedHls,
+        qualities: [],
+        selectedQuality: 'auto',
+        forceReload: true,
+        forceFreshOnRetry: true,
+        preferProgressiveOnRetry: true,
+        fetchFreshQualities: async (force) => {
+          forceCalls.push(force);
+          return {
+            masterHls: freshHls,
+            qualities: [
+              { height: 1080, label: '1080p', streamUrl: freshAv1, vcodec: 'av01.0.08M.08', codec_rank: 0, ext: 'mp4' },
+              { height: 720, label: '720p', streamUrl: freshH264, vcodec: 'avc1.64001f', codec_rank: 3, ext: 'mp4' },
+            ],
+          };
+        },
+      });
+
+      assert.deepEqual(forceCalls, [true], 'Retry after iOS decode_error must call fetchFreshQualities(true)');
+      assert.equal(attachRes.status, 'attached_native');
+      assert.equal(
+        video.src,
+        `${freshH264}&nocache=1`,
+        'iOS retry after HLS decode_error must pick progressive H.264 MP4 with nocache=1 instead of replaying HLS'
+      );
+      attachRes.cleanup();
+
+      // Also verify fallback when no progressive MP4 exists: falls back to fresh uncached HLS with nocache=1
+      const video2 = createMockVideo({ supportsNativeHls: true });
+      const refs2 = createBaseAttachRefs();
+      const attachRes2 = await coord.runStreamAttachWithGeneration({
+        video: video2,
+        ...refs2,
+        isIosWebKit: true,
+        streamUrl: cachedHls,
+        masterHlsUrl: cachedHls,
+        qualities: [],
+        selectedQuality: 'auto',
+        forceReload: true,
+        forceFreshOnRetry: true,
+        preferProgressiveOnRetry: true,
+        fetchFreshQualities: async () => ({
+          masterHls: freshHls,
+          qualities: [],
+        }),
+      });
+      assert.equal(attachRes2.status, 'attached_native');
+      assert.equal(
+        video2.src,
+        `${freshHls}&nocache=1`,
+        'When no progressive MP4 exists on retry, must fall back to fresh uncached HLS with nocache=1'
+      );
+      attachRes2.cleanup();
+
+      // Also verify desktop / non-progressive manual retry (forceFreshOnRetry without preferProgressiveOnRetry) appends nocache=1
+      const video3 = createMockVideo({ supportsNativeHls: false });
+      const refs3 = createBaseAttachRefs();
+      const desktopFreshMp4 = '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.xhamster.com%2F1080p_desktop.mp4';
+      const attachRes3 = await coord.runStreamAttachWithGeneration({
+        video: video3,
+        ...refs3,
+        isIosWebKit: false,
+        streamUrl: cachedHls,
+        qualities: [],
+        selectedQuality: 'auto',
+        forceReload: true,
+        forceFreshOnRetry: true,
+        preferProgressiveOnRetry: false,
+        fetchFreshQualities: async () => ({
+          qualities: [{ height: 1080, label: '1080p', streamUrl: desktopFreshMp4, vcodec: 'avc1.64001f', ext: 'mp4' }],
+        }),
+      });
+      assert.equal(attachRes3.status, 'attached_native');
+      assert.equal(
+        video3.src,
+        `${desktopFreshMp4}&nocache=1`,
+        'Manual retry with forceFreshOnRetry on desktop must append nocache=1 to bypass proxy session cache'
+      );
+      attachRes3.cleanup();
+    });
+
+    // 14. Initial watch resolution uses force=false (cache hit), while renewal/retry uses force=true
+    await test('14) Initial watch resolution uses force=false while renewal/retry uses force=true', async () => {
+      const video = createMockVideo({ supportsNativeHls: true });
+      const refs = createBaseAttachRefs({ qualitiesFetchedRef: { current: false } });
+      const forceCalls = [];
+
+      const watchPageUrl = 'https://www.eporner.com/video-abc123/sample-title/';
+      const firstHls = '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.eporner.com%2Fmaster_v1.m3u8';
+      const renewedMp4 = '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.eporner.com%2F720p_v2.mp4';
+
+      let latestFailureHandler = null;
+      const attachRes = await coord.runStreamAttachWithGeneration({
+        video,
+        ...refs,
+        isIosWebKit: true,
+        streamUrl: watchPageUrl,
+        sourceUrl: watchPageUrl,
+        qualities: [],
+        selectedQuality: 'auto',
+        onFailureHandlerReady: (_gen, handler) => {
+          latestFailureHandler = handler;
+        },
+        fetchFreshQualities: async (force) => {
+          forceCalls.push(force);
+          refs.qualitiesFetchedRef.current = true;
+          if (forceCalls.length === 1) {
+            return { masterHls: firstHls, qualities: [] };
+          }
+          return {
+            qualities: [{ height: 720, label: '720p', streamUrl: renewedMp4, vcodec: 'avc1.64001f', ext: 'mp4' }],
+          };
+        },
+      });
+
+      assert.deepEqual(forceCalls, [false], 'Initial watch resolution must use force=false to hit backend cache');
+      assert.equal(video.src, firstHls);
+
+      // Simulate playback error -> renewal must use force=true
+      await latestFailureHandler(firstHls, { code: 3 });
+      assert.deepEqual(forceCalls, [false, true], 'Renewal after error must use force=true');
+      assert.equal(video.src, renewedMp4);
+      attachRes.cleanup();
+    });
+
+    // 15. onRenewStream string return normalization works cleanly
+    await test('15) normalizeRenewStreamResult and renewStream string return normalize cleanly', async () => {
+      assert.deepEqual(
+        coord.normalizeRenewStreamResult('/api/proxy-video-stream?url=https%3A%2F%2Fcdn.example.com%2F720p.mp4'),
+        { streamUrl: '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.example.com%2F720p.mp4' }
+      );
+      assert.equal(coord.normalizeRenewStreamResult('   '), null);
+      assert.equal(coord.normalizeRenewStreamResult(null), null);
+
+      const video = createMockVideo({ supportsNativeHls: true });
+      const refs = createBaseAttachRefs();
+      const deadUrl = '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.example.com%2Fdead.mp4';
+      const freshUrl = '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.example.com%2Ffresh.mp4';
+
+      const attachRes = await coord.runStreamAttachWithGeneration({
+        video,
+        ...refs,
+        isIosWebKit: true,
+        streamUrl: deadUrl,
+        qualities: [],
+        selectedQuality: 'auto',
+        // Legacy callback returning a raw string instead of StreamRenewalResolution object
+        renewStream: async () => freshUrl,
+      });
+
+      await attachRes.handleFailure(deadUrl, { code: 2 });
+      assert.equal(video.src, freshUrl, 'String return from renewStream must attach cleanly without throwing or dropping URL');
+      attachRes.cleanup();
+    });
+
+    // 16. source_unavailable diagnostic is preserved and never degraded to unknown
+    await test('16) source_unavailable diagnostic is preserved across resolution and failure without degrading to unknown', async () => {
+      const video = createMockVideo({ supportsNativeHls: true });
+      const refs = createBaseAttachRefs({ qualitiesFetchedRef: { current: false } });
+      const diagnostics = [];
+      const errors = [];
+
+      const watchUrl = 'https://www.eporner.com/video-deleted999/removed/';
+      const attachRes = await coord.runStreamAttachWithGeneration({
+        video,
+        ...refs,
+        isIosWebKit: true,
+        streamUrl: watchUrl,
+        sourceUrl: watchUrl,
+        qualities: [],
+        selectedQuality: 'auto',
+        fetchFreshQualities: async () => ({
+          qualities: [],
+          diagnostic: { stage: 'resolution', code: 'source_unavailable', httpStatus: 410 },
+        }),
+        onPlaybackDiagnostic: (d) => diagnostics.push(d),
+        onPlaybackError: (e) => errors.push(e),
+      });
+
+      assert.equal(attachRes.status, 'failed');
+      assert.equal(diagnostics.length, 1);
+      assert.equal(diagnostics[0]?.code, 'source_unavailable');
+      assert.equal(
+        diag.playbackDiagnosticMessage(diagnostics[0], 'en-US'),
+        'This video was removed or is no longer available at the source.'
+      );
+      assert.notEqual(
+        diag.playbackDiagnosticMessage(diagnostics[0], 'en-US'),
+        'Could not find the stream. The cause is unavailable.'
+      );
+
+      // Also verify renewStream returning source_unavailable after a media error preserves source_unavailable
+      const video2 = createMockVideo({ supportsNativeHls: true });
+      const refs2 = createBaseAttachRefs();
+      const diagnostics2 = [];
+      const deadProxy = '/api/proxy-video-stream?url=https%3A%2F%2Fcdn.example.com%2Fremoved.mp4';
+      const attachRes2 = await coord.runStreamAttachWithGeneration({
+        video: video2,
+        ...refs2,
+        isIosWebKit: true,
+        streamUrl: deadProxy,
+        qualities: [],
+        selectedQuality: 'auto',
+        renewStream: async () => ({
+          diagnostic: { stage: 'resolution', code: 'source_unavailable', httpStatus: 410 },
+        }),
+        onPlaybackDiagnostic: (d) => diagnostics2.push(d),
+      });
+
+      await attachRes2.handleFailure(deadProxy, { code: 4 });
+      assert.equal(diagnostics2.at(-1)?.code, 'source_unavailable', 'source_unavailable from renewal must override generic unsupported/unknown');
+      attachRes2.cleanup();
+    });
+
+    // 17. fromHlsError classifies X-Imagex-Diagnostic: source_unavailable cleanly without misclassifying bare HTTP 410
+    await test('17) fromHlsError requires X-Imagex-Diagnostic: source_unavailable and does not misclassify bare HTTP 410', async () => {
+      const dVerified410 = diag.fromHlsError({
+        type: 'networkError',
+        response: { code: 410, headers: { 'X-Imagex-Diagnostic': 'source_unavailable' } },
+      });
+      assert.equal(dVerified410?.code, 'source_unavailable');
+      assert.equal(dVerified410?.httpStatus, 410);
+
+      const dBare410 = diag.fromHlsError({
+        type: 'networkError',
+        response: { code: 410 },
+      });
+      assert.notEqual(
+        dBare410?.code,
+        'source_unavailable',
+        'Bare upstream CDN HTTP 410 without X-Imagex-Diagnostic header must trigger normal renewal instead of deleted_on_source'
+      );
+      assert.equal(dBare410?.code, 'network_error');
+      assert.equal(dBare410?.httpStatus, 410);
     });
 
     console.log(`\nALL ${results.length} TESTS PASSED.`);

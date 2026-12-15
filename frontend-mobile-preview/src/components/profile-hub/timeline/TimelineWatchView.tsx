@@ -19,6 +19,7 @@ import {profileShortcutIdentity, profileShortcutMatchKey, useProfileDirectoryLib
 import {useMiniPlayerStore} from '../../../store/useMiniPlayerStore';
 import {usePersistentPlayerStore} from '../../../store/usePersistentPlayerStore';
 import {runViewTransitionSafe} from '../../video-player/engine/playerMotion';
+import {detectIsIosWebKit} from '../../video-player/engine/videoPlayerCore';
 import {SourceComments} from './SourceComments';
 import {SourceAvatar} from '../common/SourceAvatar';
 import {avatarIdentityKey, useProfileAvatarStore, useResolvedAvatar} from '../../../store/useProfileAvatarStore';
@@ -226,6 +227,35 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
     const cached = watchMetadataCache.get(sourceUrl)?.details;
     return cached ? { key: sourceUrl, data: cached } : null;
   });
+  const shouldDeferMetadataForMobile =
+    detectIsIosWebKit() ||
+    (typeof window !== 'undefined' &&
+      (window.innerWidth < 768 ||
+        Boolean(window.matchMedia?.('(hover: none), (pointer: coarse)').matches)));
+  const [metadataFetchUnlockedFor, setMetadataFetchUnlockedFor] = useState<string | null>(() =>
+    shouldDeferMetadataForMobile ? null : (sourceUrl || null)
+  );
+  const isMetadataFetchUnlocked =
+    !shouldDeferMetadataForMobile || metadataFetchUnlockedFor === sourceUrl;
+  const handleWatchVideoReady = useCallback(() => {
+    if (sourceUrl) {
+      setMetadataFetchUnlockedFor(sourceUrl);
+    }
+  }, [sourceUrl]);
+  useEffect(() => {
+    if (!active || !sourceUrl) return;
+    if (!shouldDeferMetadataForMobile) {
+      if (metadataFetchUnlockedFor !== sourceUrl) {
+        setMetadataFetchUnlockedFor(sourceUrl);
+      }
+      return;
+    }
+    if (metadataFetchUnlockedFor === sourceUrl) return;
+    const timerId = window.setTimeout(() => {
+      setMetadataFetchUnlockedFor(sourceUrl);
+    }, 700);
+    return () => window.clearTimeout(timerId);
+  }, [active, sourceUrl, shouldDeferMetadataForMobile, metadataFetchUnlockedFor]);
   useEffect(() => { if (active) backRef.current?.focus({preventScroll:true}); }, [active]);
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
@@ -247,6 +277,7 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
     const hasRelated = (related?.key === sourceUrl && !related.error && Boolean(related.data)) || Boolean(cached?.related);
     const hasDetails = (details?.key === sourceUrl && !details.error && Boolean(details.data)) || Boolean(cached?.details);
     if (hasRelated && hasDetails) return;
+    if (!isMetadataFetchUnlocked) return;
     const controller = new AbortController();
     let current = true;
     const retryTimers: number[] = [];
@@ -301,7 +332,7 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
       retryTimers.forEach(timerId => window.clearTimeout(timerId));
       controller.abort();
     };
-  }, [active, sourceUrl, attempt]);
+  }, [active, sourceUrl, attempt, isMetadataFetchUnlocked]);
   const activeRelated = related?.key === sourceUrl ? related : null;
   const activeDetails = details?.key === sourceUrl ? details : null;
   const data = activeDetails?.data;
@@ -686,7 +717,7 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
           On mobile, contents keeps both panels inside the sticky player's containing grid. */}
       <div className={wide ? 'min-w-0 space-y-4' : 'min-w-0'} style={{display:(wide && !isTheater) ? 'block' : 'contents'}}>
         <div ref={playerRef} style={{top:'var(--timeline-watch-top, 0px)'}} className="sticky self-start z-20 min-w-0 bg-[var(--tl-bg)]" data-watch-sticky-player>
-          {active && <TimelinePostCard registerPlaybackSnapshot={handleRegisterPlaybackSnapshot} key={`${session.post.id}:${sourceUrl}`} post={session.post} watchPresentation playbackHandoff={effectiveHandoff} isTheater={isTheater} onToggleTheater={toggleTheaterWithMotion} onMinimizeToMiniPlayer={handleMinimizeToMiniPlayer} onOpenProfile={() => {}} onOpenComments={() => selectSection('comments')} onOpenLightbox={() => {}}/>}
+          {active && <TimelinePostCard registerPlaybackSnapshot={handleRegisterPlaybackSnapshot} key={`${session.post.id}:${sourceUrl}`} post={session.post} watchPresentation playbackHandoff={effectiveHandoff} isTheater={isTheater} onToggleTheater={toggleTheaterWithMotion} onWatchVideoReady={handleWatchVideoReady} onMinimizeToMiniPlayer={handleMinimizeToMiniPlayer} onOpenProfile={() => {}} onOpenComments={() => selectSection('comments')} onOpenLightbox={() => {}}/>}
         </div>
         <div className="min-w-0 space-y-4 px-3.5 sm:px-0">
           <h2 className="text-lg sm:text-xl font-bold text-[var(--tl-text-primary)] leading-snug break-words">{data?.title || session.post.title || (isEn ? 'Untitled video' : 'Vídeo sem título')}</h2>

@@ -5,7 +5,46 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import time
 from typing import Callable
+
+NIM_ADD = 0x00000000
+NIM_MODIFY = 0x00000001
+NIM_DELETE = 0x00000002
+NIF_MESSAGE = 0x00000001
+NIF_ICON = 0x00000002
+NIF_TIP = 0x00000004
+
+
+def _add_tray_icon(
+    shell32,
+    nid,
+    retries: int = 15,
+    delay: float = 1.0,
+    *,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    stop_check: Callable[[], bool] | None = None,
+) -> bool:
+    """Add the tray icon via Shell_NotifyIconW, retrying if Explorer taskbar is not ready yet."""
+    import ctypes
+
+    try:
+        nid_arg = ctypes.byref(nid)
+    except TypeError:
+        nid_arg = nid
+
+    attempts = max(1, int(retries))
+    for attempt in range(attempts):
+        if stop_check is not None and stop_check():
+            return False
+        try:
+            if shell32.Shell_NotifyIconW(NIM_ADD, nid_arg):
+                return True
+        except Exception:
+            pass
+        if attempt + 1 < attempts and delay > 0:
+            sleep_fn(delay)
+    return False
 
 
 class WindowsTrayManager:
@@ -20,6 +59,8 @@ class WindowsTrayManager:
         on_quit: Callable[[], None] | None = None,
         open_label: str = "Open ImageX",
         quit_label: str = "Quit ImageX",
+        add_icon_retries: int = 15,
+        add_icon_delay: float = 1.0,
     ):
         self.icon_path = icon_path
         self.tooltip = tooltip
@@ -27,6 +68,8 @@ class WindowsTrayManager:
         self._on_quit = on_quit
         self._open_label = open_label
         self._quit_label = quit_label
+        self._add_icon_retries = add_icon_retries
+        self._add_icon_delay = add_icon_delay
         self._thread: threading.Thread | None = None
         self._hwnd: int = 0
         self._ready = threading.Event()
@@ -34,6 +77,34 @@ class WindowsTrayManager:
         self._lock = threading.Lock()
         self._nid = None
         self._wndproc_ref = None
+
+    @staticmethod
+    def _add_tray_icon(
+        shell32,
+        nid,
+        retries: int = 15,
+        delay: float = 1.0,
+        *,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        stop_check: Callable[[], bool] | None = None,
+    ) -> bool:
+        return _add_tray_icon(
+            shell32,
+            nid,
+            retries=retries,
+            delay=delay,
+            sleep_fn=sleep_fn,
+            stop_check=stop_check,
+        )
+
+    def _readd_tray_icon(self, shell32) -> bool:
+        """Re-add the tray icon after Explorer finishes booting late or restarts."""
+        with self._lock:
+            current_nid = self._nid
+        if current_nid is None:
+            return False
+        current_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
+        return self._add_tray_icon(shell32, current_nid, retries=1, delay=0.0)
 
     def start(self) -> bool:
         if sys.platform != "win32":
@@ -78,7 +149,6 @@ class WindowsTrayManager:
             import ctypes
 
             NIF_INFO = 0x00000010
-            NIM_MODIFY = 0x00000001
             NIIF_INFO = 0x00000001
             NIIF_RESPECT_QUIET_TIME = 0x00000080
 
@@ -115,12 +185,7 @@ class WindowsTrayManager:
             WM_LBUTTONDBLCLK = 0x0203
             WM_RBUTTONUP = 0x0205
             NIN_BALLOONUSERCLICK = WM_USER + 5
-
-            NIM_ADD = 0x00000000
-            NIM_DELETE = 0x00000002
-            NIF_MESSAGE = 0x00000001
-            NIF_ICON = 0x00000002
-            NIF_TIP = 0x00000004
+            wm_taskbar_created = int(user32.RegisterWindowMessageW("TaskbarCreated") or 0)
 
             IMAGE_ICON = 1
             LR_LOADFROMFILE = 0x00000010
@@ -205,6 +270,9 @@ class WindowsTrayManager:
                     user32.DestroyMenu(hmenu)
 
             def wnd_proc(hwnd, msg, wparam, lparam):
+                if wm_taskbar_created and msg == wm_taskbar_created:
+                    self._readd_tray_icon(shell32)
+                    return 0
                 if msg == WM_TRAYICON:
                     event_id = lparam & 0xFFFF
                     if event_id in (WM_LBUTTONDBLCLK, NIN_BALLOONUSERCLICK):
@@ -283,11 +351,18 @@ class WindowsTrayManager:
             nid.hIcon = hicon
             nid.szTip = self.tooltip[:127]
 
-            shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
             with self._lock:
                 self._hwnd = hwnd
                 self._nid = nid
             self._ready.set()
+
+            self._add_tray_icon(
+                shell32,
+                nid,
+                retries=self._add_icon_retries,
+                delay=self._add_icon_delay,
+                stop_check=lambda: not self._running,
+            )
 
             msg = wintypes.MSG()
             while user32.GetMessageW(ctypes.byref(msg), 0, 0, 0) > 0:

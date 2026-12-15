@@ -359,7 +359,7 @@ class TestCodecAndHlsOptimization(unittest.TestCase):
             referer="https://tube.example/watch/clip1",
         )
         self.assertIn(
-            '#EXT-X-MAP:URI="/api/proxy-video-stream?url=https%3A%2F%2Fcdn.example%2Fhls%2Fclip1%2F720p%2Finit%2Finit.mp4&referer=https%3A%2F%2Ftube.example%2Fwatch%2Fclip1",BYTERANGE="720@0"',
+            '#EXT-X-MAP:URI="/api/proxy-video-stream?url=https%3A%2F%2Fcdn.example%2Fhls%2Fclip1%2F720p%2Finit%2Finit.mp4&referer=https%3A%2F%2Ftube.example%2Fwatch%2Fclip1&hls_child=1",BYTERANGE="720@0"',
             rewritten,
         )
         self.assertIn("cdn.example%2Fhls%2Fclip1%2Fkeys%2Fk1.bin", rewritten)

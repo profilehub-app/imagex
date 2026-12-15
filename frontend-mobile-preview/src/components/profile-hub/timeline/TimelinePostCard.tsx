@@ -133,6 +133,7 @@ interface TimelinePostCardProps {
   registerPlaybackSnapshot?: (snapshot: (() => TimelinePlaybackHandoff) | null) => void;
   suspended?: boolean;
   onMinimizeToMiniPlayer?: () => void;
+  onWatchVideoReady?: () => void;
   isTheater?: boolean;
   onToggleTheater?: (next: boolean) => void;
   onSelectSubfilter?: (subfilter: string) => void;
@@ -161,6 +162,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
   registerPlaybackSnapshot,
   suspended = false,
   onMinimizeToMiniPlayer,
+  onWatchVideoReady,
   isTheater,
   onToggleTheater,
   onSelectSubfilter,
@@ -701,7 +703,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
         qualities.length === 0
       ) {
         setIsBuffering(true);
-        const fresh = await fetchFreshQualities(true);
+        const fresh = await fetchFreshQualities(false);
         if (!isCurrent()) return;
         if (fresh) {
           if (fresh.masterHls) {
@@ -993,34 +995,51 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
     const el = mediaContainerRef.current;
     if (!el || typeof IntersectionObserver === 'undefined') return;
 
+    let dwellTimer: number | null = null;
+    const clearDwellTimer = () => {
+      if (dwellTimer !== null) {
+        window.clearTimeout(dwellTimer);
+        dwellTimer = null;
+      }
+    };
+
     const observer = new IntersectionObserver(
       (entries) => {
         const entry = entries[0];
         if (!entry) return;
 
-        // Dispara autoplay no celular quando ~35% do container do vídeo já está visível
-        if (entry.isIntersecting && entry.intersectionRatio >= 0.35) {
+        // Debounce mobile scroll autoplay (350ms dwell at >=50% visibility) to avoid starving iOS HTTP/1.1 connections
+        if (entry.isIntersecting && entry.intersectionRatio >= 0.5) {
           const isTouchOrMobile =
             !isDesktop ||
             (typeof window !== 'undefined' &&
               (window.matchMedia?.('(hover: none), (pointer: coarse)').matches ||
                 window.innerWidth < 768));
-          if (isTouchOrMobile) {
-            setActiveAutoplayPostId(post.id);
-            setAutoplayState((prev) => computeAutoplayTransition(prev, 'viewport_enter'));
+          if (isTouchOrMobile && dwellTimer === null) {
+            dwellTimer = window.setTimeout(() => {
+              dwellTimer = null;
+              setActiveAutoplayPostId(post.id);
+              setAutoplayState((prev) => computeAutoplayTransition(prev, 'viewport_enter'));
+            }, 350);
           }
-        } else if (!entry.isIntersecting || entry.intersectionRatio < 0.15) {
-          setAutoplayState((prev) => {
-            if (!prev.isPlaying && !prev.showControls) return prev;
-            return computeAutoplayTransition(prev, 'viewport_leave');
-          });
+        } else {
+          clearDwellTimer();
+          if (!entry.isIntersecting || entry.intersectionRatio < 0.15) {
+            setAutoplayState((prev) => {
+              if (!prev.isPlaying && !prev.showControls) return prev;
+              return computeAutoplayTransition(prev, 'viewport_leave');
+            });
+          }
         }
       },
-      { threshold: [0, 0.15, 0.35, 0.6, 0.85] }
+      { threshold: [0, 0.15, 0.35, 0.5, 0.6, 0.85] }
     );
 
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      clearDwellTimer();
+      observer.disconnect();
+    };
   }, [suspended, watchPresentation, post.id, post.type, isDesktop, setActiveAutoplayPostId]);
 
   // Destrava reprodução no primeiro toque/rolagem do usuário se o navegador mobile tiver bloqueado
@@ -1511,6 +1530,20 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
     duration: videoRef.current?.duration || 0,
   });
 
+  const watchReadyNotifiedRef = useRef(false);
+  useEffect(() => {
+    watchReadyNotifiedRef.current = false;
+  }, [post.id, post.originalUrl, post.videoUrl]);
+  const handleWatchPlaybackStateChange = useCallback(
+    (state: { isVideoReady: boolean }) => {
+      if (state.isVideoReady && !watchReadyNotifiedRef.current) {
+        watchReadyNotifiedRef.current = true;
+        onWatchVideoReady?.();
+      }
+    },
+    [onWatchVideoReady]
+  );
+
   const watchAspectRatio = decodedAspect?.identity === videoIdentity ? decodedAspect.ratio : '16/9';
   useEffect(() => {
     if (!hostMounted || !watchPresentation || post.type === 'gif' || !watchSlotEl) {
@@ -1542,6 +1575,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
       ambientGlowEnabled: true,
       isTheater,
       onToggleTheater,
+      onPlaybackStateChange: handleWatchPlaybackStateChange,
       onMinimizeToMiniPlayer,
     });
     return () => {
@@ -1559,6 +1593,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
     suspended,
     isTheater,
     onToggleTheater,
+    handleWatchPlaybackStateChange,
     onMinimizeToMiniPlayer,
   ]);
 
@@ -2063,6 +2098,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
                 ambientGlowEnabled={true}
                 isTheater={isTheater}
                 onToggleTheater={onToggleTheater}
+                onPlaybackStateChange={handleWatchPlaybackStateChange}
                 onMinimizeToMiniPlayer={onMinimizeToMiniPlayer}
                 className="w-full h-full"
               />

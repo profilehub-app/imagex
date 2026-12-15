@@ -8,8 +8,10 @@ entries when Safe Mode toggles or the content-safety revision changes.
 from __future__ import annotations
 
 import threading
+import time
 from collections import OrderedDict
-from typing import Dict, NamedTuple, Optional, Tuple
+from dataclasses import dataclass, field
+from typing import Dict, Optional, Tuple
 
 from .content_safety_service import get_content_safety_service
 
@@ -17,13 +19,15 @@ DEFAULT_MAX_BYTES: int = 256 * 1024 * 1024  # 256 MB
 DEFAULT_MAX_ENTRY_BYTES: int = 6 * 1024 * 1024  # 6 MB
 
 
-class VideoCacheEntry(NamedTuple):
+@dataclass(frozen=True)
+class VideoCacheEntry:
     status_code: int
     content_type: str
     content_range: Optional[str]
     accept_ranges: Optional[str]
     body_bytes: bytes
     final_url: Optional[str] = None
+    created_at: float = field(default_factory=time.monotonic)
 
 
 def normalize_range_key(range_header: Optional[str]) -> str:
@@ -65,8 +69,10 @@ class VideoSessionCache:
         self,
         media_url: str,
         range_header: Optional[str] = None,
+        *,
+        max_age_seconds: Optional[float] = None,
     ) -> Optional[VideoCacheEntry]:
-        """Return a cached VideoCacheEntry if present and allowed by Safe Mode."""
+        """Return a cached VideoCacheEntry if present, unexpired, and allowed by Safe Mode."""
         if not media_url or not isinstance(media_url, str):
             return None
         safety = get_content_safety_service()
@@ -79,6 +85,12 @@ class VideoSessionCache:
             self._sync_safety_state_locked(safety_state)
             entry = self._entries.get(key)
             if entry is None:
+                self._misses += 1
+                return None
+            if max_age_seconds is not None and (time.monotonic() - entry.created_at) > max_age_seconds:
+                evicted = self._entries.pop(key, None)
+                if evicted is not None:
+                    self._current_bytes = max(0, self._current_bytes - len(evicted.body_bytes))
                 self._misses += 1
                 return None
             if entry.final_url and entry.final_url != media_url:
@@ -125,6 +137,7 @@ class VideoSessionCache:
             accept_ranges=str(accept_ranges) if accept_ranges else None,
             body_bytes=payload,
             final_url=str(final_url) if final_url else None,
+            created_at=time.monotonic(),
         )
 
         with self._lock:
@@ -172,8 +185,10 @@ def get_video_session_cache() -> VideoSessionCache:
 def get_cached_video_chunk(
     media_url: str,
     range_header: Optional[str] = None,
+    *,
+    max_age_seconds: Optional[float] = None,
 ) -> Optional[VideoCacheEntry]:
-    return _DEFAULT_CACHE.get(media_url, range_header)
+    return _DEFAULT_CACHE.get(media_url, range_header, max_age_seconds=max_age_seconds)
 
 
 def put_cached_video_chunk(

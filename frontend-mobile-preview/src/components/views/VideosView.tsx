@@ -121,6 +121,7 @@ export const VideosView: React.FC = () => {
     isRenewingVideoStreams,
     videoRenewProgress,
     renewVideoStreams,
+    markVideoStreamStatus,
     saveExtractedVideoToGallery,
     navigateToView,
     highlightedItemId,
@@ -157,6 +158,7 @@ export const VideosView: React.FC = () => {
     isRenewingVideoStreams: state.isRenewingVideoStreams,
     videoRenewProgress: state.videoRenewProgress,
     renewVideoStreams: state.renewVideoStreams,
+    markVideoStreamStatus: state.markVideoStreamStatus,
     saveExtractedVideoToGallery: state.saveExtractedVideoToGallery,
     navigateToView: state.navigateToView,
     highlightedItemId: state.highlightedItemId,
@@ -1449,6 +1451,11 @@ export const VideosView: React.FC = () => {
                             streamUrl: effectiveStream,
                             sourceUrl: video.sourceUrl || effectiveStream,
                             posterUrl: inlinePoster,
+                          }}
+                          onPlaybackDiagnostic={(diagnostic) => {
+                            if (diagnostic?.code === 'source_unavailable') {
+                              markVideoStreamStatus(video.id, 'deleted_on_source', diagnostic.detail);
+                            }
                           }}
                           className="w-full h-full object-contain rounded-none border-0"
                         />

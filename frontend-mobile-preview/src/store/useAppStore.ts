@@ -214,6 +214,7 @@ interface AppState {
   isRenewingVideoStreams: boolean;
   videoRenewProgress: { current: number; total: number; succeeded: number; failed: number } | null;
   renewVideoStreams: (videoIds?: string[], folder?: string) => Promise<{ succeeded: number; failed: number }>;
+  markVideoStreamStatus: (videoId: string, status: 'ok' | 'expired' | 'deleted_on_source', error?: string) => void;
   syncVideos: (healThumbnails?: boolean) => Promise<void>;
   uploadVideo: (file: File, folder?: string, fileIndex?: number, totalFiles?: number) => Promise<boolean>;
   importLocalPath: (path: string, folder?: string, mode?: 'copy' | 'move') => Promise<boolean>;
@@ -3335,6 +3336,46 @@ export const useAppStore = create<AppState>((set, get) => {
       } catch (err) {
         console.warn('Failed to sync videos:', err);
       }
+    },
+
+    markVideoStreamStatus: (videoId: string, status: 'ok' | 'expired' | 'deleted_on_source', error?: string) => {
+      if (!videoId) return;
+      set((state) => {
+        let changed = false;
+        const nextVideos = state.videos.map((v) => {
+          if (v.id !== videoId) return v;
+          const nextError = error ?? (status === 'ok' ? undefined : v.streamError);
+          if (v.streamStatus === status && v.streamError === nextError) {
+            return v;
+          }
+          changed = true;
+          return {
+            ...v,
+            streamStatus: status,
+            streamError: nextError,
+          };
+        });
+        let nextActive = state.activePlayingVideo;
+        if (state.activePlayingVideo?.id === videoId) {
+          const nextActiveError =
+            error ?? (status === 'ok' ? undefined : state.activePlayingVideo.streamError);
+          if (
+            state.activePlayingVideo.streamStatus !== status ||
+            (state.activePlayingVideo.streamError || '') !== (nextActiveError || '')
+          ) {
+            nextActive = {
+              ...state.activePlayingVideo,
+              streamStatus: status,
+              streamError: nextActiveError,
+            };
+          }
+        }
+        if (!changed && nextActive === state.activePlayingVideo) return state;
+        return {
+          videos: nextVideos,
+          activePlayingVideo: nextActive,
+        };
+      });
     },
 
     renewVideoStreams: async (videoIds?: string[], folder?: string) => {

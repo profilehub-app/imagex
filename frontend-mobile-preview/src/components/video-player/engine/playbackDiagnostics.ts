@@ -10,6 +10,7 @@ export type PlaybackDiagnostic = {
   stage: 'resolution' | 'transport' | 'playback';
   code: PlaybackDiagnosticCode;
   httpStatus?: number;
+  detail?: string;
 };
 
 const codes = new Set<PlaybackDiagnosticCode>([
@@ -27,6 +28,7 @@ export function parsePlaybackDiagnostic(value: unknown): PlaybackDiagnostic | nu
   const result: PlaybackDiagnostic = { stage: input.stage, code: input.code as PlaybackDiagnosticCode };
   const status = input.http_status ?? input.httpStatus;
   if (typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599) result.httpStatus = status;
+  if (typeof input.detail === 'string' && input.detail.trim()) result.detail = input.detail.trim();
   return result;
 }
 
@@ -41,8 +43,30 @@ export function fromMediaError(value: unknown): PlaybackDiagnostic | null {
 
 export function fromHlsError(value: unknown): PlaybackDiagnostic | null {
   if (!value || typeof value !== 'object') return null;
-  const data = value as { type?: unknown; details?: unknown };
-  if (data.type === 'networkError') return { stage: 'transport', code: 'network_error' };
+  const data = value as {
+    type?: unknown;
+    details?: unknown;
+    response?: { code?: unknown; headers?: Record<string, unknown> | Headers };
+  };
+  const status = typeof data.response?.code === 'number' ? data.response.code : undefined;
+  let headerDiag = '';
+  const headers = data.response?.headers;
+  if (headers) {
+    if (typeof (headers as Headers).get === 'function') {
+      headerDiag = String((headers as Headers).get('x-imagex-diagnostic') || '').trim().toLowerCase();
+    } else if (typeof headers === 'object') {
+      for (const [k, v] of Object.entries(headers as Record<string, unknown>)) {
+        if (k.toLowerCase() === 'x-imagex-diagnostic') {
+          headerDiag = String(v || '').trim().toLowerCase();
+          break;
+        }
+      }
+    }
+  }
+  if (headerDiag === 'source_unavailable') {
+    return { stage: 'transport', code: 'source_unavailable', httpStatus: status ?? 410 };
+  }
+  if (data.type === 'networkError') return { stage: 'transport', code: 'network_error', ...(status ? { httpStatus: status } : {}) };
   if (data.details === 'manifestIncompatibleCodecsError' || data.details === 'bufferIncompatibleCodecsError') {
     return { stage: 'playback', code: 'unsupported' };
   }

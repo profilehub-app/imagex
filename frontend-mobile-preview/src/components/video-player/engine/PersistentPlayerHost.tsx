@@ -240,7 +240,14 @@ export const PersistentPlayerHost: React.FC = () => {
             }
             onPlaybackSnapshot={handlePlaybackSnapshot}
             onPlaybackStateChange={
-              activeOwner.kind === 'mini' ? miniSlot?.onPlaybackStateChange : undefined
+              activeOwner.kind === 'mini'
+                ? miniSlot?.onPlaybackStateChange
+                : activeOwner.kind === 'watch'
+                ? watchSlot?.onPlaybackStateChange
+                : undefined
+            }
+            onPlaybackDiagnostic={
+              activeOwner.kind === 'modal' ? modalSlot?.onPlaybackDiagnostic : undefined
             }
             onQualitiesFetched={activeOwner.kind === 'modal' ? modalSlot?.onQualitiesFetched : undefined}
             onRenewStream={activeOwner.kind === 'modal' ? (modalSlot?.onRenewStream ?? seededRef.current.onRenewStream) : seededRef.current.onRenewStream}

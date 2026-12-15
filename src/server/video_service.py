@@ -1338,6 +1338,73 @@ class VideoService:
             self._save_metadata(meta)
             return vid_id
 
+    @staticmethod
+    def _normalize_source_url_for_match(url: Optional[str]) -> str:
+        if not url or not isinstance(url, str):
+            return ""
+        raw = url.strip()
+        if not raw:
+            return ""
+        try:
+            parts = urllib.parse.urlsplit(raw)
+            if parts.scheme and parts.netloc:
+                clean_path = parts.path.rstrip("/")
+                return urllib.parse.urlunsplit((
+                    parts.scheme.lower(),
+                    parts.netloc.lower(),
+                    clean_path,
+                    parts.query,
+                    "",
+                ))
+        except Exception:
+            pass
+        return raw.rstrip("/")
+
+    def mark_stream_status_by_source(
+        self,
+        source_url: str,
+        status: str,
+        error: str = "",
+        video_id: Optional[str] = None,
+        *,
+        only_if_status: Optional[tuple] = None,
+    ) -> int:
+        """Safely update stream_status and stream_error for saved videos matching video_id or normalized source_url."""
+        norm_target = self._normalize_source_url_for_match(source_url)
+        clean_vid = str(video_id).strip() if video_id else ""
+        if not norm_target and not clean_vid:
+            return 0
+        norm_error = str(error).strip() if error else None
+        updated_count = 0
+        with self._meta_lock:
+            meta = self._load_metadata()
+            if not isinstance(meta, dict) or not meta:
+                return 0
+            for vid, entry in meta.items():
+                if not isinstance(entry, dict):
+                    continue
+                matched = False
+                if clean_vid and str(vid) == clean_vid:
+                    matched = True
+                elif norm_target:
+                    entry_src = self._normalize_source_url_for_match(entry.get("source_url"))
+                    if entry_src and entry_src == norm_target:
+                        matched = True
+                if not matched:
+                    continue
+                cur_status = entry.get("stream_status")
+                if only_if_status is not None and cur_status not in only_if_status:
+                    continue
+                cur_error = entry.get("stream_error")
+                if cur_status == status and cur_error == norm_error:
+                    continue
+                entry["stream_status"] = status
+                entry["stream_error"] = norm_error
+                updated_count += 1
+            if updated_count > 0:
+                self._save_metadata(meta)
+        return updated_count
+
     def _load_safety_helpers(self):
         creator_map: Dict[str, str] = {}
         try:

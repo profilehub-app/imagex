@@ -15,6 +15,14 @@ from starlette.responses import StreamingResponse
 from tests.test_local_data_safety import load_unit
 from src.core.stream_identity import redirected_progressive_video
 from src.server.content_safety_service import get_content_safety_service
+from src.server.video_session_cache import clear_video_session_cache
+
+
+@pytest.fixture(autouse=True)
+def _clear_cache_between_tests():
+    clear_video_session_cache()
+    yield
+    clear_video_session_cache()
 
 
 class Upstream:

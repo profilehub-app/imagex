@@ -31,8 +31,9 @@ def test_source_unavailable_markers_are_classified_without_leaking_text():
     assert resolution_failure(RuntimeError('Video has been deleted https://secret.invalid/v/1')) == {
         'stage': 'resolution', 'code': 'source_unavailable'
     }
+    # Cloudflare/interstitial hash extraction failures are transient, never source_unavailable
     assert resolution_failure(RuntimeError('ERROR: [Extractor] abc: Unable to extract hash')) == {
-        'stage': 'resolution', 'code': 'source_unavailable'
+        'stage': 'resolution', 'code': 'extraction_failed'
     }
 
 

@@ -3,15 +3,27 @@ Main Entrypoint for IMAGEX Media Suite.
 Supports launching the web server or running CLI investigation on target URLs.
 """
 
+from datetime import datetime
 import multiprocessing
 import os
+from pathlib import Path
 import threading
 import sys
+import traceback
 import argparse
 import asyncio
 import socket
 import uvicorn
+
+if not getattr(sys, "frozen", False):
+    _repo_root = str(Path(__file__).resolve().parents[1])
+    if _repo_root not in sys.path:
+        sys.path.insert(0, _repo_root)
+
 from src.core.runtime_paths import WINDOWS_APP_USER_MODEL_ID, get_app_base_dir
+
+_STDERR_WAS_NONE = sys.stderr is None
+_STARTUP_LOG_MAX_BYTES = 64 * 1024
 
 if sys.platform == "win32":
     # PyInstaller's windowed launcher can leave both streams unset. Uvicorn's
@@ -40,6 +52,55 @@ if __name__ != "__mp_main__":
     from src.agent.llm_adapter import LLMAdapter
     from src.observability.debugger import AgentDebugger
     from src.server.server import app
+
+
+def _log_startup_error(msg: str, *, background: bool = False) -> None:
+    """Persist startup/boot failures when running silently or when stderr was unavailable."""
+    if not (background or _STDERR_WAS_NONE or sys.stderr is None):
+        return
+    try:
+        log_path = get_app_base_dir() / "data" / "desktop_startup.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        if log_path.exists() and log_path.stat().st_size > _STARTUP_LOG_MAX_BYTES:
+            tail = log_path.read_bytes()[-(_STARTUP_LOG_MAX_BYTES // 2):]
+            log_path.write_bytes(tail)
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with log_path.open("a", encoding="utf-8", errors="replace") as handle:
+            handle.write(f"[{timestamp}] {msg}\n")
+    except Exception:
+        pass
+
+
+def _show_desktop_window_impl(
+    *,
+    desktop_server,
+    win,
+    gui_ready: threading.Event,
+    desktop_api=None,
+) -> bool:
+    """Reveal and focus the desktop window once the server and GUI loop are ready."""
+    shown_event = getattr(getattr(win, "events", None), "shown", None)
+    window_shown = bool(shown_event and shown_event.is_set())
+    if not desktop_server.accepting or not (gui_ready.is_set() or window_shown):
+        return False
+    try:
+        win.show()
+    except Exception:
+        return False
+    try:
+        win.restore()
+    except Exception:
+        pass
+    try:
+        hwnd = desktop_api._get_hwnd() if desktop_api is not None else None
+        if hwnd and sys.platform == "win32":
+            import ctypes
+            ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            ctypes.windll.user32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+    return True
+
 
 def _get_local_ips() -> list[str]:
     """Returns local network IPv4 addresses for mobile access (e.g. iPhone on Wi-Fi)."""
@@ -133,7 +194,6 @@ def main():
     args = parser.parse_args()
     if args.check_video_probe:
         import json
-        from pathlib import Path
         import shutil
         import subprocess
         from src.server.video_service import probe_video_file
@@ -157,7 +217,6 @@ def main():
         raise SystemExit(0 if result.get("duration_seconds", 0) > 0 and result.get("width", 0) > 0 else 1)
 
     if args.check_chromium:
-        from pathlib import Path
         import json
         from playwright.async_api import async_playwright
 
@@ -226,7 +285,9 @@ def main():
             is_pt = notif_lang.lower().startswith("pt")
 
             def _report_startup_failure(exc: Exception) -> None:
-                print(f"ImageX desktop startup failed: {exc}", file=sys.stderr)
+                msg = f"ImageX desktop startup failed: {exc}"
+                print(msg, file=sys.stderr)
+                _log_startup_error(msg, background=background)
                 if sys.platform == "win32" and not background:
                     import ctypes
 
@@ -257,7 +318,6 @@ def main():
                     try:
                         import ctypes
                         from ctypes import wintypes
-                        import os
 
                         # 1. Tenta obter pelo window.native do pywebview (.ToInt64 ou .ToInt32)
                         if hasattr(webview, "windows") and webview.windows:
@@ -444,28 +504,30 @@ def main():
             from src.server.windows_tray import WindowsTrayManager
 
             bg_service = get_desktop_background_service()
+            try:
+                bg_service.reconcile_windows_startup()
+            except Exception as exc:
+                _log_startup_error(f"Windows startup reconciliation failed: {exc}", background=background)
+
             force_quit = {"value": False}
+            gui_ready = threading.Event()
+
+            def _mark_gui_ready(*_args, **_kwargs) -> None:
+                gui_ready.set()
+
+            if hasattr(win, "events"):
+                if hasattr(win.events, "loaded"):
+                    win.events.loaded += _mark_gui_ready
+                if hasattr(win.events, "shown"):
+                    win.events.shown += _mark_gui_ready
 
             def _show_desktop_window() -> bool:
-                if not desktop_server.accepting or not win.events.shown.is_set():
-                    return False
-                try:
-                    win.show()
-                except Exception:
-                    return False
-                try:
-                    win.restore()
-                except Exception:
-                    pass
-                try:
-                    hwnd = desktop_api._get_hwnd()
-                    if hwnd and sys.platform == "win32":
-                        import ctypes
-                        ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-                        ctypes.windll.user32.SetForegroundWindow(hwnd)
-                except Exception:
-                    pass
-                return True
+                return _show_desktop_window_impl(
+                    desktop_server=desktop_server,
+                    win=win,
+                    gui_ready=gui_ready,
+                    desktop_api=desktop_api,
+                )
 
             tray_manager = WindowsTrayManager(
                 icon_path=icon_path,
@@ -553,7 +615,13 @@ def main():
                     profile = get_app_base_dir() / "data" / "desktop-webview2"
                     profile.mkdir(parents=True, exist_ok=True)
                     options.update(gui="edgechromium", private_mode=False, storage_path=str(profile))
-                webview.start(**options)
+                webview.start(func=_mark_gui_ready, **options)
+            except Exception as exc:
+                _log_startup_error(
+                    f"Desktop host error: {exc}\n{traceback.format_exc()}",
+                    background=background,
+                )
+                raise
             finally:
                 _stop_desktop_server()
                 tray_manager.stop()
@@ -569,4 +637,13 @@ def main():
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as exc:
+        _log_startup_error(
+            f"Unhandled startup exception: {exc}\n{traceback.format_exc()}",
+            background="--background" in sys.argv,
+        )
+        raise

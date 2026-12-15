@@ -30,10 +30,14 @@ import {
   UniversalVideoPlayerHandle,
 } from '../video-player/ui/UniversalVideoPlayer';
 import {
+  detectIsIosWebKit,
+  pickInitialStreamCandidate,
   PlaybackHandoffSnapshot,
   StreamQualityCandidate,
   UniversalVideoSource,
 } from '../video-player/engine/videoPlayerCore';
+import type { StreamRenewalResolution } from '../video-player/engine/streamAttachCoordinator';
+import type { PlaybackDiagnostic } from '../video-player/engine/playbackDiagnostics';
 import { normalizePlayerHighlights } from '../video-player/engine/playerHighlights';
 import { registerPlayerOverlayLayer } from '../video-player/engine/playerOverlayStack';
 import { isReducedMotionPreferred } from '../video-player/engine/playerMotion';
@@ -47,6 +51,7 @@ export const VideoPlayerModal: React.FC = () => {
     deleteVideo,
     activeAlbumId,
     refreshAlbumStreams,
+    markVideoStreamStatus,
     addNotification,
     settings,
   } = useAppStore();
@@ -297,10 +302,12 @@ export const VideoPlayerModal: React.FC = () => {
   const highlights = useMemo(() => normalizePlayerHighlights(activePlayingVideo), [activePlayingVideo]);
 
   // Stream renewal supporting album refresh, /api/videos/renew-streams, and /api/video-stream-qualities
-  const handleRenewStream = useCallback(async (): Promise<string | null> => {
+  const handleRenewStream = useCallback(async (): Promise<StreamRenewalResolution | null> => {
     if (!activePlayingVideo) return null;
     try {
       let renewedUrl: string | null = null;
+      let renewedMasterHls: string | undefined;
+      let renewedQualities: StreamQualityCandidate[] | undefined;
       const allAlbums = useAppStore.getState().albums;
       const albumId =
         activeAlbumId ||
@@ -373,10 +380,54 @@ export const VideoPlayerModal: React.FC = () => {
           });
           if (resp.ok) {
             const data = await resp.json();
-            const item = data?.renewed?.[activePlayingVideo.id] || data?.videos?.[0];
-            if (item?.streamUrl || item?.stream_url) {
-              renewedUrl = item.streamUrl || item.stream_url;
-              setCustomStreamUrl(renewedUrl);
+            const refreshedDetails = data?.details?.refreshed;
+            const failedDetails = data?.details?.failed;
+            const refreshedEntry = Array.isArray(refreshedDetails)
+              ? refreshedDetails.find(
+                  (entry: any) => entry?.id === activePlayingVideo.id || entry?.video_id === activePlayingVideo.id
+                )
+              : refreshedDetails?.[activePlayingVideo.id];
+            const failedEntry = Array.isArray(failedDetails)
+              ? failedDetails.find(
+                  (entry: any) => entry?.id === activePlayingVideo.id || entry?.video_id === activePlayingVideo.id
+                )
+              : failedDetails?.[activePlayingVideo.id];
+
+            if (
+              failedEntry &&
+              (failedEntry.status === 'deleted_on_source' ||
+                failedEntry.streamStatus === 'deleted_on_source' ||
+                failedEntry.code === 'source_unavailable')
+            ) {
+              markVideoStreamStatus(
+                activePlayingVideo.id,
+                'deleted_on_source',
+                failedEntry.error || failedEntry.detail
+              );
+              return {
+                diagnostic: {
+                  stage: 'resolution',
+                  code: 'source_unavailable',
+                  detail: failedEntry.error || failedEntry.detail,
+                },
+              };
+            }
+
+            const item =
+              refreshedEntry || data?.renewed?.[activePlayingVideo.id] || data?.videos?.[0];
+            const candidateStream = item?.new_url || item?.streamUrl || item?.stream_url;
+            const candidateMaster =
+              item?.master_hls_url || item?.masterHlsUrl || item?.masterHls;
+            if (Array.isArray(item?.qualities) && item.qualities.length > 0) {
+              renewedQualities = item.qualities;
+            }
+            if (typeof candidateMaster === 'string' && candidateMaster) {
+              renewedMasterHls = candidateMaster;
+            }
+            if (candidateStream || renewedMasterHls) {
+              renewedUrl = candidateStream || renewedMasterHls || null;
+              if (renewedUrl) setCustomStreamUrl(renewedUrl);
+              markVideoStreamStatus(activePlayingVideo.id, 'ok');
             }
           }
         } catch {
@@ -393,19 +444,59 @@ export const VideoPlayerModal: React.FC = () => {
         const referer = activePlayingVideo.sourceUrl || '';
         try {
           const resp = await fetch(
-            `/api/video-stream-qualities?url=${encodeURIComponent(target)}&referer=${encodeURIComponent(referer)}&_t=${Date.now()}`
+            `/api/video-stream-qualities?url=${encodeURIComponent(target)}&referer=${encodeURIComponent(referer)}&nocache=1&_t=${Date.now()}`
           );
+          const headerDiag = (resp.headers?.get?.('x-imagex-diagnostic') || '').trim().toLowerCase();
+          if (resp.status === 410 || headerDiag === 'source_unavailable') {
+            if (activePlayingVideo.id) {
+              markVideoStreamStatus(activePlayingVideo.id, 'deleted_on_source');
+            }
+            return {
+              diagnostic: {
+                stage: 'resolution',
+                code: 'source_unavailable',
+                httpStatus: resp.status,
+              },
+            };
+          }
           if (resp.ok) {
             const data = await resp.json();
-            if (data.qualities && data.qualities.length > 0) {
-              const top = data.qualities[0];
-              if (top.streamUrl) {
+            if (data?.diagnostic?.code === 'source_unavailable') {
+              const unavailableDetail = data?.diagnostic?.detail || data?.error;
+              if (activePlayingVideo.id) {
+                markVideoStreamStatus(
+                  activePlayingVideo.id,
+                  'deleted_on_source',
+                  unavailableDetail
+                );
+              }
+              return {
+                diagnostic: {
+                  stage: 'resolution',
+                  code: 'source_unavailable',
+                  detail: unavailableDetail,
+                },
+              };
+            }
+            const rawMaster = data.master_hls_url || data.masterHlsUrl || data.masterHls;
+            if (typeof rawMaster === 'string' && rawMaster) {
+              renewedMasterHls = rawMaster;
+            }
+            if (Array.isArray(data.qualities) && data.qualities.length > 0) {
+              renewedQualities = data.qualities;
+              const top = pickInitialStreamCandidate(data.qualities, {
+                isIosWebKit: detectIsIosWebKit(),
+              });
+              if (top?.streamUrl) {
                 renewedUrl = top.streamUrl;
                 setCustomStreamUrl(renewedUrl);
-                setEffectiveQuality(top.height);
+                if (typeof top.height === 'number') setEffectiveQuality(top.height);
               }
             } else if (typeof data.progressive_stream_url === 'string' && data.progressive_stream_url) {
               renewedUrl = data.progressive_stream_url;
+              setCustomStreamUrl(renewedUrl);
+            } else if (renewedMasterHls) {
+              renewedUrl = renewedMasterHls;
               setCustomStreamUrl(renewedUrl);
             }
           }
@@ -414,7 +505,7 @@ export const VideoPlayerModal: React.FC = () => {
         }
       }
 
-      if (renewedUrl) {
+      if (renewedUrl || renewedMasterHls || (renewedQualities && renewedQualities.length > 0)) {
         addNotification({
           title: playerT?.streamRenewed || translations['pt-BR']?.player?.streamRenewed,
           message:
@@ -423,7 +514,11 @@ export const VideoPlayerModal: React.FC = () => {
             translations['pt-BR']?.player?.streamRenewSuccess,
           type: 'success',
         });
-        return renewedUrl;
+        return {
+          streamUrl: renewedUrl || renewedMasterHls,
+          masterHls: renewedMasterHls,
+          qualities: renewedQualities,
+        };
       }
 
       setUseProxy(true);
@@ -445,6 +540,7 @@ export const VideoPlayerModal: React.FC = () => {
     playerT?.streamRenewSuccess,
     playerT?.streamRenewed,
     refreshAlbumStreams,
+    markVideoStreamStatus,
     setActivePlayingVideo,
     t?.streamRenewErrorMsg,
     t?.streamRenewErrorTitle,
@@ -611,6 +707,15 @@ export const VideoPlayerModal: React.FC = () => {
     latestSnapshotRef.current = snap;
   }, []);
 
+  const handleModalPlaybackDiagnostic = useCallback(
+    (diagnostic: PlaybackDiagnostic | null) => {
+      if (activePlayingVideo?.id && diagnostic?.code === 'source_unavailable') {
+        markVideoStreamStatus(activePlayingVideo.id, 'deleted_on_source', diagnostic.detail);
+      }
+    },
+    [activePlayingVideo?.id, markVideoStreamStatus]
+  );
+
   useEffect(() => {
     if (!hostMounted || !activePlayingVideo || !playerSource || !modalSlotEl) {
       usePersistentPlayerStore.getState().setModalSlot(null);
@@ -627,6 +732,7 @@ export const VideoPlayerModal: React.FC = () => {
       onPlaybackSnapshot: handleModalPlaybackSnapshot,
       onQualitiesFetched: handleModalQualitiesFetched,
       onRenewStream: handleRenewStream,
+      onPlaybackDiagnostic: handleModalPlaybackDiagnostic,
       onMinimizeToMiniPlayer: handleMinimizeToMiniPlayer,
       onClose: handleModalClose,
     });
@@ -643,6 +749,7 @@ export const VideoPlayerModal: React.FC = () => {
     handleModalPlaybackSnapshot,
     handleModalQualitiesFetched,
     handleRenewStream,
+    handleModalPlaybackDiagnostic,
     handleMinimizeToMiniPlayer,
     handleModalClose,
   ]);
@@ -814,6 +921,7 @@ export const VideoPlayerModal: React.FC = () => {
               onPlaybackSnapshot={handleModalPlaybackSnapshot}
               onQualitiesFetched={handleModalQualitiesFetched}
               onRenewStream={handleRenewStream}
+              onPlaybackDiagnostic={handleModalPlaybackDiagnostic}
               onMinimizeToMiniPlayer={handleMinimizeToMiniPlayer}
               onClose={handleModalClose}
               className="w-full h-full rounded-none border-0"

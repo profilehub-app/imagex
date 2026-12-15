@@ -35,6 +35,7 @@ import {
   fetchQualitiesGuarded,
   getSessionBufferedRanges,
   normalizeQualityCandidates,
+  normalizeRenewStreamResult,
   resolvePlayableStreamUrl,
   runStreamAttachWithGeneration,
   sanitizePlaybackRate,
@@ -117,9 +118,10 @@ export interface UseUniversalVideoEngineOptions {
   onRenewStream?: (
     failedUrl: string,
     source: UniversalVideoSource
-  ) => Promise<StreamRenewalResolution | null>;
+  ) => Promise<StreamRenewalResolution | string | null>;
   onAutoplayBlocked?: () => void;
   onPlaybackError?: (error: PlaybackErrorCode | null) => void;
+  onPlaybackDiagnostic?: (diagnostic: PlaybackDiagnostic | null) => void;
   onPlaybackStateChange?: (state: {
     isPlaying: boolean;
     isMuted: boolean;
@@ -336,6 +338,7 @@ export function useUniversalVideoEngine(
     onRenewStream,
     onAutoplayBlocked,
     onPlaybackError,
+    onPlaybackDiagnostic,
     onPlaybackStateChange,
     onEnded,
     onTimeUpdateFrame,
@@ -480,6 +483,8 @@ export function useUniversalVideoEngine(
   const renewalAttemptedRef = useRef<boolean>(false);
   const renewalInFlightRef = useRef<boolean>(false);
   const qualitiesFetchedRef = useRef<boolean>(false);
+  const preferProgressiveOnRetryRef = useRef<boolean>(false);
+  const forceFreshOnRetryRef = useRef<boolean>(false);
   const failedUrlsRef = useRef<Set<string>>(new Set());
   const qualitiesRequestRef = useRef<{
     controller: AbortController;
@@ -523,6 +528,7 @@ export function useUniversalVideoEngine(
     onRenewStream,
     onAutoplayBlocked,
     onPlaybackError,
+    onPlaybackDiagnostic,
     onPlaybackStateChange,
     onEnded,
     onTimeUpdateFrame,
@@ -533,14 +539,26 @@ export function useUniversalVideoEngine(
     onRenewStream,
     onAutoplayBlocked,
     onPlaybackError,
+    onPlaybackDiagnostic,
     onPlaybackStateChange,
     onEnded,
     onTimeUpdateFrame,
   };
 
+  const setPlaybackDiagnostic = useCallback(
+    (next: PlaybackDiagnostic | null) => {
+      patchSourceState({ playbackDiagnostic: next });
+      callbacksRef.current.onPlaybackDiagnostic?.(next);
+    },
+    [patchSourceState]
+  );
+
   const setPlaybackError = useCallback(
     (next: PlaybackErrorCode | null) => {
       patchSourceState({ playbackError: next, ...(next === null ? { playbackDiagnostic: null } : {}) });
+      if (next === null) {
+        callbacksRef.current.onPlaybackDiagnostic?.(null);
+      }
       callbacksRef.current.onPlaybackError?.(next);
     },
     [patchSourceState]
@@ -720,6 +738,8 @@ export function useUniversalVideoEngine(
     renewalAttemptedRef.current = false;
     renewalInFlightRef.current = false;
     qualitiesFetchedRef.current = false;
+    preferProgressiveOnRetryRef.current = false;
+    forceFreshOnRetryRef.current = false;
     restorePausedActiveRef.current = false;
     prevHandoffSigRef.current = getHandoffSignature(initialHandoff);
 
@@ -857,11 +877,21 @@ export function useUniversalVideoEngine(
       if (!rawTargetUrl) return null;
 
       const customFetcher = callbacksRef.current.onFetchQualities;
-      const targetUrl = customFetcher ? rawTargetUrl : unwrapProxyTargetUrl(rawTargetUrl);
+      let targetUrl = customFetcher ? rawTargetUrl : unwrapProxyTargetUrl(rawTargetUrl);
       if (!targetUrl) return null;
       if (!customFetcher && isLocalNonWebQualitiesUrl(targetUrl)) {
-        qualitiesFetchedRef.current = true;
-        return null;
+        const webSourceFallback = [source?.sourceUrl, source?.originalUrl].find(
+          (candidate): candidate is string =>
+            typeof candidate === 'string' &&
+            /^https?:\/\//i.test(candidate.trim()) &&
+            !isLocalNonWebQualitiesUrl(candidate)
+        );
+        if (webSourceFallback) {
+          targetUrl = webSourceFallback.trim();
+        } else {
+          qualitiesFetchedRef.current = true;
+          return null;
+        }
       }
 
       const effectiveGen =
@@ -883,13 +913,20 @@ export function useUniversalVideoEngine(
               ? await activeCustomFetcher(targetUrl, canonicalReferer, controller.signal)
               : await (async () => {
                 if (typeof fetch !== 'function') return null;
-                const cacheBust = force ? `&_t=${Date.now()}` : '';
+                const cacheBust = force ? `&nocache=1&_t=${Date.now()}` : '';
                 const res = await fetch(
                   `/api/video-stream-qualities?url=${encodeURIComponent(
                     targetUrl
                   )}&referer=${encodeURIComponent(canonicalReferer || '')}${cacheBust}`,
                   { signal: controller.signal }
                 );
+                const headerDiag = (res.headers?.get?.('x-imagex-diagnostic') || '').trim().toLowerCase();
+                if (res.status === 410 || headerDiag === 'source_unavailable') {
+                  return {
+                    qualities: [],
+                    diagnostic: { stage: 'resolution', code: 'source_unavailable', httpStatus: res.status },
+                  };
+                }
                 if (!res.ok) {
                   if (res.status === 403 && (res.headers?.get?.('content-type') || '').includes('text/plain')) {
                     const bodyText = await res.text().catch(() => '');
@@ -919,11 +956,26 @@ export function useUniversalVideoEngine(
           const mHls = typeof rawMaster === 'string' && rawMaster ? rawMaster : undefined;
           const progressiveStream = typeof data.progressive_stream_url === 'string' && data.progressive_stream_url
             ? data.progressive_stream_url : undefined;
-          const parsedDiagnostic = parsePlaybackDiagnostic(data.diagnostic) || (
-            !norm.length && !mHls && !progressiveStream
-              ? { stage: 'resolution' as const, code: (data.is_hls ? 'hls_error' : (data.error ? 'extraction_failed' : 'no_formats')) as 'hls_error' | 'extraction_failed' | 'no_formats' }
-              : null
-          );
+          const rawParsedDiagnostic = parsePlaybackDiagnostic(data.diagnostic);
+          const fallbackDetail =
+            typeof data.error === 'string' && data.error.trim() ? data.error.trim() : undefined;
+          const parsedDiagnostic = rawParsedDiagnostic
+            ? {
+                ...rawParsedDiagnostic,
+                ...(rawParsedDiagnostic.detail || !fallbackDetail
+                  ? {}
+                  : { detail: fallbackDetail }),
+              }
+            : !norm.length && !mHls && !progressiveStream
+              ? {
+                  stage: 'resolution' as const,
+                  code: (data.is_hls ? 'hls_error' : (data.error ? 'extraction_failed' : 'no_formats')) as
+                    | 'hls_error'
+                    | 'extraction_failed'
+                    | 'no_formats',
+                  ...(fallbackDetail ? { detail: fallbackDetail } : {}),
+                }
+              : null;
           return { qualities: norm, masterHls: mHls, progressiveStream, diagnostic: parsedDiagnostic };
         },
         onApply: (resolved) => {
@@ -982,7 +1034,8 @@ export function useUniversalVideoEngine(
           signal: controller.signal,
           fetcher: async () => {
             if (callbacksRef.current.onRenewStream) {
-              return callbacksRef.current.onRenewStream(failedUrl, source);
+              const rawResult = await callbacksRef.current.onRenewStream(failedUrl, source);
+              return normalizeRenewStreamResult(rawResult);
             }
             const fresh = await fetchFreshQualities(true, renewalGeneration);
             if (!fresh) return null;
@@ -1102,6 +1155,12 @@ export function useUniversalVideoEngine(
 
     const isRetryTransition = prevRetryNonceRef.current !== retryNonce;
     prevRetryNonceRef.current = retryNonce;
+    const forceFreshOnRetry = isRetryTransition && forceFreshOnRetryRef.current;
+    const preferProgressiveOnRetry = isRetryTransition && preferProgressiveOnRetryRef.current;
+    if (isRetryTransition) {
+      forceFreshOnRetryRef.current = false;
+      preferProgressiveOnRetryRef.current = false;
+    }
 
     const qualityChanged = appliedQualityRef.current !== activeState.selectedQuality;
     const shouldRestorePaused =
@@ -1134,7 +1193,11 @@ export function useUniversalVideoEngine(
           : undefined;
 
       const streamArg = reuseTransport ? loadedSrcRef.current : activeStreamUrl;
-      const masterArg = reuseTransport ? loadedMasterHlsRef.current : requestedMaster;
+      const masterArg = preferProgressiveOnRetry
+        ? undefined
+        : reuseTransport
+          ? loadedMasterHlsRef.current
+          : requestedMaster;
 
       void runStreamAttachWithGeneration({
         video: video as unknown as AttachableVideoElement,
@@ -1160,6 +1223,8 @@ export function useUniversalVideoEngine(
         qualitiesFetchedRef,
         selectedQuality: activeState.selectedQuality,
         forceReload: isRetryTransition,
+        forceFreshOnRetry,
+        preferProgressiveOnRetry,
         restorePaused: shouldRestorePaused,
         HlsClass,
         fetchFreshQualities: (force, gen) => fetchFreshQualities(force, gen),
@@ -1211,7 +1276,7 @@ export function useUniversalVideoEngine(
           callbacksRef.current.onAutoplayBlocked?.();
         },
         onPlaybackError: setPlaybackError,
-        onPlaybackDiagnostic: (diagnostic) => patchSourceState({ playbackDiagnostic: diagnostic }),
+        onPlaybackDiagnostic: setPlaybackDiagnostic,
         onFatalFailure: () => {
           patchSourceState({ isPlaying: false });
         },
@@ -1490,6 +1555,33 @@ export function useUniversalVideoEngine(
   );
 
   const retryRenewal = useCallback(() => {
+    const snap = stateMirrorRef.current;
+    const isIos = detectIsIosWebKit();
+    const diagCode = snap.playbackDiagnostic?.code;
+    const isTransientOrTimeoutError =
+      diagCode === 'startup_timeout' ||
+      diagCode === 'network_error' ||
+      diagCode === 'resolution_timeout' ||
+      diagCode === 'rate_limited' ||
+      snap.playbackError === 'startup_timeout';
+    const isCodecOrHlsDiagnostic =
+      diagCode === 'decode_error' ||
+      diagCode === 'unsupported' ||
+      diagCode === 'hls_error' ||
+      snap.playbackError === 'hls_fatal';
+    const isOpaqueFailure = !diagCode || diagCode === 'unknown';
+    const wasActiveHlsStream = Boolean(
+      (snap.masterHlsUrl && failedUrlsRef.current.has(snap.masterHlsUrl)) ||
+        isHlsStreamUrl(loadedSrcRef.current) ||
+        loadedMasterHlsRef.current
+    );
+    const hadIosHlsFailure =
+      isIos &&
+      !isTransientOrTimeoutError &&
+      (isCodecOrHlsDiagnostic || (isOpaqueFailure && wasActiveHlsStream));
+
+    preferProgressiveOnRetryRef.current = hadIosHlsFailure;
+    forceFreshOnRetryRef.current = true;
     failedUrlsRef.current.clear();
     renewalAttemptedRef.current = false;
     renewalInFlightRef.current = false;
@@ -1497,6 +1589,7 @@ export function useUniversalVideoEngine(
     loadedSrcRef.current = '';
     loadedMasterHlsRef.current = undefined;
     patchSourceState({
+      ...(hadIosHlsFailure ? { masterHlsUrl: undefined } : {}),
       retriedRenewal: false,
       playbackError: null,
       playbackDiagnostic: null,
@@ -1505,6 +1598,7 @@ export function useUniversalVideoEngine(
       isPlaying: true,
     });
     callbacksRef.current.onPlaybackError?.(null);
+    callbacksRef.current.onPlaybackDiagnostic?.(null);
     setRetryNonce((n) => n + 1);
   }, [patchSourceState]);
 

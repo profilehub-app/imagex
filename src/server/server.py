@@ -3243,6 +3243,7 @@ async def _re_resolve_video_stream_impl(target_page: str, target_height: Optiona
     Re-extracts fresh stream URLs for target_page (fast embed XHR / window.initials first, then yt-dlp),
     updates domain cookies, and returns (fresh_stream_url, all_formats_info).
     """
+    from src.server.video_playback_diagnostics import SourceVideoUnavailableError, classify_source_failure
     safety = get_content_safety_service()
     safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
     raw_hdrs = _get_video_download_headers(target_page, target_page)
@@ -3294,7 +3295,7 @@ async def _re_resolve_video_stream_impl(target_page: str, target_height: Optiona
                         "formats": synthetic_formats,
                     }
                     return fresh_url, synthetic_info
-        except SafeModeBlockedError:
+        except (SafeModeBlockedError, SourceVideoUnavailableError):
             raise
         except Exception:
             pass
@@ -3322,7 +3323,7 @@ async def _re_resolve_video_stream_impl(target_page: str, target_height: Optiona
                             safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
                             safety.assert_url_allowed(raw_q_stream, allow_safe_asset_rescue=True)
                             return raw_q_stream, None
-            except SafeModeBlockedError:
+            except (SafeModeBlockedError, SourceVideoUnavailableError):
                 raise
             except Exception:
                 pass
@@ -3366,18 +3367,24 @@ async def _re_resolve_video_stream_impl(target_page: str, target_height: Optiona
             raw_info = await asyncio.to_thread(_extract)
         info = normalize_ytdlp_video_info(raw_info, target_page)
         safety.assert_ytdlp_info_allowed(info or {}, url=target_page)
-    except SafeModeBlockedError:
+    except (SafeModeBlockedError, SourceVideoUnavailableError):
         raise
     except Exception as exc:
-        exc_str = str(exc)
-        if "Unable to extract hash" in exc_str or "deleted" in exc_str.lower():
+        diag = classify_source_failure(exc=exc)
+        if diag.get("permanent"):
             logger.warning(f"Video {target_page} was deleted or removed from the source website.")
-        else:
-            logger.warning(f"Auto re-resolution yt-dlp failed for {target_page}: {exc}")
+            raise SourceVideoUnavailableError(
+                diag.get("reason") or str(exc),
+                status_code=diag.get("http_status"),
+                source_url=target_page,
+            ) from exc
+        logger.warning(f"Auto re-resolution yt-dlp failed for {target_page}: {exc}")
         try:
             fallback_stream = await _resolve_best_video_stream("vid", target_page)
             if fallback_stream:
                 return fallback_stream, None
+        except SourceVideoUnavailableError:
+            raise
         except Exception:
             pass
         return None, None
@@ -3452,10 +3459,10 @@ def _is_hls_url(u: str) -> bool:
         return False
     from urllib.parse import urlparse as _urlparse
     path_low = _urlparse(u).path.lower()
-    if path_low.endswith((".ts", ".m4s", ".mp4", ".m4v", ".m4a", ".aac", ".cmfv", ".cmfa")):
+    if path_low.endswith((".ts", ".m4s", ".mp4", ".m4v", ".m4a", ".aac", ".cmfv", ".cmfa", ".key")):
         return False
     low = u.lower()
-    return ".m3u8" in low or "/hls_variant/" in low or "/hls_playlist/" in low or "format=hls" in low
+    return ".m3u8" in low or "/hls/" in low or "/hls_variant/" in low or "/hls_playlist/" in low or "format=hls" in low
 
 
 @app.api_route("/api/proxy-video-stream", methods=["GET", "HEAD", "OPTIONS"])
@@ -3466,7 +3473,9 @@ async def proxy_video_stream(
     download: bool = Query(False, description="Whether to trigger file download attachment"),
     filename: Optional[str] = Query(None, description="Custom download filename"),
     height: Optional[int] = Query(None, description="Desired video height / quality resolution"),
-    hls_child: Optional[int] = Query(None, description="Internal flag indicating an HLS child playlist or segment")
+    hls_child: Optional[int] = Query(None, description="Internal flag indicating an HLS child playlist or segment"),
+    nocache: int = Query(0, description="Bypass RAM session cache when truthy"),
+    _t: Optional[str] = Query(None, description="Explicit player cache-buster"),
 ):
     """
     Reverse proxy for video streams supporting full HTTP Range 206 partial content,
@@ -3477,7 +3486,7 @@ async def proxy_video_stream(
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
         "Access-Control-Allow-Headers": "*",
-        "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges, Content-Type, Content-Disposition, X-ImageX-Video-Cache",
+        "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges, Content-Type, Content-Disposition, X-ImageX-Video-Cache, X-Imagex-Diagnostic",
     }
     if request.method == "OPTIONS":
         return Response(status_code=200, headers=cors_headers)
@@ -3492,6 +3501,10 @@ async def proxy_video_stream(
         height = None
     if not isinstance(hls_child, int) or isinstance(hls_child, bool):
         hls_child = None
+    if not isinstance(nocache, int) or isinstance(nocache, bool):
+        nocache = 0
+    if not isinstance(_t, str):
+        _t = None
 
     def _is_hls_segment_url(u: str) -> bool:
         if not u:
@@ -3624,10 +3637,13 @@ async def proxy_video_stream(
         normalize_range_key,
         put_cached_video_chunk,
     )
+    bypass_session_cache = bool(nocache) or bool(_t)
+    is_hls_req_url = _is_hls_url(url)
     is_cacheable_req = (request.method == "GET") and (not download)
-    effective_cache_range = "full" if _is_hls_url(url) else normalize_range_key(range_header)
-    if is_cacheable_req:
-        cached_entry = get_cached_video_chunk(url, effective_cache_range)
+    effective_cache_range = "full" if is_hls_req_url else normalize_range_key(range_header)
+    if is_cacheable_req and not bypass_session_cache:
+        manifest_ttl = 45.0 if is_hls_req_url else None
+        cached_entry = get_cached_video_chunk(url, effective_cache_range, max_age_seconds=manifest_ttl)
         if cached_entry is not None:
             if getattr(cached_entry, "final_url", None):
                 safety.assert_url_allowed(cached_entry.final_url, allow_safe_asset_rescue=True)
@@ -3683,7 +3699,23 @@ async def proxy_video_stream(
                     target_page, target_height, _, _ = _extract_video_info_from_url_or_albums(url, referer)
                     if target_page:
                         logger.info(f"Stream connection failed ({type(net_err).__name__}). Attempting automatic re-resolution for {target_page}...")
-                        fresh_url, _ = await _re_resolve_video_stream(target_page, target_height)
+                        from src.server.video_playback_diagnostics import SourceVideoUnavailableError as _SrcUnavailErr
+                        try:
+                            fresh_url, _ = await _re_resolve_video_stream(target_page, target_height)
+                        except _SrcUnavailErr as unavail_exc:
+                            if _owns_client:
+                                await client.aclose()
+                            _vs = globals().get("video_service")
+                            if _vs is not None and hasattr(_vs, "mark_stream_status_by_source"):
+                                try:
+                                    _vs.mark_stream_status_by_source(target_page, "deleted_on_source", unavail_exc.reason or str(unavail_exc))
+                                except Exception:
+                                    pass
+                            raise HTTPException(
+                                status_code=410,
+                                detail="Source video is no longer available",
+                                headers={**cors_headers, "X-Imagex-Diagnostic": "source_unavailable"},
+                            )
                         if fresh_url:
                             url = fresh_url
                             upstream_headers = _get_video_download_headers(url, target_page)
@@ -3702,18 +3734,18 @@ async def proxy_video_stream(
         # Se upstream retornar erro de link expirado/não autorizado OU página HTML em vez de mídia, tentar re-resolver
         upstream_ct = upstream_resp.headers.get("content-type", "").lower()
         is_html_response = "text/html" in upstream_ct
-        is_redirected_video = redirected_progressive_video(upstream_resp, url, referer)
+        is_hls_child_request = (
+            bool(hls_child)
+            or _is_hls_segment_url(original_request_url)
+            or _is_hls_segment_url(url)
+        )
+        is_redirected_video = False if is_hls_child_request else redirected_progressive_video(upstream_resp, url, referer)
         try:
             _upstream_final_url = str(getattr(upstream_resp, "url", "") or "")
         except RuntimeError:
             _upstream_final_url = ""
         final_path_low = urllib.parse.urlparse(_upstream_final_url).path.lower()
         is_placeholder_video = final_path_low.endswith("/na.mp4")
-        is_hls_child_request = (
-            bool(hls_child)
-            or _is_hls_segment_url(original_request_url)
-            or _is_hls_segment_url(url)
-        )
         if (
             is_html_response
             or is_redirected_video
@@ -3774,46 +3806,66 @@ async def proxy_video_stream(
             if not target_page and is_html_response and url.startswith("http"):
                 target_page = url
             if target_page:
+                from src.server.video_playback_diagnostics import SourceVideoUnavailableError as _SrcUnavailErr
                 is_hls_request = _is_hls_url(old_url) or _is_hls_url(url)
                 fresh_url = None
                 info = None
-                if is_hls_request:
-                    embed_xhr_fn = globals().get("_resolve_embed_player_xhr_streams")
-                    if callable(embed_xhr_fn):
-                        try:
-                            embed_data = await embed_xhr_fn(target_page, timeout=10.0)
-                            if isinstance(embed_data, dict) and embed_data.get("master_hls_url"):
-                                fresh_url = str(embed_data["master_hls_url"])
-                        except Exception as hls_exc:
-                            _safe_err_cls = globals().get("SafeModeBlockedError")
-                            if (_safe_err_cls and isinstance(hls_exc, _safe_err_cls)) or type(hls_exc).__name__ == "SafeModeBlockedError":
-                                raise
-                            fresh_url = None
-                    if not fresh_url and ("/shorts/" in target_page or "/videos/" in target_page):
-                        initials_fn = globals().get("_resolve_window_initials_stream_fast")
-                        if callable(initials_fn):
+                try:
+                    if is_hls_request:
+                        embed_xhr_fn = globals().get("_resolve_embed_player_xhr_streams")
+                        if callable(embed_xhr_fn):
                             try:
-                                init_data = await initials_fn(target_page, timeout=8.0, bypass_cache=True)
-                                if isinstance(init_data, dict) and init_data.get("master_hls_url"):
-                                    raw_hls_proxy = str(init_data["master_hls_url"])
-                                    if "/api/proxy-video-stream" in raw_hls_proxy and "url=" in raw_hls_proxy:
-                                        raw_hls_proxy = urllib.parse.parse_qs(urllib.parse.urlparse(raw_hls_proxy).query).get("url", [raw_hls_proxy])[0]
-                                    if raw_hls_proxy.startswith("http"):
-                                        fresh_url = raw_hls_proxy
-                            except Exception as init_hls_exc:
+                                embed_data = await embed_xhr_fn(target_page, timeout=10.0)
+                                if isinstance(embed_data, dict) and embed_data.get("master_hls_url"):
+                                    fresh_url = str(embed_data["master_hls_url"])
+                            except _SrcUnavailErr:
+                                raise
+                            except Exception as hls_exc:
                                 _safe_err_cls = globals().get("SafeModeBlockedError")
-                                if (_safe_err_cls and isinstance(init_hls_exc, _safe_err_cls)) or type(init_hls_exc).__name__ == "SafeModeBlockedError":
+                                if (_safe_err_cls and isinstance(hls_exc, _safe_err_cls)) or type(hls_exc).__name__ == "SafeModeBlockedError":
                                     raise
                                 fresh_url = None
-                    if not fresh_url:
-                        if _owns_client:
-                            await client.aclose()
-                        fail_status = upstream_resp.status_code if upstream_resp.status_code >= 400 else 502
-                        raise HTTPException(status_code=fail_status, detail="Unable to refresh expired HLS stream", headers=cors_headers)
-                else:
-                    fresh_url, info = await _re_resolve_video_stream(target_page, target_height)
-                    if not fresh_url:
-                        fresh_url = await _resolve_best_video_stream("vid", target_page)
+                        if not fresh_url and ("/shorts/" in target_page or "/videos/" in target_page):
+                            initials_fn = globals().get("_resolve_window_initials_stream_fast")
+                            if callable(initials_fn):
+                                try:
+                                    init_data = await initials_fn(target_page, timeout=8.0, bypass_cache=True)
+                                    if isinstance(init_data, dict) and init_data.get("master_hls_url"):
+                                        raw_hls_proxy = str(init_data["master_hls_url"])
+                                        if "/api/proxy-video-stream" in raw_hls_proxy and "url=" in raw_hls_proxy:
+                                            raw_hls_proxy = urllib.parse.parse_qs(urllib.parse.urlparse(raw_hls_proxy).query).get("url", [raw_hls_proxy])[0]
+                                        if raw_hls_proxy.startswith("http"):
+                                            fresh_url = raw_hls_proxy
+                                except _SrcUnavailErr:
+                                    raise
+                                except Exception as init_hls_exc:
+                                    _safe_err_cls = globals().get("SafeModeBlockedError")
+                                    if (_safe_err_cls and isinstance(init_hls_exc, _safe_err_cls)) or type(init_hls_exc).__name__ == "SafeModeBlockedError":
+                                        raise
+                                    fresh_url = None
+                        if not fresh_url:
+                            if _owns_client:
+                                await client.aclose()
+                            fail_status = upstream_resp.status_code if upstream_resp.status_code >= 400 else 502
+                            raise HTTPException(status_code=fail_status, detail="Unable to refresh expired HLS stream", headers=cors_headers)
+                    else:
+                        fresh_url, info = await _re_resolve_video_stream(target_page, target_height)
+                        if not fresh_url:
+                            fresh_url = await _resolve_best_video_stream("vid", target_page)
+                except _SrcUnavailErr as unavail_exc:
+                    if _owns_client:
+                        await client.aclose()
+                    _vs = globals().get("video_service")
+                    if _vs is not None and hasattr(_vs, "mark_stream_status_by_source"):
+                        try:
+                            _vs.mark_stream_status_by_source(target_page, "deleted_on_source", unavail_exc.reason or str(unavail_exc))
+                        except Exception:
+                            pass
+                    raise HTTPException(
+                        status_code=410,
+                        detail="Source video is no longer available",
+                        headers={**cors_headers, "X-Imagex-Diagnostic": "source_unavailable"},
+                    )
                 if fresh_url:
                     logger.info(f"Successfully re-resolved fresh stream: {fresh_url[:60]}... for height {target_height}")
                     fresh_v, fresh_a = split_mux_audio_url(fresh_url)
@@ -4301,6 +4353,7 @@ async def _resolve_video_portal_stream_fallback(
     from .video_portal_engine import extract_portal_stream_fallback
     from .profile_hub_service import DEFAULT_HEADERS
     from .watch_html_cache import get_cached_watch_html, put_cached_watch_html
+    from .video_playback_diagnostics import SourceVideoUnavailableError, classify_source_failure
     from src.core.network_profiles import codec_compatibility_rank, normalize_video_codec
 
     conn = find_connector_for_url(target_page)
@@ -4321,7 +4374,21 @@ async def _resolve_video_portal_stream_fallback(
         headers = {**DEFAULT_HEADERS, **conn.default_headers(target_page)}
         client = get_portal_fast_http_client()
         resp = await client.get(target_page, headers=headers, timeout=timeout)
+        if resp.status_code in (404, 410):
+            raise SourceVideoUnavailableError(
+                f"Watch page returned HTTP {resp.status_code}",
+                status_code=resp.status_code,
+                source_url=target_page,
+            )
         if resp.status_code != 200 or not resp.text:
+            if resp.text:
+                _p_diag = classify_source_failure(status_code=resp.status_code, html_text=resp.text)
+                if _p_diag.get("permanent"):
+                    raise SourceVideoUnavailableError(
+                        _p_diag.get("reason") or "Source video is unavailable",
+                        status_code=_p_diag.get("http_status"),
+                        source_url=target_page,
+                    )
             return None
         html_text = resp.text
         final_url = str(resp.url)
@@ -4365,6 +4432,13 @@ async def _resolve_video_portal_stream_fallback(
             "codec_rank": codec_compatibility_rank(fmt_probe),
         })
     if not q_list and not hls_url:
+        _p_diag = classify_source_failure(html_text=html_text)
+        if _p_diag.get("permanent"):
+            raise SourceVideoUnavailableError(
+                _p_diag.get("reason") or "Source video is unavailable",
+                status_code=_p_diag.get("http_status"),
+                source_url=target_page,
+            )
         return None
     q_list.sort(key=lambda x: x["height"], reverse=True)
     proxied_hls = (
@@ -4545,6 +4619,7 @@ async def _resolve_window_initials_stream_fast(
     from .profile_hub_workers import _extract_window_initials
     from .profile_hub_service import DEFAULT_HEADERS
     from .watch_html_cache import get_cached_watch_html, put_cached_watch_html
+    from .video_playback_diagnostics import SourceVideoUnavailableError, classify_source_failure
 
     safety = get_content_safety_service()
     safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
@@ -4556,41 +4631,62 @@ async def _resolve_window_initials_stream_fast(
         if cached is not None:
             final_url, html_text = cached
 
+    plain_unavail_status: Optional[int] = None
     if not html_text:
         client = get_portal_fast_http_client()
         try:
             resp = await client.get(target_page, headers=DEFAULT_HEADERS, timeout=timeout)
-            if resp.status_code == 200 and resp.text:
+            if resp.status_code in (404, 410):
+                plain_unavail_status = resp.status_code
+            elif resp.status_code == 200 and resp.text:
                 html_text = resp.text
                 final_url = str(resp.url)
         except Exception:
             html_text = ""
 
     init = _extract_window_initials(html_text) if html_text else None
+    curl_html_text = ""
     if not isinstance(init, dict) or not init:
         # TLS-impersonated fallback for bot-protected video portals
         try:
             from curl_cffi.requests import AsyncSession as _CurlAsyncSession
             async with _CurlAsyncSession(impersonate="chrome", timeout=max(timeout, 8.0)) as _csess:
                 cresp = await _csess.get(target_page, allow_redirects=True)
+                if cresp.status_code in (404, 410):
+                    raise SourceVideoUnavailableError(
+                        f"Watch page returned HTTP {cresp.status_code}",
+                        status_code=cresp.status_code,
+                        source_url=target_page,
+                    )
                 if cresp.status_code == 200 and cresp.text:
                     c_final = str(getattr(cresp, "url", "") or target_page)
                     safety.assert_url_allowed(c_final, allow_safe_asset_rescue=True)
+                    curl_html_text = cresp.text
                     c_init = _extract_window_initials(cresp.text)
                     if isinstance(c_init, dict) and c_init:
                         html_text = cresp.text
                         final_url = c_final
                         init = c_init
-        except SafeModeBlockedError:
+        except (SafeModeBlockedError, SourceVideoUnavailableError):
             raise
         except Exception:
             pass
 
-    if not html_text:
+    if not html_text and not curl_html_text:
         return None
     if isinstance(init, dict) and init:
         put_cached_watch_html(target_page, final_url, html_text)
     if not isinstance(init, dict) or not init:
+        # Defer HTTP-200 HTML unavailability check until after curl_cffi fallback has also failed.
+        inspect_html = curl_html_text or html_text
+        if inspect_html:
+            _init_diag = classify_source_failure(html_text=inspect_html)
+            if _init_diag.get("permanent"):
+                raise SourceVideoUnavailableError(
+                    _init_diag.get("reason") or "Source video is unavailable",
+                    status_code=_init_diag.get("http_status"),
+                    source_url=target_page,
+                )
         return None
     xplayer_settings = init.get("xplayerSettings")
     sources = xplayer_settings.get("sources") if isinstance(xplayer_settings, dict) else {}
@@ -4601,6 +4697,13 @@ async def _resolve_window_initials_stream_fast(
     if not isinstance(vm_sources, dict):
         vm_sources = {}
     if not sources and not vm_sources:
+        _src_diag = classify_source_failure(html_text=html_text)
+        if _src_diag.get("permanent"):
+            raise SourceVideoUnavailableError(
+                _src_diag.get("reason") or "Source video is unavailable",
+                status_code=_src_diag.get("http_status"),
+                source_url=target_page,
+            )
         return None
 
     from src.core.network_profiles import codec_compatibility_rank, normalize_video_codec
@@ -5028,6 +5131,7 @@ async def _resolve_embed_player_xhr_streams(
     nav_hdrs["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
 
     from .watch_html_cache import get_cached_watch_html, put_cached_watch_html
+    from .video_playback_diagnostics import SourceVideoUnavailableError, classify_source_failure
 
     _owns_embed_client = False
     client = None
@@ -5060,6 +5164,12 @@ async def _resolve_embed_player_xhr_streams(
                     authorized_origin=initial_origin,
                     origin_cookies=origin_cookies,
                 )
+                if page_resp.status_code in (404, 410):
+                    raise SourceVideoUnavailableError(
+                        f"Watch page returned HTTP {page_resp.status_code}",
+                        status_code=page_resp.status_code,
+                        source_url=target_page,
+                    )
                 if page_resp.status_code != 200 or not page_resp.text:
                     return None
                 html = page_resp.text
@@ -5069,6 +5179,13 @@ async def _resolve_embed_player_xhr_streams(
                 or re.search(r"['\"]hash['\"]\s*:\s*['\"]([a-f0-9]{32})['\"]", html)
             )
             if not m_hash:
+                _emb_html_diag = classify_source_failure(html_text=html)
+                if _emb_html_diag.get("permanent"):
+                    raise SourceVideoUnavailableError(
+                        _emb_html_diag.get("reason") or "Source video is unavailable",
+                        status_code=_emb_html_diag.get("http_status"),
+                        source_url=target_page,
+                    )
                 return None
 
             page_thumb = None
@@ -5136,7 +5253,11 @@ async def _resolve_embed_player_xhr_streams(
             if not isinstance(xhr_data, dict):
                 return None
             if xhr_data.get("available") is False:
-                return None
+                raise SourceVideoUnavailableError(
+                    "Source embed reported video unavailable",
+                    status_code=xhr_resp.status_code,
+                    source_url=target_page,
+                )
             sources = xhr_data.get("sources")
             if not isinstance(sources, dict):
                 return None
@@ -5213,7 +5334,7 @@ async def _resolve_embed_player_xhr_streams(
                         by_height[h_val] = (score, item)
 
             qualities = [by_height[h][1] for h in sorted(by_height.keys(), reverse=True)]
-    except SafeModeBlockedError:
+    except (SafeModeBlockedError, SourceVideoUnavailableError):
         raise
     except Exception as exc:
         logger.debug(f"Embed player XHR stream resolution failed for {target_page}: {exc}")
@@ -5328,6 +5449,17 @@ async def get_video_stream_qualities(
     if not force_refresh and cache_key in _qualities_cache:
         ts, cached_data = _qualities_cache[cache_key]
         if now - ts < 600:
+            if isinstance(cached_data, dict) and (
+                cached_data.get("master_hls_url") or cached_data.get("qualities") or cached_data.get("progressive_stream_url")
+            ):
+                _vs_hit = globals().get("video_service")
+                if _vs_hit is not None and hasattr(_vs_hit, "mark_stream_status_by_source"):
+                    try:
+                        _vs_hit.mark_stream_status_by_source(
+                            target_page, "ok", "", only_if_status=("deleted_on_source", "expired")
+                        )
+                    except Exception:
+                        pass
             return Response(
                 content=json.dumps(cached_data),
                 media_type="application/json",
@@ -5362,6 +5494,11 @@ async def get_video_stream_qualities(
 
     response_payload = None
     raw_hdrs = None
+    from src.server.video_playback_diagnostics import (
+        SourceVideoUnavailableError,
+        classify_source_failure,
+        resolution_failure,
+    )
     _portal_fast_attempted = False
     _initials_fast_attempted = False
     _embed_xhr_attempted = False
@@ -5377,7 +5514,7 @@ async def get_video_stream_qualities(
                 safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
                 _qualities_cache[cache_key] = (now, portal_fast)
                 response_payload = portal_fast
-        except SafeModeBlockedError:
+        except (SafeModeBlockedError, SourceVideoUnavailableError):
             raise
         except Exception as _fast_err:
             logger.debug(f"Fast portal stream extractor skipped/failed for {target_page}: {_fast_err}")
@@ -5395,7 +5532,7 @@ async def get_video_stream_qualities(
                         safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
                         _qualities_cache[cache_key] = (now, initials_fast)
                         response_payload = initials_fast
-                except SafeModeBlockedError:
+                except (SafeModeBlockedError, SourceVideoUnavailableError):
                     raise
                 except Exception as _init_err:
                     logger.debug(f"Fast window.initials extractor skipped/failed for {target_page}: {_init_err}")
@@ -5429,7 +5566,7 @@ async def get_video_stream_qualities(
                             if embed_payload is not None:
                                 _qualities_cache[cache_key] = (now, embed_payload)
                                 response_payload = embed_payload
-                    except SafeModeBlockedError:
+                    except (SafeModeBlockedError, SourceVideoUnavailableError):
                         raise
                     except Exception as _emb_fast_err:
                         logger.debug(f"Fast embed-player XHR extractor skipped/failed for {target_page}: {_emb_fast_err}")
@@ -5533,7 +5670,7 @@ async def get_video_stream_qualities(
                             if _cached_embed_data.get("master_hls_url"):
                                 master_hls_url = _cached_embed_data["master_hls_url"]
                                 safety.assert_url_allowed(master_hls_url, allow_safe_asset_rescue=True)
-                    except SafeModeBlockedError:
+                    except (SafeModeBlockedError, SourceVideoUnavailableError):
                         raise
                     except Exception:
                         pass
@@ -5684,7 +5821,26 @@ async def get_video_stream_qualities(
     except SafeModeBlockedError:
         # An explicit policy veto must never be treated as an extraction failure.
         raise
+    except SourceVideoUnavailableError as unavail_exc:
+        err_msg = unavail_exc.reason or str(unavail_exc)
+        logger.warning(f"Source video permanently unavailable for {target_page}: {err_msg}")
+        _vs_unavail = globals().get("video_service")
+        if _vs_unavail is not None and hasattr(_vs_unavail, "mark_stream_status_by_source"):
+            try:
+                _vs_unavail.mark_stream_status_by_source(target_page, "deleted_on_source", err_msg)
+            except Exception:
+                pass
+        response_payload = {
+            "is_hls": False,
+            "target_page": target_page,
+            "qualities": [],
+            "current_height": deduced_height,
+            "error": err_msg,
+            "stream_status": "deleted_on_source",
+            "diagnostic": {"stage": "resolution", "code": "source_unavailable"},
+        }
     except Exception as exc:
+        _fallback_unavail: Optional[SourceVideoUnavailableError] = None
         if target_page and not _portal_fast_attempted:
             try:
                 portal_fallback = await _resolve_video_portal_stream_fallback(target_page, bypass_cache=force_refresh)
@@ -5694,9 +5850,11 @@ async def get_video_stream_qualities(
                     response_payload = portal_fallback
             except SafeModeBlockedError:
                 raise
+            except SourceVideoUnavailableError as _u_err:
+                _fallback_unavail = _u_err
             except Exception:
                 pass
-        if response_payload is None and target_page and not _embed_xhr_attempted:
+        if response_payload is None and _fallback_unavail is None and target_page and not _embed_xhr_attempted:
             embed_xhr_fn = globals().get("_resolve_embed_player_xhr_streams")
             if callable(embed_xhr_fn):
                 try:
@@ -5709,9 +5867,11 @@ async def get_video_stream_qualities(
                             response_payload = embed_fallback
                 except SafeModeBlockedError:
                     raise
+                except SourceVideoUnavailableError as _u_err:
+                    _fallback_unavail = _u_err
                 except Exception:
                     pass
-        if response_payload is None and target_page and not _initials_fast_attempted and ("/shorts/" in target_page or "/videos/" in target_page):
+        if response_payload is None and _fallback_unavail is None and target_page and not _initials_fast_attempted and ("/shorts/" in target_page or "/videos/" in target_page):
             try:
                 res = await _resolve_window_initials_stream_fast(target_page, timeout=8.0, bypass_cache=force_refresh)
                 if res is not None:
@@ -5720,21 +5880,46 @@ async def get_video_stream_qualities(
                     response_payload = res
             except SafeModeBlockedError:
                 raise
+            except SourceVideoUnavailableError as _u_err:
+                _fallback_unavail = _u_err
             except Exception:
                 pass
         if response_payload is None:
-            logger.warning(f"Could not extract video qualities for {target_page}: {exc}")
-            from src.server.video_playback_diagnostics import resolution_failure
+            effective_exc = _fallback_unavail if _fallback_unavail is not None else exc
+            diag_full = classify_source_failure(exc=effective_exc)
+            logger.warning(f"Could not extract video qualities for {target_page}: {effective_exc}")
             # Never cache transient extraction errors so immediate retries recover cleanly.
             response_payload = {
                 "is_hls": False,
                 "target_page": target_page,
                 "qualities": [],
                 "current_height": deduced_height,
-                "error": str(exc),
-                "diagnostic": resolution_failure(exc),
+                "error": str(effective_exc),
+                "diagnostic": {"stage": diag_full["stage"], "code": diag_full["code"]},
             }
+            if diag_full.get("permanent"):
+                err_msg = diag_full.get("reason") or str(effective_exc)
+                _vs_perm = globals().get("video_service")
+                if _vs_perm is not None and hasattr(_vs_perm, "mark_stream_status_by_source"):
+                    try:
+                        _vs_perm.mark_stream_status_by_source(target_page, "deleted_on_source", err_msg)
+                    except Exception:
+                        pass
+                response_payload["stream_status"] = "deleted_on_source"
     finally:
+        if isinstance(response_payload, dict) and (
+            response_payload.get("master_hls_url")
+            or response_payload.get("qualities")
+            or response_payload.get("progressive_stream_url")
+        ):
+            _vs_ok = globals().get("video_service")
+            if _vs_ok is not None and hasattr(_vs_ok, "mark_stream_status_by_source"):
+                try:
+                    _vs_ok.mark_stream_status_by_source(
+                        target_page, "ok", "", only_if_status=("deleted_on_source", "expired")
+                    )
+                except Exception:
+                    pass
         if isinstance(inflight_map, dict) and inflight_map.get(inflight_key) is own_future:
             inflight_map.pop(inflight_key, None)
         if own_future is not None and not own_future.done():
@@ -15516,17 +15701,22 @@ async def renew_video_streams_endpoint(req: Optional[VideoRenewStreamsRequest] =
             failed.append({"id": vid, "error": "No source page found for video"})
             return
 
+        from .video_playback_diagnostics import SourceVideoUnavailableError, classify_source_failure
         async with sem:
             try:
                 target_h = ventry.get("height")
                 fresh_url = None
                 info = None
+                last_exc: Optional[BaseException] = None
                 try:
                     fresh_url, info = await asyncio.wait_for(
                         _re_resolve_video_stream(target_page, target_h),
                         timeout=30.0,
                     )
-                except asyncio.TimeoutError:
+                except SourceVideoUnavailableError:
+                    raise
+                except asyncio.TimeoutError as t_err:
+                    last_exc = t_err
                     logger.warning(f"Timeout renewing video stream {vid} ({target_page})")
 
                 if not fresh_url:
@@ -15535,7 +15725,10 @@ async def renew_video_streams_endpoint(req: Optional[VideoRenewStreamsRequest] =
                             _resolve_best_video_stream("vid", target_page),
                             timeout=25.0,
                         )
-                    except asyncio.TimeoutError:
+                    except SourceVideoUnavailableError:
+                        raise
+                    except asyncio.TimeoutError as t_err2:
+                        last_exc = t_err2
                         logger.warning(f"Timeout resolving fallback stream for {vid} ({target_page})")
 
                 if fresh_url:
@@ -15588,39 +15781,53 @@ async def renew_video_streams_endpoint(req: Optional[VideoRenewStreamsRequest] =
                                 if alb_key:
                                     _save_album_to_disk(alb_key, alb)
                 else:
-                    # Check if deleted on source website
-                    is_deleted = False
-                    try:
-                        async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as chk_client:
-                            chk_r = await chk_client.get(target_page, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
-                            if chk_r.status_code in (404, 410):
-                                is_deleted = True
-                            else:
-                                html_txt = chk_r.text.lower()
-                                if "video has been deleted" in html_txt or "deletedfile" in html_txt or "hdpnotfound" in html_txt or "file has been removed" in html_txt:
-                                    is_deleted = True
-                    except Exception:
-                        pass
+                    # Probe canonical watch page only to confirm permanent removal; never falsely mark transient errors as expired.
+                    probe_diag = classify_source_failure(exc=last_exc) if last_exc is not None else {
+                        "stage": "resolution",
+                        "code": "extraction_failed",
+                        "permanent": False,
+                        "http_status": None,
+                        "reason": "Failed to extract fresh video stream",
+                    }
+                    if not probe_diag.get("permanent") and last_exc is None:
+                        try:
+                            async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as chk_client:
+                                chk_r = await chk_client.get(target_page, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+                                probe_diag = classify_source_failure(
+                                    status_code=chk_r.status_code,
+                                    html_text=chk_r.text,
+                                )
+                        except Exception as chk_exc:
+                            probe_diag = classify_source_failure(exc=chk_exc)
 
-                    if is_deleted:
+                    if probe_diag.get("permanent"):
                         ventry["stream_status"] = "deleted_on_source"
-                        ventry["stream_error"] = "Unavailable on source website (Expired or removed)"
+                        ventry["stream_error"] = probe_diag.get("reason") or "Unavailable on source website (Expired or removed)"
                         failed.append({"id": vid, "error": "Deleted on source website", "status": "deleted_on_source"})
                     else:
-                        ventry["stream_status"] = "expired"
-                        ventry["stream_error"] = "Stream expired and could not be re-resolved"
-                        failed.append({"id": vid, "error": "Failed to extract fresh video stream", "status": "expired"})
+                        # Transient failure (timeout, 429, 5xx, network error): do NOT falsely mark as expired or deleted_on_source.
+                        failed.append({
+                            "id": vid,
+                            "error": probe_diag.get("reason") or "Transient error renewing video stream",
+                            "status": probe_diag.get("code") or "extraction_failed",
+                        })
+            except SourceVideoUnavailableError as unavail_exc:
+                ventry["stream_status"] = "deleted_on_source"
+                ventry["stream_error"] = unavail_exc.reason or "Unavailable on source website (Expired or removed)"
+                failed.append({"id": vid, "error": "Deleted on source website", "status": "deleted_on_source"})
             except Exception as exc:
-                exc_str = str(exc)
-                is_deleted = "Unable to extract hash" in exc_str or "deleted" in exc_str.lower()
-                if is_deleted:
+                diag = classify_source_failure(exc=exc)
+                if diag.get("permanent"):
                     ventry["stream_status"] = "deleted_on_source"
-                    ventry["stream_error"] = "Unavailable on source website (Expired or removed)"
+                    ventry["stream_error"] = diag.get("reason") or "Unavailable on source website (Expired or removed)"
                     failed.append({"id": vid, "error": "Deleted on source website", "status": "deleted_on_source"})
                 else:
-                    ventry["stream_status"] = "expired"
-                    ventry["stream_error"] = str(exc)
-                    failed.append({"id": vid, "error": str(exc), "status": "expired"})
+                    # Transient failure (timeout, 429, 5xx, network error): do NOT falsely mark as expired or deleted_on_source.
+                    failed.append({
+                        "id": vid,
+                        "error": str(exc),
+                        "status": diag.get("code") or "extraction_failed",
+                    })
 
     tasks = [_renew_single(vid) for vid in target_ids]
     await asyncio.gather(*tasks)

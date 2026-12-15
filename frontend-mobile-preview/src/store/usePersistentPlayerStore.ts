@@ -6,6 +6,7 @@ import type {
 } from '../components/video-player/engine/videoPlayerCore';
 import type { UniversalVideoPlayerHandle } from '../components/video-player/ui/UniversalVideoPlayer';
 import type { PlaybackErrorCode } from '../components/video-player/engine/useUniversalVideoEngine';
+import type { PlaybackDiagnostic } from '../components/video-player/engine/playbackDiagnostics';
 import type { AppSettings, Language } from '../types';
 
 export interface PersistentModalSlot {
@@ -22,6 +23,7 @@ export interface PersistentModalSlot {
     masterHlsUrl?: string;
   }) => void;
   onRenewStream?: () => Promise<any> | any;
+  onPlaybackDiagnostic?: (diagnostic: PlaybackDiagnostic | null) => void;
   onMinimizeToMiniPlayer?: () => void;
   onClose?: () => void;
 }
@@ -40,6 +42,15 @@ export interface PersistentWatchSlot {
   ambientGlowEnabled?: boolean;
   isTheater?: boolean;
   onToggleTheater?: (next: boolean) => void;
+  onPlaybackStateChange?: (state: {
+    isPlaying: boolean;
+    isMuted: boolean;
+    isBuffering: boolean;
+    isVideoReady: boolean;
+    currentTime: number;
+    duration: number;
+    playbackError: PlaybackErrorCode | null;
+  }) => void;
   onMinimizeToMiniPlayer?: () => void;
 }
 
