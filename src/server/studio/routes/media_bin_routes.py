@@ -1,0 +1,579 @@
+"""REST API routes for IMAGEX Studio Media Bin, Proxies, Audio Streams, and Resumable Uploads.
+
+Implements Master Plan v12.0 WS2 (F17a, RT-01..RT-04, RT-08, RT-11):
+- Assets & Media Bin:
+  - `GET  /assets`
+  - `POST /assets/import`
+  - `GET  /assets/duplicates`
+  - `GET  /assets/{asset_id}/proxy` (HTTP Range 206 + ActiveFileLeaseRegistry + RT-01/RT-02)
+  - `GET  /assets/{asset_id}/audio-stream` (HTTP Range 206 + RT-03/RT-11)
+  - `POST /assets/{asset_id}/proxy/generate`
+- Resumable Chunked Uploads (RT-08):
+  - `POST   /uploads/init`
+  - `PUT    /uploads/{session_id}/chunk`
+  - `GET    /uploads/{session_id}/status`
+  - `POST   /uploads/{session_id}/complete`
+  - `DELETE /uploads/{session_id}`
+"""
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+import re
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from src.server.studio.fs_utils import DEFAULT_FILE_LEASES, ensure_studio_dirs
+from src.server.studio.media_ingest import (
+    PROXY_PROFILES,
+    MediaBinRepository,
+    MediaProbeError,
+    extract_audio_stream,
+    generate_stacked_alpha_proxy,
+    generate_video_proxy,
+)
+from src.server.studio.upload_sessions import (
+    DEFAULT_CHUNK_SIZE_BYTES,
+    UploadSessionError,
+    UploadSessionManager,
+)
+
+media_bin_router = APIRouter(tags=["studio-media-bin"])
+
+_RANGE_HEADER_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+_STREAM_CHUNK_BYTES = 256 * 1024
+
+
+# ---------------------------------------------------------------------------
+# Request Schemas
+# ---------------------------------------------------------------------------
+
+
+class AssetImportRequest(BaseModel):
+    project_id: str = Field(..., min_length=1)
+    file_path: str = Field(..., min_length=1)
+    source_kind: str = Field(default="local_upload")
+    source_ref: str | None = None
+    folder_id: str | None = None
+    color_label: str = Field(default="none")
+    is_restricted: bool = Field(default=False)
+    origin: str = Field(default="standard")
+    generate_proxy: bool = Field(default=False)
+    proxy_profile: str = Field(default="720p")
+
+
+class ProxyGenerateRequest(BaseModel):
+    profile: str = Field(default="720p")
+    tiers: list[str] | None = None
+    stacked_alpha: bool | None = None
+
+
+class UploadInitRequest(BaseModel):
+    project_id: str = Field(..., min_length=1)
+    filename: str = Field(..., min_length=1)
+    total_bytes: int = Field(..., gt=0)
+    chunk_size: int = Field(default=DEFAULT_CHUNK_SIZE_BYTES, ge=1_048_576)
+    mime_type: str = Field(default="application/octet-stream")
+    client_fingerprint: str = Field(default="")
+    sha256_expected: str | None = None
+
+
+class UploadCompleteRequest(BaseModel):
+    sha256_expected: str | None = None
+    auto_ingest: bool = Field(default=False)
+    folder_id: str | None = None
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _get_safe_mode_enabled() -> bool:
+    try:
+        from src.server.content_safety_service import get_content_safety_service
+
+        return bool(get_content_safety_service().is_enabled())
+    except Exception:
+        return False
+
+
+def _repo_from_request(request: Request) -> MediaBinRepository:
+    db_path = getattr(request.app.state, "studio_db_path", None)
+    base_dir = getattr(request.app.state, "studio_base_dir", None)
+    return MediaBinRepository(db_path=db_path, base_dir=base_dir)
+
+
+def _upload_mgr_from_request(request: Request) -> UploadSessionManager:
+    db_path = getattr(request.app.state, "studio_db_path", None)
+    base_dir = getattr(request.app.state, "studio_base_dir", None)
+    min_free = getattr(request.app.state, "studio_min_free_disk_bytes", None)
+    if min_free is not None:
+        return UploadSessionManager(db_path=db_path, base_dir=base_dir, min_free_disk_bytes=int(min_free))
+    return UploadSessionManager(db_path=db_path, base_dir=base_dir)
+
+
+def _enforce_asset_safe_mode(asset: dict[str, Any]) -> None:
+    if asset.get("is_restricted") and _get_safe_mode_enabled():
+        raise HTTPException(status_code=403, detail={"errorCode": "SAFE_MODE_BLOCKED"})
+
+
+def _parse_range_header(range_header: str | None, file_size: int) -> tuple[int, int, bool]:
+    """Parse HTTP `Range: bytes=start-end`. Returns `(start, end_inclusive, is_partial)`."""
+    if not range_header or file_size <= 0:
+        return 0, max(0, file_size - 1), False
+    match = _RANGE_HEADER_RE.match(range_header.strip())
+    if not match:
+        raise HTTPException(
+            status_code=416,
+            detail="Invalid Range header",
+            headers={"Content-Range": f"bytes */{file_size}"},
+        )
+    start_s, end_s = match.groups()
+    if not start_s and not end_s:
+        raise HTTPException(
+            status_code=416,
+            detail="Empty Range header",
+            headers={"Content-Range": f"bytes */{file_size}"},
+        )
+    if start_s and end_s:
+        start, end = int(start_s), min(int(end_s), file_size - 1)
+    elif start_s:
+        start, end = int(start_s), file_size - 1
+    else:
+        suffix_len = int(end_s)
+        if suffix_len <= 0:
+            raise HTTPException(status_code=416, headers={"Content-Range": f"bytes */{file_size}"})
+        start = max(0, file_size - suffix_len)
+        end = file_size - 1
+
+    if start < 0 or start >= file_size or end < start:
+        raise HTTPException(
+            status_code=416,
+            detail="Requested Range Not Satisfiable",
+            headers={"Content-Range": f"bytes */{file_size}"},
+        )
+    return start, end, True
+
+
+def _stream_leased_file(
+    file_path: Path,
+    *,
+    request: Request,
+    media_type: str,
+    extra_headers: dict[str, str] | None = None,
+    is_restricted: bool = False,
+) -> StreamingResponse:
+    """Serve a file with HTTP Range 206 support while holding an ActiveFileLeaseRegistry lease."""
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="Media file not found on disk")
+
+    file_size = file_path.stat().st_size
+    start, end, is_partial = _parse_range_header(request.headers.get("range"), file_size)
+    content_length = (end - start + 1) if file_size > 0 else 0
+
+    def _iterator() -> Iterator[bytes]:
+        with DEFAULT_FILE_LEASES.acquire(file_path):
+            with open(file_path, "rb") as fh:
+                fh.seek(start)
+                remaining = content_length
+                while remaining > 0:
+                    chunk = fh.read(min(_STREAM_CHUNK_BYTES, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    yield chunk
+
+    headers: dict[str, str] = {
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(content_length),
+    }
+    if is_partial:
+        headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+    if is_restricted:
+        headers["Cache-Control"] = "private, no-store"
+    else:
+        headers["Cache-Control"] = "private, max-age=3600"
+    if extra_headers:
+        headers.update(extra_headers)
+
+    return StreamingResponse(
+        _iterator(),
+        status_code=206 if is_partial else 200,
+        media_type=media_type,
+        headers=headers,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Media Bin & Proxy Endpoints
+# ---------------------------------------------------------------------------
+
+
+@media_bin_router.get("/assets")
+async def list_media_assets(
+    request: Request,
+    project_id: str | None = Query(default=None),
+    folder_id: str | None = Query(default=None),
+    media_type: str | None = Query(default=None),
+    tag_id: str | None = Query(default=None),
+    tag: str | None = Query(default=None),
+    color_label: str | None = Query(default=None),
+    is_favorite: bool | None = Query(default=None),
+    smart_folder: str | None = Query(default=None),
+    search: str | None = Query(default=None),
+) -> dict[str, Any]:
+    repo = _repo_from_request(request)
+    include_restricted = not _get_safe_mode_enabled()
+    effective_media_type = media_type
+    effective_favorite = is_favorite
+    sf = (smart_folder or "").strip().lower()
+    if sf == "videos":
+        effective_media_type = "video"
+    elif sf == "photos":
+        effective_media_type = "image"
+    elif sf == "audio":
+        effective_media_type = "audio"
+    elif sf == "favorites":
+        effective_favorite = True
+
+    items = repo.list_assets(
+        project_id=project_id,
+        folder_id=folder_id,
+        media_type=effective_media_type,
+        tag_id=tag_id or tag,
+        color_label=color_label,
+        is_favorite=effective_favorite,
+        include_restricted=include_restricted,
+    )
+    if sf == "needs_proxy":
+        items = [a for a in items if a.get("requires_mandatory_proxy") or not a.get("browser_playable")]
+    elif sf == "hdr":
+        items = [a for a in items if a.get("is_hdr")]
+    elif sf == "alpha":
+        items = [a for a in items if a.get("has_alpha")]
+    elif sf == "vfr":
+        items = [a for a in items if a.get("is_vfr") or a.get("vfr_detected")]
+    if search and search.strip():
+        needle = search.strip().casefold()
+        def _matches(a: dict[str, Any]) -> bool:
+            meta = a.get("metadata") if isinstance(a.get("metadata"), dict) else {}
+            hay = " ".join([
+                str(meta.get("filename", "")),
+                str(a.get("source_ref", "")),
+                str(meta.get("codecName", "")),
+                str(a.get("pix_fmt", "")),
+            ]).casefold()
+            return needle in hay
+        items = [a for a in items if _matches(a)]
+    return {"total": len(items), "assets": items}
+
+
+@media_bin_router.post("/assets/import", status_code=201)
+async def import_media_asset(payload: AssetImportRequest, request: Request) -> dict[str, Any]:
+    if payload.is_restricted and _get_safe_mode_enabled():
+        raise HTTPException(status_code=403, detail={"errorCode": "SAFE_MODE_BLOCKED"})
+    if "\x00" in payload.file_path or ".." in Path(payload.file_path).parts:
+        raise HTTPException(status_code=400, detail={"errorCode": "INVALID_FILE_PATH", "message": "Path traversal rejected"})
+
+    repo = _repo_from_request(request)
+    try:
+        asset = repo.import_local_asset(
+            project_id=payload.project_id,
+            file_path=payload.file_path,
+            source_kind=payload.source_kind,
+            source_ref=payload.source_ref,
+            folder_id=payload.folder_id,
+            color_label=payload.color_label,
+            is_restricted=payload.is_restricted,
+            origin=payload.origin,
+            generate_proxy=payload.generate_proxy,
+            proxy_profile=payload.proxy_profile,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except MediaProbeError as exc:
+        raise HTTPException(status_code=422, detail={"errorCode": exc.error_code, "message": str(exc)}) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {"asset": asset}
+
+
+@media_bin_router.get("/assets/duplicates")
+async def list_duplicate_assets(
+    request: Request,
+    project_id: str | None = Query(default=None),
+) -> dict[str, Any]:
+    repo = _repo_from_request(request)
+    include_restricted = not _get_safe_mode_enabled()
+    groups = repo.find_duplicates(project_id=project_id, include_restricted=include_restricted)
+    return {"totalGroups": len(groups), "groups": groups}
+
+
+@media_bin_router.post("/assets/{asset_id}/proxy/generate")
+async def generate_asset_proxy(
+    asset_id: str,
+    payload: ProxyGenerateRequest,
+    request: Request,
+) -> dict[str, Any]:
+    repo = _repo_from_request(request)
+    asset = repo.get_asset(asset_id)
+    if asset is None:
+        raise HTTPException(status_code=404, detail=f"Asset not found: {asset_id}")
+    _enforce_asset_safe_mode(asset)
+
+    original = asset.get("original_path")
+    if not original or not Path(original).is_file():
+        raise HTTPException(status_code=404, detail="Original media file not found on disk")
+
+    dirs = ensure_studio_dirs(repo.base_dir)
+    proxies_dir = dirs["cache_proxies"]
+    hash_prefix = (asset.get("content_hash") or asset_id)[:16]
+
+    use_stacked = payload.stacked_alpha if payload.stacked_alpha is not None else bool(asset.get("has_alpha"))
+    raw_tiers = payload.tiers if payload.tiers else [payload.profile]
+    normalized_tiers: list[str] = []
+    for raw_t in raw_tiers:
+        t = "540p" if raw_t.strip().lower() == "mobile" else raw_t.strip().lower()
+        if t not in PROXY_PROFILES:
+            raise HTTPException(status_code=400, detail=f"Unsupported proxy profile: {raw_t!r}")
+        if t not in normalized_tiers:
+            normalized_tiers.append(t)
+    prof_key = normalized_tiers[0]
+
+    try:
+        updated = asset
+        out_path = proxies_dir / f"{hash_prefix}_{prof_key}.mp4"
+        if use_stacked:
+            out_path = proxies_dir / f"{hash_prefix}_stacked_alpha.mp4"
+            generate_stacked_alpha_proxy(original, out_path, profile=prof_key, base_dir=repo.base_dir)
+            updated = repo.update_asset_paths(asset_id, proxy_stacked_alpha_path=str(out_path))
+            kind = "proxy_stacked_alpha"
+        else:
+            kind = PROXY_PROFILES[prof_key]["cache_category"]
+            for tier_key in normalized_tiers:
+                tier_out = proxies_dir / f"{hash_prefix}_{tier_key}.mp4"
+                generate_video_proxy(original, tier_out, profile=tier_key, base_dir=repo.base_dir)
+                kwargs: dict[str, Any] = {PROXY_PROFILES[tier_key]["asset_column"]: str(tier_out)}
+                updated = repo.update_asset_paths(asset_id, **kwargs)
+                if tier_key == prof_key:
+                    out_path = tier_out
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    return {
+        "assetId": asset_id,
+        "status": "completed",
+        "kind": kind,
+        "profile": prof_key,
+        "tiers": normalized_tiers,
+        "proxyPath": str(out_path),
+        "asset": updated,
+    }
+
+
+@media_bin_router.get("/assets/{asset_id}/proxy")
+async def stream_asset_proxy(
+    asset_id: str,
+    request: Request,
+    tier: str = Query(default="720p"),
+) -> StreamingResponse:
+    repo = _repo_from_request(request)
+    asset = repo.get_asset(asset_id)
+    if asset is None:
+        raise HTTPException(status_code=404, detail=f"Asset not found: {asset_id}")
+    _enforce_asset_safe_mode(asset)
+
+    # IND-08: Image assets serve derived_image_path (or original)
+    if asset.get("media_type") == "image":
+        img_target = asset.get("derived_image_path") or asset.get("original_path")
+        if not img_target:
+            raise HTTPException(status_code=404, detail="Image asset file unavailable")
+        p = Path(img_target)
+        mime = "image/webp" if p.suffix.lower() == ".webp" else "image/png" if p.suffix.lower() == ".png" else "image/jpeg"
+        return _stream_leased_file(p, request=request, media_type=mime, is_restricted=bool(asset.get("is_restricted")))
+
+    req_tier = tier.strip().lower()
+    if req_tier == "mobile":
+        req_tier = "540p"
+
+    extra_headers: dict[str, str] = {}
+    chosen_path: str | None = None
+
+    # RT-02: Stacked Alpha priority when asset has alpha channel
+    if asset.get("has_alpha") and asset.get("proxy_stacked_alpha_path"):
+        chosen_path = str(asset["proxy_stacked_alpha_path"])
+        extra_headers["X-Studio-Stacked-Alpha"] = "1"
+    elif req_tier == "original":
+        # RT-01: Mandatory Proxy Lock when browser_playable == False (e.g. 10-bit 4:2:2)
+        if not asset.get("browser_playable", True):
+            chosen_path = (
+                asset.get("proxy_1080p_path")
+                or asset.get("proxy_720p_path")
+                or asset.get("proxy_540p_path")
+                or asset.get("proxy_stacked_alpha_path")
+            )
+            extra_headers["X-Studio-Proxy-Forced"] = f"incompatible_pix_fmt_{asset.get('pix_fmt', 'unknown')}"
+        else:
+            chosen_path = asset.get("original_path")
+    elif req_tier == "stacked_alpha":
+        chosen_path = asset.get("proxy_stacked_alpha_path")
+        if chosen_path:
+            extra_headers["X-Studio-Stacked-Alpha"] = "1"
+    else:
+        tier_order = {
+            "1080p": ("proxy_1080p_path", "proxy_720p_path", "proxy_540p_path"),
+            "720p": ("proxy_720p_path", "proxy_1080p_path", "proxy_540p_path"),
+            "540p": ("proxy_540p_path", "proxy_720p_path", "proxy_1080p_path"),
+        }.get(req_tier, ("proxy_720p_path", "proxy_1080p_path", "proxy_540p_path"))
+        for col in tier_order:
+            if asset.get(col):
+                chosen_path = str(asset[col])
+                break
+        if chosen_path is None and asset.get("browser_playable", True):
+            chosen_path = asset.get("original_path")
+
+    if not chosen_path:
+        raise HTTPException(
+            status_code=404,
+            detail={"errorCode": "PROXY_NOT_GENERATED", "message": "Requested proxy tier is not available"},
+        )
+
+    return _stream_leased_file(
+        Path(chosen_path),
+        request=request,
+        media_type="video/mp4",
+        extra_headers=extra_headers,
+        is_restricted=bool(asset.get("is_restricted")),
+    )
+
+
+@media_bin_router.get("/assets/{asset_id}/audio-stream")
+async def stream_asset_audio(asset_id: str, request: Request) -> StreamingResponse:
+    repo = _repo_from_request(request)
+    asset = repo.get_asset(asset_id)
+    if asset is None:
+        raise HTTPException(status_code=404, detail=f"Asset not found: {asset_id}")
+    _enforce_asset_safe_mode(asset)
+
+    audio_path_str = asset.get("audio_stream_path")
+    if not audio_path_str or not Path(audio_path_str).is_file():
+        original = asset.get("original_path")
+        if not original or not Path(original).is_file():
+            raise HTTPException(status_code=404, detail="Original media file not found on disk")
+        dirs = ensure_studio_dirs(repo.base_dir)
+        audio_dir = dirs["cache"] / "audio_streams"
+        audio_dir.mkdir(parents=True, exist_ok=True)
+        hash_prefix = (asset.get("content_hash") or asset_id)[:16]
+        out_path = audio_dir / f"{hash_prefix}_48k_stereo.m4a"
+        extract_audio_stream(original, out_path, base_dir=repo.base_dir)
+        repo.update_asset_paths(asset_id, audio_stream_path=str(out_path))
+        audio_path_str = str(out_path)
+
+    return _stream_leased_file(
+        Path(audio_path_str),
+        request=request,
+        media_type="audio/mp4",
+        is_restricted=bool(asset.get("is_restricted")),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Resumable Chunked Upload Endpoints (RT-08)
+# ---------------------------------------------------------------------------
+
+
+@media_bin_router.post("/uploads/init", status_code=201)
+async def uploads_init(payload: UploadInitRequest, request: Request) -> dict[str, Any]:
+    mgr = _upload_mgr_from_request(request)
+    try:
+        session = mgr.init_upload_session(
+            project_id=payload.project_id,
+            filename=payload.filename,
+            total_bytes=payload.total_bytes,
+            chunk_size=payload.chunk_size,
+            mime_type=payload.mime_type,
+            client_fingerprint=payload.client_fingerprint,
+            sha256_expected=payload.sha256_expected,
+        )
+    except UploadSessionError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"errorCode": exc.error_code, "message": str(exc)},
+        ) from exc
+    return session
+
+
+@media_bin_router.put("/uploads/{session_id}/chunk")
+async def uploads_append_chunk(
+    session_id: str,
+    request: Request,
+    chunk_index: int | None = Query(default=None, ge=0),
+) -> dict[str, Any]:
+    idx = chunk_index
+    if idx is None:
+        raw_hdr = request.headers.get("x-chunk-index")
+        if raw_hdr is None or not raw_hdr.strip().isdigit():
+            raise HTTPException(status_code=400, detail="chunk_index query parameter or X-Chunk-Index header is required")
+        idx = int(raw_hdr.strip())
+
+    chunk_sha256 = request.headers.get("x-chunk-sha256")
+    body = await request.body()
+    mgr = _upload_mgr_from_request(request)
+    try:
+        return mgr.append_chunk(session_id, idx, body, chunk_sha256=chunk_sha256)
+    except UploadSessionError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"errorCode": exc.error_code, "message": str(exc)},
+        ) from exc
+
+
+@media_bin_router.get("/uploads/{session_id}/status")
+async def uploads_get_status(session_id: str, request: Request) -> dict[str, Any]:
+    mgr = _upload_mgr_from_request(request)
+    try:
+        return mgr.get_upload_status(session_id)
+    except UploadSessionError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"errorCode": exc.error_code, "message": str(exc)},
+        ) from exc
+
+
+@media_bin_router.post("/uploads/{session_id}/complete")
+async def uploads_complete(
+    session_id: str,
+    request: Request,
+    payload: UploadCompleteRequest | None = None,
+) -> dict[str, Any]:
+    mgr = _upload_mgr_from_request(request)
+    req = payload or UploadCompleteRequest()
+    try:
+        return mgr.complete_upload_session(
+            session_id,
+            sha256_expected=req.sha256_expected,
+            auto_ingest=req.auto_ingest,
+            folder_id=req.folder_id,
+        )
+    except UploadSessionError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"errorCode": exc.error_code, "message": str(exc)},
+        ) from exc
+
+
+@media_bin_router.delete("/uploads/{session_id}")
+async def uploads_abort(session_id: str, request: Request) -> dict[str, Any]:
+    mgr = _upload_mgr_from_request(request)
+    try:
+        return mgr.abort_upload_session(session_id)
+    except UploadSessionError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"errorCode": exc.error_code, "message": str(exc)},
+        ) from exc

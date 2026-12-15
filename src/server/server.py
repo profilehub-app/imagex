@@ -14175,7 +14175,7 @@ app.include_router(create_notifications_router(service=_notifications_service, c
 app.include_router(create_desktop_background_router())
 from .tailscale_remote_service import create_tailscale_remote_router
 app.include_router(create_tailscale_remote_router())
-from .studio.routes.system_routes import studio_router
+from .studio.routes import studio_router
 app.include_router(studio_router)
 
 
