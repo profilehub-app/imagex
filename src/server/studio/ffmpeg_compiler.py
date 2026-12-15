@@ -25,9 +25,17 @@ from src.server.studio import browser_runtime, codec_probe
 from src.server.studio.fs_utils import (
     atomic_replace_win32,
     build_isolated_subprocess_env,
+    get_studio_root,
     get_studio_temp_dir,
 )
 from src.server.studio.job_runner import StudioJobRunner
+from src.server.studio.filters.color_grade_filter import build_color_grade_filters
+from src.server.studio.filters.restoration_speed_filter import (
+    build_atempo_chain,
+    build_restoration_speed_filters,
+    parse_restoration_speed_config,
+)
+from src.server.studio.filters.stabilize_filter import build_stabilize_filter
 from src.server.studio.staging_utils import AsciiSafeStaging, needs_staging
 
 logger = logging.getLogger(__name__)
@@ -418,6 +426,9 @@ class NormalizedClip:
     volume: float = 1.0
     muted: bool = False
     has_audio: bool | None = None
+    color_grade: Mapping[str, Any] | None = None
+    stabilize: Mapping[str, Any] | None = None
+    restoration_speed: Mapping[str, Any] | None = None
 
     @property
     def timeline_end_us(self) -> int:
@@ -778,6 +789,13 @@ def parse_project_spec(
             else:
                 start_us = 0
 
+            raw_color_grade = clip.get("colorGrade") if isinstance(clip.get("colorGrade"), Mapping) else None
+            raw_stabilize = clip.get("stabilize") if isinstance(clip.get("stabilize"), Mapping) else None
+            raw_restoration = (
+                clip.get("restorationSpeed")
+                if isinstance(clip.get("restorationSpeed"), Mapping)
+                else (clip.get("restoration") if isinstance(clip.get("restoration"), Mapping) else None)
+            )
             norm = NormalizedClip(
                 clip_id=str(clip.get("id") or f"{track_type}_{t_idx}_{c_idx}"),
                 track_type=track_type,
@@ -790,6 +808,9 @@ def parse_project_spec(
                 volume=volume,
                 muted=muted,
                 has_audio=has_audio,
+                color_grade=raw_color_grade,
+                stabilize=raw_stabilize,
+                restoration_speed=raw_restoration,
             )
             if track_type == "video":
                 video_clips.append(norm)
@@ -980,6 +1001,7 @@ class FFmpegCompiler:
         encoder: str,
         output_path: Path,
         staged_paths: Mapping[Path, Path],
+        stager: AsciiSafeStaging | None = None,
         crf: int = 20,
         preset: str = "veryfast",
     ) -> list[str]:
@@ -1000,10 +1022,54 @@ class FFmpegCompiler:
                 in_s = max(0.0, clip.source_in_us / 1_000_000.0)
                 src_dur_s = max(0.04, out_dur_s * clip.speed)
 
+                # Sprint 3 canonical per-clip filter plugins:
+                # 1. Stabilization (vidstabtransform) -> 2. Restoration/Speed -> 3. Color Grading (eq/curves/lut3d)
+                extra_v_filters: list[str] = []
+                extra_a_filters: list[str] = []
+                has_custom_setpts = False
+
+                if clip.media_type != "image" and clip.stabilize:
+                    stab_expr = build_stabilize_filter(
+                        clip.stabilize,
+                        staging=stager,
+                        base_dir=self.base_dir,
+                    )
+                    if stab_expr:
+                        extra_v_filters.append(stab_expr)
+
+                if clip.media_type != "image" and clip.restoration_speed:
+                    rs_cfg = parse_restoration_speed_config(clip.restoration_speed)
+                    rs_plan = build_restoration_speed_filters(
+                        rs_cfg,
+                        source_duration_us=int(round(src_dur_s * 1_000_000.0)),
+                    )
+                    for vf in rs_plan.video_filters:
+                        if vf:
+                            extra_v_filters.append(vf)
+                            if vf.startswith("setpts="):
+                                has_custom_setpts = True
+                    for af in rs_plan.audio_filters:
+                        if af:
+                            extra_a_filters.append(af)
+
+                if clip.color_grade:
+                    luts_root = get_studio_root(self.base_dir) / "luts"
+                    cg_res = build_color_grade_filters(
+                        clip.color_grade,
+                        staging=stager,
+                        luts_root=luts_root,
+                        pad_prefix=f"cg_{idx}",
+                    )
+                    if cg_res.filters:
+                        extra_v_filters.extend(cg_res.filters)
+
+                extra_v_prefix = (",".join(extra_v_filters) + ",") if extra_v_filters else ""
+
                 if clip.media_type == "image":
                     inputs.extend(["-loop", "1", "-t", f"{out_dur_s:.6f}", "-i", str(src)])
                     v_chain = (
                         f"[{input_idx}:v]"
+                        f"{extra_v_prefix}"
                         f"scale={even_w}:{even_h}:force_original_aspect_ratio=decrease,"
                         f"pad={even_w}:{even_h}:(ow-iw)/2:(oh-ih)/2:black,"
                         f"scale=trunc(iw/2)*2:trunc(ih/2)*2,"
@@ -1011,11 +1077,21 @@ class FFmpegCompiler:
                     )
                 else:
                     inputs.extend(["-i", str(src)])
-                    speed_expr = f"(PTS-STARTPTS)/{clip.speed:.6f}" if abs(clip.speed - 1.0) > 1e-4 else "PTS-STARTPTS"
+                    if has_custom_setpts:
+                        # Always reset PTS to 0 after trim so speed ramp evaluates T from 0.0
+                        speed_stage = "setpts=PTS-STARTPTS,"
+                    else:
+                        speed_expr = (
+                            f"(PTS-STARTPTS)/{clip.speed:.6f}"
+                            if abs(clip.speed - 1.0) > 1e-4
+                            else "PTS-STARTPTS"
+                        )
+                        speed_stage = f"setpts={speed_expr},"
                     v_chain = (
                         f"[{input_idx}:v]"
                         f"trim=start={in_s:.6f}:duration={src_dur_s:.6f},"
-                        f"setpts={speed_expr},"
+                        f"{speed_stage}"
+                        f"{extra_v_prefix}"
                         f"scale={even_w}:{even_h}:force_original_aspect_ratio=decrease,"
                         f"pad={even_w}:{even_h}:(ow-iw)/2:(oh-ih)/2:black,"
                         f"scale=trunc(iw/2)*2:trunc(ih/2)*2,"
@@ -1025,11 +1101,16 @@ class FFmpegCompiler:
 
                 # RT-16: Always produce normalized 48kHz stereo fltp audio (or anullsrc for silent/muted)
                 if clip.has_audio and not clip.muted and clip.media_type != "image":
+                    if not extra_a_filters and abs(clip.speed - 1.0) > 1e-4:
+                        atempo_expr = build_atempo_chain(clip.speed)
+                        if atempo_expr:
+                            extra_a_filters.append(atempo_expr)
+                    extra_a_part = ("," + ",".join(extra_a_filters)) if extra_a_filters else ""
                     vol_part = f",volume={clip.volume:.4f}" if abs(clip.volume - 1.0) > 1e-4 else ""
                     a_chain = (
                         f"[{input_idx}:a]"
                         f"atrim=start={in_s:.6f}:duration={src_dur_s:.6f},"
-                        f"asetpts=PTS-STARTPTS,"
+                        f"asetpts=PTS-STARTPTS{extra_a_part},"
                         f"{CANONICAL_AUDIO_FILTER}{vol_part}[a{idx}]"
                     )
                 else:
@@ -1277,6 +1358,7 @@ class FFmpegCompiler:
                         encoder=encoder_used,
                         output_path=seg_out,
                         staged_paths=staged_map,
+                        stager=stager,
                         crf=crf,
                         preset=enc_preset,
                     )
@@ -1305,6 +1387,7 @@ class FFmpegCompiler:
                             encoder=encoder_used,
                             output_path=seg_out,
                             staged_paths=staged_map,
+                            stager=stager,
                             crf=crf,
                             preset=enc_preset,
                         )

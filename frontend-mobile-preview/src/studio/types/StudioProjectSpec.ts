@@ -1,3 +1,5 @@
+import type { ColorGradeSpec } from './colorGradingTypes';
+
 /**
  * IMAGEX Studio Project Specification — Revision 1.8
  *
@@ -97,6 +99,28 @@ export interface StudioClipSpec {
   isOffline?: boolean;
   offlineReason?: string;
   linkedClipId?: string | null;
+  /** Sprint 3: Full Color Grading Pro specification (HSL 8ch, Wheels, Curves, .cube LUT, Color Match). */
+  colorGrade?: ColorGradeSpec;
+  /** Sprint 3: Vidstab 2-pass stabilization reference & transform options. */
+  stabilize?: {
+    enabled: boolean;
+    stabId?: string;
+    trfPath?: string;
+    smoothing?: number;
+    zoom?: number;
+    optzoom?: number;
+    crop?: 'keep' | 'black';
+    tripod?: boolean;
+    unsharp?: boolean;
+  };
+  /** Sprint 3: Speed Ramp, Optical Flow, Motion Blur, Deflicker, Denoise & Enhancer config. */
+  restorationSpeed?: Record<string, unknown>;
+  /** Sprint 3: 1-Euro smoothed motion tracking keyframes anchored to this clip. */
+  motionTrack?: {
+    trackId: string;
+    mode: 'point' | 'region' | 'planar';
+    keyframes: Array<{ timeUs: number; x: number; y: number; confidence?: number }>;
+  };
   metadata?: Record<string, unknown>;
 }
 

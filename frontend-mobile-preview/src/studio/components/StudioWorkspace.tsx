@@ -43,7 +43,20 @@ import { CodecInstallCenter } from './CodecInstallCenter';
 import { MediaBinPanel } from './MediaBinPanel';
 import { PerformanceSettingsModal } from './PerformanceSettingsModal';
 import { StudioViewport } from './StudioViewport';
+import { ColorGradingPanel } from './ColorGradingPanel';
+import { SpeedRestorationPanel, createDefaultSpeedRestorationConfig, type SpeedRestorationConfig } from './SpeedRestorationPanel';
 import { TimelinePanel } from './TimelinePanel';
+import { TrackingStabilizePanel } from './TrackingStabilizePanel';
+import { VideoScopesPanel } from './VideoScopesPanel';
+import { ViewportOverlays } from './ViewportOverlays';
+import {
+  createDefaultColorGradeSpec,
+  createDefaultVideoScopeConfig,
+  createDefaultViewportOverlaysConfig,
+  type ColorGradeSpec,
+  type VideoScopeConfig,
+  type ViewportOverlaysConfig,
+} from '../types/colorGradingTypes';
 import { StudioAudioEngine, type AudioTrackStripState } from '../engine/audioEngine';
 import {
   detectMobileAdaptiveMode,
@@ -116,7 +129,7 @@ export interface StudioWorkspaceProps {
   className?: string;
 }
 
-type DesktopRightTab = 'inspector' | 'mixer';
+type DesktopRightTab = 'inspector' | 'color' | 'scopes' | 'track' | 'speed' | 'mixer';
 type MobileDrawerTab = 'timeline' | 'media' | 'inspector' | 'mixer' | 'more';
 
 function toWs2PerformanceSettings(
@@ -249,6 +262,13 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
     typeof window !== 'undefined' ? window.innerWidth < 1024 : false,
   );
   const [desktopRightTab, setDesktopRightTab] = useState<DesktopRightTab>('inspector');
+  const [viewportOverlays, setViewportOverlays] = useState<ViewportOverlaysConfig>(() =>
+    createDefaultViewportOverlaysConfig(),
+  );
+  const viewportContainerRef = useRef<HTMLDivElement | null>(null);
+  const [scopeConfig, setScopeConfig] = useState<VideoScopeConfig>(() =>
+    createDefaultVideoScopeConfig(),
+  );
   const [mobileTab, setMobileTab] = useState<MobileDrawerTab>('timeline');
   const [mobileDrawerExpanded, setMobileDrawerExpanded] = useState(false);
 
@@ -721,8 +741,9 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
     [sequence.tracks],
   );
 
-  // Integrated WS2 WebGL2 Viewport (default when viewportSlot is not overridden)
+  // Integrated WS2 WebGL2 Viewport + Sprint 3 ViewportOverlays (Safe Zones, Rulers, Before/After Wipe)
   const defaultViewport = (
+    <div ref={viewportContainerRef} className="relative h-full w-full overflow-hidden">
     <StudioViewport
       lang={lang}
       currentTimeSec={state.playheadUs / US_PER_SEC}
@@ -768,6 +789,15 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
       onOpenPerformanceModal={() => setShowPerformanceModal(true)}
       className="h-full"
     />
+    <ViewportOverlays
+      lang={lang}
+      config={viewportOverlays}
+      onChange={setViewportOverlays}
+      contentWidth={sequence.width}
+      contentHeight={sequence.height}
+      showToolbar={true}
+    />
+    </div>
   );
 
   // Integrated WS2 Audio Mixer Panel (default when audioMixerSlot is not overridden)
@@ -1711,36 +1741,166 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
           {renderSlot(viewportSlot, defaultViewport)}
         </section>
 
-        {/* Right: Inspector / Audio Mixer Slot */}
+        {/* Right: Inspector / Color / Scopes / Tracking / Speed & Restoration / Audio Mixer */}
         <section className="col-span-3 min-h-0 overflow-hidden flex flex-col bg-slate-900/50">
-          <div className="flex border-b border-slate-800 bg-slate-900 shrink-0">
-            <button
-              type="button"
-              onClick={() => setDesktopRightTab('inspector')}
-              className={`flex-1 py-2 text-xs font-medium border-b-2 transition ${
-                desktopRightTab === 'inspector'
-                  ? 'border-cyan-400 text-cyan-300 bg-slate-950/40'
-                  : 'border-transparent text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              {t('studio.s2.panel.inspector')}
-            </button>
-            <button
-              type="button"
-              onClick={() => setDesktopRightTab('mixer')}
-              className={`flex-1 py-2 text-xs font-medium border-b-2 transition ${
-                desktopRightTab === 'mixer'
-                  ? 'border-emerald-400 text-emerald-300 bg-slate-950/40'
-                  : 'border-transparent text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              {t('studio.s2.panel.mixer')}
-            </button>
+          <div className="flex border-b border-slate-800 bg-slate-900 shrink-0 overflow-x-auto">
+            {(
+              [
+                ['inspector', t('studio.s2.panel.inspector'), 'border-cyan-400 text-cyan-300'],
+                ['color', t('studio.color.title'), 'border-amber-400 text-amber-300'],
+                ['scopes', t('studio.scopes.title'), 'border-violet-400 text-violet-300'],
+                ['track', t('studio.tracking.panelTitle'), 'border-sky-400 text-sky-300'],
+                ['speed', t('studio.s3.panelTitle'), 'border-rose-400 text-rose-300'],
+                ['mixer', t('studio.s2.panel.mixer'), 'border-emerald-400 text-emerald-300'],
+              ] as const
+            ).map(([tabKey, label, activeCls]) => (
+              <button
+                key={tabKey}
+                type="button"
+                onClick={() => setDesktopRightTab(tabKey)}
+                className={`px-2.5 py-2 text-[11px] font-medium whitespace-nowrap border-b-2 transition ${
+                  desktopRightTab === tabKey
+                    ? `${activeCls} bg-slate-950/40`
+                    : 'border-transparent text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
-          <div className="flex-1 min-h-0 overflow-hidden">
-            {desktopRightTab === 'inspector'
-              ? inspectorContent
-              : renderSlot(audioMixerSlot, defaultMixer)}
+          <div className="flex-1 min-h-0 overflow-y-auto">
+            {desktopRightTab === 'inspector' && inspectorContent}
+            {desktopRightTab === 'color' && (
+              <ColorGradingPanel
+                lang={lang}
+                grade={selectedClip?.colorGrade ?? createDefaultColorGradeSpec()}
+                onChange={(nextGrade: ColorGradeSpec) => {
+                  if (!selectedClip || !selectedTrackId) return;
+                  store.applyPatch({
+                    op: 'clip_update',
+                    trackId: selectedTrackId,
+                    clipId: selectedClip.id,
+                    patch: { colorGrade: nextGrade },
+                  });
+                }}
+                onImportCubeLut={async (file) => {
+                  const content = await file.text();
+                  const res = await fetch('/api/studio/color/luts/import', {
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ filename: file.name, content, overwrite: true }),
+                  });
+                  if (res.ok) {
+                    const data = await res.json();
+                    return data.lut;
+                  }
+                }}
+                onSelectLut={(lut) => {
+                  if (!selectedClip || !selectedTrackId) return;
+                  const baseGrade = selectedClip.colorGrade ?? createDefaultColorGradeSpec();
+                  store.applyPatch({
+                    op: 'clip_update',
+                    trackId: selectedTrackId,
+                    clipId: selectedClip.id,
+                    patch: {
+                      colorGrade: {
+                        ...baseGrade,
+                        lut: {
+                          ...baseGrade.lut,
+                          enabled: Boolean(lut),
+                          lutId: lut?.id ?? null,
+                          filename: lut?.filename ?? null,
+                        },
+                      },
+                    },
+                  });
+                }}
+                onRequestColorMatch={async (payload) => {
+                  await fetch('/api/studio/color/match', {
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                  });
+                }}
+                className="h-full"
+              />
+            )}
+            {desktopRightTab === 'scopes' && (
+              <VideoScopesPanel
+                lang={lang}
+                sourceElement={viewportContainerRef.current?.querySelector('canvas') ?? null}
+                config={scopeConfig}
+                onConfigChange={setScopeConfig}
+                isMobileAdaptive={mobileAdaptive.isMobile}
+                className="h-full"
+              />
+            )}
+            {desktopRightTab === 'track' && (
+              <TrackingStabilizePanel
+                lang={lang}
+                assetId={selectedClip?.assetId ?? null}
+                onSeekToUs={(timeUs) => store.setPlayheadUs(Math.max(0, timeUs))}
+                onApplyStabilization={(res) => {
+                  if (!selectedClip || !selectedTrackId) return;
+                  store.applyPatch({
+                    op: 'clip_update',
+                    trackId: selectedTrackId,
+                    clipId: selectedClip.id,
+                    patch: {
+                      stabilize: {
+                        enabled: true,
+                        stabId: res.stabId,
+                        trfPath: res.trfPath,
+                      },
+                    },
+                  });
+                }}
+                onApplyMotionTrack={(res) => {
+                  if (!selectedClip || !selectedTrackId) return;
+                  store.applyPatch({
+                    op: 'clip_update',
+                    trackId: selectedTrackId,
+                    clipId: selectedClip.id,
+                    patch: {
+                      motionTrack: {
+                        trackId: res.trackId,
+                        mode: res.mode,
+                        keyframes: res.keyframes,
+                      },
+                    },
+                  });
+                }}
+                className="h-full"
+              />
+            )}
+            {desktopRightTab === 'speed' && (
+              <SpeedRestorationPanel
+                lang={lang}
+                sourcePath={
+                  typeof selectedClip?.metadata?.sourcePath === 'string'
+                    ? selectedClip.metadata.sourcePath
+                    : undefined
+                }
+                sourceDurationUs={selectedClip?.durationUs ?? 5_000_000}
+                value={
+                  (selectedClip?.restorationSpeed as SpeedRestorationConfig | undefined) ??
+                  createDefaultSpeedRestorationConfig()
+                }
+                onChange={(nextCfg) => {
+                  if (!selectedClip || !selectedTrackId) return;
+                  store.applyPatch({
+                    op: 'clip_update',
+                    trackId: selectedTrackId,
+                    clipId: selectedClip.id,
+                    patch: { restorationSpeed: nextCfg as unknown as Record<string, unknown> },
+                  });
+                }}
+                className="h-full"
+              />
+            )}
+            {desktopRightTab === 'mixer' && renderSlot(audioMixerSlot, defaultMixer)}
           </div>
         </section>
       </div>

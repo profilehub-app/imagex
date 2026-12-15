@@ -19,6 +19,13 @@ import {
   type MobileAdaptiveMode,
   type PreviewResolutionScale,
 } from '../services/performanceProfiles';
+import { ColorGradePass } from '../passes/colorGradePass';
+import type {
+  BeforeAfterWipeConfig,
+  ColorGradeSpec,
+  ParsedCubeLut,
+  ZebraOverlayConfig,
+} from '../types/colorGradingTypes';
 
 export type ColorMatrixStandard = 'bt709' | 'bt601';
 export type CompositorRendererMode = 'webgl2' | 'canvas2d';
@@ -234,6 +241,15 @@ export class WebGLCompositor {
   private ctx2d: CanvasRenderingContext2D | null = null;
   private scratchCanvas: HTMLCanvasElement | null = null;
   private scratchCtx: CanvasRenderingContext2D | null = null;
+  private colorGradePass: ColorGradePass | null = null;
+  private activeColorGrade: ColorGradeSpec | null = null;
+  private activeWipe: BeforeAfterWipeConfig | null = null;
+  private activeZebra: ZebraOverlayConfig | null = null;
+  private activeCubeLut: ParsedCubeLut | null = null;
+  private postFbo: WebGLFramebuffer | null = null;
+  private postTex: WebGLTexture | null = null;
+  private postFboW = 0;
+  private postFboH = 0;
 
   private program: WebGLProgram | null = null;
   private vao: WebGLVertexArrayObject | null = null;
@@ -701,7 +717,49 @@ export class WebGLCompositor {
     }
   }
 
+  private ensurePostFbo(gl: WebGL2RenderingContext, width: number, height: number): boolean {
+    if (width <= 0 || height <= 0) return false;
+    if (this.postFbo && this.postTex && this.postFboW === width && this.postFboH === height) {
+      return true;
+    }
+    if (this.postTex) gl.deleteTexture(this.postTex);
+    if (this.postFbo) gl.deleteFramebuffer(this.postFbo);
+
+    const tex = gl.createTexture();
+    const fbo = gl.createFramebuffer();
+    if (!tex || !fbo) return false;
+
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    if (!ok) {
+      gl.deleteTexture(tex);
+      gl.deleteFramebuffer(fbo);
+      return false;
+    }
+    this.postTex = tex;
+    this.postFbo = fbo;
+    this.postFboW = width;
+    this.postFboH = height;
+    return true;
+  }
+
   private renderWebGL2(gl: WebGL2RenderingContext, layers: CompositorLayer[]): void {
+    const useColorPass = Boolean(
+      this.colorGradePass &&
+        (this.activeColorGrade?.enabled || this.activeZebra?.enabled || this.activeWipe?.enabled) &&
+        this.ensurePostFbo(gl, this.canvas.width, this.canvas.height)
+    );
+    gl.bindFramebuffer(gl.FRAMEBUFFER, useColorPass ? this.postFbo : null);
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.clearColor(0, 0, 0, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
@@ -750,6 +808,12 @@ export class WebGLCompositor {
     }
 
     gl.bindVertexArray(null);
+
+    if (useColorPass && this.colorGradePass && this.postTex) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.disable(gl.BLEND);
+      this.colorGradePass.render(this.postTex, this.canvas.width, this.canvas.height);
+    }
   }
 
   private renderCanvas2D(ctx: CanvasRenderingContext2D, layers: CompositorLayer[]): void {
@@ -857,6 +921,47 @@ export class WebGLCompositor {
     return this.scratchCanvas;
   }
 
+  /** Sprint 3: Configure real-time WebGL2 Color Grading Pro pass (HSL/Wheels/Curves/LUT). */
+  public setColorGrade(grade: ColorGradeSpec | null): void {
+    this.activeColorGrade = grade;
+    if (!grade) return;
+    if (!this.colorGradePass && this.gl) {
+      this.colorGradePass = new ColorGradePass(this.gl);
+    }
+    this.colorGradePass?.updateGrade(grade);
+  }
+
+  /** Sprint 3: Upload a parsed `.cube` 3D LUT to the WebGL2 color grading pass. */
+  public uploadCubeLut(lut: ParsedCubeLut | null): void {
+    this.activeCubeLut = lut;
+    if (!this.colorGradePass && this.gl && lut) {
+      this.colorGradePass = new ColorGradePass(this.gl);
+    }
+    this.colorGradePass?.uploadCubeLut(lut);
+  }
+
+  /** Sprint 3: Configure Before/After Wipe (`B-14`) on the grading pass. */
+  public setBeforeAfterWipe(wipe: BeforeAfterWipeConfig): void {
+    this.activeWipe = wipe;
+    if (!this.colorGradePass && this.gl) {
+      this.colorGradePass = new ColorGradePass(this.gl);
+    }
+    this.colorGradePass?.setWipe(wipe);
+  }
+
+  /** Sprint 3: Configure Zebra overexposure overlay (`B-12`) on the grading pass. */
+  public setZebraOverlay(zebra: ZebraOverlayConfig): void {
+    this.activeZebra = zebra;
+    if (!this.colorGradePass && this.gl) {
+      this.colorGradePass = new ColorGradePass(this.gl);
+    }
+    this.colorGradePass?.setZebra(zebra);
+  }
+
+  public getColorGradePass(): ColorGradePass | null {
+    return this.colorGradePass;
+  }
+
   public releaseLayerTexture(layerId: string): void {
     const entry = this.textures.get(layerId);
     if (!entry) return;
@@ -877,6 +982,18 @@ export class WebGLCompositor {
     this.canvas.removeEventListener('webglcontextlost', this.handleContextLostBound, false);
     this.canvas.removeEventListener('webglcontextrestored', this.handleContextRestoredBound, false);
 
+    if (this.colorGradePass) {
+      this.colorGradePass.dispose();
+      this.colorGradePass = null;
+    }
+    if (this.gl) {
+      if (this.postTex) this.gl.deleteTexture(this.postTex);
+      if (this.postFbo) this.gl.deleteFramebuffer(this.postFbo);
+    }
+    this.postTex = null;
+    this.postFbo = null;
+    this.postFboW = 0;
+    this.postFboH = 0;
     if (this.gl) {
       for (const entry of this.textures.values()) {
         this.gl.deleteTexture(entry.texture);
