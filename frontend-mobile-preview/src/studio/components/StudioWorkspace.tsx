@@ -1773,15 +1773,9 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
             {desktopRightTab === 'color' && (
               <ColorGradingPanel
                 lang={lang}
-                grade={selectedClip?.colorGrade ?? createDefaultColorGradeSpec()}
+                grade={selectedClipInfo?.clip.colorGrade ?? createDefaultColorGradeSpec()}
                 onChange={(nextGrade: ColorGradeSpec) => {
-                  if (!selectedClip || !selectedTrackId) return;
-                  store.applyPatch({
-                    op: 'clip_update',
-                    trackId: selectedTrackId,
-                    clipId: selectedClip.id,
-                    patch: { colorGrade: nextGrade },
-                  });
+                  updateSelectedClip({ colorGrade: nextGrade });
                 }}
                 onImportCubeLut={async (file) => {
                   const content = await file.text();
@@ -1797,22 +1791,22 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                   }
                 }}
                 onSelectLut={(lut) => {
-                  if (!selectedClip || !selectedTrackId) return;
-                  const baseGrade = selectedClip.colorGrade ?? createDefaultColorGradeSpec();
-                  store.applyPatch({
-                    op: 'clip_update',
-                    trackId: selectedTrackId,
-                    clipId: selectedClip.id,
-                    patch: {
-                      colorGrade: {
-                        ...baseGrade,
-                        lut: {
-                          ...baseGrade.lut,
-                          enabled: Boolean(lut),
-                          lutId: lut?.id ?? null,
-                          filename: lut?.filename ?? null,
-                        },
-                      },
+                  if (!selectedClipInfo) return;
+                  const baseGrade =
+                    selectedClipInfo.clip.colorGrade ?? createDefaultColorGradeSpec();
+                  updateSelectedClip({
+                    colorGrade: {
+                      ...baseGrade,
+                      lut: lut
+                        ? {
+                            id: lut.id,
+                            name: lut.title || lut.filename,
+                            filename: lut.filename,
+                            intensity: baseGrade.lut?.intensity ?? 1.0,
+                            enabled: true,
+                            size: lut.size,
+                          }
+                        : null,
                     },
                   });
                 }}
@@ -1833,42 +1827,30 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                 sourceElement={viewportContainerRef.current?.querySelector('canvas') ?? null}
                 config={scopeConfig}
                 onConfigChange={setScopeConfig}
-                isMobileAdaptive={mobileAdaptive.isMobile}
+                isMobileAdaptive={mobileAdaptive.isMobileAdaptive}
                 className="h-full"
               />
             )}
             {desktopRightTab === 'track' && (
               <TrackingStabilizePanel
                 lang={lang}
-                assetId={selectedClip?.assetId ?? null}
+                assetId={selectedClipInfo?.clip.assetId ?? null}
                 onSeekToUs={(timeUs) => store.setPlayheadUs(Math.max(0, timeUs))}
                 onApplyStabilization={(res) => {
-                  if (!selectedClip || !selectedTrackId) return;
-                  store.applyPatch({
-                    op: 'clip_update',
-                    trackId: selectedTrackId,
-                    clipId: selectedClip.id,
-                    patch: {
-                      stabilize: {
-                        enabled: true,
-                        stabId: res.stabId,
-                        trfPath: res.trfPath,
-                      },
+                  updateSelectedClip({
+                    stabilize: {
+                      enabled: true,
+                      stabId: res.stabId,
+                      trfPath: res.trfPath,
                     },
                   });
                 }}
                 onApplyMotionTrack={(res) => {
-                  if (!selectedClip || !selectedTrackId) return;
-                  store.applyPatch({
-                    op: 'clip_update',
-                    trackId: selectedTrackId,
-                    clipId: selectedClip.id,
-                    patch: {
-                      motionTrack: {
-                        trackId: res.trackId,
-                        mode: res.mode,
-                        keyframes: res.keyframes,
-                      },
+                  updateSelectedClip({
+                    motionTrack: {
+                      trackId: res.trackId,
+                      mode: res.mode,
+                      keyframes: res.keyframes,
                     },
                   });
                 }}
@@ -1879,22 +1861,19 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
               <SpeedRestorationPanel
                 lang={lang}
                 sourcePath={
-                  typeof selectedClip?.metadata?.sourcePath === 'string'
-                    ? selectedClip.metadata.sourcePath
+                  typeof selectedClipInfo?.clip.metadata?.sourcePath === 'string'
+                    ? selectedClipInfo.clip.metadata.sourcePath
                     : undefined
                 }
-                sourceDurationUs={selectedClip?.durationUs ?? 5_000_000}
+                sourceDurationUs={selectedClipInfo?.clip.durationUs ?? 5_000_000}
                 value={
-                  (selectedClip?.restorationSpeed as SpeedRestorationConfig | undefined) ??
-                  createDefaultSpeedRestorationConfig()
+                  (selectedClipInfo?.clip.restorationSpeed as
+                    | SpeedRestorationConfig
+                    | undefined) ?? createDefaultSpeedRestorationConfig()
                 }
                 onChange={(nextCfg) => {
-                  if (!selectedClip || !selectedTrackId) return;
-                  store.applyPatch({
-                    op: 'clip_update',
-                    trackId: selectedTrackId,
-                    clipId: selectedClip.id,
-                    patch: { restorationSpeed: nextCfg as unknown as Record<string, unknown> },
+                  updateSelectedClip({
+                    restorationSpeed: nextCfg as unknown as Record<string, unknown>,
                   });
                 }}
                 className="h-full"
