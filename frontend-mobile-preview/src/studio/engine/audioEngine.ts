@@ -58,7 +58,7 @@ interface InternalTrackNodes {
   gainNode: GainNode;
   pannerNode: StereoPannerNode | null;
   analyserNode: AnalyserNode;
-  timeDomainBuf: Float32Array;
+  timeDomainBuf: Float32Array<ArrayBuffer>;
 }
 
 interface InternalClipSource {
@@ -88,8 +88,8 @@ export class StudioAudioEngine {
   private masterSplitter: ChannelSplitterNode | null = null;
   private leftAnalyser: AnalyserNode | null = null;
   private rightAnalyser: AnalyserNode | null = null;
-  private leftBuf: Float32Array = new Float32Array(1024);
-  private rightBuf: Float32Array = new Float32Array(1024);
+  private leftBuf: Float32Array<ArrayBuffer> = new Float32Array(1024);
+  private rightBuf: Float32Array<ArrayBuffer> = new Float32Array(1024);
 
   private readonly tracks = new Map<string, InternalTrackNodes>();
   private readonly clips = new Map<string, InternalClipSource>();
@@ -522,7 +522,7 @@ export class StudioAudioEngine {
   // Real-Time Metering (Track + Master Bus VU & -0.5 dBFS Clipping)
   // ==========================================================================
 
-  private sampleAnalyser(analyser: AnalyserNode, buffer: Float32Array): { peakDb: number; rmsDb: number } {
+  private sampleAnalyser(analyser: AnalyserNode, buffer: Float32Array<ArrayBuffer>): { peakDb: number; rmsDb: number } {
     analyser.getFloatTimeDomainData(buffer);
     let peak = 0;
     let sumSq = 0;

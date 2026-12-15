@@ -585,9 +585,9 @@ export function normalizeStudioAsset(raw: Record<string, unknown>): StudioMediaA
   const p540 = raw.proxy_540p_path ?? raw.proxy540pPath ?? existingProxies['540p'];
   const pStacked = raw.proxy_stacked_alpha_path ?? raw.proxyStackedAlphaPath;
   const proxies: StudioMediaAsset['proxies'] = {
-    '1080p': p1080 ? { status: 'ready', path: String(p1080) } : undefined,
-    '720p': p720 ? { status: 'ready', path: String(p720) } : undefined,
-    '540p': p540 ? { status: 'ready', path: String(p540) } : undefined,
+    '1080p': p1080 ? { tier: '1080p', ready: true, url: String(p1080) } : undefined,
+    '720p': p720 ? { tier: '720p', ready: true, url: String(p720) } : undefined,
+    '540p': p540 ? { tier: '540p', ready: true, url: String(p540) } : undefined,
   };
   const durationUs = Number(raw.duration_us ?? raw.durationUs ?? 0);
   return {

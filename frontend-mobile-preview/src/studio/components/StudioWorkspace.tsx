@@ -263,7 +263,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
   const [crashSnapshot, setCrashSnapshot] = useState<CrashSnapshotRecord | null>(null);
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'local' | 'server'>('idle');
   const [lastSavedAtMs, setLastSavedAtMs] = useState<number | null>(null);
-  const [previewProxyMode, setPreviewProxyMode] = useState<PreviewProxyMode>('auto');
+  const [previewProxyMode, setPreviewProxyMode] = useState<PreviewProxyMode>('720p');
   const [audioScrubEnabled, setAudioScrubEnabled] = useState<boolean>(true);
   const serverRevisionRef = useRef<number | null>(null);
   const existsOnServerRef = useRef<boolean>(false);
@@ -579,7 +579,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
   const handleAddAssetToTimeline = useCallback(
     (asset: StudioMediaAsset) => {
       const activeSeq = getActiveSequence(store.getState().spec);
-      const isAudio = asset.media_type === 'audio';
+      const isAudio = asset.mediaType === 'audio';
       const targetKind = isAudio ? 'audio' : 'video';
       const targetTrack =
         activeSeq.tracks.find((tr) => tr.kind === targetKind && !tr.locked) ??
@@ -588,7 +588,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
 
       const durationUs = Math.max(
         2 * US_PER_SEC,
-        Math.round((asset.duration_sec ?? 5) * US_PER_SEC),
+        Math.round((asset.durationSec ?? (asset.durationUs > 0 ? asset.durationUs / US_PER_SEC : 5)) * US_PER_SEC),
       );
       const newClip: StudioClipSpec = {
         id: generateStudioId('clip'),
@@ -716,6 +716,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
         solo: Boolean(tr.solo),
         peakDb: -96,
         rmsDb: -96,
+        clipping: false,
       })),
     [sequence.tracks],
   );
@@ -742,11 +743,11 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
       enableGlobalHotkeys={false}
       onPlaybackRateChange={(rate) => {
         if (rate === 0) {
-          store.shuttle('k');
+          store.handleShuttleKey('k');
         } else if (rate > 0) {
-          store.shuttle('l');
+          store.handleShuttleKey('l');
         } else {
-          store.shuttle('j');
+          store.handleShuttleKey('j');
         }
       }}
       onResolutionChange={(scale) => {

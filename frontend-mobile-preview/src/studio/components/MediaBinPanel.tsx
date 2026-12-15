@@ -402,11 +402,12 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
         },
       })
         .then((res) => {
-          if (res.asset) {
-            setAssets((prev) => [res.asset, ...prev.filter((a) => a.id !== res.asset.id)]);
-            const compat = isMandatoryProxyAsset(res.asset, browserCaps);
+          const uploadedAsset = res.asset;
+          if (uploadedAsset) {
+            setAssets((prev) => [uploadedAsset, ...prev.filter((a) => a.id !== uploadedAsset.id)]);
+            const compat = isMandatoryProxyAsset(uploadedAsset, browserCaps);
             if (compat.locked) {
-              setJitAsset({ asset: res.asset, reason: compat.reason });
+              setJitAsset({ asset: uploadedAsset, reason: compat.reason });
             }
           }
         })

@@ -88,12 +88,15 @@ export interface WebGLCompositorOptions {
   onStatusChange?: (status: CompositorStatusSnapshot) => void;
 }
 
-interface VideoWithRvfc extends HTMLVideoElement {
+type VideoWithRvfc = Omit<
+  HTMLVideoElement,
+  'requestVideoFrameCallback' | 'cancelVideoFrameCallback'
+> & {
   requestVideoFrameCallback?: (
     callback: (now: DOMHighResTimeStamp, metadata: { mediaTime: number; presentedFrames: number }) => void
   ) => number;
   cancelVideoFrameCallback?: (handle: number) => void;
-}
+};
 
 interface CachedTexture {
   texture: WebGLTexture;
