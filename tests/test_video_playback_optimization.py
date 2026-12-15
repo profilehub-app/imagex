@@ -1729,5 +1729,92 @@ class TestXHamsterDecipherAndIosHlsHardening(unittest.TestCase):
             self.assertIsNone(server._decipher_and_validate_xplayer_url("opaque_token_xyz", "hls-url"))
 
 
+    def test_hls_master_rewrite_promotes_720p_over_144p_and_marks_hls_child(self):
+        master_m3u8 = "\n".join([
+            "#EXTM3U",
+            '#EXT-X-STREAM-INF:BANDWIDTH=163733,RESOLUTION=256x144,CODECS="mp4a.40.2,avc1.4d4015"',
+            "variants/144p.m3u8",
+            '#EXT-X-STREAM-INF:BANDWIDTH=350000,RESOLUTION=426x240,CODECS="mp4a.40.2,avc1.4d4015"',
+            "variants/240p.m3u8",
+            '#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=854x480,CODECS="mp4a.40.2,avc1.4d4015"',
+            "variants/480p.m3u8",
+            '#EXT-X-STREAM-INF:BANDWIDTH=1800000,RESOLUTION=1280x720,CODECS="mp4a.40.2,avc1.4d4015"',
+            "variants/720p.m3u8",
+            '#EXT-X-STREAM-INF:BANDWIDTH=3500000,RESOLUTION=1920x1080,CODECS="mp4a.40.2,avc1.4d4015"',
+            "variants/1080p.m3u8",
+        ])
+        rewritten = rewrite_hls_playlist(
+            master_m3u8,
+            "https://cdn.example/hls/clip/master.m3u8",
+            referer="https://portal.example/videos/clip1",
+        )
+        lines = [l for l in rewritten.splitlines() if l.strip()]
+        # 720p must be promoted to the first #EXT-X-STREAM-INF slot for iOS Safari AVFoundation
+        self.assertEqual(lines[0], "#EXTM3U")
+        self.assertIn("RESOLUTION=1280x720", lines[1])
+        self.assertIn("720p.m3u8", lines[2])
+        self.assertIn("&hls_child=1", lines[2])
+        # All other variants remain present and also carry hls_child=1
+        for variant in ("144p.m3u8", "240p.m3u8", "480p.m3u8", "1080p.m3u8"):
+            self.assertIn(variant, rewritten)
+        uri_lines = [l for l in lines if l.startswith("/api/proxy-video-stream")]
+        self.assertEqual(len(uri_lines), 5)
+        self.assertTrue(all("&hls_child=1" in u for u in uri_lines))
+
+    def test_proxy_video_stream_hls_child_502_never_substitutes_master_playlist(self):
+        attempts = []
+        reresolve_called = []
+
+        class _Err502Resp:
+            status_code = 502
+            headers = {"content-type": "text/html"}
+            url = "https://cdn.example/hls/clip/144p.m3u8"
+
+            def __init__(self):
+                self.closed = False
+
+            async def aclose(self):
+                self.closed = True
+
+        class _MockClient:
+            def build_request(self, method, url, headers=None):
+                return httpx.Request(method, url, headers=headers or {})
+
+            async def send(self, req, stream=True):
+                attempts.append(str(req.url))
+                return _Err502Resp()
+
+        async def _fake_initials(*args, **kwargs):
+            reresolve_called.append(True)
+            return {"master_hls_url": "https://cdn.example/hls/clip/master.m3u8"}
+
+        class _FakeReq:
+            method = "GET"
+            headers = {"user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)"}
+
+        with (
+            mock.patch.object(server, "get_video_proxy_client", lambda: _MockClient()),
+            mock.patch.object(server, "_resolve_window_initials_stream_fast", _fake_initials),
+            mock.patch.object(server, "_resolve_embed_player_xhr_streams", _fake_initials),
+            mock.patch("src.server.server.asyncio.sleep", new=mock.AsyncMock()),
+        ):
+            with self.assertRaises(server.HTTPException) as ctx:
+                asyncio.run(
+                    server.proxy_video_stream(
+                        request=_FakeReq(),
+                        url="https://cdn.example/hls/clip/144p.m3u8",
+                        referer="https://portal.example/videos/clip1",
+                        hls_child=1,
+                    )
+                )
+        self.assertEqual(ctx.exception.status_code, 502)
+        # Initial attempt + 1 direct retry on the same child URL
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(attempts[0], "https://cdn.example/hls/clip/144p.m3u8")
+        self.assertEqual(attempts[1], "https://cdn.example/hls/clip/144p.m3u8")
+        # Must NEVER call master playlist re-resolution for a child playlist
+        self.assertEqual(reresolve_called, [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

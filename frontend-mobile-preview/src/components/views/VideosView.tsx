@@ -1,5 +1,5 @@
 import { useShallow } from 'zustand/react/shallow';
-import React, { useState, useRef, useMemo, useEffect } from 'react';
+import React, { useState, useRef, useMemo, useEffect, useCallback } from 'react';
 import {
   Film,
   Folder,
@@ -200,6 +200,123 @@ export const VideosView: React.FC = () => {
 
   const [sortBy, setSortBy] = useState<'date' | 'modified' | 'name' | 'size'>('date');
   const [activeMenuVideoId, setActiveMenuVideoId] = useState<string | null>(null);
+  const [activeMenuAnchor, setActiveMenuAnchor] = useState<{ top: number; bottom: number; left: number; right: number } | null>(null);
+  const [menuVisualOpen, setMenuVisualOpen] = useState<boolean>(false);
+  const activeMenuRef = useRef<HTMLDivElement | null>(null);
+  const menuCloseTimerRef = useRef<number | null>(null);
+  const menuOpenRafRef = useRef<number | null>(null);
+
+  const clearMenuAnimTimers = useCallback(() => {
+    if (menuCloseTimerRef.current !== null) {
+      window.clearTimeout(menuCloseTimerRef.current);
+      menuCloseTimerRef.current = null;
+    }
+    if (menuOpenRafRef.current !== null) {
+      window.cancelAnimationFrame(menuOpenRafRef.current);
+      menuOpenRafRef.current = null;
+    }
+  }, []);
+
+  const openVideoActionMenu = useCallback((videoId: string, rect: DOMRect) => {
+    clearMenuAnimTimers();
+    setActiveMenuAnchor({ top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right });
+    setActiveMenuVideoId(videoId);
+    setMenuVisualOpen(false);
+    // Double rAF guarantees initial offscreen/scaled frame paints before transitioning to open state
+    menuOpenRafRef.current = window.requestAnimationFrame(() => {
+      menuOpenRafRef.current = window.requestAnimationFrame(() => {
+        setMenuVisualOpen(true);
+        menuOpenRafRef.current = null;
+      });
+    });
+  }, [clearMenuAnimTimers]);
+
+  const closeVideoActionMenu = useCallback(() => {
+    clearMenuAnimTimers();
+    setMenuVisualOpen(false);
+    const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const isMobile = typeof window !== 'undefined' && window.innerWidth < 640;
+    const exitMs = reduced ? 0 : (isMobile ? 220 : 150);
+    if (exitMs === 0) {
+      setActiveMenuVideoId(null);
+      setActiveMenuAnchor(null);
+      return;
+    }
+    menuCloseTimerRef.current = window.setTimeout(() => {
+      setActiveMenuVideoId(null);
+      setActiveMenuAnchor(null);
+      menuCloseTimerRef.current = null;
+    }, exitMs);
+  }, [clearMenuAnimTimers]);
+
+  useEffect(() => {
+    return () => clearMenuAnimTimers();
+  }, [clearMenuAnimTimers]);
+
+  const copyTextReliably = useCallback(async (text: string): Promise<boolean> => {
+    if (!text) return false;
+    // 1. Modern Clipboard API (works on HTTPS / Tailscale / localhost when triggered inside user gesture)
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fall through to iOS Safari / non-HTTPS compatible textarea copy
+    }
+    // 2. iOS Safari & Android WebView compatible fallback (16px prevents iOS auto-zoom; readOnly + Selection range works on WebKit)
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.setAttribute('aria-hidden', 'true');
+      ta.style.position = 'fixed';
+      ta.style.top = '0';
+      ta.style.left = '-9999px';
+      ta.style.fontSize = '16px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus({ preventScroll: true });
+      const range = document.createRange();
+      range.selectNodeContents(ta);
+      const sel = window.getSelection();
+      if (sel) {
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      ta.setSelectionRange(0, text.length);
+      const copied = document.execCommand('copy');
+      if (sel) sel.removeAllRanges();
+      document.body.removeChild(ta);
+      return Boolean(copied);
+    } catch {
+      return false;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!activeMenuVideoId) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') closeVideoActionMenu();
+    };
+    const onResize = () => closeVideoActionMenu();
+    const onScroll = (ev: Event) => {
+      // Only auto-close desktop popover on external scroll; keep mobile bottom sheet & internal menu scrolling intact
+      if (typeof window !== 'undefined' && window.innerWidth < 640) return;
+      if (activeMenuRef.current && ev.target instanceof Node && activeMenuRef.current.contains(ev.target)) {
+        return;
+      }
+      closeVideoActionMenu();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onResize);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [activeMenuVideoId, closeVideoActionMenu]);
   const [activeFolderMenuName, setActiveFolderMenuName] = useState<string | null>(null);
   const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
   const setEntityOverride = useContentSafetyStore((s) => s.setEntityOverride);
@@ -1598,62 +1715,217 @@ export const VideosView: React.FC = () => {
 
                     {/* 3-dots Menu Button */}
                     <button
+                      type="button"
+                      aria-label={t.folderActions || (isEn ? "Video options" : "Opções do vídeo")}
+                      aria-expanded={activeMenuVideoId === video.id}
+                      aria-haspopup="menu"
                       onClick={(e) => {
                         e.stopPropagation();
-                        setActiveMenuVideoId(activeMenuVideoId === video.id ? null : video.id);
+                        if (activeMenuVideoId === video.id && menuVisualOpen) {
+                          closeVideoActionMenu();
+                        } else {
+                          openVideoActionMenu(video.id, e.currentTarget.getBoundingClientRect());
+                        }
                       }}
-                      className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400 hover:text-slate-200 transition-colors"
+                      className="p-2 sm:p-1.5 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center rounded-lg hover:bg-white/10 active:bg-white/15 text-slate-400 hover:text-slate-200 transition-colors"
                       title={t.folderActions || (isEn ? "Video options" : "Opções do vídeo")}
                     >
                       <MoreVertical size={15} />
                     </button>
                   </div>
 
-                {/* Dropdown Menu */}
-                {activeMenuVideoId === video.id && (
-                  <div
-                    className="absolute bottom-12 right-3 z-40 bg-slate-900 border border-border rounded-2xl shadow-2xl p-1.5 w-48 flex flex-col gap-0.5 animate-fade-in"
-                    onClick={e => e.stopPropagation()}
-                  >
+                {/* Adaptive Video Options Menu: Bottom Sheet on Mobile (iOS/Android), Floating Portal Popover on Desktop */}
+                {activeMenuVideoId === video.id && activeMenuAnchor && (() => {
+                  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+                  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+                  const isMobileViewport = vw < 640;
+                  const menuWidth = 240;
+                  const leftPos = Math.max(12, Math.min(vw - menuWidth - 12, activeMenuAnchor.right - menuWidth));
+                  const openUpward = activeMenuAnchor.top > vh * 0.52;
+                  const desktopMenuStyle: React.CSSProperties = openUpward
+                    ? { left: leftPos, bottom: Math.max(12, vh - activeMenuAnchor.top + 8) }
+                    : { left: leftPos, top: Math.max(12, Math.min(vh - 160, activeMenuAnchor.bottom + 8)) };
+
+                  let originalLink = video.sourceUrl || video.url || '';
+                  if (!originalLink && video.streamUrl) {
+                    let unwrapped = video.streamUrl;
+                    let guard = 0;
+                    while (unwrapped.includes('/api/proxy-video-stream') && unwrapped.includes('url=') && guard < 5) {
+                      guard++;
+                      const m = unwrapped.match(/[?&]url=([^&]+)/);
+                      if (m) unwrapped = decodeURIComponent(m[1]);
+                      else break;
+                    }
+                    originalLink = unwrapped;
+                  }
+                  const hasExternalSource = Boolean(video.sourceUrl && /^https?:\/\//i.test(video.sourceUrl));
+                  const itemBtnClass = "w-full px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 rounded-xl hover:bg-white/10 active:bg-white/15 text-left text-sm sm:text-xs text-slate-200 flex items-center gap-2.5 sm:gap-2 transition-colors cursor-pointer";
+
+                  const prefersReducedMotion = typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+                  const desktopOrigin = openUpward ? 'bottom right' : 'top right';
+                  const desktopClosedOffset = openUpward ? '6px' : '-6px';
+                  const panelMotionStyle: React.CSSProperties = isMobileViewport
+                    ? {
+                        transform: prefersReducedMotion
+                          ? 'translate3d(0, 0, 0)'
+                          : (menuVisualOpen ? 'translate3d(0, 0, 0)' : 'translate3d(0, 100%, 0)'),
+                        opacity: prefersReducedMotion ? (menuVisualOpen ? 1 : 0) : 1,
+                        transition: prefersReducedMotion
+                          ? 'opacity 120ms ease-out'
+                          : (menuVisualOpen
+                              ? 'transform 280ms cubic-bezier(0.32, 0.72, 0, 1)'
+                              : 'transform 220ms cubic-bezier(0.32, 0.72, 0, 1)'),
+                        willChange: 'transform',
+                      }
+                    : {
+                        ...desktopMenuStyle,
+                        transformOrigin: desktopOrigin,
+                        transform: prefersReducedMotion
+                          ? 'scale(1)'
+                          : (menuVisualOpen ? 'translate3d(0, 0, 0) scale(1)' : `translate3d(0, ${desktopClosedOffset}, 0) scale(0.94)`),
+                        opacity: menuVisualOpen ? 1 : 0,
+                        transition: prefersReducedMotion
+                          ? 'opacity 100ms ease-out'
+                          : (menuVisualOpen
+                              ? 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease-out'
+                              : 'transform 140ms cubic-bezier(0.4, 0, 1, 1), opacity 130ms ease-in'),
+                        willChange: 'transform, opacity',
+                      };
+
+                  return (
+                  <ModalPortal>
+                    <div
+                      style={{
+                        opacity: menuVisualOpen ? 1 : 0,
+                        transition: isMobileViewport
+                          ? (menuVisualOpen ? 'opacity 220ms ease-out' : 'opacity 180ms ease-in')
+                          : 'opacity 120ms ease-out',
+                      }}
+                      className={`fixed inset-0 z-[79] ${isMobileViewport ? 'bg-black/60 backdrop-blur-sm' : 'bg-transparent'} ${menuVisualOpen ? 'pointer-events-auto' : 'pointer-events-none'}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        closeVideoActionMenu();
+                      }}
+                    />
+                    <div
+                      ref={activeMenuRef}
+                      role="menu"
+                      style={panelMotionStyle}
+                      className={
+                        isMobileViewport
+                          ? "fixed inset-x-0 bottom-0 z-[80] bg-slate-900/98 backdrop-blur-2xl border-t border-white/15 rounded-t-3xl shadow-2xl px-3 pt-2.5 pb-[max(1rem,env(safe-area-inset-bottom,0px))] max-h-[80dvh] overflow-y-auto overscroll-contain flex flex-col gap-0.5"
+                          : "fixed z-[80] bg-slate-900/98 backdrop-blur-xl border border-white/15 rounded-2xl shadow-2xl p-1.5 w-60 max-h-[72vh] overflow-y-auto overscroll-contain flex flex-col gap-0.5"
+                      }
+                      onClick={e => e.stopPropagation()}
+                    >
+                      {isMobileViewport && (
+                        <div className="flex flex-col items-center pb-2 mb-1 border-b border-white/10">
+                          <div className="w-10 h-1 rounded-full bg-white/25 mb-2" />
+                          <div className="w-full flex items-center justify-between gap-2 px-1">
+                            <span className="text-xs font-semibold text-slate-200 truncate">{video.title}</span>
+                            <button
+                              type="button"
+                              onClick={closeVideoActionMenu}
+                              className="p-1.5 rounded-full hover:bg-white/10 text-slate-400 hover:text-white shrink-0"
+                              aria-label={isEn ? "Close menu" : "Fechar menu"}
+                            >
+                              <X size={16} />
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     <button
+                      type="button"
+                      role="menuitem"
                       onClick={() => {
                         setActivePlayingVideo(video);
-                        setActiveMenuVideoId(null);
+                        closeVideoActionMenu();
                       }}
-                      className="w-full px-3 py-1.5 rounded-xl hover:bg-white/10 text-left text-xs text-slate-200 flex items-center gap-2"
+                      className={itemBtnClass}
                     >
-                      <Play size={13} className="text-violet-400" />
+                      <Play size={14} className="text-violet-400 shrink-0" />
                       <span>{isEn ? "Full Player" : "Player Completo"}</span>
                     </button>
 
                     <button
+                      type="button"
+                      role="menuitem"
                       onClick={() => {
                         toggleInlinePlay(video.id);
-                        setActiveMenuVideoId(null);
+                        closeVideoActionMenu();
                       }}
-                      className="w-full px-3 py-1.5 rounded-xl hover:bg-white/10 text-left text-xs text-slate-200 flex items-center gap-2"
+                      className={itemBtnClass}
                     >
-                      <Play size={13} className="text-emerald-400" />
+                      <Play size={14} className="text-emerald-400 shrink-0" />
                       <span>{isEn ? "Play on Card" : "Reproduzir no Card"}</span>
                     </button>
 
                     <a
+                      role="menuitem"
                       href={video.streamUrl}
                       target="_blank"
                       rel="noreferrer"
-                      onClick={() => setActiveMenuVideoId(null)}
-                      className="w-full px-3 py-1.5 rounded-xl hover:bg-white/10 text-left text-xs text-slate-200 flex items-center gap-2"
+                      onClick={closeVideoActionMenu}
+                      className={itemBtnClass}
                     >
-                      <ExternalLink size={13} className="text-cyan-400" />
-                      <span>{isEn ? "Open in New Tab" : "Abrir em Nova Aba"}</span>
+                      <ExternalLink size={14} className="text-cyan-400 shrink-0" />
+                      <span>{isEn ? "Open Stream in New Tab" : "Abrir Stream em Nova Aba"}</span>
                     </a>
+
+                    {(originalLink || hasExternalSource) && <div className="h-px bg-white/10 my-1" />}
+
+                    {originalLink && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={async () => {
+                          const ok = await copyTextReliably(originalLink);
+                          closeVideoActionMenu();
+                          if (ok) {
+                            addNotification({
+                              type: 'success',
+                              title: isEn ? 'Original Link Copied' : 'Link Original Copiado',
+                              message: originalLink,
+                            });
+                          } else {
+                            addNotification({
+                              type: 'error',
+                              title: isEn ? 'Copy Blocked' : 'Cópia Bloqueada',
+                              message: isEn ? 'Could not copy link on this browser.' : 'Não foi possível copiar o link neste navegador.',
+                            });
+                          }
+                        }}
+                        className="w-full px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 rounded-xl hover:bg-white/10 active:bg-white/15 text-left text-sm sm:text-xs text-sky-300 flex items-center gap-2.5 sm:gap-2 transition-colors cursor-pointer"
+                        title={originalLink}
+                      >
+                        <Copy size={14} className="text-sky-400 shrink-0" />
+                        <span>{isEn ? "Copy Original Link" : "Copiar Link Original"}</span>
+                      </button>
+                    )}
+
+                    {hasExternalSource && (
+                      <a
+                        role="menuitem"
+                        href={video.sourceUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={closeVideoActionMenu}
+                        className="w-full px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 rounded-xl hover:bg-white/10 active:bg-white/15 text-left text-sm sm:text-xs text-emerald-300 flex items-center gap-2.5 sm:gap-2 transition-colors"
+                        title={video.sourceUrl}
+                      >
+                        <Link2 size={14} className="text-emerald-400 shrink-0" />
+                        <span>{isEn ? "Open Original Page" : "Abrir Página Original"}</span>
+                      </a>
+                    )}
+
+                    <div className="h-px bg-white/10 my-1" />
 
                     <ContentSafetyMenuItem
                       entityType="videos"
                       entityId={video.id}
                       safetyMeta={video.contentSafety}
                       variant="menu"
-                      onCompleted={() => setActiveMenuVideoId(null)}
+                      onCompleted={() => closeVideoActionMenu()}
                     />
 
                     {(() => {
@@ -1662,10 +1934,10 @@ export const VideosView: React.FC = () => {
                       return (
                         <button
                           onClick={() => {
-                            setActiveMenuVideoId(null);
+                            closeVideoActionMenu();
                             navigateToView('album-detail', matchedAlbum.id);
                           }}
-                          className="w-full px-3 py-1.5 rounded-xl hover:bg-white/10 text-left text-xs text-slate-200 flex items-center gap-2"
+                          className="w-full px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 rounded-xl hover:bg-white/10 active:bg-white/15 text-left text-sm sm:text-xs text-slate-200 flex items-center gap-2"
                           title={isEn ? `Go to matching Album: ${matchedAlbum.title}` : `Ir para o Álbum correspondente: ${matchedAlbum.title}`}
                         >
                           <FolderHeart size={13} className="text-pink-400" />
@@ -1677,9 +1949,9 @@ export const VideosView: React.FC = () => {
                     <button
                       onClick={() => {
                         setActiveFolderModal({ type: 'move', videoId: video.id });
-                        setActiveMenuVideoId(null);
+                        closeVideoActionMenu();
                       }}
-                      className="w-full px-3 py-1.5 rounded-xl hover:bg-white/10 text-left text-xs text-slate-200 flex items-center gap-2"
+                      className="w-full px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 rounded-xl hover:bg-white/10 active:bg-white/15 text-left text-sm sm:text-xs text-slate-200 flex items-center gap-2"
                     >
                       <FolderInput size={13} className="text-cyan-400" />
                       <span>{isEn ? "Move to Folder..." : "Mover para Pasta..."}</span>
@@ -1687,7 +1959,7 @@ export const VideosView: React.FC = () => {
 
                     <button
                       onClick={() => handleRenamePrompt(video)}
-                      className="w-full px-3 py-1.5 rounded-xl hover:bg-white/10 text-left text-xs text-slate-200 flex items-center gap-2"
+                      className="w-full px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 rounded-xl hover:bg-white/10 active:bg-white/15 text-left text-sm sm:text-xs text-slate-200 flex items-center gap-2"
                     >
                       <Edit2 size={13} className="text-amber-400" />
                       <span>{t.rename || (isEn ? "Rename" : "Renomear")}</span>
@@ -1697,10 +1969,10 @@ export const VideosView: React.FC = () => {
                       <button
                         type="button"
                         onClick={async () => {
-                          setActiveMenuVideoId(null);
+                          closeVideoActionMenu();
                           await handleRenewSingleStream(video.id);
                         }}
-                        className="w-full px-3 py-1.5 rounded-xl hover:bg-white/10 text-left text-xs text-violet-300 flex items-center gap-2 cursor-pointer"
+                        className="w-full px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 rounded-xl hover:bg-white/10 active:bg-white/15 text-left text-sm sm:text-xs text-violet-300 flex items-center gap-2 cursor-pointer"
                         title={t.renewStreamTooltip || (isEn ? "Renew stream link if expired" : "Renovar link do stream se estiver expirado")}
                       >
                         <RefreshCw size={13} className="text-violet-400" />
@@ -1712,13 +1984,13 @@ export const VideosView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => {
-                          setActiveMenuVideoId(null);
+                          closeVideoActionMenu();
                           const targetSource = video.sourceUrl || video.url || video.streamUrl;
                           if (targetSource) {
                             saveExtractedVideoToGallery(targetSource, video.title, video.folder, video.sourceUrl, undefined, false);
                           }
                         }}
-                        className="w-full px-3 py-1.5 rounded-xl hover:bg-white/10 text-left text-xs text-violet-300 flex items-center gap-2 cursor-pointer"
+                        className="w-full px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 rounded-xl hover:bg-white/10 active:bg-white/15 text-left text-sm sm:text-xs text-violet-300 flex items-center gap-2 cursor-pointer"
                         title={t.saveLocalDataTitle}
                       >
                         <HardDrive size={13} className="text-violet-400" />
@@ -1748,7 +2020,7 @@ export const VideosView: React.FC = () => {
                         <button
                           type="button"
                           onClick={async () => {
-                            setActiveMenuVideoId(null);
+                            closeVideoActionMenu();
                             try {
                               addNotification({
                                 type: 'info',
@@ -1787,7 +2059,7 @@ export const VideosView: React.FC = () => {
                               });
                             }
                           }}
-                          className="w-full px-3 py-1.5 rounded-xl hover:bg-white/10 text-left text-xs text-slate-200 flex items-center gap-2 cursor-pointer"
+                          className="w-full px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 rounded-xl hover:bg-white/10 active:bg-white/15 text-left text-sm sm:text-xs text-slate-200 flex items-center gap-2 cursor-pointer"
                         >
                           <Download size={13} className="text-brand-400" />
                           <span>{isEn ? 'Download File' : 'Baixar Arquivo'}</span>
@@ -1799,7 +2071,7 @@ export const VideosView: React.FC = () => {
                       <button
                         type="button"
                         onClick={async () => {
-                          setActiveMenuVideoId(null);
+                          closeVideoActionMenu();
                           try {
                             addNotification({
                               type: 'info',
@@ -1831,7 +2103,7 @@ export const VideosView: React.FC = () => {
                             });
                           }
                         }}
-                        className="w-full px-3 py-1.5 rounded-xl hover:bg-white/10 text-left text-xs text-purple-300 flex items-center gap-2 cursor-pointer"
+                        className="w-full px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 rounded-xl hover:bg-white/10 active:bg-white/15 text-left text-sm sm:text-xs text-purple-300 flex items-center gap-2 cursor-pointer"
                         title={t.backupToHf || (isEn ? "Backup to Hugging Face" : "Fazer Backup no Hugging Face")}
                       >
                         <Globe size={13} className="text-purple-400" />
@@ -1844,8 +2116,8 @@ export const VideosView: React.FC = () => {
                         href={video.cloudUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        onClick={() => setActiveMenuVideoId(null)}
-                        className="w-full px-3 py-1.5 rounded-xl hover:bg-white/10 text-left text-xs text-purple-300 flex items-center gap-2 cursor-pointer"
+                        onClick={() => closeVideoActionMenu()}
+                        className="w-full px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 rounded-xl hover:bg-white/10 active:bg-white/15 text-left text-sm sm:text-xs text-purple-300 flex items-center gap-2 cursor-pointer"
                         title={t.openInHf || (isEn ? "Open in Hugging Face Hub" : "Abrir no Hugging Face")}
                       >
                         <ExternalLink size={13} className="text-purple-400" />
@@ -1856,14 +2128,21 @@ export const VideosView: React.FC = () => {
                     <div className="h-px bg-border my-0.5" />
 
                     <button
-                      onClick={() => handleDeleteConfirm(video)}
-                      className="w-full px-3 py-1.5 rounded-xl hover:bg-rose-900/30 text-left text-xs text-rose-300 flex items-center gap-2"
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        closeVideoActionMenu();
+                        handleDeleteConfirm(video);
+                      }}
+                      className="w-full px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 rounded-xl hover:bg-rose-900/30 active:bg-rose-900/40 text-left text-sm sm:text-xs text-rose-300 flex items-center gap-2.5 sm:gap-2 transition-colors cursor-pointer"
                     >
-                      <Trash2 size={13} className="text-rose-400" />
+                      <Trash2 size={14} className="text-rose-400 shrink-0" />
                       <span>{isEn ? 'Delete from Disk' : 'Excluir do Disco'}</span>
                     </button>
-                  </div>
-                )}
+                    </div>
+                  </ModalPortal>
+                  );
+                })()}
               </div>
             </div>
             );

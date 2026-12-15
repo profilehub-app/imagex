@@ -497,6 +497,7 @@ def select_best_master_hls_url(info: Optional[dict], formats: List[dict]) -> Opt
 
 _HLS_CODECS_ATTR_RE = re.compile(r'CODECS\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)
 _HLS_URI_ATTR_RE = re.compile(r'URI\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)
+_HLS_RESOLUTION_ATTR_RE = re.compile(r'RESOLUTION\s*=\s*(\d+)x(\d+)', re.IGNORECASE)
 _HLS_INCOMPAT_VIDEO_CODEC_RE = re.compile(r'\b(?:av01|vp09|vp9|hev1|hvc1|dvh1|dvhe)(?:\.|$|,)', re.IGNORECASE)
 _HLS_AVC_VIDEO_CODEC_RE = re.compile(r'\b(?:avc1|avc3)(?:\.|$|,)', re.IGNORECASE)
 
@@ -538,35 +539,68 @@ def rewrite_hls_playlist(
     variants are kept only when EVERY variant is incompatible.
     """
     lines = text.splitlines()
+    is_master_playlist = any(l.strip().startswith("#EXT-X-STREAM-INF") for l in lines)
 
-    if filter_incompatible_codecs and any(l.strip().startswith("#EXT-X-STREAM-INF") for l in lines):
-        # Identify (#EXT-X-STREAM-INF line idx, variant URI line idx, classification)
-        variant_spans: List[Tuple[int, int, str]] = []
-        i = 0
-        while i < len(lines):
-            ls = lines[i].strip()
+    def _collect_variant_spans(src_lines: List[str]) -> List[Tuple[int, int, str, int]]:
+        spans: List[Tuple[int, int, str, int]] = []
+        idx_i = 0
+        while idx_i < len(src_lines):
+            ls = src_lines[idx_i].strip()
             if ls.startswith("#EXT-X-STREAM-INF"):
-                j = i + 1
-                while j < len(lines) and (not lines[j].strip() or lines[j].strip().startswith("#")):
-                    j += 1
-                if j < len(lines):
-                    cls = _classify_hls_stream_inf(ls, lines[j].strip())
-                    variant_spans.append((i, j, cls))
-                    i = j + 1
+                idx_j = idx_i + 1
+                while idx_j < len(src_lines) and (not src_lines[idx_j].strip() or src_lines[idx_j].strip().startswith("#")):
+                    idx_j += 1
+                if idx_j < len(src_lines):
+                    cls = _classify_hls_stream_inf(ls, src_lines[idx_j].strip())
+                    res_m = _HLS_RESOLUTION_ATTR_RE.search(ls)
+                    height_px = int(res_m.group(2)) if res_m else 0
+                    spans.append((idx_i, idx_j, cls, height_px))
+                    idx_i = idx_j + 1
                     continue
-            i += 1
+            idx_i += 1
+        return spans
 
-        has_safe_variant = any(cls in ("h264", "neutral") for _, _, cls in variant_spans)
+    if filter_incompatible_codecs and is_master_playlist:
+        variant_spans = _collect_variant_spans(lines)
+        has_safe_variant = any(cls in ("h264", "neutral") for _, _, cls, _ in variant_spans)
         if has_safe_variant:
             skip_indices: set[int] = set()
-            for start_i, end_i, cls in variant_spans:
+            for start_i, end_i, cls, _ in variant_spans:
                 if cls == "incompat":
                     for idx in range(start_i, end_i + 1):
                         skip_indices.add(idx)
             if skip_indices:
                 lines = [l for idx, l in enumerate(lines) if idx not in skip_indices]
 
+    # Apple AVFoundation (iOS Safari native HLS) always starts playback on the first
+    # #EXT-X-STREAM-INF variant. When a master playlist lists ultra-low renditions
+    # (< 480p, e.g. 144p/240p) first, promote the best standard HD/SD startup variant
+    # (preferring 720p, then 480p, then 1080p) to the first slot while preserving all variants.
+    if is_master_playlist:
+        surviving_spans = _collect_variant_spans(lines)
+        if len(surviving_spans) >= 2 and 0 < surviving_spans[0][3] < 480:
+            candidate_indices = [
+                k for k, (_, _, _, h_px) in enumerate(surviving_spans)
+                if 480 <= h_px <= 1080
+            ]
+            if candidate_indices:
+                best_k = min(
+                    candidate_indices,
+                    key=lambda k: (abs(surviving_spans[k][3] - 720), surviving_spans[k][3], k),
+                )
+                if best_k != 0:
+                    first_start = surviving_spans[0][0]
+                    best_start, best_end, _, _ = surviving_spans[best_k]
+                    promoted_chunk = lines[best_start:best_end + 1]
+                    lines = (
+                        lines[:first_start]
+                        + promoted_chunk
+                        + lines[first_start:best_start]
+                        + lines[best_end + 1:]
+                    )
+
     ref_suffix = f"&referer={urllib.parse.quote(referer, safe='')}" if referer else ""
+    child_suffix = "&hls_child=1" if is_master_playlist else ""
 
     def _to_proxy_uri(raw_uri: str) -> str:
         raw_clean = raw_uri.strip()
@@ -574,7 +608,7 @@ def rewrite_hls_playlist(
             return raw_clean
         abs_u = urllib.parse.urljoin(hls_base_url, raw_clean)
         q_u = urllib.parse.quote(abs_u, safe="")
-        return f"/api/proxy-video-stream?url={q_u}{ref_suffix}"
+        return f"/api/proxy-video-stream?url={q_u}{ref_suffix}{child_suffix}"
 
     rewritten: List[str] = []
     for l in lines:

@@ -1513,7 +1513,7 @@ def get_portal_fast_http_client() -> httpx.AsyncClient:
             max_keepalive_connections=20,
             keepalive_expiry=30.0,
         )
-        timeout = httpx.Timeout(5.0, connect=4.0)
+        timeout = httpx.Timeout(10.0, connect=6.0)
         _PORTAL_FAST_HTTP_CLIENT = httpx.AsyncClient(
             limits=limits,
             timeout=timeout,
@@ -3260,7 +3260,18 @@ async def _re_resolve_video_stream_impl(target_page: str, target_height: Optiona
                         None,
                     )
                 if not chosen_q:
-                    chosen_q = next((q for q in embed_qualities if q.get("raw_url")), None)
+                    raw_qs = [q for q in embed_qualities if q.get("raw_url")]
+                    std_qs = [
+                        q for q in raw_qs
+                        if isinstance(q.get("height"), (int, float)) and 480 <= int(q["height"]) <= 1080
+                    ]
+                    if std_qs:
+                        chosen_q = min(
+                            std_qs,
+                            key=lambda q: (abs(int(q["height"]) - 720), -int(q["height"])),
+                        )
+                    elif raw_qs:
+                        chosen_q = raw_qs[0]
                 if chosen_q and chosen_q.get("raw_url"):
                     fresh_url = str(chosen_q["raw_url"])
                     safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
@@ -3454,7 +3465,8 @@ async def proxy_video_stream(
     referer: Optional[str] = Query(None, description="Original source page referer"),
     download: bool = Query(False, description="Whether to trigger file download attachment"),
     filename: Optional[str] = Query(None, description="Custom download filename"),
-    height: Optional[int] = Query(None, description="Desired video height / quality resolution")
+    height: Optional[int] = Query(None, description="Desired video height / quality resolution"),
+    hls_child: Optional[int] = Query(None, description="Internal flag indicating an HLS child playlist or segment")
 ):
     """
     Reverse proxy for video streams supporting full HTTP Range 206 partial content,
@@ -3478,6 +3490,15 @@ async def proxy_video_stream(
         filename = None
     if not isinstance(height, int) or isinstance(height, bool):
         height = None
+    if not isinstance(hls_child, int) or isinstance(hls_child, bool):
+        hls_child = None
+
+    def _is_hls_segment_url(u: str) -> bool:
+        if not u:
+            return False
+        return urllib.parse.urlparse(u).path.lower().endswith(
+            (".ts", ".m4s", ".m4v", ".m4a", ".aac", ".cmfv", ".cmfa", ".key")
+        )
 
     # Unwrap nested proxy URLs if passed inadvertently (handles multiple encoding levels)
     unwrap_count = 0
@@ -3492,6 +3513,11 @@ async def proxy_video_stream(
         if "height" in q_params and not height:
             try:
                 height = int(q_params["height"][0])
+            except Exception:
+                pass
+        if "hls_child" in q_params and not hls_child:
+            try:
+                hls_child = int(q_params["hls_child"][0])
             except Exception:
                 pass
 
@@ -3652,6 +3678,8 @@ async def proxy_video_stream(
                 httpcore.ReadError,
             ) as net_err:
                 if attempt == max_connect_attempts - 1:
+                    if bool(hls_child) or _is_hls_segment_url(original_request_url) or _is_hls_segment_url(url):
+                        raise
                     target_page, target_height, _, _ = _extract_video_info_from_url_or_albums(url, referer)
                     if target_page:
                         logger.info(f"Stream connection failed ({type(net_err).__name__}). Attempting automatic re-resolution for {target_page}...")
@@ -3681,6 +3709,50 @@ async def proxy_video_stream(
             _upstream_final_url = ""
         final_path_low = urllib.parse.urlparse(_upstream_final_url).path.lower()
         is_placeholder_video = final_path_low.endswith("/na.mp4")
+        is_hls_child_request = (
+            bool(hls_child)
+            or _is_hls_segment_url(original_request_url)
+            or _is_hls_segment_url(url)
+        )
+        if (
+            is_html_response
+            or is_redirected_video
+            or is_placeholder_video
+            or upstream_resp.status_code in (401, 403, 404, 410, 470, 472, 500, 502, 503, 504)
+            or (400 <= upstream_resp.status_code < 500 and upstream_resp.status_code != 416)
+        ) and is_hls_child_request:
+            # HLS child variant playlists and segments MUST NEVER be replaced with a top-level
+            # master.m3u8 (which violates RFC 8216 and causes iOS Safari AVFoundation MEDIA_ERR_DECODE).
+            # Retry transient 5xx once on the exact same child URL; otherwise propagate the HTTP error
+            # cleanly so AVFoundation / HLS.js immediately fails over to another working variant.
+            child_status = upstream_resp.status_code
+            await upstream_resp.aclose()
+            retry_succeeded = False
+            if child_status in (500, 502, 503, 504):
+                await asyncio.sleep(0.25)
+                try:
+                    retry_req = client.build_request("GET", url, headers=upstream_headers)
+                    retry_resp = await client.send(retry_req, stream=True)
+                    retry_ct = retry_resp.headers.get("content-type", "").lower()
+                    if retry_resp.status_code in (200, 206) and "text/html" not in retry_ct:
+                        upstream_resp = retry_resp
+                        upstream_ct = retry_ct
+                        is_html_response = False
+                        is_redirected_video = False
+                        is_placeholder_video = False
+                        retry_succeeded = True
+                    else:
+                        child_status = retry_resp.status_code
+                        await retry_resp.aclose()
+                except Exception:
+                    pass
+            if not retry_succeeded:
+                if _owns_client:
+                    await client.aclose()
+                fail_status = child_status if child_status >= 400 else 502
+                logger.warning(f"HLS child resource failed with HTTP {fail_status}; returning error without master substitution.")
+                raise HTTPException(status_code=fail_status, detail="HLS child resource unavailable", headers=cors_headers)
+
         if (
             is_html_response
             or is_redirected_video
@@ -5346,9 +5418,9 @@ async def get_video_stream_qualities(
                             except Exception:
                                 _supports_bypass = False
                         if _supports_bypass:
-                            embed_fast = await embed_xhr_fn(target_page, raw_hdrs, timeout=5.0, bypass_cache=True)
+                            embed_fast = await embed_xhr_fn(target_page, raw_hdrs, timeout=9.0, bypass_cache=True)
                         else:
-                            embed_fast = await embed_xhr_fn(target_page, raw_hdrs, timeout=5.0)
+                            embed_fast = await embed_xhr_fn(target_page, raw_hdrs, timeout=9.0)
                         if isinstance(embed_fast, dict) and (embed_fast.get("master_hls_url") or embed_fast.get("qualities")):
                             safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
                             if embed_fast.get("master_hls_url"):
