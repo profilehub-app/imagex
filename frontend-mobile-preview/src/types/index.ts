@@ -12,6 +12,7 @@ export type ViewId =
   | 'gallery'
   | 'videos'
   | 'music-lab'
+  | 'studio'
   | 'shorts'
   | 'trash'
   | 'duplicates'

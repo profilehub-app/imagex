@@ -2,11 +2,21 @@ import {
   S1_STUDIO_TRANSLATIONS_EN_US,
   S1_STUDIO_TRANSLATIONS_PT_BR,
 } from './studio_fragments/s1_mediabin_codecs';
+import {
+  S2_STUDIO_TRANSLATIONS_EN_US as S2_TIMELINE_TRANSLATIONS_EN_US,
+  S2_STUDIO_TRANSLATIONS_PT_BR as S2_TIMELINE_TRANSLATIONS_PT_BR,
+} from './studio_fragments/s2_timeline_workspace';
+import {
+  S2_STUDIO_TRANSLATIONS_EN_US as S2_WEBGL_AUDIO_TRANSLATIONS_EN_US,
+  S2_STUDIO_TRANSLATIONS_PT_BR as S2_WEBGL_AUDIO_TRANSLATIONS_PT_BR,
+} from './studio_fragments/s2_webgl_audio';
 
 export type StudioLanguage = 'pt-BR' | 'en-US';
 
 export const STUDIO_TRANSLATIONS_PT_BR = {
   ...S1_STUDIO_TRANSLATIONS_PT_BR,
+  ...S2_TIMELINE_TRANSLATIONS_PT_BR,
+  ...S2_WEBGL_AUDIO_TRANSLATIONS_PT_BR,
 } as const;
 
 export const STUDIO_TRANSLATIONS_EN_US: Record<
@@ -14,6 +24,8 @@ export const STUDIO_TRANSLATIONS_EN_US: Record<
   string
 > = {
   ...S1_STUDIO_TRANSLATIONS_EN_US,
+  ...S2_TIMELINE_TRANSLATIONS_EN_US,
+  ...S2_WEBGL_AUDIO_TRANSLATIONS_EN_US,
 };
 
 export type StudioTranslationKey = keyof typeof STUDIO_TRANSLATIONS_PT_BR;

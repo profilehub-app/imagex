@@ -60,6 +60,9 @@ import { SettingsView } from './components/views/SettingsView';
 import { TimelinePreviewView } from './components/views/TimelinePreviewView';
 import { ProfileHubLibraryView } from './components/profile-hub/library/ProfileHubLibraryView';
 import { MusicLabView } from './components/music/MusicLabView';
+const LazyStudioWorkspace = React.lazy(() =>
+  import('./studio/components/StudioWorkspace').then(m => ({ default: m.StudioWorkspace }))
+);
 import { MusicAudioEngine } from './components/music/MusicAudioEngine';
 import { MusicPlayerBar } from './components/music/player/MusicPlayerBar';
 import { MusicConnectHost } from './components/music/player/MusicConnectHost';
@@ -320,7 +323,7 @@ const AppShell: React.FC<AppShellProps> = ({
 
       const validViews = [
         'home', 'extractor', 'profile-hub', 'multi-album', 'web-video-scraper', 'batch-queue', 'gallery',
-        'videos', 'music-lab', 'shorts', 'trash', 'duplicates', 'domain-patterns', 'job-history',
+        'videos', 'music-lab', 'studio', 'shorts', 'trash', 'duplicates', 'domain-patterns', 'job-history',
         'realtime-logs', 'performance-metrics', 'settings', 'timeline-preview',
         'timeline-history', 'timeline-playlists', 'timeline-favorites', 'timeline-liked'
       ];
@@ -450,6 +453,21 @@ const AppShell: React.FC<AppShellProps> = ({
         return <VideosView />;
       case 'music-lab':
         return <MusicLabView onOpenMobileMenu={() => setMobileMenuOpen(true)} />;
+      case 'studio':
+        return (
+          <React.Suspense
+            fallback={
+              <div className="flex h-full w-full items-center justify-center bg-slate-950 text-slate-300 text-xs">
+                IMAGEX Studio...
+              </div>
+            }
+          >
+            <LazyStudioWorkspace
+              lang={settings.language}
+              onBackToApp={() => navigateToView('home')}
+            />
+          </React.Suspense>
+        );
       case 'shorts':
         return <ShortsView />;
       case 'trash':
@@ -513,26 +531,26 @@ const AppShell: React.FC<AppShellProps> = ({
       {/* Main Layout Area */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden relative">
         {/* Top Header (Hidden in Shorts, Timeline Preview, and Music Hub; desktop-only for Profile Hub Library views) */}
-        {currentView !== 'shorts' && currentView !== 'timeline-preview' && currentView !== 'music-lab' && (
+        {currentView !== 'shorts' && currentView !== 'timeline-preview' && currentView !== 'music-lab' && currentView !== 'studio' && (
           <div className={isTimelineLibraryView ? 'hidden md:block shrink-0' : 'shrink-0'}>
             <TopHeader onOpenMobileMenu={() => setMobileMenuOpen(true)} />
           </div>
         )}
 
         {/* Multi-Tab Session Bar with Smooth Touch Scroll */}
-        {currentView !== 'shorts' && currentView !== 'profile-hub' && currentView !== 'timeline-preview' && currentView !== 'music-lab' && !isTimelineLibraryView && (
+        {currentView !== 'shorts' && currentView !== 'profile-hub' && currentView !== 'timeline-preview' && currentView !== 'music-lab' && currentView !== 'studio' && !isTimelineLibraryView && (
           <div className="shrink-0">
             <TopTabBar />
           </div>
         )}
 
-        {currentView !== 'shorts' && <BrowserSetupNotice />}
+        {currentView !== 'shorts' && currentView !== 'studio' && <BrowserSetupNotice />}
 
         {/* Active View Container with Unified Safe Viewport Scroll */}
         <main
           ref={mainContainerRef}
           className={`flex-1 relative ${
-            currentView === 'shorts' || currentView === 'music-lab'
+            currentView === 'shorts' || currentView === 'music-lab' || currentView === 'studio'
               ? 'overflow-hidden flex flex-col pb-0'
               : currentView === 'timeline-preview'
                 ? 'profile-hub-scroll timeline-scroll-surface flex flex-col overflow-y-auto overflow-x-clip touch-scroll timeline-safe-viewport lg:overflow-hidden lg:pb-0'
@@ -547,7 +565,7 @@ const AppShell: React.FC<AppShellProps> = ({
             <div
               key={`${currentView}-${activeTabId}`}
               className={`${getViewTransitionClass(settings.viewTransitionAnimation || 'fade', settings.disableAllAnimations)} ${getSpeedClass(settings.animationSpeed || 'normal')} ${getDistanceClass(settings.animationDistance || 'normal')} ${
-                currentView === 'shorts' || currentView === 'music-lab'
+                currentView === 'shorts' || currentView === 'music-lab' || currentView === 'studio'
                   ? 'h-full'
                   : currentView === 'timeline-preview'
                     ? 'flex-1 shrink-0 flex flex-col lg:h-full lg:min-h-0'
@@ -563,7 +581,7 @@ const AppShell: React.FC<AppShellProps> = ({
         </main>
 
         {/* Spotify-style Mini-Dock for background extractions (Hidden in Shorts to prevent overlay collision) */}
-        {currentView !== 'shorts' && <MiniTaskDock />}
+        {currentView !== 'shorts' && currentView !== 'studio' && <MiniTaskDock />}
       </div>
 
       {/* Global Modals & Drawers */}

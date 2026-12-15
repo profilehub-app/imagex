@@ -86,6 +86,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseM
         { id: 'timeline-preview', label: t.hubTimeline, icon: Activity, badge: null },
         { id: 'profile-hub', label: t.hubExplore, icon: UserRound, badge: null },
         { id: 'music-lab' as ViewId, label: t.music || 'Música', icon: Music, badge: null },
+        { id: 'studio' as ViewId, label: 'IMAGEX Studio', icon: Film, badge: 'NEW', badgeColor: 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30' },
         { id: 'timeline-history' as ViewId, label: t.hubHistory, icon: History, badge: libraryHistoryCount > 0 ? String(libraryHistoryCount) : null },
         { id: 'timeline-playlists' as ViewId, label: t.hubPlaylists, icon: ListVideo, badge: libraryPlaylistsCount > 0 ? String(libraryPlaylistsCount) : null },
         { id: 'timeline-favorites' as ViewId, label: t.hubFavorites, icon: Heart, badge: libraryFavoritesCount > 0 ? String(libraryFavoritesCount) : null },
