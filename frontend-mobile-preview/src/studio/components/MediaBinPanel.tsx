@@ -6,6 +6,7 @@ import {
   Copy,
   Film,
   Folder,
+  FolderOpen,
   FolderPlus,
   Grid,
   Image as ImageIcon,
@@ -213,6 +214,31 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
   const [targetProxyTier, setTargetProxyTier] = useState<ProxyTier>('720p');
   const [previewMode, setPreviewMode] = useState<PreviewProxyMode>(activePreviewProxyMode);
   const [showProxyControls, setShowProxyControls] = useState<boolean>(!compact);
+  const [showGalleryPicker, setShowGalleryPicker] = useState(false);
+  const [galleryItems, setGalleryItems] = useState<
+    Array<{ rel_path: string; filename: string; album: string; media_type: string; size_bytes: number }>
+  >([]);
+  const [galleryLoading, setGalleryLoading] = useState(false);
+  const [galleryQuery, setGalleryQuery] = useState('');
+  const [importingGalleryPath, setImportingGalleryPath] = useState<string | null>(null);
+
+  const loadGalleryItems = useCallback(async (queryText = '') => {
+    setGalleryLoading(true);
+    try {
+      const qs = new URLSearchParams({ limit: '80' });
+      if (queryText.trim()) qs.set('q', queryText.trim());
+      const res = await fetch(`/api/studio/media/gallery-items?${qs.toString()}`, {
+        credentials: 'include',
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setGalleryItems(Array.isArray(data.items) ? data.items : []);
+      }
+    } finally {
+      setGalleryLoading(false);
+    }
+  }, []);
+
   const [generatingAssetIds, setGeneratingAssetIds] = useState<Set<string>>(new Set());
   const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
   const [proxyNotice, setProxyNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
@@ -588,6 +614,26 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
     [t, targetProxyTier],
   );
 
+  const handleImportFromGallery = useCallback(
+    async (relPath: string) => {
+      setImportingGalleryPath(relPath);
+      try {
+        const res = await fetch('/api/studio/media/import-gallery', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rel_path: relPath, project_id: projectId }),
+        });
+        if (res.ok) {
+          await fetchAssets();
+        }
+      } finally {
+        setImportingGalleryPath(null);
+      }
+    },
+    [fetchAssets, projectId],
+  );
+
   const handlePreviewModeChange = useCallback(
     (mode: PreviewProxyMode) => {
       setPreviewMode(mode);
@@ -618,7 +664,19 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {compact && (
+          <button
+            type="button"
+            onClick={() => {
+              setShowGalleryPicker(true);
+              void loadGalleryItems(galleryQuery);
+            }}
+            className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25 transition"
+          >
+            <FolderOpen className="h-3.5 w-3.5" />
+            <span>{lang === 'pt-BR' ? 'Galeria IMAGEX' : 'IMAGEX Gallery'}</span>
+          </button>
+
+                    {compact && (
             <button
               type="button"
               onClick={() => setShowProxyControls((v) => !v)}
@@ -714,8 +772,8 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
             : 'border-border bg-surface/60 hover:border-slate-600'
         }`}
       >
-        <div className="flex flex-col items-center justify-between gap-3 sm:flex-row">
-          <div className="flex items-center gap-3">
+        <div className={compact ? 'flex flex-col items-center gap-2.5 text-center' : 'flex flex-col items-center justify-between gap-3 sm:flex-row'}>
+          <div className={compact ? 'flex flex-col items-center gap-1.5' : 'flex items-center gap-3'}>
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-500/15 text-brand-400">
               <UploadCloud className="h-5 w-5" />
             </div>
@@ -1534,6 +1592,83 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
           )}
         </div>
       </div>
+      {showGalleryPicker && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3">
+          <div className="w-full max-w-xl max-h-[82dvh] flex flex-col rounded-2xl border border-slate-700 bg-slate-950 text-slate-100 shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-800 bg-slate-900">
+              <div className="flex items-center gap-2">
+                <FolderOpen className="h-4 w-4 text-cyan-400" />
+                <h3 className="text-sm font-semibold">
+                  {lang === 'pt-BR' ? 'Importar da Galeria IMAGEX (somente leitura)' : 'Import from IMAGEX Gallery (read-only)'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowGalleryPicker(false)}
+                className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-3 border-b border-slate-800 flex items-center gap-2">
+              <input
+                type="text"
+                value={galleryQuery}
+                onChange={(e) => setGalleryQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void loadGalleryItems(galleryQuery);
+                }}
+                placeholder={lang === 'pt-BR' ? 'Buscar fotos ou vídeos na galeria...' : 'Search gallery photos or videos...'}
+                className="flex-1 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100 outline-none focus:border-cyan-500"
+              />
+              <button
+                type="button"
+                onClick={() => void loadGalleryItems(galleryQuery)}
+                className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold"
+              >
+                {lang === 'pt-BR' ? 'Buscar' : 'Search'}
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
+              {galleryLoading ? (
+                <div className="py-10 text-center text-xs text-slate-400">
+                  {lang === 'pt-BR' ? 'Carregando galeria IMAGEX...' : 'Loading IMAGEX gallery...'}
+                </div>
+              ) : galleryItems.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-400">
+                  {lang === 'pt-BR'
+                    ? 'Nenhum arquivo encontrado em data/albums/.'
+                    : 'No media files found in data/albums/.'}
+                </div>
+              ) : (
+                galleryItems.map((item) => (
+                  <div
+                    key={item.rel_path}
+                    className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-800 bg-slate-900/70"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-slate-100 truncate">{item.filename}</div>
+                      <div className="text-[10px] text-slate-400 truncate">
+                        {item.album} · {item.media_type} · {(item.size_bytes / (1024 * 1024)).toFixed(2)} MB
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={importingGalleryPath === item.rel_path}
+                      onClick={() => void handleImportFromGallery(item.rel_path)}
+                      className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-[11px] font-semibold shrink-0"
+                    >
+                      {importingGalleryPath === item.rel_path
+                        ? (lang === 'pt-BR' ? 'Importando...' : 'Importing...')
+                        : (lang === 'pt-BR' ? 'Importar' : 'Import')}
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 };

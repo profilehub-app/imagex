@@ -1162,7 +1162,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
   const bannersBlock = (
     <div className="flex flex-col">
       {crashSnapshot && (
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-indigo-950/80 border-b border-indigo-500/40 text-xs text-indigo-100">
+        <div className="flex items-center justify-between gap-2 px-2.5 py-1 bg-indigo-950/90 border-b border-indigo-500/40 text-[11px] text-indigo-100 shrink-0">
           <span>
             <strong>{t('studio.s2.banner.crashRecoveryTitle')}:</strong>{' '}
             {t('studio.s2.banner.crashRecoveryBody', {
@@ -1528,7 +1528,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
         {/* Mobile Viewport Stage */}
         <div
           className={`transition-all duration-200 shrink-0 ${
-            mobileDrawerExpanded ? 'h-[22dvh]' : 'h-[34dvh]'
+            mobileDrawerExpanded ? 'h-[24dvh]' : 'h-[42dvh]'
           }`}
         >
           {renderSlot(viewportSlot, defaultViewport)}
@@ -1570,7 +1570,88 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
                 className="h-full"
               />
             )}
-            {mobileTab === 'inspector' && inspectorContent}
+            {mobileTab === 'inspector' && (
+              <div className="flex flex-col h-full min-h-0">
+                <div className="flex items-center gap-1 px-2 py-1.5 border-b border-slate-800 bg-slate-950/80 overflow-x-auto shrink-0">
+                  {(
+                    [
+                      ['inspector', Sliders, t('studio.s2.panel.inspector')],
+                      ['color', Palette, t('studio.color.title')],
+                      ['scopes', Activity, t('studio.scopes.title')],
+                      ['track', Crosshair, t('studio.tracking.panelTitle')],
+                      ['speed', Gauge, t('studio.s3.panelTitle')],
+                    ] as const
+                  ).map(([tabKey, Icon, label]) => (
+                    <button
+                      key={tabKey}
+                      type="button"
+                      onClick={() => setDesktopRightTab(tabKey)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 transition ${
+                        desktopRightTab === tabKey
+                          ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/40'
+                          : 'bg-slate-900 text-slate-400 border border-slate-800'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="flex-1 min-h-0 overflow-y-auto">
+                  {(desktopRightTab === 'inspector' || desktopRightTab === 'mixer') && inspectorContent}
+                  {desktopRightTab === 'color' && (
+                    <ColorGradingPanel
+                      lang={lang}
+                      grade={selectedClipInfo?.clip.colorGrade ?? createDefaultColorGradeSpec()}
+                      onChange={(nextGrade: ColorGradeSpec) => updateSelectedClip({ colorGrade: nextGrade })}
+                      className="h-full"
+                    />
+                  )}
+                  {desktopRightTab === 'scopes' && (
+                    <VideoScopesPanel
+                      lang={lang}
+                      sourceElement={viewportContainerRef.current?.querySelector('canvas') ?? null}
+                      config={scopeConfig}
+                      onConfigChange={setScopeConfig}
+                      isMobileAdaptive={true}
+                      className="h-full"
+                    />
+                  )}
+                  {desktopRightTab === 'track' && (
+                    <TrackingStabilizePanel
+                      lang={lang}
+                      assetId={selectedClipInfo?.clip.assetId ?? null}
+                      onSeekToUs={(timeUs) => store.setPlayheadUs(Math.max(0, timeUs))}
+                      onApplyStabilization={(res) =>
+                        updateSelectedClip({
+                          stabilize: { enabled: true, stabId: res.stabId, trfPath: res.trfPath },
+                        })
+                      }
+                      onApplyMotionTrack={(res) =>
+                        updateSelectedClip({
+                          motionTrack: { trackId: res.trackId, mode: res.mode, keyframes: res.keyframes },
+                        })
+                      }
+                      className="h-full"
+                    />
+                  )}
+                  {desktopRightTab === 'speed' && (
+                    <SpeedRestorationPanel
+                      lang={lang}
+                      sourceDurationUs={selectedClipInfo?.clip.durationUs ?? 5_000_000}
+                      value={
+                        (selectedClipInfo?.clip.restorationSpeed as SpeedRestorationConfig | undefined) ??
+                        createDefaultSpeedRestorationConfig()
+                      }
+                      onChange={(nextCfg) =>
+                        updateSelectedClip({ restorationSpeed: nextCfg as unknown as Record<string, unknown> })
+                      }
+                      className="h-full"
+                    />
+                  )}
+                </div>
+              </div>
+            )}
             {mobileTab === 'mixer' && renderSlot(audioMixerSlot, defaultMixer)}
             {mobileTab === 'more' && (
               <div className="p-4 grid grid-cols-1 gap-2.5 text-xs">

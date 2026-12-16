@@ -277,6 +277,17 @@ class UploadSessionManager:
 
         conn = self._connect()
         try:
+            if project_id:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO studio_projects (
+                        id, title, width, height, fps_num, fps_den, aspect_ratio,
+                        duration_us, safe_mode_tag, thumbnail_path, project_json,
+                        revision, created_at, updated_at, deleted_at
+                    ) VALUES (?, ?, 1920, 1080, 30, 1, '16:9', 0, 'standard', NULL, '{}', 1, ?, ?, NULL);
+                    """,
+                    (project_id, project_id, created_iso, created_iso),
+                )
             conn.execute(
                 f"""
                 INSERT INTO studio_upload_sessions ({_UPLOAD_SESSION_COLUMNS})

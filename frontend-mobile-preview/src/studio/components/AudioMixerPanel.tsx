@@ -187,7 +187,7 @@ export const AudioMixerPanel: React.FC<AudioMixerPanelProps> = ({
 
   return (
     <section
-      className={`flex flex-col rounded-2xl border border-zinc-800 bg-zinc-950/95 text-zinc-100 shadow-xl overflow-hidden ${className}`}
+      className={`flex flex-col bg-zinc-950/95 text-zinc-100 overflow-x-hidden ${className}`}
       aria-label={tS2Studio(lang, 'studio.mixer.title')}
     >
       {/* Header */}
@@ -226,7 +226,8 @@ export const AudioMixerPanel: React.FC<AudioMixerPanelProps> = ({
             }`}
           >
             {scrubEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-            {tS2Studio(lang, 'studio.mixer.scrubToggle')}
+            {tS2Studio(lang, 'studio.mixer.scrubToggle').replace(/\s*\(Shift\+S\)\s*/i, '')}
+            <span className="hidden md:inline text-[10px] opacity-75">(Shift+S)</span>
           </button>
 
           {master.isClipping && (
@@ -243,7 +244,7 @@ export const AudioMixerPanel: React.FC<AudioMixerPanelProps> = ({
       </div>
 
       {/* Strips + Master Bus Layout */}
-      <div className="flex flex-col lg:flex-row divide-y lg:divide-y-0 lg:divide-x divide-zinc-800">
+      <div className="flex flex-col divide-y divide-zinc-800">
         {/* Track Channel Strips */}
         <div className="flex flex-1 gap-3 overflow-x-auto p-3.5">
           {tracks.length === 0 ? (
@@ -360,7 +361,7 @@ export const AudioMixerPanel: React.FC<AudioMixerPanelProps> = ({
         </div>
 
         {/* Master Bus VU Meter */}
-        <div className="flex w-full lg:w-64 shrink-0 flex-col justify-between bg-zinc-900/90 p-3.5">
+        <div className="flex w-full shrink-0 flex-col justify-between bg-zinc-900/90 p-3.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-bold uppercase tracking-wider text-sky-300">
               {tS2Studio(lang, 'studio.mixer.masterBus')}

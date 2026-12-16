@@ -17,6 +17,8 @@ Implements Master Plan v12.0 WS2 (F17a, RT-01..RT-04, RT-08, RT-11):
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from collections.abc import Iterator
 from pathlib import Path
 import re
@@ -577,3 +579,130 @@ async def uploads_abort(session_id: str, request: Request) -> dict[str, Any]:
             status_code=exc.status_code,
             detail={"errorCode": exc.error_code, "message": str(exc)},
         ) from exc
+
+
+# ---------------------------------------------------------------------------
+# Read-Only IMAGEX Gallery Import Bridge (data/albums/ is strictly read-only)
+# ---------------------------------------------------------------------------
+
+_GALLERY_VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}
+_GALLERY_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".avif", ".gif"}
+_GALLERY_AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}
+
+
+class GalleryImportRequest(BaseModel):
+    rel_path: str = Field(..., min_length=1, max_length=1024)
+    project_id: str | None = Field(default=None, max_length=128)
+    folder_id: str | None = Field(default=None, max_length=128)
+
+
+@media_bin_router.get("/media/gallery-items")
+async def list_imagex_gallery_items(
+    request: Request,
+    q: str | None = Query(default=None),
+    media_type: str | None = Query(default=None),
+    limit: int = Query(default=60, ge=1, le=200),
+) -> dict[str, Any]:
+    """Read-only browse of existing IMAGEX Gallery media under data/albums/."""
+    repo = _repo_from_request(request)
+    albums_root = (repo.base_dir / "data" / "albums").resolve()
+    if not albums_root.exists() or not albums_root.is_dir():
+        return {"items": [], "total": 0}
+
+    q_norm = (q or "").strip().lower()
+    mt_norm = (media_type or "").strip().lower()
+    items: list[dict[str, Any]] = []
+
+    for fpath in sorted(albums_root.rglob("*")):
+        if not fpath.is_file():
+            continue
+        ext = fpath.suffix.lower()
+        if ext in _GALLERY_VIDEO_EXTS:
+            kind = "video"
+        elif ext in _GALLERY_IMAGE_EXTS:
+            kind = "image"
+        elif ext in _GALLERY_AUDIO_EXTS:
+            kind = "audio"
+        else:
+            continue
+
+        if mt_norm and mt_norm != "all" and kind != mt_norm:
+            continue
+
+        rel = fpath.relative_to(albums_root).as_posix()
+        if q_norm and q_norm not in fpath.name.lower() and q_norm not in rel.lower():
+            continue
+
+        album_name = rel.split("/", 1)[0] if "/" in rel else "Biblioteca"
+        try:
+            size_bytes = fpath.stat().st_size
+        except OSError:
+            size_bytes = 0
+
+        items.append(
+            {
+                "rel_path": rel,
+                "filename": fpath.name,
+                "album": album_name,
+                "media_type": kind,
+                "size_bytes": size_bytes,
+            }
+        )
+        if len(items) >= limit:
+            break
+
+    return {"items": items, "total": len(items)}
+
+
+@media_bin_router.post("/media/import-gallery", status_code=201)
+async def import_from_imagex_gallery(
+    payload: GalleryImportRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Registers an existing IMAGEX Gallery file into Studio Media Bin (read-only on data/albums/)."""
+    repo = _repo_from_request(request)
+    albums_root = (repo.base_dir / "data" / "albums").resolve()
+    candidate = (albums_root / payload.rel_path).resolve()
+    try:
+        candidate.relative_to(albums_root)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid gallery relative path") from exc
+
+    if not candidate.is_file():
+        raise HTTPException(status_code=404, detail="Gallery media file not found")
+
+    if payload.project_id:
+        from src.server.studio.studio_db import init_studio_db
+        init_studio_db(repo.db_path)
+        conn = repo._connect()
+        try:
+            now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO studio_projects (
+                    id, title, width, height, fps_num, fps_den, aspect_ratio,
+                    duration_us, safe_mode_tag, thumbnail_path, project_json,
+                    revision, created_at, updated_at, deleted_at
+                ) VALUES (?, ?, 1920, 1080, 30, 1, '16:9', 0, 'standard', NULL, '{}', 1, ?, ?, NULL);
+                """,
+                (payload.project_id, payload.project_id, now_iso, now_iso),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    ext = candidate.suffix.lower()
+    if ext in _GALLERY_VIDEO_EXTS:
+        src_kind = "imagex_video"
+    elif ext in _GALLERY_AUDIO_EXTS:
+        src_kind = "imagex_music"
+    else:
+        src_kind = "imagex_photo"
+    asset = repo.import_local_asset(
+        payload.project_id,
+        candidate,
+        source_kind=src_kind,
+        source_ref=payload.rel_path,
+        folder_id=payload.folder_id,
+    )
+    return {"asset": asset}

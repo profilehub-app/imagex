@@ -370,3 +370,100 @@ def test_ffmpeg_compiler_multi_clip_partial_lut_and_speed_ramp_pts_reset(tmp_pat
     )
     assert res.output_path.is_file()
     assert res.output_size_bytes > 1000
+
+
+def test_upload_auto_registers_unregistered_project_id_regression(tmp_path: Path, monkeypatch):
+    import shutil
+    monkeypatch.setattr(shutil, "disk_usage", lambda _p: shutil._ntuple_diskusage(100 * 1024**3, 10 * 1024**3, 90 * 1024**3))
+    from src.server.studio.studio_db import get_studio_db_path, init_studio_db
+    init_studio_db(get_studio_db_path(tmp_path))
+    """Regression: uploading to a client-side project_id not yet in studio_projects must not 500 (FK)."""
+    import base64
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from src.server.studio.routes.media_bin_routes import media_bin_router
+
+    app = FastAPI()
+    app.state.studio_base_dir = tmp_path
+    app.include_router(media_bin_router, prefix="/api/studio")
+    client = TestClient(app)
+
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+    )
+    init_res = client.post(
+        "/api/studio/uploads/init",
+        json={
+            "project_id": "studio-unregistered-demo-id",
+            "filename": "frame_test.png",
+            "total_bytes": len(png_bytes),
+            "mime_type": "image/png",
+            "chunk_size": 1024 * 1024,
+        },
+    )
+    assert init_res.status_code == 201, init_res.text
+    session_id = init_res.json()["session_id"]
+
+    chunk_res = client.put(
+        f"/api/studio/uploads/{session_id}/chunk",
+        params={"chunk_index": 0},
+        content=png_bytes,
+    )
+    assert chunk_res.status_code == 200, chunk_res.text
+
+    comp_res = client.post(
+        f"/api/studio/uploads/{session_id}/complete",
+        json={"auto_ingest": True},
+    )
+    assert comp_res.status_code == 200, comp_res.text
+    payload = comp_res.json()
+    assert payload.get("asset") is not None
+    assert payload["asset"]["id"].startswith("ast_")
+
+
+def test_gallery_bridge_readonly_browse_import_and_traversal_block(tmp_path: Path):
+    """Regression: IMAGEX Gallery read-only bridge lists data/albums, blocks traversal, and imports cleanly."""
+    import base64
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from src.server.studio.routes.media_bin_routes import media_bin_router
+
+    albums_dir = tmp_path / "data" / "albums" / "Vacation2026"
+    albums_dir.mkdir(parents=True, exist_ok=True)
+    sample_png = albums_dir / "beach.png"
+    sample_png.write_bytes(
+        base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+        )
+    )
+
+    app = FastAPI()
+    app.state.studio_base_dir = tmp_path
+    app.include_router(media_bin_router, prefix="/api/studio")
+    client = TestClient(app)
+
+    list_res = client.get("/api/studio/media/gallery-items", params={"q": "beach"})
+    assert list_res.status_code == 200, list_res.text
+    items = list_res.json()["items"]
+    assert len(items) == 1
+    assert items[0]["filename"] == "beach.png"
+    assert items[0]["album"] == "Vacation2026"
+
+    # Path traversal must be rejected
+    bad_res = client.post(
+        "/api/studio/media/import-gallery",
+        json={"project_id": "studio-gallery-test", "rel_path": "../../etc/passwd"},
+    )
+    assert bad_res.status_code in (400, 403, 404)
+
+    # Valid read-only import succeeds
+    imp_res = client.post(
+        "/api/studio/media/import-gallery",
+        json={"project_id": "studio-gallery-test", "rel_path": items[0]["rel_path"]},
+    )
+    assert imp_res.status_code == 201, imp_res.text
+    asset = imp_res.json()["asset"]
+    assert asset["id"].startswith("ast_")
+    assert sample_png.is_file()  # Original untouched

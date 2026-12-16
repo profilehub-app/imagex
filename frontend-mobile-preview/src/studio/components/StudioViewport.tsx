@@ -373,8 +373,13 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({
       className={`flex flex-col rounded-2xl border border-zinc-800 bg-zinc-950/95 text-zinc-100 shadow-2xl overflow-hidden ${className}`}
       aria-label={tS2Studio(lang, 'studio.viewport.title')}
     >
-      {/* Top Status Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-900/70 px-3 py-2 text-xs">
+      {/* Top Telemetry & Resolution Bar */}
+      <div
+        data-studio-viewport-telemetry="true"
+        className={`flex items-center justify-between gap-1.5 border-b border-zinc-800 bg-zinc-900/80 text-xs shrink-0 ${
+          mobileAdaptive.isMobileAdaptive ? 'flex-nowrap px-2.5 py-1' : 'flex-wrap px-3 py-2'
+        }`}
+      >
         <div className="flex items-center gap-2">
           <span
             className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 font-medium ${
@@ -394,7 +399,7 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({
           </span>
 
           {mobileAdaptive.isMobileAdaptive && maxMb > 0 && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-mono text-sky-300">
+            <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-mono text-sky-300">
               {tS2Studio(lang, 'studio.viewport.mobileVramBadge', { usedMb, maxMb })}
               <span className="text-sky-500">·</span>
               {tS2Studio(lang, 'studio.viewport.mobileVideosBadge', {
@@ -508,6 +513,7 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
+        data-studio-canvas-stage="true"
         className="relative flex min-h-0 flex-1 items-center justify-center bg-black overflow-hidden touch-none select-none"
       >
         <canvas
@@ -533,8 +539,8 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({
           </div>
         )}
 
-        {/* Mobile Touch Gesture Hint */}
-        {mobileAdaptive.isMobileAdaptive && (
+        {/* Mobile Touch Gesture Hint (only when media is loaded — never collides with empty state) */}
+        {mobileAdaptive.isMobileAdaptive && layers.length > 0 && (
           <div className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full bg-zinc-950/75 px-2.5 py-0.5 text-[10px] text-zinc-400 backdrop-blur-sm">
             {tS2Studio(lang, 'studio.viewport.touchHint')}
           </div>
@@ -542,7 +548,12 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({
       </div>
 
       {/* Transport Controls Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800 bg-zinc-900/90 px-3 py-2.5">
+      <div
+        data-studio-viewport-transport="true"
+        className={`flex items-center justify-between gap-2 border-t border-zinc-800 bg-zinc-900/90 shrink-0 ${
+          mobileAdaptive.isMobileAdaptive ? 'flex-nowrap px-2.5 py-1.5' : 'flex-wrap px-3 py-2'
+        }`}
+      >
         {/* Timecode */}
         <div className="flex items-center gap-2 font-mono text-xs">
           <span className="font-semibold text-sky-400">
@@ -593,8 +604,9 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({
           </button>
         </div>
 
-        {/* Right Telemetry: J-K-L Speed Badge + Shift+S Audio Scrub */}
-        <div className="flex items-center gap-2">
+        {/* Right Telemetry: J-K-L Speed Badge (desktop only) + Shift+S Audio Scrub */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {!mobileAdaptive.isMobileAdaptive && (
           <span
             className={`rounded-lg border px-2 py-1 font-mono text-[11px] font-semibold ${
               isPlaying && playbackRate !== 0
@@ -608,6 +620,7 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({
               ? tS2Studio(lang, 'studio.viewport.jklBadge', { speed: playbackRate })
               : tS2Studio(lang, 'studio.viewport.jklStopped')}
           </span>
+          )}
 
           {onToggleAudioScrub && (
             <button
