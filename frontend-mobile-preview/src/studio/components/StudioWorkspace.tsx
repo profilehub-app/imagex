@@ -29,6 +29,9 @@ import {
   MoreHorizontal,
   Save,
   Sliders,
+  Palette,
+  Activity,
+  Crosshair,
   Sparkles,
   Volume2,
   X,
@@ -1480,7 +1483,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
   if (isMobileLayout) {
     return (
       <div
-        className={`flex flex-col h-screen w-full bg-slate-950 text-slate-100 overflow-hidden ${className}`}
+        className={`flex flex-col h-[100dvh] w-full bg-slate-950 text-slate-100 overflow-hidden ${className}`}
       >
         {/* Compact Mobile Top Bar */}
         <header className="flex items-center justify-between gap-2 px-3 py-2 bg-slate-900 border-b border-slate-800 shrink-0">
@@ -1525,7 +1528,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
         {/* Mobile Viewport Stage */}
         <div
           className={`transition-all duration-200 shrink-0 ${
-            mobileDrawerExpanded ? 'h-[26vh]' : 'h-[40vh]'
+            mobileDrawerExpanded ? 'h-[22dvh]' : 'h-[34dvh]'
           }`}
         >
           {renderSlot(viewportSlot, defaultViewport)}
@@ -1559,6 +1562,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
               <MediaBinPanel
                 projectId={state.spec.id}
                 lang={lang}
+                compact
                 activePreviewProxyMode={previewProxyMode}
                 onChangePreviewProxyMode={setPreviewProxyMode}
                 onAddAssetToTimeline={handleAddAssetToTimeline}
@@ -1599,7 +1603,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
           </div>
 
           {/* Mobile Bottom Navigation Tabs */}
-          <nav className="grid grid-cols-5 border-t border-slate-800 bg-slate-950 pb-[env(safe-area-inset-bottom)] shrink-0">
+          <nav className="grid grid-cols-5 border-t border-slate-800 bg-slate-950 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-0.5 shrink-0">
             {(
               [
                 ['timeline', Layers, 'studio.s2.panel.timeline'],
@@ -1728,6 +1732,7 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
           <MediaBinPanel
             projectId={state.spec.id}
             lang={lang}
+            compact
             activePreviewProxyMode={previewProxyMode}
             onChangePreviewProxyMode={setPreviewProxyMode}
             onAddAssetToTimeline={handleAddAssetToTimeline}
@@ -1741,34 +1746,20 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
           {renderSlot(viewportSlot, defaultViewport)}
         </section>
 
-        {/* Right: Inspector / Color / Scopes / Tracking / Speed & Restoration / Audio Mixer */}
-        <section className="col-span-3 min-h-0 overflow-hidden flex flex-col bg-slate-900/50">
-          <div className="flex border-b border-slate-800 bg-slate-900 shrink-0 overflow-x-auto">
-            {(
-              [
-                ['inspector', t('studio.s2.panel.inspector'), 'border-cyan-400 text-cyan-300'],
-                ['color', t('studio.color.title'), 'border-amber-400 text-amber-300'],
-                ['scopes', t('studio.scopes.title'), 'border-violet-400 text-violet-300'],
-                ['track', t('studio.tracking.panelTitle'), 'border-sky-400 text-sky-300'],
-                ['speed', t('studio.s3.panelTitle'), 'border-rose-400 text-rose-300'],
-                ['mixer', t('studio.s2.panel.mixer'), 'border-emerald-400 text-emerald-300'],
-              ] as const
-            ).map(([tabKey, label, activeCls]) => (
-              <button
-                key={tabKey}
-                type="button"
-                onClick={() => setDesktopRightTab(tabKey)}
-                className={`px-2.5 py-2 text-[11px] font-medium whitespace-nowrap border-b-2 transition ${
-                  desktopRightTab === tabKey
-                    ? `${activeCls} bg-slate-950/40`
-                    : 'border-transparent text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <div className="flex-1 min-h-0 overflow-y-auto">
+        {/* Right: Scalable Pro Tool Panel + Vertical Icon Rail (zero tab overflow across Sprints 3-9) */}
+        <section className="col-span-3 min-h-0 overflow-hidden flex flex-row bg-slate-900/50">
+          <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between gap-2 px-3 h-9 border-b border-slate-800 bg-slate-900 shrink-0">
+              <span className="text-xs font-semibold text-slate-100 truncate">
+                {desktopRightTab === 'inspector' && t('studio.s2.panel.inspector')}
+                {desktopRightTab === 'color' && t('studio.color.title')}
+                {desktopRightTab === 'scopes' && t('studio.scopes.title')}
+                {desktopRightTab === 'track' && t('studio.tracking.panelTitle')}
+                {desktopRightTab === 'speed' && t('studio.s3.panelTitle')}
+                {desktopRightTab === 'mixer' && t('studio.s2.panel.mixer')}
+              </span>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto">
             {desktopRightTab === 'inspector' && inspectorContent}
             {desktopRightTab === 'color' && (
               <ColorGradingPanel
@@ -1880,7 +1871,44 @@ export const StudioWorkspace: React.FC<StudioWorkspaceProps> = ({
               />
             )}
             {desktopRightTab === 'mixer' && renderSlot(audioMixerSlot, defaultMixer)}
+            </div>
           </div>
+
+          {/* Vertical Pro Tool Icon Rail */}
+          <aside
+            aria-label="Studio Tools"
+            className="w-11 shrink-0 border-l border-slate-800 bg-slate-950/95 flex flex-col items-center py-2 gap-1.5"
+          >
+            {(
+              [
+                ['inspector', Sliders, t('studio.s2.panel.inspector'), 'bg-cyan-500/20 text-cyan-300 border-cyan-400/50'],
+                ['color', Palette, t('studio.color.title'), 'bg-amber-500/20 text-amber-300 border-amber-400/50'],
+                ['scopes', Activity, t('studio.scopes.title'), 'bg-violet-500/20 text-violet-300 border-violet-400/50'],
+                ['track', Crosshair, t('studio.tracking.panelTitle'), 'bg-sky-500/20 text-sky-300 border-sky-400/50'],
+                ['speed', Gauge, t('studio.s3.panelTitle'), 'bg-rose-500/20 text-rose-300 border-rose-400/50'],
+                ['mixer', Volume2, t('studio.s2.panel.mixer'), 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50'],
+              ] as const
+            ).map(([tabKey, Icon, label, activeCls]) => {
+              const active = desktopRightTab === tabKey;
+              return (
+                <button
+                  key={tabKey}
+                  type="button"
+                  data-studio-tab={tabKey}
+                  onClick={() => setDesktopRightTab(tabKey)}
+                  title={label}
+                  aria-label={label}
+                  className={`w-8 h-8 rounded-lg border flex items-center justify-center transition ${
+                    active
+                      ? activeCls
+                      : 'border-transparent text-slate-400 hover:text-slate-100 hover:bg-slate-800/80'
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                </button>
+              );
+            })}
+          </aside>
         </section>
       </div>
 

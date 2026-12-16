@@ -759,8 +759,12 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
       </div>
 
       {/* Main NLE Editing Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-slate-900/60 border-b border-slate-800">
-        <div className="flex items-center gap-1 flex-wrap">
+      <div
+        className={`flex items-center justify-between gap-2 px-2.5 py-1.5 bg-slate-900/60 border-b border-slate-800 ${
+          compact ? 'flex-nowrap overflow-x-auto' : 'flex-wrap'
+        }`}
+      >
+        <div className={`flex items-center gap-1 ${compact ? 'flex-nowrap shrink-0' : 'flex-wrap'}`}>
           {toolButtons.map((tool) => {
             const active = state.activeTool === tool.id;
             return (
@@ -769,14 +773,14 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                 type="button"
                 onClick={() => store.setActiveTool(tool.id)}
                 title={tool.title}
-                className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium transition ${
+                className={`flex items-center justify-center gap-1 ${compact ? 'min-w-[34px] min-h-[34px] px-2' : 'px-2 py-1'} rounded text-xs font-medium transition shrink-0 ${
                   active
                     ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/60'
                     : 'bg-slate-800/70 text-slate-300 border border-slate-700/60 hover:bg-slate-800'
                 }`}
               >
                 {tool.icon}
-                {tool.badge && (
+                {!compact && tool.badge && (
                   <span className="text-[10px] opacity-75 font-mono">
                     {tool.badge}
                   </span>
@@ -803,7 +807,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             }`}
           >
             <Magnet className="h-3.5 w-3.5" />
-            <span className="text-[10px] font-mono">N</span>
+            {!compact && <span className="text-[10px] font-mono">N</span>}
           </button>
 
           {/* Add Marker (M) */}
@@ -814,7 +818,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             className="flex items-center gap-1 px-2 py-1 rounded text-xs bg-slate-800/70 text-slate-300 border border-slate-700/60 hover:bg-slate-800"
           >
             <Flag className="h-3.5 w-3.5 text-cyan-400" />
-            <span className="text-[10px] font-mono">M</span>
+            {!compact && <span className="text-[10px] font-mono">M</span>}
           </button>
 
           {/* In / Out Range (I / O) */}
@@ -857,7 +861,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         </div>
 
         {/* Right Toolbar: Undo/Redo + Zoom */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => store.undo()}
@@ -977,11 +981,11 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
           style={{ width: `${headerWidthPx + timelineWidthPx}px` }}
         >
           {/* Sticky Ruler Row */}
-          <div className="sticky top-0 z-20 flex bg-slate-900 border-b border-slate-800">
+          <div className="sticky top-0 z-40 flex bg-slate-900 border-b border-slate-800">
             {/* Corner Add-Track Controls */}
             <div
               style={{ width: `${headerWidthPx}px` }}
-              className="sticky left-0 z-30 flex items-center gap-1 px-2 py-1.5 bg-slate-900 border-r border-slate-800 shrink-0"
+              className="sticky left-0 z-50 flex items-center gap-1 px-2 py-1.5 bg-slate-900 border-r border-slate-800 shrink-0 shadow-[4px_0_12px_rgba(0,0,0,0.4)]"
             >
               <button
                 type="button"
@@ -1086,7 +1090,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                   {/* Sticky Track Header */}
                   <div
                     style={{ width: `${headerWidthPx}px` }}
-                    className="sticky left-0 z-10 flex flex-col justify-center gap-1 px-2 py-1 bg-slate-900 border-r border-slate-800 shrink-0"
+                    className="sticky left-0 z-30 flex flex-col justify-center gap-1 px-2 py-1 bg-slate-900 border-r border-slate-800 shrink-0 shadow-[4px_0_12px_rgba(0,0,0,0.45)]"
                   >
                     <div className="flex items-center justify-between gap-1">
                       <div className="flex items-center gap-1.5 min-w-0">
@@ -1310,7 +1314,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                   {/* Track Lane */}
                   <div
                     style={{ width: `${timelineWidthPx}px` }}
-                    className="relative bg-slate-950/90"
+                    className="relative z-0 overflow-hidden bg-slate-950/90"
                     onClick={() => store.selectClips([], track.id)}
                   >
                     {track.clips.map((clip) => {
@@ -1342,8 +1346,8 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                             track.kind,
                           )} ${
                             isSelected
-                              ? 'ring-2 ring-cyan-400 shadow-lg shadow-cyan-500/20 z-10'
-                              : 'hover:brightness-110'
+                              ? 'ring-2 ring-cyan-400 shadow-lg shadow-cyan-500/20 z-[5]'
+                              : 'hover:brightness-110 z-[1]'
                           } ${
                             state.activeTool === 'razor'
                               ? 'cursor-crosshair'

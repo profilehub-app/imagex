@@ -508,7 +508,7 @@ export const StudioViewport: React.FC<StudioViewportProps> = ({
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
-        className="relative flex min-h-[220px] sm:min-h-[320px] flex-1 items-center justify-center bg-black overflow-hidden touch-none select-none"
+        className="relative flex min-h-0 flex-1 items-center justify-center bg-black overflow-hidden touch-none select-none"
       >
         <canvas
           ref={canvasRef}

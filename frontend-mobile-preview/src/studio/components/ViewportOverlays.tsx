@@ -5,6 +5,8 @@ import {
   Grid,
   Plus,
   Ruler,
+  SlidersHorizontal,
+  X,
   Shield,
   SplitSquareHorizontal,
   Trash2,
@@ -63,6 +65,14 @@ export const ViewportOverlays: React.FC<ViewportOverlaysProps> = ({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [draggingGuideId, setDraggingGuideId] = useState<string | null>(null);
   const [draggingWipe, setDraggingWipe] = useState(false);
+  const [toolbarOpen, setToolbarOpen] = useState(false);
+  const hasActiveOverlay =
+    config.showRulers ||
+    config.guides.length > 0 ||
+    config.safeZonePreset !== 'none' ||
+    config.socialOverlay !== 'none' ||
+    config.wipe.mode !== 'off' ||
+    config.zebra.enabled;
 
   const addGuide = useCallback(
     (orientation: 'horizontal' | 'vertical', positionPct = 50) => {
@@ -434,9 +444,34 @@ export const ViewportOverlays: React.FC<ViewportOverlaysProps> = ({
         )}
       </div>
 
-      {/* Compact Floating Toolbar */}
+      {/* Progressive-Disclosure Overlays Toggle & Popover (never obstructs preview/transport) */}
       {showToolbar && (
-        <div className="pointer-events-auto absolute bottom-2 left-1/2 -translate-x-1/2 z-30 flex flex-wrap items-center gap-1 px-2 py-1 rounded-xl bg-zinc-950/90 border border-zinc-800/90 backdrop-blur-md shadow-xl text-[11px] max-w-[96%]">
+        <div className="pointer-events-auto absolute top-12 right-3 z-30 flex flex-col items-end gap-1.5">
+          <button
+            type="button"
+            onClick={() => setToolbarOpen((v) => !v)}
+            aria-expanded={toolbarOpen}
+            aria-label={t('studio.overlays.rulers')}
+            title={t('studio.overlays.rulers')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border backdrop-blur-md text-[11px] font-medium shadow-md transition ${
+              toolbarOpen || hasActiveOverlay
+                ? 'bg-cyan-950/90 border-cyan-500/50 text-cyan-200'
+                : 'bg-zinc-950/80 border-zinc-700/80 text-zinc-200 hover:bg-zinc-900'
+            }`}
+          >
+            {toolbarOpen ? (
+              <X className="w-3.5 h-3.5" />
+            ) : (
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+            )}
+            <span>Overlays</span>
+            {hasActiveOverlay && (
+              <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" />
+            )}
+          </button>
+
+          {toolbarOpen && (
+            <div className="flex flex-wrap items-center gap-1.5 p-2 rounded-xl bg-zinc-950/95 border border-zinc-800 backdrop-blur-md shadow-2xl text-[11px] max-w-[min(340px,calc(100vw-2rem))]">
           <button
             type="button"
             onClick={() => onChange({ ...config, showRulers: !config.showRulers })}
@@ -455,7 +490,6 @@ export const ViewportOverlays: React.FC<ViewportOverlaysProps> = ({
             onClick={() => addGuide('horizontal', 50)}
             className="px-2 py-1 rounded-lg text-zinc-300 hover:bg-zinc-800 flex items-center gap-0.5"
           >
-            <Plus className="w-3 h-3" />
             <span>{t('studio.overlays.addGuideH')}</span>
           </button>
 
@@ -464,7 +498,6 @@ export const ViewportOverlays: React.FC<ViewportOverlaysProps> = ({
             onClick={() => addGuide('vertical', 50)}
             className="px-2 py-1 rounded-lg text-zinc-300 hover:bg-zinc-800 flex items-center gap-0.5"
           >
-            <Plus className="w-3 h-3" />
             <span>{t('studio.overlays.addGuideV')}</span>
           </button>
 
@@ -565,6 +598,8 @@ export const ViewportOverlays: React.FC<ViewportOverlaysProps> = ({
               </button>
             )}
           </div>
+            </div>
+          )}
         </div>
       )}
     </div>

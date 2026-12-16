@@ -64,6 +64,7 @@ export interface MediaBinPanelProps {
   onSelectAsset?: (asset: StudioMediaAsset) => void;
   onAddAssetToTimeline?: (asset: StudioMediaAsset) => void;
   onOpenCodecCenter?: () => void;
+  compact?: boolean;
   className?: string;
 }
 
@@ -180,6 +181,7 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
   onSelectAsset,
   onAddAssetToTimeline,
   onOpenCodecCenter,
+  compact = false,
   className = '',
 }) => {
   const [assets, setAssets] = useState<StudioMediaAsset[]>(initialAssets ?? []);
@@ -210,6 +212,7 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [targetProxyTier, setTargetProxyTier] = useState<ProxyTier>('720p');
   const [previewMode, setPreviewMode] = useState<PreviewProxyMode>(activePreviewProxyMode);
+  const [showProxyControls, setShowProxyControls] = useState<boolean>(!compact);
   const [generatingAssetIds, setGeneratingAssetIds] = useState<Set<string>>(new Set());
   const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
   const [proxyNotice, setProxyNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
@@ -596,7 +599,7 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
   return (
     <section
       aria-label={t('studio.mediabin.title')}
-      className={`flex flex-col gap-4 rounded-2xl border border-border bg-background/95 p-3.5 text-slate-100 sm:p-5 ${className}`}
+      className={`flex flex-col ${compact ? 'gap-2.5 p-2.5 overflow-y-auto' : 'gap-4 rounded-2xl border border-border p-3.5 sm:p-5'} bg-background/95 text-slate-100 ${className}`}
     >
       {/* Top Toolbar */}
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3.5">
@@ -614,47 +617,66 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Preview Proxy Mode Toggle (Original / 1080p / 720p / 540p) */}
-          <div
-            role="group"
-            aria-label={t('studio.proxy.activePreview')}
-            className="inline-flex items-center rounded-xl border border-border bg-surface p-0.5"
-          >
-            {(['original', '1080p', '720p', '540p'] as PreviewProxyMode[]).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => handlePreviewModeChange(mode)}
-                className={`min-h-[34px] rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
-                  previewMode === mode
-                    ? 'bg-brand-600 text-white'
-                    : 'text-slate-300 hover:bg-surface-hover hover:text-white'
-                }`}
-              >
-                {t(`studio.proxy.tier.${mode}` as S1StudioTranslationKey)}
-              </button>
-            ))}
-          </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {compact && (
+            <button
+              type="button"
+              onClick={() => setShowProxyControls((v) => !v)}
+              className={`inline-flex min-h-[32px] items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                showProxyControls
+                  ? 'border-brand-500/60 bg-brand-600/20 text-brand-300'
+                  : 'border-border bg-surface text-slate-300 hover:text-white'
+              }`}
+            >
+              <Sparkles className="h-3 w-3" />
+              <span>Proxy: {previewMode}</span>
+            </button>
+          )}
 
           <button
             type="button"
             onClick={() => void fetchAssets()}
             aria-label={t('studio.mediabin.refresh')}
-            className="flex h-9 w-9 items-center justify-center rounded-xl border border-border bg-surface text-slate-300 transition hover:bg-surface-hover hover:text-white"
+            className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface text-slate-300 transition hover:bg-surface-hover hover:text-white"
           >
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
 
-          {onOpenCodecCenter && (
-            <button
-              type="button"
-              onClick={onOpenCodecCenter}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-border bg-surface-elevated px-3 py-1.5 text-xs font-medium text-brand-400 transition hover:bg-surface-hover"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>{t('studio.codecs.openCenter')}</span>
-            </button>
+          {(!compact || showProxyControls) && (
+            <>
+              {/* Preview Proxy Mode Toggle (Original / 1080p / 720p / 540p) */}
+              <div
+                role="group"
+                aria-label={t('studio.proxy.activePreview')}
+                className="inline-flex items-center rounded-xl border border-border bg-surface p-0.5"
+              >
+                {(['original', '1080p', '720p', '540p'] as PreviewProxyMode[]).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => handlePreviewModeChange(mode)}
+                    className={`min-h-[30px] rounded-lg px-2 py-1 text-[11px] font-semibold transition ${
+                      previewMode === mode
+                        ? 'bg-brand-600 text-white'
+                        : 'text-slate-300 hover:bg-surface-hover hover:text-white'
+                    }`}
+                  >
+                    {t(`studio.proxy.tier.${mode}` as S1StudioTranslationKey)}
+                  </button>
+                ))}
+              </div>
+
+              {onOpenCodecCenter && (
+                <button
+                  type="button"
+                  onClick={onOpenCodecCenter}
+                  className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-2.5 py-1 text-xs font-medium text-brand-400 transition hover:bg-surface-hover"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>{t('studio.codecs.openCenter')}</span>
+                </button>
+              )}
+            </>
           )}
         </div>
       </header>
@@ -828,7 +850,7 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
       </div>
 
       {/* Main Split Layout: Sidebar (Smart Folders + Virtual Folders + Tags) & Content */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[240px_1fr]">
+      <div className={compact ? 'flex flex-col gap-3 min-w-0' : 'grid grid-cols-1 gap-4 lg:grid-cols-[240px_1fr]'}>
         {/* Left Sidebar */}
         <aside className="flex flex-col gap-4 rounded-xl border border-border bg-surface p-3">
           {/* Smart Folders */}
