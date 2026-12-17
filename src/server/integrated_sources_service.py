@@ -100,10 +100,10 @@ _BUILTIN_PLATFORMS: tuple[dict[str, Any], ...] = (
         "displayName": "Pinterest",
         "originUrl": "https://pinterest.com",
         "domains": (
-            "pinterest.com", "br.pinterest.com", "pin.it",
-            "pinterest.co.uk", "pinterest.de", "pinterest.fr",
-            "pinterest.es", "pinterest.it", "pinterest.jp",
-            "pinterest.ca", "pinterest.com.mx", "pinterest.com.au", "pinterest.pt",
+            "pinterest.com", "br.pinterest.com", "pt.pinterest.com", "pin.it",
+            "pinterest.br", "pinterest.pt", "pinterest.co.uk", "pinterest.de",
+            "pinterest.fr", "pinterest.es", "pinterest.it", "pinterest.jp",
+            "pinterest.ca", "pinterest.com.mx", "pinterest.com.au",
         ),
         "kind": "builtin",
         "iconKind": "pinterest",
@@ -479,7 +479,7 @@ def _extract_profile_hint(
 
     if source_id == "pinterest":
         host = _clean_host(parsed.netloc)
-        if host == "pin.it" or first in {"pin", "pins", "ideas", "today", "business", "search"} or first.startswith("_"):
+        if host == "pin.it" or first in {"pin", "pins", "ideas", "today", "business", "search", "br", "pt", "es", "en", "fr", "de", "it", "jp", "uk", "au", "ca", "mx"} or first.startswith("_"):
             return ("network", None)
         handle = segments[0].lstrip("@")
         return ("profile", f"@{handle}" if handle else None)

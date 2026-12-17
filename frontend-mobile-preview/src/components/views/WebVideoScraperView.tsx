@@ -1002,7 +1002,8 @@ export const WebVideoScraperView: React.FC = () => {
               </label>
             </div>
             <input
-              type="url"
+              type="text"
+              inputMode="url"
               value={url}
               onChange={e => handleUrlChange(e.target.value)}
               onKeyDown={e => e.key === 'Enter' && handleScanPage(false)}

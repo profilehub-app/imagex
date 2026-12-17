@@ -80,6 +80,7 @@ export const TimelineExploreHub: React.FC<TimelineExploreHubProps> = ({
 
         {onIntegrateUrl && (
           <form
+            noValidate
             className="flex items-center gap-2 w-full sm:w-auto"
             onSubmit={(e) => {
               e.preventDefault();
@@ -90,7 +91,11 @@ export const TimelineExploreHub: React.FC<TimelineExploreHubProps> = ({
             }}
           >
             <input
-              type="url"
+              type="text"
+              inputMode="url"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
               placeholder={tl.addSourcePlaceholder}

@@ -166,6 +166,15 @@ export const ExtractorView: React.FC = () => {
       }
     }
 
+    const normalizedTargetUrl = (() => {
+      const raw = targetUrl.trim();
+      if (!raw) return raw;
+      if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
+      if (raw.startsWith('//')) return `https:${raw}`;
+      if (/^[a-z0-9-]+\.[a-z]{2,}/i.test(raw)) return `https://${raw}`;
+      return raw;
+    })();
+    targetUrl = normalizedTargetUrl;
     setIsExtracting(true);
     soundEffects.click(settings.soundEnabled);
 

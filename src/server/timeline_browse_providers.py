@@ -173,7 +173,116 @@ class VideoPortalBrowseProvider:
         )
 
 
-_BROWSE_PROVIDERS: dict[str, TimelineBrowseProvider] = {}
+class PinterestBrowseProvider:
+    """Native Timeline Explore / Browse provider for Pinterest (videos, GIFs, photos, popular, recent)."""
+
+    def __init__(self) -> None:
+        self.capabilities = TimelineBrowseProviderCapabilities(
+            source_id="pinterest",
+            display_name="Pinterest",
+            default_category="popular",
+            categories=("popular", "recent", "photos", "videos", "gifs"),
+            subfilters=(
+                {"id": "all", "label": "Todos"},
+                {"id": "design", "label": "Design & UI"},
+                {"id": "motion", "label": "Motion & 3D"},
+                {"id": "art", "label": "Arte"},
+                {"id": "photography", "label": "Fotografia"},
+            ),
+            supports_quick_url_open=True,
+            icon_kind="pinterest",
+            capabilities_meta={
+                "archetype": "social_visual",
+                "supportsVideosTab": True,
+                "supportsDirectories": True,
+            },
+        )
+
+    async def browse(
+        self,
+        client: httpx.AsyncClient,
+        category: str,
+        *,
+        subfilter: str = "",
+        cursor: str | None = None,
+        limit: int = 36,
+    ) -> BrowsePageResult:
+        from pathlib import Path as _PinBrowsePath
+        from urllib.parse import quote as _quote
+        from .pinterest_service import (
+            async_browse_pinterest,
+            get_pinterest_session_manager,
+            PinterestAuthRequiredError,
+        )
+
+        data_dir = _PinBrowsePath(__file__).resolve().parent.parent.parent / "data"
+        session_mgr = get_pinterest_session_manager(data_dir)
+        try:
+            res = await async_browse_pinterest(
+                category=category or "popular",
+                subfilter=subfilter or "",
+                cursor=cursor,
+                limit=limit,
+                session_mgr=session_mgr,
+            )
+        except PinterestAuthRequiredError:
+            return BrowsePageResult(
+                source="pinterest",
+                category=category or "popular",
+                items=[],
+                next_cursor=None,
+                has_more=False,
+                resolved_origin="https://www.pinterest.com",
+            )
+
+        mapped_items: list[dict[str, Any]] = []
+        for idx, it in enumerate(res.get("items") or [], start=1):
+            pin_id = str(it.get("pin_id") or it.get("id") or idx)
+            pin_url = str(it.get("pin_url") or it.get("url") or f"https://www.pinterest.com/pin/{pin_id}/")
+            mtype = (it.get("media_type") or "image").lower()
+            is_vid = mtype == "video" or bool(it.get("is_video"))
+            is_gif = mtype == "gif" or bool(it.get("is_gif"))
+            thumb = str(it.get("thumbnail_url") or it.get("poster_url") or it.get("original_url") or "")
+            orig = str(it.get("original_url") or thumb)
+            v_direct = str(it.get("video_mp4_url") or it.get("video_stream_url") or it.get("video_url") or "")
+            dur_s = float(it.get("duration_seconds") or 0.0)
+            dur_str = f"{int(dur_s)//60}:{int(dur_s)%60:02d}" if dur_s > 0 else ("GIF" if is_gif else "")
+            author = str(it.get("author") or it.get("author_username") or "Pinterest").strip()
+            author_u = str(it.get("author_username") or "").strip().lstrip("@")
+            mapped_items.append({
+                "id": f"pin:{pin_id}",
+                "source": "pinterest",
+                "type": "video" if is_vid else ("gif" if is_gif else "photo_grid"),
+                "mediaType": "video" if is_vid else ("gif" if is_gif else "photo"),
+                "title": str(it.get("title") or f"Pin {pin_id}")[:160],
+                "originalUrl": pin_url,
+                "sourcePage": f"https://www.pinterest.com/{author_u}/" if author_u else "https://www.pinterest.com/",
+                "thumbnailUrl": thumb,
+                "previewHdUrl": orig,
+                "photos": [orig] if (orig and not is_vid) else ([thumb] if thumb else []),
+                "videoUrl": f"/api/proxy-video-stream?url={_quote(v_direct or pin_url, safe='')}&referer={_quote(pin_url, safe='')}" if (is_vid or (is_gif and v_direct)) else "",
+                "duration": dur_str,
+                "creatorId": f"pinterest:{author_u}" if author_u else f"pinterest:{pin_id}",
+                "creatorName": author,
+                "creatorHandle": f"@{author_u}" if author_u else "@pinterest",
+                "creatorAvatar": "",
+                "tags": [],
+                "date": str(it.get("created_at") or ""),
+            })
+
+        return BrowsePageResult(
+            source="pinterest",
+            category=category or "popular",
+            items=mapped_items,
+            next_cursor=res.get("next_bookmark"),
+            has_more=bool(res.get("has_more")),
+            resolved_origin="https://www.pinterest.com",
+        )
+
+
+_BROWSE_PROVIDERS: dict[str, TimelineBrowseProvider] = {
+    "pinterest": PinterestBrowseProvider(),
+}
 
 
 def register_browse_provider(provider: TimelineBrowseProvider) -> None:

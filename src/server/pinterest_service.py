@@ -63,10 +63,12 @@ SYNCED_COOKIE_DOMAINS: tuple[str, ...] = (
 )
 
 PINTEREST_COUNTRY_TLDS: tuple[str, ...] = (
-    "com", "co.uk", "de", "fr", "jp", "ca", "com.mx", "com.au", "com.br",
-    "es", "it", "pt", "at", "ch", "ie", "nz", "ph", "se", "cl", "dk",
-    "co.kr", "ru", "tw", "nl", "pl", "in",
+    "com", "br", "co.uk", "uk", "de", "fr", "jp", "ca", "com.mx", "mx",
+    "com.au", "au", "com.br", "es", "it", "pt", "at", "ch", "ie", "nz",
+    "ph", "se", "cl", "dk", "co.kr", "kr", "ru", "tw", "nl", "pl", "in",
+    "ar", "co",
 )
+_PINTEREST_LOCALE_SEGMENTS = frozenset({"br", "pt", "es", "en", "fr", "de", "it", "jp", "uk", "au", "ca", "mx", "in"})
 
 _PINTEREST_HOST_RE = re.compile(
     r"^(?:[a-z0-9-]+\.)*pinterest\.(?:"
@@ -287,6 +289,11 @@ def parse_pinterest_url(url: str) -> PinterestUrlInfo:
         return PinterestUrlInfo(
             raw_url=raw, canonical_url=canonical, kind="search", host=host, query=q_val
         )
+
+    if segments and segments[0].lower() in _PINTEREST_LOCALE_SEGMENTS:
+        segments = segments[1:]
+        if not segments:
+            return PinterestUrlInfo(raw_url=raw, canonical_url="https://www.pinterest.com/", kind="unknown", host=host)
 
     if segments and segments[0].lower() not in _RESERVED_ROOT_SEGMENTS:
         username = segments[0].lstrip("@")
@@ -1802,3 +1809,96 @@ async def async_extract_url_media(
     url: str, media_type_filter: str = "all", max_items: int = 120, bookmark: str | None = None, session_mgr: PinterestSessionManager | None = None
 ) -> dict[str, Any]:
     return await asyncio.to_thread(extract_url_media, url, media_type_filter, max_items, bookmark, session_mgr)
+
+
+def browse_pinterest(
+    category: str = "popular",
+    subfilter: str = "",
+    cursor: str | None = None,
+    limit: int = 36,
+    session_mgr: PinterestSessionManager | None = None,
+) -> dict[str, Any]:
+    """Browse Pinterest discovery feed for Timeline Explore / Explore Portals."""
+    client = PinterestClient(session_mgr=session_mgr)
+    cat = (category or "popular").strip().lower()
+    sub = (subfilter or "").strip().lower()
+
+    # Map category/subfilter to either authenticated Homefeed or targeted Search feed
+    query_map = {
+        "design": "ui ux design motion",
+        "motion": "3d motion design animation",
+        "art": "digital art illustration",
+        "photography": "photography aesthetic",
+    }
+    search_query = query_map.get(sub, "")
+    if cat == "videos":
+        search_query = f"{search_query} video animation".strip()
+    elif cat == "gifs":
+        search_query = f"{search_query} gif loop animation".strip()
+    elif cat == "photos":
+        search_query = search_query or "photography aesthetic wallpaper"
+
+    items: list[dict[str, Any]] = []
+    next_bm: str | None = None
+    has_more = False
+
+    # 1) When authenticated and browsing general popular/recent without subfilter, use UserHomefeedResource
+    if not search_query and client.session_mgr.has_authenticated_session():
+        try:
+            opts: dict[str, Any] = {"page_size": min(50, max(20, limit)), "gated": False}
+            if cursor:
+                opts["bookmarks"] = [cursor]
+            res = client.resource_get(
+                "UserHomefeedResource",
+                source_url="/",
+                options=opts,
+                pws_handler="www/index.js",
+            )
+            for pin in res.get("data") or []:
+                for m in extract_pin_media_items(pin, fallback_url="https://www.pinterest.com/"):
+                    items.append(m)
+                    if len(items) >= limit:
+                        break
+                if len(items) >= limit:
+                    break
+            nxt = res.get("bookmark")
+            if isinstance(nxt, str) and nxt and nxt != "-end-":
+                next_bm = nxt
+                has_more = True
+        except Exception:
+            items = []
+
+    # 2) Fallback or specific category/subfilter -> BaseSearchResource
+    if not items:
+        q = search_query or ("trending aesthetic design" if cat == "popular" else "new creative inspiration")
+        search_url = f"https://www.pinterest.com/search/pins/?q={urlencode({'q': q})[2:]}"
+        s_res = client.fetch_search(search_url, max_items=limit, bookmark=cursor)
+        raw_items = list(s_res.get("items") or [])
+        if cat == "videos":
+            filtered = [i for i in raw_items if i.get("is_video") or i.get("video_stream_url")]
+            items = filtered or raw_items
+        elif cat == "gifs":
+            filtered = [i for i in raw_items if i.get("is_gif") or i.get("media_type") == "gif"]
+            items = filtered or raw_items
+        else:
+            items = raw_items
+        next_bm = s_res.get("next_bookmark")
+        has_more = bool(s_res.get("has_more"))
+
+    return {
+        "category": cat,
+        "subfilter": sub,
+        "items": items[:limit],
+        "next_bookmark": next_bm,
+        "has_more": has_more,
+    }
+
+
+async def async_browse_pinterest(
+    category: str = "popular",
+    subfilter: str = "",
+    cursor: str | None = None,
+    limit: int = 36,
+    session_mgr: PinterestSessionManager | None = None,
+) -> dict[str, Any]:
+    return await asyncio.to_thread(browse_pinterest, category, subfilter, cursor, limit, session_mgr)

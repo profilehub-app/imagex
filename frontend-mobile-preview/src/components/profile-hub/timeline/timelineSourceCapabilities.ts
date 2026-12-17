@@ -162,10 +162,10 @@ const BUILTIN_CAPABILITIES: Record<string, SourceCapabilities> = {
     supportsVideosTab: true,
     supportsPlaylists: true,
     supportsArtistProfiles: true,
-    supportsDirectories: false,
+    supportsDirectories: true,
     supportsThreadReader: false,
-    directoryKinds: [],
-    searchCategories: ['all', 'users', 'photos', 'albums', 'videos'],
+    directoryKinds: ['categories'],
+    searchCategories: ['all', 'users', 'photos', 'albums', 'videos', 'gifs'],
   },
   imgur: {
     archetype: 'social_visual',

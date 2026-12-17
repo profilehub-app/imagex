@@ -765,7 +765,7 @@ export const MultiAlbumView: React.FC = () => {
           errorMessage={error || albumPreviewError}
           onAuthenticated={() => { if (url.trim()) void handleDiscover(); }}
         />
-        <form onSubmit={handleDiscover} className="space-y-4">
+        <form noValidate onSubmit={handleDiscover} className="space-y-4">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             {/* Target URL */}
             <div className="lg:col-span-5 space-y-1.5">
@@ -776,7 +776,8 @@ export const MultiAlbumView: React.FC = () => {
               </div>
               <div className="relative">
                 <input
-                  type="url"
+                  type="text"
+                  inputMode="url"
                   required
                   placeholder={t.urlPlaceholder}
                   value={url}

@@ -1945,7 +1945,10 @@ export function resolveTimelinePlatform(
     const dynamicMatch = resolveDynamicSourceFromUrl(profileUrl);
     if (dynamicMatch) return dynamicMatch as TimelinePlatform;
     try {
-      const host = new URL(profileUrl).hostname.toLowerCase();
+      const normalizedProfUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(profileUrl.trim())
+        ? profileUrl.trim()
+        : `https://${profileUrl.trim().replace(/^\/+/, '')}`;
+      const host = new URL(normalizedProfUrl).hostname.toLowerCase();
       if (host === 'x.com' || host.endsWith('.x.com') || host === 'twitter.com' || host.endsWith('.twitter.com')) return 'x';
       if (host === 'youtu.be' || /(?:^|\.)youtube\./.test(host)) return 'youtube';
       if (host === 'pin.it' || /(?:^|\.)pinterest\./.test(host)) return 'pinterest';

@@ -3223,10 +3223,10 @@ async def _run_pinterest_media_task(
     req: AnalyzeRequest,
     semaphore: Optional[asyncio.Semaphore] = None,
 ):
-    queue = _active_queues.get(session_id)
+    queue = _active_event_queues.get(session_id)
     if queue is None:
         queue = asyncio.Queue()
-        _active_queues[session_id] = queue
+        _active_event_queues[session_id] = queue
 
     async def _emit(evt: Dict[str, Any]):
         _record_session_event(session_id, evt)
@@ -3296,7 +3296,10 @@ async def _run_pinterest_media_task(
             else:
                 album = _filter_album_by_selected_urls(album, req.selected_image_urls)
 
-        album = await _finalize_extracted_media(album, media_filter)
+        if not any(im.media_type == "video" for im in album.images):
+            album = await _finalize_extracted_media(album, media_filter)
+        else:
+            album = sanitize_album_images(album)
         _completed_albums[session_id] = album
         _multi_album_preview_cache[req.url.strip().rstrip("/")] = album.model_copy(deep=True)
         _save_album_to_disk(session_id, album)
@@ -7427,6 +7430,9 @@ async def start_analysis(req: AnalyzeRequest):
     Starts an extraction job.
     Supports engine_type: 'ai_react' (7-Pillar Autonomous ReAct Agent) or 'classic' (Deterministic SemanticAgentBrain).
     """
+    req.url = (req.url or "").strip()
+    if req.url and "://" not in req.url and "." in req.url.split("/")[0]:
+        req.url = "https://" + req.url.lstrip("/")
     if not req.url or not (req.url.startswith("http://") or req.url.startswith("https://")):
         raise HTTPException(status_code=400, detail="Valid http/https URL is required")
     get_content_safety_service().assert_url_allowed(req.url, allow_safe_asset_rescue=True)

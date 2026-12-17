@@ -1119,9 +1119,24 @@ async def get_browse_sources(integrated_only: bool = Query(default=False)):
         if allowed_ids is not None and sid not in allowed_ids:
             continue
         conn = get_connector_descriptor(provider.capabilities.source_id)
-        verdict = safety.classify_source(sid, domains=tuple(conn.domains) if conn is not None else ())
+        builtin_src = None
+        if conn is None:
+            try:
+                from .integrated_sources_service import get_builtin_source
+                builtin_src = get_builtin_source(sid)
+            except Exception:
+                builtin_src = None
+        domains_for_safety = (
+            tuple(conn.domains)
+            if conn is not None
+            else (tuple(builtin_src.get("domains") or ()) if isinstance(builtin_src, dict) else ())
+        )
+        verdict = safety.classify_source(sid, domains=domains_for_safety)
         if safe_locked and verdict.is_nsfw:
             continue
+        resolved_origins = _connector_origins(conn)
+        if not resolved_origins and isinstance(builtin_src, dict) and builtin_src.get("originUrl"):
+            resolved_origins = [str(builtin_src["originUrl"])]
         sources_list.append({
             "source_id": provider.capabilities.source_id,
             "display_name": provider.capabilities.display_name,
@@ -1130,9 +1145,9 @@ async def get_browse_sources(integrated_only: bool = Query(default=False)):
             "subfilters": list(provider.capabilities.subfilters),
             "supports_quick_url_open": provider.capabilities.supports_quick_url_open,
             "icon_kind": getattr(provider.capabilities, "icon_kind", "gallery_catalog"),
-            "accentColor": getattr(conn, "accent_color", "") if conn is not None else "",
+            "accentColor": getattr(conn, "accent_color", "") if conn is not None else ("#e60023" if sid == "pinterest" else ""),
             "urlHints": dict(getattr(conn, "url_hints", {}) or {}) if conn is not None else {},
-            "origins": _connector_origins(conn),
+            "origins": resolved_origins,
             "contentRating": get_content_rating_for_source(sid),
             "contentSafety": {
                 "isNsfw": verdict.is_nsfw,
