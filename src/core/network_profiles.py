@@ -118,6 +118,19 @@ def get_apex_domain(netloc: str) -> str:
     return ".".join(parts[-2:])
 
 
+def is_pinterest_host(host_or_url: str) -> bool:
+    s = (host_or_url or "").lower().strip()
+    if "://" in s:
+        s = urllib.parse.urlparse(s).netloc.split(":")[0].lower()
+    return (
+        s == "pin.it"
+        or s.endswith(".pin.it")
+        or s == "pinimg.com"
+        or s.endswith(".pinimg.com")
+        or "pinterest." in s
+    )
+
+
 def get_canonical_performer_routes() -> List[str]:
     """Returns canonical routes from profiles decoded at runtime."""
     return [_b64d(r) for r in _CANONICAL_ROUTES_B64]
@@ -273,8 +286,21 @@ def resolve_anti_hotlink_headers(
         else:
             headers["Sec-Fetch-Site"] = "cross-site"
 
-    if domain_cookies and media_apex in domain_cookies:
-        headers["Cookie"] = domain_cookies[media_apex]
+    if media_apex == "pinimg.com" or parsed_url.netloc.lower().endswith(".pinimg.com"):
+        headers["Referer"] = "https://www.pinterest.com/"
+        headers["Origin"] = "https://www.pinterest.com"
+        headers["Sec-Fetch-Site"] = "cross-site"
+
+    if domain_cookies:
+        cookie_val = domain_cookies.get(media_apex)
+        if not cookie_val and is_pinterest_host(parsed_url.netloc):
+            cookie_val = (
+                domain_cookies.get("pinterest.com")
+                or domain_cookies.get("www.pinterest.com")
+                or domain_cookies.get("br.pinterest.com")
+            )
+        if cookie_val:
+            headers["Cookie"] = cookie_val
 
     return headers
 
@@ -649,6 +675,8 @@ def get_cookie_domains_for_url(url: str) -> List[str]:
         marker = _b64d(marker_b64)
         if marker in (url or "").lower():
             res.append(marker)
+    if is_pinterest_host(url):
+        res.extend(["pinterest.com", "www.pinterest.com", "br.pinterest.com", "pinimg.com", "pin.it"])
     return list(dict.fromkeys(res))
 
 
@@ -737,6 +765,17 @@ def matches_direct_extractor_provider(url: str) -> Tuple[bool, Optional[str], Op
         vid_id = m_yt.group(1)
         target_page = extract_canonical_target_page(url) or f"https://www.youtube.com/watch?v={vid_id}"
         return True, vid_id, target_page
+    m_pin = re.search(
+        r"(?:https?://)?(?:[a-z0-9-]+\.)*pinterest\.[a-z.]{2,6}/pin/(?:[^/]*?--)?(\d+)",
+        url,
+        re.I,
+    )
+    if m_pin:
+        pin_id = m_pin.group(1)
+        return True, pin_id, f"https://www.pinterest.com/pin/{pin_id}/"
+    m_pinit = re.search(r"(?:https?://)?(?:www\.)?pin\.it/([A-Za-z0-9_-]+)", url, re.I)
+    if m_pinit:
+        return True, m_pinit.group(1), url
     pat_a = _b64d(_DEDICATED_PROVIDER_A["id_pattern"])
     m = re.search(pat_a, url)
     host_a = _b64d(_DEDICATED_PROVIDER_A["host_match"])
@@ -767,6 +806,11 @@ def is_tls_impersonation_required(vurl: str, source_url: Optional[str] = None) -
         or "youtube.com" in v_low
         or "youtu.be" in v_low
         or "googlevideo.com" in v_low
+        or "pinterest." in s_low
+        or "pinterest." in v_low
+        or "pin.it" in s_low
+        or "v1.pinimg.com" in v_low
+        or "v.pinimg.com" in v_low
     )
 
 
@@ -1007,6 +1051,8 @@ def get_video_host_indicators() -> Tuple[str, ...]:
         "embed",
         "player",
         "tv",
+        "v1.pinimg.com",
+        "v.pinimg.com",
     )
 
 

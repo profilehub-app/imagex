@@ -778,7 +778,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     // Live-connector social networks (X, Instagram, Pinterest, Imgur, Slack) do not use
     // the video-catalog /api/profile-hub/recent endpoint. Refresh X profiles via x-profile-info
     // and mark other social profiles checked cleanly without triggering false 422 warnings.
-    if (creatorSite && ['x', 'instagram', 'pinterest', 'imgur', 'slack'].includes(creatorSite)) {
+    if (creatorSite && ['x', 'instagram', 'imgur', 'slack'].includes(creatorSite)) {
       if (creatorSite === 'x') {
         const handleMatch = creator.profileUrl.match(/(?:x|twitter)\.com\/([A-Za-z0-9_]{1,20})/i);
         const handle = handleMatch?.[1] || (creator.handle || '').replace(/^@/, '');

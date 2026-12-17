@@ -33,6 +33,8 @@ import { IconBadge } from '../common/IconBadge';
 import { getMediaCategory } from '../../utils/mediaClassification';
 import { resolveSafeDefaultFolder } from '../../utils/safeDefaultFolder';
 
+import { PinterestSessionBanner } from '../common/PinterestSessionBanner';
+
 export const ExtractorView: React.FC = () => {
   const {
     settings,
@@ -83,6 +85,7 @@ export const ExtractorView: React.FC = () => {
     return 'gemini_surgical_scout';
   });
   const [isExtracting, setIsExtracting] = useState(false);
+  const [lastExtractionError, setLastExtractionError] = useState<string | null>(null);
   const [downloadVideosLocally, setDownloadVideosLocally] = useState(false);
   const [folderModalState, setFolderModalState] = useState<{
     isOpen: boolean;
@@ -347,6 +350,7 @@ export const ExtractorView: React.FC = () => {
             setIsExtracting(false);
           },
           (err) => {
+            setLastExtractionError(err);
             updateJob(jobId, { status: 'failed', currentStage: `Erro: ${err}` });
             addLog({ level: 'error', category: 'EXTRACTION_ERROR', message: err });
             setIsExtracting(false);
@@ -676,6 +680,14 @@ export const ExtractorView: React.FC = () => {
                 )}
               </button>
             </div>
+            <PinterestSessionBanner
+              url={singleUrl}
+              errorMessage={lastExtractionError}
+              onAuthenticated={() => {
+                setLastExtractionError(null);
+                if (singleUrl.trim()) void handleInitiateSingleExtraction(singleUrl);
+              }}
+            />
           </div>
         ) : (
           /* Batch Multi-URL Input */
@@ -699,6 +711,14 @@ export const ExtractorView: React.FC = () => {
                 {t.extractBatchBtn}
               </button>
             </div>
+            <PinterestSessionBanner
+              url={batchUrls.split('\n').find((u) => /pinterest\.|pin\.it|pinimg\.com/i.test(u)) || ''}
+              errorMessage={lastExtractionError}
+              onAuthenticated={() => {
+                setLastExtractionError(null);
+                if (batchUrls.trim()) void handleInitiateBatchExtraction();
+              }}
+            />
           </div>
         )}
 

@@ -178,8 +178,70 @@ async def retry_browser_runtime(request: Request):
 _notifications_scheduler = None
 
 
+def _install_windows_proactor_disconnect_guard(loop: Optional[asyncio.AbstractEventLoop] = None) -> None:
+    """Silence benign WinError 10054/10053 client-abort resets during HTTP 206 Range streaming on Windows ProactorEventLoop."""
+    if sys.platform != "win32":
+        return
+
+    # 1. Patch _ProactorBasePipeTransport._call_connection_lost so aborted Range 206 sockets
+    #    close cleanly without throwing ConnectionResetError in shutdown(SHUT_RDWR).
+    try:
+        from asyncio import proactor_events
+
+        transport_cls = getattr(proactor_events, "_ProactorBasePipeTransport", None)
+        if transport_cls is not None and not getattr(transport_cls, "_imagex_win10054_patched", False):
+            orig_call_connection_lost = transport_cls._call_connection_lost
+
+            def _safe_call_connection_lost(self, exc):
+                try:
+                    return orig_call_connection_lost(self, exc)
+                except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError) as err:
+                    winerr = getattr(err, "winerror", None)
+                    if isinstance(err, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)) or winerr in (10054, 10053, 10038):
+                        sock = getattr(self, "_sock", None)
+                        if sock is not None:
+                            try:
+                                sock.close()
+                            except Exception:
+                                pass
+                            try:
+                                self._sock = None
+                            except Exception:
+                                pass
+                        return None
+                    raise
+
+            transport_cls._call_connection_lost = _safe_call_connection_lost
+            transport_cls._imagex_win10054_patched = True
+    except Exception:
+        pass
+
+    # 2. Belt-and-suspenders loop exception handler for any remaining Proactor disconnect noise
+    try:
+        active_loop = loop or asyncio.get_running_loop()
+        prev_handler = active_loop.get_exception_handler()
+
+        def _handle_proactor_exception(current_loop, context):
+            exc = context.get("exception")
+            msg = str(context.get("message") or "")
+            if isinstance(exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)) or (
+                isinstance(exc, OSError) and getattr(exc, "winerror", None) in (10054, 10053, 10038)
+            ):
+                if "_call_connection_lost" in msg or "_ProactorBasePipeTransport" in msg or "Proactor" in msg:
+                    return
+            if prev_handler is not None:
+                prev_handler(current_loop, context)
+            else:
+                current_loop.default_exception_handler(context)
+
+        active_loop.set_exception_handler(_handle_proactor_exception)
+    except Exception:
+        pass
+
+
 @app.on_event("startup")
 async def on_app_startup():
+    _install_windows_proactor_disconnect_guard(asyncio.get_running_loop())
     browser_runtime.prepare()
     # Load existing albums, jobs and start thumbnail healing at server startup
     _load_albums_from_disk()
@@ -3012,6 +3074,296 @@ def _load_domain_cookies():
 
 _load_domain_cookies()
 
+from .pinterest_service import (
+    is_pinterest_url,
+    parse_pinterest_url,
+    upgrade_pinimg_to_original,
+    get_pinterest_session_manager,
+    async_extract_pin,
+    async_extract_board,
+    async_extract_profile,
+    async_extract_url_media,
+    PinterestAuthRequiredError,
+    PinterestExtractionError,
+)
+
+
+def _sync_pinterest_cookies_to_domain_store() -> Optional[str]:
+    mgr = get_pinterest_session_manager(DATA_DIR)
+    cookie_header = mgr.get_cookie_header()
+    if cookie_header:
+        for dom in ("pinterest.com", "www.pinterest.com", "br.pinterest.com", "pinimg.com", "pin.it"):
+            _domain_cookies[dom] = cookie_header
+        _save_domain_cookies()
+    return cookie_header
+
+
+def _pinterest_item_to_album_image(item: Dict[str, Any], position: int, fallback_page: str) -> AlbumImage:
+    media_type = (item.get("media_type") or "image").lower()
+    is_video = media_type == "video"
+    is_gif = media_type == "gif" or bool(item.get("is_gif"))
+    orig_img = upgrade_pinimg_to_original(item.get("original_url") or item.get("image_url") or "")
+    thumb = item.get("thumbnail_url") or item.get("poster_url") or orig_img
+    stream_url = item.get("video_stream_url") or item.get("video_url") or (orig_img if is_video else None)
+    orig_url = stream_url if (is_video and stream_url) else orig_img
+    fmt = item.get("format") or ("mp4" if is_video else ("gif" if is_gif else "jpg"))
+    return AlbumImage(
+        id=str(item.get("id") or item.get("pin_id") or f"pin_{position}"),
+        position=position,
+        candidate_id=f"pin_{item.get('id') or position}",
+        thumbnail_url=thumb or orig_url or "",
+        original_url=orig_url or thumb or "",
+        width=int(item.get("width") or 0) or None,
+        height=int(item.get("height") or 0) or None,
+        format=fmt,
+        file_size=int(item.get("file_size") or 0) or None,
+        resolution_method=ResolutionMethod.EMBEDDED_JSON,
+        confidence=1.0,
+        validation_status="PASS",
+        source_page=item.get("pin_url") or item.get("url") or fallback_page,
+        media_type="video" if is_video else ("gif" if is_gif else "image"),
+        is_animated=is_gif or is_video or bool(item.get("is_animated")),
+        animation_checked=True,
+        video_stream_url=stream_url if (is_video or (is_gif and stream_url)) else None,
+        poster_url=thumb if (is_video or is_gif) else None,
+        duration_seconds=float(item.get("duration_seconds") or 0.0) or None,
+        title=item.get("title") or f"Pinterest Pin {item.get('pin_id') or position}",
+    )
+
+
+def _format_pin_duration(seconds: Any) -> str:
+    try:
+        sec = int(round(float(seconds or 0)))
+    except (TypeError, ValueError):
+        return ""
+    if sec <= 0:
+        return ""
+    m, s = divmod(sec, 60)
+    return f"{m}:{s:02d}"
+
+
+def _pinterest_item_to_scraper_video(item: Dict[str, Any], idx: int, page_url: str) -> Dict[str, Any]:
+    pin_id = str(item.get("pin_id") or item.get("id") or f"pin_{idx}")
+    pin_url = str(item.get("pin_url") or item.get("url") or page_url)
+    is_gif = (item.get("media_type") or "").lower() == "gif" or bool(item.get("is_gif"))
+    stream_url = item.get("video_stream_url") or item.get("video_url") or item.get("original_url") or ""
+    return {
+        "id": f"pin_{pin_id}",
+        "title": item.get("title") or f"Pinterest {'GIF' if is_gif else 'Video'} {pin_id}",
+        "url": pin_url,
+        "stream_url": stream_url,
+        "thumbnail_url": item.get("thumbnail_url") or item.get("poster_url") or item.get("image_url") or "",
+        "duration": "GIF" if is_gif else _format_pin_duration(item.get("duration_seconds")),
+        "duration_seconds": float(item.get("duration_seconds") or 0.0),
+        "width": int(item.get("width") or 0),
+        "height": int(item.get("height") or 0),
+        "is_primary": True,
+        "is_hls": bool(item.get("is_hls")) or ".m3u8" in stream_url.lower(),
+        "is_gif": is_gif,
+        "media_type": "gif" if is_gif else "video",
+        "source_site": "pinterest",
+    }
+
+
+class PinterestCookieImportRequest(BaseModel):
+    cookies: str
+    username: Optional[str] = ""
+
+
+class PinterestLoginRequest(BaseModel):
+    timeout_seconds: int = 180
+
+
+@app.get("/api/pinterest/session")
+async def get_pinterest_session_endpoint():
+    mgr = get_pinterest_session_manager(DATA_DIR)
+    status = mgr.get_session_status()
+    if status.get("authenticated"):
+        _sync_pinterest_cookies_to_domain_store()
+    return status
+
+
+@app.post("/api/pinterest/login")
+async def pinterest_interactive_login_endpoint(req: Optional[PinterestLoginRequest] = None):
+    mgr = get_pinterest_session_manager(DATA_DIR)
+    timeout_s = req.timeout_seconds if req else 180
+    try:
+        status = await asyncio.to_thread(mgr.open_interactive_login, timeout_s)
+        _sync_pinterest_cookies_to_domain_store()
+        return {"status": "ok", "session": status}
+    except PinterestExtractionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Falha ao abrir login do Pinterest: {exc}")
+
+
+@app.post("/api/pinterest/import-cookies")
+async def pinterest_import_cookies_endpoint(req: PinterestCookieImportRequest):
+    mgr = get_pinterest_session_manager(DATA_DIR)
+    try:
+        status = mgr.import_cookies(req.cookies, username=req.username or "")
+        _sync_pinterest_cookies_to_domain_store()
+        return {"status": "ok", "session": status}
+    except PinterestExtractionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/pinterest/logout")
+async def pinterest_logout_endpoint():
+    mgr = get_pinterest_session_manager(DATA_DIR)
+    status = mgr.clear_session()
+    for dom in ("pinterest.com", "www.pinterest.com", "br.pinterest.com", "pinimg.com", "pin.it"):
+        _domain_cookies.pop(dom, None)
+    _save_domain_cookies()
+    return {"status": "ok", "session": status}
+
+
+async def _run_pinterest_media_task(
+    session_id: str,
+    req: AnalyzeRequest,
+    semaphore: Optional[asyncio.Semaphore] = None,
+):
+    queue = _active_queues.get(session_id)
+    if queue is None:
+        queue = asyncio.Queue()
+        _active_queues[session_id] = queue
+
+    async def _emit(evt: Dict[str, Any]):
+        _record_session_event(session_id, evt)
+        await queue.put(evt)
+
+    async def _execute():
+        _sync_pinterest_cookies_to_domain_store()
+        session_mgr = get_pinterest_session_manager(DATA_DIR)
+        await _emit({"type": "status", "message": "Conectando ao Pinterest em qualidade original..."})
+        media_filter = (req.media_type_filter or "all").lower()
+        result = await async_extract_url_media(
+            req.url, media_type_filter=media_filter, max_items=250, session_mgr=session_mgr
+        )
+        raw_items = result.get("items") or []
+        title = result.get("title") or "Pinterest"
+        await _emit({"type": "album_init", "title": title, "total_candidates": len(raw_items), "source_url": req.url})
+        if session_id in _active_jobs:
+            _active_jobs[session_id]["progress"]["total"] = len(raw_items)
+            _active_jobs[session_id]["progress"]["title"] = title
+            _active_jobs[session_id]["progress"]["status"] = f"Extraindo {len(raw_items)} mídia(s) do Pinterest..."
+
+        album_images: List[AlbumImage] = []
+        for idx, item in enumerate(raw_items, start=1):
+            img_obj = _pinterest_item_to_album_image(item, idx, req.url)
+            album_images.append(img_obj)
+            if session_id in _active_jobs:
+                _active_jobs[session_id]["progress"]["current"] = idx
+            dims = (
+                f"{img_obj.width}x{img_obj.height} {(img_obj.format or 'ORIG').upper()}"
+                if (img_obj.width and img_obj.height)
+                else (img_obj.format or "ORIGINAL").upper()
+            )
+            await _emit({
+                "type": "image_resolved",
+                "position": img_obj.position,
+                "url": img_obj.original_url,
+                "original_url": img_obj.original_url,
+                "thumbnail_url": img_obj.thumbnail_url,
+                "video_stream_url": img_obj.video_stream_url,
+                "media_type": img_obj.media_type,
+                "is_animated": img_obj.is_animated,
+                "animation_checked": True,
+                "validation_status": "PASS",
+                "format": img_obj.format,
+                "title": img_obj.title,
+                "dimensions": dims,
+                "file_size": img_obj.file_size or 0,
+            })
+
+        target_f = req.folder or "Pinterest"
+        all_videos = bool(album_images) and all(im.media_type == "video" for im in album_images)
+        cover_url = album_images[0].thumbnail_url if album_images else ""
+        album = Album(
+            album_id=f"pin_{abs(hash(req.url)) % 1000000}",
+            title=title,
+            original_title=title,
+            source_page=req.url,
+            source_type="video" if all_videos else "gallery",
+            cover_image_url=cover_url,
+            images=album_images,
+            folder=target_f,
+            metadata={"engine_type": "pinterest_native", "media_type_filter": media_filter, "folder": target_f, "source_site": "pinterest"},
+        )
+        if req.selected_image_urls:
+            if req.strict_profile_selection:
+                album = filter_profile_album_subset(album, req.selected_image_urls)
+            else:
+                album = _filter_album_by_selected_urls(album, req.selected_image_urls)
+
+        album = await _finalize_extracted_media(album, media_filter)
+        _completed_albums[session_id] = album
+        _multi_album_preview_cache[req.url.strip().rstrip("/")] = album.model_copy(deep=True)
+        _save_album_to_disk(session_id, album)
+
+        for v_img in album.images:
+            if v_img.media_type == "video" and (v_img.video_stream_url or v_img.original_url):
+                try:
+                    raw_stream = v_img.video_stream_url or v_img.original_url
+                    ref_page = v_img.source_page or req.url
+                    proxied_stream = (
+                        raw_stream
+                        if raw_stream.startswith("/api/proxy-video-stream")
+                        else f"/api/proxy-video-stream?url={urllib.parse.quote(raw_stream, safe='')}&referer={urllib.parse.quote(ref_page, safe='')}"
+                    )
+                    vid_id = hashlib.md5(f"{ref_page}|{v_img.id}".encode("utf-8")).hexdigest()[:12]
+                    video_service._update_single_metadata(
+                        file_path=None,
+                        title=v_img.title or title,
+                        folder=target_f,
+                        is_favorite=False,
+                        vid_id=vid_id,
+                        storage_location="stream_url",
+                        stream_url=proxied_stream,
+                        file_size_bytes=0,
+                        source_origin="pinterest",
+                        source_url=ref_page,
+                        source_thumbnail_url=v_img.thumbnail_url or v_img.poster_url,
+                        width=int(v_img.width or 1080),
+                        height=int(v_img.height or 1920),
+                        duration_seconds=float(v_img.duration_seconds or 0.0),
+                    )
+                    try:
+                        await asyncio.to_thread(video_service.get_or_generate_thumbnail, vid_id, v_img.thumbnail_url or v_img.poster_url)
+                    except Exception:
+                        pass
+                except Exception as reg_err:
+                    logger.debug(f"[PinterestMediaTask] Failed registering video {v_img.id}: {reg_err}")
+
+        if session_id in _active_jobs:
+            _active_jobs[session_id]["status"] = "completed"
+            _active_jobs[session_id]["progress"]["status"] = "Concluído"
+            _active_jobs[session_id]["progress"]["current"] = len(album.images)
+            _active_jobs[session_id]["progress"]["total"] = len(album.images)
+            _save_jobs_to_disk()
+        await _emit({"type": "completed", "album": AgentDebugger.get_ui_summary(album)})
+
+    try:
+        if semaphore is not None:
+            async with semaphore:
+                await _execute()
+        else:
+            await _execute()
+    except PinterestAuthRequiredError as auth_err:
+        if session_id in _active_jobs:
+            _active_jobs[session_id]["status"] = "error"
+            _active_jobs[session_id]["error_code"] = "PINTEREST_AUTH_REQUIRED"
+            _active_jobs[session_id]["progress"]["status"] = str(auth_err)
+            _save_jobs_to_disk()
+        await _emit({"type": "error", "code": "PINTEREST_AUTH_REQUIRED", "error": str(auth_err), "login_endpoint": "/api/pinterest/login"})
+    except Exception as exc:
+        logger.error(f"[PinterestMediaTask] Failed for {req.url}: {exc}", exc_info=True)
+        if session_id in _active_jobs:
+            _active_jobs[session_id]["status"] = "error"
+            _active_jobs[session_id]["progress"]["status"] = str(exc)
+            _save_jobs_to_disk()
+        await _emit({"type": "error", "error": str(exc)})
+
 
 def _get_video_download_headers(url: str = "", referer: Optional[str] = None) -> dict:
     """Returns appropriate request headers (Referer, Origin, User-Agent, Cookies) for video CDNs."""
@@ -3608,11 +3960,15 @@ async def proxy_video_stream(
         if not os.path.exists(cached_mp4) or os.path.getsize(cached_mp4) < 50_000:
             from .resilient_downloader import download_video_resilient
             try:
+                is_pin_proxy = is_pinterest_url(url) or is_pinterest_url(target_page)
+                pin_cf = get_pinterest_session_manager(DATA_DIR).get_netscape_cookie_file() if is_pin_proxy else None
+                resilient_target = url if (is_pin_proxy and ".m3u8" in url.lower()) else target_page
                 await download_video_resilient(
-                    url=target_page,
+                    url=resilient_target,
                     target_path=cached_mp4,
                     clean_title=filename or "video",
                     referer=referer or target_page,
+                    cookiefile=pin_cf,
                 )
             except Exception as dl_err:
                 logger.warning(f"Resilient remux for download failed: {dl_err}")
@@ -7110,6 +7466,20 @@ async def start_analysis(req: AnalyzeRequest):
     # Never hijack to video if user explicitly selected images, or if URL is an image gallery
     is_video_url = (is_video_pattern and not is_gallery_page) if req.media_type_filter != "images" else False
 
+    if is_pinterest_url(req.url):
+        _active_jobs[session_id]["engine_type"] = "pinterest_native"
+        _active_jobs[session_id]["mode"] = "pinterest"
+        _save_jobs_to_disk()
+        t = asyncio.create_task(_run_pinterest_media_task(session_id, req, semaphore=_interactive_extraction_semaphore))
+        _job_controllers[session_id] = TaskJobController(t)
+        return {
+            "session_id": session_id,
+            "status": "started",
+            "target_url": req.url,
+            "model": req.model_name,
+            "engine_type": "pinterest_native",
+        }
+
     if req.media_type_filter in ("videos", "gifs") or is_video_url or engine_type == "classic":
         if is_video_url and req.media_type_filter not in ("videos", "gifs"):
             req.media_type_filter = "videos"
@@ -10597,7 +10967,8 @@ async def _run_video_download_task(
     resilient_reason = ""
 
     # If vurl is a webpage URL rather than a direct media file, try resolving it first
-    is_direct_media_url = any(ext in vurl.lower() for ext in (".mp4", ".m3u8", ".webm", ".mov"))
+    is_pin_media = is_pinterest_url(source_url or "") or is_pinterest_url(vurl or "")
+    is_direct_media_url = any(ext in vurl.lower() for ext in (".mp4", ".m3u8", ".webm", ".mov", ".gif"))
     if not is_direct_media_url:
         try:
             resolved_direct = await _resolve_best_video_stream(source_id or "vid", source_url or vurl)
@@ -10612,7 +10983,8 @@ async def _run_video_download_task(
             resilient_reason = f"resolução de página web ({res_exc})"
 
     # Check if direct stream is an HLS playlist or stream known to require TLS Chrome impersonation
-    if ".m3u8" in vurl.lower() or any(m in vurl.lower() for m in ("hv-h.", "ev-h.")) or is_tls_impersonation_required(vurl, source_url):
+    is_direct_pin_file = is_pin_media and any(vurl.lower().split("?")[0].endswith(ext) for ext in (".mp4", ".gif", ".webm"))
+    if ".m3u8" in vurl.lower() or any(m in vurl.lower() for m in ("hv-h.", "ev-h.")) or (not is_direct_pin_file and is_tls_impersonation_required(vurl, source_url)):
         use_resilient = True
         resilient_reason = "formato HLS / CDN protegido"
 
@@ -10713,7 +11085,8 @@ async def _run_video_download_task(
                     await asyncio.sleep(2.0)
 
         # Fallback to resilient yt-dlp downloader if direct stream failed or was skipped
-        if use_resilient or total_written < 1_000_000:
+        min_direct_bytes = 20_000 if is_pin_media else 1_000_000
+        if use_resilient or total_written < min_direct_bytes:
             logger.info(f"[VideoDownloader] Acionando motor resiliente ({resilient_reason}) para: {vurl}")
             if job_id in _active_jobs:
                 _active_jobs[job_id]["model"] = "Resilient Engine (yt-dlp + Chrome)"
@@ -10752,7 +11125,8 @@ async def _run_video_download_task(
                 ctrl = _job_controllers.get(job_id)
                 return ctrl.is_paused if ctrl else False
 
-            resilient_url = source_url or vurl
+            resilient_url = vurl if (is_pin_media and ".m3u8" in vurl.lower()) else (source_url or vurl)
+            pin_cookiefile = get_pinterest_session_manager(DATA_DIR).get_netscape_cookie_file() if is_pin_media else None
             res_dl = await download_video_resilient(
                 url=resilient_url,
                 target_path=target_path,
@@ -10760,13 +11134,15 @@ async def _run_video_download_task(
                 referer=source_url or headers.get("Referer"),
                 progress_callback=_progress_cb,
                 cancel_check=_cancel_chk,
-                pause_check=_pause_chk
+                pause_check=_pause_chk,
+                cookiefile=pin_cookiefile,
             )
             downloaded_heatmap = res_dl.get("heatmap") if isinstance(res_dl, dict) else None
             if os.path.exists(target_path):
                 total_written = os.path.getsize(target_path)
 
-        if total_written < 100_000:
+        min_final_bytes = 10_000 if is_pin_media else 100_000
+        if total_written < min_final_bytes:
             if os.path.exists(target_path):
                 try:
                     os.remove(target_path)
@@ -11059,11 +11435,12 @@ async def save_extracted_video_to_gallery(req: SaveExtractedVideoRequest):
     """
     raw_title = req.title or "video_extraido"
     clean_title = re.sub(r"^(?:Save Video:\s*|Salvar Vídeo:\s*)+", "", raw_title, flags=re.I).strip() or "video_extraido"
-    filename = "".join(c for c in clean_title if c.isalnum() or c in ("-", "_", " ")).strip() or f"vid_{int(time.time())}"
-    if not any(filename.lower().endswith(ext) for ext in (".mp4", ".webm", ".mov", ".mkv")):
-        filename += ".mp4"
-
     vurl = _unwrap_proxy_video_url(req.video_url)
+    is_gif_vurl = vurl.lower().split("?")[0].endswith(".gif")
+    default_ext = ".gif" if is_gif_vurl else ".mp4"
+    filename = "".join(c for c in clean_title if c.isalnum() or c in ("-", "_", " ")).strip() or f"vid_{int(time.time())}"
+    if not any(filename.lower().endswith(ext) for ext in (".mp4", ".webm", ".mov", ".mkv", ".gif")):
+        filename += default_ext
 
     source_page_url = _unwrap_proxy_video_url(req.source_url or req.page_url or vurl) or vurl
     canon_src = extract_canonical_target_page(vurl) or extract_canonical_target_page(source_page_url)
@@ -11085,7 +11462,7 @@ async def save_extracted_video_to_gallery(req: SaveExtractedVideoRequest):
     if not is_stream_only:
         target_path = os.path.join(target_folder, filename)
         if os.path.exists(target_path):
-            target_path = os.path.join(target_folder, f"{os.path.splitext(filename)[0]}_{int(time.time())}.mp4")
+            target_path = os.path.join(target_folder, f"{os.path.splitext(filename)[0]}_{int(time.time())}{default_ext}")
 
     job_id = f"save_vid_{int(time.time() * 1000) % 10000000}_{abs(hash(vurl)) % 10000}"
 
@@ -11330,8 +11707,8 @@ async def _resolve_best_video_stream_with_meta(vid_id: str, page_url: str) -> Di
     if target_page:
         safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
 
-    # If target_page is already a direct video file URL, return it directly
-    if any(target_page.lower().split("?")[0].endswith(ext) for ext in (".mp4", ".webm", ".mov", ".m4v")):
+    # If target_page is already a direct video/GIF file URL, return it directly
+    if any(target_page.lower().split("?")[0].endswith(ext) for ext in (".mp4", ".webm", ".mov", ".m4v", ".gif")):
         return {
             "stream_url": target_page,
             "width": 1920,
@@ -11340,6 +11717,29 @@ async def _resolve_best_video_stream_with_meta(vid_id: str, page_url: str) -> Di
             "thumbnail_url": None,
             "heatmap": None,
         }
+
+    # 0. Pinterest native original-quality stream resolution (MP4 / HLS / GIF)
+    if is_pinterest_url(target_page):
+        _sync_pinterest_cookies_to_domain_store()
+        session_mgr = get_pinterest_session_manager(DATA_DIR)
+        pin_data = await async_extract_pin(target_page, session_mgr=session_mgr)
+        best_stream = (
+            pin_data.get("video_mp4_url")
+            or pin_data.get("video_stream_url")
+            or pin_data.get("video_hls_url")
+            or (pin_data.get("original_url") if pin_data.get("is_gif") else "")
+        )
+        if best_stream:
+            return {
+                "stream_url": best_stream,
+                "width": int(pin_data.get("width") or 1080),
+                "height": int(pin_data.get("height") or 1920),
+                "duration_seconds": float(pin_data.get("duration_seconds") or 0.0),
+                "thumbnail_url": pin_data.get("thumbnail_url") or pin_data.get("poster_url"),
+                "heatmap": None,
+                "is_hls": ".m3u8" in best_stream.lower(),
+                "media_type": pin_data.get("media_type") or "video",
+            }
 
     # 1. Dedicated direct stream resolution
     matched_ext, ext_vid, cand_page = matches_direct_extractor_provider(target_page)
@@ -11984,6 +12384,40 @@ async def scan_page_for_videos_endpoint(req: ScanPageVideosRequest):
     # If max_pages is None, 0, or negative, default to 50 pages safety ceiling
     max_pages = req.max_pages if (req.max_pages is not None and req.max_pages > 0) else 50
 
+    if is_pinterest_url(target_url):
+        _sync_pinterest_cookies_to_domain_store()
+        session_mgr = get_pinterest_session_manager(DATA_DIR)
+        try:
+            pin_res = await async_extract_url_media(target_url, media_type_filter="all", max_items=min(limit, 250), session_mgr=session_mgr)
+            media_items = [it for it in (pin_res.get("items") or []) if it.get("is_video") or it.get("is_gif") or it.get("video_stream_url") or it.get("media_type") in ("video", "gif")]
+            final_videos = [_pinterest_item_to_scraper_video(it, idx, target_url) for idx, it in enumerate(media_items[:limit], start=1)]
+            try:
+                all_existing = video_service.list_all_videos()
+            except Exception:
+                all_existing = []
+            already_saved_count = 0
+            for v in final_videos:
+                matched = _find_matching_existing_video(v.get("id", ""), v.get("url", ""), v.get("title", ""), all_existing)
+                if matched:
+                    v["already_saved"] = True
+                    v["saved_folder"] = matched.get("folder", "Galeria")
+                    v["saved_video_id"] = matched.get("id", "")
+                    v["saved_filename"] = matched.get("filename", "")
+                    already_saved_count += 1
+                else:
+                    v["already_saved"] = False
+            page_title = pin_res.get("title") or "Pinterest"
+            return {
+                "success": True, "page_title": page_title, "suggested_folder": f"Pinterest - {page_title}"[:80],
+                "total_found": len(final_videos), "main_count": len(final_videos), "recommended_count": 0,
+                "already_saved_count": already_saved_count, "new_videos_count": len(final_videos) - already_saved_count,
+                "album_id": "", "pages_scanned": 1, "videos": final_videos,
+            }
+        except PinterestAuthRequiredError as auth_err:
+            raise HTTPException(status_code=401, detail={"code": "PINTEREST_AUTH_REQUIRED", "message": str(auth_err), "login_endpoint": "/api/pinterest/login"})
+        except Exception as pin_exc:
+            raise HTTPException(status_code=500, detail=f"Erro ao escanear vídeos do Pinterest: {pin_exc}")
+
     from playwright.async_api import async_playwright
 
     async with async_playwright() as p:
@@ -12223,6 +12657,41 @@ async def scan_page_for_videos_stream_endpoint(req: ScanPageVideosRequest):
 
     limit = req.max_items if (req.max_items is not None and req.max_items > 0) else 5000
     max_pages = req.max_pages if (req.max_pages is not None and req.max_pages > 0) else 50
+
+    if is_pinterest_url(target_url):
+        async def pinterest_video_event_generator():
+            _sync_pinterest_cookies_to_domain_store()
+            session_mgr = get_pinterest_session_manager(DATA_DIR)
+            try:
+                yield f"data: {json.dumps({'type': 'status', 'message': 'Extraindo vídeos e GIFs do Pinterest em qualidade original...'})}\n\n"
+                pin_res = await async_extract_url_media(target_url, media_type_filter="all", max_items=min(limit, 250), session_mgr=session_mgr)
+                media_items = [it for it in (pin_res.get("items") or []) if it.get("is_video") or it.get("is_gif") or it.get("video_stream_url") or it.get("media_type") in ("video", "gif")]
+                final_videos = [_pinterest_item_to_scraper_video(it, idx, target_url) for idx, it in enumerate(media_items[:limit], start=1)]
+                try:
+                    all_existing = video_service.list_all_videos()
+                except Exception:
+                    all_existing = []
+                already_saved_total = 0
+                for v in final_videos:
+                    matched = _find_matching_existing_video(v.get("id", ""), v.get("url", ""), v.get("title", ""), all_existing)
+                    if matched:
+                        v["already_saved"] = True
+                        v["saved_folder"] = matched.get("folder", "Galeria")
+                        v["saved_video_id"] = matched.get("id", "")
+                        v["saved_filename"] = matched.get("filename", "")
+                        already_saved_total += 1
+                    else:
+                        v["already_saved"] = False
+                page_title = pin_res.get("title") or "Pinterest"
+                suggested_folder = f"Pinterest - {page_title}"[:80]
+                yield f"data: {json.dumps({'type': 'page', 'page_number': 1, 'pages_scanned': 1, 'page_title': page_title, 'suggested_folder': suggested_folder, 'new_videos': final_videos, 'total_found': len(final_videos), 'main_count': len(final_videos), 'recommended_count': 0, 'already_saved_count': already_saved_total, 'new_videos_count': len(final_videos) - already_saved_total})}\n\n"
+                yield f"data: {json.dumps({'type': 'complete', 'success': True, 'page_title': page_title, 'suggested_folder': suggested_folder, 'total_found': len(final_videos), 'main_count': len(final_videos), 'recommended_count': 0, 'already_saved_count': already_saved_total, 'new_videos_count': len(final_videos) - already_saved_total, 'pages_scanned': 1})}\n\n"
+            except PinterestAuthRequiredError as auth_err:
+                yield f"data: {json.dumps({'type': 'error', 'code': 'PINTEREST_AUTH_REQUIRED', 'error': str(auth_err), 'login_endpoint': '/api/pinterest/login'})}\n\n"
+            except Exception as pin_exc:
+                yield f"data: {json.dumps({'type': 'error', 'error': f'Erro ao escanear vídeos do Pinterest: {pin_exc}'})}\n\n"
+
+        return StreamingResponse(pinterest_video_event_generator(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     from playwright.async_api import async_playwright
 
@@ -12824,20 +13293,23 @@ async def add_video_by_url(req: AddVideoUrlRequest):
         return video_service.get_video_by_id(vid_id)
 
     target_stream_url = req.url
-    is_direct_video = any(req.url.lower().split("?")[0].endswith(ext) for ext in (".mp4", ".webm", ".mov", ".mkv", ".avi", ".m4v"))
+    is_direct_video = any(req.url.lower().split("?")[0].endswith(ext) for ext in (".mp4", ".webm", ".mov", ".mkv", ".avi", ".m4v", ".gif"))
 
-    # If it's a web page URL, resolve best 1080p stream
+    # If it's a web page URL, resolve best original stream
     if not is_direct_video:
         try:
             resolved = await _resolve_best_video_stream("url_input", req.url)
             if resolved:
                 target_stream_url = resolved
+        except PinterestAuthRequiredError as auth_err:
+            raise HTTPException(status_code=401, detail={"code": "PINTEREST_AUTH_REQUIRED", "message": str(auth_err), "login_endpoint": "/api/pinterest/login"})
         except Exception as e_res:
             logger.warning(f"Could not resolve stream for {req.url}: {e_res}")
 
+    add_default_ext = ".gif" if target_stream_url.lower().split("?")[0].endswith(".gif") else ".mp4"
     filename = "".join(c for c in clean_title if c.isalnum() or c in ("-", "_")).strip() or f"vid_{int(time.time())}"
-    if not filename.endswith(".mp4"):
-        filename += ".mp4"
+    if not any(filename.lower().endswith(ext) for ext in (".mp4", ".webm", ".mov", ".mkv", ".gif")):
+        filename += add_default_ext
 
     clean_v_url, mux_audio_url = split_mux_audio_url(target_stream_url)
     if mux_audio_url:
@@ -12848,19 +13320,24 @@ async def add_video_by_url(req: AddVideoUrlRequest):
             if video:
                 return video
 
-    if ".m3u8" in target_stream_url.lower() or is_tls_impersonation_required(target_stream_url, req.url):
+    is_pin_add = is_pinterest_url(req.url) or is_pinterest_url(target_stream_url)
+    is_direct_pin_asset = is_pin_add and any(target_stream_url.lower().split("?")[0].endswith(ext) for ext in (".mp4", ".gif", ".webm"))
+    if ".m3u8" in target_stream_url.lower() or (not is_direct_pin_asset and is_tls_impersonation_required(target_stream_url, req.url)):
         from .resilient_downloader import download_video_resilient
         target_folder_name = sanitize_folder_name(req.folder, default="Geral")
         target_folder = os.path.join(video_service.base_dir, target_folder_name)
         os.makedirs(target_folder, exist_ok=True)
         target_path = os.path.join(target_folder, filename)
         if os.path.exists(target_path):
-            target_path = os.path.join(target_folder, f"{os.path.splitext(filename)[0]}_{int(time.time())}.mp4")
+            target_path = os.path.join(target_folder, f"{os.path.splitext(filename)[0]}_{int(time.time())}{add_default_ext}")
+        pin_cf_add = get_pinterest_session_manager(DATA_DIR).get_netscape_cookie_file() if is_pin_add else None
+        resilient_add_url = clean_v_url if ".m3u8" in clean_v_url.lower() else (req.url or clean_v_url)
         dl_res = await download_video_resilient(
-            url=req.url or clean_v_url,
+            url=resilient_add_url,
             target_path=target_path,
             clean_title=clean_title,
             referer=req.url or clean_v_url,
+            cookiefile=pin_cf_add,
         )
         if dl_res.get("success") and os.path.exists(target_path):
             vid_id = video_service.register_local_video_file(
@@ -14694,15 +15171,34 @@ async def _resolve_or_extract_album_for_multi(
                 except Exception:
                     pass
 
-    # 3. Not found: extract with surgical scout
+    # 3. Not found: extract with Pinterest native engine or surgical scout
     if not found_alb:
-        scout = GeminiSurgicalScout()
-        async with _extraction_semaphore:
-            alb = await scout.extract_album(
-                url=clean_url,
-                gemini_model="gemini-3.7-flash",
-                local_model="qwen2.5:32b"
+        if is_pinterest_url(clean_url):
+            _sync_pinterest_cookies_to_domain_store()
+            session_mgr = get_pinterest_session_manager(DATA_DIR)
+            async with _extraction_semaphore:
+                pin_res = await async_extract_url_media(clean_url, media_type_filter="all", max_items=250, session_mgr=session_mgr)
+            pin_items = pin_res.get("items") or []
+            pin_images = [_pinterest_item_to_album_image(it, idx, clean_url) for idx, it in enumerate(pin_items, start=1)]
+            alb_title = pin_res.get("title") or item.title or "Pinterest"
+            alb = Album(
+                album_id=f"pin_{abs(hash(clean_url)) % 1000000}",
+                title=alb_title,
+                original_title=alb_title,
+                source_page=clean_url,
+                source_type="gallery",
+                cover_image_url=(pin_images[0].thumbnail_url if pin_images else (item.thumbnail_url or "")),
+                images=pin_images,
+                metadata={"engine_type": "pinterest_native", "source_site": "pinterest"},
             )
+        else:
+            scout = GeminiSurgicalScout()
+            async with _extraction_semaphore:
+                alb = await scout.extract_album(
+                    url=clean_url,
+                    gemini_model="gemini-3.7-flash",
+                    local_model="qwen2.5:32b"
+                )
         if not getattr(alb, "title", None) and item.title:
             alb.title = item.title
         if item.thumbnail_url and not alb.cover_image_url:
@@ -14979,7 +15475,11 @@ async def multi_album_batch_save_to_library(req: MultiAlbumBatchSaveRequest):
             selected_image_urls=alb.selected_image_urls,
             strict_profile_selection=req.strict_profile_selection,
         )
-        t = asyncio.create_task(_run_gemini_surgical_task(s_id, single_req, semaphore=_batch_photo_semaphore))
+        if is_pinterest_url(u):
+            job_data["engine_type"] = "pinterest_native"
+            t = asyncio.create_task(_run_pinterest_media_task(s_id, single_req, semaphore=_batch_photo_semaphore))
+        else:
+            t = asyncio.create_task(_run_gemini_surgical_task(s_id, single_req, semaphore=_batch_photo_semaphore))
         _job_controllers[s_id] = TaskJobController(t)
         spawned.append(job_data)
 

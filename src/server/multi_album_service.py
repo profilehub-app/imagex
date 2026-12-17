@@ -96,6 +96,14 @@ class MultiAlbumService:
         ou de uma página estrutural de índice/listagem/feed (categoria, autor, busca, tag, etc.).
         Baseia-se puramente na anatomia canônica de rotas da web, sem vocabulário restrito.
         """
+        try:
+            from .pinterest_service import is_pinterest_url, parse_pinterest_url
+            if is_pinterest_url(url):
+                p_info = parse_pinterest_url(url)
+                return p_info.kind in ("board", "section", "pin", "direct_media")
+        except Exception:
+            pass
+
         parsed = urllib.parse.urlparse(url)
         path = parsed.path.lower().strip("/")
         if not path:
@@ -353,6 +361,107 @@ class MultiAlbumService:
         is_single_gallery = MultiAlbumService.is_single_gallery_url(req.url)
 
         yield f"data: {json.dumps({'type': 'status', 'message': 'Conectando ao site...', 'count': 0})}\n\n"
+
+        # Fast-path nativo para Pinterest (Perfil -> Boards + Todos os Pins; Board/Seção/Pin -> Álbum)
+        try:
+            from .pinterest_service import (
+                is_pinterest_url,
+                parse_pinterest_url,
+                resolve_shortlink,
+                get_pinterest_session_manager,
+                async_extract_profile,
+                async_extract_board,
+                async_extract_pin,
+                PinterestAuthRequiredError,
+            )
+            if is_pinterest_url(req.url):
+                data_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "data")
+                session_mgr = get_pinterest_session_manager(data_dir)
+                target_url = req.url
+                p_info = parse_pinterest_url(target_url)
+                if p_info.kind == "shortlink":
+                    target_url = await asyncio.to_thread(resolve_shortlink, target_url, session_mgr)
+                    p_info = parse_pinterest_url(target_url)
+
+                pin_results: List[DiscoveredAlbumItem] = []
+                if p_info.kind == "profile":
+                    yield f"data: {json.dumps({'type': 'status', 'message': f'Explorando boards e pins de @{p_info.username} no Pinterest...', 'count': 0})}\n\n"
+                    prof = await async_extract_profile(
+                        p_info.canonical_url,
+                        max_pins=200,
+                        max_boards=100,
+                        session_mgr=session_mgr,
+                    )
+                    pins_list = prof.get("pins") or []
+                    boards_list = prof.get("boards") or []
+                    all_pins_thumb = (
+                        (pins_list[0].get("thumbnail_url") if pins_list else "")
+                        or prof.get("avatar_url")
+                        or ""
+                    )
+                    all_item = DiscoveredAlbumItem(
+                        title=f"Todos os Pins — @{prof.get('username') or p_info.username}",
+                        url=f"https://www.pinterest.com/{prof.get('username') or p_info.username}/_saved/",
+                        thumbnail_url=all_pins_thumb or None,
+                        source_type="performer_page",
+                        total_images_hint=int(prof.get("pin_count") or len(pins_list)) or None,
+                        page_found=1,
+                    )
+                    pin_results.append(all_item)
+                    yield f"data: {json.dumps({'type': 'album', 'album': all_item.model_dump(), 'count': len(pin_results)})}\n\n"
+
+                    for b in boards_list:
+                        b_url = b.get("url")
+                        if not b_url:
+                            continue
+                        b_item = DiscoveredAlbumItem(
+                            title=b.get("name") or "Pinterest Board",
+                            url=b_url,
+                            thumbnail_url=b.get("cover_url") or None,
+                            source_type="performer_page",
+                            total_images_hint=int(b.get("pin_count") or 0) or None,
+                            page_found=1,
+                        )
+                        pin_results.append(b_item)
+                        yield f"data: {json.dumps({'type': 'album', 'album': b_item.model_dump(), 'count': len(pin_results)})}\n\n"
+                        if not is_unlimited and len(pin_results) >= max(req.max_related, 1) + 1:
+                            break
+                elif p_info.kind in ("board", "section"):
+                    yield f"data: {json.dumps({'type': 'status', 'message': 'Extraindo board do Pinterest em qualidade original...', 'count': 0})}\n\n"
+                    board = await async_extract_board(p_info.canonical_url, max_items=120, session_mgr=session_mgr)
+                    b_item = DiscoveredAlbumItem(
+                        title=board.get("name") or p_info.board_slug,
+                        url=board.get("url") or p_info.canonical_url,
+                        thumbnail_url=board.get("cover_url") or None,
+                        source_type="primary",
+                        total_images_hint=int(board.get("pin_count") or len(board.get("items") or [])) or None,
+                        page_found=1,
+                    )
+                    pin_results.append(b_item)
+                    yield f"data: {json.dumps({'type': 'album', 'album': b_item.model_dump(), 'count': len(pin_results)})}\n\n"
+                elif p_info.kind in ("pin", "direct_media"):
+                    yield f"data: {json.dumps({'type': 'status', 'message': 'Extraindo pin do Pinterest em qualidade original...', 'count': 0})}\n\n"
+                    pin = await async_extract_pin(p_info.canonical_url, session_mgr=session_mgr)
+                    p_item = DiscoveredAlbumItem(
+                        title=pin.get("title") or f"Pinterest Pin {pin.get('pin_id') or ''}".strip(),
+                        url=pin.get("url") or p_info.canonical_url,
+                        thumbnail_url=pin.get("thumbnail_url") or pin.get("image_url") or None,
+                        source_type="primary",
+                        total_images_hint=len(pin.get("items") or []) or 1,
+                        page_found=1,
+                    )
+                    pin_results.append(p_item)
+                    yield f"data: {json.dumps({'type': 'album', 'album': p_item.model_dump(), 'count': len(pin_results)})}\n\n"
+
+                yield f"data: {json.dumps({'type': 'done', 'total': len(pin_results), 'pages_scanned': 1})}\n\n"
+                return
+        except Exception as pin_exc:
+            if pin_exc.__class__.__name__ == "PinterestAuthRequiredError":
+                yield f"data: {json.dumps({'type': 'error', 'code': 'PINTEREST_AUTH_REQUIRED', 'error': str(pin_exc), 'login_endpoint': '/api/pinterest/login'})}\n\n"
+                return
+            if "is_pinterest_url" in locals() and is_pinterest_url(req.url):
+                yield f"data: {json.dumps({'type': 'error', 'code': 'PINTEREST_EXTRACTION_ERROR', 'error': str(pin_exc)})}\n\n"
+                return
 
         # -----------------------------------------------------------------
         # PASSO 0: IDENTIFICAÇÃO DO ÁLBUM PRINCIPAL (Se for galeria individual)
@@ -857,6 +966,9 @@ class MultiAlbumService:
                     continue
                 if payload.get("type") == "error" and payload.get("code") == "SAFE_MODE_BLOCKED":
                     raise SafeModeBlockedError(str(payload.get("error") or "safe_mode"))
+                if payload.get("type") == "error" and payload.get("code") == "PINTEREST_AUTH_REQUIRED":
+                    from .pinterest_service import PinterestAuthRequiredError
+                    raise PinterestAuthRequiredError(str(payload.get("error") or "Pinterest exige login."))
                 if payload.get("type") == "album":
                     results.append(DiscoveredAlbumItem(**payload["album"]))
                 elif payload.get("type") == "done" and payload.get("pages_scanned"):

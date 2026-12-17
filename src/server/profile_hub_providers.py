@@ -158,6 +158,33 @@ GENERIC_PROVIDER = ProfileProviderSpec(
     max_html_bytes=2 * 1024 * 1024,
 )
 
+_PINTEREST_RESERVED_ROOTS = frozenset({
+    "pin", "pins", "ideas", "today", "business", "search", "explore",
+    "settings", "login", "signup", "password", "about", "_", "resource", "v3",
+})
+_PINTEREST_PIN_ID_RE = re.compile(r"/pin/(?:[^/]*?--)?(\d+)(?:/|$)", re.IGNORECASE)
+
+
+def _pinterest_video_identity(url: str) -> str | None:
+    if not isinstance(url, str) or not url.strip():
+        return None
+    m = _PINTEREST_PIN_ID_RE.search(urlsplit(url).path or "")
+    return f"pinterest:{m.group(1)}" if m else None
+
+
+def _pinterest_profile_path_ok(path: str) -> bool:
+    norm = (path or "/").strip("/")
+    if not norm:
+        return False
+    segments = [s for s in norm.split("/") if s]
+    if not segments:
+        return False
+    first = segments[0].lower()
+    if first in _PINTEREST_RESERVED_ROOTS or first.startswith("_"):
+        return False
+    return len(segments) <= 2 and bool(re.fullmatch(r"[A-Za-z0-9._-]{2,64}", segments[0]))
+
+
 _BUILTIN_PROVIDERS: tuple[ProfileProviderSpec, ...] = (
     ProfileProviderSpec(
         provider_id="youtube",
@@ -171,6 +198,21 @@ _BUILTIN_PROVIDERS: tuple[ProfileProviderSpec, ...] = (
         ),
         profile_meta_fallback_allowed=True,
         max_html_bytes=2 * 1024 * 1024,
+    ),
+    ProfileProviderSpec(
+        provider_id="pinterest",
+        video_identity_resolver=_pinterest_video_identity,
+        domains=(
+            "pinterest.com", "pin.it", "pinterest.co.uk", "pinterest.de",
+            "pinterest.fr", "pinterest.es", "pinterest.it", "pinterest.jp",
+            "pinterest.ca", "pinterest.com.mx", "pinterest.com.au", "pinterest.pt",
+        ),
+        domain_prefixes=("pinterest",),
+        domain_suffixes=(".pinterest.com",),
+        avatar_selectors=("meta[property='og:image']",),
+        profile_meta_fallback_allowed=True,
+        max_html_bytes=2 * 1024 * 1024,
+        custom_path_matcher=_pinterest_profile_path_ok,
     ),
 )
 

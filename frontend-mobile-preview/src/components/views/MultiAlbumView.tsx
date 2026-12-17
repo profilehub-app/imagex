@@ -50,6 +50,8 @@ const normalizeUrl = (u?: string | null): string => {
   return u.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '');
 };
 
+import { PinterestSessionBanner } from '../common/PinterestSessionBanner';
+
 export const MultiAlbumView: React.FC = () => {
   const {
     multiAlbumState,
@@ -125,8 +127,8 @@ export const MultiAlbumView: React.FC = () => {
     }
   }, [toast]);
 
-  const handleDiscover = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleDiscover = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     if (!url.trim()) {
       setError(t.urlRequiredError);
       return;
@@ -209,6 +211,12 @@ export const MultiAlbumView: React.FC = () => {
                 });
               } else if (payload.type === 'status') {
                 setMultiAlbumState({ streamingStatus: payload.message || '' });
+              } else if (payload.type === 'error') {
+                const errText = payload.code === 'PINTEREST_AUTH_REQUIRED'
+                  ? `PINTEREST_AUTH_REQUIRED: ${payload.error || 'Conecte sua conta Pinterest para continuar.'}`
+                  : (payload.error || payload.detail || t.streamFetchError);
+                setError(errText);
+                setMultiAlbumState({ streamingStatus: errText });
               } else if (payload.type === 'done') {
                 flushBatch();
                 setMultiAlbumState({
@@ -752,6 +760,11 @@ export const MultiAlbumView: React.FC = () => {
 
       {/* Form Card */}
       <div className="glass-panel p-6 rounded-3xl border border-border space-y-6">
+        <PinterestSessionBanner
+          url={url}
+          errorMessage={error || albumPreviewError}
+          onAuthenticated={() => { if (url.trim()) void handleDiscover(); }}
+        />
         <form onSubmit={handleDiscover} className="space-y-4">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             {/* Target URL */}

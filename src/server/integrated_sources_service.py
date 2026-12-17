@@ -29,11 +29,17 @@ _DISCOVERY_FAILURES: dict[tuple[Path, str], float] = {}
 _DISCOVERY_RETRY_SECONDS = 300
 _HOSTNAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$")
 _EXPLICIT_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+_PINTEREST_HOST_RE = re.compile(r"^(?:[a-z0-9-]+\.)*pinterest\.[a-z]{2,}(?:\.[a-z]{2})?$", re.IGNORECASE)
 
 _RESERVED_ROOT_SEGMENTS = frozenset(
     {
         "home",
         "explore",
+        "pin",
+        "pins",
+        "ideas",
+        "today",
+        "business",
         "feed",
         "feeds",
         "subscriptions",
@@ -93,7 +99,12 @@ _BUILTIN_PLATFORMS: tuple[dict[str, Any], ...] = (
         "id": "pinterest",
         "displayName": "Pinterest",
         "originUrl": "https://pinterest.com",
-        "domains": ("pinterest.com", "br.pinterest.com", "pin.it"),
+        "domains": (
+            "pinterest.com", "br.pinterest.com", "pin.it",
+            "pinterest.co.uk", "pinterest.de", "pinterest.fr",
+            "pinterest.es", "pinterest.it", "pinterest.jp",
+            "pinterest.ca", "pinterest.com.mx", "pinterest.com.au", "pinterest.pt",
+        ),
         "kind": "builtin",
         "iconKind": "pinterest",
     },
@@ -130,6 +141,8 @@ def _host_matches_domain(host: str, domain: str) -> bool:
     clean_d = _clean_host(domain)
     if not clean_d:
         return False
+    if clean_d == "pinterest.com" and _PINTEREST_HOST_RE.match(host):
+        return True
     return host == clean_d or host.endswith(f".{clean_d}")
 
 
@@ -465,6 +478,9 @@ def _extract_profile_hint(
         return ("profile", f"@{handle}" if handle else None)
 
     if source_id == "pinterest":
+        host = _clean_host(parsed.netloc)
+        if host == "pin.it" or first in {"pin", "pins", "ideas", "today", "business", "search"} or first.startswith("_"):
+            return ("network", None)
         handle = segments[0].lstrip("@")
         return ("profile", f"@{handle}" if handle else None)
 

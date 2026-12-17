@@ -183,6 +183,19 @@ def generate_deterministic_original_candidates(url: str) -> list[str]:
     if host.startswith("www."):
         host = host[4:]
 
+    # 0. Pinterest CDN deterministic /originals/ upgrade
+    if host.endswith("pinimg.com"):
+        try:
+            from .pinterest_service import upgrade_pinimg_to_original
+            upgraded = upgrade_pinimg_to_original(src)
+            if upgraded:
+                _add(upgraded)
+                if upgraded.lower().endswith(".webp"):
+                    for ext in (".jpg", ".png", ".gif"):
+                        _add(re.sub(r"\.webp(\?.*)?$", ext + r"\1", upgraded, flags=re.IGNORECASE))
+        except Exception:
+            pass
+
     # 1. Configured image host transforms
     matched_rule = _matching_image_host_rule(host)
     for rule in list_image_host_rules():

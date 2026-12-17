@@ -884,3 +884,323 @@ def parse_profile_page(
         )
 
     return extract_generic_profile_lexbor(source_url, root_tree)
+
+
+def _pinterest_pin_to_media_card(pin: dict, *, source_page: str, idx: int) -> dict:
+    """Converte um item de Pin do pinterest_service em MediaItemCard do Profile Hub."""
+    from urllib.parse import quote as _quote
+    from .pinterest_service import upgrade_pinimg_to_original
+
+    pin_id = str(pin.get("id") or pin.get("pin_id") or idx)
+    pin_url = str(pin.get("pin_url") or pin.get("url") or f"https://www.pinterest.com/pin/{pin_id}/")
+    title = (pin.get("title") or pin.get("description") or f"Pin {pin_id}").strip()[:140]
+    raw_thumb = pin.get("thumbnail_url") or pin.get("poster_url") or pin.get("image_url") or pin.get("original_url") or ""
+    thumb_orig = upgrade_pinimg_to_original(raw_thumb) if raw_thumb else ""
+    media_kind = (pin.get("media_type") or pin.get("type") or "photo").lower()
+    is_video = media_kind == "video" or bool(pin.get("is_video"))
+    is_gif = (not is_video) and (
+        media_kind == "gif"
+        or bool(pin.get("is_gif"))
+        or (pin.get("original_url") or "").lower().split("?")[0].endswith(".gif")
+    )
+
+    if is_video:
+        video_direct = pin.get("video_mp4_url") or pin.get("video_stream_url") or pin.get("video_url") or pin.get("video_hls_url") or ""
+        stream_target = video_direct or pin_url
+        stream_url = (
+            f"/api/proxy-video-stream?url={_quote(stream_target, safe='')}&referer={_quote(pin_url, safe='')}"
+            if stream_target
+            else ""
+        )
+        dur_s = float(pin.get("duration_seconds") or 0.0)
+        dur_str = f"{int(dur_s)//60}:{int(dur_s)%60:02d}" if dur_s > 0 else ""
+        w = int(pin.get("width") or 0) or None
+        h = int(pin.get("height") or 0) or None
+        return {
+            "id": f"v-pin-{pin_id}",
+            "title": title,
+            "thumbnailUrl": thumb_orig,
+            "duration": dur_str,
+            "resolution": f"{w}x{h}" if (w and h) else "",
+            "metadataStatus": "fetched",
+            "uploadedAt": str(pin.get("created_at") or ""),
+            "timeAgo": str(pin.get("created_at") or ""),
+            "type": "video",
+            "streamUrl": stream_url,
+            "originalUrl": pin_url,
+            "pageUrl": pin_url,
+            "sourcePage": source_page,
+            "isResolvedOriginal": True,
+            "format": pin.get("format") or "mp4",
+            "width": w,
+            "height": h,
+            "uploader": pin.get("author") or "",
+        }
+
+    orig_img = upgrade_pinimg_to_original(pin.get("original_url") or pin.get("image_url") or raw_thumb)
+    fmt = "gif" if is_gif else (pin.get("format") or ("png" if orig_img.lower().endswith(".png") else "jpg"))
+    stream_url = (
+        f"/api/proxy-image?url={_quote(orig_img, safe='')}&referer={_quote(pin_url, safe='')}"
+        if orig_img
+        else ""
+    )
+    return {
+        "id": f"{'gif' if is_gif else 'ph'}-pin-{pin_id}",
+        "title": title,
+        "thumbnailUrl": thumb_orig or orig_img,
+        "metadataStatus": "fetched",
+        "uploadedAt": str(pin.get("created_at") or ""),
+        "timeAgo": str(pin.get("created_at") or ""),
+        "type": "gif" if is_gif else "photo",
+        "streamUrl": stream_url,
+        "originalUrl": orig_img or pin_url,
+        "pageUrl": pin_url,
+        "sourcePage": source_page,
+        "isResolvedOriginal": True,
+        "format": fmt,
+        "width": int(pin.get("width") or 0) or None,
+        "height": int(pin.get("height") or 0) or None,
+        "uploader": pin.get("author") or "",
+    }
+
+
+def assemble_pinterest_profile(
+    source_url: str,
+    profile_payload: dict,
+    *,
+    discovery_errors: list[str] | None = None,
+    discovery_pending: bool = False,
+) -> dict:
+    """Monta o manifest padronizado do Profile Hub para um perfil Pinterest."""
+    from .pinterest_service import upgrade_pinimg_to_original
+
+    username = (profile_payload.get("username") or "").strip().lstrip("@")
+    canonical_url = (profile_payload.get("url") or source_url).rstrip("/")
+    name = (profile_payload.get("full_name") or profile_payload.get("name") or username or "Pinterest").strip()
+    handle = f"@{username}" if username else f"@{name.lower().replace(' ', '')}"
+    bio = (profile_payload.get("bio") or profile_payload.get("about") or "").strip()
+    avatar = upgrade_pinimg_to_original(profile_payload.get("avatar_url") or "")
+    banner = upgrade_pinimg_to_original(profile_payload.get("banner_url") or "")
+
+    canonical_videos: list[dict] = []
+    raw_videos: list[dict] = []
+    canonical_gifs: list[dict] = []
+    raw_gifs: list[dict] = []
+    photo_pins: list[dict] = []
+    seen_pin_ids: set[str] = set()
+
+    for idx, pin in enumerate(profile_payload.get("pins") or [], start=1):
+        pid = str(pin.get("id") or pin.get("pin_id") or pin.get("url") or idx)
+        if pid in seen_pin_ids:
+            continue
+        seen_pin_ids.add(pid)
+        card = _pinterest_pin_to_media_card(pin, source_page=canonical_url, idx=idx)
+        if card["type"] == "video":
+            canonical_videos.append(card)
+            raw_videos.append({
+                "key": card["originalUrl"],
+                "source_url": card["originalUrl"],
+                "title": card["title"],
+                "cover_url": card["thumbnailUrl"],
+            })
+        elif card["type"] == "gif":
+            canonical_gifs.append(card)
+            raw_gifs.append({
+                "key": card["originalUrl"],
+                "source_url": card["pageUrl"] or card["originalUrl"],
+                "title": card["title"],
+                "cover_url": card["thumbnailUrl"],
+            })
+        else:
+            photo_pins.append(card)
+
+    canonical_albums: list[dict] = []
+    raw_albums: list[dict] = []
+    seen_boards: set[str] = set()
+
+    for idx, board in enumerate(profile_payload.get("boards") or [], start=1):
+        board_url = (board.get("url") or "").strip()
+        if not board_url or board_url in seen_boards:
+            continue
+        seen_boards.add(board_url)
+        board_id = str(board.get("id") or idx)
+        board_thumb = upgrade_pinimg_to_original(board.get("cover_url") or "") or avatar
+        pin_count = board.get("pin_count")
+        card = {
+            "id": f"alb-pin-board-{board_id}",
+            "title": (board.get("name") or board.get("title") or f"Board {idx}").strip(),
+            "photoCount": int(pin_count) if isinstance(pin_count, int) else None,
+            "loadedCount": 0,
+            "paginationComplete": False,
+            "isComplete": False,
+            "updatedAt": str(board.get("updated_at") or ""),
+            "thumbnailUrl": board_thumb,
+            "category": "Board",
+            "url": board_url,
+            "metadataStatus": "fetched",
+        }
+        canonical_albums.append(card)
+        raw_albums.append({
+            "key": board_url,
+            "source_url": board_url,
+            "title": card["title"],
+            "cover_url": board_thumb,
+            "provenance": {"page_url": canonical_url, "evidence": "pinterest board", "ownership": "verified"},
+        })
+
+    total_pins_reported = profile_payload.get("pin_count")
+    all_pins_loaded = len(photo_pins) + len(canonical_gifs) + len(canonical_videos)
+    if all_pins_loaded > 0 or (isinstance(total_pins_reported, int) and total_pins_reported > 0):
+        all_pins_url = f"{canonical_url}/_pins/"
+        all_pins_thumb = (
+            (photo_pins[0]["thumbnailUrl"] if photo_pins else "")
+            or (canonical_videos[0]["thumbnailUrl"] if canonical_videos else "")
+            or (canonical_gifs[0]["thumbnailUrl"] if canonical_gifs else "")
+            or avatar
+        )
+        all_card = {
+            "id": "alb-pin-all",
+            "title": f"Todos os Pins — {name}",
+            "photoCount": max(int(total_pins_reported or 0), all_pins_loaded),
+            "loadedCount": all_pins_loaded,
+            "paginationComplete": False,
+            "isComplete": False,
+            "updatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+            "thumbnailUrl": all_pins_thumb,
+            "category": "Pins",
+            "url": all_pins_url,
+            "metadataStatus": "fetched",
+        }
+        canonical_albums.insert(0, all_card)
+        raw_albums.insert(0, {
+            "key": all_pins_url,
+            "source_url": all_pins_url,
+            "title": all_card["title"],
+            "cover_url": all_pins_thumb,
+            "provenance": {"page_url": canonical_url, "evidence": "pinterest all pins", "ownership": "verified"},
+        })
+
+    if canonical_gifs:
+        gifs_url = f"{canonical_url}/_gifs/"
+        gif_thumb = canonical_gifs[0].get("thumbnailUrl") or avatar
+        gif_card = {
+            "id": "alb-gifs",
+            "title": f"GIFs — {name}",
+            "photoCount": len(canonical_gifs),
+            "loadedCount": len(canonical_gifs),
+            "paginationComplete": True,
+            "isComplete": True,
+            "updatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+            "thumbnailUrl": gif_thumb,
+            "category": "GIFs",
+            "url": gifs_url,
+            "metadataStatus": "fetched",
+        }
+        canonical_albums.append(gif_card)
+        raw_albums.append({
+            "key": gifs_url,
+            "source_url": gifs_url,
+            "title": gif_card["title"],
+            "cover_url": gif_thumb,
+            "provenance": {"page_url": canonical_url, "evidence": "pinterest gifs", "ownership": "verified"},
+        })
+
+    canonical_highlights: list[dict] = []
+    raw_highlights: list[dict] = []
+    for idx, v in enumerate(canonical_videos[:2]):
+        canonical_highlights.append({
+            "id": f"hl-pin-v{idx + 1}",
+            "title": v["title"],
+            "subtitle": v.get("duration") or "Video Pin",
+            "tag": "video",
+            "countLabel": v.get("duration") or "",
+            "thumbnailUrl": v["thumbnailUrl"],
+            "type": "video",
+            "duration": v.get("duration") or "",
+            "isHero": idx == 0,
+        })
+        raw_highlights.append({
+            "kind": "video",
+            "media_key": v["originalUrl"],
+            "source_url": v["originalUrl"],
+            "title": v["title"],
+            "cover_url": v["thumbnailUrl"],
+            "evidence": "pinterest video pin",
+        })
+    for idx, a in enumerate(canonical_albums[:2]):
+        canonical_highlights.append({
+            "id": f"hl-pin-a{idx + 1}",
+            "title": a["title"],
+            "subtitle": str(a["photoCount"]) if a["photoCount"] is not None else "",
+            "tag": "album",
+            "countLabel": str(a["photoCount"]) if a["photoCount"] is not None else "",
+            "thumbnailUrl": a["thumbnailUrl"],
+            "type": "album",
+            "isHero": not canonical_highlights and idx == 0,
+        })
+        raw_highlights.append({
+            "kind": "album",
+            "collection_key": a["url"],
+            "evidence": "pinterest board",
+        })
+
+    cover_backdrop = (
+        banner
+        or (canonical_albums[0]["thumbnailUrl"] if canonical_albums else "")
+        or (canonical_videos[0]["thumbnailUrl"] if canonical_videos else "")
+        or avatar
+    )
+    stats = {
+        "videos": len(canonical_videos),
+        "playlists": 0,
+        "albums": len(canonical_albums),
+    }
+    if canonical_gifs:
+        stats["gifs"] = len(canonical_gifs)
+    if profile_payload.get("follower_count") is not None:
+        stats["followers"] = profile_payload["follower_count"]
+    if total_pins_reported is not None:
+        stats["posts"] = total_pins_reported
+
+    social_links = {}
+    if profile_payload.get("website_url"):
+        social_links["website"] = profile_payload["website_url"]
+
+    profile_hero_data = {
+        "id": canonical_url,
+        "name": name,
+        "handle": handle,
+        "tagline": bio,
+        "avatarUrl": avatar,
+        "coverUrl": cover_backdrop,
+        "site": "pinterest",
+        "verified": bool(profile_payload.get("verified", False)),
+        "following": False,
+        "stats": stats,
+        "destinationFolder": f"{name} (Pinterest)",
+        "availableFolders": [],
+        "bio_details": {},
+        "social_links": social_links,
+    }
+
+    return {
+        "profile_key": canonical_url,
+        "source_url": canonical_url,
+        "name": name,
+        "description": bio,
+        "cover_url": avatar,
+        "profile_data": profile_hero_data,
+        "canonical_highlights": canonical_highlights,
+        "canonical_playlists": [],
+        "canonical_albums": canonical_albums,
+        "canonical_videos": canonical_videos,
+        "canonical_gifs": canonical_gifs,
+        "playlist_videos_map": {},
+        "playlists": _section([]),
+        "albums": _section(raw_albums),
+        "highlights": _section(raw_highlights),
+        "videos": _section(raw_videos),
+        "gifs": _section(raw_gifs),
+        "discovery_errors": list(discovery_errors or []),
+        "discovery_pending": discovery_pending,
+    }

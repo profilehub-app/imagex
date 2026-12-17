@@ -74,6 +74,8 @@ import '../profile-hub/profile-directory.css';
 const DEMO_PROFILE_KEY = 'demo:canonical';
 const COLLECTION_CACHE_TTL_MS = 5 * 60 * 1000;
 
+import { PinterestSessionBanner } from '../common/PinterestSessionBanner';
+
 export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ active = true }: { active?: boolean }) => {
   useEffect(() => active ? useProfileHubExecutionStore.getState().monitor() : undefined, [active]);
   const {
@@ -1179,7 +1181,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
     <div className="pd-url-actions"><div className="pd-paste"><button type="button" onClick={() => void pasteUrl()}>{directoryCopy.paste}</button><DirectoryActionsMenu label={directoryCopy.urlActions} icon={<ChevronDown size={12} />}><button type="button" onClick={() => void pasteUrl()}>{directoryCopy.paste}</button><button type="button" onClick={() => { setUrlInput(''); urlField.current?.focus(); }}>{directoryCopy.clearUrl}</button></DirectoryActionsMenu></div>
       <button type="submit" className="pd-button pd-primary" disabled={isScanning}>{isScanning ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}{isDirectory ? directoryCopy.explore : copy.ui80}</button>
       {isScanning && <button type="button" className="pd-button" onClick={cancelScan}>{directoryCopy.cancel}</button>}
-    </div></form>{scanError && <p id="pd-url-error" role="alert" className="pd-warning">{scanError}</p>}</div>);
+    </div></form>{scanError && <p id="pd-url-error" role="alert" className="pd-warning">{scanError}</p>}<PinterestSessionBanner url={urlInput || profileKey} errorMessage={scanError} onAuthenticated={() => { const target = (urlInput || profileKey || '').trim(); if (target) void openHubUrl(target); }} /></div>);
 
   const tabsBar = !isReview ? (
     <ProfileTabsBar

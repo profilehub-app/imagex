@@ -1,5 +1,6 @@
 """Source adapters for complete, bounded collection expansion after confirmation."""
 from __future__ import annotations
+from pathlib import Path
 
 import re
 from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
@@ -191,10 +192,58 @@ class YouTubeExecutionSource:
         return [{'url': final, 'records': records}]
 
 
+class PinterestExecutionSource:
+    """Execution adapter for Pinterest profiles, boards, video pins, GIF pins, and original photos."""
+
+    def validate_profile(self, url):
+        from .pinterest_service import is_pinterest_url, parse_pinterest_url
+        try:
+            safe = https_url(url)
+        except Exception as exc:
+            raise ExecutionError('unsupported_execution_source') from exc
+        if not is_pinterest_url(safe):
+            raise ExecutionError('unsupported_execution_source')
+        info = parse_pinterest_url(safe)
+        if info.kind not in ('profile', 'board', 'section', 'pin', 'shortlink'):
+            raise ExecutionError('unsupported_execution_source')
+
+    def validate_item(self, item):
+        from .pinterest_service import is_pinterest_url
+        safe = https_url(item['url'])
+        if not is_pinterest_url(safe):
+            raise ExecutionError('unsupported_media_route')
+
+    async def pages(self, kind, source_url):
+        from .pinterest_service import async_extract_url_media, get_pinterest_session_manager, PinterestAuthRequiredError
+        self.validate_item({'kind': kind, 'url': source_url})
+        data_dir = Path(__file__).resolve().parent.parent.parent / 'data'
+        session_mgr = get_pinterest_session_manager(data_dir)
+        media_filter = 'videos' if kind == 'playlist' else 'all'
+        try:
+            res = await async_extract_url_media(source_url, media_type_filter=media_filter, max_items=250, session_mgr=session_mgr)
+        except PinterestAuthRequiredError as exc:
+            raise ExecutionError('pinterest_auth_required') from exc
+        except Exception as exc:
+            raise ExecutionError('collection_page_unavailable') from exc
+        items = res.get('items') or []
+        if not items:
+            raise ExecutionError('empty_or_unrecognized_collection')
+        records = []
+        for it in items:
+            records.append({
+                'url': it.get('original_url') or it.get('video_stream_url') or it.get('pin_url') or '',
+                'page_url': it.get('pin_url') or source_url,
+                'title': it.get('title') or 'Pinterest Pin',
+                'thumbnail_url': it.get('thumbnail_url') or '',
+                'media_type': it.get('media_type') or 'image',
+            })
+        return [{'url': source_url, 'records': records}]
+
+
 class ExecutionSources:
     """Installing another adapter does not change the frontend/execution contract."""
     def __init__(self, adapters=None):
-        self.adapters = adapters or [PortalGridExecutionSource(), YouTubeExecutionSource()]
+        self.adapters = adapters or [PortalGridExecutionSource(), YouTubeExecutionSource(), PinterestExecutionSource()]
 
     def for_profile(self, url):
         for adapter in self.adapters:

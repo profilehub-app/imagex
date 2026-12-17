@@ -62,6 +62,25 @@ async def read_gif_video(url):
 @router.get('/gif-stream')
 async def gif_stream(url: str):
     get_content_safety_service().assert_url_allowed(url, allow_safe_asset_rescue=True)
+    from pathlib import Path as _PinGifPath
+    from .pinterest_service import is_pinterest_url as _is_pin_gif_url, async_extract_pin as _async_extract_pin_gif, upgrade_pinimg_to_original as _up_pin, get_pinterest_session_manager as _get_pin_gif_mgr
+    if _is_pin_gif_url(url):
+        if url.lower().split("?")[0].endswith((".gif", ".mp4", ".webm")):
+            media = _up_pin(url)
+            proxy_path = '/api/proxy-image?' if media.lower().split("?")[0].endswith(".gif") else '/api/proxy-video-stream?'
+            return RedirectResponse(proxy_path + urlencode({'url': media, 'referer': 'https://www.pinterest.com/'}), status_code=307, headers={'Cache-Control': 'no-store'})
+        try:
+            pin_gif_mgr = _get_pin_gif_mgr(_PinGifPath(__file__).resolve().parent.parent.parent / "data")
+            pin_data = await _async_extract_pin_gif(url, session_mgr=pin_gif_mgr)
+            media = pin_data.get("video_mp4_url") or pin_data.get("video_stream_url") or pin_data.get("original_url") or ""
+            if not media:
+                raise HTTPException(502, detail={'code': 'gif_source_unavailable'})
+            proxy_path = '/api/proxy-image?' if media.lower().split("?")[0].endswith(".gif") else '/api/proxy-video-stream?'
+            return RedirectResponse(proxy_path + urlencode({'url': media, 'referer': pin_data.get("url") or 'https://www.pinterest.com/'}), status_code=307, headers={'Cache-Control': 'no-store'})
+        except HTTPException:
+            raise
+        except Exception as error:
+            raise HTTPException(502, detail={'code': 'gif_source_unavailable'}) from error
     try:
         _, safe = gif_source_identity(url)
     except ValueError as error:

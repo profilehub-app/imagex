@@ -479,6 +479,60 @@ async def _scan_profile(request: ProfileScanRequest, on_profile=None):
     if isinstance(vp_early_conn, CatalogDescriptor):
         return await _scan_catalog_profile(source_url, vp_early_conn, on_profile=on_profile)
 
+    from pathlib import Path as _PinPath
+    from .pinterest_service import (
+        is_pinterest_url as _is_pinterest_url,
+        async_extract_profile as _async_extract_pinterest_profile,
+        get_pinterest_session_manager as _get_pin_session_mgr,
+        PinterestAuthRequiredError as _PinAuthErr,
+    )
+    from .profile_hub_manifest import assemble_pinterest_profile as _assemble_pin_profile
+
+    if _is_pinterest_url(source_url):
+        partial_payload = None
+        data_dir = _PinPath(__file__).resolve().parent.parent.parent / "data"
+        session_mgr = _get_pin_session_mgr(data_dir)
+        try:
+            async def _on_pin_partial(snapshot):
+                nonlocal partial_payload
+                partial_payload = snapshot
+                if on_profile:
+                    await on_profile(_assemble_pin_profile(source_url, snapshot, discovery_pending=True))
+
+            profile_payload = await _async_extract_pinterest_profile(
+                source_url,
+                max_pins=80,
+                max_boards=50,
+                session_mgr=session_mgr,
+                on_partial=_on_pin_partial,
+            )
+            return _assemble_pin_profile(
+                source_url,
+                profile_payload,
+                discovery_errors=["pinterest_login_required"] if profile_payload.get("auth_required") else [],
+                discovery_pending=False,
+            )
+        except _PinAuthErr as exc:
+            if partial_payload:
+                return _assemble_pin_profile(
+                    source_url,
+                    partial_payload,
+                    discovery_errors=["pinterest_login_required"],
+                    discovery_pending=False,
+                )
+            raise HTTPException(
+                status_code=401,
+                detail={
+                    "code": "PINTEREST_AUTH_REQUIRED",
+                    "message": str(exc) or "Conecte sua conta Pinterest para explorar este perfil.",
+                    "login_endpoint": "/api/pinterest/login",
+                },
+            ) from exc
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise _profile_page_error(exc) from exc
+
     extra_video_soups = []
     photos_html = None
     playlists_html = None
@@ -1530,7 +1584,15 @@ async def stream_profile(request: ProfileScanRequest):
                 profile = await _scan_profile(request, on_profile=initial)
                 await queue.put({"type": "complete", "profile": profile})
             except HTTPException as exc:
-                await queue.put({"type": "error", "detail": str(exc.detail)})
+                if isinstance(exc.detail, dict):
+                    await queue.put({
+                        "type": "error",
+                        "code": exc.detail.get("code"),
+                        "detail": exc.detail.get("message") or exc.detail.get("code") or "Profile discovery failed",
+                        "login_endpoint": exc.detail.get("login_endpoint"),
+                    })
+                else:
+                    await queue.put({"type": "error", "detail": str(exc.detail)})
             except Exception:
                 await queue.put({"type": "error", "detail": "Could not complete profile discovery"})
 
@@ -1570,6 +1632,71 @@ async def get_album_photos(request: AlbumPhotosRequest):
         if imgur_res:
             imgur_res["page"] = request.page
             return imgur_res
+
+    # Dedicated fast path for Pinterest boards, All Pins, and GIFs collections
+    from pathlib import Path as _PinAlbumPath
+    from .pinterest_service import (
+        is_pinterest_url as _is_pin_album_url,
+        parse_pinterest_url as _parse_pin_album_url,
+        async_extract_board as _async_extract_pin_board,
+        async_extract_profile as _async_extract_pin_prof,
+        get_pinterest_session_manager as _get_pin_album_session_mgr,
+        PinterestAuthRequiredError as _PinAlbumAuthErr,
+    )
+    from .profile_hub_manifest import _pinterest_pin_to_media_card as _pin_to_card
+
+    if _is_pin_album_url(gallery_url):
+        from urllib.parse import parse_qs as _parse_qs, urlencode as _urlencode, urlunsplit as _urlunsplit
+        data_dir = _PinAlbumPath(__file__).resolve().parent.parent.parent / "data"
+        session_mgr = _get_pin_album_session_mgr(data_dir)
+        explicit_page_url = (request.page_url or "").strip()
+        bookmark = None
+        if explicit_page_url:
+            q_params = _parse_qs(urlsplit(explicit_page_url).query)
+            bookmark = (q_params.get("bookmark") or [None])[0]
+        path_lower = parsed.path.rstrip("/").lower()
+        pin_album_info = _parse_pin_album_url(gallery_url)
+        try:
+            if path_lower.endswith("/_gifs"):
+                base_prof_url = f"https://www.pinterest.com/{pin_album_info.username}/" if pin_album_info.username else gallery_url.rsplit("/_gifs", 1)[0] + "/"
+                prof = await _async_extract_pin_prof(base_prof_url, max_pins=120, max_boards=1, session_mgr=session_mgr)
+                raw_items = prof.get("gifs") or []
+                next_bm = None
+                has_more = False
+                album_title = f"GIFs — {prof.get('name') or 'Pinterest'}"
+            elif path_lower.endswith("/_pins") or path_lower.endswith("/_saved"):
+                base_prof_url = f"https://www.pinterest.com/{pin_album_info.username}/" if pin_album_info.username else gallery_url
+                prof = await _async_extract_pin_prof(base_prof_url, max_pins=60, max_boards=1, bookmark=bookmark, session_mgr=session_mgr)
+                raw_items = prof.get("pins") or []
+                next_bm = prof.get("next_bookmark")
+                has_more = bool(prof.get("has_more"))
+                album_title = f"Todos os Pins — {prof.get('name') or 'Pinterest'}"
+            else:
+                board = await _async_extract_pin_board(gallery_url, max_items=60, bookmark=bookmark, session_mgr=session_mgr)
+                raw_items = board.get("items") or []
+                next_bm = board.get("next_bookmark")
+                has_more = bool(board.get("has_more"))
+                album_title = board.get("name") or "Pinterest Board"
+        except _PinAlbumAuthErr as exc:
+            raise HTTPException(
+                status_code=401,
+                detail={"code": "PINTEREST_AUTH_REQUIRED", "message": str(exc), "login_endpoint": "/api/pinterest/login"},
+            ) from exc
+
+        cards = [_pin_to_card(it, source_page=gallery_url, idx=idx) for idx, it in enumerate(raw_items, start=1)]
+        next_page_url = None
+        if has_more and next_bm:
+            parts = urlsplit(gallery_url)
+            next_page_url = _urlunsplit((parts.scheme, parts.netloc, parts.path, _urlencode({"bookmark": next_bm}), ""))
+        return {
+            "url": gallery_url,
+            "title": album_title,
+            "page": request.page,
+            "photos": cards,
+            "has_more": bool(next_page_url),
+            "next_page_url": next_page_url,
+            "total_count": len(cards),
+        }
 
     # Dedicated fast path for global GIF search collections
     is_gif_search = is_portal_tube_host(gallery_url) and (

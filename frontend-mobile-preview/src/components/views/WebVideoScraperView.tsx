@@ -44,6 +44,8 @@ import { UniversalVideoPlayer } from '../video-player/ui/UniversalVideoPlayer';
 import { useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { resolveSafeDefaultFolder } from '../../utils/safeDefaultFolder';
 
+import { PinterestSessionBanner } from '../common/PinterestSessionBanner';
+
 export const WebVideoScraperView: React.FC = () => {
   const {
     settings,
@@ -1093,6 +1095,12 @@ export const WebVideoScraperView: React.FC = () => {
             )}
           </div>
         </div>
+
+        <PinterestSessionBanner
+          url={url}
+          errorMessage={errorMsg}
+          onAuthenticated={() => { if (url.trim()) void handleScanPage(false); }}
+        />
 
         {errorMsg && (
           <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">

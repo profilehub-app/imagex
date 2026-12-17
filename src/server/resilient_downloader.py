@@ -77,6 +77,7 @@ async def download_video_resilient(
     cancel_check: Optional[Callable[[], bool]] = None,
     target_height: Optional[int] = None,
     pause_check: Optional[Callable[[], bool]] = None,
+    cookiefile: Optional[str] = None,
 ) -> bool:
     """
     Downloads a video using yt-dlp with Chrome TLS impersonation and FFmpeg remuxing.
@@ -214,6 +215,8 @@ async def download_video_resilient(
     cookie_str = headers.pop("Cookie", None) or headers.pop("cookie", None)
 
     ydl_opts["http_headers"] = headers
+    if cookiefile and os.path.exists(cookiefile):
+        ydl_opts["cookiefile"] = cookiefile
 
     info_dict_holder: Dict[str, Any] = {}
 
