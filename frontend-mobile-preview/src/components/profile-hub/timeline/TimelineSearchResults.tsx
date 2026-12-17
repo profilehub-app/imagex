@@ -232,14 +232,18 @@ export const TimelineSearchResults: React.FC<TimelineSearchResultsProps> = ({
     return sourceScoped.profiles.length + getDeduplicatedAllItems(sourceScoped).length;
   }, [sourceScoped]);
 
+  const isPinterestScope = (activeSource || '').toLowerCase() === 'pinterest';
+  const playlistsLabel = isPinterestScope ? (isEn ? 'Boards' : 'Pastas') : t.categoryPlaylists;
+  const albumsLabel = isPinterestScope ? (isEn ? 'Pins & Photos' : 'Pins e Fotos') : t.categoryAlbums;
+
   const categoryTabs: Array<{ id: SearchCategoryTab; label: string; count: number; icon: React.ReactNode }> = useMemo(() => {
     const allTabs: Array<{ id: SearchCategoryTab; label: string; count: number; icon: React.ReactNode }> = [
       { id: 'all', label: t.categoryAll, count: allTotalCount, icon: <Search size={13} aria-hidden /> },
       { id: 'profiles', label: t.categoryProfiles, count: sourceScoped?.profiles.length || 0, icon: <Users size={14} aria-hidden /> },
-      { id: 'playlists', label: t.categoryPlaylists, count: sourceScoped?.playlists.length || 0, icon: <ListVideo size={14} aria-hidden /> },
+      { id: 'playlists', label: playlistsLabel, count: sourceScoped?.playlists.length || 0, icon: <ListVideo size={14} aria-hidden /> },
       { id: 'videos', label: t.categoryVideos, count: sourceScoped?.videos.length || 0, icon: <Film size={14} aria-hidden /> },
       { id: 'shorts', label: t.categoryShorts, count: sourceScoped?.shorts.length || 0, icon: <Flame size={14} aria-hidden /> },
-      { id: 'albums', label: t.categoryAlbums, count: sourceScoped?.albums.length || 0, icon: <ImageIcon size={14} aria-hidden /> },
+      { id: 'albums', label: albumsLabel, count: sourceScoped?.albums.length || 0, icon: <ImageIcon size={14} aria-hidden /> },
       { id: 'gifs', label: t.categoryGifs, count: sourceScoped?.gifs.length || 0, icon: <FolderHeart size={14} aria-hidden /> },
       { id: 'posts', label: t.categoryPosts, count: sourceScoped?.posts.length || 0, icon: <MessageSquare size={14} aria-hidden /> },
     ];
@@ -1302,7 +1306,7 @@ export const TimelineSearchResults: React.FC<TimelineSearchResultsProps> = ({
       {/* 2. Playlists Section */}
       {showPlaylists && visiblePlaylists.length > 0 && (
         <section className="tl-search-section space-y-2.5" data-search-section="playlists">
-          {renderSectionHeader('playlists', <ListVideo size={15} aria-hidden />, t.categoryPlaylists, visiblePlaylists.length, playlists.length)}
+          {renderSectionHeader('playlists', <ListVideo size={15} aria-hidden />, playlistsLabel, visiblePlaylists.length, playlists.length)}
           <div className="tl-feed-list">
             {visiblePlaylists.map(pl => renderFeedItem(pl, 'pl'))}
           </div>
@@ -1332,7 +1336,7 @@ export const TimelineSearchResults: React.FC<TimelineSearchResultsProps> = ({
       {/* 5. Albums & Photos Section */}
       {showAlbums && visibleAlbums.length > 0 && (
         <section className="tl-search-section space-y-2.5" data-search-section="albums">
-          {renderSectionHeader('albums', <ImageIcon size={15} aria-hidden />, t.categoryAlbums, visibleAlbums.length, albums.length)}
+          {renderSectionHeader('albums', <ImageIcon size={15} aria-hidden />, albumsLabel, visibleAlbums.length, albums.length)}
           <div className={sectionListClassName(visibleAlbums)}>
             {visibleAlbums.map(a => renderFeedItem(a, 'alb'))}
           </div>

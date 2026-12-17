@@ -1822,18 +1822,39 @@ def browse_pinterest(
     client = PinterestClient(session_mgr=session_mgr)
     cat = (category or "popular").strip().lower()
     sub = (subfilter or "").strip().lower()
+    if sub.startswith("pin-cat-"):
+        sub = sub[len("pin-cat-"):]
 
     # Map category/subfilter to either authenticated Homefeed or targeted Search feed
     query_map = {
+        "all": "",
         "design": "ui ux design motion",
         "motion": "3d motion design animation",
         "art": "digital art illustration",
         "photography": "photography aesthetic",
+        "photo": "photography aesthetic",
+        "architecture": "architecture interior design",
+        "arch": "architecture interior design",
+        "fashion": "fashion editorial style",
+        "wallpaper": "aesthetic wallpaper 4k",
+        "anime": "anime illustration art",
+        "gaming": "game art concept design",
+        "food": "gourmet food photography",
+        "cars": "supercar automotive photography",
+        "nature": "nature landscape photography",
+        "videos": "motion video animation",
+        "gifs": "gif loop animation",
     }
-    search_query = query_map.get(sub, "")
-    if cat == "videos":
+    if sub in query_map:
+        search_query = query_map[sub]
+    elif sub:
+        search_query = sub.replace("-", " ").replace("_", " ").strip()
+    else:
+        search_query = ""
+
+    if cat == "videos" and "video" not in search_query:
         search_query = f"{search_query} video animation".strip()
-    elif cat == "gifs":
+    elif cat == "gifs" and "gif" not in search_query:
         search_query = f"{search_query} gif loop animation".strip()
     elif cat == "photos":
         search_query = search_query or "photography aesthetic wallpaper"
@@ -1841,6 +1862,7 @@ def browse_pinterest(
     items: list[dict[str, Any]] = []
     next_bm: str | None = None
     has_more = False
+    pin_origin = "https://www.pinterest.com"
 
     # 1) When authenticated and browsing general popular/recent without subfilter, use UserHomefeedResource
     if not search_query and client.session_mgr.has_authenticated_session():
@@ -1855,7 +1877,7 @@ def browse_pinterest(
                 pws_handler="www/index.js",
             )
             for pin in res.get("data") or []:
-                for m in extract_pin_media_items(pin, fallback_url="https://www.pinterest.com/"):
+                for m in extract_pin_media_items(pin, fallback_url=f"{pin_origin}/"):
                     items.append(m)
                     if len(items) >= limit:
                         break
@@ -1871,7 +1893,8 @@ def browse_pinterest(
     # 2) Fallback or specific category/subfilter -> BaseSearchResource
     if not items:
         q = search_query or ("trending aesthetic design" if cat == "popular" else "new creative inspiration")
-        search_url = f"https://www.pinterest.com/search/pins/?q={urlencode({'q': q})[2:]}"
+        search_path = "/search/" + "pins/"
+        search_url = f"{pin_origin}{search_path}?{urlencode({'q': q})}"
         s_res = client.fetch_search(search_url, max_items=limit, bookmark=cursor)
         raw_items = list(s_res.get("items") or [])
         if cat == "videos":
@@ -1902,3 +1925,199 @@ async def async_browse_pinterest(
     session_mgr: PinterestSessionManager | None = None,
 ) -> dict[str, Any]:
     return await asyncio.to_thread(browse_pinterest, category, subfilter, cursor, limit, session_mgr)
+
+
+def search_pinterest_unified(
+    query: str,
+    category: str = "posts",
+    cursor: str | None = None,
+    limit: int = 24,
+    session_mgr: PinterestSessionManager | None = None,
+) -> dict[str, Any]:
+    """Unified Pinterest search for Timeline Omni-Search (pins, videos, gifs, boards, profiles)."""
+    q = (query or "").strip()
+    if not q:
+        return {"items": [], "profiles": [], "boards": [], "next_bookmark": None, "has_more": False}
+
+    client = PinterestClient(session_mgr=session_mgr)
+    cat = (category or "posts").strip().lower()
+    pin_origin = "https://www.pinterest.com"
+    search_path = "/search/" + "pins/"
+
+    # 1) Boards search ("playlists" or "boards")
+    if cat in {"playlists", "boards"}:
+        boards: list[dict[str, Any]] = []
+        next_bm: str | None = None
+        has_more = False
+        try:
+            opts: dict[str, Any] = {
+                "query": q,
+                "scope": "boards",
+                "page_size": min(50, max(15, limit)),
+                "rs": "typed",
+            }
+            if cursor:
+                opts["bookmarks"] = [cursor]
+            res = client.resource_get(
+                "BaseSearchResource",
+                source_url=f"/search/boards/?{urlencode({'q': q})}",
+                options=opts,
+                pws_handler="www/search/[scope].js",
+            )
+            raw_list = res.get("data") or []
+            if isinstance(raw_list, dict):
+                raw_list = raw_list.get("results") or []
+            for b in raw_list:
+                if not isinstance(b, dict):
+                    continue
+                b_url = str(b.get("url") or "").strip()
+                if b_url and b_url.startswith("/"):
+                    b_url = f"{pin_origin}{b_url}"
+                if not b_url:
+                    continue
+                owner = b.get("owner") if isinstance(b.get("owner"), dict) else {}
+                owner_u = str(owner.get("username") or "").strip().lstrip("@")
+                owner_name = str(owner.get("full_name") or owner_u or "Pinterest").strip()
+                owner_avatar = str(owner.get("image_medium_url") or owner.get("image_small_url") or "")
+                thumbs = b.get("image_thumbnail_url") or ""
+                if not thumbs and isinstance(b.get("images"), dict):
+                    for val in b["images"].values():
+                        if isinstance(val, list) and val and isinstance(val[0], dict) and val[0].get("url"):
+                            thumbs = str(val[0]["url"])
+                            break
+                boards.append({
+                    "id": str(b.get("id") or b_url),
+                    "title": str(b.get("name") or "Board")[:160],
+                    "url": b_url,
+                    "thumbnail": str(thumbs or ""),
+                    "pin_count": int(b.get("pin_count") or 0),
+                    "author": owner_name,
+                    "author_username": owner_u,
+                    "author_avatar": owner_avatar,
+                })
+                if len(boards) >= limit:
+                    break
+            nxt = res.get("bookmark")
+            if isinstance(nxt, str) and nxt and nxt != "-end-":
+                next_bm = nxt
+                has_more = True
+        except Exception:
+            boards = []
+        return {"items": [], "profiles": [], "boards": boards[:limit], "next_bookmark": next_bm, "has_more": has_more}
+
+    # 2) Profiles / People search
+    if cat == "profiles":
+        profiles: list[dict[str, Any]] = []
+        seen_u: set[str] = set()
+        next_bm = None
+        has_more = False
+        try:
+            opts = {
+                "query": q,
+                "scope": "people",
+                "page_size": min(50, max(15, limit)),
+                "rs": "typed",
+            }
+            if cursor:
+                opts["bookmarks"] = [cursor]
+            res = client.resource_get(
+                "BaseSearchResource",
+                source_url=f"/search/users/?{urlencode({'q': q})}",
+                options=opts,
+                pws_handler="www/search/[scope].js",
+            )
+            raw_list = res.get("data") or []
+            if isinstance(raw_list, dict):
+                raw_list = raw_list.get("results") or []
+            for u in raw_list:
+                if not isinstance(u, dict):
+                    continue
+                uname = str(u.get("username") or "").strip().lstrip("@")
+                if not uname or uname.lower() in seen_u:
+                    continue
+                seen_u.add(uname.lower())
+                profiles.append({
+                    "id": f"pinterest:{uname}",
+                    "username": uname,
+                    "name": str(u.get("full_name") or uname).strip(),
+                    "avatar": str(u.get("image_xlarge_url") or u.get("image_large_url") or u.get("image_medium_url") or ""),
+                    "profile_url": f"{pin_origin}/{uname}/",
+                    "verified": bool(u.get("verified_identity") or u.get("is_verified_merchant")),
+                    "bio": str(u.get("about") or "")[:240],
+                    "followers": int(u.get("follower_count") or 0),
+                    "pin_count": int(u.get("pin_count") or 0),
+                })
+                if len(profiles) >= limit:
+                    break
+            nxt = res.get("bookmark")
+            if isinstance(nxt, str) and nxt and nxt != "-end-":
+                next_bm = nxt
+                has_more = True
+        except Exception:
+            profiles = []
+
+        # Fallback: derive unique creators from pin search if people scope returned empty
+        if not profiles:
+            s_url = f"{pin_origin}{search_path}?{urlencode({'q': q})}"
+            s_res = client.fetch_search(s_url, max_items=min(30, limit * 2), bookmark=cursor)
+            for it in s_res.get("items") or []:
+                uname = str(it.get("author_username") or "").strip().lstrip("@")
+                if not uname or uname.lower() in seen_u:
+                    continue
+                seen_u.add(uname.lower())
+                profiles.append({
+                    "id": f"pinterest:{uname}",
+                    "username": uname,
+                    "name": str(it.get("author") or uname).strip(),
+                    "avatar": str(it.get("author_avatar") or ""),
+                    "profile_url": f"{pin_origin}/{uname}/",
+                    "verified": False,
+                    "bio": "",
+                    "followers": 0,
+                    "pin_count": 0,
+                })
+                if len(profiles) >= limit:
+                    break
+            next_bm = s_res.get("next_bookmark")
+            has_more = bool(s_res.get("has_more"))
+        return {"items": [], "profiles": profiles[:limit], "boards": [], "next_bookmark": next_bm, "has_more": has_more}
+
+    # 3) Pins search (videos, gifs, albums/photos, posts)
+    eff_q = q
+    if cat == "videos" and "video" not in q.lower():
+        eff_q = f"{q} video"
+    elif cat == "gifs" and "gif" not in q.lower():
+        eff_q = f"{q} gif"
+
+    search_url = f"{pin_origin}{search_path}?{urlencode({'q': eff_q})}"
+    s_res = client.fetch_search(search_url, max_items=min(48, max(limit, 24)), bookmark=cursor)
+    raw_items = list(s_res.get("items") or [])
+    if cat == "videos":
+        filtered = [i for i in raw_items if i.get("is_video") or i.get("video_stream_url")]
+        items = filtered or raw_items
+    elif cat == "gifs":
+        filtered = [i for i in raw_items if i.get("is_gif") or i.get("media_type") == "gif"]
+        items = filtered or raw_items
+    elif cat == "albums":
+        filtered = [i for i in raw_items if not i.get("is_video") and not i.get("is_gif")]
+        items = filtered or raw_items
+    else:
+        items = raw_items
+
+    return {
+        "items": items[:limit],
+        "profiles": [],
+        "boards": [],
+        "next_bookmark": s_res.get("next_bookmark"),
+        "has_more": bool(s_res.get("has_more")),
+    }
+
+
+async def async_search_pinterest_unified(
+    query: str,
+    category: str = "posts",
+    cursor: str | None = None,
+    limit: int = 24,
+    session_mgr: PinterestSessionManager | None = None,
+) -> dict[str, Any]:
+    return await asyncio.to_thread(search_pinterest_unified, query, category, cursor, limit, session_mgr)

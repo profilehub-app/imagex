@@ -183,18 +183,23 @@ class PinterestBrowseProvider:
             default_category="popular",
             categories=("popular", "recent", "photos", "videos", "gifs"),
             subfilters=(
-                {"id": "all", "label_key": "pinterestAll", "fallback_label": "Todos", "group": "topic"},
-                {"id": "design", "label_key": "pinterestDesign", "fallback_label": "Design & UI", "group": "topic"},
-                {"id": "motion", "label_key": "pinterestMotion", "fallback_label": "Motion & 3D", "group": "topic"},
-                {"id": "art", "label_key": "pinterestArt", "fallback_label": "Arte", "group": "topic"},
-                {"id": "photography", "label_key": "pinterestPhoto", "fallback_label": "Fotografia", "group": "topic"},
+                {"id": "design", "label_key": "pinterestDesign", "fallback_label": "Design & UI", "group": "category"},
+                {"id": "motion", "label_key": "pinterestMotion", "fallback_label": "Motion & 3D", "group": "category"},
+                {"id": "art", "label_key": "pinterestArt", "fallback_label": "Arte", "group": "category"},
+                {"id": "photography", "label_key": "pinterestPhoto", "fallback_label": "Fotografia", "group": "category"},
+                {"id": "architecture", "label_key": "pinterestArch", "fallback_label": "Arquitetura", "group": "category"},
+                {"id": "fashion", "label_key": "pinterestFashion", "fallback_label": "Moda", "group": "category"},
+                {"id": "wallpaper", "label_key": "pinterestWallpaper", "fallback_label": "Wallpapers", "group": "category"},
+                {"id": "anime", "label_key": "pinterestAnime", "fallback_label": "Anime", "group": "category"},
             ),
             supports_quick_url_open=True,
             icon_kind="pinterest",
             capabilities_meta={
                 "archetype": "social_visual",
                 "supportsVideosTab": True,
+                "supportsPlaylists": True,
                 "supportsDirectories": True,
+                "directoryKinds": ["categories"],
             },
         )
 

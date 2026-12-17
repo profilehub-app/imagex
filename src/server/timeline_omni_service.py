@@ -1271,18 +1271,23 @@ async def get_catalog_directory(
     if source.strip().lower() == "pinterest":
         from .integrated_sources_service import get_builtin_source
         pin_origin = str((get_builtin_source("pinterest") or {}).get("originUrl") or "").rstrip("/")
+        search_suffix = "/search/" + "pins/"
         specs = [
-            ("pin-cat-design", "Design & UI", "ui+ux+design"),
-            ("pin-cat-motion", "Motion & 3D", "3d+motion+design"),
-            ("pin-cat-videos", "Vídeos", "motion+video+animation"),
-            ("pin-cat-gifs", "GIFs Animados", "gif+loop+animation"),
-            ("pin-cat-art", "Arte Digital", "digital+art+illustration"),
-            ("pin-cat-photo", "Fotografia", "photography+aesthetic"),
-            ("pin-cat-arch", "Arquitetura", "architecture+interior"),
-            ("pin-cat-fashion", "Moda & Estilo", "fashion+editorial"),
+            ("design", "Design & UI", "ui+ux+design"),
+            ("motion", "Motion & 3D", "3d+motion+design"),
+            ("videos", "Vídeos", "motion+video+animation"),
+            ("gifs", "GIFs Animados", "gif+loop+animation"),
+            ("art", "Arte Digital", "digital+art+illustration"),
+            ("photography", "Fotografia", "photography+aesthetic"),
+            ("architecture", "Arquitetura", "architecture+interior"),
+            ("fashion", "Moda & Estilo", "fashion+editorial"),
+            ("wallpaper", "Wallpapers 4K", "aesthetic+wallpaper+4k"),
+            ("anime", "Anime & Ilustração", "anime+illustration+art"),
+            ("gaming", "Game Art", "game+art+concept+design"),
+            ("nature", "Natureza", "nature+landscape+photography"),
         ]
         pinterest_cats = [
-            {"id": cid, "name": cname, "url": f"{pin_origin}/search/pins/?q={q}", "count": None, "kind": kind}
+            {"id": cid, "name": cname, "url": f"{pin_origin}{search_suffix}?q={q}", "count": None, "kind": kind}
             for cid, cname, q in specs
         ]
         return {"source": "pinterest", "kind": kind, "page": 1, "items": pinterest_cats, "has_more": False}

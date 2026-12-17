@@ -38,6 +38,17 @@ export const CATALOG_MODE_LABELS: Record<CatalogMode, { en: string; pt: string }
   popular: { en: 'Most viewed', pt: 'Mais vistos' },
 };
 
+export function getCatalogModeLabel(
+  source: TimelineSource,
+  mode: CatalogMode,
+  lang: 'en' | 'pt' = 'en'
+): string {
+  if (source === 'pinterest' && mode === 'popular') {
+    return lang === 'en' ? 'Trending' : 'Em Alta';
+  }
+  return CATALOG_MODE_LABELS[mode]?.[lang] || mode;
+}
+
 export function catalogModes(source: TimelineSource): readonly CatalogMode[] {
   const dynamic = source !== 'all' ? getDynamicSource(source) : undefined;
   if (dynamic && dynamic.categories.length > 0) {
@@ -47,7 +58,7 @@ export function catalogModes(source: TimelineSource): readonly CatalogMode[] {
     case 'all': return ['recent', 'recommended'];
     case 'x': return [];
     case 'youtube': return ['recent', 'videos', 'shorts', 'playlists', 'community', 'popular'];
-    case 'pinterest': return ['recent', 'photos', 'videos', 'popular'];
+    case 'pinterest': return ['popular', 'recent', 'photos', 'videos', 'gifs'];
     case 'imgur': return ['recent', 'albums', 'gifs', 'videos', 'popular'];
     default: return ['recent', 'videos', 'albums', 'popular'];
   }

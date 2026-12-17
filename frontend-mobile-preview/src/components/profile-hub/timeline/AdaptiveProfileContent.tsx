@@ -319,7 +319,7 @@ export const AdaptiveProfileContent: React.FC<AdaptiveProfileContentProps> = ({
       ? [
           {
             id: 'playlists',
-            label: 'Playlists',
+            label: creator.site === 'pinterest' ? (isEn ? 'Boards' : 'Pastas') : 'Playlists',
             count: creatorPlaylists.length,
             icon: <ListVideo className="w-3.5 h-3.5" />,
           },
@@ -329,7 +329,12 @@ export const AdaptiveProfileContent: React.FC<AdaptiveProfileContentProps> = ({
       ? [
           {
             id: 'albums',
-            label: socialPlatform ? (isEn ? 'Photos' : 'Fotos') : (isEn ? 'Photos / Albums' : 'Ensaios / Álbuns'),
+            label:
+              creator.site === 'pinterest'
+                ? (isEn ? 'Pins & Photos' : 'Pins e Fotos')
+                : socialPlatform
+                ? (isEn ? 'Photos' : 'Fotos')
+                : (isEn ? 'Photos / Albums' : 'Ensaios / Álbuns'),
             count: albumPosts.length,
             icon: <Images className="w-3.5 h-3.5" />,
           },
@@ -366,6 +371,11 @@ export const AdaptiveProfileContent: React.FC<AdaptiveProfileContentProps> = ({
 
     if (!playlist.url) {
       setPlaylistError({id: playlist.id, message: isEn ? 'The playlist source is unavailable.' : 'A origem da playlist está indisponível.'});
+      return;
+    }
+
+    if (creator.site === 'pinterest' && onOpenEntity) {
+      onOpenEntity({ name: playlist.title, url: playlist.url, kind: 'board' }, 'pinterest');
       return;
     }
 

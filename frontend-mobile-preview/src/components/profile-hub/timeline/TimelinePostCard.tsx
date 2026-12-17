@@ -1836,16 +1836,19 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
               />
             ) : (
               <div className="flex h-full w-full items-center justify-center bg-white/5 text-xs text-[var(--tl-text-muted)]">
-                {isEn ? 'Playlist' : 'Playlist'}
+                {post.source === 'pinterest' ? (isEn ? 'Board' : 'Pasta') : 'Playlist'}
               </div>
             )}
             <div className="absolute inset-y-0 right-0 flex w-2/5 max-w-[180px] flex-col items-center justify-center gap-1.5 bg-black/75 backdrop-blur-md text-white px-3 text-center">
               <ListPlus className="h-6 w-6 text-rose-400" />
               <span className="text-sm font-bold">
-                {post.videoCount ?? post.photoCount ?? '—'} {isEn ? 'videos' : 'vídeos'}
+                {post.videoCount ?? post.photoCount ?? '—'}{' '}
+                {post.source === 'pinterest' ? 'pins' : (isEn ? 'videos' : 'vídeos')}
               </span>
               <span className="text-[11px] text-white/75">
-                {isEn ? 'Full playlist' : 'Playlist completa'}
+                {post.source === 'pinterest'
+                  ? (isEn ? 'Full board' : 'Pasta completa')
+                  : (isEn ? 'Full playlist' : 'Playlist completa')}
               </span>
             </div>
             {onOpenPlaylist ? (
@@ -1855,7 +1858,11 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
                   data-playlist-open-inapp="true"
                   onClick={() => onOpenPlaylist(post)}
                   className="absolute inset-0 z-10 cursor-pointer bg-transparent"
-                  aria-label={isEn ? `Open playlist ${post.title}` : `Abrir playlist ${post.title}`}
+                  aria-label={
+                    post.source === 'pinterest'
+                      ? (isEn ? `Open board ${post.title}` : `Abrir pasta ${post.title}`)
+                      : (isEn ? `Open playlist ${post.title}` : `Abrir playlist ${post.title}`)
+                  }
                 />
                 {post.originalUrl && (
                   <a

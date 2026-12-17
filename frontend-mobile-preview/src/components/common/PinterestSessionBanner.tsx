@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, KeyRound, Loader2, LogIn, LogOut, ShieldAlert } from 'lucide-react';
+import { useAppStore } from '../../store/useAppStore';
 import {
   getPinterestSession,
   importPinterestCookies,
@@ -15,6 +16,8 @@ interface PinterestSessionBannerProps {
   errorMessage?: string | null;
   onAuthenticated?: () => void;
   className?: string;
+  variant?: 'banner' | 'pill';
+  isEn?: boolean;
 }
 
 export const PinterestSessionBanner: React.FC<PinterestSessionBannerProps> = ({
@@ -22,7 +25,11 @@ export const PinterestSessionBanner: React.FC<PinterestSessionBannerProps> = ({
   errorMessage,
   onAuthenticated,
   className = '',
+  variant = 'banner',
+  isEn: isEnProp,
 }) => {
+  const appLang = useAppStore((s) => s.settings.language);
+  const isEn = isEnProp ?? appLang === 'en-US';
   const [session, setSession] = useState<PinterestSessionStatus | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [showCookieBox, setShowCookieBox] = useState(false);
@@ -90,6 +97,33 @@ export const PinterestSessionBanner: React.FC<PinterestSessionBannerProps> = ({
 
   const authenticated = Boolean(session?.authenticated);
 
+  const connectedText = `${isEn ? 'Pinterest connected' : 'Pinterest conectado'}${session?.username ? ` (@${session.username})` : ''}`;
+
+  if (variant === 'pill') {
+    if (authenticated) {
+      return (
+        <span
+          className={`h-7 px-2.5 rounded-full border border-emerald-500/35 bg-emerald-500/15 text-emerald-200 text-[11px] font-semibold inline-flex items-center gap-1.5 shrink-0 ${className}`}
+          title={session?.username ? `@${session.username}` : connectedText}
+        >
+          <CheckCircle2 size={12} className="text-emerald-400 shrink-0" />
+          <span>{connectedText}</span>
+        </span>
+      );
+    }
+    return (
+      <button
+        type="button"
+        onClick={handleLogin}
+        disabled={isLoggingIn}
+        className={`h-7 px-3 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 shrink-0 ${className}`}
+      >
+        {isLoggingIn ? <Loader2 size={12} className="animate-spin" /> : <LogIn size={12} />}
+        <span>{isLoggingIn ? (isEn ? 'Connecting...' : 'Conectando...') : (isEn ? 'Connect Pinterest' : 'Conectar Pinterest')}</span>
+      </button>
+    );
+  }
+
   return (
     <div
       className={`mt-3 rounded-2xl border px-4 py-3 text-xs backdrop-blur-md transition-all ${
@@ -111,10 +145,10 @@ export const PinterestSessionBanner: React.FC<PinterestSessionBannerProps> = ({
           )}
           <span className="font-semibold truncate">
             {authRequired
-              ? 'Pinterest exigiu login para este conteúdo — conecte sua conta para liberar acesso total'
+              ? (isEn ? 'Pinterest requires login for this content — connect your account to unlock full access' : 'Pinterest exigiu login para este conteúdo — conecte sua conta para liberar acesso total')
               : authenticated
-              ? `Pinterest conectado${session?.username ? ` (@${session.username})` : ''} — qualidade original ativa`
-              : 'Pinterest detectado (modo anônimo em qualidade original). Se houver bloqueio de login, conecte sua conta:'}
+              ? connectedText
+              : (isEn ? 'Pinterest disconnected. Connect your account for full access:' : 'Pinterest desconectado. Conecte sua conta para liberar acesso total:')}
           </span>
         </div>
 

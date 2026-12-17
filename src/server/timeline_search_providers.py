@@ -45,6 +45,7 @@ ALL_SEARCH_CATEGORIES: tuple[SearchCategory, ...] = (
 
 NEUTRAL_PLATFORM_LABELS: dict[str, tuple[str, str]] = {
     "youtube": ("YouTube", "@youtube"),
+    "pinterest": ("Pinterest", "@pinterest"),
     "portal_grid": ("PortalGrid", "@portal_grid"),
     "portal_tube": ("PortalTube", "@portal_tube"),
     "portal_state": ("PortalState", "@portal_state"),
@@ -2882,9 +2883,160 @@ class ForumSearchProvider:
         return await search_forum_board(client, self._desc, query, category, cursor=cursor, options=options)
 
 
+class PinterestSearchProvider:
+    """Native federated search provider for Pinterest (pins, videos, GIFs, boards, profiles)."""
+
+    capabilities = SearchProviderCapabilities(
+        source_id="pinterest",
+        display_name="Pinterest",
+        categories=("profiles", "playlists", "albums", "videos", "gifs", "posts"),
+        supports_live_connector=True,
+    )
+
+    async def search(
+        self,
+        client: httpx.AsyncClient,
+        query: str,
+        category: SearchCategory,
+        cursor: str | None = None,
+    ) -> SearchPageResult:
+        from pathlib import Path as _PinSearchPath
+        from urllib.parse import quote as _quote
+        from .pinterest_service import (
+            async_search_pinterest_unified,
+            get_pinterest_session_manager,
+            PinterestAuthRequiredError,
+        )
+
+        cursor_data = decode_search_cursor(cursor) or {}
+        bookmark = str(cursor_data.get("bookmark") or "").strip() or None
+        data_dir = _PinSearchPath(__file__).resolve().parent.parent.parent / "data"
+        session_mgr = get_pinterest_session_manager(data_dir)
+
+        try:
+            res = await async_search_pinterest_unified(
+                query=query,
+                category=category,
+                cursor=bookmark,
+                limit=24,
+                session_mgr=session_mgr,
+            )
+        except PinterestAuthRequiredError:
+            return SearchPageResult(
+                source_id="pinterest",
+                category=category,
+                error="pinterest_auth_required",
+            )
+        except Exception as exc:
+            return SearchPageResult(
+                source_id="pinterest",
+                category=category,
+                error=str(exc),
+            )
+
+        next_bm = res.get("next_bookmark")
+        next_cursor = encode_search_cursor({"bookmark": next_bm}) if next_bm else None
+        has_more = bool(res.get("has_more") and next_cursor)
+        pin_origin = "https://www.pinterest.com"
+
+        profiles: list[dict[str, Any]] = []
+        for p in res.get("profiles") or []:
+            uname = str(p.get("username") or "").strip().lstrip("@")
+            if not uname:
+                continue
+            profiles.append(
+                make_profile_entry(
+                    source_id="pinterest",
+                    entry_id=f"pinterest:{uname}",
+                    profile_url=str(p.get("profile_url") or f"{pin_origin}/{uname}/"),
+                    name=str(p.get("name") or uname),
+                    handle=f"@{uname}",
+                    avatar=str(p.get("avatar") or ""),
+                    verified=bool(p.get("verified")),
+                    bio=str(p.get("bio") or ""),
+                    followers=int(p.get("followers") or 0),
+                    photos_count=int(p.get("pin_count") or 0),
+                )
+            )
+
+        items: list[dict[str, Any]] = []
+        for b in res.get("boards") or []:
+            b_url = str(b.get("url") or "").strip()
+            if not b_url:
+                continue
+            author_u = str(b.get("author_username") or "").strip().lstrip("@")
+            items.append(
+                make_item_entry(
+                    source_id="pinterest",
+                    item_id=f"pin-board:{b.get('id') or b_url}",
+                    item_type="playlist",
+                    original_url=b_url,
+                    title=str(b.get("title") or "Board"),
+                    thumbnail=str(b.get("thumbnail") or ""),
+                    creator_name=str(b.get("author") or author_u or "Pinterest"),
+                    creator_handle=f"@{author_u}" if author_u else "@pinterest",
+                    creator_avatar=str(b.get("author_avatar") or ""),
+                    source_page=f"{pin_origin}/{author_u}/" if author_u else f"{pin_origin}/",
+                    album_url=b_url,
+                    photo_count=int(b.get("pin_count") or 0),
+                )
+            )
+
+        for idx, it in enumerate(res.get("items") or [], start=1):
+            pin_id = str(it.get("pin_id") or it.get("id") or idx)
+            pin_url = str(it.get("pin_url") or it.get("url") or f"{pin_origin}/pin/{pin_id}/")
+            mtype = (it.get("media_type") or "image").lower()
+            is_vid = mtype == "video" or bool(it.get("is_video"))
+            is_gif = mtype == "gif" or bool(it.get("is_gif"))
+            thumb = str(it.get("thumbnail_url") or it.get("poster_url") or it.get("original_url") or "")
+            orig = str(it.get("original_url") or thumb)
+            v_direct = str(it.get("video_mp4_url") or it.get("video_stream_url") or it.get("video_url") or "")
+            dur_s = float(it.get("duration_seconds") or 0.0)
+            dur_str = f"{int(dur_s)//60}:{int(dur_s)%60:02d}" if dur_s > 0 else ("GIF" if is_gif else "")
+            author = str(it.get("author") or it.get("author_username") or "Pinterest").strip()
+            author_u = str(it.get("author_username") or "").strip().lstrip("@")
+            video_proxy = (
+                f"/api/proxy-video-stream?url={_quote(v_direct or pin_url, safe='')}&referer={_quote(pin_url, safe='')}"
+                if (is_vid or (is_gif and v_direct))
+                else ""
+            )
+            item_kind: Literal["video", "playlist", "photo_grid", "album", "gif", "text"] = (
+                "video" if is_vid else ("gif" if is_gif else "photo_grid")
+            )
+            items.append(
+                make_item_entry(
+                    source_id="pinterest",
+                    item_id=f"pin:{pin_id}",
+                    item_type=item_kind,
+                    original_url=pin_url,
+                    title=str(it.get("title") or f"Pin {pin_id}")[:160],
+                    thumbnail=thumb,
+                    creator_name=author,
+                    creator_handle=f"@{author_u}" if author_u else "@pinterest",
+                    creator_avatar=str(it.get("author_avatar") or ""),
+                    source_page=f"{pin_origin}/{author_u}/" if author_u else f"{pin_origin}/",
+                    duration=dur_str,
+                    video_url=video_proxy,
+                    photos=[orig] if (orig and not is_vid) else ([thumb] if thumb else []),
+                    photo_count=1 if not is_vid else 0,
+                    date=str(it.get("created_at") or ""),
+                )
+            )
+
+        return SearchPageResult(
+            source_id="pinterest",
+            category=category,
+            profiles=profiles,
+            items=items,
+            next_cursor=next_cursor,
+            has_more=has_more,
+        )
+
+
 def _register_builtin_providers() -> None:
     """Register all built-in federated search providers."""
     register_search_provider(YouTubeSearchProvider())
+    register_search_provider(PinterestSearchProvider())
     register_search_provider(PortalGridSearchProvider())
     register_search_provider(PortalTubeSearchProvider())
     register_search_provider(PortalStateSearchProvider())

@@ -42,6 +42,7 @@ import { TimelineExploreHub } from './TimelineExploreHub';
 import { TimelineMobileNav } from './TimelineMobileNav';
 import { computeMobileChromeCollapsed, deriveActiveTimelineSources } from './timelineOptIn';
 import { AppDialog } from '../../common/AppDialog';
+import { PinterestSessionBanner } from '../../common/PinterestSessionBanner';
 import { SafeModeToggleButton } from '../../common/SafeModeToggleButton';
 import { fetchPlaylistVideos } from '../../../services/profileHubApi';
 import {
@@ -58,6 +59,7 @@ import {
   CATALOG_MODE_LABELS,
   TIMELINE_SOURCES,
   catalogModes,
+  getCatalogModeLabel,
   getTimelineSourceDisplayName,
   matchesCatalogMode,
   sourceViewCount,
@@ -1256,6 +1258,10 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
   }, [source, searchCategory, searchLoadingMore]);
 
   const openSearchPlaylist = useCallback(async (post: TimelinePost) => {
+    if (post.originalUrl && (post.source === 'pinterest' || /pinterest\./i.test(post.originalUrl))) {
+      openWatchCreator(post.originalUrl, { name: post.title || post.creatorName, avatar: post.thumbnail || post.creatorAvatar });
+      return;
+    }
     playlistModalAbortRef.current?.abort();
     const controller = new AbortController();
     playlistModalAbortRef.current = controller;
@@ -1548,6 +1554,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
       setActiveFilter(nextFilter);
       setNavDestination(mode === 'recommended' ? 'for_you' : 'following');
     } else {
+      if (activeDirectoryKind) setActiveDirectoryKind(null);
       setSourceModes(current => ({...current, [source]: mode}));
     }
   };
@@ -2575,9 +2582,14 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
                 <span className="truncate">{getTimelineSourceDisplayName(source, isEn ? 'en' : 'pt')}</span>
               </span>
             </div>
-            <span className="h-7 px-2.5 rounded-full border border-[var(--tl-accent-border)] bg-[var(--tl-accent-soft)] text-[var(--tl-accent-text-strong)] text-[11px] font-bold inline-flex items-center">
-              {tlStrings.portalModeBadge}
-            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              {source === 'pinterest' && (
+                <PinterestSessionBanner url="https://www.pinterest.com/" variant="pill" isEn={isEn} />
+              )}
+              <span className="h-7 px-2.5 rounded-full border border-[var(--tl-accent-border)] bg-[var(--tl-accent-soft)] text-[var(--tl-accent-text-strong)] text-[11px] font-bold inline-flex items-center">
+                {tlStrings.portalModeBadge}
+              </span>
+            </div>
           </div>
 
           <nav aria-label={isEn ? 'Portal views' : 'Visualizações do portal'} className="tl-mode-bar">
@@ -2588,17 +2600,17 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
                 aria-pressed={catalogMode === mode}
                 onClick={() => useSourceMode(mode)}
               >
-                {CATALOG_MODE_LABELS[mode]?.[isEn ? 'en' : 'pt'] || mode}
+                {getCatalogModeLabel(source, mode, isEn ? 'en' : 'pt')}
               </button>
             ))}
           </nav>
 
           {(() => {
-            const isVideoPortal = activeSourceCaps?.archetype === 'video_portal';
-            const inlineSubfilters = isVideoPortal
+            const hasCategoryRibbon = activeSourceCaps?.archetype === 'video_portal' || source === 'pinterest';
+            const inlineSubfilters = hasCategoryRibbon
               ? activeBrowseSubfilters.filter((sub) => sub.group !== 'category')
               : activeBrowseSubfilters;
-            const categoryRibbonSubfilters = isVideoPortal
+            const categoryRibbonSubfilters = hasCategoryRibbon
               ? activeBrowseSubfilters.filter((sub) => sub.group === 'category')
               : [];
             return (
@@ -2861,7 +2873,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
                       aria-pressed={catalogMode === mode}
                       onClick={() => useSourceMode(mode)}
                     >
-                      {CATALOG_MODE_LABELS[mode]?.[isEn ? 'en' : 'pt'] || mode}
+                      {getCatalogModeLabel(source, mode, isEn ? 'en' : 'pt')}
                     </button>
                   ))}
                 </nav>
@@ -3426,6 +3438,18 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
                     void loadDirectory(source, activeDirectoryKind, nextPage || 1, Boolean(nextPage));
                   }}
                   onSelectItem={(item) => {
+                    if (source === 'pinterest' && activeDirectoryKind === 'categories') {
+                      setVisualScopeMode('discover');
+                      setActiveDirectoryKind(null);
+                      setDirectoryInitialFilter('');
+                      if (item.id === 'videos' || item.id === 'gifs') {
+                        setBrowseSubfilters((prev) => ({ ...prev, [source]: null }));
+                        useSourceMode(item.id);
+                      } else {
+                        setBrowseSubfilters((prev) => ({ ...prev, [source]: item.id }));
+                      }
+                      return;
+                    }
                     if (activeDirectoryKind === 'tags' && !item.url.startsWith('http')) {
                       setVisualScopeMode('discover');
                       setActiveDirectoryKind(null);
@@ -3619,7 +3643,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
                     <p className="text-xs text-[var(--tl-text-secondary)] truncate">
                       {currentBrowseSubfilter
                         ? currentBrowseSubfilter.replace(/^\d+-/, '').replace(/-/g, ' ')
-                        : (CATALOG_MODE_LABELS[catalogMode]?.[isEn ? 'en' : 'pt'] || catalogMode)}
+                        : getCatalogModeLabel(source, catalogMode, isEn ? 'en' : 'pt')}
                     </p>
                   </div>
                   <button
@@ -3885,12 +3909,16 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
                   inPortalMode={inPortalMode}
                   sourceLabel={getTimelineSourceDisplayName(sourceOf(post), isEn ? 'en' : 'pt')}
                   onOpenProfile={(creatorId, trigger) => {
+                    const isPinPost = sourceOf(post) === 'pinterest';
+                    const safePinHandle = (post.creatorHandle || '').replace(/^@/, '').trim();
                     if (creatorId.startsWith('http')) {
                       openWatchCreator(creatorId, { name: post.creatorName, avatar: post.creatorAvatar });
                     } else if (creatorProfiles[creatorId] || creators.some(c => c.id === creatorId)) {
                       openCreator(creatorId, trigger);
-                    } else if (post.sourcePage?.startsWith('http')) {
+                    } else if (post.sourcePage?.startsWith('http') && (!isPinPost || !/\/(?:pin|search)\//i.test(post.sourcePage))) {
                       openWatchCreator(post.sourcePage, { name: post.creatorName, avatar: post.creatorAvatar });
+                    } else if (isPinPost && safePinHandle && safePinHandle.toLowerCase() !== 'pinterest') {
+                      openWatchCreator(`https://www.pinterest.com/${safePinHandle}/`, { name: post.creatorName, avatar: post.creatorAvatar });
                     }
                   }}
                   onOpenEntity={(entity) => {

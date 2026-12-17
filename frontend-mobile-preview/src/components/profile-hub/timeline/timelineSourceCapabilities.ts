@@ -165,7 +165,7 @@ const BUILTIN_CAPABILITIES: Record<string, SourceCapabilities> = {
     supportsDirectories: true,
     supportsThreadReader: false,
     directoryKinds: ['categories'],
-    searchCategories: ['all', 'users', 'photos', 'albums', 'videos', 'gifs'],
+    searchCategories: ['all', 'users', 'posts', 'photos', 'albums', 'playlists', 'videos', 'gifs'],
   },
   imgur: {
     archetype: 'social_visual',

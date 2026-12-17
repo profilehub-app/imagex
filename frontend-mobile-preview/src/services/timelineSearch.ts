@@ -279,8 +279,8 @@ export function resolveSearchPostCreatorTarget(
 
 function inferPostBucket(post: TimelinePost): Exclude<SearchBucketKey, 'profiles'> {
   if (post.type === 'playlist') return 'playlists';
-  if (post.type === 'gif') return 'gifs';
-  if (post.type === 'album' || post.type === 'photo_grid') {
+  if (post.type === 'gif' || post.mediaType === 'gif') return 'gifs';
+  if (post.type === 'album' || post.type === 'photo_grid' || (post.mediaType === 'photo' && postSourceId(post) === 'pinterest')) {
     const src = postSourceId(post);
     if (src === 'x' || src === 'slack') return 'posts';
     return 'albums';
