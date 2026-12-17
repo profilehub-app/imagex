@@ -118,6 +118,9 @@ export interface MusicPlayerStoreState {
   activeTelemetry: AudioTelemetry | null;
   errorCode: string | null;
   stalledSince: number | null;
+  reconnectAttempt: number;
+  reconnectMaxAttempts: number;
+  reconnectExhausted: boolean;
 
   contextSource: MusicQueueContextSource | null;
   currentEntry: MusicQueueEntry | null;

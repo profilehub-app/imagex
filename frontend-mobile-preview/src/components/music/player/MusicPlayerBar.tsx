@@ -83,6 +83,10 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   const playbackSource = useMusicPlayerStore((s) => s.playbackSource);
   const activeTelemetry = useMusicPlayerStore((s) => s.activeTelemetry);
   const stalledSince = useMusicPlayerStore((s) => s.stalledSince);
+  const errorCode = useMusicPlayerStore((s) => s.errorCode);
+  const reconnectAttempt = useMusicPlayerStore((s) => s.reconnectAttempt);
+  const reconnectMaxAttempts = useMusicPlayerStore((s) => s.reconnectMaxAttempts);
+  const reconnectExhausted = useMusicPlayerStore((s) => s.reconnectExhausted);
   const shuffle = useMusicPlayerStore((s) => s.shuffle);
   const repeat = useMusicPlayerStore((s) => s.repeat);
   const volume = useMusicPlayerStore((s) => s.volume);
@@ -103,6 +107,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   const setPopoutOpen = useMusicPlayerStore((s) => s.setPopoutOpen);
   const setDriveModeOpen = useMusicPlayerStore((s) => s.setDriveModeOpen);
   const setStalledSince = useMusicPlayerStore((s) => s.setStalledSince);
+  const requestManualRetry = useMusicPlayerStore((s) => s.requestManualRetry);
   const dismissPlayer = useMusicPlayerStore((s) => s.dismissPlayer);
 
   const likedTracks = useMusicStore((s) => s.likedTracks);
@@ -607,22 +612,36 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
         </div>
       )}
 
-      {/* Non-blocking Stall Watchdog Banner (> 10s stalled, Plan 3 §4.2) */}
-      {!isRemote && stalledSince && currentEntry && (
-        <div className="pointer-events-auto mx-2 sm:mx-4 mb-1.5 px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-400/40 backdrop-blur-md flex flex-wrap items-center justify-between gap-2 text-xs text-amber-100">
+      {/* Non-blocking Stall & Auto-Reconnect Banner (Plan 3 §4.2) */}
+      {!isRemote && currentEntry && (stalledSince || reconnectExhausted || (status === 'error' && errorCode === 'stream_playback_error')) && (
+        <div
+          className={`pointer-events-auto mx-2 sm:mx-4 mb-1.5 px-3 py-2 rounded-xl backdrop-blur-md flex flex-wrap items-center justify-between gap-2 text-xs ${
+            reconnectExhausted || status === 'error'
+              ? 'bg-rose-500/15 border border-rose-400/40 text-rose-100'
+              : 'bg-amber-500/15 border border-amber-400/40 text-amber-100'
+          }`}
+        >
           <span className="inline-flex items-center gap-1.5 font-semibold">
-            <AlertTriangle size={14} className="text-amber-300" />
-            {pt.stalledBanner}
+            <AlertTriangle size={14} className={reconnectExhausted || status === 'error' ? 'text-rose-300' : 'text-amber-300'} />
+            {reconnectExhausted || status === 'error'
+              ? pt.stalledBannerExhausted
+              : reconnectAttempt > 0
+                ? pt.stalledBannerAttempt
+                    .replace('{attempt}', String(reconnectAttempt))
+                    .replace('{max}', String(reconnectMaxAttempts))
+                : pt.stalledBanner}
           </span>
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => {
-                setStalledSince(null);
-                requestSeek(currentTimeSec);
-                setPlaying(true);
+                requestManualRetry();
               }}
-              className="px-2.5 py-1 rounded-full bg-amber-400/20 hover:bg-amber-400/30 font-bold"
+              className={`px-2.5 py-1 rounded-full font-bold ${
+                reconnectExhausted || status === 'error'
+                  ? 'bg-rose-400/20 hover:bg-rose-400/30'
+                  : 'bg-amber-400/20 hover:bg-amber-400/30'
+              }`}
             >
               {t.retry}
             </button>

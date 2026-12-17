@@ -1093,13 +1093,16 @@ def create_music_router(
     async def _serve_audio(request: Request, item_id: str, approved=None):
         scope = _owner_scope_for_request(request, request.query_params.get("device", ""))
         key = (catalog_engine.cache.safety_generation, scope, item_id)
+        force_refresh = request.query_params.get("refresh") == "1"
 
         async def resolve(rejected: ResolvedAudioStream | None):
+            nonlocal force_refresh
             lock = stream_locks.setdefault(key, asyncio.Lock())
             async with lock:
                 cached = stream_cache.get(key)
-                if cached and cached[0] > time.monotonic() and cached[1] is not rejected:
+                if not force_refresh and cached and cached[0] > time.monotonic() and cached[1] is not rejected:
                     return checked(cached[1])
+                force_refresh = False
                 stream_cache.pop(key, None)
                 async with extraction_slots:
                     guard(request)
@@ -1126,7 +1129,7 @@ def create_music_router(
         probe = approved and request.method == "GET" and request.headers.get("range") == "bytes=0-1"
         try:
             cached = stream_cache.get(key)
-            if probe and cached and cached[0] > time.monotonic() and cached[2]:
+            if probe and not force_refresh and cached and cached[0] > time.monotonic() and cached[2]:
                 checked(cached[1])
                 payload, headers = cached[2]
                 return Response(content=payload, status_code=206, headers=headers)

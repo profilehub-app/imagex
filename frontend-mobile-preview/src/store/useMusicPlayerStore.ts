@@ -25,6 +25,7 @@ import {
 } from '../services/musicOfflineDb';
 import { useMusicPreferencesStore } from './useMusicPreferencesStore';
 import { patchQueueEntryForOfflineReplacement } from '../services/musicPlaybackIdentity';
+import { MAX_RECONNECT_ATTEMPTS } from '../services/musicPlaybackResilience';
 
 function genEntryId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -82,6 +83,7 @@ export interface MusicPlayerStore extends MusicPlayerStoreState {
   resumePositionSec: number;
   seekRequestSec: number | null;
   seekRequestNonce: number;
+  retryRequestNonce: number;
   nowPlayingOpen: boolean;
   driveModeOpen: boolean;
   popoutOpen: boolean;
@@ -102,6 +104,8 @@ export interface MusicPlayerStore extends MusicPlayerStoreState {
     seekable?: boolean;
   }) => void;
   setStalledSince: (ts: number | null) => void;
+  setReconnectState: (state: { attempt?: number; maxAttempts?: number; exhausted?: boolean }) => void;
+  requestManualRetry: () => void;
   beginProgressiveContext: (seenOccurrenceIds: readonly string[], retry?: () => Promise<void>) => string;
   resumeProgressiveContext: (id: string) => void;
   appendProgressiveContext: (id: string, items: readonly { occurrenceId: string; entry: MusicQueueEntry }[], compare?: QueueComparison) => void;
@@ -150,6 +154,7 @@ const INITIAL_STATE: MusicPlayerStoreState & {
   resumePositionSec: number;
   seekRequestSec: number | null;
   seekRequestNonce: number;
+  retryRequestNonce: number;
   nowPlayingOpen: boolean;
   driveModeOpen: boolean;
   popoutOpen: boolean;
@@ -162,6 +167,9 @@ const INITIAL_STATE: MusicPlayerStoreState & {
   errorCode: null,
   sessionPersistenceFailed: false,
   stalledSince: null,
+  reconnectAttempt: 0,
+  reconnectMaxAttempts: MAX_RECONNECT_ATTEMPTS,
+  reconnectExhausted: false,
 
   contextSource: null,
   progressiveContext: null,
@@ -189,6 +197,7 @@ const INITIAL_STATE: MusicPlayerStoreState & {
   resumePositionSec: 0,
   seekRequestSec: null,
   seekRequestNonce: 0,
+  retryRequestNonce: 0,
   nowPlayingOpen: false,
   driveModeOpen: false,
   popoutOpen: false,
@@ -217,6 +226,8 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
       status: 'resolving',
       errorCode: null,
       stalledSince: null,
+      reconnectAttempt: 0,
+      reconnectExhausted: false,
       contextSource,
       progressiveContext: null,
       currentEntry: current,
@@ -264,6 +275,26 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
     })),
 
   setStalledSince: (ts) => set({ stalledSince: ts }),
+
+  setReconnectState: (state) =>
+    set((s) => ({
+      reconnectAttempt: state.attempt !== undefined ? state.attempt : s.reconnectAttempt,
+      reconnectMaxAttempts: state.maxAttempts !== undefined ? state.maxAttempts : s.reconnectMaxAttempts,
+      reconnectExhausted: state.exhausted !== undefined ? state.exhausted : s.reconnectExhausted,
+    })),
+
+  requestManualRetry: () =>
+    set((s) => {
+      if (!s.currentEntry) return s;
+      return {
+        stalledSince: null,
+        reconnectAttempt: 0,
+        reconnectExhausted: false,
+        status: 'resolving',
+        errorCode: null,
+        retryRequestNonce: s.retryRequestNonce + 1,
+      };
+    }),
 
   beginProgressiveContext: (seenOccurrenceIds, retry) => {
     const id = genEntryId();
@@ -448,6 +479,9 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
       set({
         generation: s.generation + 1,
         status: 'resolving',
+        stalledSince: null,
+        reconnectAttempt: 0,
+        reconnectExhausted: false,
         currentEntry: target,
         userQueue: s.userQueue.slice(idx + 1),
         progressiveContext: s.progressiveContext ? { ...s.progressiveContext, waiting: false } : null,
@@ -464,6 +498,9 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
       set({
         generation: s.generation + 1,
         status: 'resolving',
+        stalledSince: null,
+        reconnectAttempt: 0,
+        reconnectExhausted: false,
         currentEntry: target,
         userQueue: [],
         contextQueue: nextContext,
@@ -480,6 +517,9 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
     set({
       generation: s.generation + 1,
       status: 'resolving',
+      stalledSince: null,
+      reconnectAttempt: 0,
+      reconnectExhausted: false,
       currentEntry: target,
       userQueue: [],
       contextQueue: [],
@@ -519,6 +559,9 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
       set({
         generation: s.generation + 1,
         status: 'resolving',
+        stalledSince: null,
+        reconnectAttempt: 0,
+        reconnectExhausted: false,
         errorCode: null,
         currentEntry: next,
         userQueue: rest,
@@ -535,6 +578,9 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
       set({
         generation: s.generation + 1,
         status: 'resolving',
+        stalledSince: null,
+        reconnectAttempt: 0,
+        reconnectExhausted: false,
         errorCode: null,
         currentEntry: next,
         contextQueue: rest,
@@ -566,6 +612,9 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
       set({
         generation: s.generation + 1,
         status: 'resolving',
+        stalledSince: null,
+        reconnectAttempt: 0,
+        reconnectExhausted: false,
         errorCode: null,
         currentEntry: first,
         contextBaseOrder: rest,
@@ -582,6 +631,9 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
       set({
         generation: s.generation + 1,
         status: 'resolving',
+        stalledSince: null,
+        reconnectAttempt: 0,
+        reconnectExhausted: false,
         errorCode: null,
         currentEntry: next,
         autoplayQueue: rest,
@@ -614,6 +666,9 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
     set({
       generation: s.generation + 1,
       status: 'resolving',
+      stalledSince: null,
+      reconnectAttempt: 0,
+      reconnectExhausted: false,
       errorCode: null,
       currentEntry: prevEntry,
       contextQueue: restoredContext,
