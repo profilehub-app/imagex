@@ -246,7 +246,7 @@ export const AudioMixerPanel: React.FC<AudioMixerPanelProps> = ({
       {/* Strips + Master Bus Layout */}
       <div className="flex flex-col divide-y divide-zinc-800">
         {/* Track Channel Strips */}
-        <div className="flex flex-1 gap-3 overflow-x-auto p-3.5">
+        <div className="flex flex-1 flex-col gap-2.5 p-3">
           {tracks.length === 0 ? (
             <div className="flex min-h-[160px] w-full items-center justify-center rounded-xl border border-dashed border-zinc-800 bg-zinc-900/40 px-4 text-xs text-zinc-400">
               {tS2Studio(lang, 'studio.mixer.trackEmpty')}
@@ -257,7 +257,7 @@ export const AudioMixerPanel: React.FC<AudioMixerPanelProps> = ({
               return (
                 <div
                   key={track.trackId}
-                  className="flex w-44 shrink-0 flex-col justify-between rounded-xl border border-zinc-800 bg-zinc-900/70 p-3"
+                  className="flex w-full min-w-0 flex-col justify-between rounded-xl border border-zinc-800 bg-zinc-900/70 p-3"
                 >
                   {/* Track Header + Clip Dot */}
                   <div className="flex items-center justify-between gap-2">

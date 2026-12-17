@@ -540,10 +540,10 @@ export const SpeedRestorationPanel: React.FC<SpeedRestorationPanelProps> = ({
               {config.speedRamp.points.map((pt, idx) => (
                 <div
                   key={`${idx}-${pt.timeUs}`}
-                  className="grid grid-cols-[1fr_1fr_auto] items-center gap-1.5 rounded border border-slate-800 bg-slate-950/70 px-2 py-1"
+                  className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-1.5 rounded border border-slate-800 bg-slate-950/70 px-2 py-1"
                 >
-                  <label className="flex flex-col text-[10px] text-slate-400">
-                    {tS3RestorationSpeed(lang, 'studio.s3.timeLabel')}
+                  <label className="flex min-w-0 flex-col text-[10px] text-slate-400">
+                    <span className="truncate">{tS3RestorationSpeed(lang, 'studio.s3.timeLabel')}</span>
                     <input
                       type="number"
                       min={0}
@@ -555,13 +555,15 @@ export const SpeedRestorationPanel: React.FC<SpeedRestorationPanelProps> = ({
                           timeUs: Math.round(Number(e.target.value) * 1_000_000),
                         })
                       }
-                      className="mt-0.5 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-xs text-slate-100"
+                      className="mt-0.5 w-full min-w-0 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-xs text-slate-100"
                     />
                   </label>
-                  <label className="flex flex-col text-[10px] text-slate-400">
-                    {tS3RestorationSpeed(lang, 'studio.s3.speedLabel', {
-                      speed: pt.speed.toFixed(2),
-                    })}
+                  <label className="flex min-w-0 flex-col text-[10px] text-slate-400">
+                    <span className="truncate">
+                      {tS3RestorationSpeed(lang, 'studio.s3.speedLabel', {
+                        speed: pt.speed.toFixed(2),
+                      })}
+                    </span>
                     <input
                       type="range"
                       min={0.1}
@@ -571,7 +573,7 @@ export const SpeedRestorationPanel: React.FC<SpeedRestorationPanelProps> = ({
                       onChange={(e) =>
                         handleUpdatePoint(idx, { speed: Number(e.target.value) })
                       }
-                      className="mt-1 accent-sky-500"
+                      className="mt-1 w-full min-w-0 studio-slider"
                     />
                   </label>
                   <button

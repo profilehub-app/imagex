@@ -1,0 +1,207 @@
+/**
+ * IMAGEX Studio — Google Stitch Daylight Cobalt Lab & Estúdio Escuro
+ * Canonical tokens from `imagex_studio_design_system.md` & `imagex_studio_editor_desktop/code.html`.
+ * Scoped strictly to `.imagex-studio-root` so no other IMAGEX.AI module is affected.
+ */
+
+.imagex-studio-root {
+  --studio-font-display: 'Sora', 'Plus Jakarta Sans', system-ui, sans-serif;
+  --studio-font-ui: 'Radio Canada Big', 'Inter', system-ui, sans-serif;
+  --studio-font-mono: 'Space Mono', 'JetBrains Mono', ui-monospace, monospace;
+
+  --studio-radius-sm: 8px;
+  --studio-radius-md: 14px;
+  --studio-radius-card: 16px;
+  --studio-radius-lg: 20px;
+  --studio-radius-pill: 9999px;
+
+  /* Video canvas stage ALWAYS stays color-accurate neutral dark */
+  --studio-stage-bg: #181c1f;
+  --studio-stage-lowest: #0b0f11;
+  --studio-stage-border: #272a2d;
+  --studio-playhead: #e21e49;
+
+  font-family: var(--studio-font-ui);
+}
+
+/* ============================================================================
+ * LIGHT THEME — Daylight Claro (DEFAULT on open!)
+ * ============================================================================ */
+.imagex-studio-root[data-studio-theme='light'] {
+  color-scheme: light;
+  --studio-bg: #f7f9fd;
+  --studio-surface: #f7f9fd;
+  --studio-surface-lowest: #ffffff;
+  --studio-surface-low: #f2f4f8;
+  --studio-surface-mid: #eceef2;
+  --studio-surface-high: #e6e8ec;
+  --studio-surface-highest: #e0e3e6;
+  --studio-surface-variant: #e0e1f4;
+
+  --studio-on-surface: #181c1f;
+  --studio-on-surface-variant: #434655;
+  --studio-muted: #5d6172;
+  --studio-outline: #747686;
+  --studio-outline-variant: rgba(196, 197, 215, 0.55);
+
+  --studio-primary: #0037b0;
+  --studio-on-primary: #ffffff;
+  --studio-primary-container: #1d4ed8;
+  --studio-on-primary-container: #ffffff;
+
+  --studio-secondary: #ba0035;
+  --studio-secondary-container: #e21e49;
+  --studio-tertiary: #7f2500;
+  --studio-tertiary-bg: rgba(167, 52, 0, 0.14);
+  --studio-tertiary-border: rgba(127, 37, 0, 0.35);
+
+  --studio-ruler-grid: rgba(196, 197, 215, 0.32);
+  --studio-shadow-card: 0 4px 16px -4px rgba(24, 28, 31, 0.06);
+  --studio-shadow-dock: 0 8px 24px -4px rgba(0, 55, 176, 0.14);
+
+  background-color: var(--studio-bg);
+  color: var(--studio-on-surface);
+}
+
+/* ============================================================================
+ * DARK THEME — Estúdio Escuro (Neutral Obsidian + Periwinkle)
+ * ============================================================================ */
+.imagex-studio-root[data-studio-theme='dark'] {
+  color-scheme: dark;
+  --studio-bg: #101417;
+  --studio-surface: #101417;
+  --studio-surface-lowest: #0b0f11;
+  --studio-surface-low: #181c1f;
+  --studio-surface-mid: #1d2023;
+  --studio-surface-high: #272a2d;
+  --studio-surface-highest: #323538;
+  --studio-surface-variant: #272a2d;
+
+  --studio-on-surface: #e0e3e6;
+  --studio-on-surface-variant: #c4c5d7;
+  --studio-muted: #8e90a0;
+  --studio-outline: #8e90a0;
+  --studio-outline-variant: rgba(67, 70, 85, 0.55);
+
+  --studio-primary: #b7c4ff;
+  --studio-on-primary: #002682;
+  --studio-primary-container: #1d4ed8;
+  --studio-on-primary-container: #ffffff;
+
+  --studio-secondary: #e21e49;
+  --studio-secondary-container: #cc003c;
+  --studio-tertiary: #ffb59c;
+  --studio-tertiary-bg: rgba(167, 52, 0, 0.3);
+  --studio-tertiary-border: rgba(255, 181, 156, 0.4);
+
+  --studio-ruler-grid: rgba(67, 70, 85, 0.35);
+  --studio-shadow-card: 0 8px 24px -6px rgba(0, 0, 0, 0.35);
+  --studio-shadow-dock: 0 12px 32px -4px rgba(29, 78, 216, 0.25);
+
+  background-color: var(--studio-bg);
+  color: var(--studio-on-surface);
+}
+
+/* Typography helpers */
+.imagex-studio-root .studio-font-display {
+  font-family: var(--studio-font-display);
+}
+.imagex-studio-root .studio-font-mono {
+  font-family: var(--studio-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Stitch timeline vertical ruler grid */
+.imagex-studio-root .studio-timeline-grid {
+  background-image: linear-gradient(to right, var(--studio-ruler-grid) 1px, transparent 1px);
+  background-size: 96px 100%;
+}
+
+/* Unified Stitch Range Slider */
+.imagex-studio-root input[type='range'].studio-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--studio-surface-high);
+  outline: none;
+  cursor: pointer;
+}
+.imagex-studio-root input[type='range'].studio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 9999px;
+  background: var(--studio-primary);
+  border: 2px solid var(--studio-surface-lowest);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+  transition: transform 120ms ease-out;
+}
+.imagex-studio-root input[type='range'].studio-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+.imagex-studio-root input[type='range'].studio-slider::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 9999px;
+  background: var(--studio-primary);
+  border: 2px solid var(--studio-surface-lowest);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+}
+
+/* Tactile Stitch button micro-feedback */
+.imagex-studio-root .studio-pebble-btn {
+  transition: transform 120ms ease-out, background-color 140ms ease-out, border-color 140ms ease-out, color 140ms ease-out;
+}
+.imagex-studio-root .studio-pebble-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+@media (prefers-reduced-motion: reduce) {
+  .imagex-studio-root .studio-pebble-btn {
+    transition: none;
+  }
+  .imagex-studio-root .studio-pebble-btn:active:not(:disabled) {
+    transform: none;
+  }
+}
+
+/* Hide scrollbars utility for mobile pill strips */
+.imagex-studio-root .no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.imagex-studio-root .no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Surface harmonization for Sprint 3 deep modals (ColorGradingPanel, VideoScopesPanel, TrackingStabilizePanel, AudioMixerPanel, CodecInstallCenter) in Daylight Claro */
+.imagex-studio-root[data-studio-theme='light'] .studio-modal-harmonize .bg-slate-950,
+.imagex-studio-root[data-studio-theme='light'] .studio-modal-harmonize .bg-zinc-950 {
+  background-color: var(--studio-surface);
+}
+.imagex-studio-root[data-studio-theme='light'] .studio-modal-harmonize .bg-slate-900,
+.imagex-studio-root[data-studio-theme='light'] .studio-modal-harmonize .bg-zinc-900 {
+  background-color: var(--studio-surface-lowest);
+}
+.imagex-studio-root[data-studio-theme='light'] .studio-modal-harmonize .bg-slate-800,
+.imagex-studio-root[data-studio-theme='light'] .studio-modal-harmonize .bg-zinc-800 {
+  background-color: var(--studio-surface-low);
+}
+.imagex-studio-root[data-studio-theme='light'] .studio-modal-harmonize .border-slate-800,
+.imagex-studio-root[data-studio-theme='light'] .studio-modal-harmonize .border-slate-700,
+.imagex-studio-root[data-studio-theme='light'] .studio-modal-harmonize .border-zinc-800,
+.imagex-studio-root[data-studio-theme='light'] .studio-modal-harmonize .border-zinc-700 {
+  border-color: var(--studio-outline-variant);
+}
+.imagex-studio-root[data-studio-theme='light'] .studio-modal-harmonize .text-slate-100,
+.imagex-studio-root[data-studio-theme='light'] .studio-modal-harmonize .text-slate-200,
+.imagex-studio-root[data-studio-theme='light'] .studio-modal-harmonize .text-zinc-100,
+.imagex-studio-root[data-studio-theme='light'] .studio-modal-harmonize .text-white {
+  color: var(--studio-on-surface);
+}
+.imagex-studio-root[data-studio-theme='light'] .studio-modal-harmonize .text-slate-300,
+.imagex-studio-root[data-studio-theme='light'] .studio-modal-harmonize .text-slate-400,
+.imagex-studio-root[data-studio-theme='light'] .studio-modal-harmonize .text-zinc-400 {
+  color: var(--studio-on-surface-variant);
+}

@@ -20,8 +20,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from collections.abc import Iterator
+import mimetypes
 from pathlib import Path
 import re
+import subprocess
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -36,6 +38,7 @@ from src.server.studio.media_ingest import (
     extract_audio_stream,
     generate_stacked_alpha_proxy,
     generate_video_proxy,
+    resolve_ffmpeg_bin,
 )
 from src.server.studio.upload_sessions import (
     DEFAULT_CHUNK_SIZE_BYTES,
@@ -121,6 +124,109 @@ def _upload_mgr_from_request(request: Request) -> UploadSessionManager:
 def _enforce_asset_safe_mode(asset: dict[str, Any]) -> None:
     if asset.get("is_restricted") and _get_safe_mode_enabled():
         raise HTTPException(status_code=403, detail={"errorCode": "SAFE_MODE_BLOCKED"})
+
+
+_EXT_MIME_MAP: dict[str, str] = {
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
+    ".avi": "video/x-msvideo",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".avif": "image/avif",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".ogg": "audio/ogg",
+    ".flac": "audio/flac",
+}
+
+
+def _guess_media_mime(file_path: Path, media_type: str | None = None) -> str:
+    ext = file_path.suffix.lower()
+    if ext in _EXT_MIME_MAP:
+        return _EXT_MIME_MAP[ext]
+    guessed, _ = mimetypes.guess_type(str(file_path))
+    if guessed:
+        return guessed
+    if media_type == "image":
+        return "image/jpeg"
+    if media_type == "audio":
+        return "audio/mpeg"
+    return "video/mp4"
+
+
+def _enrich_asset_display_fields(asset: dict[str, Any]) -> dict[str, Any]:
+    """Expose human-readable `original_filename`, `display_name`, `media_url`, and `thumbnail_url`."""
+    out = dict(asset)
+    source_ref = str(out.get("source_ref") or "").strip()
+    meta = out.get("metadata") if isinstance(out.get("metadata"), dict) else {}
+    orig_path = str(out.get("original_path") or "").strip()
+
+    readable = ""
+    if source_ref:
+        readable = Path(source_ref.replace("\\", "/")).name
+    if not readable and meta.get("filename"):
+        readable = Path(str(meta["filename"]).replace("\\", "/")).name
+    if not readable and orig_path:
+        readable = Path(orig_path.replace("\\", "/")).name
+    if not readable:
+        readable = str(out.get("id") or "media")
+
+    out["original_filename"] = readable
+    out["display_name"] = readable
+    asset_id = str(out.get("id") or "")
+    if asset_id:
+        out["media_url"] = f"/api/studio/assets/{asset_id}/media"
+        if out.get("media_type") in ("video", "image"):
+            out["thumbnail_url"] = f"/api/studio/assets/{asset_id}/thumbnail"
+    return out
+
+
+def _generate_video_thumbnail_jpeg(src_path: Path, out_path: Path) -> bool:
+    """Extract a 320px-wide JPEG thumbnail using FFmpeg, caching atomically on disk."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_suffix(".tmp.jpg")
+    ffmpeg_bin = resolve_ffmpeg_bin()
+    for seek_sec in ("0.5", "0"):
+        cmd = [
+            ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            seek_sec,
+            "-i",
+            str(src_path),
+            "-vframes",
+            "1",
+            "-vf",
+            "scale=320:-2",
+            "-q:v",
+            "4",
+            str(tmp_path),
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, timeout=15, check=False)
+            if proc.returncode == 0 and tmp_path.is_file() and tmp_path.stat().st_size > 0:
+                tmp_path.replace(out_path)
+                return True
+        except Exception:
+            pass
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+    return False
 
 
 def _parse_range_header(range_header: str | None, file_size: int) -> tuple[int, int, bool]:
@@ -271,7 +377,8 @@ async def list_media_assets(
             ]).casefold()
             return needle in hay
         items = [a for a in items if _matches(a)]
-    return {"total": len(items), "assets": items}
+    enriched = [_enrich_asset_display_fields(a) for a in items]
+    return {"total": len(enriched), "assets": enriched}
 
 
 @media_bin_router.post("/assets/import", status_code=201)
@@ -302,7 +409,7 @@ async def import_media_asset(payload: AssetImportRequest, request: Request) -> d
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    return {"asset": asset}
+    return {"asset": _enrich_asset_display_fields(asset)}
 
 
 @media_bin_router.get("/assets/duplicates")
@@ -376,6 +483,107 @@ async def generate_asset_proxy(
         "proxyPath": str(out_path),
         "asset": updated,
     }
+
+
+@media_bin_router.get("/assets/{asset_id}/media")
+async def stream_asset_media(
+    asset_id: str,
+    request: Request,
+    prefer_proxy: bool = Query(default=False),
+) -> StreamingResponse:
+    """Serve the real media file (video, image, or audio) with HTTP Range 206 support."""
+    repo = _repo_from_request(request)
+    asset = repo.get_asset(asset_id)
+    if asset is None:
+        raise HTTPException(status_code=404, detail=f"Asset not found: {asset_id}")
+    _enforce_asset_safe_mode(asset)
+
+    media_type = str(asset.get("media_type") or "video")
+    chosen_path: str | None = None
+
+    if media_type == "image":
+        chosen_path = asset.get("derived_image_path") or asset.get("original_path")
+    elif media_type == "audio":
+        chosen_path = asset.get("original_path") or asset.get("audio_stream_path")
+    else:
+        proxy_candidate = (
+            asset.get("proxy_1080p_path")
+            or asset.get("proxy_720p_path")
+            or asset.get("proxy_540p_path")
+        )
+        if prefer_proxy and proxy_candidate and Path(str(proxy_candidate)).is_file():
+            chosen_path = str(proxy_candidate)
+        elif not asset.get("browser_playable", True) and proxy_candidate and Path(str(proxy_candidate)).is_file():
+            chosen_path = str(proxy_candidate)
+        else:
+            chosen_path = asset.get("original_path") or (str(proxy_candidate) if proxy_candidate else None)
+
+    if not chosen_path:
+        raise HTTPException(status_code=404, detail="Media file not available for asset")
+
+    target = Path(str(chosen_path))
+    mime = _guess_media_mime(target, media_type=media_type)
+    return _stream_leased_file(
+        target,
+        request=request,
+        media_type=mime,
+        is_restricted=bool(asset.get("is_restricted")),
+    )
+
+
+@media_bin_router.get("/assets/{asset_id}/thumbnail")
+async def get_asset_thumbnail(
+    asset_id: str,
+    request: Request,
+) -> StreamingResponse:
+    """Return a real 320px JPEG thumbnail (cached on disk for videos; direct image for photos)."""
+    repo = _repo_from_request(request)
+    asset = repo.get_asset(asset_id)
+    if asset is None:
+        raise HTTPException(status_code=404, detail=f"Asset not found: {asset_id}")
+    _enforce_asset_safe_mode(asset)
+
+    media_type = str(asset.get("media_type") or "video")
+    if media_type == "image":
+        img_target = asset.get("derived_image_path") or asset.get("original_path")
+        if not img_target:
+            raise HTTPException(status_code=404, detail="Image asset file unavailable")
+        p_img = Path(str(img_target))
+        return _stream_leased_file(
+            p_img,
+            request=request,
+            media_type=_guess_media_mime(p_img, media_type="image"),
+            is_restricted=bool(asset.get("is_restricted")),
+        )
+
+    if media_type != "video":
+        raise HTTPException(status_code=404, detail="Thumbnails are only available for video and image assets")
+
+    src_target = (
+        asset.get("proxy_720p_path")
+        or asset.get("proxy_540p_path")
+        or asset.get("original_path")
+    )
+    if not src_target or not Path(str(src_target)).is_file():
+        raise HTTPException(status_code=404, detail="Source video file not found on disk")
+
+    dirs = ensure_studio_dirs(repo.base_dir)
+    thumbs_dir = dirs["cache"] / "thumbnails"
+    hash_prefix = (asset.get("content_hash") or asset_id)[:24]
+    thumb_path = thumbs_dir / f"{hash_prefix}_320.jpg"
+
+    if not thumb_path.is_file() or thumb_path.stat().st_size == 0:
+        ok = _generate_video_thumbnail_jpeg(Path(str(src_target)), thumb_path)
+        if not ok:
+            raise HTTPException(status_code=500, detail="Failed to generate video thumbnail")
+
+    return _stream_leased_file(
+        thumb_path,
+        request=request,
+        media_type="image/jpeg",
+        extra_headers={"Cache-Control": "private, max-age=86400"},
+        is_restricted=bool(asset.get("is_restricted")),
+    )
 
 
 @media_bin_router.get("/assets/{asset_id}/proxy")
@@ -556,12 +764,16 @@ async def uploads_complete(
     mgr = _upload_mgr_from_request(request)
     req = payload or UploadCompleteRequest()
     try:
-        return mgr.complete_upload_session(
+        completed = mgr.complete_upload_session(
             session_id,
             sha256_expected=req.sha256_expected,
             auto_ingest=req.auto_ingest,
             folder_id=req.folder_id,
         )
+        if isinstance(completed, dict) and isinstance(completed.get("asset"), dict):
+            completed = dict(completed)
+            completed["asset"] = _enrich_asset_display_fields(completed["asset"])
+        return completed
     except UploadSessionError as exc:
         raise HTTPException(
             status_code=exc.status_code,
@@ -705,4 +917,4 @@ async def import_from_imagex_gallery(
         source_ref=payload.rel_path,
         folder_id=payload.folder_id,
     )
-    return {"asset": asset}
+    return {"asset": _enrich_asset_display_fields(asset)}

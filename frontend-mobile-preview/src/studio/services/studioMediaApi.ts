@@ -206,6 +206,8 @@ export interface StudioMediaAsset {
   id: string;
   projectId?: string;
   filename: string;
+  originalName?: string;
+  displayName?: string;
   mediaType: StudioMediaType;
   container: string;
   codec: string;
@@ -229,6 +231,7 @@ export interface StudioMediaAsset {
   mandatoryProxyLock?: boolean;
   mandatoryProxyReason?: string | null;
   stackedAlphaRequired?: boolean;
+  mediaUrl?: string | null;
   thumbnailUrl?: string | null;
   filmstripUrl?: string | null;
   folderId?: string | null;
@@ -574,7 +577,15 @@ export function normalizeStudioAsset(raw: Record<string, unknown>): StudioMediaA
   const meta = (raw.metadata && typeof raw.metadata === 'object' ? raw.metadata : {}) as Record<string, unknown>;
   const originalPath = String(raw.original_path ?? raw.originalPath ?? '');
   const fallbackFilename = originalPath.split(/[\\/]/).pop() || String(raw.source_ref ?? raw.id ?? 'media');
-  const filename = String(raw.filename ?? meta.filename ?? fallbackFilename);
+  const rawOriginalName =
+    raw.original_filename ?? raw.originalFilename ?? raw.original_name ?? raw.originalName ?? meta.original_name ?? meta.originalName;
+  const rawDisplayName =
+    raw.display_name ?? raw.displayName ?? meta.display_name ?? meta.displayName;
+  const originalName = rawOriginalName ? String(rawOriginalName) : undefined;
+  const displayName = rawDisplayName ? String(rawDisplayName) : undefined;
+  const filename = String(
+    displayName ?? originalName ?? raw.filename ?? meta.filename ?? fallbackFilename,
+  );
   const extFromName = filename.includes('.') ? filename.split('.').pop() || '' : '';
   const fpsNum = Number(raw.fps_num ?? raw.fpsNum ?? 0);
   const fpsDen = Number(raw.fps_den ?? raw.fpsDen ?? 1) || 1;
@@ -594,6 +605,8 @@ export function normalizeStudioAsset(raw: Record<string, unknown>): StudioMediaA
     id: String(raw.id ?? ''),
     projectId: String(raw.project_id ?? raw.projectId ?? 'default'),
     filename,
+    originalName,
+    displayName,
     mediaType: String(raw.media_type ?? raw.mediaType ?? 'video') as StudioMediaAsset['mediaType'],
     codec: String(raw.codec ?? meta.codecName ?? ''),
     container: String(raw.container ?? meta.formatName ?? extFromName),
@@ -618,6 +631,8 @@ export function normalizeStudioAsset(raw: Record<string, unknown>): StudioMediaA
     tags: Array.isArray(raw.tags) ? raw.tags.map(String) : [],
     usageCount: Number(raw.usageCount ?? raw.usage_count ?? 0),
     contentHash: (raw.content_hash ?? raw.contentHash) as string | undefined,
+    mediaUrl: (raw.media_url ?? raw.mediaUrl ?? (raw.id ? `/api/studio/assets/${String(raw.id)}/media` : null)) as string | null,
+    thumbnailUrl: (raw.thumbnail_url ?? raw.thumbnailUrl ?? (raw.id && (raw.media_type ?? raw.mediaType ?? 'video') !== 'audio' ? `/api/studio/assets/${String(raw.id)}/thumbnail` : null)) as string | null,
     proxies,
     createdAt: String(raw.created_at ?? raw.createdAt ?? ''),
   } as StudioMediaAsset;

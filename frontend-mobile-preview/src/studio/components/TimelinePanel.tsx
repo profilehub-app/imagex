@@ -1,197 +1,206 @@
 /**
- * IMAGEX Studio Multi-Track Timeline Panel (Sprint 2 — Workstream 1)
+ * IMAGEX Studio — Multi-Track Timeline Panel (100% Google Stitch Edition)
  *
- * Features:
- * - Track Headers: S/M/L height, Mute, Solo, Lock, Hide, Auto-Sync Lock, Inline Rename
- * - Toolbar: Select (V), Razor (C), Ripple, Roll, Slip, Slide (U), Rate Stretch (R),
- *   Magnetic Snap (N), Markers (M), In/Out (I/O), Adjustment Layer (B-18), Undo/Redo
- * - Time Ruler with Markers & In/Out highlight range
- * - Dual-Frame HUD indicator for Roll & Slip edits
- * - Multi-Timeline / Nested Sequence tabs (`F17b`)
- * - Offline Media badges on clips
- * - Keyboard shortcuts: V, C, U, R, N, I, O, M, J, K, L, Space, Ctrl+Z, Ctrl+Shift+Z
+ * Clean, zero-clutter Stitch timeline:
+ * - 5 action pills: Mover | Dividir (B) | Remover | Snap | + Faixa
+ * - Center Mini Overview Timeline Map with interactive seek
+ * - Right Zoom slider (- / +)
+ * - Minimalist 132px sticky track headers (name + 1 discrete toggle icon)
+ * - Video/Photo clips with real `/api/studio/assets/{id}/thumbnail` filmstrip,
+ *   Audio clips with high-density SVG waveform, Text clips in warm terracotta,
+ *   and Crimson `#E21E49` playhead with click/drag scrub, clip move & trim.
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
-  ArrowLeftRight,
-  ChevronLeft,
   Eye,
   EyeOff,
-  Film,
-  Flag,
-  Gauge,
-  Headphones,
-  Layers,
-  Link2,
   Lock,
   Magnet,
   MousePointer2,
-  MoveHorizontal,
   Music,
-  Pencil,
   Plus,
-  Redo2,
   Scissors,
-  SlidersHorizontal,
-  Sparkles,
   Trash2,
   Type,
-  Undo2,
-  Unlock,
+  Video,
   Volume2,
   VolumeX,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import {
-  tStudio as tStudioS2,
-  type StudioLanguage as S2StudioLanguage,
-  type StudioTranslationKey as S2StudioTranslationKey,
+  tStudio,
+  type StudioLanguage,
 } from '../../i18n/studioTranslations';
+import type { StudioMediaAsset } from '../services/studioMediaApi';
 import {
   computeMagneticSnap,
   formatTimecode,
   generateStudioId,
   getActiveSequence,
   getSequenceDurationUs,
+  MIN_CLIP_DURATION_US,
   US_PER_SEC,
   useTimelineStore,
   type TimelineStore,
-  type TimelineTool,
 } from '../store/timelineStore';
 import type {
   StudioClipSpec,
-  StudioTrackHeight,
   StudioTrackKind,
   StudioTrackSpec,
 } from '../types/StudioProjectSpec';
 
 export interface TimelinePanelProps {
   store: TimelineStore;
-  lang?: S2StudioLanguage;
+  assetsById?: Record<string, StudioMediaAsset>;
+  lang?: StudioLanguage;
   compact?: boolean;
+  onRequestAddMedia?: () => void;
   className?: string;
 }
 
-const TRACK_HEIGHT_PX: Record<StudioTrackHeight, number> = {
-  S: 44,
-  M: 64,
-  L: 88,
-};
-
-const NEXT_TRACK_HEIGHT: Record<StudioTrackHeight, StudioTrackHeight> = {
-  S: 'M',
-  M: 'L',
-  L: 'S',
-};
-
-const HEADER_WIDTH_PX = 216;
-const COMPACT_HEADER_WIDTH_PX = 148;
-
-interface ClipDragState {
-  mode: 'move' | 'roll' | 'slip' | 'slide' | 'rate_stretch';
-  trackId: string;
-  clipId: string;
-  rightClipId?: string;
-  startClientX: number;
-  initialStartUs: number;
-  initialDurationUs: number;
-  initialSourceInUs: number;
-  initialSourceOutUs: number;
+function formatClipDuration(us: number): string {
+  const totalSec = Math.max(0, Math.round(us / US_PER_SEC));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-function getClipTheme(clip: StudioClipSpec, trackKind: StudioTrackKind): string {
-  if (clip.isOffline) {
-    return 'bg-rose-950/85 border-rose-500/80 text-rose-100';
-  }
-  if (clip.clipKind === 'compound') {
-    return 'bg-cyan-950/85 border-cyan-400/75 text-cyan-100';
-  }
-  if (clip.clipKind === 'adjustment' || trackKind === 'adjustment') {
-    return 'bg-amber-950/80 border-amber-400/75 text-amber-100';
-  }
-  if (clip.clipKind === 'text' || trackKind === 'text') {
-    return 'bg-violet-950/85 border-violet-400/75 text-violet-100';
-  }
-  if (trackKind === 'audio') {
-    return 'bg-emerald-950/85 border-emerald-400/70 text-emerald-100';
-  }
-  return 'bg-indigo-950/85 border-indigo-400/75 text-indigo-100';
+function gainToDbShort(vol: number): string {
+  if (!Number.isFinite(vol) || vol <= 0.001) return '-∞ dB';
+  const db = 20 * Math.log10(vol);
+  return `${db >= 0 ? '+' : ''}${db.toFixed(1)} dB`;
 }
 
-function TrackKindIcon({ kind }: { kind: StudioTrackKind }) {
-  switch (kind) {
-    case 'video':
-      return <Film className="h-3.5 w-3.5 text-indigo-400 shrink-0" />;
-    case 'audio':
-      return <Music className="h-3.5 w-3.5 text-emerald-400 shrink-0" />;
-    case 'text':
-      return <Type className="h-3.5 w-3.5 text-violet-400 shrink-0" />;
-    case 'adjustment':
-      return <Sparkles className="h-3.5 w-3.5 text-amber-400 shrink-0" />;
-  }
+function formatRulerSec(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
 export const TimelinePanel: React.FC<TimelinePanelProps> = ({
   store,
+  assetsById = {},
   lang = 'pt-BR',
   compact = false,
+  onRequestAddMedia,
   className = '',
 }) => {
   const state = useTimelineStore(store);
-  const sequence = getActiveSequence(state.spec);
-  const fps = sequence.fps || 30;
-  const headerWidthPx = compact ? COMPACT_HEADER_WIDTH_PX : HEADER_WIDTH_PX;
+  const sequence = useMemo(() => getActiveSequence(state.spec), [state.spec]);
+  const seqDurationUs = useMemo(() => getSequenceDurationUs(sequence), [sequence]);
 
-  const [renamingTrackId, setRenamingTrackId] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState('');
-  const [snapGuideUs, setSnapGuideUs] = useState<number | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const lanesRef = useRef<HTMLDivElement | null>(null);
+  const [addTrackOpen, setAddTrackOpen] = useState(false);
 
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const dragRef = useRef<ClipDragState | null>(null);
+  // Drag state for scrubbing, moving clips, or trimming edges
+  const dragRef = useRef<{
+    mode: 'scrub' | 'move' | 'trim_left' | 'trim_right';
+    startX: number;
+    trackId?: string;
+    clip?: StudioClipSpec;
+  } | null>(null);
 
-  const t = useCallback(
-    (key: S2StudioTranslationKey, params?: Record<string, string | number>) =>
-      tStudioS2(lang, key, params),
-    [lang],
-  );
+  const pxPerSec = Math.max(24, Math.min(220, state.zoomPxPerSec));
+  const totalDisplaySec = Math.max(30, Math.ceil(seqDurationUs / US_PER_SEC) + 12);
+  const timelineWidthPx = Math.max(680, Math.round(totalDisplaySec * pxPerSec));
 
-  const totalDurationUs = useMemo(
-    () => Math.max(getSequenceDurationUs(sequence) + 6 * US_PER_SEC, 20 * US_PER_SEC),
-    [sequence],
-  );
+  const usToPx = useCallback((us: number) => (us / US_PER_SEC) * pxPerSec, [pxPerSec]);
+  const pxToUs = useCallback((px: number) => Math.max(0, Math.round((px / pxPerSec) * US_PER_SEC)), [pxPerSec]);
 
-  const pxPerUs = state.zoomPxPerSec / US_PER_SEC;
-  const timelineWidthPx = Math.max(640, Math.ceil(totalDurationUs * pxPerUs));
+  // Split selected clip (or active clip under playhead) at playheadUs
+  const handleSplitAtPlayhead = useCallback(() => {
+    const playheadUs = store.getState().playheadUs;
+    const selectedId = store.getState().selectedClipIds[0];
+    const seq = getActiveSequence(store.getState().spec);
 
-  // Playback / J-K-L Shuttle RAF loop
-  useEffect(() => {
-    if (!state.isPlaying && state.shuttleRate === 0) return;
-    const rate = state.shuttleRate !== 0 ? state.shuttleRate : 1;
-    let lastTs = performance.now();
-    let rafId = 0;
+    let targetTrack: StudioTrackSpec | null = null;
+    let targetClip: StudioClipSpec | null = null;
 
-    const tick = (now: number) => {
-      const dtSec = Math.min(0.1, (now - lastTs) / 1000);
-      lastTs = now;
-      const curr = store.getState().playheadUs;
-      const next = Math.max(0, curr + Math.round(dtSec * US_PER_SEC * rate));
-      if (rate < 0 && next === 0) {
-        store.setPlayheadUs(0);
-        store.setPlaying(false);
-        return;
+    // 1. Try currently selected clip if playhead is strictly inside it
+    if (selectedId) {
+      for (const tr of seq.tracks) {
+        if (tr.locked) continue;
+        const found = tr.clips.find((c) => c.id === selectedId);
+        if (
+          found &&
+          playheadUs > found.timelineStartUs + MIN_CLIP_DURATION_US &&
+          playheadUs < found.timelineStartUs + found.durationUs - MIN_CLIP_DURATION_US
+        ) {
+          targetTrack = tr;
+          targetClip = found;
+          break;
+        }
       }
-      store.setPlayheadUs(next);
-      rafId = requestAnimationFrame(tick);
-    };
+    }
 
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [state.isPlaying, state.shuttleRate, store]);
+    // 2. Otherwise find the topmost unlocked clip under playhead
+    if (!targetClip) {
+      for (const tr of seq.tracks) {
+        if (tr.locked) continue;
+        const found = tr.clips.find(
+          (c) =>
+            playheadUs > c.timelineStartUs + MIN_CLIP_DURATION_US &&
+            playheadUs < c.timelineStartUs + c.durationUs - MIN_CLIP_DURATION_US,
+        );
+        if (found) {
+          targetTrack = tr;
+          targetClip = found;
+          break;
+        }
+      }
+    }
 
-  // Global keyboard shortcuts (V, C, U, R, N, I, O, M, J, K, L, Space, Ctrl+Z, Ctrl+Shift+Z)
+    if (!targetTrack || !targetClip) return;
+
+    const newClipId = generateStudioId('clip');
+    const ok = store.dispatchOps(
+      [
+        {
+          op: 'clip_split',
+          sequenceId: seq.id,
+          trackId: targetTrack.id,
+          clipId: targetClip.id,
+          splitTimeUs: playheadUs,
+          newClipId,
+        },
+      ],
+      'Split clip',
+    );
+    if (ok) {
+      store.selectClips([newClipId], targetTrack.id);
+    }
+  }, [store]);
+
+  // Remove selected clip
+  const handleRemoveSelected = useCallback(() => {
+    const selectedId = store.getState().selectedClipIds[0];
+    if (!selectedId) return;
+    const seq = getActiveSequence(store.getState().spec);
+    for (const tr of seq.tracks) {
+      if (tr.locked) continue;
+      if (tr.clips.some((c) => c.id === selectedId)) {
+        store.dispatchOps(
+          [
+            {
+              op: 'clip_ripple_delete',
+              sequenceId: seq.id,
+              trackId: tr.id,
+              clipId: selectedId,
+              syncLockedTracks: false,
+            },
+          ],
+          'Remove clip',
+        );
+        store.selectClips([], tr.id);
+        break;
+      }
+    }
+  }, [store]);
+
+  // Keyboard shortcuts: B / C -> Split, Delete/Backspace -> Remove, Space -> Play/Pause, Ctrl+Z / Ctrl+Shift+Z -> Undo/Redo
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -204,1218 +213,871 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
       ) {
         return;
       }
-
-      const key = e.key.toLowerCase();
-      const mod = e.ctrlKey || e.metaKey;
-
-      if (mod && key === 'z') {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
-        if (e.shiftKey) {
-          store.redo();
-        } else {
-          store.undo();
-        }
+        if (e.shiftKey) store.redo();
+        else store.undo();
         return;
       }
-      if (mod && key === 'y') {
+      if (e.key === ' ') {
         e.preventDefault();
-        store.redo();
+        store.togglePlay();
         return;
       }
-      if (mod || e.altKey) return;
-
-      switch (key) {
-        case 'v':
+      const lower = e.key.toLowerCase();
+      if (lower === 'b' || lower === 'c') {
+        e.preventDefault();
+        handleSplitAtPlayhead();
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (store.getState().selectedClipIds.length > 0) {
           e.preventDefault();
-          store.setActiveTool('select');
-          break;
-        case 'c':
-          e.preventDefault();
-          store.setActiveTool('razor');
-          break;
-        case 'u':
-          e.preventDefault();
-          store.setActiveTool('slide');
-          break;
-        case 'r':
-          e.preventDefault();
-          store.setActiveTool('rate_stretch');
-          break;
-        case 'n':
-          e.preventDefault();
-          store.toggleSnap();
-          break;
-        case 'i':
-          e.preventDefault();
-          store.setInPoint();
-          break;
-        case 'o':
-          e.preventDefault();
-          store.setOutPoint();
-          break;
-        case 'm':
-          e.preventDefault();
-          store.addMarkerAtPlayhead();
-          break;
-        case 'j':
-          e.preventDefault();
-          store.handleShuttleKey('j');
-          break;
-        case 'k':
-          e.preventDefault();
-          store.handleShuttleKey('k');
-          break;
-        case 'l':
-          e.preventDefault();
-          store.handleShuttleKey('l');
-          break;
-        case ' ':
-          e.preventDefault();
-          store.togglePlay();
-          break;
-        case 'delete':
-        case 'backspace': {
-          const cur = store.getState();
-          if (cur.selectedTrackId && cur.selectedClipIds.length > 0) {
-            e.preventDefault();
-            store.dispatchOps(
-              cur.selectedClipIds.map((clipId) => ({
-                op: 'clip_ripple_delete',
-                trackId: cur.selectedTrackId!,
-                clipId,
-                syncLockedTracks: true,
-              })),
-              'Ripple Delete',
-            );
-            store.selectClips([], cur.selectedTrackId);
-          }
-          break;
+          handleRemoveSelected();
         }
       }
     };
-
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [store]);
+  }, [store, handleSplitAtPlayhead, handleRemoveSelected]);
 
-  // Ruler scrub handler
-  const clientXToTimeUs = useCallback(
-    (clientX: number): number => {
-      const container = scrollContainerRef.current;
-      if (!container) return 0;
+  // Pointer scrubbing & clip move/trim
+  const seekFromClientX = useCallback(
+    (clientX: number) => {
+      const container = lanesRef.current;
+      if (!container) return;
       const rect = container.getBoundingClientRect();
-      const xInTimeline =
-        clientX - rect.left + container.scrollLeft - headerWidthPx;
-      return Math.max(0, Math.round(xInTimeline / pxPerUs));
+      const x = Math.max(0, clientX - rect.left);
+      const rawUs = pxToUs(x);
+      store.setPlayheadUs(rawUs);
     },
-    [headerWidthPx, pxPerUs],
+    [pxToUs, store],
   );
 
-  const handleRulerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    const rawUs = clientXToTimeUs(e.clientX);
-    store.setPlayheadUs(rawUs);
-
-    const onMove = (ev: PointerEvent) => {
-      store.setPlayheadUs(clientXToTimeUs(ev.clientX));
-    };
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-  };
-
-  // Clip interactions (Select/Move, Razor Split, Ripple Delete, Roll, Slip, Slide, Rate Stretch)
-  const handleClipPointerDown = (
-    e: React.PointerEvent<HTMLDivElement>,
-    track: StudioTrackSpec,
-    clip: StudioClipSpec,
-  ) => {
-    e.stopPropagation();
-
-    if (state.activeTool === 'razor') {
-      const splitTimeUs = clientXToTimeUs(e.clientX);
-      store.dispatchOps(
-        [
-          {
-            op: 'clip_split',
-            trackId: track.id,
-            clipId: clip.id,
-            splitTimeUs,
-          },
-        ],
-        'Razor Split',
-      );
-      return;
-    }
-
-    if (state.activeTool === 'ripple') {
-      store.dispatchOps(
-        [
-          {
-            op: 'clip_ripple_delete',
-            trackId: track.id,
-            clipId: clip.id,
-            syncLockedTracks: true,
-          },
-        ],
-        'Ripple Delete',
-      );
-      store.selectClips([], track.id);
-      return;
-    }
-
-    store.selectClips([clip.id], track.id);
-    if (track.locked) return;
-
-    const clipIdx = track.clips.findIndex((c) => c.id === clip.id);
-    const rightClip = clipIdx >= 0 ? track.clips[clipIdx + 1] : undefined;
-
-    const dragMode: ClipDragState['mode'] =
-      state.activeTool === 'roll' && rightClip
-        ? 'roll'
-        : state.activeTool === 'slip'
-          ? 'slip'
-          : state.activeTool === 'slide'
-            ? 'slide'
-            : state.activeTool === 'rate_stretch'
-              ? 'rate_stretch'
-              : 'move';
-
-    dragRef.current = {
-      mode: dragMode,
-      trackId: track.id,
-      clipId: clip.id,
-      rightClipId: rightClip?.id,
-      startClientX: e.clientX,
-      initialStartUs: clip.timelineStartUs,
-      initialDurationUs: clip.durationUs,
-      initialSourceInUs: clip.sourceInUs,
-      initialSourceOutUs: clip.sourceOutUs,
-    };
-
-    if (dragMode === 'roll' && rightClip) {
-      store.setDualFramePreview({
-        mode: 'roll',
-        trackId: track.id,
-        leftClipId: clip.id,
-        rightClipId: rightClip.id,
-        frameAUs: clip.sourceOutUs,
-        frameBUs: rightClip.sourceInUs,
-        deltaUs: 0,
-      });
-    } else if (dragMode === 'slip') {
-      store.setDualFramePreview({
-        mode: 'slip',
-        trackId: track.id,
-        leftClipId: clip.id,
-        frameAUs: clip.sourceInUs,
-        frameBUs: clip.sourceOutUs,
-        deltaUs: 0,
-      });
-    }
-
-    const onPointerMove = (ev: PointerEvent) => {
+  useEffect(() => {
+    const onPointerMove = (e: PointerEvent) => {
       const drag = dragRef.current;
       if (!drag) return;
-      const dxPx = ev.clientX - drag.startClientX;
-      const deltaUs = Math.round(dxPx / pxPerUs);
+
+      if (drag.mode === 'scrub') {
+        seekFromClientX(e.clientX);
+        return;
+      }
+
+      if (!drag.clip || !drag.trackId) return;
+      const dx = e.clientX - drag.startX;
+      const deltaUs = Math.round((dx / pxPerSec) * US_PER_SEC);
+      const seq = getActiveSequence(store.getState().spec);
 
       if (drag.mode === 'move') {
-        const rawStart = Math.max(0, drag.initialStartUs + deltaUs);
-        const curState = store.getState();
-        const curSeq = getActiveSequence(curState.spec);
-        let finalStart = rawStart;
-        if (curState.snapEnabled) {
-          const thresholdUs = Math.round(12 / pxPerUs);
-          const snap = computeMagneticSnap(curSeq, rawStart, thresholdUs, {
-            playheadUs: curState.playheadUs,
-            excludeClipId: drag.clipId,
-          });
-          finalStart = snap.snappedUs;
-          setSnapGuideUs(snap.didSnap ? snap.snapTargetUs : null);
-        } else {
-          setSnapGuideUs(null);
+        let nextStart = Math.max(0, drag.clip.timelineStartUs + deltaUs);
+        if (store.getState().snapEnabled) {
+          const snap = computeMagneticSnap(
+            seq,
+            nextStart,
+            pxToUs(8),
+            { playheadUs: store.getState().playheadUs, excludeClipId: drag.clip.id },
+          );
+          if (snap.snappedUs !== null) nextStart = snap.snappedUs;
         }
         store.dispatchOps(
           [
             {
               op: 'clip_move',
+              sequenceId: seq.id,
               fromTrackId: drag.trackId,
               toTrackId: drag.trackId,
-              clipId: drag.clipId,
-              newTimelineStartUs: finalStart,
+              clipId: drag.clip.id,
+              newTimelineStartUs: nextStart,
             },
           ],
-          'Move Clip',
+          'Move clip',
         );
-        drag.startClientX = ev.clientX;
-        drag.initialStartUs = finalStart;
-      } else if (drag.mode === 'roll' && drag.rightClipId && Math.abs(deltaUs) > 15_000) {
+      } else if (drag.mode === 'trim_right') {
+        const nextDur = Math.max(MIN_CLIP_DURATION_US, drag.clip.durationUs + deltaUs);
+        const maxSourceDur = drag.clip.sourceDurationUs
+          ? Math.max(MIN_CLIP_DURATION_US, drag.clip.sourceDurationUs - drag.clip.sourceInUs)
+          : nextDur;
+        const clampedDur = Math.min(nextDur, maxSourceDur);
         store.dispatchOps(
           [
             {
-              op: 'clip_roll_edit',
+              op: 'clip_update',
+              sequenceId: seq.id,
               trackId: drag.trackId,
-              leftClipId: drag.clipId,
-              rightClipId: drag.rightClipId,
-              deltaUs,
+              clipId: drag.clip.id,
+              patch: {
+                durationUs: clampedDur,
+                sourceOutUs: drag.clip.sourceInUs + clampedDur,
+              },
             },
           ],
-          'Roll Edit',
+          'Trim clip end',
         );
-        store.setDualFramePreview({
-          mode: 'roll',
-          trackId: drag.trackId,
-          leftClipId: drag.clipId,
-          rightClipId: drag.rightClipId,
-          frameAUs: Math.max(0, drag.initialSourceOutUs + deltaUs),
-          frameBUs: Math.max(0, drag.initialSourceInUs + deltaUs),
-          deltaUs,
-        });
-        drag.startClientX = ev.clientX;
-      } else if (drag.mode === 'slip' && Math.abs(deltaUs) > 15_000) {
+      } else if (drag.mode === 'trim_left') {
+        const maxDelta = drag.clip.durationUs - MIN_CLIP_DURATION_US;
+        const clampedDelta = Math.max(-drag.clip.sourceInUs, Math.min(maxDelta, deltaUs));
+        const nextStart = Math.max(0, drag.clip.timelineStartUs + clampedDelta);
+        const appliedDelta = nextStart - drag.clip.timelineStartUs;
+        const nextDur = Math.max(MIN_CLIP_DURATION_US, drag.clip.durationUs - appliedDelta);
         store.dispatchOps(
           [
             {
-              op: 'clip_slip_edit',
+              op: 'clip_update',
+              sequenceId: seq.id,
               trackId: drag.trackId,
-              clipId: drag.clipId,
-              deltaSourceUs: deltaUs,
+              clipId: drag.clip.id,
+              patch: {
+                timelineStartUs: nextStart,
+                durationUs: nextDur,
+                sourceInUs: Math.max(0, drag.clip.sourceInUs + appliedDelta),
+              },
             },
           ],
-          'Slip Edit',
+          'Trim clip start',
         );
-        store.setDualFramePreview({
-          mode: 'slip',
-          trackId: drag.trackId,
-          leftClipId: drag.clipId,
-          frameAUs: Math.max(0, drag.initialSourceInUs + deltaUs),
-          frameBUs: Math.max(0, drag.initialSourceOutUs + deltaUs),
-          deltaUs,
-        });
-        drag.startClientX = ev.clientX;
-      } else if (drag.mode === 'slide' && Math.abs(deltaUs) > 15_000) {
-        store.dispatchOps(
-          [
-            {
-              op: 'clip_slide_edit',
-              trackId: drag.trackId,
-              clipId: drag.clipId,
-              deltaUs,
-            },
-          ],
-          'Slide Edit',
-        );
-        drag.startClientX = ev.clientX;
-      } else if (drag.mode === 'rate_stretch' && Math.abs(deltaUs) > 15_000) {
-        const nextDur = Math.max(100_000, drag.initialDurationUs + deltaUs);
-        store.dispatchOps(
-          [
-            {
-              op: 'clip_rate_stretch',
-              trackId: drag.trackId,
-              clipId: drag.clipId,
-              newDurationUs: nextDur,
-              anchor: 'start',
-            },
-          ],
-          'Rate Stretch',
-        );
-        drag.initialDurationUs = nextDur;
-        drag.startClientX = ev.clientX;
       }
     };
 
     const onPointerUp = () => {
       dragRef.current = null;
-      setSnapGuideUs(null);
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
     };
 
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
-  };
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+    };
+  }, [pxPerSec, pxToUs, seekFromClientX, store]);
 
-  // Dual-Frame nudge buttons for Roll/Slip accessibility & touch precision
-  const handleDualFrameNudge = (deltaUs: number) => {
-    const df = state.dualFramePreview;
-    if (!df) return;
-    if (df.mode === 'roll' && df.rightClipId) {
-      store.dispatchOps(
-        [
-          {
-            op: 'clip_roll_edit',
-            trackId: df.trackId,
-            leftClipId: df.leftClipId,
-            rightClipId: df.rightClipId,
-            deltaUs,
-          },
-        ],
-        'Roll Edit Nudge',
-      );
-      store.setDualFramePreview({
-        ...df,
-        frameAUs: Math.max(0, df.frameAUs + deltaUs),
-        frameBUs: Math.max(0, df.frameBUs + deltaUs),
-        deltaUs: df.deltaUs + deltaUs,
-      });
-    } else if (df.mode === 'slip') {
-      store.dispatchOps(
-        [
-          {
-            op: 'clip_slip_edit',
-            trackId: df.trackId,
-            clipId: df.leftClipId,
-            deltaSourceUs: deltaUs,
-          },
-        ],
-        'Slip Edit Nudge',
-      );
-      store.setDualFramePreview({
-        ...df,
-        frameAUs: Math.max(0, df.frameAUs + deltaUs),
-        frameBUs: Math.max(0, df.frameBUs + deltaUs),
-        deltaUs: df.deltaUs + deltaUs,
-      });
+  const handleToggleTrackHeaderIcon = useCallback(
+    (track: StudioTrackSpec) => {
+      if (track.kind === 'audio') {
+        store.dispatchOps(
+          [
+            {
+              op: 'track_update',
+              sequenceId: sequence.id,
+              trackId: track.id,
+              patch: { muted: !track.muted },
+            },
+          ],
+          track.muted ? 'Unmute track' : 'Mute track',
+        );
+      } else {
+        store.dispatchOps(
+          [
+            {
+              op: 'track_update',
+              sequenceId: sequence.id,
+              trackId: track.id,
+              patch: { hidden: !track.hidden },
+            },
+          ],
+          track.hidden ? 'Show track' : 'Hide track',
+        );
+      }
+    },
+    [sequence.id, store],
+  );
+
+  const handleAddTrackKind = useCallback(
+    (kind: StudioTrackKind) => {
+      const countOfKind = sequence.tracks.filter((tr) => tr.kind === kind).length + 1;
+      const prefix = kind === 'video' ? `V${countOfKind} Vídeo` : kind === 'audio' ? `A${countOfKind} Áudio` : `T${countOfKind} Texto`;
+      store.addTrack(kind, prefix);
+      setAddTrackOpen(false);
+    },
+    [sequence.tracks, store],
+  );
+
+  // Ruler ticks every 5s or 10s depending on zoom
+  const rulerStepSec = pxPerSec >= 90 ? 5 : 10;
+  const rulerTicks = useMemo(() => {
+    const ticks: number[] = [];
+    for (let s = 0; s <= totalDisplaySec; s += rulerStepSec) {
+      ticks.push(s);
     }
-  };
+    return ticks;
+  }, [totalDisplaySec, rulerStepSec]);
 
-  const commitTrackRename = (trackId: string) => {
-    const trimmed = renameDraft.trim();
-    if (trimmed) {
-      store.dispatchOps(
-        [{ op: 'track_update', trackId, patch: { name: trimmed } }],
-        'Rename Track',
+  // Mini overview bars
+  const overviewTotalUs = Math.max(seqDurationUs, 10 * US_PER_SEC);
+  const overviewClips = useMemo(() => {
+    const list: Array<{ id: string; leftPct: number; widthPct: number; isAudio: boolean }> = [];
+    for (const tr of sequence.tracks) {
+      for (const c of tr.clips) {
+        list.push({
+          id: c.id,
+          leftPct: Math.min(98, (c.timelineStartUs / overviewTotalUs) * 100),
+          widthPct: Math.max(2, Math.min(100, (c.durationUs / overviewTotalUs) * 100)),
+          isAudio: tr.kind === 'audio',
+        });
+      }
+    }
+    return list;
+  }, [sequence.tracks, overviewTotalUs]);
+
+  const playheadPx = usToPx(state.playheadUs);
+  const playheadOverviewPct = Math.min(100, (state.playheadUs / overviewTotalUs) * 100);
+
+  const renderClip = (track: StudioTrackSpec, clip: StudioClipSpec) => {
+    const isSelected = state.selectedClipIds.includes(clip.id);
+    const leftPx = usToPx(clip.timelineStartUs);
+    const widthPx = Math.max(44, usToPx(clip.durationUs));
+    const asset = clip.assetId ? assetsById[clip.assetId] : undefined;
+    const isAudio = track.kind === 'audio' || asset?.mediaType === 'audio';
+    const isText = clip.clipKind === 'text' || track.kind === 'text';
+    const thumbUrl =
+      !isAudio && !isText && clip.assetId
+        ? asset?.thumbnailUrl || `/api/studio/assets/${encodeURIComponent(clip.assetId)}/thumbnail`
+        : null;
+
+    if (isText) {
+      return (
+        <div
+          key={clip.id}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            store.selectClips([clip.id], track.id);
+            if (!track.locked) {
+              dragRef.current = { mode: 'move', startX: e.clientX, trackId: track.id, clip };
+            }
+          }}
+          className="absolute top-1.5 bottom-1.5 rounded-[8px] px-2.5 flex items-center gap-1.5 cursor-grab active:cursor-grabbing select-none overflow-hidden"
+          style={{
+            left: `${leftPx}px`,
+            width: `${widthPx}px`,
+            backgroundColor: 'var(--studio-tertiary-bg)',
+            border: isSelected ? '2px solid var(--studio-primary)' : '1px solid var(--studio-tertiary-border)',
+            color: 'var(--studio-tertiary)',
+          }}
+        >
+          <Type className="w-3.5 h-3.5 shrink-0" />
+          <span className="text-[11px] font-semibold truncate">
+            {clip.textStyle?.content || clip.name}
+          </span>
+        </div>
       );
     }
-    setRenamingTrackId(null);
-  };
 
-  const handleCreateSequence = () => {
-    const nowIso = new Date().toISOString();
-    const nextIdx = state.spec.sequences.length + 1;
-    store.dispatchOps(
-      [
-        {
-          op: 'sequence_upsert',
-          setActive: true,
-          sequence: {
-            id: generateStudioId('seq'),
-            name: `Seq ${nextIdx}`,
-            isMain: false,
-            width: sequence.width,
-            height: sequence.height,
-            fps: sequence.fps,
-            sampleRate: sequence.sampleRate,
-            tracks: [
-              {
-                id: generateStudioId('trk_v'),
-                name: 'V1',
-                kind: 'video',
-                height: 'M',
-                locked: false,
-                muted: false,
-                solo: false,
-                hidden: false,
-                autoSyncLock: true,
-                order: 0,
-                clips: [],
-              },
-            ],
-            markers: [],
-            inOutRange: { inUs: null, outUs: null, enabled: false },
-            createdAt: nowIso,
-            updatedAt: nowIso,
-          },
-        },
-      ],
-      'Create Sequence',
+    if (isAudio) {
+      return (
+        <div
+          key={clip.id}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            store.selectClips([clip.id], track.id);
+            if (!track.locked) {
+              dragRef.current = { mode: 'move', startX: e.clientX, trackId: track.id, clip };
+            }
+          }}
+          className="absolute top-1.5 bottom-1.5 rounded-[8px] px-2 flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none overflow-hidden"
+          style={{
+            left: `${leftPx}px`,
+            width: `${widthPx}px`,
+            backgroundColor: 'var(--studio-surface-variant)',
+            border: isSelected ? '2px solid var(--studio-primary)' : '1px solid var(--studio-outline-variant)',
+          }}
+        >
+          {/* High-density SVG audio waveform */}
+          <svg
+            viewBox="0 0 240 28"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+            className="flex-1 h-6 min-w-[24px]"
+            style={{ color: 'var(--studio-primary)' }}
+          >
+            <path
+              fill="currentColor"
+              opacity="0.82"
+              d="M0,14 L4,10 L8,18 L12,6 L16,22 L20,11 L24,17 L28,5 L32,23 L36,9 L40,19 L44,12 L48,16 L52,7 L56,21 L60,10 L64,18 L68,4 L72,24 L76,9 L80,19 L84,12 L88,16 L92,8 L96,20 L100,11 L104,17 L108,6 L112,22 L116,10 L120,18 L124,13 L128,15 L132,7 L136,21 L140,10 L144,18 L148,5 L152,23 L156,9 L160,19 L164,11 L168,17 L172,6 L176,22 L180,10 L184,18 L188,12 L192,16 L196,8 L200,20 L204,11 L208,17 L212,5 L216,23 L220,9 L224,19 L228,12 L232,16 L236,10 L240,14 Z"
+            />
+          </svg>
+          <span
+            className="studio-font-mono text-[10px] font-bold shrink-0"
+            style={{ color: 'var(--studio-primary)' }}
+          >
+            {gainToDbShort(clip.volume)}
+          </span>
+        </div>
+      );
+    }
+
+    // Video / Photo Filmstrip Clip
+    return (
+      <div
+        key={clip.id}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          store.selectClips([clip.id], track.id);
+          if (!track.locked) {
+            dragRef.current = { mode: 'move', startX: e.clientX, trackId: track.id, clip };
+          }
+        }}
+        className="absolute top-1.5 bottom-1.5 rounded-[8px] flex items-stretch overflow-hidden cursor-grab active:cursor-grabbing select-none bg-[#181C1F]"
+        style={{
+          left: `${leftPx}px`,
+          width: `${widthPx}px`,
+          border: isSelected ? '2px solid var(--studio-primary)' : '1px solid var(--studio-outline-variant)',
+        }}
+      >
+        {/* Left Trim Handle */}
+        {isSelected && !track.locked && (
+          <div
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              dragRef.current = { mode: 'trim_left', startX: e.clientX, trackId: track.id, clip };
+            }}
+            className="w-2 shrink-0 cursor-ew-resize z-10 flex items-center justify-center"
+            style={{ backgroundColor: 'var(--studio-primary)' }}
+          >
+            <span className="w-0.5 h-4 rounded-full bg-white/80" />
+          </div>
+        )}
+
+        {/* Real Thumbnail Filmstrip Background */}
+        <div className="relative flex-1 h-full overflow-hidden">
+          {thumbUrl ? (
+            <div
+              className="w-full h-full bg-repeat-x bg-center"
+              style={{
+                backgroundImage: `url("${thumbUrl}")`,
+                backgroundSize: 'auto 100%',
+              }}
+            />
+          ) : (
+            <div className="w-full h-full bg-gradient-to-r from-[#1D2023] to-[#272A2D]" />
+          )}
+
+          {/* Crisp Name + Duration Badge */}
+          <div className="absolute top-1 left-1.5 right-1.5 flex items-center justify-between gap-1 pointer-events-none">
+            <span className="px-1.5 py-0.5 rounded bg-[#181C1F]/85 text-[#EFF1F5] text-[11px] font-semibold truncate max-w-[75%]">
+              {clip.name}
+            </span>
+            <span className="px-1 py-0.5 rounded bg-[#181C1F]/85 text-[#EFF1F5] studio-font-mono text-[10px] font-bold shrink-0">
+              {formatClipDuration(clip.durationUs)}
+            </span>
+          </div>
+        </div>
+
+        {/* Right Trim Handle */}
+        {isSelected && !track.locked && (
+          <div
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              dragRef.current = { mode: 'trim_right', startX: e.clientX, trackId: track.id, clip };
+            }}
+            className="w-2 shrink-0 cursor-ew-resize z-10 flex items-center justify-center"
+            style={{ backgroundColor: 'var(--studio-primary)' }}
+          >
+            <span className="w-0.5 h-4 rounded-full bg-white/80" />
+          </div>
+        )}
+      </div>
     );
   };
 
-  const toolButtons: Array<{
-    id: TimelineTool;
-    icon: React.ReactNode;
-    title: string;
-    badge?: string;
-  }> = [
-    {
-      id: 'select',
-      icon: <MousePointer2 className="h-3.5 w-3.5" />,
-      title: t('studio.s2.timeline.tool.select'),
-      badge: 'V',
-    },
-    {
-      id: 'razor',
-      icon: <Scissors className="h-3.5 w-3.5" />,
-      title: t('studio.s2.timeline.tool.razor'),
-      badge: 'C',
-    },
-    {
-      id: 'ripple',
-      icon: <Trash2 className="h-3.5 w-3.5" />,
-      title: t('studio.s2.timeline.tool.ripple'),
-    },
-    {
-      id: 'roll',
-      icon: <ArrowLeftRight className="h-3.5 w-3.5" />,
-      title: t('studio.s2.timeline.tool.roll'),
-    },
-    {
-      id: 'slip',
-      icon: <SlidersHorizontal className="h-3.5 w-3.5" />,
-      title: t('studio.s2.timeline.tool.slip'),
-    },
-    {
-      id: 'slide',
-      icon: <MoveHorizontal className="h-3.5 w-3.5" />,
-      title: t('studio.s2.timeline.tool.slide'),
-      badge: 'U',
-    },
-    {
-      id: 'rate_stretch',
-      icon: <Gauge className="h-3.5 w-3.5" />,
-      title: t('studio.s2.timeline.tool.rateStretch'),
-      badge: 'R',
-    },
-  ];
-
-  // Ruler tick marks (every 1s or 2s depending on zoom)
-  const tickStepSec = state.zoomPxPerSec >= 60 ? 1 : 2;
-  const totalSec = Math.ceil(totalDurationUs / US_PER_SEC);
-  const ticks: number[] = [];
-  for (let s = 0; s <= totalSec; s += tickStepSec) {
-    ticks.push(s);
-  }
-
-  return (
-    <div
-      className={`flex flex-col bg-slate-950 border-t border-slate-800 text-slate-100 select-none ${className}`}
-    >
-      {/* Sequence Tabs Bar (Multi-Timeline / Nested Sequences F17b) */}
-      <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-900/90 border-b border-slate-800 overflow-x-auto">
-        <div className="flex items-center gap-1.5 min-w-0">
-          {state.scopeCompoundId && (
-            <button
-              type="button"
-              onClick={() => store.exitNestedSequence()}
-              className="flex items-center gap-1 px-2 py-1 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-xs font-medium hover:bg-cyan-500/25 shrink-0"
-            >
-              <ChevronLeft className="h-3.5 w-3.5" />
-              {t('studio.s2.sequence.backToMain')}
-            </button>
-          )}
-          {state.spec.sequences.map((seq) => {
-            const active = seq.id === sequence.id;
-            return (
-              <button
-                key={seq.id}
-                type="button"
-                onClick={() =>
-                  store.dispatchOps(
-                    [{ op: 'sequence_set_active', sequenceId: seq.id }],
-                    'Switch Sequence',
-                  )
-                }
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium transition shrink-0 ${
-                  active
-                    ? 'bg-indigo-600/30 text-indigo-200 border border-indigo-500/50'
-                    : 'bg-slate-800/70 text-slate-400 border border-transparent hover:text-slate-200 hover:bg-slate-800'
-                }`}
-              >
-                <Layers className="h-3 w-3" />
-                <span>
-                  {!seq.isMain ? `${t('studio.s2.sequence.nestedPrefix')} ` : ''}
-                  {seq.name}
-                </span>
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            onClick={handleCreateSequence}
-            className="flex items-center gap-1 px-2 py-1 rounded text-xs text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition shrink-0"
-            title={t('studio.s2.sequence.add')}
-          >
-            <Plus className="h-3.5 w-3.5" />
-            {!compact && <span>{t('studio.s2.sequence.add')}</span>}
-          </button>
-        </div>
-
-        {/* Timecode & Shuttle Indicator */}
-        <div className="flex items-center gap-2 shrink-0">
-          {state.shuttleRate !== 0 && (
-            <span className="px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/40 text-cyan-300 text-[11px] font-mono">
-              {t('studio.s2.timeline.shuttle', { rate: state.shuttleRate })}
-            </span>
-          )}
-          <span className="font-mono text-xs px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-cyan-300">
-            {formatTimecode(state.playheadUs, fps)}
-          </span>
-        </div>
-      </div>
-
-      {/* Main NLE Editing Toolbar */}
-      <div
-        className={`flex items-center justify-between gap-2 px-2.5 py-1.5 bg-slate-900/60 border-b border-slate-800 ${
-          compact ? 'flex-nowrap overflow-x-auto' : 'flex-wrap'
-        }`}
-      >
-        <div className={`flex items-center gap-1 ${compact ? 'flex-nowrap shrink-0' : 'flex-wrap'}`}>
-          {toolButtons.map((tool) => {
-            const active = state.activeTool === tool.id;
-            return (
-              <button
-                key={tool.id}
-                type="button"
-                onClick={() => store.setActiveTool(tool.id)}
-                title={tool.title}
-                className={`flex items-center justify-center gap-1 ${compact ? 'min-w-[34px] min-h-[34px] px-2' : 'px-2 py-1'} rounded text-xs font-medium transition shrink-0 ${
-                  active
-                    ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/60'
-                    : 'bg-slate-800/70 text-slate-300 border border-slate-700/60 hover:bg-slate-800'
-                }`}
-              >
-                {tool.icon}
-                {!compact && tool.badge && (
-                  <span className="text-[10px] opacity-75 font-mono">
-                    {tool.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-
-          <div className="w-px h-5 bg-slate-800 mx-1" />
-
-          {/* Magnetic Snap (N) */}
-          <button
-            type="button"
-            onClick={() => store.toggleSnap()}
-            title={
-              state.snapEnabled
-                ? t('studio.s2.timeline.snapOn')
-                : t('studio.s2.timeline.snapOff')
-            }
-            className={`flex items-center gap-1 px-2 py-1 rounded text-xs transition ${
-              state.snapEnabled
-                ? 'bg-amber-500/20 text-amber-300 border border-amber-400/50'
-                : 'bg-slate-800/70 text-slate-400 border border-slate-700/60 hover:text-slate-200'
-            }`}
-          >
-            <Magnet className="h-3.5 w-3.5" />
-            {!compact && <span className="text-[10px] font-mono">N</span>}
-          </button>
-
-          {/* Add Marker (M) */}
-          <button
-            type="button"
-            onClick={() => store.addMarkerAtPlayhead()}
-            title={t('studio.s2.timeline.addMarker')}
-            className="flex items-center gap-1 px-2 py-1 rounded text-xs bg-slate-800/70 text-slate-300 border border-slate-700/60 hover:bg-slate-800"
-          >
-            <Flag className="h-3.5 w-3.5 text-cyan-400" />
-            {!compact && <span className="text-[10px] font-mono">M</span>}
-          </button>
-
-          {/* In / Out Range (I / O) */}
-          <button
-            type="button"
-            onClick={() => store.setInPoint()}
-            title={t('studio.s2.timeline.setIn')}
-            className="px-2 py-1 rounded text-xs font-mono bg-slate-800/70 text-slate-300 border border-slate-700/60 hover:bg-slate-800"
-          >
-            I
-          </button>
-          <button
-            type="button"
-            onClick={() => store.setOutPoint()}
-            title={t('studio.s2.timeline.setOut')}
-            className="px-2 py-1 rounded text-xs font-mono bg-slate-800/70 text-slate-300 border border-slate-700/60 hover:bg-slate-800"
-          >
-            O
-          </button>
-          {sequence.inOutRange.enabled && (
-            <button
-              type="button"
-              onClick={() => store.clearInOutRange()}
-              className="px-2 py-1 rounded text-[11px] bg-slate-800/70 text-slate-400 hover:text-slate-100 border border-slate-700/60"
-            >
-              {t('studio.s2.timeline.clearInOut')}
-            </button>
-          )}
-
-          {/* Adjustment Layer (B-18) */}
-          <button
-            type="button"
-            onClick={() => store.addAdjustmentLayerAtPlayhead()}
-            title={t('studio.s2.timeline.addAdjustment')}
-            className="flex items-center gap-1 px-2 py-1 rounded text-xs bg-amber-500/15 text-amber-300 border border-amber-500/40 hover:bg-amber-500/25"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            {!compact && <span>{t('studio.s2.timeline.addAdjustment')}</span>}
-          </button>
-        </div>
-
-        {/* Right Toolbar: Undo/Redo + Zoom */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => store.undo()}
-            disabled={!store.canUndo()}
-            title={t('studio.s2.timeline.undo')}
-            className="p-1.5 rounded bg-slate-800/70 text-slate-300 border border-slate-700/60 hover:bg-slate-800 disabled:opacity-35"
-          >
-            <Undo2 className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => store.redo()}
-            disabled={!store.canRedo()}
-            title={t('studio.s2.timeline.redo')}
-            className="p-1.5 rounded bg-slate-800/70 text-slate-300 border border-slate-700/60 hover:bg-slate-800 disabled:opacity-35"
-          >
-            <Redo2 className="h-3.5 w-3.5" />
-          </button>
-
-          <div className="w-px h-5 bg-slate-800 mx-0.5" />
-
-          <button
-            type="button"
-            onClick={() => store.setZoomPxPerSec(state.zoomPxPerSec - 20)}
-            title={t('studio.s2.timeline.zoomOut')}
-            className="p-1.5 rounded bg-slate-800/70 text-slate-300 border border-slate-700/60 hover:bg-slate-800"
-          >
-            <ZoomOut className="h-3.5 w-3.5" />
-          </button>
-          <span className="text-[11px] font-mono text-slate-400 w-14 text-center">
-            {t('studio.s2.timeline.zoomLabel', { px: state.zoomPxPerSec })}
-          </span>
-          <button
-            type="button"
-            onClick={() => store.setZoomPxPerSec(state.zoomPxPerSec + 20)}
-            title={t('studio.s2.timeline.zoomIn')}
-            className="p-1.5 rounded bg-slate-800/70 text-slate-300 border border-slate-700/60 hover:bg-slate-800"
-          >
-            <ZoomIn className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      </div>
-
-      {/* Dual-Frame HUD Indicator (Roll / Slip Edit) */}
-      {state.dualFramePreview && (
-        <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-1.5 bg-cyan-950/50 border-b border-cyan-500/30 text-xs">
-          <div className="flex items-center gap-2 font-medium text-cyan-200">
-            <ArrowLeftRight className="h-3.5 w-3.5 text-cyan-400" />
-            <span>
-              {state.dualFramePreview.mode === 'roll'
-                ? t('studio.s2.timeline.dualFrame.rollTitle')
-                : t('studio.s2.timeline.dualFrame.slipTitle')}
-            </span>
-          </div>
-          <div className="flex items-center gap-4 font-mono text-[11px]">
-            <span className="text-slate-300">
-              {t('studio.s2.timeline.dualFrame.frameA')}:{' '}
-              <strong className="text-cyan-300">
-                {formatTimecode(state.dualFramePreview.frameAUs, fps)}
-              </strong>
-            </span>
-            <span className="text-slate-300">
-              {t('studio.s2.timeline.dualFrame.frameB')}:{' '}
-              <strong className="text-amber-300">
-                {formatTimecode(state.dualFramePreview.frameBUs, fps)}
-              </strong>
-            </span>
-            <span className="text-slate-400">
-              {t('studio.s2.timeline.dualFrame.delta', {
-                ms: Math.round(state.dualFramePreview.deltaUs / 1000),
-              })}
-            </span>
-          </div>
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => handleDualFrameNudge(-250_000)}
-              className="px-2 py-0.5 rounded bg-slate-800 text-slate-200 hover:bg-slate-700 font-mono text-[11px]"
-            >
-              {t('studio.s2.timeline.dualFrame.nudgeLeft')}
-            </button>
-            <button
-              type="button"
-              onClick={() => handleDualFrameNudge(250_000)}
-              className="px-2 py-0.5 rounded bg-slate-800 text-slate-200 hover:bg-slate-700 font-mono text-[11px]"
-            >
-              {t('studio.s2.timeline.dualFrame.nudgeRight')}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Error Banner (e.g. Sequence Cycle Error) */}
-      {state.lastError && (
-        <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-rose-950/70 border-b border-rose-500/40 text-xs text-rose-200">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="h-3.5 w-3.5 text-rose-400 shrink-0" />
-            <span>{state.lastError}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => store.clearError()}
-            className="text-rose-300 hover:text-white text-xs underline"
-          >
-            OK
-          </button>
-        </div>
-      )}
-
-      {/* Scrollable Timeline Canvas (Ruler + Tracks) */}
-      <div
-        ref={scrollContainerRef}
-        className="relative flex-1 overflow-auto min-h-[200px]"
+  // Compact Mobile Timeline (matches `imagex_studio_editor_de_v_deo/code.html`)
+  if (compact) {
+    return (
+      <section
+        aria-label="Linha do tempo"
+        className={`rounded-[20px] p-2.5 shadow-sm border flex flex-col gap-1.5 shrink-0 ${className}`}
+        style={{
+          backgroundColor: 'var(--studio-surface-lowest)',
+          borderColor: 'var(--studio-outline-variant)',
+        }}
       >
         <div
-          className="relative"
-          style={{ width: `${headerWidthPx + timelineWidthPx}px` }}
+          ref={scrollRef}
+          className="overflow-x-auto no-scrollbar relative"
         >
-          {/* Sticky Ruler Row */}
-          <div className="sticky top-0 z-40 flex bg-slate-900 border-b border-slate-800">
-            {/* Corner Add-Track Controls */}
+          <div
+            ref={lanesRef}
+            className="relative min-w-full"
+            style={{ width: `${Math.max(320, timelineWidthPx)}px` }}
+            onPointerDown={(e) => {
+              dragRef.current = { mode: 'scrub', startX: e.clientX };
+              seekFromClientX(e.clientX);
+            }}
+          >
+            {/* Mobile Ruler */}
             <div
-              style={{ width: `${headerWidthPx}px` }}
-              className="sticky left-0 z-50 flex items-center gap-1 px-2 py-1.5 bg-slate-900 border-r border-slate-800 shrink-0 shadow-[4px_0_12px_rgba(0,0,0,0.4)]"
+              className="h-5 flex items-center pl-12 border-b relative"
+              style={{ borderColor: 'var(--studio-outline-variant)' }}
             >
-              <button
-                type="button"
-                onClick={() => store.addTrack('video')}
-                className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 hover:bg-indigo-500/25 text-[10px] font-medium"
-              >
-                {t('studio.s2.track.addVideo')}
-              </button>
-              <button
-                type="button"
-                onClick={() => store.addTrack('audio')}
-                className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 text-[10px] font-medium"
-              >
-                {t('studio.s2.track.addAudio')}
-              </button>
-              {!compact && (
-                <button
-                  type="button"
-                  onClick={() => store.addTrack('text')}
-                  className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 hover:bg-violet-500/25 text-[10px] font-medium"
-                >
-                  {t('studio.s2.track.addText')}
-                </button>
-              )}
-            </div>
-
-            {/* Time Ruler */}
-            <div
-              onPointerDown={handleRulerPointerDown}
-              style={{ width: `${timelineWidthPx}px` }}
-              className="relative h-8 cursor-ew-resize bg-slate-900/95"
-            >
-              {/* In/Out Highlight Band */}
-              {sequence.inOutRange.enabled &&
-                sequence.inOutRange.inUs !== null &&
-                sequence.inOutRange.outUs !== null && (
-                  <div
-                    className="absolute top-0 bottom-0 bg-cyan-500/20 border-x-2 border-cyan-400 pointer-events-none"
-                    style={{
-                      left: `${sequence.inOutRange.inUs * pxPerUs}px`,
-                      width: `${Math.max(
-                        4,
-                        (sequence.inOutRange.outUs - sequence.inOutRange.inUs) *
-                          pxPerUs,
-                      )}px`,
-                    }}
-                  />
-                )}
-
-              {/* Second Tick Marks */}
-              {ticks.map((sec) => (
-                <div
+              {rulerTicks.slice(0, 8).map((sec) => (
+                <span
                   key={sec}
-                  className="absolute top-0 bottom-0 border-l border-slate-700/70 pl-1 text-[10px] font-mono text-slate-400 pointer-events-none"
-                  style={{ left: `${sec * state.zoomPxPerSec}px` }}
-                >
-                  {sec}s
-                </div>
-              ))}
-
-              {/* Timeline Markers (M) */}
-              {sequence.markers.map((marker) => (
-                <button
-                  key={marker.id}
-                  type="button"
-                  onClick={(ev) => {
-                    ev.stopPropagation();
-                    store.setPlayheadUs(marker.timeUs);
-                  }}
-                  onDoubleClick={(ev) => {
-                    ev.stopPropagation();
-                    store.dispatchOps(
-                      [{ op: 'marker_remove', markerId: marker.id }],
-                      'Remove Marker',
-                    );
-                  }}
-                  title={`${marker.label} (${formatTimecode(marker.timeUs, fps)})`}
+                  className="absolute studio-font-mono text-[10px] font-bold select-none"
                   style={{
-                    left: `${marker.timeUs * pxPerUs}px`,
-                    backgroundColor: marker.color,
+                    left: `${48 + sec * pxPerSec}px`,
+                    color: 'var(--studio-on-surface-variant)',
                   }}
-                  className="absolute bottom-0.5 -translate-x-1/2 px-1 py-0.5 rounded-t text-[9px] font-bold text-slate-950 shadow hover:brightness-110"
                 >
-                  {marker.label}
-                </button>
+                  {formatRulerSec(sec)}
+                </span>
               ))}
             </div>
-          </div>
 
-          {/* Tracks List */}
-          <div className="relative">
-            {sequence.tracks.map((track) => {
-              const rowHeightPx = TRACK_HEIGHT_PX[track.height];
-              return (
-                <div
-                  key={track.id}
-                  style={{ height: `${rowHeightPx}px` }}
-                  className={`flex border-b border-slate-800/90 ${
-                    track.hidden ? 'opacity-45' : ''
-                  }`}
-                >
-                  {/* Sticky Track Header */}
-                  <div
-                    style={{ width: `${headerWidthPx}px` }}
-                    className="sticky left-0 z-30 flex flex-col justify-center gap-1 px-2 py-1 bg-slate-900 border-r border-slate-800 shrink-0 shadow-[4px_0_12px_rgba(0,0,0,0.45)]"
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <TrackKindIcon kind={track.kind} />
-                        {renamingTrackId === track.id ? (
-                          <input
-                            type="text"
-                            value={renameDraft}
-                            autoFocus
-                            onChange={(e) => setRenameDraft(e.target.value)}
-                            onBlur={() => commitTrackRename(track.id)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') commitTrackRename(track.id);
-                              if (e.key === 'Escape') setRenamingTrackId(null);
-                            }}
-                            className="w-24 px-1 py-0.5 text-xs bg-slate-950 border border-cyan-500 rounded text-slate-100 outline-none"
-                          />
+            {/* Crimson Playhead */}
+            <div
+              className="absolute top-0 bottom-0 z-30 pointer-events-none flex flex-col items-center"
+              style={{ left: `${48 + playheadPx}px` }}
+            >
+              <span
+                className="w-2.5 h-2.5 -mt-0.5 rounded-full"
+                style={{ backgroundColor: 'var(--studio-playhead)' }}
+              />
+              <div
+                className="w-0.5 flex-1"
+                style={{ backgroundColor: 'var(--studio-playhead)' }}
+              />
+            </div>
+
+            {/* Mobile Track Rows */}
+            <div className="flex flex-col divide-y" style={{ borderColor: 'var(--studio-outline-variant)' }}>
+              {sequence.tracks.map((track) => {
+                const rowH = track.kind === 'video' ? 'h-14' : 'h-11';
+                const shortCode = track.name.split(' ')[0] || (track.kind === 'audio' ? 'A1' : 'V1');
+                return (
+                  <div key={track.id} className={`flex items-center ${rowH}`}>
+                    <div
+                      className="sticky left-0 z-40 w-12 h-full shrink-0 flex items-center justify-between px-1.5 border-r"
+                      style={{
+                        backgroundColor: 'var(--studio-surface-lowest)',
+                        borderColor: 'var(--studio-outline-variant)',
+                      }}
+                    >
+                      <span
+                        className="studio-font-mono text-[10px] font-bold"
+                        style={{ color: 'var(--studio-on-surface)' }}
+                      >
+                        {shortCode}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleToggleTrackHeaderIcon(track);
+                        }}
+                        className="p-0.5 rounded"
+                        style={{ color: 'var(--studio-on-surface-variant)' }}
+                      >
+                        {track.kind === 'audio' ? (
+                          track.muted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />
+                        ) : track.hidden ? (
+                          <EyeOff className="w-3 h-3" />
                         ) : (
-                          <span
-                            onDoubleClick={() => {
-                              setRenamingTrackId(track.id);
-                              setRenameDraft(track.name);
-                            }}
-                            className="text-xs font-medium text-slate-200 truncate cursor-text"
-                            title={track.name}
-                          >
-                            {track.name}
-                          </span>
+                          <Eye className="w-3 h-3" />
                         )}
-                      </div>
-                      <div className="flex items-center gap-0.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setRenamingTrackId(track.id);
-                            setRenameDraft(track.name);
-                          }}
-                          title={t('studio.s2.track.rename')}
-                          className="p-0.5 rounded text-slate-500 hover:text-slate-200"
-                        >
-                          <Pencil className="h-3 w-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            store.dispatchOps(
-                              [
-                                {
-                                  op: 'track_update',
-                                  trackId: track.id,
-                                  patch: {
-                                    height: NEXT_TRACK_HEIGHT[track.height],
-                                  },
-                                },
-                              ],
-                              'Resize Track',
-                            )
-                          }
-                          title={t('studio.s2.track.height', {
-                            size: track.height,
-                          })}
-                          className="px-1 py-0.5 rounded bg-slate-800 text-[10px] font-mono text-slate-300 hover:bg-slate-700"
-                        >
-                          {track.height}
-                        </button>
-                      </div>
+                      </button>
                     </div>
-
-                    {/* Track Controls: Mute, Solo, Lock, Hide, Auto-Sync Lock */}
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          store.dispatchOps(
-                            [
-                              {
-                                op: 'track_update',
-                                trackId: track.id,
-                                patch: { muted: !track.muted },
-                              },
-                            ],
-                            'Toggle Mute',
-                          )
-                        }
-                        title={t('studio.s2.track.mute')}
-                        className={`p-1 rounded text-[10px] ${
-                          track.muted
-                            ? 'bg-rose-500/25 text-rose-300'
-                            : 'bg-slate-800/70 text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        {track.muted ? (
-                          <VolumeX className="h-3 w-3" />
-                        ) : (
-                          <Volume2 className="h-3 w-3" />
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          store.dispatchOps(
-                            [
-                              {
-                                op: 'track_update',
-                                trackId: track.id,
-                                patch: { solo: !track.solo },
-                              },
-                            ],
-                            'Toggle Solo',
-                          )
-                        }
-                        title={t('studio.s2.track.solo')}
-                        className={`p-1 rounded text-[10px] ${
-                          track.solo
-                            ? 'bg-amber-500/25 text-amber-300'
-                            : 'bg-slate-800/70 text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        <Headphones className="h-3 w-3" />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          store.dispatchOps(
-                            [
-                              {
-                                op: 'track_update',
-                                trackId: track.id,
-                                patch: { locked: !track.locked },
-                              },
-                            ],
-                            'Toggle Lock',
-                          )
-                        }
-                        title={t('studio.s2.track.lock')}
-                        className={`p-1 rounded text-[10px] ${
-                          track.locked
-                            ? 'bg-amber-500/25 text-amber-300'
-                            : 'bg-slate-800/70 text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        {track.locked ? (
-                          <Lock className="h-3 w-3" />
-                        ) : (
-                          <Unlock className="h-3 w-3" />
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          store.dispatchOps(
-                            [
-                              {
-                                op: 'track_update',
-                                trackId: track.id,
-                                patch: { hidden: !track.hidden },
-                              },
-                            ],
-                            'Toggle Hide',
-                          )
-                        }
-                        title={t('studio.s2.track.hide')}
-                        className={`p-1 rounded text-[10px] ${
-                          track.hidden
-                            ? 'bg-slate-700 text-slate-200'
-                            : 'bg-slate-800/70 text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        {track.hidden ? (
-                          <EyeOff className="h-3 w-3" />
-                        ) : (
-                          <Eye className="h-3 w-3" />
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          store.dispatchOps(
-                            [
-                              {
-                                op: 'track_update',
-                                trackId: track.id,
-                                patch: { autoSyncLock: !track.autoSyncLock },
-                              },
-                            ],
-                            'Toggle Auto-Sync Lock',
-                          )
-                        }
-                        title={t('studio.s2.track.syncLock')}
-                        className={`p-1 rounded text-[10px] ${
-                          track.autoSyncLock
-                            ? 'bg-cyan-500/25 text-cyan-300'
-                            : 'bg-slate-800/70 text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        <Link2 className="h-3 w-3" />
-                      </button>
-
-                      {sequence.tracks.length > 1 && (
+                    <div className="relative flex-1 h-full">
+                      {track.clips.map((c) => renderClip(track, c))}
+                      {track.kind === 'video' && track.clips.length === 0 && onRequestAddMedia && (
                         <button
                           type="button"
-                          onClick={() =>
-                            store.dispatchOps(
-                              [{ op: 'track_remove', trackId: track.id }],
-                              'Remove Track',
-                            )
-                          }
-                          title={t('studio.s2.track.delete')}
-                          className="ml-auto p-1 rounded text-slate-500 hover:text-rose-400"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRequestAddMedia();
+                          }}
+                          className="absolute left-2 top-2 bottom-2 px-3 rounded-[8px] border border-dashed inline-flex items-center gap-1 text-[11px] font-semibold"
+                          style={{
+                            borderColor: 'var(--studio-primary)',
+                            color: 'var(--studio-primary)',
+                            backgroundColor: 'var(--studio-surface-low)',
+                          }}
                         >
-                          <Trash2 className="h-3 w-3" />
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>{tStudio(lang, 'studio.rail.media')}</span>
                         </button>
                       )}
                     </div>
                   </div>
+                );
+              })}
 
-                  {/* Track Lane */}
-                  <div
-                    style={{ width: `${timelineWidthPx}px` }}
-                    className="relative z-0 overflow-hidden bg-slate-950/90"
-                    onClick={() => store.selectClips([], track.id)}
+              {/* + Adicionar faixa de áudio slot */}
+              <div className="flex items-center h-9 pt-1">
+                <div className="sticky left-0 z-40 w-12 shrink-0 px-1.5 flex items-center">
+                  <Music className="w-3.5 h-3.5" style={{ color: 'var(--studio-on-surface-variant)' }} />
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleAddTrackKind('audio');
+                  }}
+                  className="px-3 h-7 rounded-[8px] border border-dashed inline-flex items-center gap-1.5 text-[11px] font-semibold"
+                  style={{
+                    borderColor: 'var(--studio-outline-variant)',
+                    color: 'var(--studio-on-surface-variant)',
+                    backgroundColor: 'var(--studio-surface-low)',
+                  }}
+                >
+                  <Plus className="w-3.5 h-3.5" style={{ color: 'var(--studio-primary)' }} />
+                  <span>{lang === 'pt-BR' ? 'Adicionar faixa de áudio' : 'Add audio track'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  // Desktop Stitch Multi-Track Timeline (`imagex_studio_editor_desktop/code.html`)
+  return (
+    <section
+      aria-label="Linha do tempo"
+      className={`border-t flex flex-col min-h-0 select-none ${className}`}
+      style={{
+        backgroundColor: 'var(--studio-surface-lowest)',
+        borderColor: 'var(--studio-outline-variant)',
+      }}
+    >
+      {/* 1-Line Stitch Action Bar: 5 Pills | Mini Overview Map | Zoom */}
+      <div
+        className="px-3 py-1.5 border-b flex items-center justify-between gap-4 shrink-0"
+        style={{
+          backgroundColor: 'var(--studio-surface-low)',
+          borderColor: 'var(--studio-outline-variant)',
+        }}
+      >
+        {/* Left: 5 Clean Pills */}
+        <div className="flex items-center gap-1.5 shrink-0 relative">
+          <button
+            type="button"
+            onClick={() => store.setActiveTool('select')}
+            className="studio-pebble-btn inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold"
+            style={{
+              backgroundColor:
+                state.activeTool === 'select' ? 'var(--studio-primary)' : 'var(--studio-surface-lowest)',
+              color:
+                state.activeTool === 'select' ? 'var(--studio-on-primary)' : 'var(--studio-on-surface)',
+            }}
+          >
+            <MousePointer2 className="w-3.5 h-3.5" />
+            <span>{tStudio(lang, 'studio.timeline.move')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSplitAtPlayhead}
+            className="studio-pebble-btn inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold"
+            style={{
+              backgroundColor: 'var(--studio-surface-lowest)',
+              color: 'var(--studio-on-surface)',
+            }}
+          >
+            <Scissors className="w-3.5 h-3.5" />
+            <span>{tStudio(lang, 'studio.timeline.split')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleRemoveSelected}
+            disabled={state.selectedClipIds.length === 0}
+            className="studio-pebble-btn inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold disabled:opacity-45"
+            style={{
+              backgroundColor: 'var(--studio-surface-lowest)',
+              color: 'var(--studio-on-surface-variant)',
+            }}
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>{tStudio(lang, 'studio.timeline.remove')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => store.toggleSnap()}
+            aria-pressed={state.snapEnabled}
+            className="studio-pebble-btn inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold"
+            style={{
+              backgroundColor: state.snapEnabled ? 'var(--studio-surface-variant)' : 'var(--studio-surface-lowest)',
+              color: state.snapEnabled ? 'var(--studio-primary)' : 'var(--studio-on-surface-variant)',
+            }}
+          >
+            <Magnet className="w-3.5 h-3.5" />
+            <span>{tStudio(lang, 'studio.timeline.snap')}</span>
+          </button>
+
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setAddTrackOpen((o) => !o)}
+              className="studio-pebble-btn inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-semibold"
+              style={{
+                backgroundColor: 'var(--studio-surface-lowest)',
+                color: 'var(--studio-primary)',
+              }}
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{tStudio(lang, 'studio.timeline.addTrack')}</span>
+            </button>
+            {addTrackOpen && (
+              <div
+                className="absolute bottom-full left-0 mb-1.5 w-36 rounded-[12px] p-1 shadow-lg border z-50 flex flex-col gap-0.5"
+                style={{
+                  backgroundColor: 'var(--studio-surface-lowest)',
+                  borderColor: 'var(--studio-outline-variant)',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => handleAddTrackKind('video')}
+                  className="flex items-center gap-2 px-2.5 py-1.5 rounded-[8px] text-xs font-semibold text-left hover:opacity-80"
+                  style={{ color: 'var(--studio-on-surface)' }}
+                >
+                  <Video className="w-3.5 h-3.5" style={{ color: 'var(--studio-primary)' }} />
+                  <span>{lang === 'pt-BR' ? 'Faixa Vídeo' : 'Video Track'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAddTrackKind('audio')}
+                  className="flex items-center gap-2 px-2.5 py-1.5 rounded-[8px] text-xs font-semibold text-left hover:opacity-80"
+                  style={{ color: 'var(--studio-on-surface)' }}
+                >
+                  <Music className="w-3.5 h-3.5" style={{ color: 'var(--studio-primary)' }} />
+                  <span>{lang === 'pt-BR' ? 'Faixa Áudio' : 'Audio Track'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAddTrackKind('text')}
+                  className="flex items-center gap-2 px-2.5 py-1.5 rounded-[8px] text-xs font-semibold text-left hover:opacity-80"
+                  style={{ color: 'var(--studio-on-surface)' }}
+                >
+                  <Type className="w-3.5 h-3.5" style={{ color: 'var(--studio-tertiary)' }} />
+                  <span>{lang === 'pt-BR' ? 'Faixa Texto' : 'Text Track'}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Center: Mini Overview Timeline Map */}
+        <div
+          onClick={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+            store.setPlayheadUs(Math.round(ratio * overviewTotalUs));
+          }}
+          title={lang === 'pt-BR' ? 'Mapa geral da timeline' : 'Timeline overview'}
+          className="hidden md:flex flex-1 max-w-md h-6 rounded-full px-2 items-center relative overflow-hidden cursor-pointer"
+          style={{ backgroundColor: 'var(--studio-surface-high)' }}
+        >
+          {overviewClips.map((c) => (
+            <div
+              key={c.id}
+              className="absolute h-2.5 rounded-full"
+              style={{
+                left: `${c.leftPct}%`,
+                width: `${c.widthPct}%`,
+                backgroundColor: 'var(--studio-primary)',
+                opacity: c.isAudio ? 0.35 : 0.72,
+              }}
+            />
+          ))}
+          <div
+            className="absolute inset-y-0 w-0.5 pointer-events-none"
+            style={{
+              left: `${playheadOverviewPct}%`,
+              backgroundColor: 'var(--studio-playhead)',
+            }}
+          />
+        </div>
+
+        {/* Right: Zoom Slider (- / +) */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => store.setZoomPxPerSec(Math.max(24, pxPerSec - 20))}
+            aria-label="Zoom out"
+            style={{ color: 'var(--studio-on-surface-variant)' }}
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+          <input
+            type="range"
+            min={24}
+            max={200}
+            value={pxPerSec}
+            onChange={(e) => store.setZoomPxPerSec(Number(e.target.value))}
+            aria-label="Zoom da linha do tempo"
+            className="studio-slider w-24"
+          />
+          <button
+            type="button"
+            onClick={() => store.setZoomPxPerSec(Math.min(200, pxPerSec + 20))}
+            aria-label="Zoom in"
+            style={{ color: 'var(--studio-on-surface-variant)' }}
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Multi-Track Body: 132px Sticky Headers + Scrollable Lanes */}
+      <div className="grid grid-cols-[132px_1fr] flex-1 min-h-0 overflow-hidden">
+        {/* Left Sticky Track Headers Column */}
+        <div
+          className="border-r flex flex-col overflow-y-auto z-40"
+          style={{
+            backgroundColor: 'var(--studio-surface-low)',
+            borderColor: 'var(--studio-outline-variant)',
+          }}
+        >
+          {/* Ruler corner showing live playhead timecode */}
+          <div
+            className="h-7 px-3 border-b flex items-center shrink-0"
+            style={{ borderColor: 'var(--studio-outline-variant)' }}
+          >
+            <span
+              className="studio-font-mono text-[11px] font-bold"
+              style={{ color: 'var(--studio-on-surface-variant)' }}
+            >
+              {formatTimecode(state.playheadUs, sequence.fps)}
+            </span>
+          </div>
+
+          {sequence.tracks.map((track) => {
+            const isPrimaryVideo = track.kind === 'video' && track.id === 'track_v1';
+            const rowHeight =
+              track.kind === 'video' ? 'h-16' : track.kind === 'audio' ? 'h-12' : 'h-10';
+            return (
+              <div
+                key={track.id}
+                className={`${rowHeight} px-3 border-b flex items-center justify-between shrink-0`}
+                style={{
+                  borderColor: 'var(--studio-outline-variant)',
+                  backgroundColor: isPrimaryVideo ? 'var(--studio-surface-variant)' : 'transparent',
+                }}
+              >
+                <span
+                  className="text-[11px] font-semibold truncate"
+                  style={{
+                    color: isPrimaryVideo ? 'var(--studio-primary)' : 'var(--studio-on-surface)',
+                  }}
+                >
+                  {track.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleToggleTrackHeaderIcon(track)}
+                  title={
+                    track.locked
+                      ? 'Bloqueada'
+                      : track.kind === 'audio'
+                        ? track.muted
+                          ? 'Ativar som'
+                          : 'Silenciar'
+                        : track.hidden
+                          ? 'Mostrar'
+                          : 'Ocultar'
+                  }
+                  className="p-1 rounded hover:opacity-80 shrink-0"
+                  style={{
+                    color:
+                      track.muted || track.hidden
+                        ? 'var(--studio-secondary)'
+                        : isPrimaryVideo
+                          ? 'var(--studio-primary)'
+                          : 'var(--studio-on-surface-variant)',
+                  }}
+                >
+                  {track.locked ? (
+                    <Lock className="w-3.5 h-3.5" />
+                  ) : track.kind === 'audio' ? (
+                    track.muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />
+                  ) : track.hidden ? (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <Eye className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Right Scrollable Lanes + Ruler + Crimson Playhead */}
+        <div ref={scrollRef} className="overflow-auto relative studio-timeline-grid">
+          <div
+            ref={lanesRef}
+            className="relative min-h-full"
+            style={{ width: `${timelineWidthPx}px` }}
+            onPointerDown={(e) => {
+              dragRef.current = { mode: 'scrub', startX: e.clientX };
+              seekFromClientX(e.clientX);
+            }}
+          >
+            {/* Time Ruler */}
+            <div
+              className="h-7 border-b relative cursor-ew-resize"
+              style={{
+                borderColor: 'var(--studio-outline-variant)',
+                backgroundColor: 'var(--studio-surface-lowest)',
+              }}
+            >
+              {rulerTicks.map((sec) => (
+                <div
+                  key={sec}
+                  className="absolute top-0 bottom-0 flex items-center pl-1.5 border-l"
+                  style={{
+                    left: `${sec * pxPerSec}px`,
+                    borderColor: 'var(--studio-outline-variant)',
+                  }}
+                >
+                  <span
+                    className="studio-font-mono text-[10px] font-bold"
+                    style={{ color: 'var(--studio-on-surface-variant)' }}
                   >
-                    {track.clips.map((clip) => {
-                      const leftPx = clip.timelineStartUs * pxPerUs;
-                      const widthPx = Math.max(24, clip.durationUs * pxPerUs);
-                      const isSelected = state.selectedClipIds.includes(clip.id);
+                    {formatRulerSec(sec)}
+                  </span>
+                </div>
+              ))}
+            </div>
 
-                      return (
-                        <div
-                          key={clip.id}
-                          onPointerDown={(ev) =>
-                            handleClipPointerDown(ev, track, clip)
-                          }
-                          onDoubleClick={(ev) => {
-                            ev.stopPropagation();
-                            if (
-                              clip.clipKind === 'compound' &&
-                              clip.nestedSequenceId
-                            ) {
-                              store.enterNestedSequence(clip.nestedSequenceId);
-                            }
-                          }}
-                          style={{
-                            left: `${leftPx}px`,
-                            width: `${widthPx}px`,
-                          }}
-                          className={`absolute top-1 bottom-1 rounded-md border px-2 py-1 overflow-hidden transition-shadow ${getClipTheme(
-                            clip,
-                            track.kind,
-                          )} ${
-                            isSelected
-                              ? 'ring-2 ring-cyan-400 shadow-lg shadow-cyan-500/20 z-[5]'
-                              : 'hover:brightness-110 z-[1]'
-                          } ${
-                            state.activeTool === 'razor'
-                              ? 'cursor-crosshair'
-                              : track.locked
-                                ? 'cursor-not-allowed opacity-70'
-                                : 'cursor-grab active:cursor-grabbing'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-1 text-[11px] font-medium truncate">
-                            <span className="truncate">{clip.name}</span>
-                            <div className="flex items-center gap-1 shrink-0">
-                              {clip.speed !== 1 && (
-                                <span className="px-1 py-0.2 rounded bg-black/40 text-[9px] font-mono">
-                                  {t('studio.s2.clip.speedBadge', {
-                                    speed: Number(clip.speed.toFixed(2)),
-                                  })}
-                                </span>
-                              )}
-                              {clip.clipKind === 'compound' && (
-                                <span className="px-1 rounded bg-cyan-500/30 text-cyan-200 text-[9px] font-bold">
-                                  {t('studio.s2.clip.nestedBadge')}
-                                </span>
-                              )}
-                              {clip.clipKind === 'adjustment' && (
-                                <span className="px-1 rounded bg-amber-500/30 text-amber-200 text-[9px] font-bold">
-                                  {t('studio.s2.clip.adjustmentBadge')}
-                                </span>
-                              )}
-                              {clip.isOffline && (
-                                <span className="flex items-center gap-0.5 px-1 rounded bg-rose-600 text-white text-[9px] font-bold">
-                                  <AlertTriangle className="h-2.5 w-2.5" />
-                                  {t('studio.s2.clip.offlineBadge')}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                          {rowHeightPx >= 64 && (
-                            <div className="mt-1 text-[10px] opacity-70 font-mono truncate">
-                              {formatTimecode(clip.timelineStartUs, fps)} ·{' '}
-                              {(clip.durationUs / US_PER_SEC).toFixed(2)}s
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
+            {/* Playhead with Crimson Cap (#E21E49) */}
+            <div
+              className="absolute top-0 bottom-0 z-30 pointer-events-none flex flex-col items-center -translate-x-1/2"
+              style={{ left: `${playheadPx}px` }}
+            >
+              <div
+                className="w-3 h-3 rounded-[2px] rotate-45 -mt-1 shadow-sm"
+                style={{ backgroundColor: 'var(--studio-playhead)' }}
+              />
+              <div
+                className="w-0.5 flex-1"
+                style={{ backgroundColor: 'var(--studio-playhead)' }}
+              />
+            </div>
+
+            {/* Track Lanes */}
+            {sequence.tracks.map((track) => {
+              const rowHeight =
+                track.kind === 'video' ? 'h-16' : track.kind === 'audio' ? 'h-12' : 'h-10';
+              return (
+                <div
+                  key={track.id}
+                  className={`${rowHeight} border-b relative`}
+                  style={{
+                    borderColor: 'var(--studio-outline-variant)',
+                    opacity: track.hidden || track.muted ? 0.45 : 1,
+                  }}
+                >
+                  {track.clips.map((clip) => renderClip(track, clip))}
                 </div>
               );
             })}
-
-            {/* Magnetic Snap Vertical Guide */}
-            {snapGuideUs !== null && (
-              <div
-                className="absolute top-0 bottom-0 w-px bg-amber-400 pointer-events-none z-20"
-                style={{ left: `${headerWidthPx + snapGuideUs * pxPerUs}px` }}
-              />
-            )}
-
-            {/* Playhead Needle */}
-            <div
-              className="absolute top-0 bottom-0 w-0.5 bg-cyan-400 pointer-events-none z-30 shadow-[0_0_8px_rgba(34,211,238,0.8)]"
-              style={{
-                left: `${headerWidthPx + state.playheadUs * pxPerUs}px`,
-              }}
-            />
           </div>
         </div>
       </div>
-    </div>
+    </section>
   );
 };
+
+export default TimelinePanel;

@@ -64,6 +64,7 @@ export interface MediaBinPanelProps {
   onChangePreviewProxyMode?: (mode: PreviewProxyMode) => void;
   onSelectAsset?: (asset: StudioMediaAsset) => void;
   onAddAssetToTimeline?: (asset: StudioMediaAsset) => void;
+  timelineUsageCounts?: Record<string, number>;
   onOpenCodecCenter?: () => void;
   compact?: boolean;
   className?: string;
@@ -181,6 +182,7 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
   onChangePreviewProxyMode,
   onSelectAsset,
   onAddAssetToTimeline,
+  timelineUsageCounts,
   onOpenCodecCenter,
   compact = false,
   className = '',
@@ -645,60 +647,117 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
   return (
     <section
       aria-label={t('studio.mediabin.title')}
-      className={`flex flex-col ${compact ? 'gap-2.5 p-2.5 overflow-y-auto' : 'gap-4 rounded-2xl border border-border p-3.5 sm:p-5'} bg-background/95 text-slate-100 ${className}`}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDragOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setIsDragOver(false);
+        }
+      }}
+      onDrop={handleDrop}
+      className={`relative flex flex-col ${compact ? 'gap-2.5 p-3 overflow-y-auto' : 'gap-4 rounded-2xl border border-border p-3.5 sm:p-5'} bg-background/95 text-slate-100 transition-colors ${
+        isDragOver ? 'ring-2 ring-inset ring-blue-500/70 bg-blue-500/5' : ''
+      } ${className}`}
     >
+      {/* Hidden File Input (always mounted for + Importar button & dropzone) */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept="video/*,image/*,audio/*,.heic,.heif,.avif,.dng,.mkv,.mov,.mxf"
+        onChange={(e) => {
+          if (e.target.files) {
+            handleFilesSelected(e.target.files);
+            e.target.value = '';
+          }
+        }}
+        className="hidden"
+      />
+
       {/* Top Toolbar */}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3.5">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <h2 className="text-base font-bold tracking-tight text-slate-50">
-              {t('studio.mediabin.title')}
-            </h2>
-            <span className="rounded-full bg-surface-elevated px-2.5 py-0.5 text-[11px] font-medium text-slate-300">
-              {t('studio.mediabin.subtitle', { count: assets.length })}
-            </span>
+      <header className={`flex flex-col gap-2 border-b border-border ${compact ? 'pb-2.5' : 'pb-3.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between'}`}>
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h2 className="studio-font-display text-sm font-bold tracking-tight text-slate-50 truncate">
+                {compact ? t('studio.mediabin.compactTitle') : t('studio.mediabin.title')}
+              </h2>
+              <span className="rounded-full bg-surface-elevated px-2 py-0.5 studio-font-mono text-[10px] font-semibold text-slate-300 shrink-0">
+                {assets.length}
+              </span>
+            </div>
+            {!compact && (
+              <p className="mt-0.5 text-[11px] text-slate-400">
+                {t('studio.proxy.exportAlwaysOriginal')}
+              </p>
+            )}
           </div>
-          <p className="mt-0.5 text-[11px] text-slate-400">
-            {t('studio.proxy.exportAlwaysOriginal')}
-          </p>
+
+          {compact && (
+            <button
+              type="button"
+              onClick={() => void fetchAssets()}
+              aria-label={t('studio.mediabin.refresh')}
+              title={t('studio.mediabin.refresh')}
+              className="studio-pebble-btn flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-slate-300 transition hover:bg-surface-hover hover:text-white"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {compact && (
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="studio-pebble-btn studio-cta-primary inline-flex min-h-[32px] items-center gap-1.5 rounded-full bg-blue-700 px-3 py-1 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-600"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>{t('studio.mediabin.importBtn')}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => {
               setShowGalleryPicker(true);
               void loadGalleryItems(galleryQuery);
             }}
-            className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25 transition"
+            className="studio-pebble-btn inline-flex min-h-[32px] items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-3 py-1 text-[11px] font-semibold text-slate-200 hover:border-blue-500/50 transition"
           >
-            <FolderOpen className="h-3.5 w-3.5" />
-            <span>{lang === 'pt-BR' ? 'Galeria IMAGEX' : 'IMAGEX Gallery'}</span>
+            <FolderOpen className="h-3.5 w-3.5 studio-accent-text" />
+            <span>{t('studio.mediabin.galleryBtn')}</span>
           </button>
 
-                    {compact && (
+          {compact && (
             <button
               type="button"
               onClick={() => setShowProxyControls((v) => !v)}
-              className={`inline-flex min-h-[32px] items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+              title={t('studio.mediabin.filtersToggle')}
+              className={`studio-pebble-btn inline-flex min-h-[32px] items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
                 showProxyControls
-                  ? 'border-brand-500/60 bg-brand-600/20 text-brand-300'
+                  ? 'studio-pill-active font-semibold'
                   : 'border-border bg-surface text-slate-300 hover:text-white'
               }`}
             >
-              <Sparkles className="h-3 w-3" />
-              <span>Proxy: {previewMode}</span>
+              <SlidersHorizontal className="h-3 w-3" />
+              <span>{t('studio.mediabin.filtersToggle')}</span>
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => void fetchAssets()}
-            aria-label={t('studio.mediabin.refresh')}
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface text-slate-300 transition hover:bg-surface-hover hover:text-white"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          </button>
+          {!compact && (
+            <button
+              type="button"
+              onClick={() => void fetchAssets()}
+              aria-label={t('studio.mediabin.refresh')}
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface text-slate-300 transition hover:bg-surface-hover hover:text-white"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          )}
 
           {(!compact || showProxyControls) && (
             <>
@@ -706,16 +765,16 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
               <div
                 role="group"
                 aria-label={t('studio.proxy.activePreview')}
-                className="inline-flex items-center rounded-xl border border-border bg-surface p-0.5"
+                className="inline-flex items-center rounded-full border border-border bg-surface p-0.5"
               >
                 {(['original', '1080p', '720p', '540p'] as PreviewProxyMode[]).map((mode) => (
                   <button
                     key={mode}
                     type="button"
                     onClick={() => handlePreviewModeChange(mode)}
-                    className={`min-h-[30px] rounded-lg px-2 py-1 text-[11px] font-semibold transition ${
+                    className={`min-h-[26px] rounded-full px-2 py-0.5 text-[10px] font-semibold transition ${
                       previewMode === mode
-                        ? 'bg-brand-600 text-white'
+                        ? 'studio-pill-active'
                         : 'text-slate-300 hover:bg-surface-hover hover:text-white'
                     }`}
                   >
@@ -728,7 +787,7 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
                 <button
                   type="button"
                   onClick={onOpenCodecCenter}
-                  className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-border bg-surface-elevated px-2.5 py-1 text-xs font-medium text-brand-400 transition hover:bg-surface-hover"
+                  className="inline-flex min-h-[30px] items-center gap-1.5 rounded-full border border-border bg-surface-elevated px-2.5 py-1 text-[11px] font-medium studio-accent-text transition hover:bg-surface-hover"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
                   <span>{t('studio.codecs.openCenter')}</span>
@@ -758,57 +817,45 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
         />
       )}
 
-      {/* Resumable Chunked Upload Dropzone */}
+      {/* Resumable Chunked Upload Dropzone (full box only in standalone mode; compact uses whole-panel drag + header button) */}
+      {(!compact || uploads.length > 0) && (
       <div
-        onDragOver={(e) => {
-          e.preventDefault();
-          setIsDragOver(true);
-        }}
-        onDragLeave={() => setIsDragOver(false)}
-        onDrop={handleDrop}
-        className={`rounded-2xl border-2 border-dashed p-4 transition ${
-          isDragOver
-            ? 'border-brand-400 bg-brand-500/10'
-            : 'border-border bg-surface/60 hover:border-slate-600'
+        className={`rounded-[16px] ${
+          !compact
+            ? `border border-dashed p-4 transition ${
+                isDragOver
+                  ? 'border-blue-500 bg-blue-500/10'
+                  : 'border-slate-700 bg-slate-900/60 hover:border-blue-500/60'
+              }`
+            : 'border border-border bg-surface p-2.5'
         }`}
       >
-        <div className={compact ? 'flex flex-col items-center gap-2.5 text-center' : 'flex flex-col items-center justify-between gap-3 sm:flex-row'}>
-          <div className={compact ? 'flex flex-col items-center gap-1.5' : 'flex items-center gap-3'}>
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-500/15 text-brand-400">
-              <UploadCloud className="h-5 w-5" />
+        {!compact && (
+          <div className="flex flex-col items-center justify-between gap-3 sm:flex-row">
+            <div className="flex items-center gap-3">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-500/15 text-blue-400">
+                <UploadCloud className="h-5 w-5" />
+              </div>
+              <div>
+                <p className="text-xs font-semibold text-slate-100 sm:text-sm">
+                  {t('studio.mediabin.upload.dropTitle')}
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  {t('studio.mediabin.upload.dropSubtitle')}
+                </p>
+              </div>
             </div>
-            <div>
-              <p className="text-xs font-semibold text-slate-100 sm:text-sm">
-                {t('studio.mediabin.upload.dropTitle')}
-              </p>
-              <p className="text-[11px] text-slate-400">
-                {t('studio.mediabin.upload.dropSubtitle')}
-              </p>
-            </div>
-          </div>
 
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            accept="video/*,image/*,audio/*,.heic,.heif,.avif,.dng,.mkv,.mov,.mxf"
-            onChange={(e) => {
-              if (e.target.files) {
-                handleFilesSelected(e.target.files);
-                e.target.value = '';
-              }
-            }}
-            className="hidden"
-          />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex min-h-[40px] shrink-0 items-center gap-2 rounded-xl bg-brand-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-brand-500"
-          >
-            <Plus className="h-4 w-4" />
-            <span>{t('studio.mediabin.upload.selectFiles')}</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex min-h-[40px] shrink-0 items-center gap-2 rounded-full studio-cta-primary bg-blue-700 px-4 py-2 text-xs font-semibold text-white transition hover:bg-blue-600"
+            >
+              <Plus className="h-4 w-4" />
+              <span>{t('studio.mediabin.upload.selectFiles')}</span>
+            </button>
+          </div>
+        )}
 
         {/* Active Resumable Upload Queue */}
         {uploads.length > 0 && (
@@ -878,7 +925,7 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
                         <button
                           type="button"
                           onClick={() => startUploadFile(item.file, item.localId)}
-                          className="rounded-md bg-brand-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-brand-500"
+                          className="rounded-md studio-cta-primary bg-blue-700 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-blue-600"
                         >
                           {t('studio.mediabin.upload.retry')}
                         </button>
@@ -906,11 +953,37 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
           </div>
         )}
       </div>
+      )}
+
+      {/* Compact Stitch Category Pills (Todos, Vídeo, Foto, Áudio, etc.) */}
+      {compact && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {SMART_FOLDERS.slice(0, 5).map((sf) => {
+            const active = activeSmartFolder === sf.key;
+            return (
+              <button
+                key={sf.key}
+                type="button"
+                onClick={() => setActiveSmartFolder(sf.key)}
+                className={`studio-pebble-btn inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                  active
+                    ? 'studio-pill-active font-semibold'
+                    : 'border-border bg-surface text-slate-300 hover:bg-surface-elevated hover:text-white'
+                }`}
+              >
+                <span>{t(sf.labelKey)}</span>
+                <span className="studio-font-mono text-[10px] opacity-80">{smartCounts[sf.key]}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Main Split Layout: Sidebar (Smart Folders + Virtual Folders + Tags) & Content */}
       <div className={compact ? 'flex flex-col gap-3 min-w-0' : 'grid grid-cols-1 gap-4 lg:grid-cols-[240px_1fr]'}>
-        {/* Left Sidebar */}
-        <aside className="flex flex-col gap-4 rounded-xl border border-border bg-surface p-3">
+        {/* Left Sidebar (always shown in standalone; toggleable via Pastas e Proxies in compact) */}
+        {(!compact || showProxyControls) && (
+        <aside className="flex flex-col gap-4 rounded-[16px] border border-border bg-surface p-3">
           {/* Smart Folders */}
           <div>
             <h3 className="px-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
@@ -927,7 +1000,7 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
                     onClick={() => setActiveSmartFolder(sf.key)}
                     className={`flex min-h-[36px] items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
                       active
-                        ? 'bg-brand-600/20 text-brand-300'
+                        ? 'studio-cta-primary bg-blue-700/20 text-blue-300'
                         : 'text-slate-300 hover:bg-surface-hover hover:text-white'
                     }`}
                   >
@@ -996,7 +1069,7 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
                   <button
                     type="button"
                     onClick={handleCreateFolder}
-                    className="rounded-md bg-brand-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-brand-500"
+                    className="rounded-md studio-cta-primary bg-blue-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-600"
                   >
                     {t('studio.mediabin.folders.create')}
                   </button>
@@ -1076,7 +1149,7 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
                   onClick={() => setActiveTagFilter('')}
                   className={`rounded-full px-2 py-0.5 text-[11px] ${
                     activeTagFilter === ''
-                      ? 'bg-brand-600 text-white'
+                      ? 'studio-cta-primary bg-blue-700 text-white'
                       : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
                   }`}
                 >
@@ -1089,7 +1162,7 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
                     onClick={() => setActiveTagFilter((prev) => (prev === tag ? '' : tag))}
                     className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${
                       activeTagFilter === tag
-                        ? 'bg-brand-600 text-white'
+                        ? 'studio-cta-primary bg-blue-700 text-white'
                         : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
                     }`}
                   >
@@ -1101,19 +1174,20 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
             )}
           </div>
         </aside>
+        )}
 
         {/* Right Main Content */}
         <div className="flex min-w-0 flex-col gap-3">
           {/* Search + Sort + Proxy Batch Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface p-2.5">
-            <div className="relative min-w-[200px] flex-1">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          <div className={`flex flex-wrap items-center justify-between gap-2 ${compact ? '' : 'rounded-xl border border-border bg-surface p-2.5'}`}>
+            <div className={`relative ${compact ? 'min-w-[140px]' : 'min-w-[200px]'} flex-1`}>
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={t('studio.mediabin.searchPlaceholder')}
-                className="w-full rounded-lg border border-border bg-background py-1.5 pl-8 pr-8 text-xs text-slate-100 placeholder:text-slate-500 focus:border-brand-500 focus:outline-none"
+                className="w-full rounded-full border border-border bg-surface py-1.5 pl-8 pr-8 text-xs text-slate-100 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
               />
               {searchQuery && (
                 <button
@@ -1164,8 +1238,9 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
             </div>
           </div>
 
-          {/* Visual Proxy Manager Batch Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border bg-surface-elevated/50 px-3 py-2.5">
+          {/* Visual Proxy Manager Batch Bar (shown when expanded or items selected) */}
+          {(!compact || showProxyControls || selectedIds.size > 0) && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[14px] border border-border bg-surface-elevated/50 px-3 py-2">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-semibold text-slate-200">
                 {t('studio.proxy.title')}
@@ -1215,7 +1290,7 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
                     type="button"
                     disabled={Boolean(batchProgress)}
                     onClick={() => void handleBatchProxyGenerate(Array.from(selectedIds))}
-                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-brand-600 px-3 py-1 text-xs font-semibold text-white transition hover:bg-brand-500 disabled:opacity-50"
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg studio-cta-primary bg-blue-700 px-3 py-1 text-xs font-semibold text-white transition hover:bg-blue-600 disabled:opacity-50"
                   >
                     <span>
                       {batchProgress
@@ -1256,6 +1331,7 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
               )}
             </div>
           </div>
+          )}
 
           {proxyNotice && (
             <div
@@ -1357,20 +1433,36 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
               {t('studio.mediabin.errorLoad', { reason: loadError })}
             </div>
           ) : filteredAssets.length === 0 ? (
-            <div className="flex flex-col items-center justify-center rounded-xl border border-border bg-surface p-10 text-center">
-              <Film className="h-8 w-8 text-slate-600" />
-              <p className="mt-2 text-sm font-semibold text-slate-200">
+            <div className={`studio-card flex flex-col items-center justify-center text-center ${compact ? 'p-5' : 'p-10'}`}>
+              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-blue-500/15 studio-accent-text">
+                <UploadCloud className="h-5 w-5" />
+              </div>
+              <p className="mt-2.5 text-xs font-semibold text-slate-200">
                 {t('studio.mediabin.emptyTitle')}
               </p>
-              <p className="mt-1 text-xs text-slate-400">{t('studio.mediabin.emptyDesc')}</p>
+              <p className="mt-1 text-[11px] text-slate-400">
+                {compact ? t('studio.mediabin.dropHint') : t('studio.mediabin.emptyDesc')}
+              </p>
+              {compact && (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="studio-pebble-btn studio-cta-primary mt-3 inline-flex items-center gap-1.5 rounded-full bg-blue-700 px-3.5 py-1.5 text-xs font-semibold text-white"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{t('studio.mediabin.importBtn')}</span>
+                </button>
+              )}
             </div>
           ) : (
             /* Asset Grid or List */
             <div
               className={
-                viewMode === 'grid'
-                  ? 'grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3'
-                  : 'flex flex-col gap-2'
+                compact
+                  ? 'flex flex-col gap-2'
+                  : viewMode === 'grid'
+                    ? 'grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3'
+                    : 'flex flex-col gap-2'
               }
             >
               {filteredAssets.map((asset) => {
@@ -1401,7 +1493,7 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
                             }}
                             className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border transition ${
                               selected
-                                ? 'border-brand-500 bg-brand-600 text-white'
+                                ? 'border-brand-500 studio-cta-primary bg-blue-700 text-white'
                                 : 'border-slate-600 bg-background text-transparent hover:border-slate-400'
                             }`}
                           >
@@ -1410,8 +1502,11 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
                           <span
                             className={`h-2.5 w-2.5 shrink-0 rounded-full ${COLOR_DOT_CLASSES[asset.colorLabel]}`}
                           />
-                          <h4 className="truncate text-xs font-semibold text-slate-100">
-                            {asset.filename}
+                          <h4
+                            title={asset.displayName || asset.originalName || asset.filename}
+                            className="truncate text-xs font-semibold text-slate-100"
+                          >
+                            {asset.displayName || asset.originalName || asset.filename}
                           </h4>
                         </div>
 
@@ -1476,13 +1571,18 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
                         )}
                         <span
                           className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
-                            asset.usageCount > 0
+                            Math.max(asset.usageCount || 0, timelineUsageCounts?.[asset.id] || 0) > 0
                               ? 'bg-emerald-500/15 text-emerald-300'
                               : 'bg-slate-800 text-slate-400'
                           }`}
                         >
-                          {asset.usageCount > 0
-                            ? t('studio.mediabin.usage.badge', { count: asset.usageCount })
+                          {Math.max(asset.usageCount || 0, timelineUsageCounts?.[asset.id] || 0) > 0
+                            ? t('studio.mediabin.usage.badge', {
+                                count: Math.max(
+                                  asset.usageCount || 0,
+                                  timelineUsageCounts?.[asset.id] || 0,
+                                ),
+                              })
                             : t('studio.mediabin.usage.unused')}
                         </span>
                       </div>
@@ -1577,7 +1677,7 @@ export const MediaBinPanel: React.FC<MediaBinPanelProps> = ({
                           <button
                             type="button"
                             onClick={() => onAddAssetToTimeline(asset)}
-                            className="inline-flex items-center gap-1 rounded-md bg-brand-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-brand-500"
+                            className="inline-flex items-center gap-1 rounded-md studio-cta-primary bg-blue-700 px-2 py-1 text-[10px] font-semibold text-white hover:bg-blue-600"
                           >
                             <Plus className="h-3 w-3" />
                             <span>{t('studio.mediabin.action.addToTimeline')}</span>

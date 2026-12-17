@@ -22,6 +22,10 @@ import {
   S3_RESTORATION_SPEED_TRANSLATIONS_EN_US,
   S3_RESTORATION_SPEED_TRANSLATIONS_PT_BR,
 } from './studio_fragments/s3_restoration_speed';
+import {
+  S3_STITCH_THEME_EN_US,
+  S3_STITCH_THEME_PT_BR,
+} from './studio_fragments/s3_stitch_theme';
 
 export type StudioLanguage = 'pt-BR' | 'en-US';
 
@@ -32,6 +36,7 @@ export const STUDIO_TRANSLATIONS_PT_BR = {
   ...S3_COLOR_SCOPES_TRANSLATIONS_PT_BR,
   ...S3_TRACKING_STABILIZE_PT_BR,
   ...S3_RESTORATION_SPEED_TRANSLATIONS_PT_BR,
+  ...S3_STITCH_THEME_PT_BR,
 } as const;
 
 export const STUDIO_TRANSLATIONS_EN_US: Record<
@@ -44,6 +49,7 @@ export const STUDIO_TRANSLATIONS_EN_US: Record<
   ...S3_COLOR_SCOPES_TRANSLATIONS_EN_US,
   ...S3_TRACKING_STABILIZE_EN_US,
   ...S3_RESTORATION_SPEED_TRANSLATIONS_EN_US,
+  ...S3_STITCH_THEME_EN_US,
 };
 
 export type StudioTranslationKey = keyof typeof STUDIO_TRANSLATIONS_PT_BR;
