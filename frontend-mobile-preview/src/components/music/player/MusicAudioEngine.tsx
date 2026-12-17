@@ -59,6 +59,12 @@ import {
   musicPlaybackCache,
   musicPrefetchCoordinator,
 } from '../../../services/musicPlaybackCache';
+import {
+  AUTOPLAY_FAILURE_COOLDOWN_MS,
+  fetchAutoplayCandidates,
+  pickAutoplaySeedEntry,
+  shouldPopulateAutoplayQueue,
+} from '../../../services/musicAutoplay';
 import { useMusicMediaSession } from '../../../services/musicPlaybackSession';
 import {
   recordMusicListeningEvent,
@@ -161,6 +167,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   const userQueue = useMusicPlayerStore((s) => s.userQueue);
   const contextQueue = useMusicPlayerStore((s) => s.contextQueue);
   const autoplayQueue = useMusicPlayerStore((s) => s.autoplayQueue);
+  const progressiveContext = useMusicPlayerStore((s) => s.progressiveContext);
   const sessionHistory = useMusicPlayerStore((s) => s.sessionHistory);
   const repeat = useMusicPlayerStore((s) => s.repeat);
   const retryRequestNonce = useMusicPlayerStore((s) => s.retryRequestNonce);
@@ -183,6 +190,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   const setPlaybackMeta = useMusicPlayerStore((s) => s.setPlaybackMeta);
   const setStalledSince = useMusicPlayerStore((s) => s.setStalledSince);
   const setReconnectState = useMusicPlayerStore((s) => s.setReconnectState);
+  const setAutoplayQueue = useMusicPlayerStore((s) => s.setAutoplayQueue);
   const nextTrack = useMusicPlayerStore((s) => s.nextTrack);
   const previousTrack = useMusicPlayerStore((s) => s.previousTrack);
   const requestSeek = useMusicPlayerStore((s) => s.requestSeek);
@@ -196,6 +204,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
 
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
   const autoplayEnabled = useMusicPreferencesStore((s) => s.autoplayEnabled);
+  const explicitFilter = useMusicPreferencesStore((s) => s.explicitFilter);
   const musicPlaybackRate = useMusicPreferencesStore((s) => s.musicPlaybackRate);
   const spokenSpeedByEntity = useMusicPreferencesStore((s) => s.spokenSpeedByEntity);
   const eqEnabled = useMusicPreferencesStore((s) => s.eqEnabled);
@@ -282,6 +291,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   const preloadedNextOfflineRef = useRef<PreloadedOfflineTrack | null>(null);
   const preloadingNextEntryIdRef = useRef<string | null>(null);
   const isHandingOffRef = useRef<boolean>(false);
+  const isReconnectingReloadRef = useRef<boolean>(false);
   const handedOffEntryIdRef = useRef<string | null>(null);
   const playInFlightGenRef = useRef<number | null>(null);
   const pendingRecoverySeekRef = useRef<{ generation: number; timeSec: number } | null>(null);
@@ -289,6 +299,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   const clampedDurationRef = useRef<{ gen: number; durationSec: number } | null>(null);
   const earlyEndedGenRef = useRef<number>(-1);
   const pendingListeningEventsRef = useRef<RecordMusicEventInput[]>([]);
+  const autoplayCooldownRef = useRef<{ key: string; until: number }>({ key: '', until: 0 });
 
   const refreshedForGenRef = useRef<number>(-1);
   const preResolvedNextIdRef = useRef<string | null>(null);
@@ -309,12 +320,19 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   useEffect(() => {
     if (safeModeEnabled || localOnly || offlineModeManual || connectMode === 'remote_controlling') {
       musicPrefetchCoordinator.cancel();
-    } else if (
-      musicPrefetchCoordinator.activeKey &&
-      musicPrefetchCoordinator.activeKey !== upcomingCacheKey &&
-      musicPrefetchCoordinator.activeKey !== currentCacheKey
-    ) {
-      musicPrefetchCoordinator.cancel();
+    } else {
+      if (
+        musicPrefetchCoordinator.activeKey &&
+        musicPrefetchCoordinator.activeKey !== upcomingCacheKey &&
+        musicPrefetchCoordinator.activeKey !== currentCacheKey
+      ) {
+        musicPrefetchCoordinator.cancel();
+      }
+      // If an upcoming track just appeared (e.g. Autoplay populated after current track finished loading),
+      // immediately kick off proactive prefetch so track-end handoff is instant on Desktop, iOS & Android.
+      if (upcomingCacheKey) {
+        maybeTriggerProactivePrefetch(getActiveEl());
+      }
     }
     return () => {
       warmup.current?.abort();
@@ -332,6 +350,121 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     repeat,
     sleepTimerMode,
     connectMode,
+  ]);
+
+  // Layer 3 Autoplay Engine: populate/top-up `autoplayQueue` automatically when enabled and L1+L2 <= 2
+  const progressiveContextPending = Boolean(
+    progressiveContext && progressiveContext.state !== 'complete',
+  );
+  const autoplaySeedEntry = pickAutoplaySeedEntry({
+    currentEntry,
+    userQueue,
+    contextQueue,
+    autoplayQueue,
+  });
+  const autoplaySeedKey = autoplaySeedEntry
+    ? `${autoplaySeedEntry.entry_id}:${autoplaySeedEntry.recording_id ?? ''}:${autoplaySeedEntry.ref?.id ?? ''}`
+    : '';
+  useEffect(() => {
+    if (
+      !shouldPopulateAutoplayQueue({
+        autoplayEnabled,
+        safeModeEnabled,
+        connectMode,
+        currentEntry,
+        userQueue,
+        contextQueue,
+        autoplayQueue,
+        progressiveContextPending,
+      }) ||
+      !currentEntry
+    ) {
+      return;
+    }
+
+    const offlineOnly = localOnly || offlineModeManual;
+    const attemptKey = `${autoplaySeedKey}|${offlineOnly ? 'off' : 'on'}|${autoplayQueue.length}`;
+    if (
+      autoplayCooldownRef.current.key === attemptKey &&
+      Date.now() < autoplayCooldownRef.current.until
+    ) {
+      return;
+    }
+
+    const ctrl = new AbortController();
+    const snapEntryId = currentEntry.entry_id;
+    const musicState = useMusicStore.getState();
+    const resolvedLocale: 'pt-BR' | 'en-US' = language === 'en-US' ? 'en-US' : 'pt-BR';
+    const resolvedMarket = resolvedLocale === 'pt-BR' ? 'BR' : 'US';
+
+    void fetchAutoplayCandidates({
+      currentEntry,
+      userQueue,
+      contextQueue,
+      autoplayQueue,
+      sessionHistory,
+      recordings: musicState.recordings,
+      offlineIndex: musicState.offlineIndex,
+      likedTracks: musicState.likedTracks,
+      explicitFilter,
+      offlineOnly,
+      locale: resolvedLocale,
+      market: resolvedMarket,
+      signal: ctrl.signal,
+    })
+      .then((newEntries) => {
+        if (ctrl.signal.aborted) return;
+        const latestPlayer = useMusicPlayerStore.getState();
+        const latestPrefs = useMusicPreferencesStore.getState();
+        if (
+          !latestPrefs.autoplayEnabled ||
+          selectIsMusicLockedForAudio(useContentSafetyStore.getState(), localOnlyRef.current) ||
+          latestPlayer.connectMode === 'remote_controlling' ||
+          latestPlayer.currentEntry?.entry_id !== snapEntryId
+        ) {
+          return;
+        }
+        if (newEntries.length === 0) {
+          autoplayCooldownRef.current = {
+            key: attemptKey,
+            until: Date.now() + AUTOPLAY_FAILURE_COOLDOWN_MS,
+          };
+          return;
+        }
+        autoplayCooldownRef.current = { key: '', until: 0 };
+        const existingIds = new Set(latestPlayer.autoplayQueue.map((e) => e.recording_id || e.entry_id));
+        const dedupedNew = newEntries.filter((e) => !existingIds.has(e.recording_id || e.entry_id));
+        if (dedupedNew.length > 0) {
+          setAutoplayQueue([...latestPlayer.autoplayQueue, ...dedupedNew]);
+        }
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) {
+          autoplayCooldownRef.current = {
+            key: attemptKey,
+            until: Date.now() + AUTOPLAY_FAILURE_COOLDOWN_MS,
+          };
+        }
+      });
+
+    return () => {
+      ctrl.abort();
+    };
+  }, [
+    autoplayEnabled,
+    safeModeEnabled,
+    connectMode,
+    currentEntry?.entry_id,
+    userQueue.length,
+    contextQueue.length,
+    autoplayQueue.length,
+    progressiveContextPending,
+    autoplaySeedKey,
+    localOnly,
+    offlineModeManual,
+    explicitFilter,
+    language,
+    setAutoplayQueue,
   ]);
   const lastCheckpointAtRef = useRef<number>(0);
   const audibleSecondsRef = useRef<number>(0);
@@ -707,7 +840,16 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
 
     const stored = await getAudioBlob(blobKey).catch(() => undefined);
     const latestPlayer = useMusicPlayerStore.getState();
-    const latestNext = latestPlayer.userQueue[0] || latestPlayer.contextQueue[0] || null;
+    const latestNext = getUpcomingQueueEntry({
+      currentEntry: latestPlayer.currentEntry,
+      userQueue: latestPlayer.userQueue,
+      contextQueue: latestPlayer.contextQueue,
+      autoplayQueue: latestPlayer.autoplayQueue,
+      sessionHistory: latestPlayer.sessionHistory,
+      repeat: latestPlayer.repeat,
+      sleepTimerMode: latestPlayer.sleepTimerMode,
+      autoplayEnabled: useMusicPreferencesStore.getState().autoplayEnabled,
+    });
     const latestRev = recId
       ? (useMusicStore.getState().offlineAudioRevisionByRecording[recId] ?? 0)
       : 0;
@@ -831,7 +973,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   }, []);
 
   // 1d. Revoke preloaded next offline blob when next queue entry, offline revision, or Safe Mode changes
-  const nextQueueEntry = userQueue[0] || contextQueue[0] || null;
+  const nextQueueEntry = upcomingEntryForPrefetch;
   const nextQueueEntryId = nextQueueEntry?.entry_id ?? null;
   const nextQueueRecId = nextQueueEntry?.recording_id ?? null;
   const nextQueueOfflineRev = nextQueueRecId
@@ -865,6 +1007,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       musicPrefetchCoordinator.reset();
       reconnectControllerRef.current?.cancel();
       isHandingOffRef.current = false;
+      isReconnectingReloadRef.current = false;
       handedOffEntryIdRef.current = null;
       playInFlightGenRef.current = null;
       pendingRecoverySeekRef.current = null;
@@ -1015,6 +1158,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     el.play()
       .then(() => {
         if (!isCurrent()) return;
+        isReconnectingReloadRef.current = false;
         if (playInFlightGenRef.current === generation) {
           playInFlightGenRef.current = null;
         }
@@ -1029,6 +1173,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       })
       .catch((err) => {
         if (!isCurrent() || playInFlightGenRef.current !== generation) return;
+        isReconnectingReloadRef.current = false;
         playInFlightGenRef.current = null;
         const latest = useMusicPlayerStore.getState();
         if (latest.status !== 'resolving' && latest.status !== 'playing' && latest.status !== 'buffering') return;
@@ -1099,6 +1244,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     cancelCrossfade();
     clearWaitTimers();
     getReconnectController().reset(generation);
+    isReconnectingReloadRef.current = false;
     refreshedForGenRef.current = -1;
     localBlobRecoveryGenRef.current = -1;
     clampedDurationRef.current = null;
@@ -1116,6 +1262,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         clearPreloadedNextOffline();
         clearAllDeckMedia();
         isHandingOffRef.current = false;
+        isReconnectingReloadRef.current = false;
         handedOffEntryIdRef.current = null;
         playInFlightGenRef.current = null;
         for (const el of [deckARef.current, deckBRef.current]) {
@@ -1689,14 +1836,17 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     if (savedTime > 1) {
       pendingRecoverySeekRef.current = { generation: snapGen, timeSec: savedTime };
     }
+    // Guard synthetic `pause` emitted by `el.src = ...` / `el.load()` so `onPause` cannot
+    // cancel reconnect or flip store status to `paused` mid-recovery.
+    isReconnectingReloadRef.current = true;
     deckMediaRef.current[activeDeckRef.current] = { gen: -1, src: null };
     playInFlightGenRef.current = null;
+    if (latest.status === 'playing' || latest.status === 'buffering' || latest.status === 'error') {
+      setStatus('resolving', null);
+    }
     setDeckSrc(activeDeckRef.current, refreshedUrl);
     activeEl.load();
     bindDeckMedia(activeDeckRef.current, refreshedUrl, snapGen);
-    if (latest.status === 'buffering' || latest.status === 'error') {
-      setStatus('resolving', null);
-    }
     claimAudioFocusForMusic();
     void ensureAudioGraphIfNeeded()?.resumeIfSuspended();
     applyVolumeAndMaster();
@@ -1711,7 +1861,16 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     const resolved = await resolveEntryAudioSource(nextEntry).catch(() => null);
     if (!resolved) return;
     const latestPlayer = useMusicPlayerStore.getState();
-    const latestNext = latestPlayer.userQueue[0] || latestPlayer.contextQueue[0] || null;
+    const latestNext = getUpcomingQueueEntry({
+      currentEntry: latestPlayer.currentEntry,
+      userQueue: latestPlayer.userQueue,
+      contextQueue: latestPlayer.contextQueue,
+      autoplayQueue: latestPlayer.autoplayQueue,
+      sessionHistory: latestPlayer.sessionHistory,
+      repeat: latestPlayer.repeat,
+      sleepTimerMode: latestPlayer.sleepTimerMode,
+      autoplayEnabled: useMusicPreferencesStore.getState().autoplayEnabled,
+    });
     const locked = selectIsMusicLockedForAudio(useContentSafetyStore.getState(), localOnlyRef.current);
     if (locked || latestPlayer.generation !== snapGen || latestNext?.entry_id !== nextEntry.entry_id) {
       if (resolved.isPlaybackCacheUrl) musicPlaybackCache.releaseUrl(resolved.url);
@@ -1971,7 +2130,16 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     const activeElForCheck = getDeckEl(deckId);
     const ps = useMusicPlayerStore.getState();
     if (!isDeckEventForActiveGeneration(deckId, activeElForCheck, ps.generation)) return;
-    const nextEntry = userQueue[0] || contextQueue[0] || null;
+    const nextEntry = getUpcomingQueueEntry({
+      currentEntry: ps.currentEntry,
+      userQueue: ps.userQueue,
+      contextQueue: ps.contextQueue,
+      autoplayQueue: ps.autoplayQueue,
+      sessionHistory: ps.sessionHistory,
+      repeat: ps.repeat,
+      sleepTimerMode: ps.sleepTimerMode,
+      autoplayEnabled: useMusicPreferencesStore.getState().autoplayEnabled,
+    });
     if (crossfadingEntryIdRef.current) {
       if (nextEntry && standbyStateRef.current?.entryId === crossfadingEntryIdRef.current) {
         cancelCrossfade();
@@ -2293,6 +2461,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           return;
         }
         isHandingOffRef.current = false;
+        isReconnectingReloadRef.current = false;
         if (playInFlightGenRef.current === ps.generation) {
           playInFlightGenRef.current = null;
         }
@@ -2329,13 +2498,16 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       onPause={(e) => {
         if (deckId !== activeDeckRef.current) return;
         if (crossfadingEntryIdRef.current) return;
-        if (e.currentTarget.ended || isHandingOffRef.current) return;
+        if (e.currentTarget.ended || isHandingOffRef.current || isReconnectingReloadRef.current) return;
         // WebKit can dispatch the previous resource's queued pause after
         // play() on the replacement has already cleared the paused flag.
         if (!e.currentTarget.paused || e.currentTarget.error) return;
         const ps = useMusicPlayerStore.getState();
         if (!isDeckEventForActiveGeneration(deckId, e.currentTarget, ps.generation)) return;
         if (earlyEndedGenRef.current === ps.generation) return;
+        // Ignore synthetic pause events fired by el.src/el.load() while a track is still resolving
+        // or while play() is already in flight for this generation.
+        if (ps.status === 'resolving' || playInFlightGenRef.current === ps.generation) return;
         clearWaitTimers();
         reconnectControllerRef.current?.cancel();
         const pos = e.currentTarget.currentTime || 0;
@@ -2415,7 +2587,16 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
 
         maybeTriggerProactivePrefetch(el);
 
-        const nextEntry = userQueue[0] || contextQueue[0] || null;
+        const nextEntry = getUpcomingQueueEntry({
+          currentEntry: ps.currentEntry,
+          userQueue: ps.userQueue,
+          contextQueue: ps.contextQueue,
+          autoplayQueue: ps.autoplayQueue,
+          sessionHistory: ps.sessionHistory,
+          repeat: ps.repeat,
+          sleepTimerMode: ps.sleepTimerMode,
+          autoplayEnabled: useMusicPreferencesStore.getState().autoplayEnabled,
+        });
         const remainingSec = dur > 0 ? Math.max(0, dur - cur) : Infinity;
 
         // Preload next offline track blob: URL in the final 15-20s (or immediately if dur <= 20s)
