@@ -10,7 +10,14 @@ import {
   pickAutoplaySeedEntry,
   shouldPopulateAutoplayQueue,
 } from '../src/services/musicAutoplay.ts';
-import { getUpcomingQueueEntry } from '../src/services/musicPlaybackCache.ts';
+import {
+  getUpcomingQueueEntry,
+  isAudioElementReadyForPrefetch,
+} from '../src/services/musicPlaybackCache.ts';
+import {
+  evaluateRecoveryOnResume,
+  isNearTrackEnd,
+} from '../src/services/musicPlaybackResilience.ts';
 
 function makeEntry(id: string, overrides: Partial<MusicQueueEntry> = {}): MusicQueueEntry {
   return {
@@ -337,6 +344,64 @@ async function runTests(): Promise<void> {
       entries.map((e) => e.recording_id),
       [recFallback.recording_id],
       'Must fall back to local library when radio endpoint fails',
+    );
+  }
+
+  // 6. EOF detection & resume guard (prevents iOS 1:35 / -0:00 buffering/reconnect death loop)
+  {
+    assert.equal(isNearTrackEnd(94.6, 95.0, 1.0), true);
+    assert.equal(isNearTrackEnd(95.0, 95.0, 1.0), true);
+    assert.equal(isNearTrackEnd(90.0, 95.0, 1.0), false);
+    assert.equal(isNearTrackEnd(3.8, 4.0, 1.0), true);
+    assert.equal(isNearTrackEnd(3.0, 4.0, 1.0), false);
+    assert.equal(isNearTrackEnd(NaN, 95.0, 1.0), false);
+    assert.equal(isNearTrackEnd(95.0, 0, 1.0), false);
+
+    assert.equal(
+      evaluateRecoveryOnResume({
+        hasEntry: true,
+        isRemoteStream: true,
+        isOfflineOrLocked: false,
+        isRemoteControlling: false,
+        status: 'buffering',
+        stalledSince: Date.now() - 5000,
+        reconnectExhausted: false,
+        audioPaused: false,
+        audioEnded: true,
+        trigger: 'visibility',
+      }),
+      'noop',
+      'Must never reconnect when audio element has already ended',
+    );
+  }
+
+  // 7. iOS Safari sliding-window early prefetch readiness (15s+ buffered ahead)
+  {
+    const makeRanges = (pairs: [number, number][]) => ({
+      length: pairs.length,
+      start: (i: number) => pairs[i][0],
+      end: (i: number) => pairs[i][1],
+    }) as unknown as TimeRanges;
+
+    assert.equal(
+      isAudioElementReadyForPrefetch({
+        readyState: 4,
+        duration: 180,
+        currentTime: 5,
+        buffered: makeRanges([[0, 25]]),
+      }),
+      true,
+      'Must allow prefetch once >=15s is buffered ahead on iOS sliding-window streams',
+    );
+    assert.equal(
+      isAudioElementReadyForPrefetch({
+        readyState: 4,
+        duration: 180,
+        currentTime: 5,
+        buffered: makeRanges([[0, 10]]),
+      }),
+      false,
+      'Must wait while active track has <15s buffered ahead',
     );
   }
 

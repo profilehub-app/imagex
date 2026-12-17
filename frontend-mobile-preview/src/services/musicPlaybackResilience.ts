@@ -169,6 +169,28 @@ export function appendCacheBustParam(
 
 export type RecoveryTriggerAction = 'noop' | 'retry_immediate' | 'retry_immediate_reset';
 
+/**
+ * Returns true when playback has effectively reached EOF (e.g. `1:35 / -0:00` on iOS Safari)
+ * so stall/waiting/reconnect handlers advance to the next track instead of reconnecting to EOF.
+ */
+export function isNearTrackEnd(
+  currentTimeSec: number | null | undefined,
+  durationSec: number | null | undefined,
+  thresholdSec = 1.0,
+): boolean {
+  if (
+    typeof currentTimeSec !== 'number' ||
+    typeof durationSec !== 'number' ||
+    !Number.isFinite(currentTimeSec) ||
+    !Number.isFinite(durationSec) ||
+    durationSec <= 0
+  ) {
+    return false;
+  }
+  const effectiveThreshold = durationSec <= 5 ? Math.min(0.25, thresholdSec) : thresholdSec;
+  return currentTimeSec >= Math.max(0, durationSec - effectiveThreshold);
+}
+
 export function evaluateRecoveryOnResume(input: {
   hasEntry: boolean;
   isRemoteStream: boolean;
@@ -185,7 +207,8 @@ export function evaluateRecoveryOnResume(input: {
     !input.hasEntry ||
     !input.isRemoteStream ||
     input.isOfflineOrLocked ||
-    input.isRemoteControlling
+    input.isRemoteControlling ||
+    input.audioEnded
   ) {
     return 'noop';
   }

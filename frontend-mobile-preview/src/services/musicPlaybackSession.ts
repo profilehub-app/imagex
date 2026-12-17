@@ -11,6 +11,7 @@
  *   the time-skip buttons on the lockscreen instead of hiding them.
  */
 
+import { useEffect } from 'react';
 import {
   useMediaSession,
   type UseMediaSessionOptions,
@@ -81,4 +82,30 @@ export function buildMusicMediaSessionOptions(input: MusicMediaSessionInput): Us
 export function useMusicMediaSession(input: MusicMediaSessionInput): void {
   const opts = buildMusicMediaSessionOptions(input);
   useMediaSession(opts);
+
+  // iOS Lock Screen prioritizes `seekbackward` / `seekforward` (±10s) over `previoustrack` /
+  // `nexttrack` whenever both are registered. Because the shared `useMediaSession` hook
+  // auto-registers ±10s whenever `onSeekTo` is passed, explicitly clear them for music tracks
+  // (`kind === 'song'`) without touching `components/video-player/engine/useMediaSession.ts`.
+  const isMusicActive = Boolean(
+    input.active && input.entry && input.entry.kind !== 'episode' && input.entry.kind !== 'chapter',
+  );
+  const entryId = input.entry?.entry_id ?? null;
+
+  useEffect(() => {
+    if (!isMusicActive) return;
+    if (typeof navigator === 'undefined') return;
+    const ms = (navigator as unknown as { mediaSession?: MediaSession }).mediaSession;
+    if (!ms || typeof ms.setActionHandler !== 'function') return;
+    try {
+      ms.setActionHandler('seekbackward', null);
+    } catch {
+      // Unsupported action in current runtime
+    }
+    try {
+      ms.setActionHandler('seekforward', null);
+    } catch {
+      // Unsupported action in current runtime
+    }
+  }, [isMusicActive, entryId, input.isPlaying]);
 }

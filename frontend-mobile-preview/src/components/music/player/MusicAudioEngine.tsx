@@ -47,6 +47,7 @@ import {
   createBoundedReconnectController,
   evaluateRecoveryOnResume,
   getCachedPreResolvedAccess,
+  isNearTrackEnd,
   preResolveQueueEntry,
   silentRefreshRemoteStream,
   type BoundedReconnectController,
@@ -55,7 +56,7 @@ import {
 import {
   getPlaybackCacheKey,
   getUpcomingQueueEntry,
-  isAudioElementFullyLoaded,
+  isAudioElementReadyForPrefetch,
   musicPlaybackCache,
   musicPrefetchCoordinator,
 } from '../../../services/musicPlaybackCache';
@@ -292,6 +293,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   const preloadingNextEntryIdRef = useRef<string | null>(null);
   const isHandingOffRef = useRef<boolean>(false);
   const isReconnectingReloadRef = useRef<boolean>(false);
+  const eofGraceTimerRef = useRef<number | null>(null);
   const handedOffEntryIdRef = useRef<string | null>(null);
   const playInFlightGenRef = useRef<number | null>(null);
   const pendingRecoverySeekRef = useRef<{ generation: number; timeSec: number } | null>(null);
@@ -705,7 +707,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       ps.playbackSource === 'offline_blob' ||
       Boolean(activeCacheUrlRef.current);
 
-    if (!isAudioElementFullyLoaded(el, { isLocalOrCached, fallbackDurationSec: ps.durationSec })) {
+    if (!isAudioElementReadyForPrefetch(el, { isLocalOrCached, fallbackDurationSec: ps.durationSec })) {
       return;
     }
 
@@ -896,13 +898,27 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     const triggerResumeRecovery = (trigger: 'visibility' | 'online') => {
       const ps = useMusicPlayerStore.getState();
       const activeEl = getActiveEl();
+      const locked = selectIsMusicLockedForAudio(useContentSafetyStore.getState(), localOnlyRef.current);
+      if (
+        activeEl &&
+        ps.currentEntry &&
+        !locked &&
+        ps.connectMode !== 'remote_controlling' &&
+        (ps.status === 'playing' || ps.status === 'buffering' || ps.status === 'resolving' || ps.status === 'error')
+      ) {
+        const dur = getEffectiveTrackDurationSec(activeEl, ps);
+        if (activeEl.ended || isNearTrackEnd(activeEl.currentTime, dur, 1.0)) {
+          completeTrackAtEof(activeDeckRef.current, ps.generation);
+          return;
+        }
+      }
       const action = evaluateRecoveryOnResume({
         hasEntry: Boolean(ps.currentEntry),
         isRemoteStream: ps.playbackSource !== 'offline_blob' && !activeCacheUrlRef.current,
         isOfflineOrLocked:
           localOnlyRef.current ||
           useMusicPreferencesStore.getState().offlineModeManual ||
-          selectIsMusicLockedForAudio(useContentSafetyStore.getState(), localOnlyRef.current),
+          locked,
         isRemoteControlling: ps.connectMode === 'remote_controlling',
         status: ps.status,
         stalledSince: ps.stalledSince,
@@ -969,6 +985,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       releaseActiveCacheUrl();
       if (bufferingTimerRef.current !== null) window.clearTimeout(bufferingTimerRef.current);
       if (stallTimerRef.current !== null) window.clearTimeout(stallTimerRef.current);
+      if (eofGraceTimerRef.current !== null) window.clearTimeout(eofGraceTimerRef.current);
     };
   }, []);
 
@@ -1027,6 +1044,10 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       if (stallTimerRef.current !== null) {
         window.clearTimeout(stallTimerRef.current);
         stallTimerRef.current = null;
+      }
+      if (eofGraceTimerRef.current !== null) {
+        window.clearTimeout(eofGraceTimerRef.current);
+        eofGraceTimerRef.current = null;
       }
       if (activeObjectUrlRef.current) {
         URL.revokeObjectURL(activeObjectUrlRef.current);
@@ -1722,6 +1743,20 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     },
   });
 
+  const getEffectiveTrackDurationSec = (
+    el: HTMLAudioElement | null,
+    ps: ReturnType<typeof useMusicPlayerStore.getState>,
+  ): number => {
+    const clamped = clampedDurationRef.current?.gen === ps.generation ? clampedDurationRef.current : null;
+    if (clamped && clamped.durationSec > 0) return clamped.durationSec;
+    if (el && Number.isFinite(el.duration) && el.duration > 0) return el.duration;
+    if (ps.durationSec && ps.durationSec > 0) return ps.durationSec;
+    if (ps.currentEntry?.duration_ms && ps.currentEntry.duration_ms > 0) {
+      return ps.currentEntry.duration_ms / 1000;
+    }
+    return 0;
+  };
+
   const clearWaitTimers = (preserveStalledBanner = false) => {
     if (bufferingTimerRef.current !== null) {
       window.clearTimeout(bufferingTimerRef.current);
@@ -1731,9 +1766,63 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       window.clearTimeout(stallTimerRef.current);
       stallTimerRef.current = null;
     }
+    if (eofGraceTimerRef.current !== null) {
+      window.clearTimeout(eofGraceTimerRef.current);
+      eofGraceTimerRef.current = null;
+    }
     if (!preserveStalledBanner) {
       setStalledSince(null);
     }
+  };
+
+  const completeTrackAtEof = (deckId: DeckId, expectedGen: number) => {
+    const ps = useMusicPlayerStore.getState();
+    const el = getDeckEl(deckId);
+    if (!el || ps.generation !== expectedGen || earlyEndedGenRef.current === expectedGen) return;
+    if (ps.status === 'paused' || ps.status === 'idle' || ps.status === 'ended') return;
+    clearWaitTimers();
+    reconnectControllerRef.current?.cancel();
+    if (ps.repeat === 'one' && ps.sleepTimerMode !== 'end_of_item') {
+      audibleSecondsRef.current = 0;
+      lastTimeTickRef.current = 0;
+      completedEntryRef.current = null;
+      try {
+        el.currentTime = 0;
+        publishPlaybackTime(0);
+      } catch {
+        // Ignore seek error
+      }
+      startDeckPlayback(el, expectedGen);
+      return;
+    }
+    earlyEndedGenRef.current = expectedGen;
+    if (!el.paused) {
+      el.pause();
+    }
+    handleDeckEnded(deckId);
+  };
+
+  const scheduleEofCompletion = (deckId: DeckId, expectedGen: number, delayMs = 350) => {
+    if (eofGraceTimerRef.current !== null || earlyEndedGenRef.current === expectedGen) return;
+    eofGraceTimerRef.current = window.setTimeout(() => {
+      eofGraceTimerRef.current = null;
+      const latest = useMusicPlayerStore.getState();
+      const el = getDeckEl(deckId);
+      if (
+        !el ||
+        latest.generation !== expectedGen ||
+        earlyEndedGenRef.current === expectedGen ||
+        latest.status === 'paused' ||
+        latest.status === 'idle' ||
+        latest.status === 'ended'
+      ) {
+        return;
+      }
+      const dur = getEffectiveTrackDurationSec(el, latest);
+      if (el.ended || isNearTrackEnd(el.currentTime, dur, 1.0)) {
+        completeTrackAtEof(deckId, expectedGen);
+      }
+    }, delayMs);
   };
 
   const armStallWatchdog = (waitGen: number, timeoutMs = STALL_WATCHDOG_MS) => {
@@ -1749,6 +1838,15 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         loadedDeckGenRef.current !== waitGen ||
         (latest.status !== 'resolving' && latest.status !== 'playing' && latest.status !== 'buffering')
       ) {
+        return;
+      }
+      const activeId = activeDeckRef.current;
+      const activeEl = getDeckEl(activeId);
+      const dur = getEffectiveTrackDurationSec(activeEl, latest);
+      // If the playhead is already at EOF (both remote streams and cached/offline blobs),
+      // advance cleanly instead of hanging in 'buffering' or reconnecting to EOF.
+      if (activeEl && (activeEl.ended || isNearTrackEnd(activeEl.currentTime, dur, 1.25))) {
+        completeTrackAtEof(activeId, waitGen);
         return;
       }
       if (
@@ -1791,7 +1889,15 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       return true;
     }
 
-    const savedTime = Number.isFinite(el.currentTime) && el.currentTime > 1 ? el.currentTime : 0;
+    const effectiveDur = getEffectiveTrackDurationSec(el, ps);
+    if (el.ended || isNearTrackEnd(el.currentTime, effectiveDur, 1.25)) {
+      completeTrackAtEof(activeId, snapGen);
+      return true;
+    }
+
+    const rawSavedTime = Number.isFinite(el.currentTime) && el.currentTime > 1 ? el.currentTime : 0;
+    const savedTime =
+      effectiveDur > 2 ? Math.min(rawSavedTime, Math.max(0, effectiveDur - 1.5)) : rawSavedTime;
 
     let freshPath: string | null = null;
     if (entry.catalogOccurrence) {
@@ -2490,6 +2596,11 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         const ps = useMusicPlayerStore.getState();
         if (!isDeckEventForActiveGeneration(deckId, el, ps.generation)) return;
         if (ps.status !== 'resolving' && ps.status !== 'playing' && ps.status !== 'buffering') return;
+        const dur = getEffectiveTrackDurationSec(el, ps);
+        if (el.ended || isNearTrackEnd(el.currentTime, dur, 1.0)) {
+          scheduleEofCompletion(deckId, ps.generation, 350);
+          return;
+        }
         if (ps.playbackSource === 'offline_blob' || activeCacheUrlRef.current) return;
         if (stallTimerRef.current === null) {
           armStallWatchdog(ps.generation, Math.min(STALL_WATCHDOG_MS, 5_000));
@@ -2521,12 +2632,24 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       onWaiting={() => {
         if (deckId !== activeDeckRef.current) return;
         const el = getDeckEl(deckId);
-        const waitGen = useMusicPlayerStore.getState().generation;
+        const ps = useMusicPlayerStore.getState();
+        const waitGen = ps.generation;
         if (!isDeckEventForActiveGeneration(deckId, el, waitGen)) return;
+        const dur = getEffectiveTrackDurationSec(el, ps);
+        if (el && (el.ended || isNearTrackEnd(el.currentTime, dur, 1.0))) {
+          scheduleEofCompletion(deckId, waitGen, 350);
+          return;
+        }
         if (bufferingTimerRef.current === null) {
           bufferingTimerRef.current = window.setTimeout(() => {
             bufferingTimerRef.current = null;
             const latest = useMusicPlayerStore.getState();
+            const latestEl = getDeckEl(deckId);
+            const latestDur = getEffectiveTrackDurationSec(latestEl, latest);
+            if (latestEl && (latestEl.ended || isNearTrackEnd(latestEl.currentTime, latestDur, 1.0))) {
+              completeTrackAtEof(deckId, waitGen);
+              return;
+            }
             if (latest.generation === waitGen && loadedDeckGenRef.current === waitGen && latest.status === 'playing') {
               setStatus('buffering', null);
             }
@@ -2551,6 +2674,11 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           : (Number.isFinite(el.duration) && el.duration > 0 ? el.duration : (durationSec || 0));
         publishPlaybackTime(clamped ? Math.min(cur, clamped.durationSec) : cur);
 
+        if (el.ended && earlyEndedGenRef.current !== ps.generation) {
+          completeTrackAtEof(deckId, ps.generation);
+          return;
+        }
+
         // Safety net for iOS WebKit 2x duration bug: if real audio has ended while el.duration is still 2x,
         // advance cleanly right away instead of playing trailing silence.
         if (
@@ -2559,22 +2687,20 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           cur >= clamped.durationSec - 0.15 &&
           earlyEndedGenRef.current !== ps.generation
         ) {
-          if (repeat === 'one' && sleepTimerMode !== 'end_of_item') {
-            audibleSecondsRef.current = 0;
-            lastTimeTickRef.current = 0;
-            completedEntryRef.current = null;
-            try {
-              el.currentTime = 0;
-              publishPlaybackTime(0);
-            } catch {
-              // Ignore seek error
-            }
-            return;
-          }
-          earlyEndedGenRef.current = ps.generation;
-          el.pause();
-          handleDeckEnded(deckId);
+          completeTrackAtEof(deckId, ps.generation);
           return;
+        }
+
+        // General iOS Safari / AVFoundation EOF stall guard: if playhead reaches -0:00 without
+        // WebKit firing `ended`, give native `ended` 500ms then advance cleanly.
+        if (
+          !clamped &&
+          !el.paused &&
+          dur > 5 &&
+          cur >= dur - 0.15 &&
+          earlyEndedGenRef.current !== ps.generation
+        ) {
+          scheduleEofCompletion(deckId, ps.generation, 500);
         }
 
         const dt = cur - lastTimeTickRef.current;

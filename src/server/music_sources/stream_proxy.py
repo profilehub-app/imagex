@@ -99,11 +99,15 @@ def _select_best_audio_format(formats: list[dict], prefer_aac: bool = False) -> 
     if not audio_only:
         return None
 
-    def rank(fmt: dict) -> tuple[int, float]:
+    def rank(fmt: dict) -> tuple[int, float, int, str]:
         codec = _normalize_codec(fmt.get("acodec")) or ""
         pref = 1 if (prefer_aac and codec == "aac") else (1 if (not prefer_aac and codec in {"aac", "opus"}) else 0)
         abr = float(fmt.get("abr") or fmt.get("tbr") or 0.0)
-        return (pref, abr)
+        # Deterministic tie-breakers so repeated extractions pick the exact same itag/filesize
+        # instead of oscillating between AAC variants (e.g. 140 vs 140-drc) mid-playback.
+        size = int(fmt.get("filesize") or fmt.get("filesize_approx") or 0)
+        fmt_id = str(fmt.get("format_id") or "")
+        return (pref, abr, size, fmt_id)
 
     return max(audio_only, key=rank)
 
@@ -384,11 +388,13 @@ async def open_proxied_audio_stream(
         resolved = await resolver(resolved)
         safe_url = validate_stream_url(resolved.url)
         req_headers = dict(resolved.headers)
+        # Force identity encoding so upstream Content-Length always matches streamed byte count.
+        req_headers["Accept-Encoding"] = "identity"
         if range_header:
             req_headers["Range"] = range_header
 
         client = client_factory() if client_factory else httpx.AsyncClient(
-            timeout=httpx.Timeout(connect=8.0, read=25.0, write=8.0, pool=8.0),
+            timeout=httpx.Timeout(connect=8.0, read=60.0, write=8.0, pool=8.0),
             follow_redirects=False,
             trust_env=False,
         )
@@ -409,6 +415,21 @@ async def open_proxied_audio_stream(
             await client.aclose()
             last_error = "stream_url_expired"
             continue
+
+        # Pass through HTTP 416 (Range Not Satisfiable) with Content-Range so iOS Safari / AVFoundation
+        # boundary probes at EOF reach clean completion instead of receiving a synthetic 502 error.
+        if response.status_code == 416:
+            out_416: dict[str, str] = {
+                "Accept-Ranges": response.headers.get("accept-ranges", "bytes"),
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+                "X-ImageX-Processing-Mode": "stream_only",
+            }
+            if cr := response.headers.get("content-range"):
+                out_416["Content-Range"] = cr
+            await response.aclose()
+            await client.aclose()
+            return 416, out_416, None, resolved
 
         if response.status_code not in (200, 206):
             await response.aclose()

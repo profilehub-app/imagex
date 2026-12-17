@@ -300,7 +300,9 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     if (typeof document === 'undefined') return;
     const root = document.documentElement;
     const hasMobileNav = viewport.isCompactWidth && !viewport.isShortLandscape && !viewport.keyboardOpen;
-    const navHeight = hasMobileNav ? 'calc(56px + max(8px, env(safe-area-inset-bottom, 0px)))' : '0px';
+    const navHeight = hasMobileNav
+      ? 'calc(46px + max(6px, calc(env(safe-area-inset-bottom, 0px) - 10px)))'
+      : '0px';
     root.style.setProperty('--music-nav-height', navHeight);
     root.style.setProperty(
       '--music-bottom-offset',

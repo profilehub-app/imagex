@@ -127,6 +127,37 @@ export function isAudioElementFullyLoaded(
   return maxBufferedEnd >= dur - 1.5 || maxBufferedEnd / dur >= 0.98;
 }
 
+/**
+ * Determines whether it is safe to proactively prefetch the next track without starving
+ * the active track's startup bandwidth. On iOS Safari, CoreMedia streams Range-206 in a
+ * sliding window rather than eagerly buffering 98% upfront — waiting for 98% delays
+ * prefetch until the phone is already locked. Starting once >= 15s is buffered ahead
+ * (with readyState >= 4) ensures the next track is already cached in RAM for synchronous
+ * lock-screen handoff on `ended`.
+ */
+export function isAudioElementReadyForPrefetch(
+  el: Pick<HTMLAudioElement, 'readyState' | 'duration' | 'buffered' | 'currentTime'> | null | undefined,
+  opts: { isLocalOrCached?: boolean; fallbackDurationSec?: number | null; aheadLeadSec?: number } = {},
+): boolean {
+  if (isAudioElementFullyLoaded(el, opts)) return true;
+  if (!el || el.readyState < 4) return false;
+  if (!el.buffered || el.buffered.length === 0) return false;
+  const cur = Number.isFinite(el.currentTime) ? el.currentTime : 0;
+  const lead = opts.aheadLeadSec ?? 15;
+  for (let i = 0; i < el.buffered.length; i += 1) {
+    try {
+      const start = el.buffered.start(i);
+      const end = el.buffered.end(i);
+      if (Number.isFinite(start) && Number.isFinite(end) && start <= cur + 1 && end - cur >= lead) {
+        return true;
+      }
+    } catch {
+      // Ignore out-of-range TimeRanges errors
+    }
+  }
+  return false;
+}
+
 export class MusicPlaybackCache {
   private readonly maxEntries: number;
   private readonly maxTotalBytes: number;

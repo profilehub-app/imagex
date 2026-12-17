@@ -1111,7 +1111,10 @@ def create_music_router(
                     else:
                         stream = await run_in_threadpool(resolve_public_youtube_audio_stream, item_id, prefer_aac=True)
                 guard(request)
-                stream_cache[key] = (time.monotonic() + 90, checked(stream), None)
+                # YouTube googlevideo URLs remain valid for hours, and open_proxied_audio_stream
+                # already refreshes on 403/410. Keeping the cache TTL at 30 minutes prevents
+                # mid-song re-extraction on tracks longer than 90s (which breaks AVFoundation EOF).
+                stream_cache[key] = (time.monotonic() + 1800, checked(stream), None)
                 while len(stream_cache) > 64:
                     stream_cache.popitem(last=False)
                 return stream
