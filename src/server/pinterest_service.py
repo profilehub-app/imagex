@@ -93,7 +93,7 @@ _RESERVED_ROOT_SEGMENTS = frozenset({
     "pin", "pins", "search", "ideas", "today", "explore", "login", "logout",
     "signup", "settings", "business", "resource", "about", "categories",
     "topics", "videos", "watch", "shop", "shopping", "news_hub", "password",
-    "oauth", "convert", "_",
+    "oauth", "convert", "url_shortener", "_",
 })
 _PROFILE_TAB_SEGMENTS = frozenset({
     "_saved", "_created", "_tools", "_pins", "_gifs",

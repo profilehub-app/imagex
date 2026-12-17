@@ -382,7 +382,7 @@ export const TimelineNavigationRail: React.FC<TimelineNavigationRailProps> = ({
                       e.stopPropagation();
                       onEnterPortalMode(src.id);
                     }}
-                    className="tl-tier1 absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[var(--tl-border)] bg-[var(--tl-surface-elevated)] text-[var(--tl-text-secondary)] opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto hover:border-[var(--tl-accent-border)] hover:text-[var(--tl-accent-text-strong)] cursor-pointer transition-opacity"
+                    className="absolute right-1.5 inset-y-0 my-auto inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[var(--tl-border)] bg-[var(--tl-surface-elevated)] text-[var(--tl-text-secondary)] opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto hover:border-[var(--tl-accent-border)] hover:text-[var(--tl-accent-text-strong)] cursor-pointer transition-opacity"
                   >
                     <ArrowUpRight size={13} aria-hidden="true" />
                   </button>

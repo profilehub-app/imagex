@@ -1565,7 +1565,34 @@ async def read_recent_profile(url, expected_name=None, known_video_urls=(), know
 
 
 async def _read_timeline_recent(request: RecentProfileRequest, *, on_profile=None):
+    from pathlib import Path as _PinRecentPath
     from .integrated_sources_service import discover_saved_favorite_source
+    from .pinterest_service import (
+        is_pinterest_url as _is_pin_recent_url,
+        async_extract_profile as _async_extract_pin_recent,
+        get_pinterest_session_manager as _get_pin_recent_mgr,
+    )
+    from .profile_hub_manifest import assemble_pinterest_profile as _assemble_pin_recent
+
+    if _is_pin_recent_url(request.url):
+        data_dir = _PinRecentPath(__file__).resolve().parent.parent.parent / "data"
+        session_mgr = _get_pin_recent_mgr(data_dir)
+        prof_payload = await _async_extract_pin_recent(
+            request.url,
+            max_pins=40,
+            max_boards=20,
+            session_mgr=session_mgr,
+        )
+        manifest = _assemble_pin_recent(
+            request.url,
+            prof_payload,
+            discovery_errors=["pinterest_login_required"] if prof_payload.get("auth_required") else [],
+            discovery_pending=False,
+        )
+        manifest["source_checked_at"] = datetime.now(timezone.utc).isoformat()
+        if on_profile is not None:
+            await on_profile(manifest)
+        return manifest
 
     async def read():
         return await read_recent_profile(

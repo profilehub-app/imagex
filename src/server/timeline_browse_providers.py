@@ -183,11 +183,11 @@ class PinterestBrowseProvider:
             default_category="popular",
             categories=("popular", "recent", "photos", "videos", "gifs"),
             subfilters=(
-                {"id": "all", "label": "Todos"},
-                {"id": "design", "label": "Design & UI"},
-                {"id": "motion", "label": "Motion & 3D"},
-                {"id": "art", "label": "Arte"},
-                {"id": "photography", "label": "Fotografia"},
+                {"id": "all", "label_key": "pinterestAll", "fallback_label": "Todos", "group": "topic"},
+                {"id": "design", "label_key": "pinterestDesign", "fallback_label": "Design & UI", "group": "topic"},
+                {"id": "motion", "label_key": "pinterestMotion", "fallback_label": "Motion & 3D", "group": "topic"},
+                {"id": "art", "label_key": "pinterestArt", "fallback_label": "Arte", "group": "topic"},
+                {"id": "photography", "label_key": "pinterestPhoto", "fallback_label": "Fotografia", "group": "topic"},
             ),
             supports_quick_url_open=True,
             icon_kind="pinterest",
@@ -203,7 +203,7 @@ class PinterestBrowseProvider:
         client: httpx.AsyncClient,
         category: str,
         *,
-        subfilter: str = "",
+        subfilter: str | None = None,
         cursor: str | None = None,
         limit: int = 36,
     ) -> BrowsePageResult:
@@ -227,12 +227,14 @@ class PinterestBrowseProvider:
             )
         except PinterestAuthRequiredError:
             return BrowsePageResult(
-                source="pinterest",
+                source_id="pinterest",
                 category=category or "popular",
+                subfilter=subfilter,
                 items=[],
                 next_cursor=None,
                 has_more=False,
                 resolved_origin="https://www.pinterest.com",
+                error="pinterest_auth_required",
             )
 
         mapped_items: list[dict[str, Any]] = []
@@ -271,8 +273,9 @@ class PinterestBrowseProvider:
             })
 
         return BrowsePageResult(
-            source="pinterest",
+            source_id="pinterest",
             category=category or "popular",
+            subfilter=subfilter,
             items=mapped_items,
             next_cursor=res.get("next_bookmark"),
             has_more=bool(res.get("has_more")),

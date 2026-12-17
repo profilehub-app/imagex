@@ -1268,6 +1268,25 @@ async def get_catalog_directory(
     page_url: str = Query(default="", alias="pageUrl", max_length=2048),
 ):
     """Fetch standardized category, artist, channel, or tag directories for a catalog or video portal connector."""
+    if source.strip().lower() == "pinterest":
+        from .integrated_sources_service import get_builtin_source
+        pin_origin = str((get_builtin_source("pinterest") or {}).get("originUrl") or "").rstrip("/")
+        specs = [
+            ("pin-cat-design", "Design & UI", "ui+ux+design"),
+            ("pin-cat-motion", "Motion & 3D", "3d+motion+design"),
+            ("pin-cat-videos", "Vídeos", "motion+video+animation"),
+            ("pin-cat-gifs", "GIFs Animados", "gif+loop+animation"),
+            ("pin-cat-art", "Arte Digital", "digital+art+illustration"),
+            ("pin-cat-photo", "Fotografia", "photography+aesthetic"),
+            ("pin-cat-arch", "Arquitetura", "architecture+interior"),
+            ("pin-cat-fashion", "Moda & Estilo", "fashion+editorial"),
+        ]
+        pinterest_cats = [
+            {"id": cid, "name": cname, "url": f"{pin_origin}/search/pins/?q={q}", "count": None, "kind": kind}
+            for cid, cname, q in specs
+        ]
+        return {"source": "pinterest", "kind": kind, "page": 1, "items": pinterest_cats, "has_more": False}
+
     conn = get_connector_descriptor(source)
     if not isinstance(conn, (CatalogDescriptor, VideoPortalDescriptor)):
         raise HTTPException(status_code=404, detail="Directory unavailable")
