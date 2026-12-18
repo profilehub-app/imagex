@@ -97,9 +97,9 @@ export const SafeModeToggleView: React.FC<SafeModeToggleViewProps> = ({
           )}
           <span className={iconMotionClass}>
             {enabled ? (
-              <ShieldCheck className={`w-4 h-4 ${iconColor}`} aria-hidden="true" />
+              <ShieldCheck className={`w-5 h-5 ${iconColor}`} aria-hidden="true" />
             ) : (
-              <Shield className={`w-4 h-4 ${iconColor}`} aria-hidden="true" />
+              <Shield className={`w-5 h-5 ${iconColor}`} aria-hidden="true" />
             )}
           </span>
         </span>

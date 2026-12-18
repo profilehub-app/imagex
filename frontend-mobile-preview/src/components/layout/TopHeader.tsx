@@ -63,18 +63,18 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onOpenMobileMenu }) => {
   }, []);
 
   return (
-    <header className="h-[calc(2.75rem+var(--safe-top-compact,env(safe-area-inset-top,0px)))] md:h-[calc(3.5rem+env(safe-area-inset-top,0px))] pt-[var(--safe-top-compact,env(safe-area-inset-top,0px))] md:pt-[env(safe-area-inset-top,0px)] border-b border-border glass-panel pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))] flex items-center justify-between gap-3 select-none relative z-20 max-w-full">
+    <header className="min-h-[calc(54px+var(--safe-top-compact,env(safe-area-inset-top,0px)))] md:h-[calc(3.5rem+env(safe-area-inset-top,0px))] md:min-h-0 pt-[calc(6px+var(--safe-top-compact,env(safe-area-inset-top,0px)))] pb-2 md:pt-[env(safe-area-inset-top,0px)] md:pb-0 border-b border-border glass-panel pl-[max(14px,env(safe-area-inset-left,0px))] pr-[max(14px,env(safe-area-inset-right,0px))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))] flex items-center justify-between gap-2 sm:gap-3 select-none relative z-20 max-w-full">
       {/* Left: Mobile Menu & Active Folder Breadcrumb */}
       <div className="flex items-center gap-2 shrink-0">
         {onOpenMobileMenu && (
           <button
             onClick={onOpenMobileMenu}
-            className="md:hidden relative p-2 rounded-xl bg-surface-elevated border border-border text-slate-300 hover:text-slate-100 shrink-0 active:scale-95 transition-transform"
+            className="md:hidden relative w-10 h-10 rounded-full bg-surface-elevated border border-border text-slate-300 hover:text-slate-100 shrink-0 active:scale-95 transition-transform inline-flex items-center justify-center"
             title={t.navigationMenu || (isEn ? 'Navigation Menu' : 'Menu de Navegação')}
             aria-label={`${t.openMenu || (isEn ? 'Open Menu' : 'Abrir Menu')}${updateAttention ? `: ${translations[settings.language].updater.modalTitle}` : ''}`}
           >
-            <Menu size={18} />
-            {updateAttention && <span aria-hidden="true" className="absolute top-1 right-1 w-2 h-2 rounded-full bg-amber-400 ring-2 ring-slate-900" />}
+            <Menu size={20} />
+            {updateAttention && <span aria-hidden="true" className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-400 ring-2 ring-slate-900" />}
           </button>
         )}
 
@@ -126,10 +126,10 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onOpenMobileMenu }) => {
       <div className="flex-1 min-w-0 max-w-2xl">
         <button
           onClick={() => setCommandPaletteOpen(true)}
-          className="w-full flex items-center justify-between px-3.5 py-2 rounded-xl bg-surface-elevated/80 border border-border text-slate-400 hover:text-slate-200 hover:border-slate-700 text-xs transition-all shadow-inner truncate group"
+          className="w-full h-10 flex items-center justify-between px-3 sm:px-3.5 rounded-full sm:rounded-xl bg-surface-elevated/80 border border-border text-slate-400 hover:text-slate-200 hover:border-slate-700 text-xs transition-all shadow-inner truncate group"
         >
           <div className="flex items-center gap-2 min-w-0 truncate">
-            <Search size={14} className="text-slate-400 group-hover:text-brand-400 transition-colors shrink-0" />
+            <Search size={17} className="text-slate-400 group-hover:text-brand-400 transition-colors shrink-0" />
             <span className="truncate text-xs">{t.searchPlaceholder}</span>
           </div>
           <kbd className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface border border-border text-[10px] font-mono text-slate-400 shrink-0">
@@ -139,12 +139,17 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onOpenMobileMenu }) => {
       </div>
 
       {/* Right: Safe Mode + Language switch + Fullscreen Toggle + AI Chat & Notification Bell */}
-      <div className="flex items-center gap-2 shrink-0">
-        <SafeModeToggleButton variant="header" />
-        {/* Toggle Window Fullscreen / Restore Button */}
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <span className="sm:hidden">
+          <SafeModeToggleButton variant="mobile" className="!w-10 !h-10 !min-w-0 !min-h-0 shrink-0" />
+        </span>
+        <span className="hidden sm:inline-flex">
+          <SafeModeToggleButton variant="header" />
+        </span>
+        {/* Toggle Window Fullscreen / Restore Button (hidden on mobile phones where PWA is already fullscreen) */}
         <button
           onClick={() => isDesktopApp() ? toggleDesktopFullscreen() : toggleAppFullscreen(isFullscreen, setIsFullscreen)}
-          className="px-2.5 py-1.5 rounded-xl bg-surface-elevated border border-border text-slate-300 hover:text-slate-100 hover:border-brand-500/40 transition-all flex items-center gap-1.5 active:scale-95 shadow-sm cursor-pointer"
+          className="hidden sm:flex h-10 px-2.5 rounded-xl bg-surface-elevated border border-border text-slate-300 hover:text-slate-100 hover:border-brand-500/40 transition-all items-center gap-1.5 active:scale-95 shadow-sm cursor-pointer"
           title={
             isFullscreen
               ? (isEn ? "Exit Fullscreen (Esc / F11)" : "Sair da Tela Cheia (Esc / F11)")
@@ -153,9 +158,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onOpenMobileMenu }) => {
           aria-label={isEn ? "Toggle Fullscreen" : "Alternar Tela Cheia"}
         >
           {isFullscreen ? (
-            <Minimize2 size={14} className="text-amber-400" />
+            <Minimize2 size={15} className="text-amber-400" />
           ) : (
-            <Maximize2 size={14} className="text-brand-400" />
+            <Maximize2 size={15} className="text-brand-400" />
           )}
           <span className="hidden xl:inline text-[11px] font-semibold text-slate-300">
             {isFullscreen
@@ -166,32 +171,32 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onOpenMobileMenu }) => {
         {/* Language Toggle Button */}
         <button
           onClick={() => updateSettings({ language: settings.language === 'en-US' ? 'pt-BR' : 'en-US' })}
-          className="px-2.5 py-1.5 rounded-xl bg-surface-elevated border border-border text-xs font-mono font-bold text-slate-300 hover:text-slate-100 hover:border-brand-500/40 transition-all flex items-center gap-1.5 active:scale-95 shadow-sm"
+          className="h-10 px-2.5 rounded-full sm:rounded-xl bg-surface-elevated border border-border text-xs font-mono font-bold text-slate-300 hover:text-slate-100 hover:border-brand-500/40 transition-all flex items-center gap-1.5 active:scale-95 shadow-sm"
           title={settings.language === 'en-US' ? t.switchToPt : t.switchToEn}
           aria-label={t.languageToggle}
         >
-          <Languages size={14} className="text-brand-400" />
+          <Languages size={16} className="text-brand-400" />
           <span className="uppercase text-[11px] font-bold">{settings.language === 'en-US' ? 'EN' : 'PT'}</span>
         </button>
 
         {/* AI Co-Pilot Chat Drawer Trigger */}
         <button
           onClick={() => setAiChatOpen(true)}
-          className="p-2 sm:px-3 sm:py-2 rounded-xl bg-surface-elevated border border-border text-slate-300 hover:text-slate-100 hover:border-brand-500/40 relative transition-all shrink-0 active:scale-95 flex items-center gap-1.5 group"
+          className="w-10 h-10 sm:w-auto sm:px-3 rounded-full sm:rounded-xl bg-surface-elevated border border-border text-slate-300 hover:text-slate-100 hover:border-brand-500/40 relative transition-all shrink-0 active:scale-95 flex items-center justify-center gap-1.5 group"
           title={t.openAiChat || 'Abrir AI Chat Co-Pilot'}
           aria-label={t.openAiChat || 'Abrir AI Chat Co-Pilot'}
         >
-          <Bot size={16} className="text-brand-400 group-hover:scale-110 transition-transform" />
+          <Bot size={19} className="text-brand-400 group-hover:scale-110 transition-transform" />
           <span className="hidden md:inline text-xs font-semibold text-slate-200">AI Chat</span>
         </button>
 
         <NotificationBellButton
           onClick={() => setNotificationDrawerOpen(true)}
           unreadCount={unreadCount}
-          className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-surface-elevated border border-border text-slate-400 hover:text-slate-200 hover:border-slate-700 relative transition-all shrink-0 active:scale-95 inline-flex items-center justify-center"
+          className="w-10 h-10 rounded-full bg-surface-elevated border border-border text-slate-400 hover:text-slate-200 hover:border-slate-700 relative transition-all shrink-0 active:scale-95 inline-flex items-center justify-center"
           title={t.notifications}
           ariaLabel={t.notifications}
-          iconSize={16}
+          iconSize={20}
           unreadDotClassName="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-rose-500 animate-pulse"
         />
       </div>

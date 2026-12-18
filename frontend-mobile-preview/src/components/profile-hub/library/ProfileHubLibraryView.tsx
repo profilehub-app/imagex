@@ -400,16 +400,16 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
     <div className="flex-1 tl-themed bg-[var(--tl-bg)] text-[var(--tl-text-primary)] flex flex-col w-full max-w-full min-w-0">
       {/* Mobile Header matching Timeline's approved app-icon + IMAGEX menu trigger */}
       <header
-        className="md:hidden sticky top-0 z-40 bg-[var(--tl-surface-glass)] backdrop-blur-xl border-b border-[var(--tl-border)] px-3.5 pb-1.5 shrink-0 flex items-center justify-between gap-2"
+        className="md:hidden sticky top-0 z-40 bg-[var(--tl-surface-glass)] backdrop-blur-xl border-b border-[var(--tl-border)] px-3.5 pb-2 shrink-0 flex items-center justify-between gap-2"
         style={{
-          paddingTop: 'max(6px, var(--safe-top-compact, env(safe-area-inset-top, 0px)))',
-          minHeight: 'calc(48px + var(--safe-top-compact, env(safe-area-inset-top, 0px)))',
+          paddingTop: 'calc(6px + var(--safe-top-compact, env(safe-area-inset-top, 0px)))',
+          minHeight: 'calc(54px + var(--safe-top-compact, env(safe-area-inset-top, 0px)))',
         }}
       >
         <button
           type="button"
           onClick={() => onOpenMobileMenu?.()}
-          className="flex items-center gap-2.5 min-w-0 min-h-[36px] cursor-pointer group rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tl-accent-text)]"
+          className="flex items-center gap-2.5 min-w-0 min-h-[40px] cursor-pointer group rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tl-accent-text)]"
           title={isEn ? 'Open navigation menu' : 'Abrir menu de navegação'}
           aria-label={isEn ? 'Open navigation menu' : 'Abrir menu de navegação'}
         >
@@ -418,20 +418,20 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
             alt="IMAGEX"
             className="w-7 h-7 rounded-lg object-cover shadow-md shrink-0"
           />
-          <span className="font-extrabold text-sm text-[var(--tl-text-primary)] tracking-tight truncate">
+          <span className="font-extrabold text-[15px] text-[var(--tl-text-primary)] tracking-tight truncate">
             IMAGEX
           </span>
         </button>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          <SafeModeToggleButton variant="mobile" className="!w-9 !h-9 !min-w-0 !min-h-0 shrink-0" />
+        <div className="flex items-center gap-2 shrink-0">
+          <SafeModeToggleButton variant="mobile" className="!w-10 !h-10 !min-w-0 !min-h-0 shrink-0" />
           <NotificationBellButton
             onClick={() => setNotificationDrawerOpen(true)}
             unreadCount={unreadCount}
-            className="w-9 h-9 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border-strong)] flex items-center justify-center text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] transition-colors relative shrink-0"
+            className="w-10 h-10 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border-strong)] flex items-center justify-center text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] transition-colors relative shrink-0"
             title={isEn ? 'Notifications' : 'Notificações'}
             ariaLabel={isEn ? `Notifications (${unreadCount} unread)` : `Notificações (${unreadCount} não lidas)`}
-            iconSize={16}
+            iconSize={20}
             unreadDotClassName="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--tl-accent)] ring-2 ring-[var(--tl-surface)]"
           />
         </div>

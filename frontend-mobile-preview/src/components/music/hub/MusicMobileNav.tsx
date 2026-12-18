@@ -140,7 +140,7 @@ export const MusicMobileHeader: React.FC<MusicMobileNavProps> = ({
         )}
       </div>
 
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="flex items-center gap-2 shrink-0">
         {offlineModeManual && !isOfflineShell && (
           <button
             type="button"
@@ -148,7 +148,7 @@ export const MusicMobileHeader: React.FC<MusicMobileNavProps> = ({
             aria-label={t.topBar.offlineModeBadge}
             className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-400/30"
           >
-            <WifiOff size={11} />
+            <WifiOff size={12} />
           </button>
         )}
         {privateSessionActive && (
@@ -159,7 +159,7 @@ export const MusicMobileHeader: React.FC<MusicMobileNavProps> = ({
             title={t.topBar.privateSessionBadge}
             className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-semibold bg-purple-500/20 text-purple-200 border border-purple-400/35"
           >
-            <EyeOff size={12} />
+            <EyeOff size={13} />
             <span className="hidden min-[360px]:inline">{am.privateSession}</span>
           </button>
         )}
@@ -169,9 +169,9 @@ export const MusicMobileHeader: React.FC<MusicMobileNavProps> = ({
             onClick={() => window.dispatchEvent(new CustomEvent('imagex:music-toggle-devices'))}
             aria-label={t.connect.title}
             title={t.connect.title}
-            className="relative w-9 h-9 rounded-full flex items-center justify-center shrink-0 text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tl-accent,#38bdf8)]"
+            className="relative w-10 h-10 rounded-full flex items-center justify-center shrink-0 text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tl-accent,#38bdf8)]"
           >
-            <Speaker size={18} />
+            <Speaker size={20} />
             {hasActiveRemote && (
               <span
                 aria-hidden="true"
@@ -181,7 +181,7 @@ export const MusicMobileHeader: React.FC<MusicMobileNavProps> = ({
           </button>
         )}
         {!isOfflineShell && (
-          <SafeModeToggleButton variant="mobile" className="!w-9 !h-9 !min-w-0 !min-h-0 shrink-0" />
+          <SafeModeToggleButton variant="mobile" className="!w-10 !h-10 !min-w-0 !min-h-0 shrink-0" />
         )}
         {!isOfflineShell && (
           <NotificationBellButton
@@ -189,17 +189,17 @@ export const MusicMobileHeader: React.FC<MusicMobileNavProps> = ({
             unreadCount={unreadCount}
             ariaLabel={t.topBar.notifications}
             title={t.topBar.notifications}
-            className="relative w-9 h-9 rounded-full flex items-center justify-center shrink-0 text-[var(--tl-text-secondary,#94a3b8)]"
-            iconSize={18}
+            className="relative w-10 h-10 rounded-full flex items-center justify-center shrink-0 text-[var(--tl-text-secondary,#94a3b8)]"
+            iconSize={20}
           />
         )}
         <button
           type="button"
           onClick={() => setAvatarSheetOpen(true)}
           aria-label={t.topBar.profileMenu}
-          className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 text-[var(--tl-text-primary,#f1f5f9)]"
+          className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 text-[var(--tl-text-primary,#f1f5f9)]"
         >
-          <UserRound size={18} />
+          <UserRound size={20} />
         </button>
       </div>
 

@@ -55,13 +55,13 @@ export function OfflineLocalShell({ state, authorized, retry }: {
       {links()}
     </aside>
     <div className="min-w-0 flex flex-1 flex-col">
-      <header className="md:hidden shrink-0 glass-panel border-b border-border pt-[var(--safe-top-compact,env(safe-area-inset-top,0px))] pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))]">
-        <div className="flex h-11 items-center gap-2">
+      <header className="md:hidden shrink-0 glass-panel border-b border-border min-h-[calc(54px+var(--safe-top-compact,env(safe-area-inset-top,0px)))] pt-[calc(6px+var(--safe-top-compact,env(safe-area-inset-top,0px)))] pb-2 pl-[max(14px,env(safe-area-inset-left,0px))] pr-[max(14px,env(safe-area-inset-right,0px))]">
+        <div className="flex min-h-[40px] items-center gap-2.5">
           <button type="button" aria-label={menuLabel} aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}
-            className="h-11 w-11 inline-flex items-center justify-center rounded-xl border border-border bg-surface-elevated leading-tight">
-            <Menu size={18} aria-hidden="true" />
+            className="h-10 w-10 inline-flex items-center justify-center rounded-full border border-border bg-surface-elevated leading-tight">
+            <Menu size={20} aria-hidden="true" />
           </button>
-          <span className="font-bold">IMAGEX</span>
+          <span className="font-extrabold text-[15px]">IMAGEX</span>
         </div>
       </header>
       <main className="flex-1 overflow-y-auto touch-scroll pb-[calc(1rem+var(--music-dock-height,0px))]">

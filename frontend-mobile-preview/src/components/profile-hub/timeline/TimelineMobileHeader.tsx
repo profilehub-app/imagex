@@ -30,17 +30,17 @@ export const TimelineMobileHeader: React.FC<TimelineMobileHeaderProps> = ({
       data-timeline-toolbar="mobile"
       data-collapsed={collapsed ? 'true' : undefined}
       style={{ top: 'var(--timeline-parent-toolbar-top, 0px)' }}
-      className={`tl-mobile-header sticky top-0 z-40 bg-[var(--tl-surface-glass)] backdrop-blur-xl px-2.5 min-[375px]:px-3.5 shrink-0 ${
+      className={`tl-mobile-header sticky top-0 z-40 bg-[var(--tl-surface-glass)] backdrop-blur-xl px-3.5 shrink-0 ${
         collapsed
           ? 'tl-mobile-header--collapsed py-0 h-0 min-h-0 border-b-0 overflow-hidden pointer-events-none'
-          : 'pb-1.5 border-b border-[var(--tl-border)]'
+          : 'pb-2 border-b border-[var(--tl-border)]'
       }`}
     >
-      <div className="flex items-center justify-between gap-1 min-[375px]:gap-2 min-w-0">
+      <div className="flex items-center justify-between gap-2 min-h-[40px] min-w-0">
         <button
           type="button"
           onClick={() => onOpenMobileMenu?.()}
-          className="tl-pressable relative flex items-center justify-center gap-1.5 min-[375px]:gap-2 min-h-[44px] min-w-[44px] px-0.5 rounded-xl cursor-pointer group focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tl-accent-hover)] shrink-0"
+          className="tl-pressable relative flex items-center justify-center gap-2 min-h-[40px] min-w-[40px] px-0.5 rounded-xl cursor-pointer group focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tl-accent-hover)] shrink-0"
           title={isEn ? 'Open navigation menu' : 'Abrir menu de navegação'}
           aria-label={
             isEn
@@ -48,30 +48,30 @@ export const TimelineMobileHeader: React.FC<TimelineMobileHeaderProps> = ({
               : `Abrir menu de navegação · Profile Hub${updateAttention ? ': atualização disponível' : ''}`
           }
         >
-          <span className="w-[26px] h-[26px] min-[375px]:w-7 min-[375px]:h-7 rounded-lg overflow-hidden shrink-0 shadow-md flex items-center justify-center group-hover:scale-105 transition-transform">
+          <span className="w-7 h-7 rounded-lg overflow-hidden shrink-0 shadow-md flex items-center justify-center group-hover:scale-105 transition-transform">
             <ImagexAppMark size={28} className="w-full h-full" />
           </span>
           {updateAttention && (
             <span
               aria-hidden="true"
-              className="absolute top-1.5 left-5 min-[375px]:left-6 w-2.5 h-2.5 rounded-full bg-amber-400 ring-2 ring-[var(--tl-surface)]"
+              className="absolute top-1 left-6 w-2.5 h-2.5 rounded-full bg-amber-400 ring-2 ring-[var(--tl-surface)]"
             />
           )}
-          <span className="hidden min-[360px]:inline font-extrabold text-[13px] min-[375px]:text-sm text-[var(--tl-text-primary)] tracking-tight whitespace-nowrap">
+          <span className="hidden min-[360px]:inline font-extrabold text-[15px] text-[var(--tl-text-primary)] tracking-tight whitespace-nowrap">
             {tBrowse.profileHubTitle || 'Profile Hub'}
           </span>
         </button>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          <SafeModeToggleButton variant="mobile" className="!w-9 !h-9 !min-w-0 !min-h-0 shrink-0" />
+        <div className="flex items-center gap-2 shrink-0">
+          <SafeModeToggleButton variant="mobile" className="!w-10 !h-10 !min-w-0 !min-h-0 shrink-0" />
 
           <NotificationBellButton
             onClick={() => setNotificationDrawerOpen(true)}
             unreadCount={unreadCount}
-            className="tl-pressable w-9 h-9 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] flex items-center justify-center shrink-0 text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)] transition-colors relative"
+            className="tl-pressable w-10 h-10 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] flex items-center justify-center shrink-0 text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)] transition-colors relative"
             title={isEn ? 'Notifications' : 'Notificações'}
             ariaLabel={isEn ? `Notifications (${unreadCount} unread)` : `Notificações (${unreadCount} não lidas)`}
-            iconSize={16}
+            iconSize={20}
             unreadDotClassName="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--tl-accent)] ring-2 ring-[var(--tl-surface)]"
           />
         </div>
