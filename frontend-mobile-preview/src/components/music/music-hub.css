@@ -381,6 +381,8 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
   .music-hub-body {
     gap: 8px;
     padding: 8px;
+    justify-content: center;
+    justify-content: safe center;
     background: var(--tl-bg, var(--bg-main, #0b0f19));
   }
 
@@ -404,6 +406,7 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
     border-radius: 16px;
     border: 1px solid var(--tl-border, rgba(148, 163, 184, 0.14));
     overflow: clip;
+    max-width: calc(var(--app-desktop-content-max-width, 1440px) + (var(--music-hub-inline-padding, 24px) * 2) + 2px);
   }
 }
 

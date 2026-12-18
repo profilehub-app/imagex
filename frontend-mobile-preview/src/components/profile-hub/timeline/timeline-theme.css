@@ -6,6 +6,8 @@
    ============================================================ */
 
 :root {
+  /* Canonical desktop content max-width shared across ImageX pages (started on Music Hub) */
+  --app-desktop-content-max-width: 1440px;
   --tl-bg: var(--bg-main);
   --tl-surface: var(--bg-surface);
   --tl-surface-elevated: var(--bg-surface-elevated);
