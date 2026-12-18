@@ -49,31 +49,36 @@ export const SafeModeToggleView: React.FC<SafeModeToggleViewProps> = ({
   const badgeLabel = enabled ? t.statusLockedBadge : t.statusUnlockedBadge;
   const tooltip = `${enabled ? t.toggleTitleLocked : t.toggleTitleUnlocked} (${t.shortcutHint})`;
 
+  const isHeaderVariant = variant === 'header';
   const interactiveMotionClass = noAnim
     ? ''
-    : variant === 'mobile' || compact
-      ? `cute-icon-btn ${speedClass}`
-      : variant === 'sidebar'
-        ? `cute-row-btn ${speedClass}`
-        : `cute-press cute-icon-btn ${speedClass}`;
+    : isHeaderVariant
+      ? `safe-mode-header-btn ${speedClass}`
+      : variant === 'mobile' || compact
+        ? `cute-icon-btn ${speedClass}`
+        : variant === 'sidebar'
+          ? `cute-row-btn ${speedClass}`
+          : `cute-press cute-icon-btn ${speedClass}`;
 
   const iconWrapClass = noAnim
     ? 'relative inline-flex items-center justify-center shrink-0'
-    : 'relative inline-flex items-center justify-center shrink-0 cute-tilt-hop';
+    : 'relative inline-flex items-center justify-center shrink-0 cute-tilt-hop transition-transform';
 
   const iconMotionClass = confirmAnim && !noAnim ? 'inline-flex bookmark-boing' : 'inline-flex';
   const badgeMotionClass = noAnim ? '' : 'cute-badge-pop';
   const isTimelineSurface = variant === 'mobile' || variant === 'toolbar';
 
-  const surfaceStyles = isTimelineSurface
-    ? enabled
-      ? 'bg-emerald-500/15 border-emerald-500/45 text-[var(--tl-text-primary)] hover:bg-emerald-500/20'
-      : 'bg-[var(--tl-surface-elevated)] border-[var(--tl-border)] text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)]'
-    : enabled
-      ? 'safe-toggle-locked text-[var(--text-primary)]'
-      : 'bg-surface-elevated border-border text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-brand-500/40';
+  const surfaceStyles = isHeaderVariant
+    ? 'bg-surface-elevated border-border text-slate-300 hover:text-slate-100 hover:border-brand-500/40'
+    : isTimelineSurface
+      ? enabled
+        ? 'bg-emerald-500/15 border-emerald-500/45 text-[var(--tl-text-primary)] hover:bg-emerald-500/20'
+        : 'bg-[var(--tl-surface-elevated)] border-[var(--tl-border)] text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)]'
+      : enabled
+        ? 'safe-toggle-locked text-[var(--text-primary)]'
+        : 'bg-surface-elevated border-border text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-brand-500/40';
 
-  const iconColor = enabled ? 'text-emerald-500' : 'text-brand-500';
+  const iconColor = enabled ? 'text-emerald-500' : 'text-brand-400';
 
   if (variant === 'mobile') {
     return (
@@ -172,7 +177,7 @@ export const SafeModeToggleView: React.FC<SafeModeToggleViewProps> = ({
       aria-pressed={enabled}
       aria-label={tooltip}
       title={tooltip}
-      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold transition-colors shadow-sm shrink-0 cursor-pointer disabled:opacity-60 ${surfaceStyles} ${interactiveMotionClass} ${className}`.trim()}
+      className={`inline-flex items-center gap-1.5 ${isHeaderVariant ? 'h-10 px-3 rounded-xl text-xs font-semibold transition-all active:scale-95' : 'px-2.5 py-1.5 rounded-xl text-xs font-bold transition-colors'} border shadow-sm shrink-0 cursor-pointer disabled:opacity-60 ${surfaceStyles} ${interactiveMotionClass} ${className}`.trim()}
     >
       <span className={iconWrapClass}>
         {confirmAnim && !noAnim && (
@@ -183,14 +188,14 @@ export const SafeModeToggleView: React.FC<SafeModeToggleViewProps> = ({
         )}
         <span className={iconMotionClass}>
           {enabled ? (
-            <ShieldCheck size={15} className={iconColor} aria-hidden="true" />
+            <ShieldCheck size={16} className={iconColor} aria-hidden="true" />
           ) : (
-            <Shield size={15} className={iconColor} aria-hidden="true" />
+            <Shield size={16} className={iconColor} aria-hidden="true" />
           )}
         </span>
       </span>
 
-      <span className={variant === 'header' ? 'hidden sm:inline truncate' : 'truncate'}>
+      <span className={isHeaderVariant ? 'hidden sm:inline truncate text-slate-200' : 'truncate'}>
         {label}
       </span>
 
@@ -198,16 +203,18 @@ export const SafeModeToggleView: React.FC<SafeModeToggleViewProps> = ({
         <Lock size={11} className="text-emerald-500 shrink-0 hidden md:inline" aria-hidden="true" />
       )}
 
-      <span
-        key={enabled ? 'locked-pill' : 'unlocked-pill'}
-        className={`hidden xl:inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-bold border ${
-          enabled
-            ? 'bg-emerald-500/20 text-emerald-500 border-emerald-500/35 safe-status-badge-locked'
-            : 'bg-surface border-border text-[var(--text-secondary)]'
-        } ${badgeMotionClass}`}
-      >
-        {badgeLabel}
-      </span>
+      {!isHeaderVariant && (
+        <span
+          key={enabled ? 'locked-pill' : 'unlocked-pill'}
+          className={`hidden xl:inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-bold border ${
+            enabled
+              ? 'bg-emerald-500/20 text-emerald-500 border-emerald-500/35 safe-status-badge-locked'
+              : 'bg-surface border-border text-[var(--text-secondary)]'
+          } ${badgeMotionClass}`}
+        >
+          {badgeLabel}
+        </span>
+      )}
     </button>
   );
 };

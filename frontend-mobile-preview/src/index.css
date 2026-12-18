@@ -1948,7 +1948,8 @@ input[type="range"] {
       scale: 1.08;
     }
 
-    .cute-icon-btn:hover .cute-tilt-hop {
+    .cute-icon-btn:hover .cute-tilt-hop,
+    .safe-mode-header-btn:hover .cute-tilt-hop {
       translate: 0px -1.5px;
       rotate: -8deg;
       scale: 1.08;
