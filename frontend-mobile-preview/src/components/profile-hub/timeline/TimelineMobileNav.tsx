@@ -34,7 +34,7 @@ export const TimelineMobileNav: React.FC<TimelineMobileNavProps> = ({
       const computed = window.getComputedStyle(el);
       const isVisible = rect.height > 0 && computed.display !== 'none';
       const bottomOffset = parseFloat(computed.bottom) || 0;
-      const clearance = isVisible ? Math.ceil(rect.height + bottomOffset) + 6 : 0;
+      const clearance = isVisible ? Math.ceil(rect.height + bottomOffset) : 0;
       root.style.setProperty('--timeline-nav-height', `${clearance}px`);
     };
     sync();
@@ -51,10 +51,10 @@ export const TimelineMobileNav: React.FC<TimelineMobileNavProps> = ({
   }, []);
 
   const btnClass = (isActive: boolean) =>
-    `tl-tier1 min-h-[44px] flex-1 rounded-xl border inline-flex flex-col items-center justify-center gap-0.5 px-2 py-1 text-[11px] font-semibold leading-tight cursor-pointer transition-colors ${
+    `tl-tier1 min-w-[44px] min-h-[44px] flex-1 flex flex-col items-center justify-center gap-0.5 px-1 py-1 cursor-pointer transition-colors ${
       isActive
-        ? 'border-[var(--tl-accent-border)] bg-[var(--tl-accent-soft)] text-[var(--tl-accent-text-strong)]'
-        : 'border-transparent text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)]'
+        ? 'text-[var(--tl-accent-text-strong,var(--tl-accent,#38bdf8))]'
+        : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
     }`;
 
   return (
@@ -71,8 +71,10 @@ export const TimelineMobileNav: React.FC<TimelineMobileNavProps> = ({
         onClick={onSelectHome}
         className={btnClass(activeTab === 'home')}
       >
-        <Home size={17} aria-hidden="true" />
-        <span>{tl.mobileNavHome}</span>
+        <Home size={20} aria-hidden="true" />
+        <span className="text-[10px] sm:text-[11px] font-semibold leading-tight truncate max-w-full">
+          {tl.mobileNavHome}
+        </span>
       </button>
       <button
         type="button"
@@ -81,8 +83,10 @@ export const TimelineMobileNav: React.FC<TimelineMobileNavProps> = ({
         onClick={onSelectExplore}
         className={btnClass(activeTab === 'explore')}
       >
-        <Compass size={17} aria-hidden="true" />
-        <span>{tl.mobileNavExplore}</span>
+        <Compass size={20} aria-hidden="true" />
+        <span className="text-[10px] sm:text-[11px] font-semibold leading-tight truncate max-w-full">
+          {tl.mobileNavExplore}
+        </span>
       </button>
       <button
         type="button"
@@ -91,8 +95,10 @@ export const TimelineMobileNav: React.FC<TimelineMobileNavProps> = ({
         onClick={onSelectSearch}
         className={btnClass(activeTab === 'search')}
       >
-        <Search size={17} aria-hidden="true" />
-        <span>{tl.mobileNavSearch}</span>
+        <Search size={20} aria-hidden="true" />
+        <span className="text-[10px] sm:text-[11px] font-semibold leading-tight truncate max-w-full">
+          {tl.mobileNavSearch}
+        </span>
       </button>
       <button
         type="button"
@@ -101,15 +107,17 @@ export const TimelineMobileNav: React.FC<TimelineMobileNavProps> = ({
         onClick={(e) => onOpenSources(e.currentTarget)}
         className={btnClass(activeTab === 'sources')}
       >
-        <span className="relative inline-flex items-center">
-          <Layers size={17} aria-hidden="true" />
+        <span className="relative inline-flex items-center justify-center">
+          <Layers size={20} aria-hidden="true" />
           {sourcesCount > 0 && (
-            <span className="ml-1 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] px-1 text-[10px] font-mono">
+            <span className="absolute -top-1 -right-3 min-w-[16px] h-4 px-1 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] text-[9px] font-mono leading-none inline-flex items-center justify-center">
               {sourcesCount}
             </span>
           )}
         </span>
-        <span>{tl.mobileNavSources}</span>
+        <span className="text-[10px] sm:text-[11px] font-semibold leading-tight truncate max-w-full">
+          {tl.mobileNavSources}
+        </span>
       </button>
     </nav>
   );

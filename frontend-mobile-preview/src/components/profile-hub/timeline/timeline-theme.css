@@ -4573,20 +4573,30 @@ button.tl-x-metric-pill:active { transform: scale(0.95); }
 
 .tl-mobile-bottom-nav {
   position: fixed;
-  left: 10px;
-  right: 10px;
-  bottom: max(6px, calc(env(safe-area-inset-bottom, 0px) - 10px));
+  left: 0;
+  right: 0;
+  bottom: 0;
   z-index: 25;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px;
+  justify-content: space-around;
+  min-height: calc(46px + max(6px, calc(env(safe-area-inset-bottom, 0px) - 10px)));
+  padding-top: 2px;
+  padding-bottom: max(6px, calc(env(safe-area-inset-bottom, 0px) - 10px));
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
   margin-top: 0;
-  border-radius: 18px;
-  border: 1px solid var(--tl-border-strong);
+  border-radius: 0;
+  border: none;
+  border-top: 1px solid var(--tl-border-strong, rgba(148, 163, 184, 0.2));
   background: var(--tl-surface-glass);
   backdrop-filter: blur(16px);
-  box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.55);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: none;
+}
+
+html[data-keyboard-open='true'] .tl-mobile-bottom-nav {
+  display: none;
 }
 
 @media (max-width: 900px) {

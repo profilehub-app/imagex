@@ -40,6 +40,7 @@ import {
 } from './TimelineNavigationRail';
 import { TimelineExploreHub } from './TimelineExploreHub';
 import { TimelineMobileNav } from './TimelineMobileNav';
+import { smoothScrollToTop } from '../../../utils/smoothScrollToTop';
 import { computeMobileChromeCollapsed, deriveActiveTimelineSources } from './timelineOptIn';
 import { AppDialog } from '../../common/AppDialog';
 import { PinterestSessionBanner } from '../../common/PinterestSessionBanner';
@@ -2194,6 +2195,23 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     if (entry) applyNavEntry(entry);
   }, [applyNavEntry, navHistory, navHistoryIdx]);
 
+  const scrollTimelineToTopSmoothly = useCallback(() => {
+    if (effectiveChromeCollapsedRef.current) {
+      if (typeof performance !== 'undefined') {
+        chromeTransitionLockUntilRef.current = performance.now() + 420;
+      }
+      setEffectiveChromeCollapsed(false);
+    }
+    const container = getTimelineScrollContainer() ?? timelineRef.current?.closest('main') ?? null;
+    if (!container) return false;
+    return smoothScrollToTop(container, {
+      onComplete: () => {
+        feedScrollRef.current = 0;
+        prevMobileScrollTopRef.current = 0;
+      },
+    });
+  }, [getTimelineScrollContainer, setEffectiveChromeCollapsed]);
+
   const handleGoHome = useCallback(() => {
     setSource('all');
     setNavDestination('for_you');
@@ -4013,9 +4031,34 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
                   : 'home'
           }
           sourcesCount={integratedSources.length}
-          onSelectHome={handleGoHome}
-          onSelectExplore={() => handleSelectDestination('explore')}
-          onSelectSearch={() => setEffectiveMobileSearchOpen(true)}
+          onSelectHome={() => {
+            const onHomeTab =
+              !effectiveSourcesSheetOpen &&
+              !effectiveMobileSearchOpen &&
+              query.length < 2 &&
+              navDestination !== 'explore';
+            if (onHomeTab && scrollTimelineToTopSmoothly()) return;
+            if (effectiveSourcesSheetOpen) setEffectiveSourcesSheetOpen(false);
+            if (effectiveMobileSearchOpen) setEffectiveMobileSearchOpen(false);
+            handleGoHome();
+          }}
+          onSelectExplore={() => {
+            const onExploreTab =
+              !effectiveSourcesSheetOpen &&
+              !effectiveMobileSearchOpen &&
+              query.length < 2 &&
+              navDestination === 'explore';
+            if (onExploreTab && scrollTimelineToTopSmoothly()) return;
+            if (effectiveSourcesSheetOpen) setEffectiveSourcesSheetOpen(false);
+            if (effectiveMobileSearchOpen) setEffectiveMobileSearchOpen(false);
+            handleSelectDestination('explore');
+          }}
+          onSelectSearch={() => {
+            const onSearchTab =
+              !effectiveSourcesSheetOpen && (effectiveMobileSearchOpen || query.length >= 2);
+            if (onSearchTab && scrollTimelineToTopSmoothly()) return;
+            setEffectiveMobileSearchOpen(true);
+          }}
           onOpenSources={() => setEffectiveSourcesSheetOpen(true)}
         />
       )}

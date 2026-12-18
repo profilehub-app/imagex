@@ -40,6 +40,7 @@ import {
   saveDiscoveredSongOffline,
 } from '../../../services/musicActions';
 import { useMobileViewport } from '../../../hooks/useMobileViewport';
+import { smoothScrollToTop } from '../../../utils/smoothScrollToTop';
 import { MusicTopBar } from './MusicTopBar';
 import { MusicLibraryRail } from './MusicLibraryRail';
 import { MusicMobileHeader, MusicMobileNav } from './MusicMobileNav';
@@ -367,6 +368,18 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
 
   const handleNavigate = useCallback(
     (next: MusicRouteState, opts?: { replace?: boolean }) => {
+      const isSameRoute =
+        next.screen === route.screen &&
+        next.id === route.id &&
+        next.provider === route.provider &&
+        next.scope === route.scope &&
+        next.q === route.q;
+      if (isSameRoute) {
+        if (canvasRef.current) {
+          smoothScrollToTop(canvasRef.current);
+        }
+        return;
+      }
       if (canvasRef.current) {
         saveMusicScrollPosition(route, canvasRef.current.scrollTop);
       }
