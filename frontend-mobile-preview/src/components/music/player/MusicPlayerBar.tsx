@@ -684,7 +684,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
         data-music-wave-host="player-mobile"
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
-        className="music-player-mobile-card relative pointer-events-auto sm:hidden mx-2 mb-1.5 h-[60px] rounded-2xl bg-[var(--tl-surface-elevated,#151e30)]/95 backdrop-blur-xl border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] shadow-card-elevated flex flex-col justify-between"
+        className="music-player-mobile-card relative overflow-hidden pointer-events-auto sm:hidden mx-2 mb-1.5 h-[60px] rounded-2xl bg-[var(--tl-surface-elevated,#151e30)]/95 backdrop-blur-xl border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] shadow-card-elevated flex flex-col justify-between"
       >
         <div className="relative z-10 flex-1 px-2 flex items-center gap-2 min-w-0">
           <button
@@ -751,10 +751,10 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
           </span>
         </div>
 
-        {/* 2px progress hairline */}
-        <div className="relative z-10 h-[2px] w-full overflow-hidden rounded-b-2xl bg-[var(--tl-surface-hover,rgba(148,163,184,0.2))]">
+        {/* Inset rounded progress hairline inside card (never escapes rounded-2xl corners) */}
+        <div className="relative z-10 mx-3 mb-[2px] h-[2.5px] shrink-0 overflow-hidden rounded-full bg-[var(--tl-surface-hover,rgba(148,163,184,0.22))]">
           <div
-            className="h-full bg-[var(--tl-accent,#38bdf8)] transition-[width] duration-150"
+            className="h-full rounded-full bg-[var(--tl-accent,#38bdf8)] transition-[width] duration-150"
             style={{ width: `${progressPct}%` }}
           />
         </div>
