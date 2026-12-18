@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bell, Layers, Search, X } from 'lucide-react';
+import { Bell, Layers } from 'lucide-react';
 import { useAppStore } from '../../../store/useAppStore';
 import { useProfileTimelineStore } from '../../../store/useProfileTimelineStore';
 import { updateNeedsAttention } from '../../../services/updateAlerts';
@@ -19,45 +19,16 @@ export interface TimelineMobileHeaderProps {
 export const TimelineMobileHeader: React.FC<TimelineMobileHeaderProps> = ({
   onOpenMobileMenu,
   sourcesCount,
-  searchOpen = false,
   collapsed = false,
-  onToggleSearch,
   onOpenSourcesSheet,
 }) => {
   const isEn = useAppStore(state => state.settings?.language === 'en-US');
   const updateAttention = useAppStore(state => updateNeedsAttention(state.updateInfo, state.dismissedUpdateVersion));
   const setNotificationDrawerOpen = useAppStore(state => state.setNotificationDrawerOpen);
   const unreadCount = useAppStore(state => state.notifications.filter(notification => !notification.isRead).length);
-  const searchQuery = useProfileTimelineStore(state => state.searchQuery);
-  const setSearchQuery = useProfileTimelineStore(state => state.setSearchQuery);
-  const selectedCreatorId = useProfileTimelineStore(state => state.selectedCreatorId);
-  const setSelectedCreatorId = useProfileTimelineStore(state => state.setSelectedCreatorId);
   const storeSourcesCount = useProfileTimelineStore(state => state.integratedSources.length);
   const effectiveCount = typeof sourcesCount === 'number' ? sourcesCount : storeSourcesCount;
   const tBrowse = (translations[isEn ? 'en-US' : 'pt-BR'] as any).timelineBrowse || {};
-
-  const handleSearchAction = () => {
-    if (onToggleSearch) {
-      onToggleSearch();
-      return;
-    }
-    if (searchQuery.trim().length > 0 && !selectedCreatorId) {
-      setSearchQuery('');
-      return;
-    }
-    if (selectedCreatorId) {
-      setSelectedCreatorId(null);
-    }
-    if (typeof window !== 'undefined') {
-      window.requestAnimationFrame(() => {
-        const input = document.querySelector<HTMLInputElement>('[data-omni-search-input="true"]');
-        if (input) {
-          input.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          input.focus();
-        }
-      });
-    }
-  };
 
   const sourcesBtnText = String(tBrowse.sourcesButtonLabel || (isEn ? 'Sources ({count})' : 'Fontes ({count})'))
     .replace('{count}', String(effectiveCount));
@@ -100,30 +71,6 @@ export const TimelineMobileHeader: React.FC<TimelineMobileHeaderProps> = ({
         </button>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            data-mobile-search-toggle="true"
-            aria-expanded={searchOpen}
-            onClick={handleSearchAction}
-            aria-label={
-              searchQuery.trim() && !onToggleSearch
-                ? (isEn ? 'Clear search' : 'Limpar busca')
-                : (tBrowse.searchToggleLabel || (isEn ? 'Toggle search' : 'Alternar busca'))
-            }
-            title={
-              searchQuery.trim() && !onToggleSearch
-                ? (isEn ? 'Clear search' : 'Limpar busca')
-                : (tBrowse.searchToggleLabel || (isEn ? 'Toggle search' : 'Alternar busca'))
-            }
-            className={`tl-pressable w-9 h-9 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
-              searchOpen
-                ? 'bg-[var(--tl-accent-soft)] border-[var(--tl-accent-border)] text-[var(--tl-accent-text-strong)]'
-                : 'bg-[var(--tl-surface-elevated)] border-[var(--tl-border)] text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)]'
-            }`}
-          >
-            {searchOpen || (searchQuery.trim() && !onToggleSearch) ? <X className="w-4 h-4" /> : <Search className="w-4 h-4" />}
-          </button>
-
           <button
             type="button"
             data-open-sources-sheet="true"

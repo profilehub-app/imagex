@@ -31,8 +31,10 @@ export const TimelineMobileNav: React.FC<TimelineMobileNavProps> = ({
     if (!el) return;
     const sync = () => {
       const rect = el.getBoundingClientRect();
-      const isVisible = rect.height > 0 && window.getComputedStyle(el).display !== 'none';
-      const clearance = isVisible ? Math.max(0, Math.ceil(window.innerHeight - rect.top) + 4) : 0;
+      const computed = window.getComputedStyle(el);
+      const isVisible = rect.height > 0 && computed.display !== 'none';
+      const bottomOffset = parseFloat(computed.bottom) || 0;
+      const clearance = isVisible ? Math.ceil(rect.height + bottomOffset) + 6 : 0;
       root.style.setProperty('--timeline-nav-height', `${clearance}px`);
     };
     sync();
