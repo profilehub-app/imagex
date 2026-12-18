@@ -57,10 +57,16 @@ export const OverlayNotificationsShell: React.FC = () => {
   const [snapshot, setSnapshot] = useState<OverlayStateSnapshot>(EMPTY_SNAPSHOT);
   const [panelVisible, setPanelVisible] = useState<boolean>(false);
   const [draggingSec, setDraggingSec] = useState<number | null>(null);
+  const [pendingSeekSec, setPendingSeekSec] = useState<number | null>(null);
 
   const channelRef = useRef<BroadcastChannel | null>(null);
   const openedAtRef = useRef<number>(Date.now());
   const blurTimerRef = useRef<number | null>(null);
+  const scrubberTrackRef = useRef<HTMLDivElement | null>(null);
+  const activePointerIdRef = useRef<number | null>(null);
+  const draggingSecRef = useRef<number | null>(null);
+  const pendingSeekTimerRef = useRef<number | null>(null);
+  const lastTrackKeyRef = useRef<string>('');
 
   const sendCommand = useCallback((cmd: OverlayCommandMessage) => {
     try {
@@ -181,7 +187,106 @@ export const OverlayNotificationsShell: React.FC = () => {
   const music = snapshot.music;
   const showMusicCard = Boolean(music.hasTrack && !snapshot.safeModeLocked);
   const safeDuration = music.durationSec && music.durationSec > 0 ? music.durationSec : 0;
-  const shownTimeSec = draggingSec !== null ? draggingSec : music.currentTimeSec;
+  const trackKey = `${music.title}||${music.artist}||${safeDuration}`;
+
+  // Clear any pending optimistic seek once the host confirms a position near target or track changes
+  useEffect(() => {
+    if (lastTrackKeyRef.current !== trackKey) {
+      lastTrackKeyRef.current = trackKey;
+      activePointerIdRef.current = null;
+      draggingSecRef.current = null;
+      setDraggingSec(null);
+      setPendingSeekSec(null);
+      if (pendingSeekTimerRef.current !== null) {
+        window.clearTimeout(pendingSeekTimerRef.current);
+        pendingSeekTimerRef.current = null;
+      }
+      return;
+    }
+    if (pendingSeekSec !== null && Math.abs(music.currentTimeSec - pendingSeekSec) <= 2.0) {
+      setPendingSeekSec(null);
+      if (pendingSeekTimerRef.current !== null) {
+        window.clearTimeout(pendingSeekTimerRef.current);
+        pendingSeekTimerRef.current = null;
+      }
+    }
+  }, [music.currentTimeSec, pendingSeekSec, trackKey]);
+
+  useEffect(() => {
+    return () => {
+      if (pendingSeekTimerRef.current !== null) {
+        window.clearTimeout(pendingSeekTimerRef.current);
+      }
+    };
+  }, []);
+
+  const commitSeek = useCallback(
+    (targetSec: number) => {
+      if (safeDuration <= 0) return;
+      const clamped = Math.max(0, Math.min(safeDuration, targetSec));
+      setPendingSeekSec(clamped);
+      if (pendingSeekTimerRef.current !== null) {
+        window.clearTimeout(pendingSeekTimerRef.current);
+      }
+      pendingSeekTimerRef.current = window.setTimeout(() => {
+        pendingSeekTimerRef.current = null;
+        setPendingSeekSec(null);
+      }, 1200);
+      sendCommand({ type: 'seek', sec: clamped });
+    },
+    [safeDuration, sendCommand],
+  );
+
+  const clientXToSec = useCallback(
+    (clientX: number): number => {
+      const el = scrubberTrackRef.current;
+      if (!el || safeDuration <= 0) return 0;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0) return 0;
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      return ratio * safeDuration;
+    },
+    [safeDuration],
+  );
+
+  const finishScrub = useCallback(
+    (commit: boolean, finalClientX?: number) => {
+      if (activePointerIdRef.current === null && draggingSecRef.current === null) return;
+      const finalSec =
+        typeof finalClientX === 'number'
+          ? clientXToSec(finalClientX)
+          : draggingSecRef.current;
+      activePointerIdRef.current = null;
+      draggingSecRef.current = null;
+      setDraggingSec(null);
+      if (commit && typeof finalSec === 'number' && Number.isFinite(finalSec)) {
+        commitSeek(finalSec);
+      }
+    },
+    [clientXToSec, commitSeek],
+  );
+
+  // Safety fallback: never leave draggingSec stuck if pointer capture is lost or unavailable
+  useEffect(() => {
+    if (draggingSec === null) return;
+    const onGlobalUp = (e: PointerEvent) => finishScrub(true, e.clientX);
+    const onGlobalCancel = () => finishScrub(false);
+    window.addEventListener('pointerup', onGlobalUp, true);
+    window.addEventListener('pointercancel', onGlobalCancel, true);
+    window.addEventListener('blur', onGlobalCancel);
+    return () => {
+      window.removeEventListener('pointerup', onGlobalUp, true);
+      window.removeEventListener('pointercancel', onGlobalCancel, true);
+      window.removeEventListener('blur', onGlobalCancel);
+    };
+  }, [draggingSec !== null, finishScrub]);
+
+  const shownTimeSec =
+    draggingSec !== null
+      ? draggingSec
+      : pendingSeekSec !== null
+        ? pendingSeekSec
+        : music.currentTimeSec;
   const progressPct =
     safeDuration > 0 ? Math.min(100, Math.max(0, (shownTimeSec / safeDuration) * 100)) : 0;
   const remainingSec = safeDuration > 0 ? Math.max(0, safeDuration - shownTimeSec) : null;
@@ -278,38 +383,99 @@ export const OverlayNotificationsShell: React.FC = () => {
                 </div>
               </div>
 
-              {/* Scrubber */}
+              {/* Scrubber (Pointer-Capture + Optimistic Seek Lock — never freezes or snaps back) */}
               <div className="mt-3">
-                <div className="relative h-4 flex items-center">
+                <div
+                  ref={scrubberTrackRef}
+                  role="slider"
+                  tabIndex={safeDuration > 0 ? 0 : -1}
+                  aria-label={isEn ? 'Seek track position' : 'Posição da música'}
+                  aria-valuemin={0}
+                  aria-valuemax={Math.round(safeDuration)}
+                  aria-valuenow={Math.round(shownTimeSec)}
+                  aria-disabled={safeDuration <= 0}
+                  data-overlay-scrubber="true"
+                  onPointerDown={(e) => {
+                    if (safeDuration <= 0 || e.button !== 0) return;
+                    e.preventDefault();
+                    activePointerIdRef.current = e.pointerId;
+                    try {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                    } catch {
+                      // Fallback if pointer capture is unavailable
+                    }
+                    const sec = clientXToSec(e.clientX);
+                    draggingSecRef.current = sec;
+                    setDraggingSec(sec);
+                  }}
+                  onPointerMove={(e) => {
+                    if (activePointerIdRef.current !== e.pointerId) return;
+                    const sec = clientXToSec(e.clientX);
+                    draggingSecRef.current = sec;
+                    setDraggingSec(sec);
+                  }}
+                  onPointerUp={(e) => {
+                    if (activePointerIdRef.current !== e.pointerId) return;
+                    try {
+                      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                        e.currentTarget.releasePointerCapture(e.pointerId);
+                      }
+                    } catch {
+                      // Ignore
+                    }
+                    finishScrub(true, e.clientX);
+                  }}
+                  onPointerCancel={(e) => {
+                    if (activePointerIdRef.current !== e.pointerId) return;
+                    finishScrub(false);
+                  }}
+                  onLostPointerCapture={() => {
+                    if (activePointerIdRef.current !== null) {
+                      finishScrub(true);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (safeDuration <= 0) return;
+                    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      commitSeek(shownTimeSec + 5);
+                    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      commitSeek(shownTimeSec - 5);
+                    } else if (e.key === 'Home') {
+                      e.preventDefault();
+                      commitSeek(0);
+                    } else if (e.key === 'End') {
+                      e.preventDefault();
+                      commitSeek(safeDuration);
+                    }
+                  }}
+                  className={`group relative h-5 flex items-center touch-none select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-400/70 rounded ${
+                    safeDuration > 0 ? 'cursor-pointer' : 'cursor-default opacity-60'
+                  }`}
+                >
                   <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden">
                     <div
-                      className="h-full rounded-full transition-[width] duration-150"
+                      className={`h-full rounded-full ${draggingSec !== null ? '' : 'transition-[width] duration-150'}`}
                       style={{
                         width: `${progressPct}%`,
                         background: 'var(--tl-accent, #38bdf8)',
                       }}
                     />
                   </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={safeDuration || 100}
-                    step={0.5}
-                    value={safeDuration > 0 ? Math.min(safeDuration, shownTimeSec) : 0}
-                    disabled={safeDuration <= 0}
-                    aria-label={isEn ? 'Seek track position' : 'Posição da música'}
-                    onChange={(e) => setDraggingSec(Number(e.target.value))}
-                    onPointerUp={(e) => {
-                      const sec = Number((e.target as HTMLInputElement).value);
-                      setDraggingSec(null);
-                      if (safeDuration > 0) sendCommand({ type: 'seek', sec });
-                    }}
-                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer disabled:cursor-default"
-                  />
+                  {safeDuration > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full bg-white shadow ring-2 ring-brand-400/70 transition-opacity ${
+                        draggingSec !== null ? 'opacity-100 scale-110' : 'opacity-0 group-hover:opacity-100'
+                      }`}
+                      style={{ left: `${progressPct}%` }}
+                    />
+                  )}
                 </div>
-                <div className="flex items-center justify-between text-[10.5px] font-mono text-slate-300/75 -mt-0.5">
-                  <span>{formatClock(shownTimeSec)}</span>
-                  <span>{remainingSec !== null ? `-${formatClock(remainingSec)}` : '--:--'}</span>
+                <div className="flex items-center justify-between text-[10.5px] font-mono text-slate-300/75 mt-0.5">
+                  <span data-overlay-clock-elapsed="true">{formatClock(shownTimeSec)}</span>
+                  <span data-overlay-clock-remaining="true">{remainingSec !== null ? `-${formatClock(remainingSec)}` : '--:--'}</span>
                 </div>
               </div>
 

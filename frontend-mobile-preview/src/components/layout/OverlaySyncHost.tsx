@@ -41,11 +41,21 @@ export const OverlaySyncHost: React.FC = () => {
   const [clockSec, setClockSec] = useState<number>(() => getPlaybackTimeSec());
 
   const lastTickBroadcastRef = useRef<number>(0);
+  const seekGuardRef = useRef<{ target: number; until: number } | null>(null);
 
   useEffect(() => {
     return subscribePlaybackTime((sec) => {
       const now = Date.now();
-      if (now - lastTickBroadcastRef.current >= 400 || sec === 0) {
+      const guard = seekGuardRef.current;
+      if (guard) {
+        if (Math.abs(sec - guard.target) <= 2.0 || now >= guard.until) {
+          seekGuardRef.current = null;
+        } else {
+          // Ignore stale pre-seek <audio> timeupdate ticks while the new position settles
+          return;
+        }
+      }
+      if (now - lastTickBroadcastRef.current >= 250 || sec === 0) {
         lastTickBroadcastRef.current = now;
         setClockSec(sec);
       }
@@ -123,18 +133,37 @@ export const OverlaySyncHost: React.FC = () => {
           postSnapshot();
           break;
         case 'toggle-play':
+          lastTickBroadcastRef.current = 0;
           musicTransport.togglePlay();
           break;
         case 'next-track':
+          seekGuardRef.current = null;
+          lastTickBroadcastRef.current = 0;
+          setClockSec(0);
           musicTransport.next();
           break;
-        case 'prev-track':
-          musicTransport.previous(msg.currentTimeSec);
+        case 'prev-track': {
+          seekGuardRef.current = null;
+          lastTickBroadcastRef.current = 0;
+          const livePos = getPlaybackTimeSec();
+          musicTransport.previous(livePos);
+          if (livePos > 3) {
+            seekGuardRef.current = { target: 0, until: Date.now() + 900 };
+            setClockSec(0);
+          }
           break;
-        case 'seek':
-          musicTransport.seek(msg.sec);
+        }
+        case 'seek': {
+          const targetSec = Math.max(0, Number.isFinite(msg.sec) ? msg.sec : 0);
+          seekGuardRef.current = { target: targetSec, until: Date.now() + 900 };
+          lastTickBroadcastRef.current = 0;
+          musicTransport.seek(targetSec);
+          setClockSec(targetSec);
           break;
+        }
         case 'stop-music':
+          seekGuardRef.current = null;
+          lastTickBroadcastRef.current = 0;
           musicConnectClient.clearAwaitingGesture();
           dismissPlayer();
           break;
