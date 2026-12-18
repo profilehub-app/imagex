@@ -66,7 +66,7 @@ import {
   pickAutoplaySeedEntry,
   shouldPopulateAutoplayQueue,
 } from '../../../services/musicAutoplay';
-import { useMusicMediaSession } from '../../../services/musicPlaybackSession';
+import { enforceMusicLockscreenHandlers, useMusicMediaSession } from '../../../services/musicPlaybackSession';
 import {
   recordMusicListeningEvent,
   type RecordMusicEventInput,
@@ -306,6 +306,12 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   const refreshedForGenRef = useRef<number>(-1);
   const preResolvedNextIdRef = useRef<string | null>(null);
   const warmup = useRef<AbortController | null>(null);
+  const safeModeEnabledRef = useRef<boolean>(safeModeEnabled);
+  safeModeEnabledRef.current = safeModeEnabled;
+  const lockscreenTimerRef = useRef<number | null>(null);
+  const lastHiddenAtRef = useRef<number>(0);
+  const mediaSessionPausedAtRef = useRef<number>(0);
+  const minimizeResumeGenRef = useRef<number>(-1);
   const upcomingEntryForPrefetch = getUpcomingQueueEntry({
     currentEntry,
     userQueue,
@@ -941,6 +947,62 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       if (document.visibilityState === 'visible') {
         flushPendingListeningEvents();
         triggerResumeRecovery('visibility');
+      } else {
+        const nowMs = Date.now();
+        lastHiddenAtRef.current = nowMs;
+        const ps = useMusicPlayerStore.getState();
+        if (ps.status !== 'paused') {
+          minimizeResumeGenRef.current = -1;
+        }
+        if (safeModeEnabledRef.current || ps.connectMode === 'remote_controlling') return;
+        if (
+          ps.currentEntry &&
+          ps.currentEntry.kind !== 'episode' &&
+          ps.currentEntry.kind !== 'chapter' &&
+          (ps.status === 'playing' || ps.status === 'buffering')
+        ) {
+          enforceMusicLockscreenHandlers({
+            onPreviousTrack: () => useMusicPlayerStore.getState().previousTrack(getActiveEl()?.currentTime || 0),
+            onNextTrack: () => useMusicPlayerStore.getState().nextTrack(false),
+            isPlaying: true,
+          });
+        }
+        // Handle iOS case where spurious pause fired right before visibilitychange -> hidden
+        const activeEl = getActiveEl();
+        if (
+          isIosWebKit() &&
+          activeEl &&
+          activeEl.paused &&
+          !activeEl.ended &&
+          !activeEl.error &&
+          activeEl.readyState >= 2 &&
+          (ps.status === 'playing' || ps.status === 'buffering') &&
+          nowMs - mediaSessionPausedAtRef.current > 1500 &&
+          minimizeResumeGenRef.current !== ps.generation
+        ) {
+          minimizeResumeGenRef.current = ps.generation;
+          const snapGen = ps.generation;
+          activeEl
+            .play()
+            .then(() => {
+              if (
+                useMusicPlayerStore.getState().generation === snapGen &&
+                !safeModeEnabledRef.current &&
+                Date.now() - mediaSessionPausedAtRef.current > 1500
+              ) {
+                setStatus('playing', null);
+              }
+            })
+            .catch(() => {
+              if (
+                useMusicPlayerStore.getState().generation === snapGen &&
+                !safeModeEnabledRef.current &&
+                activeEl.paused
+              ) {
+                setStatus('paused', null);
+              }
+            });
+        }
       }
     };
     const handleOnline = () => {
@@ -986,6 +1048,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       if (bufferingTimerRef.current !== null) window.clearTimeout(bufferingTimerRef.current);
       if (stallTimerRef.current !== null) window.clearTimeout(stallTimerRef.current);
       if (eofGraceTimerRef.current !== null) window.clearTimeout(eofGraceTimerRef.current);
+      if (lockscreenTimerRef.current !== null) window.clearTimeout(lockscreenTimerRef.current);
     };
   }, []);
 
@@ -1718,7 +1781,10 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     durationSec,
     playbackRate: activePlaybackRate,
     onPlay: () => setPlaying(true),
-    onPause: () => setPlaying(false),
+    onPause: () => {
+      mediaSessionPausedAtRef.current = Date.now();
+      setPlaying(false);
+    },
     onSeekTo: (sec) => requestSeek(sec),
     onPreviousTrack: () => {
       previousTrack(getActiveEl()?.currentTime || 0);
@@ -2574,6 +2640,45 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         clearWaitTimers();
         getReconnectController().markRecovered(ps.generation);
         setStatus('playing', null);
+        if (lockscreenTimerRef.current !== null) {
+          window.clearTimeout(lockscreenTimerRef.current);
+          lockscreenTimerRef.current = null;
+        }
+        const playingGen = ps.generation;
+        if (
+          ps.currentEntry &&
+          ps.currentEntry.kind !== 'episode' &&
+          ps.currentEntry.kind !== 'chapter' &&
+          !safeModeEnabledRef.current &&
+          ps.connectMode !== 'remote_controlling'
+        ) {
+          const applyLockscreen = () => {
+            const latest = useMusicPlayerStore.getState();
+            if (
+              latest.generation !== playingGen ||
+              safeModeEnabledRef.current ||
+              latest.connectMode === 'remote_controlling' ||
+              !latest.currentEntry ||
+              latest.currentEntry.kind === 'episode' ||
+              latest.currentEntry.kind === 'chapter' ||
+              (latest.status !== 'playing' && latest.status !== 'buffering')
+            ) {
+              return;
+            }
+            enforceMusicLockscreenHandlers({
+              onPreviousTrack: () => useMusicPlayerStore.getState().previousTrack(getActiveEl()?.currentTime || 0),
+              onNextTrack: () => useMusicPlayerStore.getState().nextTrack(false),
+              isPlaying: true,
+            });
+          };
+          applyLockscreen();
+          if (isIosWebKit()) {
+            lockscreenTimerRef.current = window.setTimeout(() => {
+              lockscreenTimerRef.current = null;
+              applyLockscreen();
+            }, 150);
+          }
+        }
         maybeTriggerProactivePrefetch(el);
       }}
       onCanPlayThrough={(e) => {
@@ -2608,6 +2713,10 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       }}
       onPause={(e) => {
         if (deckId !== activeDeckRef.current) return;
+        if (lockscreenTimerRef.current !== null) {
+          window.clearTimeout(lockscreenTimerRef.current);
+          lockscreenTimerRef.current = null;
+        }
         if (crossfadingEntryIdRef.current) return;
         if (e.currentTarget.ended || isHandingOffRef.current || isReconnectingReloadRef.current) return;
         // WebKit can dispatch the previous resource's queued pause after
@@ -2619,6 +2728,45 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         // Ignore synthetic pause events fired by el.src/el.load() while a track is still resolving
         // or while play() is already in flight for this generation.
         if (ps.status === 'resolving' || playInFlightGenRef.current === ps.generation) return;
+        // iOS Safari can emit a spurious pause during the app-minimize transition animation.
+        // Attempt one bounded resume if it happens within 1500ms of minimizing and was NOT an explicit Lock Screen pause.
+        const nowMs = Date.now();
+        if (
+          isIosWebKit() &&
+          document.visibilityState === 'hidden' &&
+          nowMs - lastHiddenAtRef.current <= 1500 &&
+          nowMs - mediaSessionPausedAtRef.current > 1500 &&
+          (ps.status === 'playing' || ps.status === 'buffering') &&
+          e.currentTarget.readyState >= 2 &&
+          minimizeResumeGenRef.current !== ps.generation &&
+          !safeModeEnabledRef.current &&
+          ps.connectMode !== 'remote_controlling'
+        ) {
+          minimizeResumeGenRef.current = ps.generation;
+          const resumeEl = e.currentTarget;
+          const snapGen = ps.generation;
+          resumeEl
+            .play()
+            .then(() => {
+              if (
+                useMusicPlayerStore.getState().generation === snapGen &&
+                !safeModeEnabledRef.current &&
+                Date.now() - mediaSessionPausedAtRef.current > 1500
+              ) {
+                setStatus('playing', null);
+              }
+            })
+            .catch(() => {
+              if (
+                useMusicPlayerStore.getState().generation === snapGen &&
+                !safeModeEnabledRef.current &&
+                resumeEl.paused
+              ) {
+                setStatus('paused', null);
+              }
+            });
+          return;
+        }
         clearWaitTimers();
         reconnectControllerRef.current?.cancel();
         const pos = e.currentTarget.currentTime || 0;

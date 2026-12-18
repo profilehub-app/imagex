@@ -373,7 +373,14 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         next.id === route.id &&
         next.provider === route.provider &&
         next.scope === route.scope &&
-        next.q === route.q;
+        next.q === route.q &&
+        next.filter === route.filter &&
+        next.tab === route.tab &&
+        next.origin === route.origin &&
+        next.folder === route.folder &&
+        next.sort === route.sort &&
+        next.panel === route.panel &&
+        next.dialog === route.dialog;
       if (isSameRoute) {
         if (canvasRef.current) {
           smoothScrollToTop(canvasRef.current);

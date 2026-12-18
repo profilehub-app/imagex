@@ -11,7 +11,7 @@
  *   the time-skip buttons on the lockscreen instead of hiding them.
  */
 
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import {
   useMediaSession,
   type UseMediaSessionOptions,
@@ -79,33 +79,75 @@ export function buildMusicMediaSessionOptions(input: MusicMediaSessionInput): Us
   };
 }
 
+export function enforceMusicLockscreenHandlers(handlers: {
+  onPreviousTrack: () => void;
+  onNextTrack: () => void;
+  isPlaying?: boolean;
+}): void {
+  if (typeof navigator === 'undefined') return;
+  const ms = (navigator as unknown as { mediaSession?: MediaSession }).mediaSession;
+  if (!ms || typeof ms.setActionHandler !== 'function') return;
+  try {
+    ms.setActionHandler('seekbackward', null);
+  } catch {
+    // Unsupported action in current runtime
+  }
+  try {
+    ms.setActionHandler('seekforward', null);
+  } catch {
+    // Unsupported action in current runtime
+  }
+  try {
+    ms.setActionHandler('previoustrack', () => handlers.onPreviousTrack());
+  } catch {
+    // Unsupported action in current runtime
+  }
+  try {
+    ms.setActionHandler('nexttrack', () => handlers.onNextTrack());
+  } catch {
+    // Unsupported action in current runtime
+  }
+  if (typeof handlers.isPlaying === 'boolean') {
+    try {
+      ms.playbackState = handlers.isPlaying ? 'playing' : 'paused';
+    } catch {
+      // Ignore read-only playbackState errors
+    }
+  }
+}
+
 export function useMusicMediaSession(input: MusicMediaSessionInput): void {
   const opts = buildMusicMediaSessionOptions(input);
   useMediaSession(opts);
 
   // iOS Lock Screen prioritizes `seekbackward` / `seekforward` (±10s) over `previoustrack` /
   // `nexttrack` whenever both are registered. Because the shared `useMediaSession` hook
-  // auto-registers ±10s whenever `onSeekTo` is passed, explicitly clear them for music tracks
-  // (`kind === 'song'`) without touching `components/video-player/engine/useMediaSession.ts`.
+  // auto-registers ±10s whenever `onSeekTo` is passed, explicitly clear them AND re-assert
+  // `previoustrack` / `nexttrack` for music tracks (`kind === 'song'`) without touching
+  // `components/video-player/engine/useMediaSession.ts`.
   const isMusicActive = Boolean(
     input.active && input.entry && input.entry.kind !== 'episode' && input.entry.kind !== 'chapter',
   );
   const entryId = input.entry?.entry_id ?? null;
+  const onPrevRef = useRef(input.onPreviousTrack);
+  const onNextRef = useRef(input.onNextTrack);
+  onPrevRef.current = input.onPreviousTrack;
+  onNextRef.current = input.onNextTrack;
 
   useEffect(() => {
     if (!isMusicActive) return;
-    if (typeof navigator === 'undefined') return;
-    const ms = (navigator as unknown as { mediaSession?: MediaSession }).mediaSession;
-    if (!ms || typeof ms.setActionHandler !== 'function') return;
-    try {
-      ms.setActionHandler('seekbackward', null);
-    } catch {
-      // Unsupported action in current runtime
-    }
-    try {
-      ms.setActionHandler('seekforward', null);
-    } catch {
-      // Unsupported action in current runtime
-    }
-  }, [isMusicActive, entryId, input.isPlaying]);
+    const apply = () =>
+      enforceMusicLockscreenHandlers({
+        onPreviousTrack: () => onPrevRef.current(),
+        onNextTrack: () => onNextRef.current(),
+        isPlaying: input.isPlaying,
+      });
+    apply();
+    // iOS Safari WebKit (especially offline blob: handoffs) can revert to ±10s right after
+    // metadata/artwork settles; re-assert once after a short tick.
+    const t = typeof window !== 'undefined' ? window.setTimeout(apply, 180) : null;
+    return () => {
+      if (t !== null && typeof window !== 'undefined') window.clearTimeout(t);
+    };
+  }, [isMusicActive, entryId, input.isPlaying, input.artworkSrc, input.durationSec]);
 }
