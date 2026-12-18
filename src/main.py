@@ -601,6 +601,12 @@ def main():
                 user32.IsWindow.restype = wintypes.BOOL
                 user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
                 user32.ShowWindow.restype = wintypes.BOOL
+                user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+                user32.GetAsyncKeyState.restype = ctypes.c_short
+                user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+                user32.GetCursorPos.restype = wintypes.BOOL
+                user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+                user32.GetWindowRect.restype = wintypes.BOOL
                 user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
                 user32.MonitorFromWindow.restype = wintypes.HMONITOR
                 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
@@ -673,13 +679,15 @@ def main():
                 WS_EX_TOOLWINDOW = 0x00000080
                 WS_EX_APPWINDOW = 0x00040000
                 WS_EX_TOPMOST = 0x00000008
+                WS_EX_NOACTIVATE = 0x08000000
                 try:
                     user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
                     user32.GetWindowLongW.restype = ctypes.c_long
                     user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
                     user32.SetWindowLongW.restype = ctypes.c_long
                     ex_style = int(user32.GetWindowLongW(ov_hwnd, GWL_EXSTYLE))
-                    ex_style = (ex_style | WS_EX_TOOLWINDOW | WS_EX_TOPMOST) & ~WS_EX_APPWINDOW
+                    # WS_EX_NOACTIVATE keeps the borderless/fullscreen game in foreground so Windows Taskbar never pops up
+                    ex_style = (ex_style | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE) & ~WS_EX_APPWINDOW
                     user32.SetWindowLongW(ov_hwnd, GWL_EXSTYLE, ex_style)
                 except Exception:
                     pass
@@ -707,6 +715,7 @@ def main():
                     x = mon_right - panel_w
                     HWND_TOPMOST = wintypes.HWND(-1)
                     SWP_SHOWWINDOW = 0x0040
+                    SWP_NOACTIVATE = 0x0010
                     SWP_FRAMECHANGED = 0x0020
                     user32.SetWindowPos(
                         ov_hwnd,
@@ -715,7 +724,7 @@ def main():
                         int(mon_top),
                         int(panel_w),
                         int(mon_height),
-                        SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+                        SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                     )
                 return ov_hwnd
 
@@ -797,18 +806,20 @@ def main():
                         overlay_win.evaluate_js("window.dispatchEvent(new CustomEvent('imagex:overlay-open'))")
                     except Exception:
                         pass
-                    overlay_win.show()
                     ov_hwnd = _configure_overlay_window_win32(anchor_hwnd=prev_hwnd)
                     if sys.platform == "win32" and ov_hwnd:
                         import ctypes
+                        from ctypes import wintypes
                         user32 = ctypes.windll.user32
                         _bind_overlay_win32(user32)
-                        user32.ShowWindow(ov_hwnd, 5)  # SW_SHOW
-                        _force_foreground_win32(ov_hwnd, source_hwnd=prev_hwnd)
+                        # SW_SHOWNOACTIVATE (4): show overlay topmost WITHOUT stealing foreground from the game,
+                        # so Windows Explorer keeps the taskbar hidden behind borderless/fullscreen games.
+                        user32.ShowWindow(ov_hwnd, 4)
 
-                        # Auto-hide watcher: if the game closes or user Alt+Tabs away from game/overlay, hide immediately
+                        # Auto-hide watcher: dismiss on Esc, click outside overlay (back in game), game exit, or Alt+Tab
                         def _watch_active_game(watch_seq: int, game_hwnd, overlay_hwnd) -> None:
-                            time.sleep(0.35)
+                            started_at = time.monotonic()
+                            prev_mouse_down = False
                             while True:
                                 with overlay_state["lock"]:
                                     if not overlay_state["visible"] or overlay_state["seq"] != watch_seq:
@@ -824,9 +835,24 @@ def main():
                                         if not overlay_service.is_game_active():
                                             _hide_overlay(restore_focus=False)
                                             return
+                                    # Close on Escape even while game retains keyboard focus
+                                    if time.monotonic() - started_at >= 0.25 and bool(u32.GetAsyncKeyState(0x1B) & 0x8000):
+                                        _hide_overlay(restore_focus=False)
+                                        return
+                                    # Close on fresh left/right click outside overlay rect (clicking back into game)
+                                    mouse_down = bool((u32.GetAsyncKeyState(0x01) & 0x8000) or (u32.GetAsyncKeyState(0x02) & 0x8000))
+                                    if mouse_down and not prev_mouse_down and (time.monotonic() - started_at >= 0.30):
+                                        pt = wintypes.POINT()
+                                        rect = wintypes.RECT()
+                                        if u32.GetCursorPos(ctypes.byref(pt)) and u32.GetWindowRect(overlay_hwnd, ctypes.byref(rect)):
+                                            inside = (rect.left <= pt.x <= rect.right) and (rect.top <= pt.y <= rect.bottom)
+                                            if not inside:
+                                                _hide_overlay(restore_focus=False)
+                                                return
+                                    prev_mouse_down = mouse_down
                                 except Exception:
                                     pass
-                                time.sleep(0.25)
+                                time.sleep(0.06)
 
                         threading.Thread(
                             target=_watch_active_game,
@@ -834,6 +860,8 @@ def main():
                             name="ImageXOverlayGameWatch",
                             daemon=True,
                         ).start()
+                    else:
+                        overlay_win.show()
                     return True
                 except Exception:
                     with overlay_state["lock"]:
