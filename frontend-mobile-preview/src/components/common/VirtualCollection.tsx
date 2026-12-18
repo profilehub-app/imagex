@@ -60,6 +60,8 @@ interface CollectionProps<T> {
   className?: string;
   /** Tailwind viewport breakpoints, matching the existing column classes. */
   columns?: readonly (readonly [number, number])[];
+  /** Container-width breakpoints (measured via ResizeObserver); also applies synchronized gridTemplateColumns. */
+  containerColumns?: readonly (readonly [number, number])[];
   estimatedRowHeight?: number;
   gap?: number;
   pinnedKeys?: string[];
@@ -68,7 +70,7 @@ interface CollectionProps<T> {
   tableColumns?: number;
 }
 
-export function VirtualCollection<T>({ items, itemKey, renderItem, className = '', columns = [[0, 1]], estimatedRowHeight = 360, gap: configuredGap, pinnedKeys = [], highlightedKey, layoutKey, tableColumns }: CollectionProps<T>) {
+export function VirtualCollection<T>({ items, itemKey, renderItem, className = '', columns = [[0, 1]], containerColumns, estimatedRowHeight = 360, gap: configuredGap, pinnedKeys = [], highlightedKey, layoutKey, tableColumns }: CollectionProps<T>) {
   const root = useRef<HTMLDivElement & HTMLTableSectionElement>(null);
   const main = useRef<HTMLElement | null>(null);
   const observed = useRef(new Map<number, Element>());
@@ -80,7 +82,12 @@ export function VirtualCollection<T>({ items, itemKey, renderItem, className = '
   const [revision, setRevision] = useState(0);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const pendingFocus = useRef<{ index: number; backwards: boolean } | null>(null);
-  const count = columns.reduce((value, [minWidth, size]) => geometry.screenWidth >= minWidth ? size : value, 1);
+  const effectiveContainerWidth = geometry.width > 0
+    ? geometry.width
+    : Math.max(320, geometry.screenWidth - (geometry.screenWidth >= 768 ? 296 : 24));
+  const count = containerColumns
+    ? containerColumns.reduce((value, [minWidth, size]) => effectiveContainerWidth >= minWidth ? size : value, 1)
+    : columns.reduce((value, [minWidth, size]) => geometry.screenWidth >= minWidth ? size : value, 1);
   const rowCount = Math.ceil(items.length / count);
   const cachePrefix = `${layoutKey}:${count}:${Math.round(geometry.width)}`;
   const rowKey = useCallback((row: number) => `${cachePrefix}:${items[row * count] ? itemKey(items[row * count]) : row}`, [cachePrefix, items, count, itemKey]);
@@ -219,15 +226,21 @@ export function VirtualCollection<T>({ items, itemKey, renderItem, className = '
   let previous = 0;
   for (const row of indices) {
     if (row > previous) children.push(<div key={`gap-${row}`} aria-hidden="true" style={{ gridColumn: '1 / -1', height: Math.max(0, offsets[row] - offsets[previous] - gap), pointerEvents: 'none' }} />);
-    for (let index = row * count; index < Math.min(items.length, (row + 1) * count); index++) {
+    const rowStart = row * count;
+    for (let index = rowStart; index < Math.min(items.length, (row + 1) * count); index++) {
       const item = items[index];
+      const isRowLeader = index === rowStart;
       children.push(React.cloneElement(renderItem(item, index), {
-        key: itemKey(item), ref: (element: Element | null) => measureRow(index, element),
+        key: itemKey(item),
+        ...(isRowLeader ? { ref: (element: Element | null) => measureRow(row, element) } : {}),
         'data-virtual-row': row, 'data-virtual-key': itemKey(item), 'data-virtual-index': index,
       }));
     }
     previous = row + 1;
   }
   if (previous < rowCount) children.push(<div key="tail" aria-hidden="true" style={{ gridColumn: '1 / -1', height: Math.max(0, offsets[rowCount] - offsets[previous] - gap), pointerEvents: 'none' }} />);
-  return <div ref={root} className={className} style={{ overflowAnchor: 'none' }} {...focusProps}>{children}</div>;
+  const gridStyle: React.CSSProperties = containerColumns
+    ? { overflowAnchor: 'none', gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }
+    : { overflowAnchor: 'none' };
+  return <div ref={root} className={className} style={gridStyle} {...focusProps}>{children}</div>;
 }

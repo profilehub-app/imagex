@@ -1,28 +1,16 @@
 import { useShallow } from 'zustand/react/shallow';
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
-  LayoutGrid,
-  Cloud,
-  Compass,
   FolderHeart,
   Folder,
   FolderPlus,
-  MoreVertical,
   Edit2,
   Search,
   Download,
   Trash2,
   ArrowUpDown,
-  ArrowUp,
-  ArrowDown,
-  ChevronLeft,
-
-  ChevronRight,
   Layers,
   Sparkles,
-  Grid,
-  List,
-  LayoutList as LayoutListIcon,
   CheckSquare,
   Check,
   Square,
@@ -30,32 +18,46 @@ import {
   Image as ImageIcon,
   Video as VideoIcon,
   HardDrive,
-  Globe,
-  Copy,
+  Cloud,
   Clapperboard,
   Calendar,
   Clock,
   Heart,
   Flame,
-  RefreshCw
+  RefreshCw,
+  Eye,
+  SlidersHorizontal,
+  WifiOff,
+  Compass,
+  Filter,
 } from 'lucide-react';
 import { useAppStore, getCanonicalMediaFingerprint } from '../../store/useAppStore';
 import { ContentSafetyBadge, ContentSafetyMenuItem } from '../common/ContentSafetyMenuItem';
 import { useContentSafetyStore } from '../../store/useContentSafetyStore';
-import { GalleryViewMode, Album } from '../../types';
+import { Album } from '../../types';
 import { translations } from '../../i18n/translations';
-import { matchesPaletteFuzzy, CHROMATIC_PALETTE_COLORS, colorPaletteCache } from '../../services/colorExtractor';
+import { matchesPaletteFuzzy } from '../../services/colorExtractor';
 import { formatFileSize } from '../../utils/formatters';
 import { getAlbumMediaSummary, hasAlbumVideoTransport, matchesAlbumMediaFilter } from '../../utils/mediaClassification';
-import { IconBadge } from '../common/IconBadge';
 import { ColorFilterPopover } from '../common/ColorFilterPopover';
 import { ModalPortal } from '../common/ModalPortal';
 import { StableVirtualTable, VirtualCollection } from '../common/VirtualCollection';
-
 import { OfflinePhotoView } from './OfflinePhotoView';
+import { GalleryFolderMegaMenu } from './GalleryFolderMegaMenu';
 
 export const GalleryView: React.FC = () => {
   const [showOfflinePhotos, setShowOfflinePhotos] = useState(false);
+  const [isDesktop, setIsDesktop] = useState<boolean>(() =>
+    typeof window === 'undefined' ? true : window.matchMedia('(min-width: 768px)').matches
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(min-width: 768px)');
+    const update = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    setIsDesktop(mq.matches);
+    mq.addEventListener('change', update);
+    return () => mq.removeEventListener('change', update);
+  }, []);
   const {
     albums,
     albumFolders,
@@ -88,7 +90,6 @@ export const GalleryView: React.FC = () => {
     toggleFavoriteAlbum,
     navigateToView,
     deleteAlbum,
-    updateAlbum,
     openExportModal,
     openLightbox,
     setSlideshowOpen,
@@ -97,58 +98,60 @@ export const GalleryView: React.FC = () => {
     highlightedItemId,
     isRenewingBatchStreams,
     batchRenewProgress,
-    refreshBatchAlbumStreams
-  } = useAppStore(useShallow(state => ({
-    albums: state.albums,
-    albumFolders: state.albumFolders,
-    syncAlbums: state.syncAlbums,
-    syncAlbumFolders: state.syncAlbumFolders,
-    activeAlbumFolder: state.activeAlbumFolder,
-    setActiveAlbumFolder: state.setActiveAlbumFolder,
-    activeAlbumFolderModal: state.activeAlbumFolderModal,
-    setActiveAlbumFolderModal: state.setActiveAlbumFolderModal,
-    createAlbumFolder: state.createAlbumFolder,
-    renameAlbumFolder: state.renameAlbumFolder,
-    deleteAlbumFolder: state.deleteAlbumFolder,
-    moveAlbumsToFolder: state.moveAlbumsToFolder,
-    galleryViewMode: state.galleryViewMode,
-    setGalleryViewMode: state.setGalleryViewMode,
-    gallerySearchQuery: state.gallerySearchQuery,
-    setGallerySearchQuery: state.setGallerySearchQuery,
-    galleryColorFilter: state.galleryColorFilter,
-    setGalleryColorFilter: state.setGalleryColorFilter,
-    galleryTagFilter: state.galleryTagFilter,
-    setGalleryTagFilter: state.setGalleryTagFilter,
-    gallerySortBy: state.gallerySortBy,
-    setGallerySortBy: state.setGallerySortBy,
-    gallerySortOrder: state.gallerySortOrder,
-    toggleGallerySortOrder: state.toggleGallerySortOrder,
-    selectedAlbumIds: state.selectedAlbumIds,
-    toggleSelectAlbum: state.toggleSelectAlbum,
-    selectAllAlbums: state.selectAllAlbums,
-    clearSelectedAlbums: state.clearSelectedAlbums,
-    toggleFavoriteAlbum: state.toggleFavoriteAlbum,
-    navigateToView: state.navigateToView,
-    deleteAlbum: state.deleteAlbum,
-    updateAlbum: state.updateAlbum,
-    openExportModal: state.openExportModal,
-    openLightbox: state.openLightbox,
-    setSlideshowOpen: state.setSlideshowOpen,
-    setGlobalSliderConfig: state.setGlobalSliderConfig,
-    settings: state.settings,
-    highlightedItemId: state.highlightedItemId,
-    isRenewingBatchStreams: state.isRenewingBatchStreams,
-    batchRenewProgress: state.batchRenewProgress,
-    refreshBatchAlbumStreams: state.refreshBatchAlbumStreams,
-  })));
+    refreshBatchAlbumStreams,
+  } = useAppStore(
+    useShallow(state => ({
+      albums: state.albums,
+      albumFolders: state.albumFolders,
+      syncAlbums: state.syncAlbums,
+      syncAlbumFolders: state.syncAlbumFolders,
+      activeAlbumFolder: state.activeAlbumFolder,
+      setActiveAlbumFolder: state.setActiveAlbumFolder,
+      activeAlbumFolderModal: state.activeAlbumFolderModal,
+      setActiveAlbumFolderModal: state.setActiveAlbumFolderModal,
+      createAlbumFolder: state.createAlbumFolder,
+      renameAlbumFolder: state.renameAlbumFolder,
+      deleteAlbumFolder: state.deleteAlbumFolder,
+      moveAlbumsToFolder: state.moveAlbumsToFolder,
+      galleryViewMode: state.galleryViewMode,
+      setGalleryViewMode: state.setGalleryViewMode,
+      gallerySearchQuery: state.gallerySearchQuery,
+      setGallerySearchQuery: state.setGallerySearchQuery,
+      galleryColorFilter: state.galleryColorFilter,
+      setGalleryColorFilter: state.setGalleryColorFilter,
+      galleryTagFilter: state.galleryTagFilter,
+      setGalleryTagFilter: state.setGalleryTagFilter,
+      gallerySortBy: state.gallerySortBy,
+      setGallerySortBy: state.setGallerySortBy,
+      gallerySortOrder: state.gallerySortOrder,
+      toggleGallerySortOrder: state.toggleGallerySortOrder,
+      selectedAlbumIds: state.selectedAlbumIds,
+      toggleSelectAlbum: state.toggleSelectAlbum,
+      selectAllAlbums: state.selectAllAlbums,
+      clearSelectedAlbums: state.clearSelectedAlbums,
+      toggleFavoriteAlbum: state.toggleFavoriteAlbum,
+      navigateToView: state.navigateToView,
+      deleteAlbum: state.deleteAlbum,
+      openExportModal: state.openExportModal,
+      openLightbox: state.openLightbox,
+      setSlideshowOpen: state.setSlideshowOpen,
+      setGlobalSliderConfig: state.setGlobalSliderConfig,
+      settings: state.settings,
+      highlightedItemId: state.highlightedItemId,
+      isRenewingBatchStreams: state.isRenewingBatchStreams,
+      batchRenewProgress: state.batchRenewProgress,
+      refreshBatchAlbumStreams: state.refreshBatchAlbumStreams,
+    }))
+  );
+
   const isEn = settings?.language === 'en-US';
+  const frosted = settings.interactiveMeshBackground !== false && !settings.disableAllAnimations;
 
   const t: any = translations[settings.language].gallery || {};
   const tSafe = translations[settings.language]?.safeMode || translations['pt-BR'].safeMode;
-  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
-  const setEntityOverride = useContentSafetyStore((s) => s.setEntityOverride);
+  const safeModeEnabled = useContentSafetyStore(s => s.enabled);
+  const setEntityOverride = useContentSafetyStore(s => s.setEntityOverride);
   const addNotification = useAppStore(state => state.addNotification);
-  const soundEffectsEnabled = Boolean(settings?.soundEnabled);
   const tGlobalSlider: any = translations[settings.language].globalSlider || {};
   const uploadPhotoAlbum = useAppStore(state => state.uploadPhotoAlbum);
 
@@ -171,13 +174,14 @@ export const GalleryView: React.FC = () => {
     }
   }, [highlightedItemId]);
 
-
   const [localDomainFilter, setLocalDomainFilter] = useState<string>('');
   const [mediaTypeFilter, setMediaTypeFilter] = useState<'all' | 'photo' | 'video' | 'gif'>('all');
   const [originFilter, setOriginFilter] = useState<'all' | 'local' | 'remote'>('all');
+  const [favoritesOnly, setFavoritesOnly] = useState<boolean>(false);
+  const [mobileMoreFiltersOpen, setMobileMoreFiltersOpen] = useState<boolean>(false);
 
   // Detect duplicate albums
-  const duplicateAlbumMap = React.useMemo(() => {
+  const duplicateAlbumMap = useMemo(() => {
     const counts = new Map<string, number>();
     albums.forEach(a => {
       const key = getCanonicalMediaFingerprint(a.title, a.sourceUrl);
@@ -196,17 +200,43 @@ export const GalleryView: React.FC = () => {
   const [uploadCustomFolder, setUploadCustomFolder] = useState<string>('');
   const [isUploadingAlbum, setIsUploadingAlbum] = useState(false);
   const [albumToDelete, setAlbumToDelete] = useState<{ id: string; title: string } | null>(null);
+  const [folderToDelete, setFolderToDelete] = useState<string | null>(null);
   const [isSelectionMode, setIsSelectionMode] = useState(false);
   const [isConfirmingBatchDelete, setIsConfirmingBatchDelete] = useState(false);
 
-  // Album Folders UI States
-  const [activeFolderMenuName, setActiveFolderMenuName] = useState<string | null>(null);
+  // Album Folders Modal States
   const [folderNameInput, setFolderNameInput] = useState('');
   const [targetMoveFolder, setTargetMoveFolder] = useState('Geral');
-  const foldersScrollRef = useRef<HTMLDivElement | null>(null);
-  const [wrapFolders, setWrapFolders] = useState<boolean>(false);
 
-  // Ultra-fast memoized filter & sort (Zero re-renders on scroll / 60 FPS guarantee)
+  const isLocalAlbum = (album: Album) =>
+    album.sourceOrigin === 'local' ||
+    album.sourceDomain === 'Upload Local' ||
+    album.sourceUrl?.startsWith('local://') ||
+    album.id.startsWith('manual-') ||
+    album.id.startsWith('local-');
+
+  // Counts for pills
+  const mediaCounts = useMemo(() => {
+    let photo = 0;
+    let video = 0;
+    let gif = 0;
+    let local = 0;
+    let remote = 0;
+    let favorites = 0;
+    let totalImages = 0;
+    for (const a of albums) {
+      totalImages += a.imageCount || 0;
+      if (a.isFavorite) favorites++;
+      if (matchesAlbumMediaFilter(a, 'photo')) photo++;
+      if (matchesAlbumMediaFilter(a, 'video')) video++;
+      if (matchesAlbumMediaFilter(a, 'gif')) gif++;
+      if (isLocalAlbum(a)) local++;
+      else remote++;
+    }
+    return { photo, video, gif, local, remote, favorites, totalImages };
+  }, [albums]);
+
+  // Ultra-fast memoized filter & sort
   const filtered = useMemo(() => {
     const q = gallerySearchQuery.trim().toLowerCase();
     const result = albums.filter(album => {
@@ -214,29 +244,25 @@ export const GalleryView: React.FC = () => {
         const matchesTitle = album.title.toLowerCase().includes(q);
         const matchesDomain = album.sourceDomain.toLowerCase().includes(q);
         const matchesTag = album.tags.some(tag => tag.toLowerCase().includes(q));
-        if (!matchesTitle && !matchesDomain && !matchesTag) return false;
+        const matchesDate = (album.createdAt || '').toLowerCase().includes(q);
+        if (!matchesTitle && !matchesDomain && !matchesTag && !matchesDate) return false;
       }
 
+      if (favoritesOnly && !album.isFavorite) return false;
       if (galleryTagFilter && !album.tags.includes(galleryTagFilter)) return false;
       if (localDomainFilter && album.sourceDomain !== localDomainFilter) return false;
-
       if (!matchesAlbumMediaFilter(album, mediaTypeFilter)) return false;
 
-      const isLocal = album.sourceOrigin === 'local' ||
-        album.sourceDomain === 'Upload Local' ||
-        album.sourceUrl.startsWith('local://') ||
-        album.id.startsWith('manual-') ||
-        album.id.startsWith('local-');
-
-      if (originFilter === 'local' && !isLocal) return false;
-      if (originFilter === 'remote' && isLocal) return false;
+      const local = isLocalAlbum(album);
+      if (originFilter === 'local' && !local) return false;
+      if (originFilter === 'remote' && local) return false;
 
       if (galleryColorFilter) {
         const pal = album.coverColorPalette || [];
         if (!matchesPaletteFuzzy(pal, galleryColorFilter)) return false;
       }
 
-      if (activeAlbumFolder && (album.folder || 'Geral') !== activeAlbumFolder) return false;
+      if (activeAlbumFolder && !favoritesOnly && (album.folder || 'Geral') !== activeAlbumFolder) return false;
 
       return true;
     });
@@ -285,7 +311,19 @@ export const GalleryView: React.FC = () => {
     });
 
     return result;
-  }, [albums, gallerySearchQuery, galleryTagFilter, localDomainFilter, mediaTypeFilter, originFilter, galleryColorFilter, activeAlbumFolder, gallerySortBy, gallerySortOrder]);
+  }, [
+    albums,
+    gallerySearchQuery,
+    favoritesOnly,
+    galleryTagFilter,
+    localDomainFilter,
+    mediaTypeFilter,
+    originFilter,
+    galleryColorFilter,
+    activeAlbumFolder,
+    gallerySortBy,
+    gallerySortOrder,
+  ]);
 
   const allTags = useMemo<string[]>(() => {
     return Array.from(new Set(albums.flatMap(a => a.tags))).filter(Boolean).sort();
@@ -294,1211 +332,1339 @@ export const GalleryView: React.FC = () => {
   const allDomains = useMemo<string[]>(() => {
     return Array.from(new Set(albums.map(a => a.sourceDomain))).filter(Boolean).sort();
   }, [albums]);
-  const paletteColors = ['#facc15', '#dc2626', '#3b82f6', '#10b981', '#ec4899', '#8b5cf6'];
 
-  // Stream renewal follows the transport, including MP4 animations categorized as GIFs.
-  const isAlbumWithVideos = (album: Album) => {
-    return hasAlbumVideoTransport(album);
-  };
+  const isAlbumWithVideos = (album: Album) => hasAlbumVideoTransport(album);
 
-  // Botão de Renovar Streams: visível quando o filtro de vídeo está ativo ou quando uma pasta com vídeos está selecionada
-  const showRenewStreamsBtn = mediaTypeFilter === 'video' || (Boolean(activeAlbumFolder) && filtered.some(isAlbumWithVideos));
+  const showRenewStreamsBtn =
+    mediaTypeFilter === 'video' || (Boolean(activeAlbumFolder) && filtered.some(isAlbumWithVideos));
 
   const videoAlbumsInList = useMemo(() => {
     return mediaTypeFilter === 'video' ? filtered : filtered.filter(isAlbumWithVideos);
   }, [filtered, mediaTypeFilter]);
 
   const handleRenewAllListStreams = async (targetIds?: string[]) => {
-    let ids: string[];
-    if (targetIds && targetIds.length > 0) {
-      ids = targetIds;
-    } else {
-      ids = videoAlbumsInList.map(a => a.id);
-    }
+    const ids = targetIds && targetIds.length > 0 ? targetIds : videoAlbumsInList.map(a => a.id);
     if (!ids.length || isRenewingBatchStreams) return;
     await refreshBatchAlbumStreams(ids);
   };
 
+  const resetAllFilters = () => {
+    setMediaTypeFilter('all');
+    setOriginFilter('all');
+    setLocalDomainFilter('');
+    setGalleryTagFilter(null);
+    setGalleryColorFilter(null);
+    setGallerySearchQuery('');
+    setActiveAlbumFolder(null);
+    setFavoritesOnly(false);
+  };
+
+  const hasActiveSecondaryFilters = Boolean(
+    localDomainFilter || galleryTagFilter || galleryColorFilter || originFilter !== 'all'
+  );
+
+  const handleQuickPreview = (e: React.MouseEvent, album: Album) => {
+    e.stopPropagation();
+    const firstImg = album.images?.[0];
+    if (firstImg) {
+      openLightbox(firstImg, album);
+    } else if (album.coverImage) {
+      openLightbox(
+        {
+          id: `${album.id}-cover`,
+          thumbnailUrl: album.coverImage,
+          originalUrl: album.rawCoverImage || album.coverImage,
+          previewUrl: album.coverImage,
+          title: album.title,
+          width: 0,
+          height: 0,
+          fileSizeBytes: album.totalSizeBytes || 0,
+          aspectRatio: '16:9',
+          megapixels: 0,
+          format: 'jpeg',
+          isResolvedOriginal: true,
+          status: 'resolved',
+          aestheticScore: 0,
+          sharpnessScore: 0,
+          colorPalette: album.coverColorPalette || [],
+          tags: album.tags || [],
+        },
+        album
+      );
+    } else {
+      navigateToView('album-detail', album.id);
+    }
+  };
+
+  // Surface helper classes: exact Stitch Frosted Glass (ON) vs Violet Dark Solid (OFF)
+  const panelSurfaceCls = frosted
+    ? 'bg-stitch-surface-low/45 backdrop-blur-xl border border-stitch-outline-variant/50 shadow-lg'
+    : 'bg-stitch-surface-low border border-stitch-outline-variant';
+
+  const inputSurfaceCls = frosted
+    ? 'bg-stitch-surface-lowest/55 backdrop-blur-md border border-stitch-outline-variant/50'
+    : 'bg-stitch-surface-lowest border border-stitch-outline-variant';
+
+  const controlSurfaceCls = frosted
+    ? 'bg-stitch-surface-container/55 backdrop-blur-md border border-stitch-outline-variant/50'
+    : 'bg-stitch-surface-container border border-stitch-outline-variant';
+
+  const cardSurfaceCls = frosted
+    ? 'bg-stitch-surface-low/45 backdrop-blur-xl border border-stitch-outline-variant/50 hover:border-stitch-primary/50 shadow-lg'
+    : 'bg-stitch-surface-low border border-stitch-outline-variant hover:border-stitch-primary/50';
+
   if (showOfflinePhotos) return <OfflinePhotoView onBack={() => setShowOfflinePhotos(false)} />;
 
+  const subtitleText =
+    filtered.length === albums.length
+      ? `${albums.length} ${isEn ? 'albums' : 'álbuns'} • ${mediaCounts.totalImages.toLocaleString()} ${isEn ? 'originals on disk' : 'originais no disco'}`
+      : `${filtered.length} / ${albums.length} ${isEn ? 'albums' : 'álbuns'} • ${filtered.reduce((acc, a) => acc + (a.imageCount || 0), 0).toLocaleString()} ${isEn ? 'items' : 'itens'}`;
+
+  const mobileSubtitleText =
+    filtered.length === albums.length
+      ? `${albums.length} ${isEn ? 'albums' : 'álbuns'} • ${mediaCounts.totalImages.toLocaleString()} ${isEn ? 'originals' : 'originais'}`
+      : `${filtered.length}/${albums.length} ${isEn ? 'albums' : 'álbuns'}`;
+
   return (
-    <div className="p-3 sm:p-6 max-w-7xl mx-auto space-y-4 sm:space-y-6 min-w-0 max-w-full">
+    <div
+      data-testid="gallery-stitch-root"
+      data-frosted={frosted ? 'on' : 'off'}
+      className={`min-h-full w-full font-body text-stitch-on-background ${
+        frosted ? 'bg-transparent' : 'bg-stitch-background'
+      }`}
+    >
+      <div className="px-3 py-3 pb-20 md:px-5 md:py-3 flex flex-col gap-3 md:gap-2.5 max-w-[1440px] w-full mx-auto min-w-0">
+        {/* 3. Page Title & Primary Action Row (Single active tree: Desktop OR Mobile) */}
+        {isDesktop ? (
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-[12px] bg-stitch-primary/20 border border-stitch-primary/40 flex items-center justify-center text-stitch-primary shrink-0">
+              <FolderHeart size={20} />
+            </div>
+            <div className="min-w-0">
+              <h1 className="font-headline text-stitch-headline-md text-stitch-on-surface truncate">
+                {t.title || (isEn ? 'Saved Albums Library' : 'Biblioteca de Álbuns Salvos')}
+              </h1>
+              <p className="font-body text-stitch-body-sm text-stitch-on-surface-variant tabular-nums">
+                {subtitleText}
+              </p>
+            </div>
+          </div>
 
-      {/* Top Header */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-lg sm:text-2xl font-extrabold text-slate-100 flex items-center gap-2.5">
-            <IconBadge variant="neon" size="md">
-              <FolderHeart size={18} />
-            </IconBadge>
-            <span>{t.title}</span>
-          </h1>
-          <p className="text-xs text-slate-400 mt-1">
-            {filtered.length === albums.length
-              ? t.originalsOnDisk
-                  .replace('{count}', String(albums.length))
-                  .replace('{albums}', t.totalAlbums)
-                  .replace('{images}', String(albums.reduce((acc, a) => acc + a.imageCount, 0)))
-                  .replace('{totalImages}', t.totalImages)
-              : t.showingCount
-                  .replace('{count}', String(filtered.length))
-                  .replace('{total}', String(albums.length))
-                  .replace('{albums}', t.totalAlbums)
-                  .replace('{items}', String(filtered.reduce((acc, a) => acc + a.imageCount, 0)))
-            }
-          </p>
-        </div>
-
-        <button type="button" onClick={() => setShowOfflinePhotos(true)}
-          className="h-10 px-3 rounded-xl inline-flex items-center justify-center border border-border bg-surface-elevated hover:bg-surface-hover text-sm leading-tight">
-          {translations[settings.language].localLibrary.photos}
-        </button>
-        {/* Action Buttons: Global Slider, Shorts, Batch, Select Mode or Upload New Album */}
-        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-          {/* Botão Slider Global de Dopamina (Todas as Fotos & GIFs) */}
-          <button
-            type="button"
-            onClick={() => {
-              if (activeAlbumFolder) {
-                setGlobalSliderConfig({
-                  scope: 'all_app',
-                  sequenceMode: 'folder',
-                  selectedFolder: activeAlbumFolder,
-                });
-              } else {
-                setGlobalSliderConfig({
-                  scope: 'all_app',
-                });
-              }
-              setSlideshowOpen(true, 0, 'global');
-            }}
-            className="px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 bg-gradient-to-r from-brand-600 to-fuchsia-600 hover:from-brand-500 hover:to-fuchsia-500 text-white shadow-glow-brand transition-all cursor-pointer"
-          >
-            <Sparkles size={14} className="text-amber-200" />
-            <span>{tGlobalSlider.launchButton || 'Slider Global (App Todo)'}</span>
-          </button>
-
-          {/* Botão Shorts & Reels */}
-          <button
-            type="button"
-            onClick={() => navigateToView('shorts')}
-            className="px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 transition-all cursor-pointer"
-          >
-            <Flame size={14} className="text-rose-400" />
-            <span>Shorts</span>
-          </button>
-
-          {/* Botão Renovar Streams (quando vídeos e pasta selecionados ou modo vídeo ativo) */}
-          {showRenewStreamsBtn && videoAlbumsInList.length > 0 && (
+          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+            {/* Offline Saved Albums Pill */}
             <button
               type="button"
-              onClick={() => handleRenewAllListStreams()}
-              disabled={isRenewingBatchStreams || videoAlbumsInList.length === 0}
-              className="px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 bg-violet-600/20 hover:bg-violet-600/30 border border-violet-500/40 text-violet-300 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
-              title={
-                activeAlbumFolder
-                  ? (isEn
-                      ? `Renew video stream links for all ${videoAlbumsInList.length} albums in folder "${activeAlbumFolder}"`
-                      : `Renovar links de stream dos vídeos de todos os ${videoAlbumsInList.length} álbuns da pasta "${activeAlbumFolder}"`)
-                  : (isEn
-                      ? `Renew video stream links for all ${videoAlbumsInList.length} video albums in the list`
-                      : `Renovar links de stream dos vídeos de todos os ${videoAlbumsInList.length} álbuns da lista`)
-              }
+              onClick={() => setShowOfflinePhotos(true)}
+              title={translations[settings.language]?.localLibrary?.photos || (isEn ? 'Albums saved offline' : 'Álbuns salvos offline')}
+              className="inline-flex items-center gap-1.5 px-3 xl:px-3.5 py-2 rounded-full bg-stitch-success-container/70 border border-stitch-success/40 text-stitch-on-success-container hover:bg-stitch-success-container font-label text-stitch-label-md shrink-0 transition-colors cursor-pointer"
             >
-              <RefreshCw size={14} className={isRenewingBatchStreams ? 'animate-spin text-violet-400' : 'text-violet-400'} />
-              <span className="hidden sm:inline">
-                {isRenewingBatchStreams
-                  ? (batchRenewProgress
-                      ? `${isEn ? 'Renewing' : 'Renovando'} (${batchRenewProgress.current}/${batchRenewProgress.total})...`
-                      : (isEn ? 'Renewing...' : 'Renovando...'))
-                  : (t.renewStreams || (isEn ? 'Renew Streams' : 'Renovar Streams'))}
-              </span>
-              <span className="sm:hidden">
-                {isRenewingBatchStreams
-                  ? (batchRenewProgress ? `${batchRenewProgress.current}/${batchRenewProgress.total}` : (isEn ? 'Renewing...' : 'Renovando...'))
-                  : (isEn ? 'Renew' : 'Renovar')}
-              </span>
-              {!isRenewingBatchStreams && (
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-violet-950/60 text-violet-300 border border-violet-500/30">
-                  {videoAlbumsInList.length}
-                </span>
-              )}
+              <WifiOff size={15} className="text-stitch-success" />
+              <span className="hidden xl:inline">{translations[settings.language]?.localLibrary?.photos || (isEn ? 'Albums saved offline' : 'Álbuns salvos offline')}</span>
+              <span className="xl:hidden">Offline</span>
             </button>
-          )}
 
-          {/* Botão de Modo Seleção */}
-          <button
-            type="button"
-            onClick={() => {
-              if (isSelectionMode) {
-                setIsSelectionMode(false);
-                clearSelectedAlbums();
-              } else {
-                setIsSelectionMode(true);
-              }
-            }}
-            className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all border ${
-              isSelectionMode || selectedAlbumIds.length > 0
-                ? 'bg-violet-600 text-white border-violet-500 shadow-glow-brand'
-                : 'bg-surface-elevated hover:bg-surface-hover border-border text-slate-200'
-            }`}
-          >
-            <CheckSquare size={15} className={isSelectionMode || selectedAlbumIds.length > 0 ? 'text-white' : 'text-violet-400'} />
-            <span>{isSelectionMode || selectedAlbumIds.length > 0 ? t.done : t.select}</span>
-          </button>
-
-          {/* Botão Selecionar Todos / Desmarcar quando em modo seleção */}
-          {(isSelectionMode || selectedAlbumIds.length > 0) && (
+            {/* Slider Global Pill */}
             <button
               type="button"
               onClick={() => {
-                if (selectedAlbumIds.length === filtered.length) {
+                if (activeAlbumFolder) {
+                  setGlobalSliderConfig({
+                    scope: 'all_app',
+                    sequenceMode: 'folder',
+                    selectedFolder: activeAlbumFolder,
+                  });
+                } else {
+                  setGlobalSliderConfig({ scope: 'all_app' });
+                }
+                setSlideshowOpen(true, 0, 'global');
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-stitch-primary text-stitch-on-primary shadow-md hover:bg-stitch-primary-container font-label text-stitch-label-md shrink-0 transition-colors cursor-pointer"
+            >
+              <Sparkles size={15} />
+              <span>{tGlobalSlider.launchButton || 'Slider Global (App Todo)'}</span>
+            </button>
+
+            {/* Shorts Pill */}
+            <button
+              type="button"
+              onClick={() => navigateToView('shorts')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-stitch-error-container border border-stitch-error/40 text-stitch-on-error-container hover:bg-stitch-error/25 font-label text-stitch-label-md shrink-0 transition-colors cursor-pointer"
+            >
+              <Flame size={15} />
+              <span>Shorts</span>
+            </button>
+
+            {/* Conditional Renew Streams */}
+            {showRenewStreamsBtn && videoAlbumsInList.length > 0 && (
+              <button
+                type="button"
+                onClick={() => handleRenewAllListStreams()}
+                disabled={isRenewingBatchStreams}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[12px] bg-stitch-primary/20 border border-stitch-primary/40 text-stitch-on-primary-container hover:bg-stitch-primary/30 font-label text-stitch-label-md shrink-0 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw size={15} className={isRenewingBatchStreams ? 'animate-spin' : ''} />
+                <span>
+                  {isRenewingBatchStreams
+                    ? batchRenewProgress
+                      ? `${isEn ? 'Renewing' : 'Renovando'} (${batchRenewProgress.current}/${batchRenewProgress.total})`
+                      : isEn ? 'Renewing...' : 'Renovando...'
+                    : t.renewStreams || (isEn ? 'Renew Streams' : 'Renovar Streams')}
+                </span>
+                {!isRenewingBatchStreams && (
+                  <span className="px-1.5 py-0.5 rounded-[8px] bg-stitch-surface-lowest/40 font-stitch-mono text-stitch-mono-xs tabular-nums">
+                    {videoAlbumsInList.length}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {/* Select Mode */}
+            <button
+              type="button"
+              onClick={() => {
+                if (isSelectionMode || selectedAlbumIds.length > 0) {
+                  setIsSelectionMode(false);
                   clearSelectedAlbums();
                 } else {
-                  selectAllAlbums(filtered.map(a => a.id));
+                  setIsSelectionMode(true);
                 }
               }}
-              className="px-3 py-2 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-300 hover:text-slate-100 text-xs font-semibold flex items-center gap-1.5 transition-colors"
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[12px] font-label text-stitch-label-md shrink-0 transition-colors cursor-pointer ${
+                isSelectionMode || selectedAlbumIds.length > 0
+                  ? 'bg-stitch-primary text-stitch-on-primary shadow-md'
+                  : 'bg-stitch-surface-container border border-stitch-outline-variant text-stitch-on-surface-variant hover:text-stitch-on-surface'
+              }`}
             >
-              <span>{selectedAlbumIds.length === filtered.length ? t.deselectAll : t.selectAll}</span>
+              <CheckSquare size={15} />
+              <span>{isSelectionMode || selectedAlbumIds.length > 0 ? (t.done || (isEn ? 'Done' : 'Concluir')) : (t.select || (isEn ? 'Select' : 'Selecionar'))}</span>
             </button>
-          )}
 
-          {selectedAlbumIds.length > 0 && (
-            <div className="flex items-center gap-2 animate-scale-up">
-              <button
-                onClick={() => openExportModal(albums.find(a => a.id === selectedAlbumIds[0]) || albums[0])}
-                className="px-3.5 py-2 rounded-xl bg-brand-600 hover:bg-brand-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-glow-brand transition-all"
-              >
-                <Download size={13} />
-                <span>{t.batchZip} ({selectedAlbumIds.length})</span>
-              </button>
+            {/* New Album */}
+            <button
+              type="button"
+              onClick={() => setIsUploadModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[12px] bg-stitch-primary text-stitch-on-primary shadow-md hover:bg-stitch-primary-container font-label text-stitch-label-md shrink-0 transition-colors cursor-pointer"
+            >
+              <FolderPlus size={15} />
+              <span>{t.newAlbum || (isEn ? 'New Album' : 'Novo Álbum')}</span>
+            </button>
+          </div>
+        </div>
+        ) : (
+        <div className="flex flex-col gap-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-[12px] bg-stitch-primary/20 border border-stitch-primary/40 flex items-center justify-center text-stitch-primary shrink-0">
+                <FolderHeart size={18} />
+              </div>
+              <div className="min-w-0">
+                <h1 className="font-headline text-stitch-title-md text-stitch-on-surface truncate">
+                  {t.title || (isEn ? 'Saved Albums Library' : 'Biblioteca de Álbuns Salvos')}
+                </h1>
+                <p className="font-body text-stitch-body-sm text-stitch-on-surface-variant tabular-nums">
+                  {mobileSubtitleText}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setIsUploadModalOpen(true)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[12px] bg-stitch-primary text-stitch-on-primary shadow-md font-label text-stitch-label-sm shrink-0 cursor-pointer"
+            >
+              <FolderPlus size={14} />
+              <span>{isEn ? 'New' : 'Novo'}</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+            <button
+              type="button"
+              onClick={() => setShowOfflinePhotos(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-stitch-success-container/70 border border-stitch-success/40 text-stitch-on-success-container font-label text-stitch-label-sm shrink-0 cursor-pointer"
+            >
+              <WifiOff size={13} className="text-stitch-success" />
+              <span>{translations[settings.language]?.localLibrary?.photos || (isEn ? 'Albums saved offline' : 'Álbuns salvos offline')}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (isSelectionMode || selectedAlbumIds.length > 0) {
+                  setIsSelectionMode(false);
+                  clearSelectedAlbums();
+                } else {
+                  setIsSelectionMode(true);
+                }
+              }}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-label text-stitch-label-sm shrink-0 cursor-pointer ${
+                isSelectionMode || selectedAlbumIds.length > 0
+                  ? 'bg-stitch-primary text-stitch-on-primary'
+                  : 'bg-stitch-surface-container border border-stitch-outline-variant text-stitch-on-surface-variant'
+              }`}
+            >
+              <CheckSquare size={13} />
+              <span>{isSelectionMode || selectedAlbumIds.length > 0 ? (t.done || (isEn ? 'Done' : 'Concluir')) : (t.select || (isEn ? 'Select' : 'Selecionar'))}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateToView('shorts')}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-stitch-error-container border border-stitch-error/40 text-stitch-on-error-container font-label text-stitch-label-sm shrink-0 cursor-pointer"
+            >
+              <Flame size={13} />
+              <span>Shorts</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setGlobalSliderConfig(
+                  activeAlbumFolder
+                    ? { scope: 'all_app', sequenceMode: 'folder', selectedFolder: activeAlbumFolder }
+                    : { scope: 'all_app' }
+                );
+                setSlideshowOpen(true, 0, 'global');
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-stitch-primary text-stitch-on-primary font-label text-stitch-label-sm shrink-0 cursor-pointer"
+            >
+              <Sparkles size={13} />
+              <span>{isEn ? 'Global Slider' : 'Slider Global'}</span>
+            </button>
+          </div>
+        </div>
+        )}
+
+        {/* Batch Selection Bar (Shown only when Selection Mode or items selected) */}
+        {(isSelectionMode || selectedAlbumIds.length > 0) && (
+          <div className={`rounded-[16px] p-2.5 flex items-center justify-between gap-2 flex-wrap ${panelSurfaceCls}`}>
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => {
-                  setTargetMoveFolder('Geral');
-                  setActiveAlbumFolderModal({ type: 'move', albumIds: selectedAlbumIds });
+                  if (selectedAlbumIds.length === filtered.length) clearSelectedAlbums();
+                  else selectAllAlbums(filtered.map(a => a.id));
                 }}
-                className="px-3.5 py-2 rounded-xl bg-violet-600/20 border border-violet-500/40 hover:bg-violet-600/30 text-violet-300 text-xs font-bold flex items-center gap-1.5 transition-all"
-                title={t.moveAlbumsTitle || "Move selected albums to a folder"}
+                className="px-3 py-1.5 rounded-[12px] bg-stitch-surface-container border border-stitch-outline-variant text-stitch-on-surface font-label text-stitch-label-sm hover:border-stitch-primary cursor-pointer"
               >
-                <Folder size={13} />
-                <span>{t.move} ({selectedAlbumIds.length})</span>
+                {selectedAlbumIds.length === filtered.length
+                  ? t.deselectAll || (isEn ? 'Deselect All' : 'Desmarcar Todos')
+                  : t.selectAll || (isEn ? 'Select All' : 'Selecionar Todos')}
               </button>
-              <button
-                type="button"
-                onClick={() => handleRenewAllListStreams(selectedAlbumIds)}
-                disabled={isRenewingBatchStreams}
-                className="px-3.5 py-2 rounded-xl bg-violet-600/20 border border-violet-500/40 hover:bg-violet-600/30 text-violet-300 text-xs font-bold flex items-center gap-1.5 transition-all disabled:opacity-50"
-                title={isEn ? "Renew stream links for selected albums" : "Renovar links de stream dos álbuns selecionados"}
-              >
-                <RefreshCw size={13} className={isRenewingBatchStreams ? 'animate-spin text-violet-400' : 'text-violet-400'} />
-                <span>{isRenewingBatchStreams ? (isEn ? 'Renewing...' : 'Renovando...') : (t.renewStreams || (isEn ? 'Renew Streams' : 'Renovar Streams'))} ({selectedAlbumIds.length})</span>
-              </button>
-              <button
-                onClick={() => setIsConfirmingBatchDelete(true)}
-                className="px-3.5 py-2 rounded-xl bg-rose-600/20 border border-rose-500/40 hover:bg-rose-600/30 text-rose-300 text-xs font-bold flex items-center gap-1.5 transition-all"
-              >
-                <Trash2 size={13} />
-                <span>{t.batchDelete} ({selectedAlbumIds.length})</span>
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  const ids = [...selectedAlbumIds];
-                  for (const aid of ids) {
-                    await setEntityOverride('albums', aid, 'nsfw');
-                  }
-                  clearSelectedAlbums();
-                  addNotification({ type: 'success', title: tSafe.overrideMarkNsfw, message: `${tSafe.overrideSavedToast} (${ids.length})` });
-                }}
-                className="px-3 py-2 rounded-xl bg-amber-600/20 border border-amber-500/40 hover:bg-amber-600/30 text-amber-300 text-xs font-bold flex items-center gap-1.5 transition-all"
-                title={tSafe.overrideMarkNsfw}
-              >
-                <span>{tSafe.overrideMarkNsfw} ({selectedAlbumIds.length})</span>
-              </button>
-              {!safeModeEnabled && (
+              <span className="font-stitch-mono text-stitch-mono-xs text-stitch-on-primary-container">
+                {selectedAlbumIds.length} {isEn ? 'selected' : 'selecionado(s)'}
+              </span>
+            </div>
+
+            {selectedAlbumIds.length > 0 && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => openExportModal(albums.find(a => a.id === selectedAlbumIds[0]) || albums[0])}
+                  className="px-3 py-1.5 rounded-[12px] bg-stitch-primary text-stitch-on-primary font-label text-stitch-label-sm flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download size={13} />
+                  <span>{t.batchZip || 'ZIP'} ({selectedAlbumIds.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTargetMoveFolder('Geral');
+                    setActiveAlbumFolderModal({ type: 'move', albumIds: selectedAlbumIds });
+                  }}
+                  className="px-3 py-1.5 rounded-[12px] bg-stitch-primary/20 border border-stitch-primary/40 text-stitch-on-primary-container font-label text-stitch-label-sm flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Folder size={13} />
+                  <span>{t.move || (isEn ? 'Move' : 'Mover')} ({selectedAlbumIds.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleRenewAllListStreams(selectedAlbumIds)}
+                  disabled={isRenewingBatchStreams}
+                  className="px-3 py-1.5 rounded-[12px] bg-stitch-surface-container border border-stitch-outline-variant text-stitch-on-surface font-label text-stitch-label-sm flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw size={13} className={isRenewingBatchStreams ? 'animate-spin' : ''} />
+                  <span>{t.renewStreams || (isEn ? 'Renew' : 'Renovar')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsConfirmingBatchDelete(true)}
+                  className="px-3 py-1.5 rounded-[12px] bg-stitch-error-container border border-stitch-error/40 text-stitch-on-error-container font-label text-stitch-label-sm flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 size={13} />
+                  <span>{t.batchDelete || (isEn ? 'Delete' : 'Excluir')} ({selectedAlbumIds.length})</span>
+                </button>
                 <button
                   type="button"
                   onClick={async () => {
                     const ids = [...selectedAlbumIds];
-                    for (const aid of ids) {
-                      await setEntityOverride('albums', aid, 'sfw');
-                    }
+                    for (const aid of ids) await setEntityOverride('albums', aid, 'nsfw');
                     clearSelectedAlbums();
-                    addNotification({ type: 'success', title: tSafe.overrideMarkSafe, message: `${tSafe.overrideSavedToast} (${ids.length})` });
+                    addNotification({ type: 'success', title: tSafe.overrideMarkNsfw, message: `${tSafe.overrideSavedToast} (${ids.length})` });
                   }}
-                  className="px-3 py-2 rounded-xl bg-emerald-600/20 border border-emerald-500/40 hover:bg-emerald-600/30 text-emerald-300 text-xs font-bold flex items-center gap-1.5 transition-all"
-                  title={tSafe.overrideMarkSafe}
+                  className="px-2.5 py-1.5 rounded-[12px] bg-stitch-tertiary-container border border-stitch-tertiary/40 text-stitch-on-tertiary-container font-label text-stitch-label-sm cursor-pointer"
                 >
-                  <span>{tSafe.overrideMarkSafe} ({selectedAlbumIds.length})</span>
+                  {tSafe.overrideMarkNsfw}
                 </button>
-              )}
-            </div>
-          )}
-
-          {/* Botão Novo Álbum */}
-          <button
-            type="button"
-            onClick={() => setIsUploadModalOpen(true)}
-            className="w-full sm:w-auto px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-500 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-glow-brand transition-all"
-          >
-            <FolderPlus size={15} />
-            <span>{t.newAlbum}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Album Folders Navigation Bar */}
-      <div className="relative flex items-center gap-1.5">
-        {!wrapFolders && albumFolders.length > 4 && (
-          <button
-            type="button"
-            onClick={() => foldersScrollRef.current?.scrollBy({ left: -280, behavior: 'smooth' })}
-            className="shrink-0 p-2 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-300 hover:text-slate-100 transition-colors shadow-sm cursor-pointer"
-            title={isEn ? 'Scroll folders left' : 'Rolar pastas para a esquerda'}
-          >
-            <ChevronLeft size={15} />
-          </button>
-        )}
-
-        <div
-          ref={foldersScrollRef}
-          onWheel={(e) => {
-            if (!wrapFolders && foldersScrollRef.current && e.deltaY !== 0) {
-              const el = foldersScrollRef.current;
-              if (el.scrollWidth > el.clientWidth) {
-                e.preventDefault();
-                el.scrollLeft += e.deltaY;
-              }
-            }
-          }}
-          className={`flex-1 flex items-center gap-2 py-1.5 ${
-            wrapFolders
-              ? 'flex-wrap'
-              : 'overflow-x-auto overflow-y-visible custom-scrollbar scroll-smooth'
-          }`}
-        >
-        {/* All Albums Folder */}
-        <button
-          type="button"
-          onClick={() => setActiveAlbumFolder(null)}
-          className={`px-3.5 py-2 rounded-2xl text-xs font-bold whitespace-nowrap transition-all flex items-center gap-2 border ${
-            !activeAlbumFolder
-              ? 'bg-brand-600 text-white border-brand-500 shadow-glow-brand'
-              : 'bg-surface/60 hover:bg-surface-hover text-slate-300 border-border'
-          }`}
-        >
-          <Folder size={14} />
-          <span>{t.allFolders}</span>
-          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-black/30">
-            {albums.length}
-          </span>
-        </button>
-
-        {/* Dynamic Folders */}
-        {albumFolders.map(folder => {
-          const isActive = activeAlbumFolder === folder.name;
-          const isCustom = folder.name !== 'Geral';
-
-          return (
-            <div key={folder.id} className="relative flex items-center group">
-              <button
-                type="button"
-                onClick={() => setActiveAlbumFolder(folder.name)}
-                className={`px-3.5 py-2 rounded-2xl text-xs font-semibold whitespace-nowrap transition-all flex items-center gap-2 border ${
-                  isActive
-                    ? 'bg-purple-600 text-white border-purple-500 shadow-glow-accent'
-                    : 'bg-surface/60 hover:bg-surface-hover text-slate-300 border-border'
-                }`}
-              >
-                <Folder size={14} className={isActive ? 'text-white' : 'text-purple-400'} />
-                <span>{folder.name}</span>
-                <ContentSafetyBadge entityType="albumFolders" entityId={folder.name} safetyMeta={folder.contentSafety} />
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-black/30">
-                  {folder.count}
-                </span>
-              </button>
-
-              {/* Folder Actions Menu Trigger for Custom Folders */}
-              {isCustom && (
-                <div className="relative">
+                {!safeModeEnabled && (
                   <button
                     type="button"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setActiveFolderMenuName(activeFolderMenuName === folder.name ? null : folder.name);
+                    onClick={async () => {
+                      const ids = [...selectedAlbumIds];
+                      for (const aid of ids) await setEntityOverride('albums', aid, 'sfw');
+                      clearSelectedAlbums();
+                      addNotification({ type: 'success', title: tSafe.overrideMarkSafe, message: `${tSafe.overrideSavedToast} (${ids.length})` });
                     }}
-                    className={`ml-1 p-1.5 rounded-xl border transition-colors ${
-                      activeFolderMenuName === folder.name
-                        ? 'bg-brand-600 text-white border-brand-500'
-                        : 'opacity-0 group-hover:opacity-100 hover:bg-white/10 text-slate-400 hover:text-slate-100 border-transparent'
-                    }`}
-                    title={t.folderActions}
+                    className="px-2.5 py-1.5 rounded-[12px] bg-stitch-success-container border border-stitch-success/40 text-stitch-on-success-container font-label text-stitch-label-sm cursor-pointer"
                   >
-                    <MoreVertical size={13} />
+                    {tSafe.overrideMarkSafe}
                   </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
-                  {/* Dropdown Menu */}
-                  {activeFolderMenuName === folder.name && (
-                    <div
-                      className="absolute left-0 mt-2 w-44 rounded-2xl bg-slate-900 border border-border shadow-2xl p-1.5 z-50 animate-scale-up"
-                      onClick={e => e.stopPropagation()}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setFolderNameInput(folder.name);
-                          setActiveAlbumFolderModal({ type: 'rename', folderName: folder.name });
-                          setActiveFolderMenuName(null);
-                        }}
-                        className="w-full text-left px-3 py-2 text-xs font-medium text-slate-200 hover:text-slate-100 hover:bg-white/10 rounded-xl flex items-center gap-2"
-                      >
-                        <Edit2 size={13} className="text-brand-400" />
-                        <span>{t.renameFolder}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          if (window.confirm(t.deleteFolderConfirm ? t.deleteFolderConfirm.replace('{folder}', folder.name) : (isEn ? `Are you sure you want to delete folder "${folder.name}"? The albums inside will be safely moved to "General".` : `Tem certeza que deseja excluir a pasta "${folder.name}"? Os álbuns dentro dela serão mantidos e movidos para "Geral".`))) {
-                            await deleteAlbumFolder(folder.name);
-                          }
-                          setActiveFolderMenuName(null);
-                        }}
-                        className="w-full text-left px-3 py-2 text-xs font-medium text-rose-400 hover:bg-rose-500/10 rounded-xl flex items-center gap-2"
-                      >
-                        <Trash2 size={13} />
-                        <span>{t.deleteFolder}</span>
-                      </button>
-                      <div className="my-1 border-t border-white/10" />
-                      <ContentSafetyMenuItem
-                        entityType="albumFolders"
-                        entityId={folder.name}
-                        safetyMeta={folder.contentSafety}
-                        variant="menu"
-                        onCompleted={() => setActiveFolderMenuName(null)}
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          );
-        })}
-
-        {/* New Folder Button */}
-        <button
-          type="button"
-          onClick={() => {
+        {/* 4. Pinned Folders Bar + Category Mega-Menu (Desktop Popover / Mobile Bottom Sheet) */}
+        <GalleryFolderMegaMenu
+          albumFolders={albumFolders}
+          totalAlbumsCount={albums.length}
+          favoritesCount={mediaCounts.favorites}
+          activeAlbumFolder={activeAlbumFolder}
+          favoritesOnly={favoritesOnly}
+          frosted={frosted}
+          isEn={isEn}
+          t={t}
+          onSelectAll={() => {
+            setFavoritesOnly(false);
+            setActiveAlbumFolder(null);
+          }}
+          onSelectFavorites={() => {
+            setActiveAlbumFolder(null);
+            setFavoritesOnly(prev => !prev);
+          }}
+          onSelectFolder={folderName => {
+            setFavoritesOnly(false);
+            setActiveAlbumFolder(folderName);
+          }}
+          onCreateFolder={() => {
             setFolderNameInput('');
             setActiveAlbumFolderModal({ type: 'create' });
           }}
-          className="px-3.5 py-2 rounded-2xl text-xs font-semibold whitespace-nowrap transition-all flex items-center gap-1.5 bg-surface/40 hover:bg-surface-elevated text-purple-300 border border-purple-500/30 hover:border-purple-500"
-          title={t.createFolderTitle || "Create new folder to organize albums"}
+          onRenameFolder={folderName => {
+            setFolderNameInput(folderName);
+            setActiveAlbumFolderModal({ type: 'rename', folderName });
+          }}
+          onDeleteFolder={async folderName => {
+            setFolderToDelete(folderName);
+          }}
+        />
+
+        {/* 5. Structured Filter & Controls Container (Single active tree: Desktop OR Mobile) */}
+        {isDesktop ? (
+        <section
+          aria-label={isEn ? 'Filters and sorting' : 'Filtros e ordenação'}
+          className={`flex rounded-[16px] p-2.5 flex-col gap-2 ${panelSurfaceCls}`}
         >
-          <FolderPlus size={14} />
-          <span>{t.createFolder || "+ New Folder"}</span>
-        </button>
-        </div>
+          {/* Row 1: Search, Dropdowns, Color, Sort & View Size */}
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <div data-stitch-well="true" className={`flex-1 min-w-[170px] flex items-center rounded-[12px] px-3 py-1.5 gap-2 ${inputSurfaceCls}`}>
+              <Search size={15} className="text-stitch-on-surface-variant shrink-0" />
+              <input
+                type="search"
+                value={gallerySearchQuery}
+                onChange={e => setGallerySearchQuery(e.target.value)}
+                aria-label={t.searchPlaceholder || (isEn ? 'Filter albums by title, URL or date' : 'Filtrar álbuns por título, URL ou data')}
+                placeholder={t.searchPlaceholder || (isEn ? 'Filter albums by title, URL or date...' : 'Filtrar álbuns por título, URL ou data...')}
+                className="w-full bg-transparent border-none p-0 font-body text-stitch-body-sm text-stitch-on-surface placeholder:text-stitch-on-surface-variant"
+              />
+            </div>
 
-        {albumFolders.length > 4 && (
-          <div className="flex items-center gap-1 shrink-0">
-            {!wrapFolders && (
-              <button
-                type="button"
-                onClick={() => foldersScrollRef.current?.scrollBy({ left: 280, behavior: 'smooth' })}
-                className="p-2 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-300 hover:text-slate-100 transition-colors shadow-sm cursor-pointer"
-                title={isEn ? 'Scroll folders right' : 'Rolar pastas para a direita'}
-              >
-                <ChevronRight size={15} />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setWrapFolders(prev => !prev)}
-              className={`px-2.5 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                wrapFolders
-                  ? 'bg-violet-600 text-white border-violet-500'
-                  : 'bg-surface-elevated hover:bg-surface-hover border-border text-slate-300 hover:text-slate-100'
-              }`}
-              title={isEn ? (wrapFolders ? 'Single row scroll' : 'Show all folders wrapped') : (wrapFolders ? 'Mostrar em linha única' : 'Expandir todas as pastas')}
-            >
-              <LayoutGrid size={14} />
-              <span className="hidden sm:inline">{wrapFolders ? (isEn ? 'Compact' : 'Compactar') : (isEn ? 'All' : 'Ver Todas')}</span>
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Search & Explorer Toolbar */}
-      <div className="relative z-20 glass-panel p-3 sm:p-4 rounded-2xl border border-border space-y-3">
-        <div className="flex flex-col lg:flex-row gap-2.5 items-stretch lg:items-center justify-between">
-          {/* Search Box */}
-          <div className="flex-1 relative">
-            <Search size={15} className="absolute left-3.5 top-3 text-slate-400" />
-            <input
-              type="text"
-              value={gallerySearchQuery}
-              onChange={e => setGallerySearchQuery(e.target.value)}
-              placeholder={t.searchPlaceholder}
-              className="w-full h-10 pl-10 pr-4 rounded-xl bg-surface-elevated border border-border text-slate-100 placeholder-slate-500 text-xs outline-none focus:border-brand-500"
-            />
-          </div>
-
-          {/* Explicit Dropdowns for Filters */}
-          <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap min-w-0">
             <select
               value={localDomainFilter}
               onChange={e => setLocalDomainFilter(e.target.value)}
-              className="h-10 px-3 rounded-xl bg-surface-elevated border border-border text-slate-200 text-xs outline-none focus:border-brand-500 max-w-[140px] sm:max-w-none truncate"
+              aria-label={t.allWebsites || (isEn ? 'All Websites' : 'Todos os Websites')}
+              className={`w-32 2xl:w-36 rounded-[12px] px-2.5 py-1.5 font-body text-stitch-body-sm text-stitch-on-surface cursor-pointer ${controlSurfaceCls}`}
             >
-              <option value="">{t.allWebsites || 'Todos os Websites'}</option>
-              {allDomains.map((d: string) => (
-                <option key={d} value={d}>{d}</option>
+              <option value="" className="bg-stitch-surface-lowest">{t.allWebsites || (isEn ? 'All Websites' : 'Todos os Websites')}</option>
+              {allDomains.map(d => (
+                <option key={d} value={d} className="bg-stitch-surface-lowest">{d}</option>
               ))}
             </select>
 
             <select
               value={galleryTagFilter || ''}
               onChange={e => setGalleryTagFilter(e.target.value || null)}
-              className="h-10 px-3 rounded-xl bg-surface-elevated border border-border text-slate-200 text-xs outline-none focus:border-brand-500 max-w-[140px] sm:max-w-none truncate"
+              aria-label={t.artistsTags || (isEn ? 'Creators / Tags' : 'Criadores / Tags')}
+              className={`w-32 2xl:w-36 rounded-[12px] px-2.5 py-1.5 font-body text-stitch-body-sm text-stitch-on-surface cursor-pointer ${controlSurfaceCls}`}
             >
-              <option value="">{t.artistsTags || 'Artistas / Tags'}</option>
-              {allTags.map((tag: string) => (
-                <option key={tag} value={tag}>#{tag}</option>
+              <option value="" className="bg-stitch-surface-lowest">{t.artistsTags || (isEn ? 'Creators / Tags' : 'Criadores / Tags')}</option>
+              {allTags.map(tag => (
+                <option key={tag} value={tag} className="bg-stitch-surface-lowest">#{tag}</option>
               ))}
             </select>
-          </div>
-        </div>
 
-        {/* Quick Filters: Media Type & Storage Origin */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border/50">
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Filter: Tipo de Mídia (Fotos vs Vídeos) - Estilo 2/3 Micro-Squircle Duotone */}
-            <div className="flex items-center p-1 rounded-xl bg-surface-elevated border border-border text-xs">
-              <button
-                type="button"
-                onClick={() => setMediaTypeFilter('all')}
-                className={`px-3 py-1.5 rounded-lg font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
-                  mediaTypeFilter === 'all'
-                    ? 'bg-brand-600 text-white shadow-sm ring-1 ring-brand-400/40'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-surface'
-                }`}
-              >
-                <div className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 ${mediaTypeFilter === 'all' ? 'bg-white/20 text-white' : 'bg-brand-500/15 text-brand-400'}`}>
-                  <Layers size={11} />
-                </div>
-                <span>{t.mediaAll || 'Todos'} ({albums.length})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setMediaTypeFilter('photo')}
-                className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
-                  mediaTypeFilter === 'photo'
-                    ? 'bg-emerald-600 text-white shadow-sm ring-1 ring-emerald-400/40'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-surface'
-                }`}
-              >
-                <div className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 ${mediaTypeFilter === 'photo' ? 'bg-white/20 text-white' : 'bg-emerald-500/15 text-emerald-400'}`}>
-                  <ImageIcon size={11} />
-                </div>
-                <span>{t.mediaPhotos || "Photo Albums"} ({albums.filter(a => matchesAlbumMediaFilter(a, 'photo')).length})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setMediaTypeFilter('video')}
-                className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
-                  mediaTypeFilter === 'video'
-                    ? 'bg-violet-600 text-white shadow-sm ring-1 ring-violet-400/40'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-surface'
-                }`}
-              >
-                <div className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 ${mediaTypeFilter === 'video' ? 'bg-white/20 text-white' : 'bg-violet-500/15 text-violet-400'}`}>
-                  <VideoIcon size={11} />
-                </div>
-                <span>{t.mediaVideos || "Video Albums"} ({albums.filter(a => matchesAlbumMediaFilter(a, 'video')).length})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setMediaTypeFilter('gif')}
-                className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
-                  mediaTypeFilter === 'gif'
-                    ? 'bg-amber-600 text-white shadow-sm ring-1 ring-amber-400/40'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-surface'
-                }`}
-              >
-                <div className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 ${mediaTypeFilter === 'gif' ? 'bg-white/20 text-white' : 'bg-amber-500/15 text-amber-400'}`}>
-                  <Clapperboard size={11} />
-                </div>
-                <span>{t.mediaGifs || 'Com GIFs'} ({albums.filter(a => matchesAlbumMediaFilter(a, 'gif')).length})</span>
-              </button>
-            </div>
-
-            {/* Filter: Origem (PC Local vs Nuvem) - Estilo 2/3 Micro-Squircle Duotone */}
-            <div className="flex items-center p-1 rounded-xl bg-surface-elevated border border-border text-xs">
-              <button
-                type="button"
-                onClick={() => setOriginFilter('all')}
-                className={`px-3 py-1.5 rounded-lg font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
-                  originFilter === 'all'
-                    ? 'bg-brand-600 text-white shadow-sm ring-1 ring-brand-400/40'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-surface'
-                }`}
-              >
-                <div className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 ${originFilter === 'all' ? 'bg-white/20 text-white' : 'bg-slate-700/50 text-slate-300'}`}>
-                  <Compass size={11} />
-                </div>
-                <span>{t.originAll || 'Todas Origens'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setOriginFilter('local')}
-                className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
-                  originFilter === 'local'
-                    ? 'bg-amber-600 text-white shadow-sm ring-1 ring-amber-400/40'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-surface'
-                }`}
-                title={t.originLocalTitle || "Albums extracted by local server on your machine (Localhost)"}
-              >
-                <div className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 ${originFilter === 'local' ? 'bg-white/20 text-white' : 'bg-amber-500/15 text-amber-400'}`}>
-                  <HardDrive size={11} />
-                </div>
-                <span>{t.originLocal || 'Servidor Local'} ({albums.filter(a => a.sourceOrigin === 'local' || a.sourceDomain === 'Upload Local' || a.sourceUrl?.startsWith('local://') || a.id.startsWith('manual-') || a.id.startsWith('local-')).length})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setOriginFilter('remote')}
-                className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
-                  originFilter === 'remote'
-                    ? 'bg-sky-600 text-white shadow-sm ring-1 ring-sky-400/40'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-surface'
-                }`}
-                title={t.originRemoteTitle || "Cloud extractions"}
-              >
-                <div className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 ${originFilter === 'remote' ? 'bg-white/20 text-white' : 'bg-sky-500/15 text-sky-400'}`}>
-                  <Cloud size={11} />
-                </div>
-                <span>{t.originRemote || 'Nuvem'} ({albums.filter(a => !(a.sourceOrigin === 'local' || a.sourceDomain === 'Upload Local' || a.sourceUrl?.startsWith('local://') || a.id.startsWith('manual-') || a.id.startsWith('local-'))).length})</span>
-              </button>
-            </div>
-          </div>
-
-          {(mediaTypeFilter !== 'all' || originFilter !== 'all' || localDomainFilter || galleryTagFilter) && (
-            <button
-              type="button"
-              onClick={() => {
-                setMediaTypeFilter('all');
-                setOriginFilter('all');
-                setLocalDomainFilter('');
-                setGalleryTagFilter(null);
-                setGallerySearchQuery('');
-              }}
-              className="text-[11px] font-semibold text-rose-400 hover:text-rose-300 transition-colors flex items-center gap-1 cursor-pointer"
-            >
-              <X size={12} />
-              <span>{t.clearFilters || 'Limpar Filtros'}</span>
-            </button>
-          )}
-        </div>
-
-        <div className="flex flex-col lg:flex-row gap-2.5 items-stretch lg:items-center justify-between min-w-0">
-            <div className="flex items-center justify-between sm:justify-start gap-1.5 px-3 py-1.5 rounded-xl bg-surface-elevated border border-border text-xs text-slate-300 min-w-0 shrink-0">
-              <span className="text-slate-500 shrink-0 flex items-center gap-1">
-                <ArrowUpDown size={12} className="text-brand-400" />
-                <span>{t.sortBy}</span>
-              </span>
-              <select
-                value={gallerySortBy}
-                onChange={e => setGallerySortBy(e.target.value as any)}
-                className="bg-transparent font-semibold text-slate-200 outline-none cursor-pointer text-xs truncate max-w-[165px] sm:max-w-none"
-              >
-                <option value="recent" className="bg-surface">{gallerySortOrder === 'desc' ? (t.sortRecentDesc || 'Mais Recentes (Download)') : (t.sortRecentAsc || 'Mais Antigos (Download)')}</option>
-                <option value="modified" className="bg-surface">{gallerySortOrder === 'desc' ? (t.sortModifiedDesc || "Recently Modified") : (t.sortModifiedAsc || 'Modificados Mais Antigos')}</option>
-                <option value="favorites" className="bg-surface">{gallerySortOrder === 'desc' ? (t.sortFavoritesDesc || "Favorites First") : (t.sortFavoritesAsc || "Non-Favorites First")}</option>
-                <option value="name" className="bg-surface">{gallerySortOrder === 'asc' ? (t.sortNameAsc || 'Nome (A → Z)') : (t.sortNameDesc || 'Nome (Z → A)')}</option>
-                <option value="count" className="bg-surface">{gallerySortOrder === 'desc' ? (t.sortCountDesc || 'Qtd Fotos (Maior)') : (t.sortCountAsc || 'Qtd Fotos (Menor)')}</option>
-                <option value="size" className="bg-surface">{gallerySortOrder === 'desc' ? (t.sortSizeDesc || 'Maior Tamanho') : (t.sortSizeAsc || 'Menor Tamanho')}</option>
-              </select>
-              <button
-                onClick={toggleGallerySortOrder}
-                className="p-1 rounded-lg bg-surface hover:bg-white/10 text-brand-400 hover:text-brand-300 transition-colors shrink-0 flex items-center gap-1 text-[10px] font-mono font-bold cursor-pointer"
-                title={gallerySortOrder === 'desc' ? (settings.language === 'en-US' ? 'Descending Order (click for Ascending)' : 'Ordem Decrescente (clique para Crescente)') : (settings.language === 'en-US' ? 'Ascending Order (click for Decrescente)' : 'Ordem Crescente (clique para Decrescente)')}
-              >
-                {gallerySortOrder === 'desc' ? <ArrowDown size={13} /> : <ArrowUp size={13} />}
-                <span className="hidden sm:inline uppercase text-[9px]">{gallerySortOrder}</span>
-              </button>
-            </div>
-
-            {/* View Mode Switcher with 5 Clean Modes (3D Coverflow Excluído Permanentemente) */}
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-surface-elevated border border-border overflow-x-auto no-scrollbar touch-scroll min-w-0 max-w-full">
-              <button
-                onClick={() => setGalleryViewMode('grid-xl')}
-                className={`px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors flex items-center gap-1.5 cursor-pointer ${
-                  galleryViewMode === 'grid-xl' ? 'bg-brand-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200 hover:bg-surface'
-                }`}
-                title={t.viewXlTitle || "Extra Large Icons"}
-              >
-                <div className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 ${galleryViewMode === 'grid-xl' ? 'bg-white/20 text-white' : 'bg-brand-500/15 text-brand-400'}`}>
-                  <LayoutGrid size={11} />
-                </div>
-                <span>XL</span>
-              </button>
-              <button
-                onClick={() => setGalleryViewMode('grid-lg')}
-                className={`px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors flex items-center gap-1.5 cursor-pointer ${
-                  galleryViewMode === 'grid-lg' ? 'bg-brand-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200 hover:bg-surface'
-                }`}
-                title={t.viewLTitle || "Large Icons"}
-              >
-                <div className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 ${galleryViewMode === 'grid-lg' ? 'bg-white/20 text-white' : 'bg-brand-500/15 text-brand-400'}`}>
-                  <Grid size={11} />
-                </div>
-                <span>L</span>
-              </button>
-              <button
-                onClick={() => setGalleryViewMode('grid-md')}
-                className={`px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors flex items-center gap-1.5 cursor-pointer ${
-                  galleryViewMode === 'grid-md' ? 'bg-brand-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200 hover:bg-surface'
-                }`}
-                title={t.viewMTitle || "Medium Icons"}
-              >
-                <div className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 ${galleryViewMode === 'grid-md' ? 'bg-white/20 text-white' : 'bg-brand-500/15 text-brand-400'}`}>
-                  <Grid size={10} />
-                </div>
-                <span>M</span>
-              </button>
-              <button
-                onClick={() => setGalleryViewMode('details')}
-                className={`px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors flex items-center gap-1.5 cursor-pointer ${
-                  galleryViewMode === 'details' ? 'bg-brand-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200 hover:bg-surface'
-                }`}
-                title={t.viewDetailsTitle || 'Tabela Detalhes (Windows Explorer)'}
-              >
-                <div className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 ${galleryViewMode === 'details' ? 'bg-white/20 text-white' : 'bg-brand-500/15 text-brand-400'}`}>
-                  <List size={11} />
-                </div>
-                <span>{t.viewDetails || 'Detalhes'}</span>
-              </button>
-              <button
-                onClick={() => setGalleryViewMode('list')}
-                className={`px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors flex items-center gap-1.5 cursor-pointer ${
-                  galleryViewMode === 'list' ? 'bg-brand-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200 hover:bg-surface'
-                }`}
-                title={t.viewListTitle || 'Lista com Carrossel'}
-              >
-                <div className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 ${galleryViewMode === 'list' ? 'bg-white/20 text-white' : 'bg-brand-500/15 text-brand-400'}`}>
-                  <LayoutListIcon size={11} />
-                </div>
-                <span>{t.viewList || 'Lista'}</span>
-              </button>
-            </div>
-          </div>
-
-        {/* Color Wheel & Tag Cloud Bar */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-2 border-t border-border text-xs">
-          {/* Semantic Color Palette Search - Estilo 3 Popover Dinâmico */}
-          <div className="flex items-center gap-2 overflow-x-visible py-0.5">
             <ColorFilterPopover
+              variant="stitch"
+              frosted={frosted}
               activeColor={galleryColorFilter}
               onSelectColor={setGalleryColorFilter}
               items={albums}
               language={settings.language}
               totalMatchedCount={galleryColorFilter ? filtered.length : undefined}
-              singularLabel={settings.language === 'pt-BR' ? 'álbum' : 'album'}
-              pluralLabel={settings.language === 'pt-BR' ? 'álbuns encontrados' : 'albums found'}
+              singularLabel={isEn ? 'album' : 'álbum'}
+              pluralLabel={isEn ? 'albums found' : 'álbuns encontrados'}
             />
+
+            {/* Sort Control */}
+            <div className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[12px] hover:border-stitch-primary shrink-0 ${controlSurfaceCls}`}>
+              <ArrowUpDown size={14} className="text-stitch-on-surface-variant shrink-0" />
+              <span className="hidden 2xl:inline font-label text-stitch-label-sm text-stitch-on-surface-variant">
+                {t.sortBy || (isEn ? 'Sort:' : 'Ordenar:')}
+              </span>
+              <select
+                value={gallerySortBy}
+                onChange={e => setGallerySortBy(e.target.value as any)}
+                aria-label={t.sortBy || (isEn ? 'Sort by' : 'Ordenar por')}
+                className="bg-transparent font-label text-stitch-label-sm text-stitch-on-surface cursor-pointer max-w-[140px] 2xl:max-w-[165px] truncate"
+              >
+                <option value="recent" className="bg-stitch-surface-lowest">{isEn ? 'Most Recent (Downloaded)' : 'Mais Recentes (Download)'}</option>
+                <option value="modified" className="bg-stitch-surface-lowest">{isEn ? 'Recently Modified' : 'Modificados Recentemente'}</option>
+                <option value="favorites" className="bg-stitch-surface-lowest">{isEn ? 'Favorites First' : 'Favoritos Primeiro'}</option>
+                <option value="name" className="bg-stitch-surface-lowest">{isEn ? 'Name (A–Z)' : 'Nome (A–Z)'}</option>
+                <option value="count" className="bg-stitch-surface-lowest">{isEn ? 'Photo Count' : 'Qtd de Fotos'}</option>
+                <option value="size" className="bg-stitch-surface-lowest">{isEn ? 'File Size' : 'Tamanho'}</option>
+              </select>
+              <button
+                type="button"
+                onClick={toggleGallerySortOrder}
+                className={`px-1.5 py-0.5 rounded-[8px] font-stitch-mono text-stitch-mono-xs text-stitch-on-primary-container cursor-pointer ${
+                  frosted ? 'bg-stitch-surface-high/70' : 'bg-stitch-surface-high'
+                }`}
+                title={gallerySortOrder === 'desc' ? (isEn ? 'Descending' : 'Decrescente') : (isEn ? 'Ascending' : 'Crescente')}
+              >
+                {gallerySortOrder === 'desc' ? '↓ DESC' : '↑ ASC'}
+              </button>
+            </div>
+
+            {/* View Mode Switcher */}
+            <div data-stitch-well="true" className={`inline-flex items-center gap-0.5 p-1 rounded-[12px] shrink-0 ${inputSurfaceCls}`}>
+              {[
+                { id: 'grid-xl', label: 'XL' },
+                { id: 'grid-lg', label: 'L' },
+                { id: 'grid-md', label: 'M' },
+                { id: 'details', label: t.viewDetails || (isEn ? 'Details' : 'Detalhes') },
+                { id: 'list', label: t.viewList || (isEn ? 'List' : 'Lista') },
+              ].map(mode => (
+                <button
+                  key={mode.id}
+                  type="button"
+                  onClick={() => setGalleryViewMode(mode.id as any)}
+                  className={`px-2 py-0.5 rounded-[8px] font-label text-stitch-label-sm shrink-0 transition-colors cursor-pointer ${
+                    galleryViewMode === mode.id
+                      ? 'bg-stitch-primary text-stitch-on-primary'
+                      : 'text-stitch-on-surface-variant hover:text-stitch-on-surface'
+                  }`}
+                >
+                  {mode.label}
+                </button>
+              ))}
+            </div>
           </div>
 
-          {/* AI Tag Filter Chips with Horizontal Mouse Scroll */}
-          <div
-            onWheel={(e) => {
-              e.currentTarget.scrollLeft += e.deltaY;
-            }}
-            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar touch-scroll max-w-full sm:max-w-md py-0.5"
-          >
-            <span className="text-slate-500 text-[11px] font-semibold shrink-0">{t.tagCloudTitle}</span>
-            {allTags.map((tag: string) => (
+          {/* Row 2: Media Type + Origin Pills + AI Visual Tags */}
+          <div className="pt-2 border-t border-stitch-outline-variant/60 flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2 flex-wrap">
+              {/* Media Type Pills */}
+              <div data-stitch-well="true" className="inline-flex items-center gap-1 p-1 rounded-[12px] bg-stitch-surface-lowest border border-stitch-outline-variant">
+                <button
+                  type="button"
+                  onClick={() => setMediaTypeFilter('all')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[8px] font-label text-stitch-label-sm shrink-0 transition-colors cursor-pointer ${
+                    mediaTypeFilter === 'all'
+                      ? 'bg-stitch-primary text-stitch-on-primary'
+                      : 'text-stitch-on-surface-variant hover:text-stitch-on-surface'
+                  }`}
+                >
+                  <Layers size={13} />
+                  <span>{t.mediaAll || (isEn ? 'All' : 'Todos')} ({albums.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMediaTypeFilter('photo')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[8px] font-label text-stitch-label-sm shrink-0 transition-colors cursor-pointer ${
+                    mediaTypeFilter === 'photo'
+                      ? 'bg-stitch-primary text-stitch-on-primary'
+                      : 'text-stitch-on-surface-variant hover:text-stitch-on-surface'
+                  }`}
+                >
+                  <ImageIcon size={13} className={mediaTypeFilter === 'photo' ? 'text-white' : 'text-stitch-success'} />
+                  <span>{t.mediaPhotos || (isEn ? 'Photo Albums' : 'Álbuns de Fotos')} ({mediaCounts.photo})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMediaTypeFilter('video')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[8px] font-label text-stitch-label-sm shrink-0 transition-colors cursor-pointer ${
+                    mediaTypeFilter === 'video'
+                      ? 'bg-stitch-primary text-stitch-on-primary'
+                      : 'text-stitch-on-surface-variant hover:text-stitch-on-surface'
+                  }`}
+                >
+                  <VideoIcon size={13} className={mediaTypeFilter === 'video' ? 'text-white' : 'text-stitch-primary'} />
+                  <span>{t.mediaVideos || (isEn ? 'Video Albums' : 'Álbuns de Vídeos')} ({mediaCounts.video})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMediaTypeFilter('gif')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[8px] font-label text-stitch-label-sm shrink-0 transition-colors cursor-pointer ${
+                    mediaTypeFilter === 'gif'
+                      ? 'bg-stitch-primary text-stitch-on-primary'
+                      : 'text-stitch-on-surface-variant hover:text-stitch-on-surface'
+                  }`}
+                >
+                  <Clapperboard size={13} className={mediaTypeFilter === 'gif' ? 'text-white' : 'text-stitch-tertiary'} />
+                  <span>{t.mediaGifs || (isEn ? 'With GIFs' : 'Com GIFs')} ({mediaCounts.gif})</span>
+                </button>
+              </div>
+
+              {/* Origin Pills */}
+              <div data-stitch-well="true" className="inline-flex items-center gap-1 p-1 rounded-[12px] bg-stitch-surface-lowest border border-stitch-outline-variant">
+                <button
+                  type="button"
+                  onClick={() => setOriginFilter('all')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[8px] font-label text-stitch-label-sm shrink-0 transition-colors cursor-pointer ${
+                    originFilter === 'all'
+                      ? 'bg-stitch-primary text-stitch-on-primary'
+                      : 'text-stitch-on-surface-variant hover:text-stitch-on-surface'
+                  }`}
+                >
+                  <Compass size={13} />
+                  <span>{t.originAll || (isEn ? 'All Origins' : 'Todas Origens')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOriginFilter('local')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[8px] font-label text-stitch-label-sm shrink-0 transition-colors cursor-pointer ${
+                    originFilter === 'local'
+                      ? 'bg-stitch-primary text-stitch-on-primary'
+                      : 'text-stitch-on-surface-variant hover:text-stitch-on-surface'
+                  }`}
+                >
+                  <HardDrive size={13} className={originFilter === 'local' ? 'text-white' : 'text-stitch-tertiary'} />
+                  <span>{t.originLocal || (isEn ? 'Local Server' : 'Servidor Local')} ({mediaCounts.local})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOriginFilter('remote')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[8px] font-label text-stitch-label-sm shrink-0 transition-colors cursor-pointer ${
+                    originFilter === 'remote'
+                      ? 'bg-stitch-primary text-stitch-on-primary'
+                      : 'text-stitch-on-surface-variant hover:text-stitch-on-surface'
+                  }`}
+                >
+                  <Cloud size={13} className={originFilter === 'remote' ? 'text-white' : 'text-stitch-primary'} />
+                  <span>{t.originRemote || (isEn ? 'Cloud' : 'Nuvem')} ({mediaCounts.remote})</span>
+                </button>
+              </div>
+            </div>
+
+            {/* AI Visual Tags */}
+            {allTags.length > 0 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-md">
+                <span className="font-label text-stitch-label-sm text-stitch-on-surface-variant shrink-0">
+                  {t.tagCloudTitle || (isEn ? 'AI Visual Tags:' : 'Tags Visuais IA:')}
+                </span>
+                {allTags.slice(0, 8).map(tag => {
+                  const active = galleryTagFilter === tag;
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => setGalleryTagFilter(active ? null : tag)}
+                      className={`px-2 py-0.5 rounded-full font-stitch-mono text-stitch-mono-xs shrink-0 transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-stitch-primary text-stitch-on-primary border border-stitch-primary'
+                          : 'bg-stitch-surface-container border border-stitch-outline-variant text-stitch-on-surface-variant hover:border-stitch-primary'
+                      }`}
+                    >
+                      #{tag}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </section>
+        ) : (
+        <section
+          aria-label={isEn ? 'Filters and sorting' : 'Filtros e ordenação'}
+          className={`flex rounded-[16px] p-2.5 flex-col gap-2 ${panelSurfaceCls}`}
+        >
+          {/* Row 1: Search + Sort + Filters Toggle */}
+          <div className="flex items-center gap-1.5">
+            <div data-stitch-well="true" className={`flex-1 min-w-0 flex items-center rounded-[12px] px-2.5 py-1.5 gap-1.5 ${inputSurfaceCls}`}>
+              <Search size={15} className="text-stitch-on-surface-variant shrink-0" />
+              <input
+                type="search"
+                value={gallerySearchQuery}
+                onChange={e => setGallerySearchQuery(e.target.value)}
+                placeholder={isEn ? 'Filter albums, URL or date...' : 'Filtrar álbuns, URL ou data...'}
+                className="w-full bg-transparent border-none p-0 font-body text-stitch-body-sm text-stitch-on-surface placeholder:text-stitch-on-surface-variant"
+              />
+            </div>
+
+            <button
+              type="button"
+              aria-label={isEn ? 'Toggle sort order' : 'Alternar ordenação'}
+              onClick={toggleGallerySortOrder}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[12px] text-stitch-on-surface font-label text-stitch-label-sm shrink-0 cursor-pointer ${controlSurfaceCls}`}
+            >
+              <ArrowUpDown size={14} className="text-stitch-on-surface-variant" />
+              <span className="font-stitch-mono text-stitch-mono-xs text-stitch-on-primary-container">
+                {gallerySortOrder === 'desc' ? '↓' : '↑'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="mobile-more-filters-btn"
+              aria-expanded={mobileMoreFiltersOpen}
+              onClick={() => setMobileMoreFiltersOpen(prev => !prev)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[12px] font-label text-stitch-label-sm shrink-0 cursor-pointer ${
+                mobileMoreFiltersOpen || hasActiveSecondaryFilters
+                  ? 'bg-stitch-primary text-stitch-on-primary'
+                  : `${controlSurfaceCls} text-stitch-on-surface`
+              }`}
+            >
+              <SlidersHorizontal size={14} className={mobileMoreFiltersOpen || hasActiveSecondaryFilters ? 'text-white' : 'text-stitch-primary'} />
+              <span>{isEn ? 'Filters' : 'Filtros'}</span>
+            </button>
+          </div>
+
+          {/* Row 2: Media Type Pills (Full Fit 4-Column Grid) */}
+          <div data-stitch-well="true" className={`grid grid-cols-4 gap-1 p-1 rounded-[12px] ${inputSurfaceCls}`}>
+            {[
+              { id: 'all', label: `${isEn ? 'All' : 'Todos'} (${albums.length})` },
+              { id: 'photo', label: `${isEn ? 'Photos' : 'Fotos'} (${mediaCounts.photo})` },
+              { id: 'video', label: `${isEn ? 'Videos' : 'Vídeos'} (${mediaCounts.video})` },
+              { id: 'gif', label: `GIFs (${mediaCounts.gif})` },
+            ].map(item => (
               <button
-                key={tag}
-                onClick={() => setGalleryTagFilter(galleryTagFilter === tag ? null : tag)}
-                className={`px-2.5 py-0.5 rounded-full text-[10px] font-medium transition-all shrink-0 ${
-                  galleryTagFilter === tag
-                    ? 'bg-brand-500 text-white shadow-glow-brand'
-                    : 'bg-surface-elevated text-slate-400 hover:text-slate-200'
+                key={item.id}
+                type="button"
+                onClick={() => setMediaTypeFilter(item.id as any)}
+                className={`py-1 rounded-[8px] font-label text-stitch-label-sm text-center truncate px-1 cursor-pointer ${
+                  mediaTypeFilter === item.id
+                    ? 'bg-stitch-primary text-stitch-on-primary'
+                    : 'text-stitch-on-surface-variant'
                 }`}
               >
-                #{tag}
+                {item.label}
               </button>
             ))}
           </div>
-        </div>
-      </div>
 
-      {/* Visual Presentation Area by ViewMode */}
-      {galleryViewMode === 'details' ? (
-        /* Windows Explorer Detailed Table Mode with Touch Scroll Container */
-        <div className="glass-panel rounded-2xl border border-border overflow-x-auto touch-scroll shadow-sm">
-          <StableVirtualTable className="w-full text-left text-xs min-w-[700px] border-collapse">
-            <thead className="bg-surface-elevated border-b border-border text-slate-400 font-semibold font-mono text-[11px] uppercase tracking-wider">
-              <tr>
-                <th className="p-3 w-10 text-center">
-                  <input
-                    type="checkbox"
-                    checked={selectedAlbumIds.length === filtered.length && filtered.length > 0}
-                    onChange={e => {
-                      if (e.target.checked) selectAllAlbums(filtered.map(a => a.id));
-                      else clearSelectedAlbums();
-                    }}
-                    className="rounded text-brand-500 cursor-pointer w-4 h-4"
-                  />
-                </th>
-                <th className="p-3 w-[250px]">{isEn ? "Album Title" : "Título do Álbum"}</th>
-                <th className="p-3">Qtd Fotos</th>
-                <th className="p-3">{isEn ? "% Resolution" : "% Resolução"}</th>
-                <th className="p-3">Tamanho</th>
-                <th className="p-3">{isEn ? "Domain" : "Domínio"}</th>
-                <th className="p-3">
-                  <div className="flex items-center gap-1.5">
-                    <Calendar size={13} className="text-slate-400" />
-                    <span>Data</span>
-                  </div>
-                </th>
-                <th className="p-3 text-right">{isEn ? "Actions" : "Ações"}</th>
-              </tr>
-            </thead>
-            <VirtualCollection items={filtered} itemKey={album => album.id} layoutKey="album-table" tableColumns={8} gap={0} estimatedRowHeight={72} highlightedKey={highlightedItemId}
-              className="divide-y divide-white/5" renderItem={album => (
-                <tr
-                  key={album.id}
-                  onClick={() => navigateToView('album-detail', album.id)}
-                  className="hover:bg-brand-500/10 transition-colors cursor-pointer group"
+          {/* Collapsible Secondary Filters Drawer */}
+          {mobileMoreFiltersOpen && (
+            <div className="pt-2 border-t border-stitch-outline-variant/60 flex flex-col gap-2">
+              <div className="grid grid-cols-2 gap-1.5">
+                <select
+                  value={localDomainFilter}
+                  onChange={e => setLocalDomainFilter(e.target.value)}
+                  aria-label={t.allWebsites || (isEn ? 'All Websites' : 'Todos os Sites')}
+                  className="w-full rounded-[12px] bg-stitch-surface-container border border-stitch-outline-variant px-2 py-1.5 font-body text-stitch-body-sm text-stitch-on-surface"
                 >
-                  <td className="p-3 text-center" onClick={e => e.stopPropagation()}>
+                  <option value="" className="bg-stitch-surface-lowest">{t.allWebsites || (isEn ? 'All Websites' : 'Todos os Sites')}</option>
+                  {allDomains.map(d => (
+                    <option key={d} value={d} className="bg-stitch-surface-lowest">{d}</option>
+                  ))}
+                </select>
+                <select
+                  value={galleryTagFilter || ''}
+                  onChange={e => setGalleryTagFilter(e.target.value || null)}
+                  aria-label={t.artistsTags || (isEn ? 'Creators / Tags' : 'Criadores / Tags')}
+                  className="w-full rounded-[12px] bg-stitch-surface-container border border-stitch-outline-variant px-2 py-1.5 font-body text-stitch-body-sm text-stitch-on-surface"
+                >
+                  <option value="" className="bg-stitch-surface-lowest">{t.artistsTags || (isEn ? 'Creators / Tags' : 'Criadores / Tags')}</option>
+                  {allTags.map(tag => (
+                    <option key={tag} value={tag} className="bg-stitch-surface-lowest">#{tag}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                <ColorFilterPopover
+                  variant="stitch"
+                  frosted={frosted}
+                  activeColor={galleryColorFilter}
+                  onSelectColor={setGalleryColorFilter}
+                  items={albums}
+                  language={settings.language}
+                />
+
+                <div data-stitch-well="true" className="inline-flex items-center gap-0.5 p-1 rounded-[12px] bg-stitch-surface-lowest border border-stitch-outline-variant shrink-0">
+                  {[
+                    { id: 'grid-xl', label: 'XL' },
+                    { id: 'grid-lg', label: 'L' },
+                    { id: 'grid-md', label: 'M' },
+                    { id: 'details', label: isEn ? 'Details' : 'Detalhes' },
+                    { id: 'list', label: isEn ? 'List' : 'Lista' },
+                  ].map(m => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setGalleryViewMode(m.id as any)}
+                      className={`px-2 py-0.5 rounded-[8px] font-label text-stitch-label-sm ${
+                        galleryViewMode === m.id
+                          ? 'bg-stitch-primary text-stitch-on-primary'
+                          : 'text-stitch-on-surface-variant'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div data-stitch-well="true" className="grid grid-cols-3 gap-1 p-1 rounded-[12px] bg-stitch-surface-lowest border border-stitch-outline-variant">
+                {[
+                  { id: 'all', label: isEn ? 'All Origins' : 'Todas' },
+                  { id: 'local', label: `Local (${mediaCounts.local})` },
+                  { id: 'remote', label: `${isEn ? 'Cloud' : 'Nuvem'} (${mediaCounts.remote})` },
+                ].map(orig => (
+                  <button
+                    key={orig.id}
+                    type="button"
+                    onClick={() => setOriginFilter(orig.id as any)}
+                    className={`py-1 rounded-[8px] font-label text-stitch-label-sm text-center ${
+                      originFilter === orig.id
+                        ? 'bg-stitch-primary text-stitch-on-primary'
+                        : 'text-stitch-on-surface-variant'
+                    }`}
+                  >
+                    {orig.label}
+                  </button>
+                ))}
+              </div>
+
+              {allTags.length > 0 && (
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="font-label text-stitch-label-sm text-stitch-on-surface-variant shrink-0">
+                    {t.tagCloudTitle || (isEn ? 'AI Visual Tags:' : 'Tags Visuais IA:')}
+                  </span>
+                  {allTags.slice(0, 8).map(tag => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => setGalleryTagFilter(galleryTagFilter === tag ? null : tag)}
+                      className={`px-2 py-0.5 rounded-full font-stitch-mono text-stitch-mono-xs ${
+                        galleryTagFilter === tag
+                          ? 'bg-stitch-primary text-stitch-on-primary'
+                          : 'bg-stitch-surface-container border border-stitch-outline-variant text-stitch-on-surface-variant'
+                      }`}
+                    >
+                      #{tag}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+        )}
+
+        {/* 6. Visual Presentation Area by ViewMode */}
+        {galleryViewMode === 'details' ? (
+          <div className={`rounded-[16px] overflow-x-auto touch-scroll ${panelSurfaceCls}`}>
+            <StableVirtualTable className="w-full text-left text-xs min-w-[700px] border-collapse">
+              <thead className="bg-stitch-surface-lowest/80 border-b border-stitch-outline-variant text-stitch-on-surface-variant font-stitch-mono text-stitch-mono-xs uppercase tracking-wider">
+                <tr>
+                  <th className="p-3 w-10 text-center">
                     <input
                       type="checkbox"
-                      checked={selectedAlbumIds.includes(album.id)}
-                      onChange={() => toggleSelectAlbum(album.id)}
-                      className="rounded text-brand-500 cursor-pointer w-4 h-4 opacity-50 group-hover:opacity-100 transition-opacity"
+                      checked={selectedAlbumIds.length === filtered.length && filtered.length > 0}
+                      onChange={e => {
+                        if (e.target.checked) selectAllAlbums(filtered.map(a => a.id));
+                        else clearSelectedAlbums();
+                      }}
+                      className="rounded text-stitch-primary cursor-pointer w-4 h-4"
                     />
-                  </td>
-                  <td className="p-3 font-semibold text-slate-100">
-                    <div className="flex items-center gap-3">
-                      <img
-                        src={album.coverImage}
-                        alt={album.title}
-                        className="w-10 h-10 rounded-lg object-cover border border-border shrink-0 shadow-sm"
-                        referrerPolicy="no-referrer"
-                        onError={(e) => {
-                          if (album.rawCoverImage && e.currentTarget.src !== album.rawCoverImage) {
-                            e.currentTarget.src = album.rawCoverImage;
-                          }
-                        }}
-                      />
-                      <span className="truncate max-w-[200px] text-sm group-hover:text-brand-300 transition-colors">{album.title}</span>
-                    </div>
-                  </td>
-                  <td className="p-3 font-mono text-slate-300">{album.imageCount}</td>
-                  <td className="p-3 font-mono text-emerald-400 font-bold bg-emerald-500/5 px-2 rounded">
-                    100% Original
-                  </td>
-                  <td className="p-3 font-mono text-slate-400">
-                    {album.totalSizeBytes > 0 ? formatFileSize(album.totalSizeBytes) : 'Tam. N/D'}
-                  </td>
-                  <td className="p-3 text-slate-400">
+                  </th>
+                  <th className="p-3 w-[250px]">{isEn ? 'Album Title' : 'Título do Álbum'}</th>
+                  <th className="p-3">{isEn ? 'Photos' : 'Qtd Fotos'}</th>
+                  <th className="p-3">{isEn ? 'Folder' : 'Pasta'}</th>
+                  <th className="p-3">{isEn ? 'Size' : 'Tamanho'}</th>
+                  <th className="p-3">{isEn ? 'Domain' : 'Domínio'}</th>
+                  <th className="p-3">
                     <div className="flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-accent-purple/50"></span>
-                      <span className="truncate max-w-[120px]">{album.sourceDomain}</span>
+                      <Calendar size={13} />
+                      <span>{isEn ? 'Date' : 'Data'}</span>
                     </div>
-                  </td>
-                  <td className="p-3 text-slate-500 font-mono text-[11px]">
-                    <div className="flex items-center gap-1.5">
-                      <Clock size={12} className="text-slate-500 shrink-0" />
-                      <span>{new Date(album.createdAt).toLocaleString()}</span>
-                    </div>
-                  </td>
-                  <td className="p-3 text-right" onClick={e => e.stopPropagation()}>
-                    <div className="flex items-center justify-end gap-1.5">
-                      <button
-                        onClick={() => toggleFavoriteAlbum(album.id)}
-                        className={`p-2 rounded-xl bg-surface-elevated border border-border transition-all shadow-sm ${
-                          album.isFavorite
-                            ? 'text-rose-400 border-rose-500/40 bg-rose-500/10'
-                            : 'text-slate-400 hover:text-rose-400 hover:border-rose-500'
-                        }`}
-                        title={album.isFavorite ? (t.removeFavorite || (isEn ? 'Remove from Favorites' : 'Remover dos Favoritos')) : (t.addFavorite || (isEn ? 'Favorite Album' : 'Favoritar Álbum'))}
-                      >
-                        <Heart size={14} className={album.isFavorite ? 'fill-rose-400' : ''} />
-                      </button>
-                      <ContentSafetyMenuItem entityType="albums" entityId={album.id} safetyMeta={album.contentSafety} variant="icon" />
-                      <button
-                        onClick={() => openExportModal(album)}
-                        className="p-2 rounded-xl bg-surface-elevated border border-border hover:bg-brand-600 hover:border-brand-500 hover:text-white text-slate-400 transition-all shadow-sm"
-                        title="Download ZIP"
-                      >
-                        <Download size={14} />
-                      </button>
-                      <button
-                        onClick={() => setAlbumToDelete({ id: album.id, title: album.title })}
-                        className="p-2 rounded-xl bg-surface-elevated border border-border hover:bg-rose-600 hover:border-rose-500 hover:text-white text-slate-400 transition-all shadow-sm"
-                        title={t.deleteAlbum || (isEn ? 'Delete Album' : 'Excluir Álbum')}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </div>
-                  </td>
+                  </th>
+                  <th className="p-3 text-right">{isEn ? 'Actions' : 'Ações'}</th>
                 </tr>
-              )} />
-          </StableVirtualTable>
-        </div>
-      ) : galleryViewMode === 'list' ? (
-        /* List with Interactive Thumbnail Carousel Mode (Restored in Full!) */
-        <VirtualCollection items={filtered} itemKey={album => album.id} layoutKey="album-list" gap={16} estimatedRowHeight={180} highlightedKey={highlightedItemId}
-          className="space-y-4" renderItem={album => (
-            <div
-              key={album.id}
-              onClick={() => navigateToView('album-detail', album.id)}
-              className="glass-panel p-4 rounded-2xl border border-border hover:border-brand-500/50 transition-all cursor-pointer flex flex-col md:flex-row gap-4 items-start md:items-center justify-between"
-            >
-              <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                <img
-                  src={album.coverImage}
-                  alt={album.title}
-                  className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl object-cover border border-border shrink-0"
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    if (album.rawCoverImage && e.currentTarget.src !== album.rawCoverImage) {
-                      e.currentTarget.src = album.rawCoverImage;
-                    }
-                  }}
-                />
-                <div className="min-w-0">
-                  <h3 className="font-bold text-sm text-slate-100 truncate hover:text-brand-300 transition-colors">
-                    {album.title}
-                  </h3>
-                  <p className="text-xs text-slate-400 truncate mt-0.5">
-                    {album.sourceDomain} • {album.imageCount} fotos originais • {album.totalSizeBytes > 0 ? formatFileSize(album.totalSizeBytes) : 'Tam. N/D'}
-                  </p>
-                  <div className="flex items-center gap-2 mt-1.5">
-                    <div className="flex gap-1">
+              </thead>
+              <VirtualCollection
+                items={filtered}
+                itemKey={album => album.id}
+                layoutKey="album-table"
+                tableColumns={8}
+                gap={0}
+                estimatedRowHeight={72}
+                highlightedKey={highlightedItemId}
+                className="divide-y divide-stitch-outline-variant/40"
+                renderItem={album => (
+                  <tr
+                    key={album.id}
+                    onClick={() => navigateToView('album-detail', album.id)}
+                    className="hover:bg-stitch-primary/10 transition-colors cursor-pointer group"
+                  >
+                    <td className="p-3 text-center" onClick={e => e.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        checked={selectedAlbumIds.includes(album.id)}
+                        onChange={() => toggleSelectAlbum(album.id)}
+                        className="rounded text-stitch-primary cursor-pointer w-4 h-4"
+                      />
+                    </td>
+                    <td className="p-3 font-title text-stitch-title-sm text-stitch-on-surface">
+                      <div className="flex items-center gap-3">
+                        <img
+                          src={album.coverImage}
+                          alt={album.title}
+                          className="w-10 h-10 rounded-[8px] object-cover border border-stitch-outline-variant shrink-0"
+                          referrerPolicy="no-referrer"
+                          onError={e => {
+                            if (album.rawCoverImage && e.currentTarget.src !== album.rawCoverImage) {
+                              e.currentTarget.src = album.rawCoverImage;
+                            }
+                          }}
+                        />
+                        <span className="truncate max-w-[200px]">{album.title}</span>
+                      </div>
+                    </td>
+                    <td className="p-3 font-stitch-mono text-stitch-mono-xs text-stitch-on-success-container">{album.imageCount}</td>
+                    <td className="p-3 font-body text-stitch-body-sm text-stitch-on-primary-container">{album.folder || 'Geral'}</td>
+                    <td className="p-3 font-stitch-mono text-stitch-mono-xs text-stitch-on-surface-variant">
+                      {album.totalSizeBytes > 0 ? formatFileSize(album.totalSizeBytes) : 'N/D'}
+                    </td>
+                    <td className="p-3 text-stitch-on-surface-variant truncate max-w-[130px]">{album.sourceDomain}</td>
+                    <td className="p-3 font-stitch-mono text-stitch-mono-xs text-stitch-on-surface-variant">
+                      {new Date(album.createdAt).toLocaleDateString()}
+                    </td>
+                    <td className="p-3 text-right" onClick={e => e.stopPropagation()}>
+                      <div className="flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={() => toggleFavoriteAlbum(album.id)}
+                          className={`w-7 h-7 rounded-[8px] bg-stitch-surface-container flex items-center justify-center cursor-pointer ${
+                            album.isFavorite ? 'text-stitch-secondary' : 'text-stitch-on-surface-variant hover:text-stitch-secondary'
+                          }`}
+                        >
+                          <Heart size={14} className={album.isFavorite ? 'fill-stitch-secondary' : ''} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={e => handleQuickPreview(e, album)}
+                          className="w-7 h-7 rounded-[8px] bg-stitch-primary/20 border border-stitch-primary/40 flex items-center justify-center text-stitch-primary hover:bg-stitch-primary hover:text-white cursor-pointer"
+                        >
+                          <Eye size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openExportModal(album)}
+                          className="w-7 h-7 rounded-[8px] bg-stitch-surface-container flex items-center justify-center text-stitch-on-surface-variant hover:text-stitch-on-surface cursor-pointer"
+                        >
+                          <Download size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAlbumToDelete({ id: album.id, title: album.title })}
+                          className="w-7 h-7 rounded-[8px] bg-stitch-surface-container flex items-center justify-center text-stitch-on-surface-variant hover:text-stitch-error cursor-pointer"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                )}
+              />
+            </StableVirtualTable>
+          </div>
+        ) : galleryViewMode === 'list' ? (
+          <VirtualCollection
+            items={filtered}
+            itemKey={album => album.id}
+            layoutKey="album-list"
+            gap={14}
+            estimatedRowHeight={150}
+            highlightedKey={highlightedItemId}
+            className="space-y-3"
+            renderItem={album => (
+              <div
+                key={album.id}
+                onClick={() => navigateToView('album-detail', album.id)}
+                className={`p-3.5 rounded-[16px] cursor-pointer flex flex-col md:flex-row gap-4 items-start md:items-center justify-between transition-colors ${cardSurfaceCls}`}
+              >
+                <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                  <img
+                    src={album.coverImage}
+                    alt={album.title}
+                    className="w-16 h-16 rounded-[12px] object-cover border border-stitch-outline-variant shrink-0"
+                    referrerPolicy="no-referrer"
+                    onError={e => {
+                      if (album.rawCoverImage && e.currentTarget.src !== album.rawCoverImage) {
+                        e.currentTarget.src = album.rawCoverImage;
+                      }
+                    }}
+                  />
+                  <div className="min-w-0">
+                    <h3 className="font-title text-stitch-title-sm text-stitch-on-surface truncate">{album.title}</h3>
+                    <p className="font-body text-stitch-body-sm text-stitch-on-primary-container truncate">
+                      {album.folder || 'Geral'} • {album.imageCount} {isEn ? 'items' : 'itens'} •{' '}
+                      {album.totalSizeBytes > 0 ? formatFileSize(album.totalSizeBytes) : 'N/D'}
+                    </p>
+                    <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
                       {album.tags.slice(0, 3).map(tag => (
-                        <span key={tag} className="text-[9px] font-mono px-2 py-0.5 rounded bg-surface-elevated text-slate-400 border border-border">
+                        <span
+                          key={tag}
+                          className="px-2 py-0.5 rounded-[8px] bg-stitch-surface-container text-stitch-on-surface-variant font-stitch-mono text-stitch-mono-xs"
+                        >
                           #{tag}
                         </span>
                       ))}
                     </div>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleFavoriteAlbum(album.id);
-                      }}
-                      className={`p-1 rounded-lg transition-colors ${
-                        album.isFavorite
-                          ? 'text-rose-400 bg-rose-500/10'
-                          : 'text-slate-500 hover:text-rose-400 hover:bg-rose-500/10'
-                      }`}
-                      title={album.isFavorite ? (t.removeFavorite || (isEn ? 'Remove from Favorites' : 'Remover dos Favoritos')) : (t.addFavorite || (isEn ? 'Favorite Album' : 'Favoritar Álbum'))}
-                    >
-                      <Heart size={13} className={album.isFavorite ? 'fill-rose-400' : ''} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setAlbumToDelete({ id: album.id, title: album.title });
-                      }}
-                      className="p-1 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
-                      title={t.deleteAlbum || (isEn ? 'Delete Album' : 'Excluir Álbum')}
-                    >
-                      <Trash2 size={13} />
-                    </button>
                   </div>
                 </div>
-              </div>
 
-              {/* Horizontal Interactive Carousel of Thumbnails */}
-              <div
-                onWheel={(e) => {
-                  e.currentTarget.scrollLeft += e.deltaY;
-                }}
-                className="flex items-center gap-2 overflow-x-auto no-scrollbar touch-scroll max-w-full md:max-w-md py-1"
-                onClick={e => e.stopPropagation()}
-              >
-                {(album.images || []).slice(0, 15).map((img, i) => (
-                  <img
-                    key={img.id}
-                    src={img.thumbnailUrl}
-                    alt={img.title}
-                    loading="lazy"
-                    decoding="async"
-                    onClick={(e) => {
-                      const rect = e.currentTarget.getBoundingClientRect();
-                      openLightbox(img, album, {
-                        x: Math.round(rect.left),
-                        y: Math.round(rect.top),
-                        width: Math.round(rect.width),
-                        height: Math.round(rect.height),
-                      });
-                    }}
-                    className="w-12 h-12 rounded-xl object-cover border border-border hover:scale-105 active:scale-95 transition-all shrink-0 cursor-pointer shadow-sm"
-                    title={`Abrir foto #${i + 1}`}
-                  />
-                ))}
-                {(album.images || []).length > 15 && (
-                  <span className="text-[10px] font-mono text-slate-400 px-2 shrink-0">
-                    +{album.images.length - 15} mais
-                  </span>
-                )}
+                <div
+                  onWheel={e => {
+                    e.currentTarget.scrollLeft += e.deltaY;
+                  }}
+                  className="flex items-center gap-2 overflow-x-auto no-scrollbar max-w-full md:max-w-md py-1"
+                  onClick={e => e.stopPropagation()}
+                >
+                  {(album.images || []).slice(0, 12).map(img => (
+                    <img
+                      key={img.id}
+                      src={img.thumbnailUrl}
+                      alt={img.title}
+                      loading="lazy"
+                      decoding="async"
+                      onClick={e => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        openLightbox(img, album, {
+                          x: Math.round(rect.left),
+                          y: Math.round(rect.top),
+                          width: Math.round(rect.width),
+                          height: Math.round(rect.height),
+                        });
+                      }}
+                      className="w-12 h-12 rounded-[10px] object-cover border border-stitch-outline-variant hover:scale-105 transition-transform shrink-0 cursor-pointer"
+                    />
+                  ))}
+                </div>
               </div>
-            </div>
-          )} />
-      ) : (
-        /* Standard Grid Views (XL, LG, MD) Responsive */
-        <VirtualCollection items={filtered} itemKey={album => album.id} layoutKey={`album-${galleryViewMode}`} estimatedRowHeight={350} highlightedKey={highlightedItemId}
-          columns={galleryViewMode === 'grid-xl' ? [[0, 1], [640, 2], [1024, 3]] : galleryViewMode === 'grid-md' ? [[0, 2], [640, 3], [1024, 5]] : [[0, 1], [640, 2], [1024, 4]]}
-          className={`gpu-accelerated-grid grid gap-3 sm:gap-5 ${
-            galleryViewMode === 'grid-xl'
-              ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
-              : galleryViewMode === 'grid-md'
-              ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
-              : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'
-          }`}
-          renderItem={album => {
-            const isSelected = selectedAlbumIds.includes(album.id);
-            const mediaSummary = getAlbumMediaSummary(album);
-            const albumKey = getCanonicalMediaFingerprint(album.title, album.sourceUrl);
-            const isDuplicateAlbum = Boolean(albumKey && (duplicateAlbumMap.get(albumKey) || 0) > 1);
+            )}
+          />
+        ) : (
+          /* Container-Aware Stitch Album Grid (compensates 256px Sidebar; XL = 2 cols w/ taller cinematic thumb; L = 300-375px cards; M = 225-275px) */
+          <VirtualCollection
+            items={filtered}
+            itemKey={album => album.id}
+            layoutKey={`album-${galleryViewMode}`}
+            estimatedRowHeight={
+              galleryViewMode === 'grid-xl'
+                ? isDesktop ? 398 : 312
+                : isDesktop ? 286 : 264
+            }
+            highlightedKey={highlightedItemId}
+            containerColumns={
+              galleryViewMode === 'grid-xl'
+                ? [[0, 1], [620, 2]]
+                : galleryViewMode === 'grid-md'
+                ? [[0, 2], [640, 3], [940, 4], [1280, 5]]
+                : [[0, 1], [560, 2], [880, 3], [1260, 4]]
+            }
+            className="gpu-accelerated-grid grid gap-3 md:gap-3.5"
+            renderItem={album => {
+              const isSelected = selectedAlbumIds.includes(album.id);
+              const mediaSummary = getAlbumMediaSummary(album);
+              const albumKey = getCanonicalMediaFingerprint(album.title, album.sourceUrl);
+              const isDuplicateAlbum = Boolean(albumKey && (duplicateAlbumMap.get(albumKey) || 0) > 1);
+              const formattedDate = (() => {
+                const d = new Date(album.createdAt);
+                return isNaN(d.getTime()) ? '' : d.toLocaleDateString(settings.language || 'pt-BR');
+              })();
+              const isXlMode = galleryViewMode === 'grid-xl';
+              const actionBtnSizeCls = isDesktop
+                ? 'w-7 h-7'
+                : galleryViewMode === 'grid-md'
+                ? 'w-8 h-8'
+                : 'w-11 h-11';
+              const actionIconSize = isDesktop ? 14 : galleryViewMode === 'grid-md' ? 14 : 17;
 
-            return (
-            <div
-              key={album.id}
-              data-album-id={album.id}
-              onClick={() => {
+              const countBadgeLabel =
+                mediaSummary.mediaType === 'video'
+                  ? `${album.imageCount || album.images?.length || 1} ${isEn ? 'Clips' : 'Clipes'}`
+                  : mediaSummary.photoCount === 0 && mediaSummary.gifCount > 0
+                  ? `${mediaSummary.gifCount} GIFs`
+                  : `${album.imageCount || album.images?.length || 0} ${
+                      isEn
+                        ? (album.imageCount || album.images?.length || 0) === 1
+                          ? 'photo'
+                          : 'photos'
+                        : (album.imageCount || album.images?.length || 0) === 1
+                        ? 'foto'
+                        : 'fotos'
+                    }`;
+
+              const handleCardActivate = () => {
                 if (isSelectionMode || selectedAlbumIds.length > 0) {
                   toggleSelectAlbum(album.id);
                 } else {
                   navigateToView('album-detail', album.id);
                 }
-              }}
-              className={`group gpu-album-card bg-slate-900/90 rounded-2xl border overflow-hidden transition-all duration-300 cursor-pointer flex flex-col justify-between ${
-                highlightedItemId === album.id
-                  ? 'ring-4 ring-brand-500 shadow-glow-brand animate-pulse'
-                  : ''
-              } ${
-                isSelected
-                  ? 'border-violet-500 ring-2 ring-violet-500/50 bg-violet-950/20 shadow-glow-brand'
-                  : 'border-border hover:border-brand-500/50 hover:shadow-card-elevated'
-              }`}
-            >
-              {/* Cover Image & Hover Badges */}
-              <div className="media-stage-dark relative aspect-[4/3] overflow-hidden bg-slate-900">
-                {album.coverImage ? (
-                  <img
-                    src={album.coverImage}
-                    alt={album.title}
-                    loading="lazy"
-                    decoding="async"
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                    referrerPolicy="no-referrer"
-                    onError={(e) => {
-                      if (album.rawCoverImage && e.currentTarget.src !== album.rawCoverImage) {
-                        e.currentTarget.src = album.rawCoverImage;
-                      } else {
-                        e.currentTarget.style.display = 'none';
-                      }
-                    }}
-                  />
-                ) : (
-                  <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-slate-900 via-indigo-950/40 to-slate-900 p-4 text-center">
-                    <ImageIcon size={32} className="text-slate-600 mb-2" />
-                    <span className="text-[11px] font-medium text-slate-400 line-clamp-1">{album.sourceDomain}</span>
-                  </div>
-                )}
-                <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/10 to-transparent pointer-events-none"></div>
+              };
 
-                {/* Checkbox de Seleção */}
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleSelectAlbum(album.id);
+              return (
+                <article
+                  key={album.id}
+                  data-album-id={album.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={album.title}
+                  onClick={handleCardActivate}
+                  onKeyDown={e => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleCardActivate();
+                    }
                   }}
-                  className={`absolute top-2.5 left-2.5 z-20 p-1.5 rounded-xl border transition-all ${
-                    isSelected
-                      ? 'bg-violet-600 text-white border-violet-400 shadow-glow-brand opacity-100 scale-100'
-                      : isSelectionMode || selectedAlbumIds.length > 0
-                      ? 'bg-slate-950/85 text-slate-400 hover:text-white border-white/15 opacity-100'
-                      : 'bg-slate-950/85 text-slate-400 hover:text-white border-white/15 opacity-0 group-hover:opacity-100'
+                  className={`group rounded-[16px] overflow-hidden flex flex-col transition-colors cursor-pointer ${cardSurfaceCls} ${
+                    highlightedItemId === album.id ? 'ring-2 ring-stitch-primary' : ''
+                  } ${
+                    isSelected ? 'ring-2 ring-stitch-primary border-stitch-primary' : ''
                   }`}
-                  title={isSelected ? (t.deselectAlbum || "Deselect album") : (t.selectAlbum || "Select album")}
                 >
-                  {isSelected ? <Check size={14} strokeWidth={3} /> : <Square size={13} />}
-                </button>
-
-                <span className={`absolute top-2.5 px-2 py-0.5 rounded-lg bg-slate-950/90 border border-white/15 font-mono text-[9px] sm:text-[10px] font-bold text-emerald-400 shadow-sm transition-all ${
-                  isSelected || isSelectionMode || selectedAlbumIds.length > 0 ? 'left-11' : 'left-2.5 group-hover:left-11'
-                }`}>
-                  {mediaSummary.mediaType === 'video'
-                    ? (isEn ? 'Video' : 'Vídeo')
-                    : mediaSummary.photoCount === 0 && mediaSummary.gifCount > 0
-                    ? `${mediaSummary.gifCount} GIFs`
-                    : `${album.imageCount || album.images?.length || 0} ${isEn ? ((album.imageCount || album.images?.length || 0) === 1 ? 'photo' : 'photos') : ((album.imageCount || album.images?.length || 0) === 1 ? 'foto' : 'fotos')}`}
-                </span>
-
-                {/* Badge de Origem Local, Vídeo ou Duplicado no canto superior direito */}
-                <div className="absolute top-2.5 right-2.5 flex items-center gap-1 z-10 flex-wrap justify-end">
-                  {isDuplicateAlbum && (
-                    <span className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/90 text-slate-950 font-bold text-[9px] shadow-sm" title={t.duplicateDetected || "Duplicate album detected in library"}>
-                      <Copy size={10} />
-                      <span>{t.duplicateBadge || "Duplicate"}</span>
-                    </span>
-                  )}
-                  {album.sourceOrigin === 'local' && (
-                    <span className="flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/90 text-slate-950 font-bold text-[9px] shadow-sm" title={t.localServerAlbum || "Local PC Server Album"}>
-                      <HardDrive size={10} />
-                      <span>PC</span>
-                    </span>
-                  )}
-                  {mediaSummary.hasVideos && (
-                    <span className="flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-violet-600 text-white font-bold text-[9px] shadow-sm">
-                      <VideoIcon size={10} />
-                    </span>
-                  )}
-                  {mediaSummary.hasGifs && mediaSummary.photoCount > 0 && (
-                    <span className="flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-600/95 text-white font-bold text-[9px] shadow-sm border border-amber-400/30" title={isEn ? `Album contains ${mediaSummary.gifCount} GIF animations` : `Álbum contém ${mediaSummary.gifCount} animações GIF`}>
-                      <Clapperboard size={10} />
-                      <span>{mediaSummary.gifCount} GIFs</span>
-                    </span>
-                  )}
-                </div>
-
-                <div className="absolute bottom-2.5 left-2.5 flex items-center text-white text-xs">
-                  <span className="text-[10px] sm:text-[11px] font-mono text-slate-300 font-semibold px-2 py-0.5 rounded bg-slate-950/90 border border-white/15 shadow-sm">
-                    {album.totalSizeBytes > 0 ? formatFileSize(album.totalSizeBytes) : 'Tam. N/D'}
-                  </span>
-                </div>
-              </div>
-
-              {/* Title, Domain & Action Footer */}
-              <div className="p-3 sm:p-4 space-y-1.5">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <h3 className="font-bold text-xs sm:text-sm text-slate-100 truncate group-hover:text-brand-400 transition-colors">
-                        {album.title}
-                      </h3>
-                      <ContentSafetyBadge entityType="albums" entityId={album.id} safetyMeta={album.contentSafety} />
-                    </div>
-                    <div className="flex items-center gap-1.5 text-[10px] sm:text-[11px] text-slate-400 truncate mt-0.5">
-                      <span className="truncate">{album.sourceDomain}</span>
-                      <span className="text-slate-600">•</span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setActiveAlbumFolder(album.folder || 'Geral');
+                  {/* Thumbnail Header (h-44 = 176px in L/M exact Stitch; taller cinematic h-56/64/72 in XL so it is never flattened) */}
+                  <div className={`album-thumb relative bg-stitch-surface-lowest overflow-hidden ${isXlMode ? 'h-56 sm:h-64 md:h-72' : 'h-44'}`}>
+                    {album.coverImage ? (
+                      <img
+                        src={album.coverImage}
+                        alt={album.title}
+                        loading="lazy"
+                        decoding="async"
+                        className="w-full h-full object-cover opacity-85 group-hover:opacity-100 group-hover:scale-105 transition-[transform,opacity] duration-300"
+                        referrerPolicy="no-referrer"
+                        onError={e => {
+                          if (album.rawCoverImage && e.currentTarget.src !== album.rawCoverImage) {
+                            e.currentTarget.src = album.rawCoverImage;
+                          } else {
+                            e.currentTarget.style.display = 'none';
+                          }
                         }}
-                        className="text-purple-400 hover:text-purple-200 font-medium flex items-center gap-0.5 shrink-0 hover:underline cursor-pointer"
-                        title={`Filtrar biblioteca pela pasta "${album.folder || 'Geral'}"`}
-                      >
-                        <Folder size={10} />
-                        <span>{album.folder || 'Geral'}</span>
-                      </button>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleFavoriteAlbum(album.id);
-                      }}
-                      className={`p-1.5 rounded-lg transition-colors ${
-                        album.isFavorite
-                          ? 'text-rose-400 bg-rose-500/10'
-                          : 'text-slate-500 hover:text-rose-400 hover:bg-rose-500/10'
-                      }`}
-                      title={album.isFavorite ? (t.removeFavorite || (isEn ? 'Remove from Favorites' : 'Remover dos Favoritos')) : (t.addFavorite || (isEn ? 'Favorite Album' : 'Favoritar Álbum'))}
-                    >
-                      <Heart size={14} className={album.isFavorite ? 'fill-rose-400' : ''} />
-                    </button>
-                    <ContentSafetyMenuItem entityType="albums" entityId={album.id} safetyMeta={album.contentSafety} variant="icon" />
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setTargetMoveFolder(album.folder || 'Geral');
-                        setActiveAlbumFolderModal({ type: 'move', albumId: album.id, albumIds: [album.id] });
-                      }}
-                      className="p-1.5 rounded-lg text-slate-500 hover:text-purple-400 hover:bg-purple-500/10 transition-colors"
-                      title={t.moveAlbumToFolder || (isEn ? 'Move Album to another Folder' : 'Mover Álbum para outra Pasta')}
-                    >
-                      <Folder size={14} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setAlbumToDelete({ id: album.id, title: album.title });
-                      }}
-                      className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
-                      title={t.deleteAlbum || (isEn ? 'Delete Album' : 'Excluir Álbum')}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                </div>
-                <div className="flex items-center justify-between gap-1 pt-1 border-t border-white/5 text-[10px] text-slate-400">
-                  <div className="flex items-center gap-1 font-mono text-[9px] sm:text-[10px]">
-                    <Calendar size={11} className="text-slate-500 shrink-0" />
-                    <span>{new Date(album.createdAt).toLocaleDateString()}</span>
-                  </div>
-                  {album.updatedAt && album.updatedAt !== album.createdAt && (
-                    <div className="flex items-center gap-1 font-mono text-[9px] text-amber-400/90" title={`Modificado em ${new Date(album.updatedAt).toLocaleString()}`}>
-                      <Clock size={10} className="shrink-0" />
-                      <span>{t.modified || (isEn ? 'Modified' : 'Modificado')}</span>
-                    </div>
-                  )}
-                </div>
-                <div className="flex flex-wrap gap-1 pt-0.5">
-                  {album.tags.slice(0, 3).map(tag => (
-                    <span
-                      key={tag}
-                      className="text-[8px] sm:text-[9px] font-mono px-1.5 py-0.5 rounded bg-surface-elevated text-slate-400 border border-border"
-                    >
-                      #{tag}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            </div>
-            );
-          }} />
-      )}
+                      />
+                    ) : (
+                      <div className="w-full h-full flex flex-col items-center justify-center bg-stitch-surface-lowest p-4 text-center">
+                        <ImageIcon size={28} className="text-stitch-outline mb-1.5" />
+                        <span className="font-body text-stitch-body-sm text-stitch-on-surface-variant line-clamp-1">
+                          {album.sourceDomain}
+                        </span>
+                      </div>
+                    )}
 
-      {/* Empty State when no albums match filters or folder */}
-      {filtered.length === 0 && (
-        <div className="col-span-full py-16 px-4 text-center glass-panel rounded-3xl border border-border my-6 space-y-3">
-          <div className="w-12 h-12 rounded-2xl bg-surface-elevated text-slate-400 border border-border flex items-center justify-center mx-auto">
-            <Folder size={22} />
-          </div>
-          <h4 className="text-sm font-bold text-slate-200">{isEn ? "No albums found" : "Nenhum álbum encontrado"}</h4>
-          <p className="text-xs text-slate-400 max-w-sm mx-auto">
-            {activeAlbumFolder
-              ? (isEn ? `No albums in folder "${activeAlbumFolder}".` : `Não há álbuns cadastrados na pasta "${activeAlbumFolder}".`)
-              : (isEn ? "No albums match the selected filters." : "Nenhum álbum corresponde aos filtros selecionados.")}
-          </p>
-          {activeAlbumFolder && (
+                    {/* Selection Checkbox (visible when selecting or hovered) */}
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        toggleSelectAlbum(album.id);
+                      }}
+                      className={`absolute top-2.5 left-2.5 z-20 w-6 h-6 rounded-[8px] border flex items-center justify-center transition-opacity cursor-pointer ${
+                        isSelected
+                          ? 'bg-stitch-primary text-white border-stitch-primary opacity-100'
+                          : isSelectionMode || selectedAlbumIds.length > 0
+                          ? 'bg-stitch-surface-lowest/90 text-stitch-on-surface-variant border-stitch-outline-variant opacity-100'
+                          : 'bg-stitch-surface-lowest/90 text-stitch-on-surface-variant border-stitch-outline-variant opacity-0 group-hover:opacity-100'
+                      }`}
+                      title={isSelected ? (t.deselectAlbum || 'Deselect') : (t.selectAlbum || 'Select')}
+                    >
+                      {isSelected ? <Check size={13} strokeWidth={3} /> : <Square size={12} />}
+                    </button>
+
+                    {/* Top-Left Green Mono Count Badge (GPU-composited translate-x instead of layout left transition) */}
+                    <span
+                      data-stitch-badge="true"
+                      className={`absolute top-2.5 left-2.5 px-2 py-0.5 rounded-[8px] bg-stitch-success-container text-stitch-on-success-container font-stitch-mono text-stitch-mono-xs tabular-nums transition-transform ${
+                        isSelected || isSelectionMode || selectedAlbumIds.length > 0
+                          ? 'translate-x-7'
+                          : 'translate-x-0 group-hover:translate-x-7'
+                      }`}
+                    >
+                      {countBadgeLabel}
+                    </span>
+
+                    {/* Top-Right Amber Mono Badge (Duplicate / GIFs / PC) */}
+                    {(isDuplicateAlbum || (mediaSummary.hasGifs && mediaSummary.photoCount > 0) || album.sourceOrigin === 'local') && (
+                      <div className="absolute top-2.5 right-2.5 flex items-center gap-1 z-10">
+                        {isDuplicateAlbum && (
+                          <span data-stitch-badge="true" className="px-2 py-0.5 rounded-[8px] bg-stitch-tertiary-container text-stitch-on-tertiary-container font-stitch-mono text-stitch-mono-xs">
+                            {t.duplicateBadge || (isEn ? 'Duplicate' : 'Duplicado')}
+                          </span>
+                        )}
+                        {mediaSummary.hasGifs && mediaSummary.photoCount > 0 && (
+                          <span data-stitch-badge="true" className="px-2 py-0.5 rounded-[8px] bg-stitch-tertiary-container text-stitch-on-tertiary-container font-stitch-mono text-stitch-mono-xs tabular-nums">
+                            {mediaSummary.gifCount} GIFs
+                          </span>
+                        )}
+                        {!isDuplicateAlbum && !(mediaSummary.hasGifs && mediaSummary.photoCount > 0) && album.sourceOrigin === 'local' && (
+                          <span data-stitch-badge="true" className="px-2 py-0.5 rounded-[8px] bg-stitch-tertiary-container text-stitch-on-tertiary-container font-stitch-mono text-stitch-mono-xs">
+                            PC
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Bottom-Left Dark Mono Size Badge */}
+                    <span data-stitch-badge="true" className="absolute bottom-2.5 left-2.5 px-2 py-0.5 rounded-[8px] bg-stitch-surface-lowest/90 text-stitch-on-surface font-stitch-mono text-stitch-mono-xs tabular-nums">
+                      {album.totalSizeBytes > 0 ? formatFileSize(album.totalSizeBytes) : 'N/D'}
+                    </span>
+                  </div>
+
+                  {/* Card Body (Exact Stitch p-3 flex flex-col gap-2) */}
+                  <div className="p-3 flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1 min-w-0">
+                          <h3 className="font-title text-stitch-title-sm text-stitch-on-surface truncate">
+                            {album.title}
+                          </h3>
+                          <ContentSafetyBadge entityType="albums" entityId={album.id} safetyMeta={album.contentSafety} />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            setFavoritesOnly(false);
+                            setActiveAlbumFolder(album.folder || 'Geral');
+                          }}
+                          className="font-body text-stitch-body-sm text-stitch-on-primary-container hover:underline truncate block max-w-full text-left cursor-pointer"
+                        >
+                          {album.folder || 'Geral'}
+                        </button>
+                      </div>
+
+                      {/* Right Action Buttons (28x28 Desktop exact Stitch; 44x44 WCAG Mobile touch targets) */}
+                      <div className="flex items-center gap-1 shrink-0" onClick={e => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          aria-label={isEn ? 'Favorite' : 'Favoritar'}
+                          onClick={() => toggleFavoriteAlbum(album.id)}
+                          className={`${actionBtnSizeCls} rounded-[8px] bg-stitch-surface-container flex items-center justify-center transition-colors cursor-pointer ${
+                            album.isFavorite
+                              ? 'text-stitch-secondary'
+                              : 'text-stitch-on-surface-variant hover:text-stitch-secondary'
+                          }`}
+                        >
+                          <Heart size={actionIconSize} className={album.isFavorite ? 'fill-stitch-secondary' : ''} />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={isEn ? 'Preview' : 'Pré-visualizar'}
+                          onClick={e => handleQuickPreview(e, album)}
+                          className={`${actionBtnSizeCls} rounded-[8px] bg-stitch-primary/20 border border-stitch-primary/40 flex items-center justify-center text-stitch-primary hover:bg-stitch-primary hover:text-stitch-on-primary transition-colors cursor-pointer`}
+                        >
+                          <Eye size={actionIconSize} />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={isEn ? 'Move folder' : 'Mover pasta'}
+                          onClick={() => {
+                            setTargetMoveFolder(album.folder || 'Geral');
+                            setActiveAlbumFolderModal({ type: 'move', albumId: album.id, albumIds: [album.id] });
+                          }}
+                          className={`${actionBtnSizeCls} rounded-[8px] bg-stitch-surface-container flex items-center justify-center text-stitch-on-surface-variant hover:text-stitch-on-surface transition-colors cursor-pointer`}
+                        >
+                          <Folder size={actionIconSize} />
+                        </button>
+                        {isDesktop && (
+                          <button
+                            type="button"
+                            aria-label={isEn ? 'Delete' : 'Excluir'}
+                            onClick={() => setAlbumToDelete({ id: album.id, title: album.title })}
+                            className="w-7 h-7 rounded-[8px] bg-stitch-surface-container flex items-center justify-center text-stitch-on-surface-variant hover:text-stitch-error transition-colors cursor-pointer"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {isDesktop ? (
+                      <>
+                        <span className="font-stitch-mono text-stitch-mono-xs text-stitch-on-surface-variant tabular-nums">
+                          {formattedDate}
+                        </span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {album.tags.slice(0, 3).map(tag => (
+                            <span
+                              key={tag}
+                              data-stitch-tag="true"
+                              className="px-2 py-0.5 rounded-[8px] bg-stitch-surface-container text-stitch-on-surface-variant font-stitch-mono text-stitch-mono-xs"
+                            >
+                              #{tag}
+                            </span>
+                          ))}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                          {album.tags.slice(0, 2).map(tag => (
+                            <span
+                              key={tag}
+                              data-stitch-tag="true"
+                              className="px-2 py-0.5 rounded-[8px] bg-stitch-surface-container text-stitch-on-surface-variant font-stitch-mono text-stitch-mono-xs"
+                            >
+                              #{tag}
+                            </span>
+                          ))}
+                        </div>
+                        <span className="font-stitch-mono text-stitch-mono-xs text-stitch-on-surface-variant tabular-nums shrink-0">
+                          {formattedDate}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </article>
+              );
+            }}
+          />
+        )}
+
+        {/* Empty Filter State */}
+        {filtered.length === 0 && (
+          <div className={`rounded-[16px] p-8 flex flex-col items-center justify-center text-center gap-2 ${panelSurfaceCls}`}>
+            <Filter size={28} className="text-stitch-primary" />
+            <p className="font-title text-stitch-title-sm text-stitch-on-surface">
+              {isEn ? 'No albums match current filters' : 'Nenhum álbum corresponde aos filtros atuais'}
+            </p>
+            <p className="font-body text-stitch-body-sm text-stitch-on-surface-variant">
+              {isEn ? 'Try clearing the search or switching folders.' : 'Tente limpar a busca ou trocar de pasta.'}
+            </p>
             <button
-              onClick={() => setActiveAlbumFolder(null)}
-              className="px-3.5 py-1.5 rounded-xl bg-brand-600 hover:bg-brand-500 text-white text-xs font-semibold transition-all inline-flex items-center gap-1.5 shadow-sm"
+              type="button"
+              onClick={resetAllFilters}
+              className="mt-2 px-4 py-1.5 rounded-[12px] bg-stitch-primary text-stitch-on-primary font-label text-stitch-label-sm cursor-pointer"
             >
-              <span>{isEn ? "View All Albums" : "Ver Todos os Álbuns"}</span>
+              {isEn ? 'Reset Filters' : 'Limpar Filtros'}
             </button>
-          )}
-        </div>
-      )}
+          </div>
+        )}
+      </div>
 
       {/* Modal de Criação / Upload de Álbum de Fotos */}
       {isUploadModalOpen && (
@@ -1510,25 +1676,30 @@ export const GalleryView: React.FC = () => {
             }}
           >
             <div
-              className="bg-slate-900 border border-brand-500/40 rounded-3xl p-5 sm:p-6 max-w-lg w-full space-y-4 shadow-2xl animate-scale-up"
-              onClick={(e) => e.stopPropagation()}
+              className="bg-stitch-surface-low border border-stitch-outline-variant rounded-[20px] p-5 sm:p-6 max-w-lg w-full space-y-4 shadow-2xl"
+              onClick={e => e.stopPropagation()}
             >
               <div className="flex items-center gap-3">
-                <div className="p-3 rounded-2xl bg-brand-500/20 text-brand-400 border border-brand-500/30">
+                <div className="p-3 rounded-[16px] bg-stitch-primary/20 text-stitch-primary border border-stitch-primary/40">
                   <FolderHeart size={20} />
                 </div>
                 <div>
-                  <h4 className="font-bold text-base text-slate-100">{isEn ? "Create New Photo Album" : "Criar Novo Álbum de Fotos"}</h4>
-                  <p className="text-xs text-slate-400">{isEn ? "Upload photos from your device to the gallery" : "Faça upload de fotos do seu dispositivo para a galeria"}</p>
+                  <h4 className="font-title text-stitch-title-md text-stitch-on-surface">
+                    {isEn ? 'Create New Photo Album' : 'Criar Novo Álbum de Fotos'}
+                  </h4>
+                  <p className="font-body text-stitch-body-sm text-stitch-on-surface-variant">
+                    {isEn ? 'Upload photos from your device to the gallery' : 'Faça upload de fotos do seu dispositivo para a galeria'}
+                  </p>
                 </div>
               </div>
 
               <form
-                onSubmit={async (e) => {
+                onSubmit={async e => {
                   e.preventDefault();
                   if (!uploadTitle.trim() || uploadFiles.length === 0 || isUploadingAlbum) return;
                   setIsUploadingAlbum(true);
-                  const targetFolder = uploadFolder === '__custom__' ? (uploadCustomFolder.trim() || 'Geral') : (uploadFolder || 'Geral');
+                  const targetFolder =
+                    uploadFolder === '__custom__' ? uploadCustomFolder.trim() || 'Geral' : uploadFolder || 'Geral';
                   try {
                     const success = await uploadPhotoAlbum(uploadTitle.trim(), uploadFiles, targetFolder);
                     if (success) {
@@ -1544,68 +1715,67 @@ export const GalleryView: React.FC = () => {
                 className="space-y-4"
               >
                 <div>
-                  <label className="text-xs font-semibold text-slate-300 block mb-1.5">
-                    {isEn ? "Album Title:" : "Título do Álbum:"}
+                  <label className="font-label text-stitch-label-md text-stitch-on-surface block mb-1.5">
+                    {isEn ? 'Album Title:' : 'Título do Álbum:'}
                   </label>
                   <input
                     type="text"
                     required
-                    placeholder={isEn ? "Ex: Summer Vacation, Studio Session..." : "Ex: Férias de Verão, Sessão de Fotos..."}
+                    placeholder={isEn ? 'Ex: Summer Vacation, Studio Session...' : 'Ex: Férias de Verão, Sessão de Fotos...'}
                     value={uploadTitle}
-                    onChange={(e) => setUploadTitle(e.target.value)}
-                    className="w-full bg-surface border border-border rounded-2xl px-4 py-2.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-brand-500"
+                    onChange={e => setUploadTitle(e.target.value)}
+                    className="w-full bg-stitch-surface-lowest border border-stitch-outline-variant rounded-[12px] px-3.5 py-2.5 text-stitch-body-sm text-stitch-on-surface placeholder:text-stitch-on-surface-variant focus:outline-none focus:border-stitch-primary"
                   />
                 </div>
 
                 <div>
-                  <label className="text-xs font-semibold text-slate-300 block mb-1.5 flex items-center justify-between">
-                    <span>{isEn ? "Destination Folder:" : "Pasta de Destino:"}</span>
-                    <span className="text-[10px] text-slate-400 font-normal">{isEn ? "Organize your albums" : "Organize seus álbuns"}</span>
+                  <label className="font-label text-stitch-label-md text-stitch-on-surface block mb-1.5">
+                    {isEn ? 'Destination Folder:' : 'Pasta de Destino:'}
                   </label>
                   <select
                     value={uploadFolder}
-                    onChange={(e) => setUploadFolder(e.target.value)}
-                    className="w-full bg-surface border border-border rounded-2xl px-4 py-2.5 text-xs text-slate-100 focus:outline-none focus:border-brand-500"
+                    onChange={e => setUploadFolder(e.target.value)}
+                    className="w-full bg-stitch-surface-lowest border border-stitch-outline-variant rounded-[12px] px-3.5 py-2.5 text-stitch-body-sm text-stitch-on-surface focus:outline-none focus:border-stitch-primary"
                   >
-                    {albumFolders.map((f) => (
+                    {albumFolders.map(f => (
                       <option key={f.id} value={f.name}>
                         {f.name} ({f.count})
                       </option>
                     ))}
-                    <option value="__custom__">{isEn ? "+ New Custom Folder..." : "+ Nova Pasta Personalizada..."}</option>
+                    <option value="__custom__">{isEn ? '+ New Custom Folder...' : '+ Nova Pasta Personalizada...'}</option>
                   </select>
                   {uploadFolder === '__custom__' && (
                     <input
                       type="text"
-                      placeholder={isEn ? "New folder name..." : "Nome da nova pasta..."}
+                      placeholder={isEn ? 'New folder name...' : 'Nome da nova pasta...'}
                       value={uploadCustomFolder}
-                      onChange={(e) => setUploadCustomFolder(e.target.value)}
-                      className="mt-2 w-full bg-surface border border-brand-500/60 rounded-2xl px-4 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-brand-500"
+                      onChange={e => setUploadCustomFolder(e.target.value)}
+                      className="mt-2 w-full bg-stitch-surface-lowest border border-stitch-primary/60 rounded-[12px] px-3.5 py-2 text-stitch-body-sm text-stitch-on-surface placeholder:text-stitch-on-surface-variant focus:outline-none focus:border-stitch-primary"
                       autoFocus
                     />
                   )}
                 </div>
 
                 <div>
-                  <label className="text-xs font-semibold text-slate-300 block mb-1.5">
-                    {isEn ? "Select Photos (JPEG, PNG, WebP):" : "Selecionar Fotos (JPEG, PNG, WebP):"}
+                  <label className="font-label text-stitch-label-md text-stitch-on-surface block mb-1.5">
+                    {isEn ? 'Select Photos (JPEG, PNG, WebP):' : 'Selecionar Fotos (JPEG, PNG, WebP):'}
                   </label>
                   <input
                     type="file"
                     multiple
                     accept="image/*"
                     required
-                    onChange={(e) => {
-                      if (e.target.files) {
-                        setUploadFiles(Array.from(e.target.files));
-                      }
+                    onChange={e => {
+                      if (e.target.files) setUploadFiles(Array.from(e.target.files));
                     }}
-                    className="w-full bg-surface border border-border rounded-2xl px-3 py-2 text-xs text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-brand-600 file:text-white hover:file:bg-brand-500 cursor-pointer"
+                    className="w-full bg-stitch-surface-lowest border border-stitch-outline-variant rounded-[12px] px-3 py-2 text-xs text-stitch-on-surface-variant file:mr-3 file:py-1.5 file:px-3 file:rounded-[10px] file:border-0 file:text-xs file:font-semibold file:bg-stitch-primary file:text-white hover:file:bg-stitch-primary-container cursor-pointer"
                   />
                   {uploadFiles.length > 0 && (
-                    <p className="text-[11px] text-emerald-400 font-mono mt-1.5 flex items-center gap-1">
+                    <p className="text-[11px] text-stitch-on-success-container font-stitch-mono mt-1.5 flex items-center gap-1">
                       <Check size={12} strokeWidth={3} />
-                      <span>{uploadFiles.length} foto(s) selecionada(s)</span>
+                      <span>
+                        {uploadFiles.length} {isEn ? 'photo(s) selected' : 'foto(s) selecionada(s)'}
+                      </span>
                     </p>
                   )}
                 </div>
@@ -1615,16 +1785,18 @@ export const GalleryView: React.FC = () => {
                     type="button"
                     disabled={isUploadingAlbum}
                     onClick={() => setIsUploadModalOpen(false)}
-                    className="px-4 py-2.5 rounded-xl bg-surface hover:bg-surface-elevated text-slate-300 text-xs font-semibold border border-border transition-colors"
+                    className="px-4 py-2 rounded-[12px] bg-stitch-surface-container text-stitch-on-surface-variant font-label text-stitch-label-md border border-stitch-outline-variant cursor-pointer"
                   >
                     {isEn ? 'Cancel' : 'Cancelar'}
                   </button>
                   <button
                     type="submit"
                     disabled={isUploadingAlbum || !uploadTitle.trim() || uploadFiles.length === 0}
-                    className="px-5 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-500 disabled:opacity-50 text-white text-xs font-bold transition-all shadow-glow-brand flex items-center gap-1.5"
+                    className="px-5 py-2 rounded-[12px] bg-stitch-primary hover:bg-stitch-primary-container disabled:opacity-50 text-white font-label text-stitch-label-md shadow-md cursor-pointer"
                   >
-                    {isUploadingAlbum ? (isEn ? 'Uploading Photos...' : 'Enviando Fotos...') : (isEn ? 'Create Album Now' : 'Criar Álbum Agora')}
+                    {isUploadingAlbum
+                      ? isEn ? 'Uploading Photos...' : 'Enviando Fotos...'
+                      : isEn ? 'Create Album Now' : 'Criar Álbum Agora'}
                   </button>
                 </div>
               </form>
@@ -1637,23 +1809,25 @@ export const GalleryView: React.FC = () => {
       {albumToDelete && (
         <ModalPortal>
           <div
-            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 animate-fade-in select-none"
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 select-none"
             onClick={() => setAlbumToDelete(null)}
           >
             <div
-              className="bg-slate-900 border border-rose-500/40 rounded-3xl p-6 max-w-sm w-full text-center space-y-4 shadow-2xl animate-scale-up"
+              className="bg-stitch-surface-low border border-stitch-error/40 rounded-[20px] p-6 max-w-sm w-full text-center space-y-4 shadow-2xl"
               onClick={e => e.stopPropagation()}
             >
-              <div className="w-12 h-12 rounded-2xl bg-rose-500/20 text-rose-400 border border-rose-500/30 flex items-center justify-center mx-auto">
-                <Trash2 size={24} />
+              <div className="w-12 h-12 rounded-[16px] bg-stitch-error-container text-stitch-on-error-container border border-stitch-error/40 flex items-center justify-center mx-auto">
+                <Trash2 size={22} />
               </div>
               <div>
-                <h4 className="font-bold text-base text-slate-100">{isEn ? "Delete Album?" : "Excluir Álbum?"}</h4>
-                <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
+                <h4 className="font-title text-stitch-title-md text-stitch-on-surface">
+                  {isEn ? 'Delete Album?' : 'Excluir Álbum?'}
+                </h4>
+                <p className="font-body text-stitch-body-sm text-stitch-on-surface-variant mt-1.5 leading-relaxed">
                   {isEn ? (
-                    <>Are you sure you want to delete album <span className="font-semibold text-slate-200">"{albumToDelete.title}"</span>? The album will be moved to trash.</>
+                    <>Are you sure you want to delete album <span className="font-semibold text-stitch-on-surface">"{albumToDelete.title}"</span>? The album will be moved to trash.</>
                   ) : (
-                    <>Tem certeza que deseja apagar o álbum <span className="font-semibold text-slate-200">"{albumToDelete.title}"</span>? O álbum será movido para a lixeira.</>
+                    <>Tem certeza que deseja apagar o álbum <span className="font-semibold text-stitch-on-surface">"{albumToDelete.title}"</span>? O álbum será movido para a lixeira.</>
                   )}
                 </p>
               </div>
@@ -1661,19 +1835,19 @@ export const GalleryView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setAlbumToDelete(null)}
-                  className="flex-1 py-2.5 rounded-xl bg-surface hover:bg-surface-elevated text-slate-300 text-xs font-semibold border border-border transition-colors"
+                  className="flex-1 py-2.5 rounded-[12px] bg-stitch-surface-container text-stitch-on-surface-variant font-label text-stitch-label-md border border-stitch-outline-variant cursor-pointer"
                 >
-                  {isEn ? "Cancel" : "Cancelar"}
+                  {isEn ? 'Cancel' : 'Cancelar'}
                 </button>
                 <button
                   type="button"
                   onClick={async () => {
-                    if (!await deleteAlbum(albumToDelete.id)) return;
+                    if (!(await deleteAlbum(albumToDelete.id))) return;
                     setAlbumToDelete(null);
                   }}
-                  className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-lg shadow-rose-600/30 transition-colors"
+                  className="flex-1 py-2.5 rounded-[12px] bg-stitch-error text-white font-label text-stitch-label-md shadow-md cursor-pointer"
                 >
-                  {isEn ? "Yes, Delete" : "Sim, Excluir"}
+                  {isEn ? 'Yes, Delete' : 'Sim, Excluir'}
                 </button>
               </div>
             </div>
@@ -1685,49 +1859,49 @@ export const GalleryView: React.FC = () => {
       {isConfirmingBatchDelete && (
         <ModalPortal>
           <div
-            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 animate-fade-in select-none"
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 select-none"
             onClick={() => setIsConfirmingBatchDelete(false)}
           >
             <div
-              className="bg-slate-900 border border-rose-500/40 rounded-3xl p-6 max-w-sm w-full text-center space-y-4 shadow-2xl animate-scale-up"
+              className="bg-stitch-surface-low border border-stitch-error/40 rounded-[20px] p-6 max-w-sm w-full text-center space-y-4 shadow-2xl"
               onClick={e => e.stopPropagation()}
             >
-              <div className="w-12 h-12 rounded-2xl bg-rose-500/20 text-rose-400 border border-rose-500/30 flex items-center justify-center mx-auto">
-                <Trash2 size={24} />
+              <div className="w-12 h-12 rounded-[16px] bg-stitch-error-container text-stitch-on-error-container border border-stitch-error/40 flex items-center justify-center mx-auto">
+                <Trash2 size={22} />
               </div>
               <div>
-                <h4 className="font-bold text-base text-slate-100">{isEn ? `Delete ${selectedAlbumIds.length} Albums?` : `Excluir ${selectedAlbumIds.length} Álbuns?`}</h4>
-                <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
-                  {isEn ? (
-                    <>Are you sure you want to delete the <span className="font-semibold text-rose-300">{selectedAlbumIds.length}</span> selected albums? All will be moved to trash.</>
-                  ) : (
-                    <>Tem certeza que deseja apagar os <span className="font-semibold text-rose-300">{selectedAlbumIds.length}</span> álbuns selecionados? Todos serão movidos para a lixeira.</>
-                  )}
+                <h4 className="font-title text-stitch-title-md text-stitch-on-surface">
+                  {isEn ? `Delete ${selectedAlbumIds.length} Albums?` : `Excluir ${selectedAlbumIds.length} Álbuns?`}
+                </h4>
+                <p className="font-body text-stitch-body-sm text-stitch-on-surface-variant mt-1.5 leading-relaxed">
+                  {isEn
+                    ? `Are you sure you want to delete the ${selectedAlbumIds.length} selected albums? All will be moved to trash.`
+                    : `Tem certeza que deseja apagar os ${selectedAlbumIds.length} álbuns selecionados? Todos serão movidos para a lixeira.`}
                 </p>
               </div>
               <div className="flex items-center gap-2.5 pt-2">
                 <button
                   type="button"
                   onClick={() => setIsConfirmingBatchDelete(false)}
-                  className="flex-1 py-2.5 rounded-xl bg-surface hover:bg-surface-elevated text-slate-300 text-xs font-semibold border border-border transition-colors"
+                  className="flex-1 py-2.5 rounded-[12px] bg-stitch-surface-container text-stitch-on-surface-variant font-label text-stitch-label-md border border-stitch-outline-variant cursor-pointer"
                 >
-                  {isEn ? "Cancel" : "Cancelar"}
+                  {isEn ? 'Cancel' : 'Cancelar'}
                 </button>
                 <button
                   type="button"
                   onClick={async () => {
                     let allDeleted = true;
                     for (const id of selectedAlbumIds) {
-                      if (!await deleteAlbum(id)) allDeleted = false;
+                      if (!(await deleteAlbum(id))) allDeleted = false;
                     }
                     if (!allDeleted) return;
                     clearSelectedAlbums();
                     setIsConfirmingBatchDelete(false);
                     setIsSelectionMode(false);
                   }}
-                  className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-lg shadow-rose-600/30 transition-colors"
+                  className="flex-1 py-2.5 rounded-[12px] bg-stitch-error text-white font-label text-stitch-label-md shadow-md cursor-pointer"
                 >
-                  {isEn ? "Yes, Delete" : "Sim, Excluir"} Todos
+                  {isEn ? 'Yes, Delete All' : 'Sim, Excluir Todos'}
                 </button>
               </div>
             </div>
@@ -1739,24 +1913,30 @@ export const GalleryView: React.FC = () => {
       {activeAlbumFolderModal?.type === 'create' && (
         <ModalPortal>
           <div
-            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 animate-fade-in select-none"
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 select-none"
             onClick={() => setActiveAlbumFolderModal(null)}
           >
             <div
-              className="bg-slate-900 border border-purple-500/40 rounded-3xl p-6 max-w-sm w-full space-y-4 shadow-2xl animate-scale-up"
+              className="bg-stitch-surface-low border border-stitch-primary/40 rounded-[20px] p-6 max-w-sm w-full space-y-4 shadow-2xl"
               onClick={e => e.stopPropagation()}
             >
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-purple-500/20 text-purple-400 border border-purple-500/30 flex items-center justify-center">
+                <div className="w-10 h-10 rounded-[14px] bg-stitch-primary/20 text-stitch-primary border border-stitch-primary/40 flex items-center justify-center">
                   <FolderPlus size={20} />
                 </div>
                 <div>
-                  <h4 className="font-bold text-base text-slate-100">{isEn ? "New Album Folder" : "Nova Pasta de Álbuns"}</h4>
-                  <p className="text-xs text-slate-400">{isEn ? "Organize your albums by artist or category" : "Organize seus álbuns por artista ou categoria"}</p>
+                  <h4 className="font-title text-stitch-title-md text-stitch-on-surface">
+                    {isEn ? 'New Album Folder' : 'Nova Pasta de Álbuns'}
+                  </h4>
+                  <p className="font-body text-stitch-body-sm text-stitch-on-surface-variant">
+                    {isEn ? 'Organize your albums by artist or category' : 'Organize seus álbuns por artista ou categoria'}
+                  </p>
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1.5">{isEn ? "Folder Name:" : "Nome da Pasta:"}</label>
+                <label className="block font-label text-stitch-label-md text-stitch-on-surface mb-1.5">
+                  {isEn ? 'Folder Name:' : 'Nome da Pasta:'}
+                </label>
                 <input
                   type="text"
                   autoFocus
@@ -1768,15 +1948,15 @@ export const GalleryView: React.FC = () => {
                       setActiveAlbumFolderModal(null);
                     }
                   }}
-                  placeholder={isEn ? "Ex: Travel, Favorites..." : "Ex: Viagens, Favoritas..."}
-                  className="w-full h-10 px-3.5 rounded-xl bg-surface-elevated border border-border text-slate-100 text-xs outline-none focus:border-purple-500"
+                  placeholder={isEn ? 'Ex: Travel, Favorites...' : 'Ex: Viagens, Favoritas...'}
+                  className="w-full h-10 px-3.5 rounded-[12px] bg-stitch-surface-lowest border border-stitch-outline-variant text-stitch-on-surface text-xs outline-none focus:border-stitch-primary"
                 />
               </div>
               <div className="flex items-center gap-2.5 pt-2">
                 <button
                   type="button"
                   onClick={() => setActiveAlbumFolderModal(null)}
-                  className="flex-1 py-2.5 rounded-xl bg-surface hover:bg-surface-elevated text-slate-300 text-xs font-semibold border border-border transition-colors"
+                  className="flex-1 py-2.5 rounded-[12px] bg-stitch-surface-container text-stitch-on-surface-variant font-label text-stitch-label-md border border-stitch-outline-variant cursor-pointer"
                 >
                   {isEn ? 'Cancel' : 'Cancelar'}
                 </button>
@@ -1789,9 +1969,9 @@ export const GalleryView: React.FC = () => {
                       setActiveAlbumFolderModal(null);
                     }
                   }}
-                  className="flex-1 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white text-xs font-bold shadow-lg shadow-purple-600/30 transition-colors"
+                  className="flex-1 py-2.5 rounded-[12px] bg-stitch-primary hover:bg-stitch-primary-container disabled:opacity-50 text-white font-label text-stitch-label-md shadow-md cursor-pointer"
                 >
-                  {isEn ? "Create Folder" : "Criar Pasta"}
+                  {isEn ? 'Create Folder' : 'Criar Pasta'}
                 </button>
               </div>
             </div>
@@ -1803,24 +1983,30 @@ export const GalleryView: React.FC = () => {
       {activeAlbumFolderModal?.type === 'rename' && activeAlbumFolderModal.folderName && (
         <ModalPortal>
           <div
-            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 animate-fade-in select-none"
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 select-none"
             onClick={() => setActiveAlbumFolderModal(null)}
           >
             <div
-              className="bg-slate-900 border border-brand-500/40 rounded-3xl p-6 max-w-sm w-full space-y-4 shadow-2xl animate-scale-up"
+              className="bg-stitch-surface-low border border-stitch-primary/40 rounded-[20px] p-6 max-w-sm w-full space-y-4 shadow-2xl"
               onClick={e => e.stopPropagation()}
             >
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-brand-500/20 text-brand-400 border border-brand-500/30 flex items-center justify-center">
+                <div className="w-10 h-10 rounded-[14px] bg-stitch-primary/20 text-stitch-primary border border-stitch-primary/40 flex items-center justify-center">
                   <Edit2 size={20} />
                 </div>
                 <div>
-                  <h4 className="font-bold text-base text-slate-100">{isEn ? "Rename Folder" : "Renomear Pasta"}</h4>
-                  <p className="text-xs text-slate-400">{isEn ? "Update selected folder name" : "Atualize o nome da pasta selecionada"}</p>
+                  <h4 className="font-title text-stitch-title-md text-stitch-on-surface">
+                    {isEn ? 'Rename Folder' : 'Renomear Pasta'}
+                  </h4>
+                  <p className="font-body text-stitch-body-sm text-stitch-on-surface-variant">
+                    {isEn ? 'Update selected folder name' : 'Atualize o nome da pasta selecionada'}
+                  </p>
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1.5">{isEn ? "New Name:" : "Novo Nome:"}</label>
+                <label className="block font-label text-stitch-label-md text-stitch-on-surface mb-1.5">
+                  {isEn ? 'New Name:' : 'Novo Nome:'}
+                </label>
                 <input
                   type="text"
                   autoFocus
@@ -1833,14 +2019,14 @@ export const GalleryView: React.FC = () => {
                     }
                   }}
                   placeholder={activeAlbumFolderModal.folderName}
-                  className="w-full h-10 px-3.5 rounded-xl bg-surface-elevated border border-border text-slate-100 text-xs outline-none focus:border-brand-500"
+                  className="w-full h-10 px-3.5 rounded-[12px] bg-stitch-surface-lowest border border-stitch-outline-variant text-stitch-on-surface text-xs outline-none focus:border-stitch-primary"
                 />
               </div>
               <div className="flex items-center gap-2.5 pt-2">
                 <button
                   type="button"
                   onClick={() => setActiveAlbumFolderModal(null)}
-                  className="flex-1 py-2.5 rounded-xl bg-surface hover:bg-surface-elevated text-slate-300 text-xs font-semibold border border-border transition-colors"
+                  className="flex-1 py-2.5 rounded-[12px] bg-stitch-surface-container text-stitch-on-surface-variant font-label text-stitch-label-md border border-stitch-outline-variant cursor-pointer"
                 >
                   {isEn ? 'Cancel' : 'Cancelar'}
                 </button>
@@ -1853,7 +2039,7 @@ export const GalleryView: React.FC = () => {
                       setActiveAlbumFolderModal(null);
                     }
                   }}
-                  className="flex-1 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-500 disabled:opacity-50 text-white text-xs font-bold shadow-lg shadow-brand-600/30 transition-colors"
+                  className="flex-1 py-2.5 rounded-[12px] bg-stitch-primary hover:bg-stitch-primary-container disabled:opacity-50 text-white font-label text-stitch-label-md shadow-md cursor-pointer"
                 >
                   {isEn ? 'Save' : 'Salvar'}
                 </button>
@@ -1867,37 +2053,43 @@ export const GalleryView: React.FC = () => {
       {activeAlbumFolderModal?.type === 'move' && (
         <ModalPortal>
           <div
-            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 animate-fade-in select-none"
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 select-none"
             onClick={() => setActiveAlbumFolderModal(null)}
           >
             <div
-              className="bg-slate-900 border border-violet-500/40 rounded-3xl p-6 max-w-sm w-full space-y-4 shadow-2xl animate-scale-up"
+              className="bg-stitch-surface-low border border-stitch-primary/40 rounded-[20px] p-6 max-w-sm w-full space-y-4 shadow-2xl"
               onClick={e => e.stopPropagation()}
             >
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-violet-500/20 text-violet-400 border border-violet-500/30 flex items-center justify-center">
+                <div className="w-10 h-10 rounded-[14px] bg-stitch-primary/20 text-stitch-primary border border-stitch-primary/40 flex items-center justify-center">
                   <Folder size={20} />
                 </div>
                 <div>
-                  <h4 className="font-bold text-base text-slate-100">{isEn ? "Move to Folder" : "Mover para Pasta"}</h4>
-                  <p className="text-xs text-slate-400">
-                    {isEn ? `Moving ${activeAlbumFolderModal.albumIds?.length || 1} selected album(s)` : `Movendo ${activeAlbumFolderModal.albumIds?.length || 1} álbum(ns) selecionado(s)`}
+                  <h4 className="font-title text-stitch-title-md text-stitch-on-surface">
+                    {isEn ? 'Move to Folder' : 'Mover para Pasta'}
+                  </h4>
+                  <p className="font-body text-stitch-body-sm text-stitch-on-surface-variant">
+                    {isEn
+                      ? `Moving ${activeAlbumFolderModal.albumIds?.length || 1} selected album(s)`
+                      : `Movendo ${activeAlbumFolderModal.albumIds?.length || 1} álbum(ns) selecionado(s)`}
                   </p>
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1.5">{isEn ? "Select or type folder name:" : "Selecione ou digite o nome da pasta:"}</label>
+                <label className="block font-label text-stitch-label-md text-stitch-on-surface mb-1.5">
+                  {isEn ? 'Select or type folder name:' : 'Selecione ou digite o nome da pasta:'}
+                </label>
                 <input
                   type="text"
                   autoFocus
                   value={targetMoveFolder}
                   onChange={e => setTargetMoveFolder(e.target.value)}
                   list="gallery-move-folder-options"
-                  placeholder={isEn ? "General" : "Geral"}
-                  className="w-full h-10 px-3.5 rounded-xl bg-surface-elevated border border-border text-slate-100 text-xs outline-none focus:border-violet-500"
+                  placeholder={isEn ? 'General' : 'Geral'}
+                  className="w-full h-10 px-3.5 rounded-[12px] bg-stitch-surface-lowest border border-stitch-outline-variant text-stitch-on-surface text-xs outline-none focus:border-stitch-primary"
                 />
                 <datalist id="gallery-move-folder-options">
-                  <option value={isEn ? "General" : "Geral"} />
+                  <option value={isEn ? 'General' : 'Geral'} />
                   {albumFolders.map(f => (
                     <option key={f.name} value={f.name} />
                   ))}
@@ -1907,14 +2099,16 @@ export const GalleryView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setActiveAlbumFolderModal(null)}
-                  className="flex-1 py-2.5 rounded-xl bg-surface hover:bg-surface-elevated text-slate-300 text-xs font-semibold border border-border transition-colors"
+                  className="flex-1 py-2.5 rounded-[12px] bg-stitch-surface-container text-stitch-on-surface-variant font-label text-stitch-label-md border border-stitch-outline-variant cursor-pointer"
                 >
                   {isEn ? 'Cancel' : 'Cancelar'}
                 </button>
                 <button
                   type="button"
                   onClick={async () => {
-                    const ids = activeAlbumFolderModal.albumIds || (activeAlbumFolderModal.albumId ? [activeAlbumFolderModal.albumId] : []);
+                    const ids =
+                      activeAlbumFolderModal.albumIds ||
+                      (activeAlbumFolderModal.albumId ? [activeAlbumFolderModal.albumId] : []);
                     if (ids.length > 0) {
                       await moveAlbumsToFolder(ids, targetMoveFolder.trim() || (isEn ? 'General' : 'Geral'));
                       clearSelectedAlbums();
@@ -1922,9 +2116,62 @@ export const GalleryView: React.FC = () => {
                       setIsSelectionMode(false);
                     }
                   }}
-                  className="flex-1 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold shadow-lg shadow-violet-600/30 transition-colors"
+                  className="flex-1 py-2.5 rounded-[12px] bg-stitch-primary hover:bg-stitch-primary-container text-white font-label text-stitch-label-md shadow-md cursor-pointer"
                 >
                   {isEn ? 'Confirm and Move' : 'Confirmar e Mover'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </ModalPortal>
+      )}
+
+      {/* Modal de Confirmação de Exclusão de Pasta (substitui window.confirm bloqueante) */}
+      {folderToDelete && (
+        <ModalPortal>
+          <div
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 select-none"
+            onClick={() => setFolderToDelete(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              className="bg-stitch-surface-low border border-stitch-error/40 rounded-[20px] p-6 max-w-sm w-full text-center space-y-4 shadow-2xl"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="w-12 h-12 rounded-[16px] bg-stitch-error-container text-stitch-on-error-container border border-stitch-error/40 flex items-center justify-center mx-auto">
+                <Trash2 size={22} />
+              </div>
+              <div>
+                <h4 className="font-title text-stitch-title-md text-stitch-on-surface">
+                  {isEn ? 'Delete Folder?' : 'Excluir Pasta?'}
+                </h4>
+                <p className="font-body text-stitch-body-sm text-stitch-on-surface-variant mt-1.5 leading-relaxed">
+                  {t.deleteFolderConfirm
+                    ? t.deleteFolderConfirm.replace('{folder}', folderToDelete)
+                    : isEn
+                    ? `Are you sure you want to delete folder "${folderToDelete}"? The albums inside will be safely moved to "General".`
+                    : `Tem certeza que deseja excluir a pasta "${folderToDelete}"? Os álbuns dentro dela serão mantidos e movidos para "Geral".`}
+                </p>
+              </div>
+              <div className="flex items-center gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setFolderToDelete(null)}
+                  className="flex-1 py-2.5 rounded-[12px] bg-stitch-surface-container text-stitch-on-surface-variant font-label text-stitch-label-md border border-stitch-outline-variant cursor-pointer"
+                >
+                  {isEn ? 'Cancel' : 'Cancelar'}
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const target = folderToDelete;
+                    setFolderToDelete(null);
+                    await deleteAlbumFolder(target);
+                  }}
+                  className="flex-1 py-2.5 rounded-[12px] bg-stitch-error text-white font-label text-stitch-label-md shadow-md cursor-pointer"
+                >
+                  {isEn ? 'Yes, Delete' : 'Sim, Excluir'}
                 </button>
               </div>
             </div>

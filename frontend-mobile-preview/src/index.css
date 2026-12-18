@@ -3,6 +3,7 @@
 @tailwind utilities;
 
 :root {
+  color-scheme: dark;
   --bg-main: #0b0f19;
   --bg-surface: #111827;
   --bg-surface-elevated: #162032;
@@ -13,6 +14,7 @@
   --text-secondary: #94a3b8;
   --text-muted: #64748b;
   --accent-color: #3b82f6;
+  --safe-top-compact: max(0px, calc(env(safe-area-inset-top, 0px) - 8px));
 }
 
 /* Theme: Deep OLED */
@@ -56,6 +58,37 @@
   --brand-500: 37 99 235;
   --brand-600: 29 78 216;
   --brand-700: 30 64 175;
+  /* Complete Stitch Gallery light-surface calibration (works inside ModalPortal too) */
+  --stitch-primary: 109 40 217;
+  --stitch-on-primary: 255 255 255;
+  --stitch-primary-container: 91 33 182;
+  --stitch-on-primary-container: 91 33 182;
+  --stitch-secondary: 219 39 119;
+  --stitch-on-secondary: 255 255 255;
+  --stitch-secondary-container: 252 231 243;
+  --stitch-on-secondary-container: 157 23 77;
+  --stitch-tertiary: 180 83 9;
+  --stitch-on-tertiary: 255 255 255;
+  --stitch-tertiary-container: 254 243 199;
+  --stitch-on-tertiary-container: 146 64 14;
+  --stitch-success: 22 163 74;
+  --stitch-success-container: 220 252 231;
+  --stitch-on-success-container: 21 128 61;
+  --stitch-error: 220 38 38;
+  --stitch-error-container: 254 226 226;
+  --stitch-on-error-container: 185 28 28;
+  --stitch-background: 248 250 252;
+  --stitch-on-background: 15 23 42;
+  --stitch-surface: 248 250 252;
+  --stitch-surface-lowest: 255 255 255;
+  --stitch-surface-low: 255 255 255;
+  --stitch-surface-container: 241 245 249;
+  --stitch-surface-high: 226 232 240;
+  --stitch-surface-highest: 203 213 225;
+  --stitch-on-surface: 15 23 42;
+  --stitch-on-surface-variant: 71 85 105;
+  --stitch-outline: 148 163 184;
+  --stitch-outline-variant: 203 213 225;
   color-scheme: light;
 }
 
@@ -238,6 +271,10 @@
 /* Global Viewport & Safe Scroll Locks */
 html {
   background-color: var(--bg-main);
+  color-scheme: dark;
+}
+html.theme-clean-light {
+  color-scheme: light;
 }
 
 html, body, #root {
@@ -245,6 +282,22 @@ html, body, #root {
   max-width: 100vw;
   width: 100vw;
   -webkit-text-size-adjust: 100%;
+}
+
+/* iOS Standalone PWA with black-translucent + viewport-fit=cover:
+   `100dvh` and `100%` stop ~59px short of the bottom edge (subtracting safe-area-inset-top),
+   leaving a white strip below the bottom nav. `100vh` / `100lvh` fills the full physical screen. */
+@media (display-mode: standalone) {
+  html, body, #root {
+    min-height: 100vh;
+    min-height: 100lvh;
+    height: 100vh;
+    height: 100lvh;
+  }
+  #root > div {
+    height: 100vh !important;
+    height: 100lvh !important;
+  }
 }
 
 /* Prevent iOS Safari Auto-Zoom on Input Focus */
@@ -335,6 +388,654 @@ html, body, #root {
   -webkit-backdrop-filter: blur(20px);
   border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow: 0 10px 35px -5px rgba(0, 0, 0, 0.5);
+}
+
+/* ============================================================================
+ * IMAGEX Subtle 3D Directional-Rim Liquid & Frosted Glass System
+ * Backed by frame-by-frame video forensics (Liquid Glass Recorder + Dark 3D
+ * Chromatic Glass Icons) & Enterprise UI Guard (Apple HIG, Vercel, Impeccable):
+ * - 4 Fixed Glass Tiers (Tier 1 Chrome/Bar, Tier 2 3D Cards, Tier 3 Recessed
+ *   Smoked-Glass Inputs/Selects/Trays, Tier 4 Tactile Glass Pills)
+ * - Directional 3D Corner-Lit Rim via ::before + mask-composite: exclude
+ *   (70% of perimeter vanishes -> genuine 3D carved glass, ZERO chalk-white box!)
+ * - Subtle 3D inner bevel + liquid spring hover + pointer specular glint (--mx/--my)
+ * - Fading 1px glass dividers & 100% borderless sleek 6px scrollbars
+ * ============================================================================ */
+html[data-ambient-mesh="on"] {
+  --fg-opacity: 0.58;
+  --fg-opacity-pct: 58%;
+  --fg-elevated-pct: 66%;
+  --fg-chrome-pct: 64%;
+
+  /* Theme chromatic accents for subtle diagonal 3D corner refraction */
+  --fg-chroma-a: 96, 165, 250;
+  --fg-chroma-b: 56, 189, 248;
+
+  /* 4 Fixed Glass Tiers */
+  --fg-card-bg: color-mix(in srgb, var(--bg-surface) var(--fg-opacity-pct, 58%), transparent);
+  --fg-elevated-bg: color-mix(in srgb, var(--bg-surface-elevated) var(--fg-elevated-pct, 66%), transparent);
+  --fg-chrome-bg: color-mix(in srgb, var(--bg-main) var(--fg-chrome-pct, 64%), transparent);
+  --fg-well-bg: color-mix(in srgb, var(--bg-main) 40%, transparent);
+  --fg-pill-bg: color-mix(in srgb, var(--bg-surface-elevated) 46%, transparent);
+  --fg-pill-hover-bg: color-mix(in srgb, var(--bg-surface-hover) 58%, transparent);
+
+  /* Subtle internal glass frost gradient (reads as physical glass volume, never milky white) */
+  --fg-glass-sheen: linear-gradient(
+    150deg,
+    rgba(255, 255, 255, 0.055) 0%,
+    rgba(255, 255, 255, 0.015) 48%,
+    rgba(0, 0, 0, 0.12) 100%
+  );
+
+  /* Calibrated optical frost */
+  --fg-blur: blur(18px) saturate(165%);
+  --fg-blur-strong: blur(22px) saturate(178%);
+  --fg-blur-control: blur(12px) saturate(150%);
+
+  /* Directional 3D Corner Rim (70% transparent -> ONLY opposite diagonal corners catch light!) */
+  --fg-rim-tl: rgba(255, 255, 255, 0.16);
+  --fg-rim-br: rgba(var(--fg-chroma-a), 0.22);
+  --fg-rim-mid: rgba(255, 255, 255, 0.015);
+  --fg-rim-hover-tl: rgba(var(--fg-chroma-b), 0.34);
+  --fg-rim-hover-br: rgba(var(--fg-chroma-a), 0.32);
+
+  /* Fallback ultra-subtle hairline (used where ::before isn't attached) */
+  --fg-glass-edge: rgba(255, 255, 255, 0.075);
+  --fg-glass-edge-top: rgba(255, 255, 255, 0.13);
+
+  /* Subtle 3D Carved Glass Depth (inner top catchlight + bottom carve + layered ambient elevation) */
+  --fg-glass-3d-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.095),
+    inset 1px 0 0 0 rgba(255, 255, 255, 0.035),
+    inset 0 -1px 0 0 rgba(0, 0, 0, 0.34),
+    0 12px 30px -10px rgba(0, 0, 0, 0.54),
+    0 2px 6px -1px rgba(0, 0, 0, 0.32);
+
+  --fg-glass-3d-hover-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.14),
+    inset 1px 0 0 0 rgba(255, 255, 255, 0.05),
+    inset 0 -1px 0 0 rgba(0, 0, 0, 0.36),
+    0 16px 36px -10px rgba(0, 0, 0, 0.62),
+    0 0 22px -10px rgba(var(--fg-chroma-a), 0.24);
+
+  --fg-well-shadow:
+    inset 0 2px 5px rgba(0, 0, 0, 0.30),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.055);
+
+  --fg-pill-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.10),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.24),
+    0 4px 12px -4px rgba(0, 0, 0, 0.36);
+
+  --fg-divider-glass: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.09) 22%,
+    rgba(255, 255, 255, 0.09) 78%,
+    transparent 100%
+  );
+
+  /* Spring physics extracted from Liquid Glass Recorder */
+  --fg-spring: cubic-bezier(0.22, 1.25, 0.36, 1);
+
+  /* Sync Timeline, Profile Hub, Explorer & Music Hub tokens */
+  --tl-bg: transparent;
+  --tl-surface: var(--fg-card-bg);
+  --tl-surface-elevated: var(--fg-elevated-bg);
+  --tl-surface-glass: var(--fg-elevated-bg);
+  --tl-border: var(--fg-glass-edge);
+  --tl-border-strong: var(--fg-glass-edge-top);
+  --pd-bg: transparent;
+  --pd-panel: var(--fg-card-bg);
+  --pd-input: var(--fg-well-bg);
+  --pd-border: var(--fg-glass-edge);
+  --pd-hero-from: color-mix(in srgb, var(--bg-surface) var(--fg-opacity-pct, 58%), transparent);
+  --pd-hero-to: color-mix(in srgb, var(--accent-color) 16%, transparent);
+  --music-surface-glass: var(--fg-elevated-bg);
+  --music-collection-base: transparent;
+}
+
+/* Theme: Hub Violet — Subtle Violet/Magenta Chromatic 3D Glass */
+html[data-ambient-mesh="on"].theme-hub-violet {
+  --fg-chroma-a: 167, 139, 250;
+  --fg-chroma-b: 236, 72, 153;
+  --fg-rim-tl: rgba(243, 232, 255, 0.16);
+  --fg-rim-br: rgba(167, 139, 250, 0.24);
+  --fg-glass-edge: rgba(216, 180, 254, 0.085);
+  --fg-glass-edge-top: rgba(243, 232, 255, 0.14);
+  --fg-divider-glass: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(216, 180, 254, 0.12) 22%,
+    rgba(216, 180, 254, 0.12) 78%,
+    transparent 100%
+  );
+}
+
+/* Theme: Deep OLED — Obsidian Chromatic 3D Glass */
+html[data-ambient-mesh="on"].theme-deep-oled {
+  --fg-chroma-a: 139, 92, 246;
+  --fg-chroma-b: 56, 189, 248;
+  --fg-rim-tl: rgba(255, 255, 255, 0.14);
+  --fg-rim-br: rgba(139, 92, 246, 0.22);
+  --fg-glass-edge: rgba(255, 255, 255, 0.07);
+  --fg-glass-edge-top: rgba(255, 255, 255, 0.12);
+}
+
+/* Theme: Cyber Studio — Neon Violet/Rose 3D Glass */
+html[data-ambient-mesh="on"].theme-cyber-studio {
+  --fg-chroma-a: 217, 119, 255;
+  --fg-chroma-b: 236, 72, 153;
+  --fg-rim-tl: rgba(250, 232, 255, 0.17);
+  --fg-rim-br: rgba(236, 72, 153, 0.26);
+  --fg-glass-edge: rgba(232, 121, 249, 0.095);
+  --fg-glass-edge-top: rgba(250, 232, 255, 0.16);
+}
+
+/* Theme: Clean Light — Apple Liquid Pearl 3D Glass */
+html[data-ambient-mesh="on"].theme-clean-light {
+  --fg-chroma-a: 124, 58, 237;
+  --fg-chroma-b: 56, 189, 248;
+  --fg-card-bg: color-mix(in srgb, #ffffff var(--fg-opacity-pct, 58%), transparent);
+  --fg-elevated-bg: color-mix(in srgb, #fafcff var(--fg-elevated-pct, 66%), transparent);
+  --fg-chrome-bg: color-mix(in srgb, #ffffff var(--fg-chrome-pct, 64%), transparent);
+  --fg-well-bg: rgba(15, 23, 42, 0.055);
+  --fg-pill-bg: rgba(255, 255, 255, 0.56);
+  --fg-pill-hover-bg: rgba(255, 255, 255, 0.78);
+  --fg-glass-sheen: linear-gradient(
+    150deg,
+    rgba(255, 255, 255, 0.65) 0%,
+    rgba(255, 255, 255, 0.22) 55%,
+    rgba(255, 255, 255, 0.42) 100%
+  );
+  --fg-rim-tl: rgba(255, 255, 255, 0.80);
+  --fg-rim-br: rgba(15, 23, 42, 0.11);
+  --fg-rim-mid: rgba(15, 23, 42, 0.03);
+  --fg-rim-hover-tl: rgba(255, 255, 255, 0.94);
+  --fg-rim-hover-br: rgba(124, 58, 237, 0.24);
+  --fg-glass-edge: rgba(15, 23, 42, 0.09);
+  --fg-glass-edge-top: rgba(255, 255, 255, 0.85);
+  --fg-divider-glass: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(15, 23, 42, 0.10) 22%,
+    rgba(15, 23, 42, 0.10) 78%,
+    transparent 100%
+  );
+  --fg-glass-3d-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.82),
+    inset 0 -1px 0 0 rgba(15, 23, 42, 0.06),
+    0 12px 30px -10px rgba(15, 23, 42, 0.14),
+    0 2px 6px -1px rgba(15, 23, 42, 0.06);
+  --fg-glass-3d-hover-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.94),
+    inset 0 -1px 0 0 rgba(15, 23, 42, 0.08),
+    0 16px 34px -10px rgba(15, 23, 42, 0.18);
+  --fg-well-shadow:
+    inset 0 1.5px 3px rgba(15, 23, 42, 0.08),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.72);
+  --fg-pill-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.88),
+    0 3px 10px -3px rgba(15, 23, 42, 0.10);
+}
+
+/* Remove ALL opaque page walls across the entire application.
+   Keep <html> painted with var(--bg-main) (behind the mesh canvas) so iOS Safari/PWA
+   reads dark luminance for status-bar text (white clock/battery) instead of white. */
+html[data-ambient-mesh="on"] body,
+html[data-ambient-mesh="on"] #root,
+html[data-ambient-mesh="on"] .timeline-scroll-surface,
+html[data-ambient-mesh="on"] .timeline-scroll-surface.profile-hub-scroll,
+html[data-ambient-mesh="on"] .profile-hub-scroll,
+html[data-ambient-mesh="on"] .pd-page,
+html[data-ambient-mesh="on"] .tl-themed,
+html[data-ambient-mesh="on"] .music-hub,
+html[data-ambient-mesh="on"] .music-hub-viewport,
+html[data-ambient-mesh="on"] .music-hub-canvas {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+/* ============================================================================
+ * TIER 1: FLOATING CHROME (Header, Sidebar, TopTabBar, Music Player Bar)
+ * Subtle top specular catchlight — ZERO obvious white outline!
+ * ============================================================================ */
+html[data-ambient-mesh="on"] header.glass-panel,
+html[data-ambient-mesh="on"] .imagex-tabbar-glass,
+html[data-ambient-mesh="on"] .music-hub-mobile-header,
+html[data-ambient-mesh="on"] .music-hub-desktop-topbar,
+html[data-ambient-mesh="on"] .music-compact-header,
+html[data-ambient-mesh="on"] .tl-x-profile-topbar,
+html[data-ambient-mesh="on"] .tl-x-detail-topbar {
+  background-color: var(--fg-chrome-bg) !important;
+  background-image: var(--fg-glass-sheen) !important;
+  backdrop-filter: var(--fg-blur-strong);
+  -webkit-backdrop-filter: var(--fg-blur-strong);
+  border-color: transparent !important;
+  border-bottom: 1px solid var(--fg-glass-edge) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 6px 22px -6px rgba(0, 0, 0, 0.32);
+}
+
+html[data-ambient-mesh="on"] .music-player {
+  border: none !important;
+  background: transparent !important;
+}
+
+html[data-ambient-mesh="on"] .music-player > div {
+  background-color: var(--fg-chrome-bg) !important;
+  background-image: var(--fg-glass-sheen) !important;
+  backdrop-filter: var(--fg-blur-strong) !important;
+  -webkit-backdrop-filter: var(--fg-blur-strong) !important;
+  border: 1px solid var(--fg-glass-edge) !important;
+  border-top-color: var(--fg-glass-edge-top) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.36),
+    0 -8px 28px -10px rgba(0, 0, 0, 0.55),
+    0 12px 30px -8px rgba(0, 0, 0, 0.50) !important;
+}
+
+html[data-ambient-mesh="on"] aside,
+html[data-ambient-mesh="on"] .music-hub-rail,
+html[data-ambient-mesh="on"] .music-hub-context-panel {
+  background-color: var(--fg-chrome-bg) !important;
+  background-image: var(--fg-glass-sheen) !important;
+  backdrop-filter: var(--fg-blur-strong);
+  -webkit-backdrop-filter: var(--fg-blur-strong);
+  border-color: transparent !important;
+  border-right: 1px solid var(--fg-glass-edge) !important;
+  box-shadow: 6px 0 24px -6px rgba(0, 0, 0, 0.32);
+}
+
+/* ============================================================================
+ * TIER 2: SUBTLE 3D DIRECTIONAL-RIM FROSTED GLASS CARDS (ALL 19+ PAGES)
+ * Uses ::before + mask-composite: exclude so 70% of perimeter disappears and
+ * ONLY opposite diagonal corners catch subtle optical/chromatic light!
+ * ============================================================================ */
+html[data-ambient-mesh="on"] .glass-panel:not(header):not(.music-player),
+html[data-ambient-mesh="on"] .glass-panel-elevated,
+html[data-ambient-mesh="on"] .pd-hero,
+html[data-ambient-mesh="on"] .pd-entry-bar,
+html[data-ambient-mesh="on"] .pd-profile-card,
+html[data-ambient-mesh="on"] .pd-quick-favorite,
+html[data-ambient-mesh="on"] .pd-hub-message,
+html[data-ambient-mesh="on"] .pd-advanced,
+html[data-ambient-mesh="on"] .pd-dialog,
+html[data-ambient-mesh="on"] .pd-menu-content,
+html[data-ambient-mesh="on"] .pd-empty,
+html[data-ambient-mesh="on"] .tl-omni-search-bar,
+html[data-ambient-mesh="on"] .tl-omni-results-banner,
+html[data-ambient-mesh="on"] .tl-omni-creator-pill,
+html[data-ambient-mesh="on"] .tl-source-tile,
+html[data-ambient-mesh="on"] .tl-x-profile-card,
+html[data-ambient-mesh="on"] .tl-x-engagement-bar,
+html[data-ambient-mesh="on"] .music-sheet-panel,
+html[data-ambient-mesh="on"] .music-hub-mobile-nav,
+html[data-ambient-mesh="on"] .music-player-mobile-card,
+html[data-ambient-mesh="on"] .music-sort-popover,
+html[data-ambient-mesh="on"] .music-quick-access-grid > *,
+html[data-ambient-mesh="on"] .music-shelf-card-slot > *,
+html[data-ambient-mesh="on"] [data-testid="gallery-stitch-root"] :where(.bg-stitch-surface-low\/45, .bg-stitch-surface-container\/60),
+html[data-ambient-mesh="on"] main :where(
+  .bg-slate-900,
+  .bg-slate-900\/90,
+  .bg-slate-900\/80,
+  .bg-slate-950,
+  .bg-slate-950\/95,
+  .bg-surface,
+  .bg-surface\/95,
+  .bg-surface\/80,
+  .bg-surface\/60,
+  .bg-surface\/50,
+  .bg-surface\/40,
+  .bg-surface-elevated,
+  .bg-surface-elevated\/80,
+  .bg-surface-elevated\/70,
+  .bg-surface-elevated\/60,
+  .bg-surface-elevated\/55,
+  .bg-surface-elevated\/40,
+  .bg-surface-elevated\/30,
+  .bg-\[var\(--tl-surface\)\],
+  .bg-\[var\(--tl-surface-elevated\)\],
+  .bg-\[var\(--tl-surface-glass\)\],
+  .bg-\[var\(--tl-surface\,\#111827\)\],
+  .bg-\[var\(--tl-surface-elevated\,\#151e30\)\],
+  .bg-\[var\(--tl-surface-elevated\,\#1e293b\)\],
+  .bg-\[\#161423\],
+  .bg-\[\#161424\],
+  .bg-\[\#141221\],
+  .bg-\[\#12111B\],
+  .bg-\[\#161522\],
+  .bg-\[\#1D1B2D\],
+  .bg-\[\#181627\]
+):not(.media-stage-dark):not(.media-stage-dark *):not(button):not(input):not(select):not(option):not(textarea) {
+  background-color: var(--fg-card-bg) !important;
+  background-image:
+    radial-gradient(240px circle at var(--mx, 18%) var(--my, 12%), rgba(var(--fg-chroma-a), 0.11), transparent 72%),
+    var(--fg-glass-sheen) !important;
+  backdrop-filter: var(--fg-blur) !important;
+  -webkit-backdrop-filter: var(--fg-blur) !important;
+  border-color: transparent !important;
+  box-shadow: var(--fg-glass-3d-shadow) !important;
+}
+
+/* Directional 3D Corner-Lit Rim on primary cards (mask-composite: exclude) */
+html[data-ambient-mesh="on"] :where(
+  .glass-panel:not(header):not(.music-player),
+  .glass-panel-elevated,
+  .pd-hero,
+  .pd-entry-bar,
+  .pd-profile-card,
+  .tl-x-profile-card,
+  .music-shelf-card-slot > *,
+  .music-quick-access-grid > *,
+  [data-testid="gallery-stitch-root"] .bg-stitch-surface-low\/45
+) {
+  position: relative;
+  isolation: isolate;
+}
+
+html[data-ambient-mesh="on"] :where(
+  .glass-panel:not(header):not(.music-player),
+  .glass-panel-elevated,
+  .pd-hero,
+  .pd-entry-bar,
+  .pd-profile-card,
+  .tl-x-profile-card,
+  .music-shelf-card-slot > *,
+  .music-quick-access-grid > *,
+  [data-testid="gallery-stitch-root"] .bg-stitch-surface-low\/45
+)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  z-index: 2;
+  background: linear-gradient(
+    135deg,
+    var(--fg-rim-tl) 0%,
+    var(--fg-rim-mid) 26%,
+    transparent 45%,
+    transparent 62%,
+    var(--fg-rim-mid) 78%,
+    var(--fg-rim-br) 100%
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+}
+
+html[data-ambient-mesh="on"] :where(
+  .pd-profile-card,
+  .music-shelf-card-slot > *,
+  .music-quick-access-grid > *,
+  [data-testid="gallery-stitch-root"] .bg-stitch-surface-low\/45
+):hover {
+  box-shadow: var(--fg-glass-3d-hover-shadow) !important;
+}
+
+html[data-ambient-mesh="on"] :where(
+  .pd-profile-card,
+  .music-shelf-card-slot > *,
+  .music-quick-access-grid > *,
+  [data-testid="gallery-stitch-root"] .bg-stitch-surface-low\/45
+):hover::before {
+  background: linear-gradient(
+    135deg,
+    var(--fg-rim-hover-tl) 0%,
+    transparent 30%,
+    transparent 68%,
+    var(--fg-rim-hover-br) 100%
+  );
+}
+
+/* ============================================================================
+ * TIER 3: RECESSED SMOKED-GLASS INPUTS, SEARCH BARS, SELECTS & SEGMENTED TRAYS
+ * Replaces solid black input blocks with carved recessed smoked-glass wells
+ * ============================================================================ */
+html[data-ambient-mesh="on"] :where(main, header) :where(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+  select,
+  textarea
+):not(.media-stage-dark *):not(.tl-omni-search-input) {
+  background-color: var(--fg-well-bg) !important;
+  background-image: none !important;
+  backdrop-filter: var(--fg-blur-control);
+  -webkit-backdrop-filter: var(--fg-blur-control);
+  border: 1px solid rgba(255, 255, 255, 0.055) !important;
+  box-shadow: var(--fg-well-shadow) !important;
+  transition: border-color 180ms ease, background-color 180ms ease, box-shadow 200ms ease;
+}
+
+html[data-ambient-mesh="on"].theme-clean-light :where(main, header) :where(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+  select,
+  textarea
+):not(.media-stage-dark *):not(.tl-omni-search-input) {
+  border-color: rgba(15, 23, 42, 0.10) !important;
+}
+
+html[data-ambient-mesh="on"] :where(main, header) :where(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+  select,
+  textarea
+):not(.media-stage-dark *):not(.tl-omni-search-input):focus {
+  border-color: rgba(var(--fg-chroma-a), 0.42) !important;
+  box-shadow:
+    var(--fg-well-shadow),
+    0 0 0 3px rgba(var(--fg-chroma-a), 0.14) !important;
+}
+
+/* Segmented Filter Trays ONLY — excludes album thumbnails, overlay badges, tag pills, and card buttons */
+html[data-ambient-mesh="on"] [data-testid="gallery-stitch-root"] :where([data-stitch-well="true"]) {
+  background-color: var(--fg-well-bg) !important;
+  backdrop-filter: var(--fg-blur-control) !important;
+  -webkit-backdrop-filter: var(--fg-blur-control) !important;
+  border: 1px solid rgba(255, 255, 255, 0.055) !important;
+  box-shadow: var(--fg-well-shadow) !important;
+}
+
+html[data-ambient-mesh="on"].theme-clean-light [data-testid="gallery-stitch-root"] :where([data-stitch-well="true"]) {
+  border-color: rgba(15, 23, 42, 0.10) !important;
+}
+
+/* ============================================================================
+ * TIER 4: TACTILE TRANSLUCENT GLASS PILLS (Tabs, Header Controls & Buttons)
+ * Liquid spring press physics + subtle top bevel — ZERO black blocks or chalk rims
+ * ============================================================================ */
+html[data-ambient-mesh="on"] .imagex-tab-pill-glass,
+html[data-ambient-mesh="on"] header :where(button, div.rounded-xl):where(.bg-surface-elevated, .bg-surface-elevated\/70, .bg-surface-elevated\/80, .bg-surface):not(.bg-gradient-to-r):not(.bg-brand-600):not(.bg-stitch-primary),
+html[data-ambient-mesh="on"] main button:where(
+  .bg-surface,
+  .bg-surface\/60,
+  .bg-surface\/80,
+  .bg-surface-elevated,
+  .bg-surface-elevated\/60,
+  .bg-surface-elevated\/70,
+  .bg-surface-elevated\/80,
+  .bg-slate-900,
+  .bg-slate-900\/80,
+  .bg-slate-950,
+  .bg-\[var\(--tl-surface\)\],
+  .bg-\[var\(--tl-surface-elevated\)\],
+  .bg-stitch-surface-lowest,
+  .bg-stitch-surface-container
+):not(.media-stage-dark *):not(.bg-gradient-to-r):not(.bg-brand-600):not(.bg-stitch-primary):not(.bg-violet-600):not(.bg-purple-600):not(.bg-rose-600),
+html[data-ambient-mesh="on"] .tl-mode-bar button,
+html[data-ambient-mesh="on"] .tl-subfilter-pill,
+html[data-ambient-mesh="on"] .pd-button:not(.pd-button--primary),
+html[data-ambient-mesh="on"] .pd-icon-button {
+  background-color: var(--fg-pill-bg) !important;
+  background-image: var(--fg-glass-sheen) !important;
+  backdrop-filter: var(--fg-blur-control) !important;
+  -webkit-backdrop-filter: var(--fg-blur-control) !important;
+  border: 1px solid var(--fg-glass-edge) !important;
+  border-top-color: var(--fg-glass-edge-top) !important;
+  box-shadow: var(--fg-pill-shadow) !important;
+  transition: transform 240ms var(--fg-spring), background-color 180ms ease, box-shadow 200ms ease, border-color 180ms ease;
+}
+
+html[data-ambient-mesh="on"] .imagex-tab-pill-active {
+  background-color: var(--fg-elevated-bg) !important;
+  border-color: rgba(var(--fg-chroma-a), 0.28) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 6px 16px -4px rgba(0, 0, 0, 0.38) !important;
+}
+
+html[data-ambient-mesh="on"] header :where(button):where(.bg-surface-elevated, .bg-surface-elevated\/80, .bg-surface):hover,
+html[data-ambient-mesh="on"] main button:where(
+  .bg-surface,
+  .bg-surface-elevated,
+  .bg-surface-elevated\/60,
+  .bg-surface-elevated\/70,
+  .bg-stitch-surface-lowest,
+  .bg-stitch-surface-container
+):not(.media-stage-dark *):not(.bg-gradient-to-r):not(.bg-brand-600):not(.bg-stitch-primary):hover {
+  background-color: var(--fg-pill-hover-bg) !important;
+  border-color: var(--fg-glass-edge-top) !important;
+}
+
+/* Soften any remaining opaque dark card borders inside <main> */
+html[data-ambient-mesh="on"] main :where(.rounded-xl, .rounded-2xl, .rounded-3xl):where(
+  .border-border,
+  .border-black,
+  .border-slate-800,
+  .border-slate-900,
+  .border-zinc-800,
+  .border-zinc-900
+):not(.media-stage-dark):not(.media-stage-dark *):not(button):not(input):not(select):not(textarea) {
+  border-width: 1px !important;
+  border-color: var(--fg-glass-edge) !important;
+}
+
+/* ============================================================================
+ * WHISPER-SUBTLE FADING GLASS DIVIDERS (<hr>, border-t, border-b, divide-y)
+ * ============================================================================ */
+html[data-ambient-mesh="on"] hr {
+  border: 0 !important;
+  height: 1px !important;
+  background: var(--fg-divider-glass) !important;
+  box-shadow: none !important;
+  opacity: 1 !important;
+}
+
+html[data-ambient-mesh="on"] main :where(.border-t, .border-t-border):not(.media-stage-dark):not(.media-stage-dark *) {
+  border-top-width: 1px !important;
+  border-top-color: var(--fg-glass-edge) !important;
+}
+
+html[data-ambient-mesh="on"] main :where(.border-b, .border-b-border, .pd-topbar):not(.media-stage-dark):not(.media-stage-dark *) {
+  border-bottom-width: 1px !important;
+  border-bottom-color: var(--fg-glass-edge) !important;
+}
+
+html[data-ambient-mesh="on"] main :where(.divide-y) > :not([hidden]) ~ :not([hidden]) {
+  border-top-width: 1px !important;
+  border-top-color: var(--fg-glass-edge) !important;
+}
+
+/* Real-Time Logs Terminal stage: preserve dark readability + subtle glass frame */
+html[data-ambient-mesh="on"] main .media-stage-dark:where(.rounded-2xl, .rounded-3xl) {
+  border-width: 1px !important;
+  border-color: var(--fg-glass-edge) !important;
+  box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.50);
+}
+
+/* ============================================================================
+ * 100% BORDERLESS TRANSLUCENT GLASS SCROLLBARS (ZERO WHITE OUTLINE)
+ * ============================================================================ */
+html[data-ambient-mesh="on"] * {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+}
+
+html[data-ambient-mesh="on"] ::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+  background: transparent;
+}
+
+html[data-ambient-mesh="on"] ::-webkit-scrollbar-track {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
+html[data-ambient-mesh="on"] ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12) !important;
+  border: none !important;
+  border-radius: 9999px !important;
+  box-shadow: none !important;
+}
+
+html[data-ambient-mesh="on"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.24) !important;
+}
+
+html[data-ambient-mesh="on"].theme-clean-light * {
+  scrollbar-color: rgba(15, 23, 42, 0.14) transparent;
+}
+
+html[data-ambient-mesh="on"].theme-clean-light ::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.14) !important;
+}
+
+html[data-ambient-mesh="on"].theme-clean-light ::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.28) !important;
+}
+
+/* Mandatory Enterprise Accessibility Fallbacks (WCAG / Apple HIG) */
+@media (prefers-reduced-transparency: reduce) {
+  html[data-ambient-mesh="on"] .glass-panel,
+  html[data-ambient-mesh="on"] .glass-panel-elevated,
+  html[data-ambient-mesh="on"] [data-testid="gallery-stitch-root"] .bg-stitch-surface-low\/45,
+  html[data-ambient-mesh="on"] [data-testid="gallery-stitch-root"] [data-stitch-well="true"] {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background-color: var(--bg-surface) !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-testid="gallery-stitch-root"] * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+
+@media (forced-colors: active) {
+  html[data-ambient-mesh="on"] .glass-panel,
+  html[data-ambient-mesh="on"] .glass-panel-elevated {
+    backdrop-filter: none !important;
+    border: 1px solid CanvasText !important;
+  }
+  html[data-ambient-mesh="on"] .glass-panel::before,
+  html[data-ambient-mesh="on"] .glass-panel-elevated::before {
+    display: none !important;
+  }
+}
+
+/* Accessible two-tone :focus-visible ring for Stitch Gallery controls & cards */
+[data-testid="gallery-stitch-root"] :where(button, a, input, select, textarea, article[tabindex]):focus-visible,
+[data-testid="folder-mega-sheet-mobile"] :where(button, a, input, select):focus-visible,
+[data-testid="stitch-color-popover"] :where(button, input):focus-visible {
+  outline: 2px solid rgb(var(--stitch-primary, 124 58 237));
+  outline-offset: 2px;
+}
+
+/* Keep Clean Light text readable inside Stitch Gallery when user selects Clean Light theme */
+html.theme-clean-light [data-testid="gallery-stitch-root"] .text-stitch-on-surface {
+  color: #0f172a;
+}
+html.theme-clean-light [data-testid="gallery-stitch-root"] .text-stitch-on-surface-variant {
+  color: #475569;
+}
+html.theme-clean-light [data-testid="gallery-stitch-root"] .text-stitch-on-primary-container {
+  color: #5b21b6;
 }
 
 /* Theme-aware Safe Mode surfaces across dark & Clean Light themes */
