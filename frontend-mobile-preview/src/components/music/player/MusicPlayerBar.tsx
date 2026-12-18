@@ -224,7 +224,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   const dockPosition = inMusicHub ? 'fixed music-player-hub-dock' : 'fixed';
   const dockBottom = inMusicHub
     ? 'calc(var(--music-nav-height, 0px) + var(--music-visual-footer-inset, 0px))'
-    : 'env(safe-area-inset-bottom, 0px)';
+    : 'max(var(--timeline-nav-height, 0px), env(safe-area-inset-bottom, 0px))';
 
   useLayoutEffect(() => {
     const dock = dockRef.current;

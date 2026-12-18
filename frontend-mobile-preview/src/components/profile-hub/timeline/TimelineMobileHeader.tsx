@@ -70,7 +70,7 @@ export const TimelineMobileHeader: React.FC<TimelineMobileHeaderProps> = ({
       className={`tl-mobile-header sticky top-0 z-40 bg-[var(--tl-surface-glass)] backdrop-blur-xl px-2.5 min-[375px]:px-3.5 shrink-0 ${
         collapsed
           ? 'tl-mobile-header--collapsed py-0 h-0 min-h-0 border-b-0 overflow-hidden pointer-events-none'
-          : 'py-1.5 border-b border-[var(--tl-border)]'
+          : 'pb-1.5 border-b border-[var(--tl-border)]'
       }`}
     >
       <div className="flex items-center justify-between gap-1 min-[375px]:gap-2 min-w-0">

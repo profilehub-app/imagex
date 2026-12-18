@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
 import { Compass, Home, Layers, Search } from 'lucide-react';
 import { translations } from '../../../i18n/translations';
 
@@ -22,6 +22,31 @@ export const TimelineMobileNav: React.FC<TimelineMobileNavProps> = ({
   onOpenSources,
 }) => {
   const tl = translations[isEn ? 'en-US' : 'pt-BR'].profileTimeline;
+  const navRef = useRef<HTMLElement | null>(null);
+
+  useLayoutEffect(() => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    const el = navRef.current;
+    const root = document.documentElement;
+    if (!el) return;
+    const sync = () => {
+      const rect = el.getBoundingClientRect();
+      const isVisible = rect.height > 0 && window.getComputedStyle(el).display !== 'none';
+      const clearance = isVisible ? Math.max(0, Math.ceil(window.innerHeight - rect.top) + 4) : 0;
+      root.style.setProperty('--timeline-nav-height', `${clearance}px`);
+    };
+    sync();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(sync);
+    observer?.observe(el);
+    window.addEventListener('resize', sync);
+    window.addEventListener('orientationchange', sync);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', sync);
+      window.removeEventListener('orientationchange', sync);
+      root.style.setProperty('--timeline-nav-height', '0px');
+    };
+  }, []);
 
   const btnClass = (isActive: boolean) =>
     `tl-tier1 min-h-[44px] flex-1 rounded-xl border inline-flex flex-col items-center justify-center gap-0.5 px-2 py-1 text-[11px] font-semibold leading-tight cursor-pointer transition-colors ${
@@ -32,6 +57,7 @@ export const TimelineMobileNav: React.FC<TimelineMobileNavProps> = ({
 
   return (
     <nav
+      ref={navRef}
       data-timeline-mobile-nav="true"
       aria-label={isEn ? 'Mobile navigation' : 'Navegação mobile'}
       className="tl-mobile-bottom-nav"
