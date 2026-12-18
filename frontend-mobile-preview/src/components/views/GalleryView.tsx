@@ -44,6 +44,7 @@ import { ModalPortal } from '../common/ModalPortal';
 import { StableVirtualTable, VirtualCollection } from '../common/VirtualCollection';
 import { OfflinePhotoView } from './OfflinePhotoView';
 import { GalleryFolderMegaMenu } from './GalleryFolderMegaMenu';
+import { syncDeletedFolderInCategories, syncRenamedFolderInCategories } from '../../services/galleryFolderCategories';
 
 export const GalleryView: React.FC = () => {
   const [showOfflinePhotos, setShowOfflinePhotos] = useState(false);
@@ -2014,7 +2015,10 @@ export const GalleryView: React.FC = () => {
                   onChange={e => setFolderNameInput(e.target.value)}
                   onKeyDown={async e => {
                     if (e.key === 'Enter' && folderNameInput.trim()) {
-                      await renameAlbumFolder(activeAlbumFolderModal.folderName!, folderNameInput.trim());
+                      const oldName = activeAlbumFolderModal.folderName!;
+                      const nextName = folderNameInput.trim();
+                      await renameAlbumFolder(oldName, nextName);
+                      syncRenamedFolderInCategories(oldName, nextName);
                       setActiveAlbumFolderModal(null);
                     }
                   }}
@@ -2035,7 +2039,10 @@ export const GalleryView: React.FC = () => {
                   disabled={!folderNameInput.trim() || folderNameInput.trim() === activeAlbumFolderModal.folderName}
                   onClick={async () => {
                     if (folderNameInput.trim() && folderNameInput.trim() !== activeAlbumFolderModal.folderName) {
-                      await renameAlbumFolder(activeAlbumFolderModal.folderName!, folderNameInput.trim());
+                      const oldName = activeAlbumFolderModal.folderName!;
+                      const nextName = folderNameInput.trim();
+                      await renameAlbumFolder(oldName, nextName);
+                      syncRenamedFolderInCategories(oldName, nextName);
                       setActiveAlbumFolderModal(null);
                     }
                   }}
@@ -2168,6 +2175,7 @@ export const GalleryView: React.FC = () => {
                     const target = folderToDelete;
                     setFolderToDelete(null);
                     await deleteAlbumFolder(target);
+                    syncDeletedFolderInCategories(target);
                   }}
                   className="flex-1 py-2.5 rounded-[12px] bg-stitch-error text-white font-label text-stitch-label-md shadow-md cursor-pointer"
                 >
