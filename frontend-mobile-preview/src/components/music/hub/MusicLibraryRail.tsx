@@ -191,11 +191,39 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
       {/* Chips & Internal Filter (expanded only) */}
       {!isCompact && (
         <div className="px-4 pt-1 pb-2.5 space-y-2.5 border-b border-[var(--tl-border,rgba(148,163,184,0.12))] shrink-0">
-          <div className="relative flex items-center">
+          <div className="flex items-center gap-1.5 min-w-0">
+            {chipsCanScrollLeft && (
+              <button
+                type="button"
+                onClick={() => chipsScrollRef.current?.scrollBy({ left: -120, behavior: 'smooth' })}
+                aria-label="Scroll filters left"
+                className="w-7 h-7 rounded-full shrink-0 bg-[var(--tl-surface-elevated,#151e30)] border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <ChevronLeft size={14} />
+              </button>
+            )}
             <div
               ref={chipsScrollRef}
               onScroll={syncChipsOverflow}
-              className="flex items-center gap-1.5 overflow-x-auto no-scrollbar w-full"
+              className="flex items-center gap-1.5 overflow-x-auto no-scrollbar flex-1 min-w-0"
+              style={{
+                maskImage:
+                  chipsCanScrollLeft && chipsCanScrollRight
+                    ? 'linear-gradient(to right, transparent 0%, black 12px, black calc(100% - 14px), transparent 100%)'
+                    : chipsCanScrollRight
+                      ? 'linear-gradient(to right, black calc(100% - 14px), transparent 100%)'
+                      : chipsCanScrollLeft
+                        ? 'linear-gradient(to right, transparent 0%, black 12px, black 100%)'
+                        : undefined,
+                WebkitMaskImage:
+                  chipsCanScrollLeft && chipsCanScrollRight
+                    ? 'linear-gradient(to right, transparent 0%, black 12px, black calc(100% - 14px), transparent 100%)'
+                    : chipsCanScrollRight
+                      ? 'linear-gradient(to right, black calc(100% - 14px), transparent 100%)'
+                      : chipsCanScrollLeft
+                        ? 'linear-gradient(to right, transparent 0%, black 12px, black 100%)'
+                        : undefined,
+              }}
             >
               {(
                 [
@@ -223,22 +251,12 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
                 );
               })}
             </div>
-            {chipsCanScrollLeft && (
-              <button
-                type="button"
-                onClick={() => chipsScrollRef.current?.scrollBy({ left: -120, behavior: 'smooth' })}
-                aria-label="Scroll filters left"
-                className="absolute left-0 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-[var(--tl-surface-elevated,#151e30)]/95 border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] text-[var(--tl-text-primary,#f1f5f9)] shadow-md flex items-center justify-center hover:scale-105 transition-transform"
-              >
-                <ChevronLeft size={14} />
-              </button>
-            )}
             {chipsCanScrollRight && (
               <button
                 type="button"
                 onClick={() => chipsScrollRef.current?.scrollBy({ left: 120, behavior: 'smooth' })}
                 aria-label="Scroll filters right"
-                className="absolute right-0 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-[var(--tl-surface-elevated,#151e30)]/95 border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] text-[var(--tl-text-primary,#f1f5f9)] shadow-md flex items-center justify-center hover:scale-105 transition-transform"
+                className="w-7 h-7 rounded-full shrink-0 bg-[var(--tl-surface-elevated,#151e30)] border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] flex items-center justify-center transition-colors cursor-pointer"
               >
                 <ChevronRight size={14} />
               </button>
