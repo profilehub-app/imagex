@@ -140,7 +140,7 @@ export const MusicMobileHeader: React.FC<MusicMobileNavProps> = ({
         )}
       </div>
 
-      <div className="flex items-center gap-0 min-[360px]:gap-1 shrink-0">
+      <div className="flex items-center gap-1.5 shrink-0">
         {offlineModeManual && !isOfflineShell && (
           <button
             type="button"
@@ -169,30 +169,30 @@ export const MusicMobileHeader: React.FC<MusicMobileNavProps> = ({
             onClick={() => window.dispatchEvent(new CustomEvent('imagex:music-toggle-devices'))}
             aria-label={t.connect.title}
             title={t.connect.title}
-            className="relative min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tl-accent,#38bdf8)]"
+            className="relative w-9 h-9 rounded-full flex items-center justify-center shrink-0 text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tl-accent,#38bdf8)]"
           >
-            <Speaker size={19} />
+            <Speaker size={18} />
             {hasActiveRemote && (
               <span
                 aria-hidden="true"
-                className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-[var(--tl-accent,#38bdf8)]"
+                className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--tl-accent,#38bdf8)]"
               />
             )}
           </button>
         )}
         {!isOfflineShell && (
-          <SafeModeToggleButton variant="mobile" className="min-w-[44px] min-h-[44px]" />
+          <SafeModeToggleButton variant="mobile" className="!w-9 !h-9 !min-w-0 !min-h-0 shrink-0" />
         )}
         {!isOfflineShell && (
           <button
             type="button"
             onClick={() => setNotificationDrawerOpen(true)}
             aria-label={t.topBar.notifications}
-            className="relative min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)]"
+            className="relative w-9 h-9 rounded-full flex items-center justify-center shrink-0 text-[var(--tl-text-secondary,#94a3b8)]"
           >
-            <Bell size={19} />
+            <Bell size={18} />
             {unreadCount > 0 && (
-              <span className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-[var(--tl-accent,#38bdf8)]" />
+              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--tl-accent,#38bdf8)]" />
             )}
           </button>
         )}
@@ -200,9 +200,9 @@ export const MusicMobileHeader: React.FC<MusicMobileNavProps> = ({
           type="button"
           onClick={() => setAvatarSheetOpen(true)}
           aria-label={t.topBar.profileMenu}
-          className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)]"
+          className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 text-[var(--tl-text-primary,#f1f5f9)]"
         >
-          <UserRound size={19} />
+          <UserRound size={18} />
         </button>
       </div>
 

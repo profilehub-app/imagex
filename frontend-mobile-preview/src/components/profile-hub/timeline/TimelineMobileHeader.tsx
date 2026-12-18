@@ -99,7 +99,7 @@ export const TimelineMobileHeader: React.FC<TimelineMobileHeaderProps> = ({
           </span>
         </button>
 
-        <div className="flex items-center gap-1 min-[375px]:gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             data-mobile-search-toggle="true"
@@ -115,7 +115,7 @@ export const TimelineMobileHeader: React.FC<TimelineMobileHeaderProps> = ({
                 ? (isEn ? 'Clear search' : 'Limpar busca')
                 : (tBrowse.searchToggleLabel || (isEn ? 'Toggle search' : 'Alternar busca'))
             }
-            className={`tl-pressable min-w-[44px] min-h-[44px] rounded-full border flex items-center justify-center transition-colors ${
+            className={`tl-pressable w-9 h-9 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
               searchOpen
                 ? 'bg-[var(--tl-accent-soft)] border-[var(--tl-accent-border)] text-[var(--tl-accent-text-strong)]'
                 : 'bg-[var(--tl-surface-elevated)] border-[var(--tl-border)] text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)]'
@@ -128,7 +128,7 @@ export const TimelineMobileHeader: React.FC<TimelineMobileHeaderProps> = ({
             type="button"
             data-open-sources-sheet="true"
             onClick={(e) => onOpenSourcesSheet?.(e.currentTarget)}
-            className="tl-pressable min-h-[44px] px-2.5 min-[375px]:px-3 rounded-full bg-[var(--tl-accent)] text-[var(--tl-accent-contrast)] text-[11px] min-[375px]:text-xs font-bold inline-flex items-center gap-1 min-[375px]:gap-1.5 whitespace-nowrap shadow-sm hover:bg-[var(--tl-accent-hover)]"
+            className="tl-pressable h-9 px-2.5 rounded-full bg-[var(--tl-accent)] text-[var(--tl-accent-contrast)] text-[11px] min-[375px]:text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shadow-sm hover:bg-[var(--tl-accent-hover)] shrink-0"
             aria-label={sourcesBtnText}
             title={sourcesBtnText}
           >
@@ -136,18 +136,18 @@ export const TimelineMobileHeader: React.FC<TimelineMobileHeaderProps> = ({
             <span>{sourcesBtnText}</span>
           </button>
 
-          <SafeModeToggleButton variant="mobile" className="h-11 w-11" />
+          <SafeModeToggleButton variant="mobile" className="!w-9 !h-9 !min-w-0 !min-h-0 shrink-0" />
 
           <button
             type="button"
             onClick={() => setNotificationDrawerOpen(true)}
-            className="tl-pressable min-w-[44px] min-h-[44px] rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] flex items-center justify-center text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)] transition-colors relative"
+            className="tl-pressable w-9 h-9 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] flex items-center justify-center shrink-0 text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)] transition-colors relative"
             title={isEn ? 'Notifications' : 'Notificações'}
             aria-label={isEn ? `Notifications (${unreadCount} unread)` : `Notificações (${unreadCount} não lidas)`}
           >
             <Bell className="w-4 h-4" />
             {unreadCount > 0 && (
-              <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-[var(--tl-accent)] ring-2 ring-[var(--tl-surface)]" />
+              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--tl-accent)] ring-2 ring-[var(--tl-surface)]" />
             )}
           </button>
         </div>
