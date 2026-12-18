@@ -399,11 +399,17 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
   return (
     <div className="flex-1 tl-themed bg-[var(--tl-bg)] text-[var(--tl-text-primary)] flex flex-col w-full max-w-full min-w-0">
       {/* Mobile Header matching Timeline's approved app-icon + IMAGEX menu trigger */}
-      <header className="md:hidden sticky top-0 z-40 bg-[var(--tl-surface-glass)] backdrop-blur-xl border-b border-[var(--tl-border)] px-3.5 py-2.5 shrink-0 flex items-center justify-between gap-2">
+      <header
+        className="md:hidden sticky top-0 z-40 bg-[var(--tl-surface-glass)] backdrop-blur-xl border-b border-[var(--tl-border)] px-3.5 pb-1.5 shrink-0 flex items-center justify-between gap-2"
+        style={{
+          paddingTop: 'max(6px, var(--safe-top-compact, env(safe-area-inset-top, 0px)))',
+          minHeight: 'calc(48px + var(--safe-top-compact, env(safe-area-inset-top, 0px)))',
+        }}
+      >
         <button
           type="button"
           onClick={() => onOpenMobileMenu?.()}
-          className="flex items-center gap-2.5 min-w-0 cursor-pointer group rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tl-accent-text)]"
+          className="flex items-center gap-2.5 min-w-0 min-h-[36px] cursor-pointer group rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--tl-accent-text)]"
           title={isEn ? 'Open navigation menu' : 'Abrir menu de navegação'}
           aria-label={isEn ? 'Open navigation menu' : 'Abrir menu de navegação'}
         >
@@ -418,17 +424,17 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
         </button>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <SafeModeToggleButton variant="mobile" />
+          <SafeModeToggleButton variant="mobile" className="!w-9 !h-9 !min-w-0 !min-h-0 shrink-0" />
           <button
             type="button"
             onClick={() => setNotificationDrawerOpen(true)}
-            className="w-8 h-8 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border-strong)] flex items-center justify-center text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] transition-colors relative shrink-0"
+            className="w-9 h-9 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border-strong)] flex items-center justify-center text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] transition-colors relative shrink-0"
             title={isEn ? 'Notifications' : 'Notificações'}
             aria-label={isEn ? `Notifications (${unreadCount} unread)` : `Notificações (${unreadCount} não lidas)`}
           >
-            <Bell className="w-3.5 h-3.5" />
+            <Bell className="w-4 h-4" />
             {unreadCount > 0 && (
-              <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-[var(--tl-accent)] ring-2 ring-[var(--tl-surface)]" />
+              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--tl-accent)] ring-2 ring-[var(--tl-surface)]" />
             )}
           </button>
         </div>
