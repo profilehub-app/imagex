@@ -1200,7 +1200,7 @@ input[type="range"] {
 
 .music-dock-meta {
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   overflow: hidden;
   padding: 2px 0;
 }
