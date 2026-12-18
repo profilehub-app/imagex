@@ -316,8 +316,7 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
   .music-hub-desktop-topbar {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
+    justify-content: center;
     height: 56px;
     padding: 0 16px;
     background: var(--tl-bg, var(--bg-main, #0b0f19));
@@ -325,6 +324,17 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
     flex-shrink: 0;
     position: relative;
     z-index: 10;
+  }
+
+  .music-hub-desktop-topbar-inner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    max-width: var(--app-desktop-shell-max-width, 1810px);
+    margin: 0 auto;
+    min-width: 0;
   }
 
   .music-hub-tablet-strip {

@@ -98,6 +98,7 @@ export const MusicTopBar: React.FC<MusicTopBarProps> = ({
 
   return (
     <header className="music-hub-desktop-topbar" role="banner">
+      <div className="music-hub-desktop-topbar-inner">
       {/* Left: History + Home */}
       <div className="flex items-center gap-1.5 shrink-0">
         <button
@@ -382,6 +383,7 @@ export const MusicTopBar: React.FC<MusicTopBarProps> = ({
             </div>
           )}
         </div>
+      </div>
       </div>
     </header>
   );
