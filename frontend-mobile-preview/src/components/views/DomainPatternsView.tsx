@@ -25,7 +25,7 @@ export const DomainPatternsView: React.FC = () => {
   };
 
   return (
-    <div className="p-3 sm:p-6 max-w-7xl mx-auto space-y-4 sm:space-y-6 min-w-0 max-w-full">
+    <div className="p-3 sm:p-6 imagex-desktop-shell-container max-w-7xl mx-auto space-y-4 sm:space-y-6 min-w-0 max-w-full">
       <div>
         <h1 className="text-xl sm:text-2xl font-extrabold text-slate-100 flex items-center gap-2">
           <BookOpen size={22} className="text-brand-400" />

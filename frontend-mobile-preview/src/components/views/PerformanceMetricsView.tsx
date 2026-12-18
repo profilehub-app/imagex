@@ -272,7 +272,7 @@ export const PerformanceMetricsView: React.FC = () => {
   const localStorage = stats?.local_storage;
 
   return (
-    <div className="p-3 sm:p-6 max-w-7xl mx-auto space-y-4 sm:space-y-6 min-w-0 max-w-full">
+    <div className="p-3 sm:p-6 imagex-desktop-shell-container max-w-7xl mx-auto space-y-4 sm:space-y-6 min-w-0 max-w-full">
       {/* Header com Atualização em Tempo Real */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>

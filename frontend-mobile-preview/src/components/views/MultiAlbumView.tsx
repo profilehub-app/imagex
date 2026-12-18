@@ -704,7 +704,7 @@ export const MultiAlbumView: React.FC = () => {
   };
 
   return (
-    <div className="p-3 sm:p-6 max-w-7xl mx-auto space-y-4 sm:space-y-6 min-w-0 max-w-full pb-8">
+    <div className="p-3 sm:p-6 imagex-desktop-shell-container max-w-7xl mx-auto space-y-4 sm:space-y-6 min-w-0 max-w-full pb-8">
       {/* Hero Header Card */}
       <div className="p-6 rounded-3xl glass-panel-elevated border border-border flex flex-col md:flex-row gap-6 items-start md:items-center justify-between">
         <div className="space-y-2">

@@ -173,7 +173,7 @@ export const TrashView: React.FC = () => {
   };
 
   return (
-    <div className="p-4 sm:p-6 md:p-8 space-y-6 max-w-7xl mx-auto animate-fade-in select-none pb-28">
+    <div className="p-4 sm:p-6 md:p-8 imagex-desktop-shell-container space-y-6 max-w-7xl mx-auto animate-fade-in select-none pb-28">
       {/* Header Banner */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-surface/70 backdrop-blur-xl border border-border rounded-3xl p-5 sm:p-6 shadow-xl">
         <div className="flex items-start sm:items-center gap-4">

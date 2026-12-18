@@ -546,7 +546,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
     >
       {/* Remote Control Banner (U8 Connect) */}
       {isRemote && (
-        <div className="pointer-events-auto mx-2 sm:mx-auto sm:w-[calc(100%-1.5rem)] sm:max-w-[var(--app-desktop-shell-max-width,1810px)] mb-1 px-3 py-1.5 rounded-t-xl bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] text-xs font-bold flex flex-wrap items-center justify-center gap-2.5">
+        <div className="pointer-events-auto mx-2 sm:mx-auto sm:w-[calc(100%-1rem)] sm:max-w-[var(--app-desktop-shell-max-width,1810px)] mb-1 px-3 py-1.5 rounded-t-xl bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] text-xs font-bold flex flex-wrap items-center justify-center gap-2.5">
           <span>{pt.listeningOnDevice.replace('{device}', remoteLabel)}</span>
           <div className="flex items-center gap-1.5">
             {remoteDeviceId && (
@@ -774,7 +774,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
       {/* DESKTOP FLOATING DOCK (>= 640px, 78px, balanced 3-zone Spotify layout + Dismiss ×, capped to global shell width) */}
       <div
         data-music-wave-host="player-desktop"
-        className="relative pointer-events-auto hidden sm:grid grid-cols-[minmax(0,1fr)_minmax(250px,1.5fr)_minmax(0,1fr)] items-center gap-4 h-[78px] w-[calc(100%-1.5rem)] max-w-[var(--app-desktop-shell-max-width,1810px)] mx-auto mb-2 px-4 rounded-2xl bg-[var(--tl-surface-elevated,#111827)]/95 backdrop-blur-2xl border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] shadow-[0_14px_38px_rgba(0,0,0,0.55)]"
+        className="relative pointer-events-auto hidden sm:grid grid-cols-[minmax(0,1fr)_minmax(250px,1.5fr)_minmax(0,1fr)] items-center gap-4 h-[78px] w-[calc(100%-1rem)] max-w-[var(--app-desktop-shell-max-width,1810px)] mx-auto mb-2 px-4 rounded-2xl bg-[var(--tl-surface-elevated,#111827)]/95 backdrop-blur-2xl border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] shadow-[0_14px_38px_rgba(0,0,0,0.55)]"
       >
         {/* Left: Cover + Title/Artist + adjacent Like heart */}
         <div className="relative z-10 flex items-center gap-3 min-w-0">

@@ -63,7 +63,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onOpenMobileMenu }) => {
   }, []);
 
   return (
-    <header className="min-h-[calc(54px+var(--safe-top-compact,env(safe-area-inset-top,0px)))] md:h-[calc(3.5rem+env(safe-area-inset-top,0px))] md:min-h-0 pt-[calc(6px+var(--safe-top-compact,env(safe-area-inset-top,0px)))] pb-2 md:pt-[env(safe-area-inset-top,0px)] md:pb-0 border-b border-border glass-panel pl-[max(14px,env(safe-area-inset-left,0px))] pr-[max(14px,env(safe-area-inset-right,0px))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))] flex items-center justify-between gap-2 sm:gap-3 select-none relative z-20 max-w-full">
+    <div className="imagex-top-header-outer select-none relative z-20">
+      <header className="imagex-top-header-inner glass-panel min-h-[calc(54px+var(--safe-top-compact,env(safe-area-inset-top,0px)))] md:h-[calc(3.5rem+env(safe-area-inset-top,0px))] md:min-h-0 pt-[calc(6px+var(--safe-top-compact,env(safe-area-inset-top,0px)))] pb-2 md:pt-[env(safe-area-inset-top,0px)] md:pb-0 pl-[max(14px,env(safe-area-inset-left,0px))] pr-[max(14px,env(safe-area-inset-right,0px))] sm:pl-[max(1rem,env(safe-area-inset-left,0px))] sm:pr-[max(1rem,env(safe-area-inset-right,0px))] flex items-center justify-between gap-2 sm:gap-3">
       {/* Left: Mobile Menu & Active Folder Breadcrumb */}
       <div className="flex items-center gap-2 shrink-0">
         {onOpenMobileMenu && (
@@ -200,6 +201,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onOpenMobileMenu }) => {
           unreadDotClassName="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-rose-500 animate-pulse"
         />
       </div>
-    </header>
+      </header>
+    </div>
   );
 };

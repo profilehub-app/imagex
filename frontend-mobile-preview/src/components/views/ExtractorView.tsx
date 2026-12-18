@@ -484,7 +484,7 @@ export const ExtractorView: React.FC = () => {
   };
 
   return (
-    <div className="p-3 sm:p-6 max-w-7xl mx-auto space-y-4 sm:space-y-6 min-w-0 max-w-full">
+    <div className="p-3 sm:p-6 imagex-desktop-shell-container max-w-7xl mx-auto space-y-4 sm:space-y-6 min-w-0 max-w-full">
       {/* Top Hero Banner */}
       <div className="p-6 rounded-3xl glass-panel-elevated border border-border relative overflow-hidden">
         <div className="relative z-10 max-w-3xl">

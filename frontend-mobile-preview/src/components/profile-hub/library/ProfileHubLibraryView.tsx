@@ -438,7 +438,7 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
       </header>
 
       {watchSession ? (
-        <div className="w-full max-w-7xl mx-auto px-0 sm:px-6 py-2 sm:py-4 space-y-4">
+        <div className="w-full imagex-desktop-shell-container max-w-7xl mx-auto px-0 sm:px-6 py-2 sm:py-4 space-y-4">
           {activeWatchPlaylist && activeWatchPlaylist.items.length > 1 && (
             <div className="mx-3.5 sm:mx-0 rounded-2xl bg-[var(--tl-surface)] border border-[var(--tl-border)] p-3 flex items-center justify-between gap-3 flex-wrap">
               <div className="flex items-center gap-2 min-w-0">
@@ -489,7 +489,7 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
           />
         </div>
       ) : (
-        <div className="w-full max-w-6xl mx-auto px-3.5 sm:px-6 py-4 sm:py-6 space-y-4 pb-24">
+        <div className="w-full imagex-desktop-shell-container max-w-6xl mx-auto px-3.5 sm:px-6 py-4 sm:py-6 space-y-4 pb-24">
           {/* Header & Primary Action */}
           <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
             <div className="min-w-0 flex-1 space-y-1">
@@ -1003,7 +1003,7 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
               )}
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
               {displayedItems.map((item) => {
                 const timestamp = formatActionTimestamp(
                   mode === 'history'
