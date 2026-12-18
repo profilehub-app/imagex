@@ -389,7 +389,7 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
   .music-hub-rail {
     display: flex;
     flex-direction: column;
-    width: 248px;
+    width: 264px;
     flex-shrink: 0;
     min-height: 0;
     border-radius: 16px;
@@ -399,7 +399,7 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
   }
 
   .music-hub-rail[data-rail-mode='compact'] {
-    width: 72px;
+    width: 76px;
   }
 
   .music-hub-viewport {
@@ -407,6 +407,19 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
     border: 1px solid var(--tl-border, rgba(148, 163, 184, 0.14));
     overflow: clip;
     max-width: calc(var(--app-desktop-content-max-width, 1440px) + (var(--music-hub-inline-padding, 24px) * 2) + 2px);
+  }
+}
+
+/* >= 1280px: Wider Spotify-grade Library Rail (296px, scaling to 312px on >= 1536px) */
+@container music-shell (min-width: 1280px) {
+  .music-hub-rail {
+    width: 296px;
+  }
+}
+
+@container music-shell (min-width: 1536px) {
+  .music-hub-rail {
+    width: 312px;
   }
 }
 
@@ -427,7 +440,7 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
 
 @container music-shell (min-width: 1080px) and (max-width: 1259px) {
   .music-hub-body[data-context-open='true'] .music-hub-rail {
-    width: 72px;
+    width: 76px;
   }
 }
 
