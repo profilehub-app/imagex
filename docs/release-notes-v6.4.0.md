@@ -1,61 +1,69 @@
-# IMAGEX v6.4.0 — Release Notes
+# IMAGEX v6.4.0
 
 ## Português (BR)
 
-### Interface Desktop Unificada (`1810px`, Bordas Curvas & Alinhamento 0px)
-- **Régua vertical unificada em todas as telas:** `TopHeader`, `TopTabBar`, `MusicPlayerBar`, **Music Hub**, **Timeline**, **Explorar**, **Galeria**, **Vídeos**, **Biblioteca de Perfil** e todas as páginas de utilidades agora compartilham o mesmo limite global (`--app-desktop-shell-max-width: 1810px`) e respiro lateral confortável (`--app-desktop-shell-gutter: 16px`).
-- **Cabeçalhos curvos encaixados no topo:** `TopHeader`, `MusicTopBar` e `TimelineTopBar` agora contam com moldura superior arredondada (`0 0 16px 16px`) centralizada no desktop, sem linhas horizontais atravessando monitores largos/ultrawide.
-- **Compensação automática de barra de rolagem (0px de salto entre abas):** medição em tempo real (`--app-main-scrollbar-width`) via callback ref, `ResizeObserver` e `MutationObserver`, absorvendo a largura da scrollbar dentro do gutter direito de `16px` para manter **0px de diferença** entre páginas roláveis e não roláveis em `1280px`, `1920px` e `2560px` (com *Ambient Mesh* ligado ou desligado).
-- **Documentação de arquitetura:** adicionado `docs/DESKTOP_LAYOUT_WIDTH_ARCHITECTURE.md` com o mapa completo de tokens, regras e receitas para futuras mudanças de largura (incluindo modo 100% tela cheia e seletor em Preferências).
+A versão **6.4.0** traz a maior renovação visual e de usabilidade do IMAGEX até hoje. Destaque para a **Galeria de Álbuns redesenhada**, o **plano de fundo fluido interativo com vidro fosco 3D**, o **overlay de notificações para jogos**, a **integração completa com o Pinterest** e melhorias em todo o **Desktop**, **Music Hub** e **iPhone (iOS)**.
 
-### Fundo Fluido WebGL (*Interactive Ambient Mesh*) & Vidro Fosco 3D
-- **Novo plano de fundo interativo WebGL:** adicionado `InteractiveMeshBackground` com camadas de vidro fosco 3D calibradas em `TopHeader`, `TopTabBar`, `Sidebar`, cards e `MusicPlayerBar`, com controle direto nas **Preferências do Sistema**.
+### Novo Design da Galeria de Álbuns e Pastas Categorizadas
+- **Galeria de Álbuns redesenhada:** Novo visual com proporções mais equilibradas nos cards (incluindo o modo **XL**), acabamento em vidro fosco limpo e melhor acessibilidade.
+- **Pastas organizadas por categoria:** Agrupe pastas em categorias recolhíveis, fixe suas favoritas no topo e navegue por bibliotecas grandes com rolagem discreta. Renomear ou excluir uma pasta atualiza suas categorias automaticamente.
+- **Mais colunas em monitores largos:** As galerias de Álbuns e Vídeos agora aproveitam melhor telas amplas e ultrawide sem esticar os cards.
 
-### Central de Notificações Overlay para Jogos (Atalho Global)
-- **Atalho global configurável (`Alt + N` padrão):** suporte a combinações de teclado e botões extras de mouse gamer (`Mouse3`, `Mouse4`, `Mouse5`), detecção automática de conflito de teclas e aviso de modo *Janela sem bordas* (ex.: Valorant).
-- **Overlay animado sobre jogos:** abre a Central de Notificações com controles de música ao vivo em uma janela topmost sem moldura, sincronizada via `BroadcastChannel` sem interromper o áudio.
+### Fundo Fluido Interativo e Layout Desktop Unificado
+- **Plano de fundo fluido com vidro fosco 3D:** Novo fundo animado que reage ao movimento e combina com superfícies translúcidas no cabeçalho, barra de abas, menu lateral, cards e player. Ative ou ajuste o visual nas **Preferências do Sistema**.
+- **Mesma régua visual em todas as telas:** Todas as páginas agora compartilham a mesma largura máxima em monitores grandes, com cabeçalhos arredondados no topo e respiro lateral confortável em janelas menores.
+- **Troca de páginas sem deslocamento:** Eliminado o pequeno salto lateral ao alternar entre páginas como Music Hub, Timeline, Explorar e Galeria.
 
-### Music Hub, Player & Experiência Mobile / iOS PWA
-- **Library Rail aprimorada (estilo Spotify):** largura responsiva (`264px`–`312px`), capas de `48×48px`, tipografia maior, setas inline para chips de filtro com fade suave e recolhimento animado (`260ms`) que expande a área principal dentro dos mesmos `1810px` (sem ícone duplicado).
-- **Player Desktop fora da Sidebar:** o `MusicPlayerBar` nunca mais sobrepõe a barra lateral e se adapta suavemente ao recolher/expandir.
-- **Minimizar para a Central de Notificações:** fechar o player (`×`) enquanto uma música toca mantém o áudio ativo e fixa o card musical ao vivo no topo da Central de Notificações, com anel neon e equalizador animado no sino.
-- **Autoplay, reconexão e correções iOS PWA:** fila de Autoplay conectada, correção de loop `416`/EOF no streaming, controles de faixa anterior/próxima na tela de bloqueio, barra de status translúcida, safe-areas unificadas, topo mobile padronizado em `54px` (`40px` botões), navegação inferior da Timeline unificada com o Music Hub e *scroll-to-top* suave.
+### Overlay de Notificações e Música para Jogos (Desktop)
+- **Atalho global configurável:** Pressione `Alt + N` (ou configure outro atalho de teclado ou botão extra de mouse como `Mouse3`, `Mouse4` ou `Mouse5` nas **Preferências**) para abrir notificações e controles de música sobre jogos sem pausar o áudio.
+- **Proteção contra conflitos de teclas:** O app verifica se o atalho já está ocupado antes de salvar e orienta o uso do modo *Janela sem bordas* em jogos como Valorant.
 
-### Integração Completa com Pinterest & Categorias na Galeria
-- **Suporte completo ao Pinterest (qualidade original):** extratores individuais/multi-álbum, redirecionamento `pin.it`, autenticação de sessão, navegação adaptativa no **Explorar**, provedor no Omni-Search e interface nativa de *Boards*/Categorias.
-- **Categorias de Pastas na Galeria:** novo mega menu categorizado com pastas recolhíveis, fixação pelo usuário (`pin`), rolagem discreta e sincronização ao renomear ou excluir pastas.
-- **Polimento Stitch na Galeria:** proporções XL ajustadas, isolamento de vidro, acessibilidade e breakpoints extras para monitores ultrawide (`GalleryView` até 6 colunas e `VideosView` até 5 colunas em `2xl`).
+### Integração Completa com o Pinterest
+- **Extração e navegação em qualidade original:** Extraia pins, perfis e álbuns do Pinterest em qualidade original (incluindo links curtos `pin.it` e URLs regionais), conecte sua sessão e navegue por *Boards* e categorias direto no **Explorar** e na busca global.
 
-### Sistema de Atualizações
-- **Formatação Markdown corrigida no Modal de Atualização:** o `UpdateModal` agora renderiza corretamente títulos (`#`–`####`), **negrito**, *itálico*, `código inline`, blocos de código, links clicáveis seguros, listas (incluindo aninhadas e numeradas), citações e divisórias — eliminando asteriscos `**` e quebras de formatação.
+### Music Hub, Player e Experiência Mobile / iPhone (iOS)
+- **Barra "Sua Biblioteca" mais espaçosa:** Novo visual com capas maiores, leitura mais confortável, setas dedicadas para rolar os filtros sem sobreposição e recolhimento animado que expande a área principal.
+- **Player Desktop fora do menu lateral:** A barra do player agora respeita o menu lateral sem cobrir os ícones e acompanha suavemente ao recolher ou expandir.
+- **Minimizar música para a Central de Notificações:** Fechar o player enquanto uma música toca mantém o áudio ativo e fixa os controles ao vivo no topo da Central de Notificações, com indicador animado no sino.
+- **Navegação mobile unificada:** Cabeçalhos mobile padronizados com botões maiores ao toque, barra inferior da Timeline alinhada ao Music Hub e rolagem suave de volta ao topo.
+
+### Correções
+- **Formatação das notas de atualização:** Corrigida a exibição das novidades no aviso de atualização, que antes mostrava asteriscos `**` crus em vez de títulos, negritos, listas e links formatados.
+- **Música no iPhone e Autoplay:** Corrigido o travamento perto do fim das faixas, reconectada a reprodução automática da fila (*Autoplay*) e restaurados os botões de Anterior e Próxima na tela de bloqueio do iOS.
+- **Encaixe visual no iPhone (iOS):** Corrigida a barra de status translúcida, o espaçamento junto ao topo e à barra inferior na Central de Notificações e no menu lateral, e o alinhamento do mini-player mobile.
+- **Timeline no celular:** Removidos botões redundantes do topo e corrigido o espaçamento inferior para que a barra de navegação não cubra o conteúdo.
 
 ---
 
 ## English
 
-### Unified Desktop Layout (`1810px`, Curved Topbars & 0px Vertical Ruler)
-- **Single vertical ruler across the entire app:** `TopHeader`, `TopTabBar`, `MusicPlayerBar`, **Music Hub**, **Timeline**, **Explore**, **Gallery**, **Videos**, **Profile Library**, and all utility pages now share `--app-desktop-shell-max-width: 1810px` and `--app-desktop-shell-gutter: 16px`.
-- **Curved top-docked headers:** `TopHeader`, `MusicTopBar`, and `TimelineTopBar` now render inside centered top-docked rounded frames (`0 0 16px 16px`) on desktop without full-width horizontal lines across ultrawide displays.
-- **Zero-jump scrollbar compensation (0px cross-page parity):** live `--app-main-scrollbar-width` tracking via callback ref, `ResizeObserver`, and `MutationObserver` absorbs the vertical scrollbar inside the `16px` right gutter for **0px delta** across scrollable and non-scrollable views at `1280px`, `1920px`, and `2560px` (with *Ambient Mesh* ON or OFF).
-- **Architecture guide:** added `docs/DESKTOP_LAYOUT_WIDTH_ARCHITECTURE.md` with tokens, pitfalls, and recipes for full-width mode or a user-facing width setting.
+**IMAGEX v6.4.0** brings our biggest visual and usability upgrade yet. Highlights include a **redesigned Album Gallery**, an **interactive fluid background with 3D frosted glass**, an **in-game Notification & Music Overlay**, **full Pinterest integration**, and refinements across **Desktop**, **Music Hub**, and **iPhone (iOS)**.
 
-### Interactive WebGL Ambient Mesh & 3D Frosted Glass
-- **Interactive WebGL background:** added `InteractiveMeshBackground` with calibrated frosted-glass chrome across `TopHeader`, `TopTabBar`, `Sidebar`, cards, and `MusicPlayerBar`, configurable in **System Settings**.
+### Redesigned Album Gallery & Categorized Folders
+- **Refreshed Album Gallery:** Completely updated visual design with balanced card proportions (including **XL** view), clean frosted-glass surfaces, and improved accessibility.
+- **Categorized Folder Menu:** Group folders into collapsible categories, pin favorites to the top, and scroll large libraries cleanly. Renaming or deleting a folder keeps your categories in sync automatically.
+- **More columns on wide monitors:** Both Album and Video Galleries now scale to more columns on wide and ultrawide displays without stretching cards.
 
-### In-Game Notification Center Overlay (Global Hotkey)
-- **Configurable global shortcut (`Alt + N` default):** supports keyboard combos and gamer mouse buttons (`Mouse3`, `Mouse4`, `Mouse5`), live conflict detection, and a Borderless Windowed advisory (e.g., Valorant).
-- **Animated overlay window:** slides in a frameless topmost Notification Center with live music controls synchronized via `BroadcastChannel` without interrupting audio.
+### Interactive Fluid Background & Unified Desktop Layout
+- **Interactive fluid backdrop with 3D frosted glass:** A new animated background paired with translucent surfaces across the top bar, tab strip, sidebar, cards, and music player. Toggle or customize it anytime in **System Settings**.
+- **Consistent framing across every screen:** Every page now shares the same comfortable max width on large displays, with curved top-docked headers and generous lateral breathing room on smaller windows.
+- **Zero sideways jump between tabs:** Eliminated the subtle horizontal shift when switching between pages such as Music Hub, Timeline, Explore, and Gallery.
 
-### Music Hub, Player & Mobile / iOS PWA Polish
-- **Upgraded Library Rail (Spotify-grade):** responsive `264px`–`312px` width, `48×48px` covers, larger typography, inline chip overflow chevrons with edge fade, and animated `260ms` collapse that expands the main view inside the locked `1810px` shell.
-- **Desktop Player outside Sidebar:** `MusicPlayerBar` never overlaps the Sidebar and transitions smoothly on collapse/expand.
-- **Minimize to Notification Center:** dismissing the player bar while playing keeps audio running with a live card pinned at the top of the Notification Drawer and an animated theme-aware bell indicator.
-- **Autoplay, streaming & iOS PWA fixes:** wired Autoplay queue engine, fixed EOF `416`/stall loops, lockscreen Previous/Next controls, translucent status bar, unified `54px` mobile top bars (`40px` buttons), unified Timeline bottom nav, and smooth scroll-to-top.
+### In-Game Notification & Music Overlay (Desktop)
+- **Customizable global hotkey:** Press `Alt + N` (or bind another keyboard combo or extra mouse button like `Mouse3`, `Mouse4`, or `Mouse5` in **Settings**) to slide open notifications and live music controls over games without interrupting playback.
+- **Automatic shortcut conflict detection:** Checks whether your chosen shortcut is already in use before saving and reminds you to use *Borderless Windowed* mode in games like Valorant.
 
-### Full Pinterest Integration & Gallery Folder Categories
-- **Pinterest original-quality support:** extractors, `pin.it` redirect resolution, session auth, adaptive Explore navigation, Omni-Search provider, and native Boards/Categories UI.
-- **Gallery folder categories:** collapsible folder categories mega menu with user pinning, discreet scrollbar, and rename/delete sync.
-- **Stitch gallery polish:** refined XL proportions, glass isolation, accessibility, and ultrawide column breakpoints.
+### Full Pinterest Integration
+- **Original-quality extraction and browsing:** Extract Pinterest pins, profiles, and albums in original quality (including `pin.it` short links and regional URLs), sign in to your session, and browse Boards and categories inside **Explore** and global search.
 
-### Updater System
-- **Fixed Markdown rendering in Update Modal:** `UpdateModal` now properly renders headings (`#`–`####`), **bold**, *italic*, `inline code`, fenced code blocks, safe clickable links, nested/numbered lists, blockquotes, and dividers instead of raw `**` asterisks.
+### Music Hub, Player & Mobile / iPhone (iOS) Polish
+- **Roomier "Your Library" rail:** Larger album covers, clearer typography, dedicated filter scroll arrows that never overlap chips, and a smooth animated collapse that expands the main music view.
+- **Desktop Player aligned outside the Sidebar:** The player bar no longer overlaps the sidebar and adapts smoothly when collapsing or expanding the menu.
+- **Minimize playback to Notification Center:** Dismissing the player bar while audio plays keeps music running with live controls pinned at the top of the Notification Center and an animated bell indicator.
+- **Unified mobile headers and navigation:** Standardized mobile top bars with larger touch targets, Timeline bottom navigation aligned with Music Hub, and smooth scroll-to-top physics.
+
+### Bug Fixes
+- **Update notes formatting:** Fixed the in-app update dialog displaying raw `**` asterisks instead of properly styled headings, bold text, lists, and clickable links.
+- **iOS Music playback and Autoplay:** Fixed tracks stalling near the end, reconnected the Autoplay queue engine, and restored Previous/Next buttons on the iPhone Lock Screen.
+- **iPhone (iOS) layout alignment:** Fixed the translucent status bar, top notch and bottom bar spacing in the Notification Drawer and sidebar menu, and mobile mini-player alignment.
+- **Mobile Timeline:** Removed redundant top-bar buttons and fixed bottom clearance so the navigation bar never overlaps content.
