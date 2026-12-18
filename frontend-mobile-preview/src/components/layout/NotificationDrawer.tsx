@@ -90,8 +90,8 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
       ></div>
 
       {/* Drawer Content */}
-      <div className={`relative w-full max-w-sm h-full bg-surface border-l border-border shadow-2xl flex flex-col z-10 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] pr-[env(safe-area-inset-right,0px)] ${getDrawerAnimationClass(settings.drawerAnimation || 'slide', settings.disableAllAnimations)} ${getSpeedClass(settings.animationSpeed || 'normal')} ${getDistanceClass(settings.animationDistance || 'normal')}`}>
-        <div className="px-4 py-3 border-b border-border flex items-center justify-between">
+      <div className={`relative w-full max-w-sm h-full bg-surface border-l border-border shadow-2xl flex flex-col z-10 pt-[var(--safe-top-compact,env(safe-area-inset-top,0px))] pb-[env(safe-area-inset-bottom,0px)] pr-[env(safe-area-inset-right,0px)] ${getDrawerAnimationClass(settings.drawerAnimation || 'slide', settings.disableAllAnimations)} ${getSpeedClass(settings.animationSpeed || 'normal')} ${getDistanceClass(settings.animationDistance || 'normal')}`}>
+        <div className="px-4 h-11 border-b border-border flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2">
             <Bell size={18} className="text-brand-400" />
             <h3 className="font-bold text-sm text-slate-100">{t.centerTitle}</h3>

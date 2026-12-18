@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { version as appVersion } from '../../../package.json';
 import {
   Zap,
@@ -126,7 +127,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseM
   const sidebarContent = (
     <div className="h-full flex flex-col">
       {/* Brand Header */}
-      <div className="p-4 border-b border-border flex items-center justify-between">
+      <div className="px-4 py-2 md:p-4 border-b border-border flex items-center justify-between">
         {!collapsed || isMobileOpen ? (
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl overflow-hidden shadow-glow-brand border border-border shrink-0 bg-surface-elevated flex items-center justify-center">
@@ -292,29 +293,32 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseM
         {sidebarContent}
       </aside>
 
-      {/* Mobile Drawer Overlay with Smooth iOS Slide-In & Backdrop Blur */}
-      <div
-        data-timeline-sidebar-overlay={currentView === 'timeline-preview' ? '' : undefined}
-        className={`fixed inset-0 z-50 md:hidden transition-all duration-300 ease-out ${
-          isMobileOpen ? 'visible pointer-events-auto' : 'invisible pointer-events-none delay-200'
-        }`}
-        aria-hidden={!isMobileOpen}
-      >
+      {/* Mobile Drawer Overlay portaled to document.body (z-45 > MusicPlayerBar z-30, < z-50 modals) */}
+      {typeof document !== 'undefined' && createPortal(
         <div
-          className={`fixed inset-0 bg-black/75 backdrop-blur-sm transition-opacity duration-300 ease-out ${
-            isMobileOpen ? 'opacity-100' : 'opacity-0'
+          data-timeline-sidebar-overlay={currentView === 'timeline-preview' ? '' : undefined}
+          className={`fixed inset-0 z-[45] md:hidden transition-all duration-300 ease-out ${
+            isMobileOpen ? 'visible pointer-events-auto' : 'invisible pointer-events-none delay-200'
           }`}
-          onClick={onCloseMobile}
-        />
-        <div
-          data-sidebar-panel=""
-          className={`fixed inset-y-0 left-0 w-72 max-w-[85vw] bg-surface shadow-2xl border-r border-border z-50 flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
-            isMobileOpen ? 'translate-x-0' : '-translate-x-full'
-          }`}
+          aria-hidden={!isMobileOpen}
         >
-          {sidebarContent}
-        </div>
-      </div>
+          <div
+            className={`fixed inset-0 bg-black/75 backdrop-blur-sm transition-opacity duration-300 ease-out ${
+              isMobileOpen ? 'opacity-100' : 'opacity-0'
+            }`}
+            onClick={onCloseMobile}
+          />
+          <div
+            data-sidebar-panel=""
+            className={`fixed inset-y-0 left-0 w-72 max-w-[85vw] bg-surface shadow-2xl border-r border-border z-[45] flex flex-col pt-[var(--safe-top-compact,env(safe-area-inset-top,0px))] pb-[env(safe-area-inset-bottom,0px)] transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
+              isMobileOpen ? 'translate-x-0' : '-translate-x-full'
+            }`}
+          >
+            {sidebarContent}
+          </div>
+        </div>,
+        document.body,
+      )}
     </>
   );
 };
