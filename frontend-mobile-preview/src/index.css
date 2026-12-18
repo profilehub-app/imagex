@@ -1281,17 +1281,19 @@ input[type="range"] {
     0 0 0 4px var(--tl-accent, #38bdf8);
 }
 
-/* Music duration scrubber: subtle glass inactive track + balanced 5px thickness (volume slider untouched) */
+/* Music duration scrubber: 3-layer glass track (played / buffered / unloaded) + balanced 5px thickness */
 .music-scrubber-range {
   -webkit-appearance: none;
   appearance: none;
   background: transparent;
-  --music-scrubber-track: rgba(255, 255, 255, 0.20);
+  --music-scrubber-track: rgba(255, 255, 255, 0.14);
+  --music-scrubber-buffered: rgba(255, 255, 255, 0.36);
 }
 
 html.theme-clean-light .music-scrubber-range,
 html:not(.dark) .music-scrubber-range {
-  --music-scrubber-track: rgba(15, 23, 42, 0.18);
+  --music-scrubber-track: rgba(15, 23, 42, 0.12);
+  --music-scrubber-buffered: rgba(15, 23, 42, 0.30);
 }
 
 .music-scrubber-range::-webkit-slider-runnable-track {
@@ -1301,7 +1303,9 @@ html:not(.dark) .music-scrubber-range {
     to right,
     var(--tl-accent, #8b5cf6) 0%,
     var(--tl-accent, #8b5cf6) var(--scrubber-pct, 0%),
-    var(--music-scrubber-track) var(--scrubber-pct, 0%),
+    var(--music-scrubber-buffered) var(--scrubber-pct, 0%),
+    var(--music-scrubber-buffered) var(--scrubber-buf-pct, var(--scrubber-pct, 0%)),
+    var(--music-scrubber-track) var(--scrubber-buf-pct, var(--scrubber-pct, 0%)),
     var(--music-scrubber-track) 100%
   );
 }
@@ -1325,7 +1329,13 @@ html:not(.dark) .music-scrubber-range {
 .music-scrubber-range::-moz-range-track {
   height: 5px;
   border-radius: 9999px;
-  background: var(--music-scrubber-track);
+  background: linear-gradient(
+    to right,
+    var(--music-scrubber-buffered) 0%,
+    var(--music-scrubber-buffered) var(--scrubber-buf-pct, 0%),
+    var(--music-scrubber-track) var(--scrubber-buf-pct, 0%),
+    var(--music-scrubber-track) 100%
+  );
 }
 
 .music-scrubber-range::-moz-range-progress {
@@ -1337,6 +1347,70 @@ html:not(.dark) .music-scrubber-range {
 .music-scrubber-range::-moz-range-thumb {
   width: 13px;
   height: 13px;
+  border: none;
+  border-radius: 9999px;
+  background: var(--tl-accent, #8b5cf6);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  transition: transform 0.14s ease;
+}
+
+/* Volume slider: keeps robust 8px thickness while matching translucent glass track (no chalk-white tip) */
+.dock-vol-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  height: 20px;
+  --music-vol-track: rgba(255, 255, 255, 0.18);
+}
+
+html.theme-clean-light .dock-vol-slider,
+html:not(.dark) .dock-vol-slider {
+  --music-vol-track: rgba(15, 23, 42, 0.16);
+}
+
+.dock-vol-slider::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    var(--tl-accent, #8b5cf6) 0%,
+    var(--tl-accent, #8b5cf6) var(--vol-pct, 0%),
+    var(--music-vol-track) var(--vol-pct, 0%),
+    var(--music-vol-track) 100%
+  );
+}
+
+.dock-vol-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  margin-top: -3.5px;
+  border-radius: 9999px;
+  background: var(--tl-accent, #8b5cf6);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  transition: transform 0.14s ease;
+}
+
+.dock-vol-slider:hover::-webkit-slider-thumb {
+  transform: scale(1.1);
+}
+
+.dock-vol-slider::-moz-range-track {
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--music-vol-track);
+}
+
+.dock-vol-slider::-moz-range-progress {
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--tl-accent, #8b5cf6);
+}
+
+.dock-vol-slider::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
   border: none;
   border-radius: 9999px;
   background: var(--tl-accent, #8b5cf6);

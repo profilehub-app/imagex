@@ -50,7 +50,7 @@ import { dedupeCoverCandidates } from '../../../services/musicCoverArt';
 import { useMusicPlayerCover } from '../../../hooks/useMusicEditionCover';
 import { MusicTransport } from './MusicTransport';
 import { MusicSleepTimerMenu } from './MusicSleepTimerMenu';
-import { getPlaybackTimeSec, subscribePlaybackTime } from './MusicAudioEngine';
+import { getPlaybackBufferedSec, getPlaybackTimeSec, subscribePlaybackBuffered, subscribePlaybackTime } from './MusicAudioEngine';
 import {
   findActiveRemotePlaybackDevice,
   musicConnectClient,
@@ -119,6 +119,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   const toggleLike = useMusicStore((s) => s.toggleLike);
 
   const [currentTimeSec, setCurrentTimeSec] = useState(() => getPlaybackTimeSec());
+  const [bufferedSec, setBufferedSec] = useState(() => getPlaybackBufferedSec());
   const [remoteNowMs, setRemoteNowMs] = useState(() => Date.now());
   const [showTelemetry, setShowTelemetry] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
@@ -132,6 +133,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   const dismissResetTimerRef = useRef<number | null>(null);
 
   useEffect(() => subscribePlaybackTime(setCurrentTimeSec), []);
+  useEffect(() => subscribePlaybackBuffered(setBufferedSec), []);
   useEffect(() => musicConnectClient.subscribe(setConnectUi), []);
 
   const isRemote = !localOnly && connectMode === 'remote_controlling' && Boolean(remoteDeviceId);
@@ -852,6 +854,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
               isSpoken={isSpoken}
               currentTimeSec={effectiveTimeSec}
               durationSec={effectiveDurationSec}
+              bufferedSec={isRemote ? undefined : (playbackSource === 'offline_blob' ? (effectiveDurationSec ?? bufferedSec) : bufferedSec)}
               shuffle={effectiveShuffle}
               repeat={effectiveRepeat}
               labels={{
@@ -944,7 +947,12 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
                 value={effectiveMuted ? 0 : effectiveVolume}
                 onChange={(e) => musicTransport.setVolume(Number(e.target.value))}
                 aria-label="Volume"
-                className="dock-vol-slider accent-[var(--tl-accent,#38bdf8)] cursor-pointer"
+                style={
+                  {
+                    '--vol-pct': `${Math.round(Math.max(0, Math.min(1, effectiveMuted ? 0 : effectiveVolume)) * 100)}%`,
+                  } as React.CSSProperties
+                }
+                className="dock-vol-slider cursor-pointer"
               />
             </div>
 

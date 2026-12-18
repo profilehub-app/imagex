@@ -37,6 +37,7 @@ export interface MusicTransportProps {
   isSpoken?: boolean;
   currentTimeSec: number;
   durationSec: number | null;
+  bufferedSec?: number;
   shuffle: boolean;
   repeat: 'off' | 'all' | 'one';
   volume?: number;
@@ -74,6 +75,7 @@ export const MusicTransport: React.FC<MusicTransportProps> = ({
   isSpoken = false,
   currentTimeSec,
   durationSec,
+  bufferedSec,
   shuffle,
   repeat,
   volume = 0.9,
@@ -271,11 +273,17 @@ export const MusicTransport: React.FC<MusicTransportProps> = ({
             disabled={safeDur <= 0}
             onChange={(e) => onSeek(Number(e.target.value))}
             aria-label={labels.seek || 'Seek'}
-            style={
-              {
-                '--scrubber-pct': `${safeDur > 0 ? Math.max(0, Math.min(100, (clampedCur / safeDur) * 100)) : 0}%`,
-              } as React.CSSProperties
-            }
+            style={(() => {
+              const playedPct = safeDur > 0 ? Math.max(0, Math.min(100, (clampedCur / safeDur) * 100)) : 0;
+              const bufPct =
+                safeDur > 0 && typeof bufferedSec === 'number' && Number.isFinite(bufferedSec)
+                  ? Math.max(playedPct, Math.min(100, (bufferedSec / safeDur) * 100))
+                  : playedPct;
+              return {
+                '--scrubber-pct': `${playedPct}%`,
+                '--scrubber-buf-pct': `${bufPct}%`,
+              } as React.CSSProperties;
+            })()}
             className={`music-scrubber-range w-full ${compact ? 'h-6' : 'h-5'} cursor-pointer`}
           />
         </div>

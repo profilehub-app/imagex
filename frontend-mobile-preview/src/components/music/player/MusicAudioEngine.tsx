@@ -91,11 +91,17 @@ import {
 
 type TimeListener = (sec: number) => void;
 const timeListeners = new Set<TimeListener>();
+const bufferedListeners = new Set<TimeListener>();
 let latestTimeSec = 0;
+let latestBufferedSec = 0;
 let activeGraphSingleton: MusicAudioGraph | null = null;
 
 export function getPlaybackTimeSec(): number {
   return latestTimeSec;
+}
+
+export function getPlaybackBufferedSec(): number {
+  return latestBufferedSec;
 }
 
 export function getMusicAnalyserNode(): AnalyserNode | null {
@@ -110,6 +116,14 @@ export function subscribePlaybackTime(listener: TimeListener): () => void {
   };
 }
 
+export function subscribePlaybackBuffered(listener: TimeListener): () => void {
+  bufferedListeners.add(listener);
+  listener(latestBufferedSec);
+  return () => {
+    bufferedListeners.delete(listener);
+  };
+}
+
 function publishPlaybackTime(sec: number): void {
   latestTimeSec = Number.isFinite(sec) && sec >= 0 ? sec : 0;
   for (const fn of timeListeners) {
@@ -119,6 +133,37 @@ function publishPlaybackTime(sec: number): void {
       // Ignore subscriber errors
     }
   }
+}
+
+function publishPlaybackBuffered(sec: number): void {
+  const next = Number.isFinite(sec) && sec >= 0 ? sec : 0;
+  if (next !== 0 && Math.abs(next - latestBufferedSec) < 0.25) return;
+  latestBufferedSec = next;
+  for (const fn of bufferedListeners) {
+    try {
+      fn(latestBufferedSec);
+    } catch {
+      // Ignore subscriber errors
+    }
+  }
+}
+
+function readBufferedEndSec(el: HTMLAudioElement): number {
+  if (!el.buffered || el.buffered.length === 0) return 0;
+  const cur = Number.isFinite(el.currentTime) ? el.currentTime : 0;
+  let maxEnd = 0;
+  for (let i = 0; i < el.buffered.length; i += 1) {
+    try {
+      const start = el.buffered.start(i);
+      const end = el.buffered.end(i);
+      if (!Number.isFinite(end)) continue;
+      if (cur >= start - 0.5 && cur <= end + 0.5) return end;
+      if (end > maxEnd) maxEnd = end;
+    } catch {
+      // Ignore transient TimeRanges errors
+    }
+  }
+  return maxEnd;
 }
 
 export function blobToDataUrl(blob: Blob): Promise<string> {
@@ -2693,6 +2738,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         const el = e.currentTarget;
         const ps = useMusicPlayerStore.getState();
         if (!isDeckEventForActiveGeneration(deckId, el, ps.generation)) return;
+        publishPlaybackBuffered(readBufferedEndSec(el));
         maybeTriggerProactivePrefetch(el);
       }}
       onStalled={(e) => {
@@ -2807,6 +2853,10 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           armStallWatchdog(waitGen, STALL_WATCHDOG_MS);
         }
       }}
+      onEmptied={() => {
+        if (deckId !== activeDeckRef.current) return;
+        publishPlaybackBuffered(0);
+      }}
       onTimeUpdate={(e) => {
         if (deckId !== activeDeckRef.current) return;
         const el = e.currentTarget;
@@ -2821,6 +2871,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           ? clamped.durationSec
           : (Number.isFinite(el.duration) && el.duration > 0 ? el.duration : (durationSec || 0));
         publishPlaybackTime(clamped ? Math.min(cur, clamped.durationSec) : cur);
+        publishPlaybackBuffered(readBufferedEndSec(el));
 
         if (el.ended && earlyEndedGenRef.current !== ps.generation) {
           completeTrackAtEof(deckId, ps.generation);
