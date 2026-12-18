@@ -132,53 +132,219 @@ export const UpdateModal: React.FC = () => {
         { threshold: 100, label: isEn ? 'Ready & Safe Reload' : 'Finalização & Reinicialização' },
       ];
 
-  // Format simple markdown into styled elements
+  // XSS-safe inline Markdown parser (bold, italic, code, strikethrough, safe links)
+  const renderInlineMarkdown = (text: string, keyPrefix: string): React.ReactNode[] => {
+    const nodes: React.ReactNode[] = [];
+    const tokenRegex = /(`[^`]+`|\[[^\]]+\]\([^\s)]+\)|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|\*[^*\s](?:[^*]*[^*\s])?\*|_[^_\s](?:[^_]*[^_\s])?_)/g;
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+    let partIdx = 0;
+
+    while ((match = tokenRegex.exec(text)) !== null) {
+      if (match.index > lastIndex) {
+        nodes.push(text.slice(lastIndex, match.index));
+      }
+      const token = match[0];
+      const key = `${keyPrefix}-${partIdx++}`;
+
+      if (token.startsWith('`') && token.endsWith('`')) {
+        nodes.push(
+          <code key={key} className="px-1.5 py-0.5 mx-0.5 rounded bg-slate-800/90 border border-border/70 font-mono text-[11px] text-brand-300">
+            {token.slice(1, -1)}
+          </code>
+        );
+      } else if (token.startsWith('[')) {
+        const linkMatch = /^\[([^\]]+)\]\(([^\s)]+)\)$/.exec(token);
+        if (linkMatch) {
+          const label = linkMatch[1];
+          const url = linkMatch[2];
+          const isSafe = /^(https?:\/\/|mailto:)/i.test(url);
+          if (isSafe) {
+            nodes.push(
+              <a key={key} href={url} target="_blank" rel="noreferrer" className="text-brand-400 hover:text-brand-300 underline underline-offset-2 decoration-brand-500/50 transition-colors">
+                {renderInlineMarkdown(label, key)}
+              </a>
+            );
+          } else {
+            nodes.push(label);
+          }
+        } else {
+          nodes.push(token);
+        }
+      } else if ((token.startsWith('**') && token.endsWith('**')) || (token.startsWith('__') && token.endsWith('__'))) {
+        nodes.push(
+          <strong key={key} className="font-bold text-slate-100">
+            {renderInlineMarkdown(token.slice(2, -2), key)}
+          </strong>
+        );
+      } else if (token.startsWith('~~') && token.endsWith('~~')) {
+        nodes.push(
+          <del key={key} className="line-through text-slate-500">
+            {renderInlineMarkdown(token.slice(2, -2), key)}
+          </del>
+        );
+      } else if ((token.startsWith('*') && token.endsWith('*')) || (token.startsWith('_') && token.endsWith('_'))) {
+        nodes.push(
+          <em key={key} className="italic text-slate-200">
+            {renderInlineMarkdown(token.slice(1, -1), key)}
+          </em>
+        );
+      } else {
+        nodes.push(token);
+      }
+
+      lastIndex = tokenRegex.lastIndex;
+    }
+
+    if (lastIndex < text.length) {
+      nodes.push(text.slice(lastIndex));
+    }
+    return nodes;
+  };
+
+  // Full XSS-safe Markdown renderer for release notes (headings, bold/italic, code, lists, dividers, blockquotes, links)
   const renderFormattedNotes = (raw: string) => {
-    if (!raw) return <p className="text-xs text-slate-400 italic">{isEn ? 'No release notes provided.' : 'Nenhuma nota de lançamento informada.'}</p>;
+    if (!raw) {
+      return (
+        <p className="text-xs text-slate-400 italic">
+          {isEn ? 'No release notes provided.' : 'Nenhuma nota de lançamento informada.'}
+        </p>
+      );
+    }
 
-    const lines = raw.split('\n');
-    return lines.map((line, idx) => {
+    const lines = raw.replace(/\r\n?/g, '\n').split('\n');
+    const elements: React.ReactNode[] = [];
+    let inCodeBlock = false;
+    let codeLines: string[] = [];
+    let codeStartIdx = 0;
+
+    lines.forEach((line, idx) => {
       const trimmed = line.trim();
-      if (!trimmed) return <div key={idx} className="h-2" />;
 
+      if (trimmed.startsWith('```')) {
+        if (!inCodeBlock) {
+          inCodeBlock = true;
+          codeLines = [];
+          codeStartIdx = idx;
+        } else {
+          elements.push(
+            <pre key={`code-${codeStartIdx}`} className="my-2 p-3 rounded-xl bg-black/70 border border-border/70 font-mono text-[11px] text-emerald-300 overflow-x-auto leading-relaxed select-text">
+              <code>{codeLines.join('\n')}</code>
+            </pre>
+          );
+          inCodeBlock = false;
+          codeLines = [];
+        }
+        return;
+      }
+
+      if (inCodeBlock) {
+        codeLines.push(line);
+        return;
+      }
+
+      if (!trimmed) {
+        elements.push(<div key={`sp-${idx}`} className="h-1.5" />);
+        return;
+      }
+
+      if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+        elements.push(<div key={`hr-${idx}`} className="my-3 h-px bg-gradient-to-r from-transparent via-border to-transparent" />);
+        return;
+      }
+
+      if (trimmed.startsWith('#### ')) {
+        elements.push(
+          <h5 key={`h4-${idx}`} className="text-[11px] font-bold text-slate-200 mt-2 mb-0.5">
+            {renderInlineMarkdown(trimmed.slice(5), `h4-${idx}`)}
+          </h5>
+        );
+        return;
+      }
       if (trimmed.startsWith('### ')) {
-        return (
-          <h4 key={idx} className="text-xs font-bold text-brand-300 mt-2 mb-1 flex items-center gap-1.5">
+        elements.push(
+          <h4 key={`h3-${idx}`} className="text-xs font-bold text-brand-300 mt-3 mb-1 flex items-center gap-1.5">
             <Zap size={12} className="text-brand-400 shrink-0" />
-            {trimmed.replace('### ', '')}
+            <span>{renderInlineMarkdown(trimmed.slice(4), `h3-${idx}`)}</span>
           </h4>
         );
+        return;
       }
       if (trimmed.startsWith('## ')) {
-        return (
-          <h3 key={idx} className="text-sm font-extrabold text-slate-100 mt-3 mb-1.5 border-b border-border/50 pb-1">
-            {trimmed.replace('## ', '')}
+        elements.push(
+          <h3 key={`h2-${idx}`} className="text-sm font-extrabold text-slate-100 mt-3.5 mb-1.5 border-b border-border/60 pb-1">
+            {renderInlineMarkdown(trimmed.slice(3), `h2-${idx}`)}
           </h3>
         );
+        return;
       }
       if (trimmed.startsWith('# ')) {
-        return (
-          <h2 key={idx} className="text-base font-extrabold text-brand-400 mt-3 mb-2">
-            {trimmed.replace('# ', '')}
+        elements.push(
+          <h2 key={`h1-${idx}`} className="text-base font-extrabold text-brand-400 mt-2 mb-2 tracking-tight">
+            {renderInlineMarkdown(trimmed.slice(2), `h1-${idx}`)}
           </h2>
         );
+        return;
       }
-      if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
-        const itemText = trimmed.substring(2);
-        return (
-          <div key={idx} className="flex items-start gap-2 text-xs text-slate-300 ml-1 py-0.5 leading-relaxed">
-            <span className="w-1.5 h-1.5 rounded-full bg-brand-500 mt-1.5 shrink-0" />
-            <span>{itemText}</span>
-          </div>
+      if (trimmed.startsWith('> ')) {
+        elements.push(
+          <blockquote key={`bq-${idx}`} className="my-1.5 pl-3 py-1 border-l-2 border-brand-500/60 bg-brand-500/5 rounded-r-lg text-xs text-slate-300 leading-relaxed">
+            {renderInlineMarkdown(trimmed.slice(2), `bq-${idx}`)}
+          </blockquote>
         );
+        return;
       }
 
-      return (
-        <p key={idx} className="text-xs text-slate-300 leading-relaxed py-0.5">
-          {trimmed}
+      const bulletMatch = /^(\s*)[-*]\s+(.+)$/.exec(line);
+      if (bulletMatch) {
+        const indentLevel = Math.min(3, Math.floor(bulletMatch[1].replace(/\t/g, '  ').length / 2));
+        elements.push(
+          <div
+            key={`ul-${idx}`}
+            className="flex items-start gap-2 text-xs text-slate-300 py-0.5 leading-relaxed"
+            style={{ marginLeft: `${4 + indentLevel * 14}px` }}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full mt-1.5 shrink-0 ${indentLevel > 0 ? 'bg-slate-500' : 'bg-brand-500'}`} />
+            <span className="min-w-0 break-words">{renderInlineMarkdown(bulletMatch[2], `ul-${idx}`)}</span>
+          </div>
+        );
+        return;
+      }
+
+      const orderedMatch = /^(\s*)(\d+)\.\s+(.+)$/.exec(line);
+      if (orderedMatch) {
+        const indentLevel = Math.min(3, Math.floor(orderedMatch[1].replace(/\t/g, '  ').length / 2));
+        elements.push(
+          <div
+            key={`ol-${idx}`}
+            className="flex items-start gap-2 text-xs text-slate-300 py-0.5 leading-relaxed"
+            style={{ marginLeft: `${4 + indentLevel * 14}px` }}
+          >
+            <span className="font-mono text-[10px] font-bold text-brand-300 bg-brand-500/15 border border-brand-500/30 rounded px-1 min-w-[18px] text-center mt-0.5 shrink-0 tabular-nums">
+              {orderedMatch[2]}
+            </span>
+            <span className="min-w-0 break-words">{renderInlineMarkdown(orderedMatch[3], `ol-${idx}`)}</span>
+          </div>
+        );
+        return;
+      }
+
+      elements.push(
+        <p key={`p-${idx}`} className="text-xs text-slate-300 leading-relaxed py-0.5 break-words">
+          {renderInlineMarkdown(trimmed, `p-${idx}`)}
         </p>
       );
     });
+
+    if (inCodeBlock && codeLines.length > 0) {
+      elements.push(
+        <pre key={`code-unclosed-${codeStartIdx}`} className="my-2 p-3 rounded-xl bg-black/70 border border-border/70 font-mono text-[11px] text-emerald-300 overflow-x-auto leading-relaxed select-text">
+          <code>{codeLines.join('\n')}</code>
+        </pre>
+      );
+    }
+
+    return elements;
   };
 
   return (
@@ -375,8 +541,8 @@ export const UpdateModal: React.FC = () => {
               </div>
 
               {/* Release Notes container */}
-              <div className="rounded-2xl bg-surface/50 border border-border p-4 max-h-48 overflow-y-auto space-y-1.5 touch-scroll">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1 flex items-center gap-1">
+              <div className="rounded-2xl bg-surface/50 border border-border p-4 max-h-72 overflow-y-auto space-y-1 touch-scroll select-text">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2 flex items-center gap-1">
                   <ShieldCheck size={13} className="text-brand-400" />
                   {t.releaseNotes}
                 </div>
