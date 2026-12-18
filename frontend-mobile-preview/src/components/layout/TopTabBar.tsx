@@ -60,16 +60,17 @@ export const TopTabBar: React.FC = () => {
   const ambientMeshOn = settings.interactiveMeshBackground !== false && !settings.disableAllAnimations;
 
   return (
-    <div
-      onWheel={(e) => {
-        e.currentTarget.scrollLeft += e.deltaY;
-      }}
-      className={`h-11 border-b flex items-center px-2.5 gap-1.5 overflow-x-auto no-scrollbar touch-scroll select-none ${
-        ambientMeshOn
-          ? 'imagex-tabbar-glass'
-          : 'bg-surface/90 border-border'
-      }`}
-    >
+    <div className="imagex-top-tabbar-outer select-none">
+      <div
+        onWheel={(e) => {
+          e.currentTarget.scrollLeft += e.deltaY;
+        }}
+        className={`imagex-top-tabbar-inner h-11 border-b flex items-center px-2.5 gap-1.5 overflow-x-auto no-scrollbar touch-scroll ${
+          ambientMeshOn
+            ? 'imagex-tabbar-glass'
+            : 'bg-surface/90 border-border'
+        }`}
+      >
       {openTabs.map(tab => {
         const isActive = tab.id === activeTabId;
         return (
@@ -114,6 +115,7 @@ export const TopTabBar: React.FC = () => {
       >
         <Plus size={14} />
       </button>
+      </div>
     </div>
   );
 };
