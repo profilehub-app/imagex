@@ -75,11 +75,10 @@ html[data-ambient-mesh="on"] .imagex-top-header-inner {
 @media (min-width: 768px) {
   .imagex-main-scroll {
     scrollbar-gutter: stable;
-    padding-left: var(--app-main-scrollbar-width, 0px);
   }
 
   .imagex-top-header-outer {
-    padding: 0 calc(var(--app-desktop-shell-gutter, 16px) + var(--app-main-scrollbar-width, 0px));
+    padding: 0 var(--app-desktop-shell-gutter, 16px);
     background: transparent;
     border: none;
   }
@@ -102,7 +101,7 @@ html[data-ambient-mesh="on"] .imagex-top-header-inner {
   }
 
   .imagex-top-tabbar-outer {
-    padding: 6px calc(var(--app-desktop-shell-gutter, 16px) + var(--app-main-scrollbar-width, 0px)) 0;
+    padding: 6px var(--app-desktop-shell-gutter, 16px) 0;
     background: transparent;
     border: none;
   }
@@ -121,11 +120,11 @@ html[data-ambient-mesh="on"] .imagex-top-header-inner {
   .imagex-desktop-shell-container {
     width: 100%;
     box-sizing: border-box;
-    max-width: min(100%, calc(var(--app-desktop-shell-max-width, 1810px) + var(--app-desktop-shell-gutter, 16px) * 2)) !important;
+    max-width: min(100%, calc(var(--app-desktop-shell-max-width, 1810px) + var(--app-desktop-shell-gutter, 16px) * 2 - var(--app-main-scrollbar-width, 0px))) !important;
     margin-left: auto;
     margin-right: auto;
     padding-left: var(--app-desktop-shell-gutter, 16px) !important;
-    padding-right: var(--app-desktop-shell-gutter, 16px) !important;
+    padding-right: max(0px, calc(var(--app-desktop-shell-gutter, 16px) - var(--app-main-scrollbar-width, 0px))) !important;
   }
 }
 
