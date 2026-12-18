@@ -74,9 +74,12 @@ class WindowsTrayManager:
         self._hwnd: int = 0
         self._ready = threading.Event()
         self._running = False
+        self._stop_requested = False
         self._lock = threading.Lock()
         self._nid = None
         self._wndproc_ref = None
+        self._user32 = None
+        self._shell32 = None
 
     @staticmethod
     def _add_tray_icon(
@@ -101,10 +104,10 @@ class WindowsTrayManager:
         """Re-add the tray icon after Explorer finishes booting late or restarts."""
         with self._lock:
             current_nid = self._nid
-        if current_nid is None:
-            return False
-        current_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
-        return self._add_tray_icon(shell32, current_nid, retries=1, delay=0.0)
+            if current_nid is None or self._stop_requested:
+                return False
+            current_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
+            return self._add_tray_icon(shell32, current_nid, retries=1, delay=0.0)
 
     def start(self) -> bool:
         if sys.platform != "win32":
@@ -113,6 +116,7 @@ class WindowsTrayManager:
             if self._running:
                 return True
             self._running = True
+            self._stop_requested = False
             self._ready.clear()
             self._thread = threading.Thread(target=self._run_loop, name="imagex-win-tray", daemon=True)
             self._thread.start()
@@ -124,13 +128,20 @@ class WindowsTrayManager:
             return
         with self._lock:
             hwnd = self._hwnd
+            user32 = self._user32
             self._running = False
+            self._stop_requested = True
         if hwnd:
             try:
                 import ctypes
+                from ctypes import wintypes
 
                 WM_CLOSE = 0x0010
-                ctypes.windll.user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+                if user32 is None:
+                    user32 = ctypes.WinDLL("user32", use_last_error=True)
+                    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t]
+                    user32.PostMessageW.restype = wintypes.BOOL
+                user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
             except Exception:
                 pass
 
@@ -140,23 +151,29 @@ class WindowsTrayManager:
             return False
         if not self._hwnd:
             self.start()
-        with self._lock:
-            hwnd = self._hwnd
-            nid = self._nid
-        if not hwnd or nid is None:
-            return False
         try:
             import ctypes
+            from ctypes import wintypes
 
             NIF_INFO = 0x00000010
             NIIF_INFO = 0x00000001
             NIIF_RESPECT_QUIET_TIME = 0x00000080
 
-            nid.uFlags = NIF_INFO
-            nid.szInfoTitle = (title or "ImageX")[:63]
-            nid.szInfo = (message or "")[:255]
-            nid.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME
-            return bool(ctypes.windll.shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid)))
+            with self._lock:
+                hwnd = self._hwnd
+                nid = self._nid
+                shell32 = self._shell32
+                if not hwnd or nid is None or self._stop_requested:
+                    return False
+                nid.uFlags = NIF_INFO
+                nid.szInfoTitle = (title or "ImageX")[:63]
+                nid.szInfo = (message or "")[:255]
+                nid.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME
+                if shell32 is None:
+                    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+                    shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.c_void_p]
+                    shell32.Shell_NotifyIconW.restype = wintypes.BOOL
+                return bool(shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid)))
         except Exception:
             return False
 
@@ -165,9 +182,10 @@ class WindowsTrayManager:
             import ctypes
             from ctypes import wintypes
 
-            user32 = ctypes.windll.user32
-            shell32 = ctypes.windll.shell32
-            kernel32 = ctypes.windll.kernel32
+            # Use isolated WinDLL instances so argtypes never collide with global ctypes.windll.*
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
             LRESULT = ctypes.c_ssize_t
             WPARAM = ctypes.c_size_t
@@ -176,9 +194,56 @@ class WindowsTrayManager:
 
             user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, WPARAM, LPARAM]
             user32.DefWindowProcW.restype = LRESULT
+            user32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
+            user32.RegisterWindowMessageW.restype = wintypes.UINT
+            user32.CreateWindowExW.argtypes = [
+                wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
+            ]
+            user32.CreateWindowExW.restype = wintypes.HWND
+            user32.LoadImageW.argtypes = [
+                wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+                ctypes.c_int, ctypes.c_int, wintypes.UINT,
+            ]
+            user32.LoadImageW.restype = wintypes.HANDLE
+            user32.LoadIconW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
+            user32.LoadIconW.restype = wintypes.HICON
+            user32.CreatePopupMenu.argtypes = []
+            user32.CreatePopupMenu.restype = wintypes.HMENU
+            user32.AppendMenuW.argtypes = [wintypes.HMENU, wintypes.UINT, WPARAM, wintypes.LPCWSTR]
+            user32.AppendMenuW.restype = wintypes.BOOL
+            user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+            user32.GetCursorPos.restype = wintypes.BOOL
+            user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+            user32.SetForegroundWindow.restype = wintypes.BOOL
+            user32.TrackPopupMenu.argtypes = [
+                wintypes.HMENU, wintypes.UINT, ctypes.c_int, ctypes.c_int,
+                ctypes.c_int, wintypes.HWND, ctypes.c_void_p,
+            ]
+            user32.TrackPopupMenu.restype = wintypes.BOOL
+            user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, WPARAM, LPARAM]
+            user32.PostMessageW.restype = wintypes.BOOL
+            user32.DestroyMenu.argtypes = [wintypes.HMENU]
+            user32.DestroyMenu.restype = wintypes.BOOL
+            user32.DestroyWindow.argtypes = [wintypes.HWND]
+            user32.DestroyWindow.restype = wintypes.BOOL
+            user32.PostQuitMessage.argtypes = [ctypes.c_int]
+            user32.PostQuitMessage.restype = None
+            user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+            user32.GetMessageW.restype = ctypes.c_int
+            user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+            user32.TranslateMessage.restype = wintypes.BOOL
+            user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+            user32.DispatchMessageW.restype = LRESULT
+            kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+            kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+            shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.c_void_p]
+            shell32.Shell_NotifyIconW.restype = wintypes.BOOL
 
             WM_DESTROY = 0x0002
             WM_CLOSE = 0x0010
+            WM_CONTEXTMENU = 0x007B
             WM_COMMAND = 0x0111
             WM_USER = 0x0400
             WM_TRAYICON = WM_USER + 20
@@ -242,18 +307,24 @@ class WindowsTrayManager:
                     ("lpszClassName", wintypes.LPCWSTR),
                 ]
 
-            class POINT(ctypes.Structure):
-                _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+            user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
+            user32.RegisterClassW.restype = wintypes.ATOM
+
+            menu_open = False
 
             def show_context_menu(hwnd: int) -> None:
+                nonlocal menu_open
+                if menu_open:
+                    return
                 hmenu = user32.CreatePopupMenu()
                 if not hmenu:
                     return
+                menu_open = True
                 try:
                     user32.AppendMenuW(hmenu, MF_STRING, CMD_OPEN, self._open_label)
                     user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
                     user32.AppendMenuW(hmenu, MF_STRING, CMD_QUIT, self._quit_label)
-                    pt = POINT()
+                    pt = wintypes.POINT()
                     user32.GetCursorPos(ctypes.byref(pt))
                     user32.SetForegroundWindow(hwnd)
                     user32.TrackPopupMenu(
@@ -266,7 +337,10 @@ class WindowsTrayManager:
                         None,
                     )
                     user32.PostMessageW(hwnd, 0, 0, 0)
+                except Exception as exc:
+                    print(f"[WindowsTray] Context menu error: {exc}", file=sys.stderr, flush=True)
                 finally:
+                    menu_open = False
                     user32.DestroyMenu(hmenu)
 
             def wnd_proc(hwnd, msg, wparam, lparam):
@@ -278,7 +352,7 @@ class WindowsTrayManager:
                     if event_id in (WM_LBUTTONDBLCLK, NIN_BALLOONUSERCLICK):
                         if self._on_open:
                             threading.Thread(target=self._on_open, daemon=True).start()
-                    elif event_id == WM_RBUTTONUP:
+                    elif event_id in (WM_RBUTTONUP, WM_CONTEXTMENU):
                         show_context_menu(hwnd)
                     return 0
                 if msg == WM_COMMAND:
@@ -300,6 +374,11 @@ class WindowsTrayManager:
                     user32.PostQuitMessage(0)
                     return 0
                 return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+            with self._lock:
+                if self._stop_requested:
+                    self._ready.set()
+                    return
 
             self._wndproc_ref = WNDPROCTYPE(wnd_proc)
             hinst = kernel32.GetModuleHandleW(None)
@@ -328,6 +407,12 @@ class WindowsTrayManager:
             if not hwnd:
                 self._ready.set()
                 return
+            with self._lock:
+                abort_early = self._stop_requested
+            if abort_early:
+                user32.DestroyWindow(hwnd)
+                self._ready.set()
+                return
 
             hicon = 0
             if self.icon_path and os.path.isfile(self.icon_path):
@@ -351,9 +436,19 @@ class WindowsTrayManager:
             nid.hIcon = hicon
             nid.szTip = self.tooltip[:127]
 
+            abort_early = False
             with self._lock:
-                self._hwnd = hwnd
-                self._nid = nid
+                if self._stop_requested:
+                    abort_early = True
+                else:
+                    self._hwnd = hwnd
+                    self._nid = nid
+                    self._user32 = user32
+                    self._shell32 = shell32
+            if abort_early:
+                user32.DestroyWindow(hwnd)
+                self._ready.set()
+                return
             self._ready.set()
 
             self._add_tray_icon(
@@ -375,3 +470,5 @@ class WindowsTrayManager:
                 self._running = False
                 self._hwnd = 0
                 self._nid = None
+                self._user32 = None
+                self._shell32 = None

@@ -341,3 +341,32 @@ def test_windows_tray_manager_retries_nim_add_and_recovers_on_taskbar_created():
     assert tray._readd_tray_icon(shell32_readd) is True
     assert [c[0] for c in shell32_readd.calls] == [NIM_ADD]
     assert nid.uFlags == (NIF_MESSAGE | NIF_ICON | NIF_TIP)
+
+
+def test_windows_tray_isolated_win32_context_menu_contract():
+    """Guard against global ctypes.windll.user32 argtypes collision (GetCursorPos POINT mismatch)
+    and ensure 64-bit Win32 argtypes/restype + WM_CONTEXTMENU support stay intact."""
+    import inspect
+    import src.server.windows_tray as tray_mod
+
+    source = inspect.getsource(tray_mod)
+    assert "ctypes.windll.user32" not in source
+    assert "ctypes.windll.shell32" not in source
+    assert "ctypes.windll.kernel32" not in source
+    assert 'ctypes.WinDLL("user32", use_last_error=True)' in source
+    assert "class POINT(" not in source
+    assert "wintypes.POINT()" in source
+    assert "WM_CONTEXTMENU = 0x007B" in source
+    for fn_name in (
+        "CreatePopupMenu",
+        "AppendMenuW",
+        "GetCursorPos",
+        "SetForegroundWindow",
+        "TrackPopupMenu",
+        "PostMessageW",
+        "DestroyMenu",
+        "CreateWindowExW",
+        "Shell_NotifyIconW",
+    ):
+        assert f"{fn_name}.argtypes" in source
+        assert f"{fn_name}.restype" in source
