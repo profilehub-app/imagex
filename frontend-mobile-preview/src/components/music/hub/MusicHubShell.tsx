@@ -1116,7 +1116,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
               ref={homeKeepAliveRef}
               hidden={route.screen !== 'home'}
               aria-hidden={route.screen !== 'home' || undefined}
-              className={`music-hub-canvas-content max-w-[var(--app-desktop-content-max-width,1440px)] mx-auto w-full ${
+              className={`music-hub-canvas-content mx-auto w-full ${
                 route.screen === 'home' ? 'music-screen-enter' : 'hidden'
               }`}
             >
@@ -1132,7 +1132,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
               />
             </div>
             {route.screen !== 'home' && (
-              <div key={route.screen} className="music-hub-canvas-content music-screen-enter max-w-[var(--app-desktop-content-max-width,1440px)] mx-auto w-full">
+              <div key={route.screen} className="music-hub-canvas-content music-screen-enter mx-auto w-full">
                 {renderScreen()}
               </div>
             )}

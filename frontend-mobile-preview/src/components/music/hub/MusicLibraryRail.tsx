@@ -11,7 +11,6 @@ import {
   Disc3,
   Folder,
   Heart,
-  Library,
   Link2,
   ListMusic,
   Mic2,
@@ -158,18 +157,21 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
       aria-label={t.rail.yourLibrary}
     >
       {/* Sticky Header */}
-      <div className="px-4 pt-4 pb-2.5 flex items-center justify-between gap-2 shrink-0">
+      <div className={`${isCompact ? 'px-0 pt-3.5 pb-2.5 justify-center' : 'px-4 pt-4 pb-2.5 justify-between'} flex items-center gap-2 shrink-0`}>
         <button
           type="button"
           onClick={() => setRailMode(isCompact ? 'expanded' : 'compact')}
           aria-label={isCompact ? t.rail.expandRail : t.rail.collapseRail}
           title={isCompact ? t.rail.expandRail : t.rail.collapseRail}
-          className="flex items-center gap-2.5 min-w-0 text-[var(--tl-text-primary,#f1f5f9)] hover:text-[var(--music-accent-strong)] transition-colors"
+          className={`flex items-center min-w-0 text-[var(--tl-text-primary,#f1f5f9)] hover:text-[var(--music-accent-strong)] transition-colors cursor-pointer ${
+            isCompact
+              ? 'w-11 h-11 rounded-xl justify-center hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
+              : 'gap-2.5'
+          }`}
         >
-          {isCompact ? <PanelLeftOpen size={19} /> : <PanelLeftClose size={19} />}
+          {isCompact ? <PanelLeftOpen size={20} /> : <PanelLeftClose size={20} />}
           {!isCompact && (
-            <span className="text-base font-bold truncate flex items-center gap-2 tracking-tight">
-              <Library size={18} />
+            <span className="text-base font-bold truncate tracking-tight">
               {t.rail.yourLibrary}
             </span>
           )}
@@ -181,7 +183,7 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
             onClick={() => onNavigate({ screen: 'imports' })}
             aria-label={t.rail.createNew}
             title={t.rail.importByLink}
-            className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors"
+            className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors cursor-pointer"
           >
             <Plus size={18} />
           </button>
@@ -299,13 +301,15 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
       )}
 
       {/* Scrollable Library Items */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-2.5 py-2 space-y-1">
+      <div className={`flex-1 min-h-0 overflow-y-auto py-2 space-y-1.5 ${isCompact ? 'px-0 flex flex-col items-center' : 'px-2.5'}`}>
         {/* Liked Songs (always pinned top) */}
         <button
           type="button"
           onClick={() => onNavigate({ screen: 'library', tab: 'liked' })}
           title={t.rail.likedSongs}
-          className={`w-full flex items-center gap-3 p-2 rounded-xl transition-colors text-left ${
+          className={`flex items-center rounded-xl transition-colors text-left ${
+            isCompact ? 'w-14 h-14 p-0 justify-center shrink-0' : 'w-full gap-3 p-2'
+          } ${
             route.screen === 'library' && route.tab === 'liked'
               ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
               : 'hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
@@ -332,7 +336,9 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
             type="button"
             onClick={() => onNavigate({ screen: 'library', tab: 'podcasts' })}
             title={t.podcasts.yourEpisodes}
-            className={`w-full flex items-center gap-3 p-2 rounded-xl transition-colors text-left ${
+            className={`flex items-center rounded-xl transition-colors text-left ${
+              isCompact ? 'w-14 h-14 p-0 justify-center shrink-0' : 'w-full gap-3 p-2'
+            } ${
               route.screen === 'library' && route.tab === 'podcasts'
                 ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
                 : 'hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
@@ -360,7 +366,9 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
             type="button"
             onClick={() => onNavigate({ screen: 'library', tab: 'offline' })}
             title={t.rail.filterOffline}
-            className={`w-full flex items-center gap-3 p-2 rounded-xl transition-colors text-left ${
+            className={`flex items-center rounded-xl transition-colors text-left ${
+              isCompact ? 'w-14 h-14 p-0 justify-center shrink-0' : 'w-full gap-3 p-2'
+            } ${
               route.screen === 'library' && route.tab === 'offline'
                 ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
                 : 'hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
@@ -395,7 +403,9 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
               })
             }
             title={pin.title}
-            className="w-full flex items-center gap-3 p-2 rounded-xl hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors text-left"
+            className={`flex items-center rounded-xl hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors text-left ${
+              isCompact ? 'w-14 h-14 p-0 justify-center shrink-0' : 'w-full gap-3 p-2'
+            }`}
           >
             <div className="w-12 h-12 rounded-lg shrink-0 bg-[var(--tl-surface-elevated,#1e293b)] flex items-center justify-center text-[var(--music-accent-strong)]">
               <Pin size={18} />
@@ -422,7 +432,9 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
             type="button"
             onClick={() => onNavigate({ screen: 'library', tab: 'playlists', folder: folder.folder_id })}
             title={folder.name}
-            className="w-full flex items-center gap-3 p-2 rounded-xl hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors text-left"
+            className={`flex items-center rounded-xl hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors text-left ${
+              isCompact ? 'w-14 h-14 p-0 justify-center shrink-0' : 'w-full gap-3 p-2'
+            }`}
           >
             <div className="w-12 h-12 rounded-lg shrink-0 bg-[var(--tl-surface-elevated,#1e293b)] flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)]">
               <Folder size={19} />
@@ -450,7 +462,9 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
               type="button"
               onClick={() => onNavigate({ screen: 'playlist', scope: 'device', id: pl.playlist_id })}
               title={pl.name}
-              className={`w-full flex items-center gap-3 p-2 rounded-xl transition-colors text-left ${
+              className={`flex items-center rounded-xl transition-colors text-left ${
+                isCompact ? 'w-14 h-14 p-0 justify-center shrink-0' : 'w-full gap-3 p-2'
+              } ${
                 route.screen === 'playlist' && route.id === pl.playlist_id
                   ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
                   : 'hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
@@ -497,7 +511,9 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
             type="button"
             onClick={() => onNavigate({ screen: 'album', scope: 'device', id: rel.release_id })}
             title={`${rel.album_title} · ${rel.album_artist}`}
-            className={`w-full flex items-center gap-3 p-2 rounded-xl transition-colors text-left ${
+            className={`flex items-center rounded-xl transition-colors text-left ${
+              isCompact ? 'w-14 h-14 p-0 justify-center shrink-0' : 'w-full gap-3 p-2'
+            } ${
               route.screen === 'album' && route.id === rel.release_id
                 ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
                 : 'hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
@@ -521,16 +537,16 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
 
       {/* Footer: Import & Preferences */}
       <div
-        className="p-2.5 border-t border-[var(--tl-border,rgba(148,163,184,0.14))] flex items-center justify-between gap-1.5 shrink-0"
+        className={`${isCompact ? 'px-0 py-2.5 justify-center' : 'p-2.5 justify-between'} border-t border-[var(--tl-border,rgba(148,163,184,0.14))] flex items-center gap-1.5 shrink-0`}
         style={{ paddingBottom: 'calc(0.625rem + var(--music-dock-height, 0px))' }}
       >
         <button
           type="button"
           onClick={() => onNavigate({ screen: 'imports' })}
           title={t.nav.imports}
-          className="flex-1 min-h-[40px] px-2.5 rounded-lg flex items-center justify-center gap-2 text-[13px] font-medium text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors"
+          className={`${isCompact ? 'w-11 h-11 px-0' : 'flex-1 min-h-[40px] px-2.5'} rounded-xl flex items-center justify-center gap-2 text-[13px] font-medium text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors`}
         >
-          <Link2 size={16} />
+          <Link2 size={isCompact ? 18 : 16} />
           {!isCompact && <span>{t.nav.imports}</span>}
         </button>
         {!isCompact && (
