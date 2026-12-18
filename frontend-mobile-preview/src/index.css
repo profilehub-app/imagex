@@ -1151,23 +1151,6 @@ input[type="range"] {
 }
 
 /* ============================================================================
- * GPU Optimization (Zero Visual Degradation):
- * Removes redundant nested backdrop-filter passes on Tier 3/4 controls that
- * already sit inside an active frosted-glass surface (.glass-panel / elevated).
- * Preserves 100% of --fg-well-bg, --fg-pill-bg, sheen, 3D rim & shadows, and
- * keeps full backdrop-filter intact on all cards, chrome, headers & sidebars.
- * ============================================================================ */
-html[data-ambient-mesh="on"] :is(.glass-panel, .glass-panel-elevated) :where(
-  button,
-  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
-  select,
-  textarea
-):not(.glass-panel):not(.glass-panel-elevated):not([data-glass-independent="true"]) {
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-}
-
-/* ============================================================================
  * MusicPlayerBar — Responsive Container Queries (Zero-Overlap Dynamic Dock)
  * Adapts smoothly to the real available width of the player card regardless
  * of Sidebar state (256px / 80px / 0px) or window size, with 0px overlap.

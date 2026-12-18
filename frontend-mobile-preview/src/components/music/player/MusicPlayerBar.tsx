@@ -266,40 +266,28 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   // Publish --music-dock-height ONLY when an active player (local or remote_controlling) is shown.
   // Passive remote playback invitations never reserve --music-dock-height so Timeline bottom nav stays anchored.
   useEffect(() => {
-    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    if (typeof document === 'undefined') return;
     const root = document.documentElement;
-    const mql = window.matchMedia('(max-width: 639px)');
-    let lastHeight = '';
-    let offsetApplied = false;
     const syncDockHeight = () => {
-      const nextHeight = hasActivePlayer
-        ? (localOnly ? 'calc(128px + env(safe-area-inset-bottom, 0px))' : mql.matches ? '72px' : '92px')
-        : '0px';
-      if (nextHeight !== lastHeight) {
-        lastHeight = nextHeight;
-        root.style.setProperty('--music-dock-height', nextHeight);
-      }
-      if (!offsetApplied) {
-        offsetApplied = true;
+      if (hasActivePlayer) {
+        const isMobile = typeof window !== 'undefined' && window.innerWidth < 640;
         root.style.setProperty(
-          '--music-bottom-offset',
-          'calc(var(--music-nav-height, 0px) + var(--music-dock-height, 0px) + var(--music-passive-banner-height, 0px) + var(--music-visual-footer-inset, 0px))',
+          '--music-dock-height',
+          localOnly ? 'calc(128px + env(safe-area-inset-bottom, 0px))' : isMobile ? '72px' : '92px',
         );
+      } else {
+        root.style.setProperty('--music-dock-height', '0px');
       }
+      root.style.setProperty(
+        '--music-bottom-offset',
+        'calc(var(--music-nav-height, 0px) + var(--music-dock-height, 0px) + var(--music-passive-banner-height, 0px) + var(--music-visual-footer-inset, 0px))',
+      );
     };
     syncDockHeight();
-    if (typeof mql.addEventListener === 'function') {
-      mql.addEventListener('change', syncDockHeight);
-    } else {
-      mql.addListener(syncDockHeight);
-    }
+    window.addEventListener('resize', syncDockHeight);
     window.addEventListener('orientationchange', syncDockHeight);
     return () => {
-      if (typeof mql.removeEventListener === 'function') {
-        mql.removeEventListener('change', syncDockHeight);
-      } else {
-        mql.removeListener(syncDockHeight);
-      }
+      window.removeEventListener('resize', syncDockHeight);
       window.removeEventListener('orientationchange', syncDockHeight);
       root.style.setProperty('--music-dock-height', '0px');
     };
