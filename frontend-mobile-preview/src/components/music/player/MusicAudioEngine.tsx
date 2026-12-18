@@ -2136,6 +2136,8 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
 
     activeDeckRef.current = newDeckId;
     promotedEntryIdRef.current = nextEntry.entry_id;
+    const promotedEl = getDeckEl(newDeckId);
+    publishPlaybackBuffered(promotedEl ? readBufferedEndSec(promotedEl) : 0);
 
     const graph = graphRef.current;
     if (graph?.isInitialized()) {
