@@ -537,14 +537,14 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
 
       {/* Footer: Import & Preferences */}
       <div
-        className={`${isCompact ? 'px-0 py-2.5 justify-center' : 'p-2.5 justify-between'} border-t border-[var(--tl-border,rgba(148,163,184,0.14))] flex items-center gap-1.5 shrink-0`}
-        style={{ paddingBottom: 'calc(0.625rem + var(--music-dock-height, 0px))' }}
+        className={`${isCompact ? 'px-0 py-1.5 justify-center' : 'px-2.5 py-1.5 justify-between'} border-t border-[var(--tl-border,rgba(148,163,184,0.14))] flex items-center gap-1.5 shrink-0`}
+        style={{ paddingBottom: 'max(0.5rem, calc(var(--music-dock-height, 0px) - 7px))' }}
       >
         <button
           type="button"
           onClick={() => onNavigate({ screen: 'imports' })}
           title={t.nav.imports}
-          className={`${isCompact ? 'w-11 h-11 px-0' : 'flex-1 min-h-[40px] px-2.5'} rounded-xl flex items-center justify-center gap-2 text-[13px] font-medium text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors`}
+          className={`${isCompact ? 'w-10 h-10 px-0' : 'flex-1 min-h-[36px] px-2.5'} rounded-xl flex items-center justify-center gap-2 text-[13px] font-medium text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors`}
         >
           <Link2 size={isCompact ? 18 : 16} />
           {!isCompact && <span>{t.nav.imports}</span>}
@@ -555,7 +555,7 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
             onClick={() => onNavigate({ screen: 'preferences' })}
             aria-label={t.nav.preferences}
             title={t.nav.preferences}
-            className="w-10 h-10 rounded-lg flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors"
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors"
           >
             <Settings size={17} />
           </button>
