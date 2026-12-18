@@ -12,12 +12,15 @@ import {
   FolderKanban,
   Plus,
   Check,
+  Pin,
+  PinOff,
 } from 'lucide-react';
 import { ModalPortal } from '../common/ModalPortal';
 import { ContentSafetyBadge, ContentSafetyMenuItem } from '../common/ContentSafetyMenuItem';
 import {
   FolderCategory,
   FolderCategoryState,
+  formatFolderDisplayName,
   loadFolderCategoryState,
   saveFolderCategoryState,
 } from '../../services/galleryFolderCategories';
@@ -133,6 +136,7 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
       const nextExpanded = { ...prev.expandedIds };
       delete nextExpanded[catId];
       return {
+        ...prev,
         categories: prev.categories.filter(c => c.id !== catId),
         assignments: nextAssignments,
         expandedIds: nextExpanded,
@@ -165,6 +169,18 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
         assignments: nextAssignments,
         expandedIds: catId ? { ...prev.expandedIds, [catId]: true } : prev.expandedIds,
       };
+    });
+    setActiveFolderMenuName(null);
+  };
+
+  const handleTogglePinFolder = (folderName: string) => {
+    if (folderName === 'Geral' || folderName === 'General') return;
+    updateCatState(prev => {
+      const exists = prev.pinnedFolders.includes(folderName);
+      const nextPinned = exists
+        ? prev.pinnedFolders.filter(n => n !== folderName)
+        : [...prev.pinnedFolders, folderName];
+      return { ...prev, pinnedFolders: nextPinned };
     });
     setActiveFolderMenuName(null);
   };
@@ -207,30 +223,47 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
     };
   }, [megaOpen, editingCategoryId, isCreatingCategory, activeFolderMenuName, activeFolderMenu]);
 
-  // Top 5 pinned folders on Desktop (prioritizing Geral + highest count)
-  const pinnedFolders = useMemo(() => {
-    const sorted = [...albumFolders].sort((a, b) => {
-      if (a.name === 'Geral') return -1;
-      if (b.name === 'Geral') return 1;
-      return b.count - a.count || a.name.localeCompare(b.name);
-    });
-    return sorted.slice(0, 5);
+  // Built-in core folder "Geral" (always present in Pinned & Core, auto-translated)
+  const generalFolder = useMemo(() => {
+    return (
+      albumFolders.find(f => f.name === 'Geral' || f.name === 'General') || {
+        id: 'geral-core',
+        name: 'Geral',
+        count: 0,
+      }
+    );
   }, [albumFolders]);
 
-  const pinnedNames = useMemo(() => new Set(pinnedFolders.map(f => f.name)), [pinnedFolders]);
+  // User-pinned custom folders (explicitly pinned via ⋮ -> Fixar pasta)
+  const userPinnedFolders = useMemo(() => {
+    const byName = new Map(albumFolders.map(f => [f.name, f]));
+    return catState.pinnedFolders
+      .map(name => byName.get(name))
+      .filter((f): f is GalleryFolderItem => Boolean(f && f.name !== 'Geral' && f.name !== 'General'));
+  }, [albumFolders, catState.pinnedFolders]);
+
+  const userPinnedNames = useMemo(() => new Set(userPinnedFolders.map(f => f.name)), [userPinnedFolders]);
+  const pinnedNames = useMemo(() => new Set(['Geral', 'General', ...userPinnedNames]), [userPinnedNames]);
 
   const filteredFolders = useMemo(() => {
     const q = folderQuery.trim().toLowerCase();
     const list = q
-      ? albumFolders.filter(f => f.name.toLowerCase().includes(q))
+      ? albumFolders.filter(f => {
+          const display = formatFolderDisplayName(f.name, isEn).toLowerCase();
+          return f.name.toLowerCase().includes(q) || display.includes(q);
+        })
       : albumFolders;
     return [...list].sort((a, b) => a.name.localeCompare(b.name));
-  }, [albumFolders, folderQuery]);
+  }, [albumFolders, folderQuery, isEn]);
 
-  // Group folders: Col 1 Pinned & Core, Col 2 Fixed "Biblioteca A–Z" (unassigned), Cols 3-4 Custom Categories
+  // Group folders: Col 1 Pinned & Core (All, Favorites, Geral + user-pinned), Col 2 Fixed "Biblioteca A–Z", Cols 3-4 Custom Categories
   const groupedData = useMemo(() => {
     const q = folderQuery.trim().toLowerCase();
-    const pinnedList = pinnedFolders.filter(f => !q || f.name.toLowerCase().includes(q));
+    const pinnedList = userPinnedFolders.filter(f => !q || f.name.toLowerCase().includes(q));
+    const generalMatches =
+      !q ||
+      'geral'.includes(q) ||
+      'general'.includes(q);
     const validCatIds = new Set(catState.categories.map(c => c.id));
 
     const categoryFoldersMap = new Map<string, GalleryFolderItem[]>();
@@ -240,20 +273,22 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
 
     const libraryAZ: GalleryFolderItem[] = [];
     for (const folder of filteredFolders) {
+      if (folder.name === 'Geral' || folder.name === 'General') continue;
       const assignedCatId = catState.assignments[folder.name];
       if (assignedCatId && validCatIds.has(assignedCatId)) {
         categoryFoldersMap.get(assignedCatId)!.push(folder);
-      } else if (!pinnedNames.has(folder.name)) {
+      } else if (!userPinnedNames.has(folder.name)) {
         libraryAZ.push(folder);
       }
     }
 
     return {
+      generalMatches,
       pinned: pinnedList,
       libraryAZ,
       categoryFoldersMap,
     };
-  }, [pinnedFolders, filteredFolders, pinnedNames, folderQuery, catState.categories, catState.assignments]);
+  }, [userPinnedFolders, filteredFolders, userPinnedNames, folderQuery, catState.categories, catState.assignments]);
 
   const totalFolderCount = albumFolders.length;
   const isAllActive = !activeAlbumFolder && !favoritesOnly;
@@ -286,8 +321,10 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
     setActiveFolderMenu({ folder, top, left });
   };
 
-  const renderFolderRow = (folder: GalleryFolderItem, compactMobile = false) => {
+  const renderFolderRow = (folder: GalleryFolderItem, compactMobile = false, showPinBadge = false) => {
     const isActive = activeAlbumFolder === folder.name && !favoritesOnly;
+    const isMenuOpen = activeFolderMenuName === folder.name;
+    const displayName = formatFolderDisplayName(folder.name, isEn);
     return (
       <div key={folder.id} className="relative flex items-center group">
         <button
@@ -306,34 +343,39 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
           }`}
         >
           <span className="truncate flex items-center gap-1.5 min-w-0">
-            <span className="truncate">{folder.name}</span>
+            {showPinBadge && (
+              <Pin size={11} className={`shrink-0 ${isActive ? 'text-stitch-on-primary/80' : 'text-stitch-primary/80'}`} />
+            )}
+            <span className="truncate">{displayName}</span>
             <ContentSafetyBadge entityType="albumFolders" entityId={folder.name} safetyMeta={folder.contentSafety} />
           </span>
-          <span className={`font-stitch-mono text-stitch-mono-xs tabular-nums shrink-0 ${isActive ? 'opacity-80' : ''}`}>
+          <span
+            className={`font-stitch-mono text-stitch-mono-xs tabular-nums shrink-0 transition-opacity ${
+              isActive ? 'opacity-80' : ''
+            } ${!compactMobile ? (isMenuOpen ? 'opacity-0' : 'group-hover:opacity-0 group-focus-within:opacity-0') : ''}`}
+          >
             {folder.count}
           </span>
         </button>
 
-        {/* Actions trigger (renders portal menu so overflow-y-auto never clips it) */}
-        <div className="relative shrink-0">
-          <button
-            type="button"
-            onClick={e => openFolderActionsMenu(e, folder)}
-            className={`ml-0.5 rounded-[8px] transition-opacity cursor-pointer flex items-center justify-center ${
-              compactMobile ? 'w-9 h-9' : 'p-1'
-            } ${
-              activeFolderMenuName === folder.name
-                ? 'opacity-100 bg-stitch-primary text-white'
-                : compactMobile
-                ? 'opacity-70 text-stitch-on-surface-variant hover:text-stitch-on-surface hover:bg-stitch-surface-high'
-                : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-stitch-on-surface-variant hover:text-stitch-on-surface hover:bg-stitch-surface-high'
-            }`}
-            aria-label={t.folderActions || (isEn ? 'Folder actions' : 'Ações da pasta')}
-            title={t.folderActions || (isEn ? 'Folder actions' : 'Ações da pasta')}
-          >
-            <MoreVertical size={compactMobile ? 15 : 13} />
-          </button>
-        </div>
+        {/* Actions trigger: overlaid on right on desktop so row width & count align 100% with core rows */}
+        <button
+          type="button"
+          onClick={e => openFolderActionsMenu(e, folder)}
+          className={`${
+            compactMobile
+              ? 'ml-0.5 w-9 h-9 shrink-0 opacity-75 text-stitch-on-surface-variant hover:text-stitch-on-surface hover:bg-stitch-surface-high'
+              : `absolute right-1.5 w-6 h-6 ${
+                  isMenuOpen
+                    ? 'opacity-100 bg-stitch-primary text-white'
+                    : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 bg-stitch-surface-high/90 text-stitch-on-surface-variant hover:text-stitch-on-surface'
+                }`
+          } rounded-[8px] transition-opacity cursor-pointer flex items-center justify-center`}
+          aria-label={t.folderActions || (isEn ? 'Folder actions' : 'Ações da pasta')}
+          title={t.folderActions || (isEn ? 'Folder actions' : 'Ações da pasta')}
+        >
+          <MoreVertical size={compactMobile ? 15 : 13} />
+        </button>
       </div>
     );
   };
@@ -550,17 +592,15 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
             </span>
           </button>
 
-          {/* Desktop Divider + Top Pinned Folders */}
-          {pinnedFolders.length > 0 && (
-            <span
-              className={`hidden md:inline-block h-5 w-px mx-0.5 shrink-0 ${
-                frosted ? 'bg-stitch-outline-variant/60' : 'bg-stitch-outline-variant/80'
-              }`}
-              aria-hidden="true"
-            />
-          )}
+          {/* Desktop Divider + Core Geral + User-Pinned Folders */}
+          <span
+            className={`hidden md:inline-block h-5 w-px mx-0.5 shrink-0 ${
+              frosted ? 'bg-stitch-outline-variant/60' : 'bg-stitch-outline-variant/80'
+            }`}
+            aria-hidden="true"
+          />
 
-          {pinnedFolders.map(folder => {
+          {[generalFolder, ...userPinnedFolders].map(folder => {
             const isActive = activeAlbumFolder === folder.name && !favoritesOnly;
             return (
               <button
@@ -573,7 +613,7 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
                     : inactiveChipCls
                 }`}
               >
-                <span className="truncate max-w-[140px]">{folder.name}</span>
+                <span className="truncate max-w-[140px]">{formatFolderDisplayName(folder.name, isEn)}</span>
                 <span
                   data-stitch-badge="true"
                   className={`px-1.5 py-0.5 rounded-[12px] font-stitch-mono text-stitch-mono-xs tabular-nums ${
@@ -591,7 +631,7 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
         <div className="flex items-center gap-2 shrink-0">
           {isNonPinnedActive && (
             <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[16px] bg-stitch-primary/20 border border-stitch-primary/40 text-stitch-on-primary-container font-label text-stitch-label-sm">
-              <span>{activeAlbumFolder}</span>
+              <span>{formatFolderDisplayName(activeAlbumFolder, isEn)}</span>
             </span>
           )}
 
@@ -750,14 +790,14 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
 
             {/* Fixed-Height 4-Column Layout: Col 1 Pinned, Col 2 Biblioteca A–Z, Cols 3-4 Collapsible Category Drawers */}
             <div className="grid grid-cols-4 gap-4 h-[360px] max-h-[60vh]">
-              {/* Column 1: Pinned & Core */}
+              {/* Column 1: Pinned & Core (3 built-in auto-translated principals + user-pinned folders) */}
               <div className="flex flex-col gap-1.5 h-full overflow-y-auto whisper-scroll pr-1">
                 <div className="px-2 py-1 flex items-center justify-between shrink-0">
                   <span className="font-label text-stitch-label-sm text-stitch-on-primary-container">
                     {isEn ? 'Pinned & Core' : 'Fixadas & Principais'}
                   </span>
                   <span className="font-stitch-mono text-stitch-mono-xs text-stitch-on-surface-variant tabular-nums">
-                    {groupedData.pinned.length + 2}
+                    {groupedData.pinned.length + 3}
                   </span>
                 </div>
                 <button
@@ -790,7 +830,27 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
                   <span>{isEn ? 'Favorites' : 'Favoritos'}</span>
                   <span className="font-stitch-mono text-stitch-mono-xs tabular-nums opacity-80">{favoritesCount}</span>
                 </button>
-                {groupedData.pinned.map(f => renderFolderRow(f))}
+                {groupedData.generalMatches && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectFolder(generalFolder.name);
+                      setMegaOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-[16px] font-label text-stitch-label-md transition-colors cursor-pointer shrink-0 ${
+                      activeAlbumFolder === generalFolder.name && !favoritesOnly
+                        ? 'bg-stitch-primary text-stitch-on-primary'
+                        : 'text-stitch-on-surface-variant hover:bg-stitch-surface-container hover:text-stitch-on-surface'
+                    }`}
+                  >
+                    <span>{formatFolderDisplayName(generalFolder.name, isEn)}</span>
+                    <span className="font-stitch-mono text-stitch-mono-xs tabular-nums opacity-80">{generalFolder.count}</span>
+                  </button>
+                )}
+                {groupedData.pinned.length > 0 && (
+                  <div className="my-0.5 border-t border-stitch-outline-variant/40 shrink-0" />
+                )}
+                {groupedData.pinned.map(f => renderFolderRow(f, false, true))}
               </div>
 
               {/* Column 2: Fixed "Biblioteca A–Z" (sem número 1) */}
@@ -968,7 +1028,7 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
                 <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                   {[
                     { id: 'all', label: isEn ? `All (${totalFolderCount})` : `Todas (${totalFolderCount})` },
-                    { id: 'pinned', label: isEn ? `Pinned (${groupedData.pinned.length + 2})` : `Fixadas (${groupedData.pinned.length + 2})` },
+                    { id: 'pinned', label: isEn ? `Pinned (${groupedData.pinned.length + 3})` : `Fixadas (${groupedData.pinned.length + 3})` },
                     { id: 'az', label: isEn ? `Library A–Z (${groupedData.libraryAZ.length})` : `Biblioteca A–Z (${groupedData.libraryAZ.length})` },
                     ...catState.categories.map(c => ({
                       id: c.id,
@@ -1000,7 +1060,7 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
                         {isEn ? 'Pinned & Core' : 'Fixadas & Principais'}
                       </span>
                       <span className="font-stitch-mono text-stitch-mono-xs text-stitch-on-surface-variant tabular-nums">
-                        {groupedData.pinned.length + 2}
+                        {groupedData.pinned.length + 3}
                       </span>
                     </div>
                     <div className="grid grid-cols-2 gap-1.5">
@@ -1034,8 +1094,29 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
                         <span className="truncate">{isEn ? 'Favorites' : 'Favoritos'}</span>
                         <span className="font-stitch-mono text-stitch-mono-xs tabular-nums opacity-80">{favoritesCount}</span>
                       </button>
-                      {groupedData.pinned.map(f => renderFolderRow(f, true))}
+                      {groupedData.generalMatches && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectFolder(generalFolder.name);
+                            setMegaOpen(false);
+                          }}
+                          className={`col-span-2 flex items-center justify-between min-h-[44px] px-3 py-2.5 rounded-[16px] font-label text-stitch-label-sm ${
+                            activeAlbumFolder === generalFolder.name && !favoritesOnly
+                              ? 'bg-stitch-primary text-stitch-on-primary'
+                              : 'bg-stitch-surface-container text-stitch-on-surface-variant'
+                          }`}
+                        >
+                          <span className="truncate">{formatFolderDisplayName(generalFolder.name, isEn)}</span>
+                          <span className="font-stitch-mono text-stitch-mono-xs tabular-nums opacity-80">{generalFolder.count}</span>
+                        </button>
+                      )}
                     </div>
+                    {groupedData.pinned.length > 0 && (
+                      <div className="flex flex-col gap-1 mt-1">
+                        {groupedData.pinned.map(f => renderFolderRow(f, true, true))}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1085,6 +1166,30 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
             className="w-[220px] rounded-[16px] bg-stitch-surface-lowest border border-stitch-outline-variant shadow-2xl p-1.5 text-stitch-on-surface"
             onClick={e => e.stopPropagation()}
           >
+            {/* Pin / Unpin Folder Action */}
+            {activeFolderMenu.folder.name !== 'Geral' && activeFolderMenu.folder.name !== 'General' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleTogglePinFolder(activeFolderMenu.folder.name)}
+                  className="w-full text-left px-2.5 py-1.5 text-xs font-medium text-stitch-on-surface hover:bg-stitch-surface-container rounded-[10px] flex items-center gap-2 cursor-pointer"
+                >
+                  {userPinnedNames.has(activeFolderMenu.folder.name) ? (
+                    <>
+                      <PinOff size={13} className="text-stitch-tertiary" />
+                      <span>{isEn ? 'Unpin Folder' : 'Desafixar Pasta'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Pin size={13} className="text-stitch-primary" />
+                      <span>{isEn ? 'Pin Folder' : 'Fixar Pasta'}</span>
+                    </>
+                  )}
+                </button>
+                <div className="my-1 border-t border-stitch-outline-variant/60" />
+              </>
+            )}
+
             <div className="px-2.5 py-1 text-[10px] font-label uppercase tracking-wider text-stitch-on-surface-variant/80">
               {isEn ? 'Move to Category' : 'Mover para Categoria'}
             </div>

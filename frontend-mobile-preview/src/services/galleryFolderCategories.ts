@@ -10,9 +10,23 @@ export interface FolderCategoryState {
   assignments: Record<string, string>;
   /** Map of categoryId -> boolean (true = drawer open, false = collapsed) */
   expandedIds: Record<string, boolean>;
+  /** User-pinned custom folder names (Geral is always core/principal) */
+  pinnedFolders: string[];
 }
 
 const STORAGE_KEY = 'imagex_gallery_folder_categories_v1';
+
+/**
+ * Translates ONLY the built-in core folder ("Geral" <-> "General").
+ * User-created custom folders are always returned verbatim.
+ */
+export function formatFolderDisplayName(folderName: string | null | undefined, isEn: boolean): string {
+  const clean = (folderName || '').trim();
+  if (!clean || clean === 'Geral' || clean === 'General') {
+    return isEn ? 'General' : 'Geral';
+  }
+  return clean;
+}
 
 const createDefaultState = (isEn: boolean): FolderCategoryState => {
   const cat1Id = 'cat-collections';
@@ -27,6 +41,7 @@ const createDefaultState = (isEn: boolean): FolderCategoryState => {
       [cat1Id]: true,
       [cat2Id]: true,
     },
+    pinnedFolders: [],
   };
 };
 
@@ -63,7 +78,16 @@ export function loadFolderCategoryState(isEn: boolean): FolderCategoryState {
         }
       }
     }
-    return { categories, assignments, expandedIds };
+    const pinnedFolders: string[] = Array.isArray(parsed.pinnedFolders)
+      ? Array.from(
+          new Set(
+            parsed.pinnedFolders.filter(
+              (n: any): n is string => typeof n === 'string' && n.trim().length > 0 && n !== 'Geral' && n !== 'General'
+            )
+          )
+        )
+      : [];
+    return { categories, assignments, expandedIds, pinnedFolders };
   } catch {
     return createDefaultState(isEn);
   }
@@ -81,18 +105,32 @@ export function saveFolderCategoryState(state: FolderCategoryState): void {
 export function syncRenamedFolderInCategories(oldName: string, newName: string): void {
   if (!oldName || !newName || oldName === newName) return;
   const state = loadFolderCategoryState(false);
+  let changed = false;
   if (state.assignments[oldName]) {
     state.assignments[newName] = state.assignments[oldName];
     delete state.assignments[oldName];
-    saveFolderCategoryState(state);
+    changed = true;
   }
+  const pinIdx = state.pinnedFolders.indexOf(oldName);
+  if (pinIdx >= 0) {
+    state.pinnedFolders[pinIdx] = newName;
+    state.pinnedFolders = Array.from(new Set(state.pinnedFolders));
+    changed = true;
+  }
+  if (changed) saveFolderCategoryState(state);
 }
 
 export function syncDeletedFolderInCategories(folderName: string): void {
   if (!folderName) return;
   const state = loadFolderCategoryState(false);
+  let changed = false;
   if (state.assignments[folderName]) {
     delete state.assignments[folderName];
-    saveFolderCategoryState(state);
+    changed = true;
   }
+  if (state.pinnedFolders.includes(folderName)) {
+    state.pinnedFolders = state.pinnedFolders.filter(n => n !== folderName);
+    changed = true;
+  }
+  if (changed) saveFolderCategoryState(state);
 }

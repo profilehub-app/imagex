@@ -44,7 +44,7 @@ import { ModalPortal } from '../common/ModalPortal';
 import { StableVirtualTable, VirtualCollection } from '../common/VirtualCollection';
 import { OfflinePhotoView } from './OfflinePhotoView';
 import { GalleryFolderMegaMenu } from './GalleryFolderMegaMenu';
-import { syncDeletedFolderInCategories, syncRenamedFolderInCategories } from '../../services/galleryFolderCategories';
+import { formatFolderDisplayName, syncDeletedFolderInCategories, syncRenamedFolderInCategories } from '../../services/galleryFolderCategories';
 
 export const GalleryView: React.FC = () => {
   const [showOfflinePhotos, setShowOfflinePhotos] = useState(false);
@@ -1246,7 +1246,7 @@ export const GalleryView: React.FC = () => {
                       </div>
                     </td>
                     <td className="p-3 font-stitch-mono text-stitch-mono-xs text-stitch-on-success-container">{album.imageCount}</td>
-                    <td className="p-3 font-body text-stitch-body-sm text-stitch-on-primary-container">{album.folder || 'Geral'}</td>
+                    <td className="p-3 font-body text-stitch-body-sm text-stitch-on-primary-container">{formatFolderDisplayName(album.folder, isEn)}</td>
                     <td className="p-3 font-stitch-mono text-stitch-mono-xs text-stitch-on-surface-variant">
                       {album.totalSizeBytes > 0 ? formatFileSize(album.totalSizeBytes) : 'N/D'}
                     </td>
@@ -1323,7 +1323,7 @@ export const GalleryView: React.FC = () => {
                   <div className="min-w-0">
                     <h3 className="font-title text-stitch-title-sm text-stitch-on-surface truncate">{album.title}</h3>
                     <p className="font-body text-stitch-body-sm text-stitch-on-primary-container truncate">
-                      {album.folder || 'Geral'} • {album.imageCount} {isEn ? 'items' : 'itens'} •{' '}
+                      {formatFolderDisplayName(album.folder, isEn)} • {album.imageCount} {isEn ? 'items' : 'itens'} •{' '}
                       {album.totalSizeBytes > 0 ? formatFileSize(album.totalSizeBytes) : 'N/D'}
                     </p>
                     <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
@@ -1554,7 +1554,7 @@ export const GalleryView: React.FC = () => {
                           }}
                           className="font-body text-stitch-body-sm text-stitch-on-primary-container hover:underline truncate block max-w-full text-left cursor-pointer"
                         >
-                          {album.folder || 'Geral'}
+                          {formatFolderDisplayName(album.folder, isEn)}
                         </button>
                       </div>
 
@@ -1740,7 +1740,7 @@ export const GalleryView: React.FC = () => {
                   >
                     {albumFolders.map(f => (
                       <option key={f.id} value={f.name}>
-                        {f.name} ({f.count})
+                        {formatFolderDisplayName(f.name, isEn)} ({f.count})
                       </option>
                     ))}
                     <option value="__custom__">{isEn ? '+ New Custom Folder...' : '+ Nova Pasta Personalizada...'}</option>
