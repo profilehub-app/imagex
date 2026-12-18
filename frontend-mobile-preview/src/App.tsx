@@ -1,6 +1,6 @@
 import { useShallow } from 'zustand/react/shallow';
 import { toggleDesktopFullscreen, restoreDesktopWindow, isDesktopApp } from './services/desktopService';
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useState, useRef } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { useAppStore } from './store/useAppStore';
 import { useContentSafetyStore } from './store/useContentSafetyStore';
@@ -196,6 +196,27 @@ const AppShell: React.FC<AppShellProps> = ({
     activeAlbumId,
     contextKey: currentView === 'profile-hub' && hubRouteToken ? `profile-hub:${hubRouteToken}` : undefined,
   });
+
+  // Publish live <main> vertical scrollbar width so TopHeader, TopTabBar, and fixed MusicPlayerBar
+  // align to the exact 0.0px vertical ruler with scrollable views on Windows/Linux.
+  useLayoutEffect(() => {
+    const main = mainContainerRef.current;
+    if (!main || typeof window === 'undefined') return;
+    const syncScrollbarWidth = () => {
+      const style = window.getComputedStyle(main);
+      const borderX = (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.borderRightWidth) || 0);
+      const sw = Math.max(0, Math.round(main.offsetWidth - main.clientWidth - borderX));
+      document.documentElement.style.setProperty('--app-main-scrollbar-width', `${sw}px`);
+    };
+    syncScrollbarWidth();
+    const ro = new ResizeObserver(syncScrollbarWidth);
+    ro.observe(main);
+    window.addEventListener('resize', syncScrollbarWidth);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', syncScrollbarWidth);
+    };
+  }, [currentView, activeTabId, settings.interactiveMeshBackground, settings.disableAllAnimations]);
 
   // Global safety keyboard listener for Ctrl/Cmd+Shift+L (Quick Lock), F11 and Escape
   useEffect(() => {
@@ -614,10 +635,10 @@ const AppShell: React.FC<AppShellProps> = ({
               : currentView === 'timeline-preview'
                 ? 'profile-hub-scroll timeline-scroll-surface flex flex-col overflow-y-auto overflow-x-clip touch-scroll timeline-safe-viewport lg:overflow-hidden lg:pb-0'
                 : isTimelineLibraryView
-                  ? 'profile-hub-scroll timeline-scroll-surface flex flex-col overflow-y-auto overflow-x-clip touch-scroll pb-0'
+                  ? 'imagex-main-scroll profile-hub-scroll timeline-scroll-surface flex flex-col overflow-y-auto overflow-x-clip touch-scroll pb-0'
                   : currentView === 'profile-hub'
-                    ? 'profile-hub-scroll overflow-y-auto overflow-x-clip touch-scroll pb-0'
-                    : 'overflow-y-auto touch-scroll pb-6'
+                    ? 'imagex-main-scroll profile-hub-scroll overflow-y-auto overflow-x-clip touch-scroll pb-0'
+                    : 'imagex-main-scroll overflow-y-auto touch-scroll pb-6'
           }`}
         >
           {currentView !== 'profile-hub' && <ErrorBoundary>

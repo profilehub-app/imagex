@@ -72,8 +72,12 @@ html[data-ambient-mesh="on"] .imagex-top-header-inner {
 }
 
 @media (min-width: 768px) {
+  .imagex-main-scroll {
+    scrollbar-gutter: stable;
+  }
+
   .imagex-top-header-outer {
-    padding: 0 8px;
+    padding: 0 calc(8px + var(--app-main-scrollbar-width, 0px)) 0 8px;
     background: transparent;
     border: none;
   }
@@ -96,7 +100,7 @@ html[data-ambient-mesh="on"] .imagex-top-header-inner {
   }
 
   .imagex-top-tabbar-outer {
-    padding: 6px 8px 0;
+    padding: 6px calc(8px + var(--app-main-scrollbar-width, 0px)) 0 8px;
     background: transparent;
     border: none;
   }

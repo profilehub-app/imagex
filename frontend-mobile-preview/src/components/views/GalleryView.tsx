@@ -434,7 +434,7 @@ export const GalleryView: React.FC = () => {
         frosted ? 'bg-transparent' : 'bg-stitch-background'
       }`}
     >
-      <div className="px-3 py-3 pb-20 md:px-5 md:py-3 imagex-desktop-shell-container flex flex-col gap-3 md:gap-2.5 max-w-[1440px] w-full mx-auto min-w-0">
+      <div className="px-3 py-3 pb-20 md:py-3 imagex-desktop-shell-container flex flex-col gap-3 md:gap-2.5 max-w-[1440px] w-full mx-auto min-w-0">
         {/* 3. Page Title & Primary Action Row (Single active tree: Desktop OR Mobile) */}
         {isDesktop ? (
         <div className="flex items-center justify-between gap-3">
