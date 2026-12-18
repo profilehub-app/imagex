@@ -621,7 +621,8 @@ html[data-ambient-mesh="on"] .music-player {
   background: transparent !important;
 }
 
-html[data-ambient-mesh="on"] .music-player > div {
+html[data-ambient-mesh="on"] .music-player > div:not(.music-dock-cq),
+html[data-ambient-mesh="on"] .music-player > .music-dock-cq > .music-dock-bar {
   background-color: var(--fg-chrome-bg) !important;
   background-image: var(--fg-glass-sheen) !important;
   backdrop-filter: var(--fg-blur-strong) !important;
@@ -1176,8 +1177,8 @@ input[type="range"] {
   display: grid;
   grid-template-columns:
     minmax(var(--dock-left-min), 1fr)
-    minmax(var(--dock-center-min), 1.35fr)
-    auto;
+    minmax(var(--dock-center-min), 1.5fr)
+    minmax(0, 1fr);
   align-items: center;
   column-gap: var(--dock-gap-x);
   padding-inline: var(--dock-pad-x);
@@ -1278,6 +1279,16 @@ input[type="range"] {
   box-shadow:
     0 0 0 2px var(--tl-surface-elevated, #111827),
     0 0 0 4px var(--tl-accent, #38bdf8);
+}
+
+/* Narrower than 1220px: switch right column to auto so right controls never overflow into center */
+@container music-dock (max-width: 1219px) {
+  .music-dock-bar {
+    grid-template-columns:
+      minmax(var(--dock-left-min), 1fr)
+      minmax(var(--dock-center-min), 1.35fr)
+      auto;
+  }
 }
 
 /* Tier 3 — Medium: 760px .. 899px (min total: 28 + 24 + 148 + 216 + 297 = 713px <= 760px) */
