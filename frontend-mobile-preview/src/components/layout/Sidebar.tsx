@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { version as appVersion } from '../../../package.json';
 import {
@@ -54,6 +54,27 @@ interface NavSection {
 
 export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseMobile }) => {
   const [collapsed, setCollapsed] = useState(false);
+  const desktopAsideRef = useRef<HTMLElement | null>(null);
+
+  // Publish exact desktop Sidebar width so desktop MusicPlayerBar stays outside the Sidebar
+  // and smoothly adapts whenever the user expands or collapses the menu.
+  useLayoutEffect(() => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    const root = document.documentElement;
+    const syncWidth = () => {
+      const isDesktop = window.innerWidth >= 768;
+      const el = desktopAsideRef.current;
+      const isVisible = isDesktop && Boolean(el && window.getComputedStyle(el).display !== 'none');
+      const targetWidth = isVisible ? (collapsed ? 80 : 256) : 0;
+      root.style.setProperty('--app-sidebar-width', `${targetWidth}px`);
+    };
+    syncWidth();
+    window.addEventListener('resize', syncWidth);
+    return () => {
+      window.removeEventListener('resize', syncWidth);
+      root.style.setProperty('--app-sidebar-width', '0px');
+    };
+  }, [collapsed]);
   const { currentView, navigateToView, albums, videos, trashItems, logs, settings, updateInfo, dismissedUpdateVersion, setUpdateModalOpen } = useAppStore();
   const libraryHistoryCount = useProfileHubLibraryStore((state) => state.history.length);
   const libraryPlaylistsCount = useProfileHubLibraryStore((state) => state.playlists.length);
@@ -285,6 +306,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseM
     <>
       {/* Desktop Sidebar */}
       <aside
+        ref={desktopAsideRef}
         data-timeline-sidebar-rail={currentView === 'timeline-preview' ? '' : undefined}
         className={`hidden md:flex h-[100dvh] flex-col glass-panel border-r border-border transition-all duration-300 relative z-30 ${
           collapsed ? 'w-20' : 'w-64'

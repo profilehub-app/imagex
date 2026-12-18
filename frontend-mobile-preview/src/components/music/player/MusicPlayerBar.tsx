@@ -541,7 +541,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
       ref={dockRef}
       role="region"
       aria-label={pt.playerRegionLabel}
-      className={`music-player ${dockPosition} inset-x-0 z-30 pointer-events-none`}
+      className={`music-player ${dockPosition} left-0 md:left-[var(--app-sidebar-width,0px)] right-0 z-30 pointer-events-none md:transition-[left] md:duration-300`}
       style={{ bottom: dockBottom }}
     >
       {/* Remote Control Banner (U8 Connect) */}
