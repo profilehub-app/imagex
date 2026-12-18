@@ -327,12 +327,12 @@ export const MusicLyricsView: React.FC<MusicLyricsViewProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={lt.immersiveTitle}
-      className="fixed inset-0 z-50 h-[100dvh] bg-gradient-to-b from-slate-900 via-[#0b1324] to-black text-white flex flex-col overflow-hidden"
+      className="fixed inset-0 z-50 bg-gradient-to-b from-slate-900 via-[#0b1324] to-black text-white flex flex-col overflow-hidden"
     >
       {/* Top Bar */}
       <header
-        className="px-5 py-4 flex items-center justify-between gap-4 border-b border-white/10 shrink-0"
-        style={{ paddingTop: 'max(1rem, env(safe-area-inset-top, 0px))' }}
+        className="px-5 pb-3 sm:py-4 flex items-center justify-between gap-4 border-b border-white/10 shrink-0"
+        style={{ paddingTop: 'max(0.75rem, var(--safe-top-compact, env(safe-area-inset-top, 0px)))' }}
       >
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-11 h-11 rounded-xl overflow-hidden bg-slate-800 shrink-0 flex items-center justify-center">

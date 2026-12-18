@@ -103,9 +103,9 @@ export const MusicDriveMode: React.FC = () => {
       role="dialog"
       aria-modal="true"
       aria-label={pt.driveMode}
-      className="music-player fixed inset-0 z-50 h-[100dvh] bg-black text-white flex flex-col justify-between p-6 select-none"
+      className="music-player fixed inset-0 z-50 bg-black text-white flex flex-col justify-between p-6 select-none"
       style={{
-        paddingTop: 'max(1.5rem, env(safe-area-inset-top, 0px))',
+        paddingTop: 'max(1rem, var(--safe-top-compact, env(safe-area-inset-top, 0px)))',
         paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom, 0px))',
       }}
     >

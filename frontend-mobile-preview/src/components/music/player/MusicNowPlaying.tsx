@@ -407,11 +407,11 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
       aria-label={pt.nowPlayingHeading}
       className="music-player fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center sm:p-6"
     >
-      <div className="w-full h-[100dvh] sm:h-[min(740px,90dvh)] sm:max-w-[1040px] sm:rounded-2xl bg-[var(--tl-surface,#0f172a)] border-0 sm:border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] shadow-2xl flex flex-col overflow-hidden">
+      <div className="w-full h-full sm:h-[min(740px,90dvh)] sm:max-w-[1040px] sm:rounded-2xl bg-[var(--tl-surface,#0f172a)] border-0 sm:border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] shadow-2xl flex flex-col overflow-hidden">
         {/* Top Header */}
         <header
-          className="px-4 py-3 flex items-center justify-between gap-3 border-b border-[var(--tl-border,rgba(148,163,184,0.12))] shrink-0"
-          style={{ paddingTop: 'max(0.75rem, env(safe-area-inset-top, 0px))' }}
+          className="px-4 pb-2 sm:py-3 flex items-center justify-between gap-3 border-b border-[var(--tl-border,rgba(148,163,184,0.12))] shrink-0"
+          style={{ paddingTop: 'max(0.875rem, var(--safe-top-compact, env(safe-area-inset-top, 0px)))' }}
         >
           <button
             type="button"
