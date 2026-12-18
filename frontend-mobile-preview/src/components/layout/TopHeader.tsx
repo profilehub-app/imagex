@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Search, Bell, Menu, Command, Bot, Folder, X, Languages, Maximize2, Minimize2 } from 'lucide-react';
+import { Search, Menu, Command, Bot, Folder, X, Languages, Maximize2, Minimize2 } from 'lucide-react';
+import { NotificationBellButton } from '../common/NotificationBellButton';
 import { toggleAppFullscreen, isAppFullscreen, isDesktopApp, getDesktopFullscreen, toggleDesktopFullscreen, desktopFullscreenEvent } from '../../services/desktopService';
 import { useAppStore } from '../../store/useAppStore';
 import { translations } from '../../i18n/translations';
@@ -184,17 +185,15 @@ export const TopHeader: React.FC<TopHeaderProps> = ({ onOpenMobileMenu }) => {
           <span className="hidden md:inline text-xs font-semibold text-slate-200">AI Chat</span>
         </button>
 
-        <button
+        <NotificationBellButton
           onClick={() => setNotificationDrawerOpen(true)}
-          className="p-2 sm:p-2.5 rounded-xl bg-surface-elevated border border-border text-slate-400 hover:text-slate-200 hover:border-slate-700 relative transition-all shrink-0 active:scale-95"
+          unreadCount={unreadCount}
+          className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-surface-elevated border border-border text-slate-400 hover:text-slate-200 hover:border-slate-700 relative transition-all shrink-0 active:scale-95 inline-flex items-center justify-center"
           title={t.notifications}
-          aria-label={t.notifications}
-        >
-          <Bell size={16} />
-          {unreadCount > 0 && (
-            <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>
-          )}
-        </button>
+          ariaLabel={t.notifications}
+          iconSize={16}
+          unreadDotClassName="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-rose-500 animate-pulse"
+        />
       </div>
     </header>
   );

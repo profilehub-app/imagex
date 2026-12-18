@@ -88,6 +88,7 @@ export interface MusicPlayerStore extends MusicPlayerStoreState {
   driveModeOpen: boolean;
   popoutOpen: boolean;
   contextPanelOpen: boolean;
+  minimizedToNotificationCenter: boolean;
 
   playEntries: (
     entries: MusicQueueEntry[],
@@ -139,6 +140,7 @@ export interface MusicPlayerStore extends MusicPlayerStoreState {
   setDriveModeOpen: (open: boolean) => void;
   setPopoutOpen: (open: boolean) => void;
   setContextPanelOpen: (open: boolean) => void;
+  setMinimizedToNotificationCenter: (minimized: boolean) => void;
   setConnectState: (mode: MusicConnectMode, deviceId?: string | null, deviceName?: string | null) => void;
   setActiveJamId: (jamId: string | null) => void;
 
@@ -159,6 +161,7 @@ const INITIAL_STATE: MusicPlayerStoreState & {
   driveModeOpen: boolean;
   popoutOpen: boolean;
   contextPanelOpen: boolean;
+  minimizedToNotificationCenter: boolean;
 } = {
   generation: 0,
   status: 'idle',
@@ -202,6 +205,7 @@ const INITIAL_STATE: MusicPlayerStoreState & {
   driveModeOpen: false,
   popoutOpen: false,
   contextPanelOpen: false,
+  minimizedToNotificationCenter: false,
 };
 
 export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
@@ -238,6 +242,7 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
       resumePositionSec: 0,
       durationSec: current.duration_ms ? current.duration_ms / 1000 : null,
       contextPanelOpen: shouldOpenContext ? true : prev.contextPanelOpen,
+      minimizedToNotificationCenter: false,
       connectMode: 'local',
       remoteDeviceId: null,
       remoteDeviceName: null,
@@ -735,10 +740,15 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
     });
   },
 
-  setNowPlayingOpen: (open) => set({ nowPlayingOpen: open }),
+  setNowPlayingOpen: (open) =>
+    set((s) => ({
+      nowPlayingOpen: open,
+      minimizedToNotificationCenter: open ? false : s.minimizedToNotificationCenter,
+    })),
   setDriveModeOpen: (open) => set({ driveModeOpen: open }),
   setPopoutOpen: (open) => set({ popoutOpen: open }),
   setContextPanelOpen: (open) => set({ contextPanelOpen: open }),
+  setMinimizedToNotificationCenter: (minimized) => set({ minimizedToNotificationCenter: minimized }),
   setConnectState: (connectMode, remoteDeviceId = null, remoteDeviceName = null) =>
     set({ connectMode, remoteDeviceId, remoteDeviceName }),
   setActiveJamId: (activeJamId) => set({ activeJamId }),

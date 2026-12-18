@@ -6,7 +6,6 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Bell,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -23,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { SafeModeToggleButton } from '../../common/SafeModeToggleButton';
+import { NotificationBellButton } from '../../common/NotificationBellButton';
 import type { MusicRouteState } from '../../../types/musicHub';
 import { useAppStore } from '../../../store/useAppStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
@@ -205,18 +205,14 @@ export const MusicTopBar: React.FC<MusicTopBarProps> = ({
         {!isOfflineShell && <SafeModeToggleButton variant="header" className="h-10 justify-center leading-tight" />}
 
         {!isOfflineShell && (
-          <button
-            type="button"
+          <NotificationBellButton
             onClick={() => setNotificationDrawerOpen(true)}
-            aria-label={t.topBar.notifications}
+            unreadCount={unreadCount}
+            ariaLabel={t.topBar.notifications}
             title={t.topBar.notifications}
             className="relative w-10 h-10 rounded-full inline-flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors"
-          >
-            <Bell size={17} />
-            {unreadCount > 0 && (
-              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--tl-accent,#38bdf8)]" />
-            )}
-          </button>
+            iconSize={17}
+          />
         )}
 
 

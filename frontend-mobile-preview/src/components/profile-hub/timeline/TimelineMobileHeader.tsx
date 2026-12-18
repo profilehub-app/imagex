@@ -1,10 +1,10 @@
 import React from 'react';
-import { Bell } from 'lucide-react';
 import { useAppStore } from '../../../store/useAppStore';
 import { updateNeedsAttention } from '../../../services/updateAlerts';
 import { translations } from '../../../i18n/translations';
 import { ImagexAppMark } from './ImagexAppMark';
 import { SafeModeToggleButton } from '../../common/SafeModeToggleButton';
+import { NotificationBellButton } from '../../common/NotificationBellButton';
 
 export interface TimelineMobileHeaderProps {
   onOpenMobileMenu?: () => void;
@@ -65,18 +65,15 @@ export const TimelineMobileHeader: React.FC<TimelineMobileHeaderProps> = ({
         <div className="flex items-center gap-1.5 shrink-0">
           <SafeModeToggleButton variant="mobile" className="!w-9 !h-9 !min-w-0 !min-h-0 shrink-0" />
 
-          <button
-            type="button"
+          <NotificationBellButton
             onClick={() => setNotificationDrawerOpen(true)}
+            unreadCount={unreadCount}
             className="tl-pressable w-9 h-9 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] flex items-center justify-center shrink-0 text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)] transition-colors relative"
             title={isEn ? 'Notifications' : 'Notificações'}
-            aria-label={isEn ? `Notifications (${unreadCount} unread)` : `Notificações (${unreadCount} não lidas)`}
-          >
-            <Bell className="w-4 h-4" />
-            {unreadCount > 0 && (
-              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--tl-accent)] ring-2 ring-[var(--tl-surface)]" />
-            )}
-          </button>
+            ariaLabel={isEn ? `Notifications (${unreadCount} unread)` : `Notificações (${unreadCount} não lidas)`}
+            iconSize={16}
+            unreadDotClassName="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--tl-accent)] ring-2 ring-[var(--tl-surface)]"
+          />
         </div>
       </div>
     </header>

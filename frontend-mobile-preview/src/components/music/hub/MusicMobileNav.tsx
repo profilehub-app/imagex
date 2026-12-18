@@ -10,7 +10,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  Bell,
   Clock,
   Compass,
   EyeOff,
@@ -26,6 +25,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { SafeModeToggleButton } from '../../common/SafeModeToggleButton';
+import { NotificationBellButton } from '../../common/NotificationBellButton';
 import { ImagexAppMark } from '../../profile-hub/timeline/ImagexAppMark';
 import type { MusicRouteState, MusicScreenId } from '../../../types/musicHub';
 import { useAppStore } from '../../../store/useAppStore';
@@ -184,17 +184,14 @@ export const MusicMobileHeader: React.FC<MusicMobileNavProps> = ({
           <SafeModeToggleButton variant="mobile" className="!w-9 !h-9 !min-w-0 !min-h-0 shrink-0" />
         )}
         {!isOfflineShell && (
-          <button
-            type="button"
+          <NotificationBellButton
             onClick={() => setNotificationDrawerOpen(true)}
-            aria-label={t.topBar.notifications}
+            unreadCount={unreadCount}
+            ariaLabel={t.topBar.notifications}
+            title={t.topBar.notifications}
             className="relative w-9 h-9 rounded-full flex items-center justify-center shrink-0 text-[var(--tl-text-secondary,#94a3b8)]"
-          >
-            <Bell size={18} />
-            {unreadCount > 0 && (
-              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--tl-accent,#38bdf8)]" />
-            )}
-          </button>
+            iconSize={18}
+          />
         )}
         <button
           type="button"

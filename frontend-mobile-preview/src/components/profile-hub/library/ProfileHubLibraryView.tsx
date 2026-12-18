@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
-  Bell,
   Bookmark,
   Check,
   Clock,
@@ -23,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { Language } from '../../../types';
+import { NotificationBellButton } from '../../common/NotificationBellButton';
 import { useAppStore } from '../../../store/useAppStore';
 import {
   CreatorWatchReturnTarget,
@@ -425,18 +425,15 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
 
         <div className="flex items-center gap-1.5 shrink-0">
           <SafeModeToggleButton variant="mobile" className="!w-9 !h-9 !min-w-0 !min-h-0 shrink-0" />
-          <button
-            type="button"
+          <NotificationBellButton
             onClick={() => setNotificationDrawerOpen(true)}
+            unreadCount={unreadCount}
             className="w-9 h-9 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border-strong)] flex items-center justify-center text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] transition-colors relative shrink-0"
             title={isEn ? 'Notifications' : 'Notificações'}
-            aria-label={isEn ? `Notifications (${unreadCount} unread)` : `Notificações (${unreadCount} não lidas)`}
-          >
-            <Bell className="w-4 h-4" />
-            {unreadCount > 0 && (
-              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--tl-accent)] ring-2 ring-[var(--tl-surface)]" />
-            )}
-          </button>
+            ariaLabel={isEn ? `Notifications (${unreadCount} unread)` : `Notificações (${unreadCount} não lidas)`}
+            iconSize={16}
+            unreadDotClassName="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--tl-accent)] ring-2 ring-[var(--tl-surface)]"
+          />
         </div>
       </header>
 

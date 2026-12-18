@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo } from 'react';
 import { X, CheckCheck, Bell, AlertTriangle, Info, CheckCircle2, AlertCircle, FolderOpen, ExternalLink } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { useMusicPlayerStore } from '../../store/useMusicPlayerStore';
 import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../store/useContentSafetyStore';
+import { NotificationMusicCard } from '../music/player/NotificationMusicCard';
 import { useProfileHubStore } from '../../store/useProfileHubStore';
 import { isNotificationVisibleInSafeMode } from '../../services/safeModeRuntime';
 import { validatePublicHttpsUrl } from '../../services/communityConfig';
@@ -62,6 +64,12 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
   const speedClass = getSpeedClass(settings.animationSpeed || 'normal');
 
   const effectiveMusicLocked = musicSafeModeLocked ?? safeModeEnabled;
+  const minimizedMusic = useMusicPlayerStore((s) => s.minimizedToNotificationCenter);
+  const currentMusicEntry = useMusicPlayerStore((s) => s.currentEntry);
+  const musicConnectMode = useMusicPlayerStore((s) => s.connectMode);
+  const showMusicCard = Boolean(
+    minimizedMusic && !effectiveMusicLocked && (currentMusicEntry || musicConnectMode === 'remote_controlling'),
+  );
 
   const visibleNotifications = useMemo(() => {
     if (!safeModeEnabled) return notifications;
@@ -115,10 +123,13 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-3">
+          {showMusicCard && <NotificationMusicCard isEn={isEn} onCloseDrawer={onClose} />}
           {visibleNotifications.length === 0 ? (
-            <div className="text-center py-12 text-slate-500 text-xs">
-              {t.noNotifications}
-            </div>
+            !showMusicCard && (
+              <div className="text-center py-12 text-slate-500 text-xs">
+                {t.noNotifications}
+              </div>
+            )
           ) : (
             visibleNotifications.map(notif => {
               const categoryLabel = getCategoryLabel(notif.category, t as Record<string, string>, isEn);

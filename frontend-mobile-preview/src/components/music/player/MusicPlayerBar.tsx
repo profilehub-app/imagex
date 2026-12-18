@@ -93,6 +93,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   const muted = useMusicPlayerStore((s) => s.muted);
   const durationSec = useMusicPlayerStore((s) => s.durationSec);
   const contextPanelOpen = useMusicPlayerStore((s) => s.contextPanelOpen);
+  const minimizedToNotificationCenter = useMusicPlayerStore((s) => s.minimizedToNotificationCenter);
   const connectMode = useMusicPlayerStore((s) => s.connectMode);
   const remoteDeviceId = useMusicPlayerStore((s) => s.remoteDeviceId);
   const remoteDeviceName = useMusicPlayerStore((s) => s.remoteDeviceName);
@@ -104,6 +105,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   const requestSeek = useMusicPlayerStore((s) => s.requestSeek);
   const setNowPlayingOpen = useMusicPlayerStore((s) => s.setNowPlayingOpen);
   const setContextPanelOpen = useMusicPlayerStore((s) => s.setContextPanelOpen);
+  const setMinimizedToNotificationCenter = useMusicPlayerStore((s) => s.setMinimizedToNotificationCenter);
   const setPopoutOpen = useMusicPlayerStore((s) => s.setPopoutOpen);
   const setDriveModeOpen = useMusicPlayerStore((s) => s.setDriveModeOpen);
   const setStalledSince = useMusicPlayerStore((s) => s.setStalledSince);
@@ -216,6 +218,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
 
   const hasActivePlayer = Boolean(
     (currentEntry || isRemote) &&
+      !minimizedToNotificationCenter &&
       !safeModeEnabled &&
       (localOnly || currentView !== 'shorts'),
   );
@@ -488,7 +491,15 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
     setShowMoreMenu(false);
     setShowTelemetry(false);
     if (isRemote) {
+      if (controlledDevice?.is_playing) {
+        setMinimizedToNotificationCenter(true);
+        return;
+      }
       setConnectState('local', null, null);
+      return;
+    }
+    if (status === 'playing' || status === 'buffering' || status === 'resolving') {
+      setMinimizedToNotificationCenter(true);
       return;
     }
     musicConnectClient.clearAwaitingGesture();

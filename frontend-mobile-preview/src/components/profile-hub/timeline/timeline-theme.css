@@ -4599,6 +4599,131 @@ html[data-keyboard-open='true'] .tl-mobile-bottom-nav {
   display: none;
 }
 
+/* ============================================================================
+ * Notification Bell Live-Playback Indicator (Theme-Aware Neon Ring + 3-Bar EQ)
+ * + Notification Center Now Playing Card Waveform
+ * ============================================================================ */
+@keyframes notifBellNeonBreath {
+  0%, 100% {
+    border-color: color-mix(in srgb, var(--tl-accent, #38bdf8) 58%, transparent);
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--tl-accent, #38bdf8) 30%, transparent),
+      0 0 10px -1px color-mix(in srgb, var(--tl-accent, #38bdf8) 44%, transparent);
+  }
+  50% {
+    border-color: color-mix(in srgb, var(--tl-accent, #38bdf8) 95%, transparent);
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--tl-accent, #38bdf8) 48%, transparent),
+      0 0 16px 1px color-mix(in srgb, var(--tl-accent, #38bdf8) 68%, transparent);
+  }
+}
+
+@keyframes notifEqBarPulse {
+  0%, 100% {
+    transform: scaleY(0.32);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.notif-bell-playing-ring {
+  border-width: 1.5px !important;
+  border-style: solid !important;
+  border-color: color-mix(in srgb, var(--tl-accent, #38bdf8) 72%, transparent) !important;
+  color: var(--tl-accent-text-strong, var(--tl-accent, #38bdf8)) !important;
+  animation: notifBellNeonBreath 2.6s ease-in-out infinite;
+}
+
+.notif-bell-minimized-ring {
+  border-width: 1.5px !important;
+  border-style: solid !important;
+  border-color: color-mix(in srgb, var(--tl-accent, #38bdf8) 48%, transparent) !important;
+  box-shadow: 0 0 8px -2px color-mix(in srgb, var(--tl-accent, #38bdf8) 32%, transparent);
+}
+
+.notif-eq-badge {
+  position: absolute;
+  bottom: -2px;
+  right: -2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 9999px;
+  background: var(--tl-surface, #0b0f19);
+  border: 1px solid color-mix(in srgb, var(--tl-accent, #38bdf8) 60%, transparent);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--tl-accent, #38bdf8) 38%, transparent);
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 1.5px;
+  padding: 3px 2px;
+  pointer-events: none;
+}
+
+.notif-eq-bar {
+  width: 2px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--tl-accent, #38bdf8);
+  transform-origin: bottom center;
+  animation: notifEqBarPulse 0.85s ease-in-out infinite;
+}
+
+.notif-eq-bar:nth-child(2) {
+  animation-duration: 0.68s;
+  animation-delay: -0.22s;
+}
+
+.notif-eq-bar:nth-child(3) {
+  animation-duration: 0.94s;
+  animation-delay: -0.45s;
+}
+
+.notif-eq-badge[data-paused='true'] .notif-eq-bar,
+.notif-card-waveform[data-paused='true'] .notif-card-wave-bar {
+  animation: none;
+  transform: scaleY(0.35);
+  opacity: 0.65;
+}
+
+.notif-card-waveform {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2.5px;
+  height: 20px;
+  padding: 0 2px;
+}
+
+.notif-card-wave-bar {
+  width: 2.5px;
+  height: 16px;
+  border-radius: 9999px;
+  background: var(--tl-accent, #38bdf8);
+  transform-origin: center;
+  animation: notifEqBarPulse 0.92s ease-in-out infinite;
+}
+
+.notif-card-wave-bar:nth-child(1) { height: 9px; animation-duration: 0.88s; animation-delay: -0.1s; }
+.notif-card-wave-bar:nth-child(2) { height: 15px; animation-duration: 0.72s; animation-delay: -0.35s; }
+.notif-card-wave-bar:nth-child(3) { height: 18px; animation-duration: 0.64s; animation-delay: -0.18s; }
+.notif-card-wave-bar:nth-child(4) { height: 13px; animation-duration: 0.82s; animation-delay: -0.48s; }
+.notif-card-wave-bar:nth-child(5) { height: 8px; animation-duration: 0.96s; animation-delay: -0.26s; }
+
+@media (prefers-reduced-motion: reduce) {
+  .notif-bell-playing-ring,
+  .notif-eq-bar,
+  .notif-card-wave-bar {
+    animation: none !important;
+  }
+}
+
+[data-disable-animations='true'] .notif-bell-playing-ring,
+[data-disable-animations='true'] .notif-eq-bar,
+[data-disable-animations='true'] .notif-card-wave-bar {
+  animation: none !important;
+}
+
 @media (max-width: 900px) {
   .tl-hub-body {
     flex-direction: column;
