@@ -783,8 +783,8 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
         }}
       />
 
-      {/* Context Chips Strip */}
-      <div className="relative z-10 flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+      {/* Context Chips Strip — !mt-0 removes phantom space-y-6 margin from aria-hidden glow div above; 12px canvas + 4px pt = 16px symmetric with Quick Access below */}
+      <div className="relative z-10 !mt-0 pt-1 flex items-center gap-2 overflow-x-auto no-scrollbar">
         {(
           [
             ['all', dt.chipAll],
@@ -923,7 +923,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
       )}
 
       {/* Quick Access Shortcuts Grid 4x2 / 2x4 / 1x6 */}
-      <div className="relative z-10">
+      <div className="relative z-10 !mt-4">
         <MusicQuickAccessGrid
           shortcuts={composed.shortcuts}
           playLabel={dt.menu.playNow}

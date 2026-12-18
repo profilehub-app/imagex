@@ -681,7 +681,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
         {!isRemote && (
           <div
             className="sm:hidden border-t border-[var(--tl-border,rgba(148,163,184,0.14))] bg-[var(--tl-surface-elevated,#151e30)] grid grid-cols-3 shrink-0"
-            style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
+            style={{ paddingBottom: 'max(6px, calc(env(safe-area-inset-bottom, 0px) - 10px))' }}
           >
             {(
               [
@@ -697,7 +697,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
                   setActiveTab(tabId);
                   setMobileState2(true);
                 }}
-                className={`h-12 text-[11px] font-bold uppercase tracking-wider border-t-2 transition-colors ${
+                className={`h-11 text-[11px] font-bold uppercase tracking-wider border-t-2 transition-colors ${
                   mobileState2 && activeTab === tabId
                     ? 'border-[var(--tl-accent,#38bdf8)] text-[var(--music-accent-strong)]'
                     : 'border-transparent text-[var(--tl-text-secondary,#94a3b8)]'
