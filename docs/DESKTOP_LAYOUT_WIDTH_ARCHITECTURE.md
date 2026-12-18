@@ -8,11 +8,12 @@ Ele foi escrito para que qualquer desenvolvedor ou IA consiga alterar a largura 
 
 ## 1. Fonte Única de Verdade (CSS Custom Properties)
 
-Toda a geometria horizontal do ImageX Desktop é governada por **4 variáveis CSS globais** em `:root`:
+Toda a geometria horizontal do ImageX Desktop é governada por **5 variáveis CSS globais** em `:root`:
 
 | Variável CSS | Valor Padrão | Onde é Definida / Publicada | Papel na Arquitetura |
 | :--- | :--- | :--- | :--- |
 | `--app-desktop-shell-max-width` | `1810px` | `frontend-mobile-preview/src/components/profile-hub/timeline/timeline-theme.css` (`:root`) | **Token mestre** de largura máxima da régua vertical em todas as páginas (`TopHeader`, `TopTabBar`, `MusicTopBar`, `TimelineTopBar`, `MusicPlayerBar`, conteúdo de todas as views). |
+| `--app-desktop-shell-gutter` | `16px` | `frontend-mobile-preview/src/components/profile-hub/timeline/timeline-theme.css` (`:root`) | **Respiro lateral mínimo** (em cada lado) entre a borda da janela/sidebar e o conteúdo em telas menores que `1810px + 2×gutter` (notebooks e janelas divididas). Aplicado uniformemente em `TopHeader`, `TopTabBar`, `MusicHub`, `Timeline`, `Explorar`, `MusicPlayerBar` e `.imagex-desktop-shell-container`. |
 | `--app-desktop-content-max-width` | `1440px` | `frontend-mobile-preview/src/components/profile-hub/timeline/timeline-theme.css` (`:root`) | Referência de leitura/conteúdo interno (usada como base histórica para a proporção `312px` rail + `8px` gap + `1490px` viewport = `1810px` no Music Hub). |
 | `--app-sidebar-width` | `256px` / `80px` / `0px` | Publicada dinamicamente em `document.documentElement` por `frontend-mobile-preview/src/components/layout/Sidebar.tsx` | Largura real da barra lateral principal (expandida, recolhida ou oculta no mobile `< 768px`). Impede sobreposição do `MusicPlayerBar`. |
 | `--app-main-scrollbar-width` | `0px` / `6px` / `10px` | Publicada ao vivo por `frontend-mobile-preview/src/App.tsx` via callback ref (`setMainRef`) + `ResizeObserver` + `MutationObserver` | Largura exata da barra de rolagem vertical do `<main>` (`offsetWidth - clientWidth - borderX`). Vale `0px` no Music Hub, Timeline, Shorts e macOS/iOS; `6px` (tema sólido) ou `10px` (*Ambient Mesh*) no Windows/Linux. |

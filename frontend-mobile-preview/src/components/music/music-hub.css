@@ -386,7 +386,7 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
 /* >= 960px: Desktop 2-Panel Shell (Library Rail + Rounded Canvas) */
 @container music-shell (min-width: 960px) {
   .music-hub-desktop-topbar {
-    padding: 0 8px;
+    padding: 0 var(--app-desktop-shell-gutter, 16px);
     border-bottom: none;
   }
 
@@ -406,9 +406,9 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
 
   .music-hub-body {
     gap: 8px;
-    padding: 8px;
+    padding: 8px var(--app-desktop-shell-gutter, 16px);
     width: 100%;
-    max-width: calc(var(--app-desktop-shell-max-width, 1810px) + 16px);
+    max-width: min(100%, calc(var(--app-desktop-shell-max-width, 1810px) + var(--app-desktop-shell-gutter, 16px) * 2));
     margin: 0 auto;
     justify-content: center;
     justify-content: safe center;

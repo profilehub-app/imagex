@@ -70,7 +70,7 @@
 }
 @media (hover: none) { .pd-quick-favorite-remove { opacity: 1; } }
 .pd-page { background: var(--pd-bg); min-height: 100%; padding: 20px 28px 100px; }
-@media (min-width: 768px) { .pd-page { padding-left: 8px; padding-right: 8px; } }
+@media (min-width: 768px) { .pd-page { padding-left: var(--app-desktop-shell-gutter, 16px); padding-right: var(--app-desktop-shell-gutter, 16px); } }
 .pd-page.profile-hub-surface { container: profile-catalog / inline-size; flex: 1; min-width: 0; }
 .profile-hub-surface .pd-top-actions > .pd-button { font-size: 12px; line-height: 1.3; }
 .profile-hub-surface .pd-entry { margin-bottom: 14px; }
