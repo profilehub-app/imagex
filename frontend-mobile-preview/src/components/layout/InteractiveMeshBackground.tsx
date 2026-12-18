@@ -656,17 +656,24 @@ export const InteractiveMeshBackground: React.FC<InteractiveMeshBackgroundProps>
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
-    const resize = () => {
-      if (!canvas) return;
-      const dpr = Math.min(window.devicePixelRatio || 1, isCoarse ? 1.0 : 1.25);
+    const targetDpr = () => {
+      if (style === 'mesh-v1') return 1.0;
+      return Math.min(window.devicePixelRatio || 1, isCoarse ? 1.0 : 1.25);
+    };
+
+    const syncCanvasSize = (): boolean => {
+      if (!canvas) return false;
+      const dpr = targetDpr();
       const w = Math.max(1, Math.floor(window.innerWidth * dpr));
       const h = Math.max(1, Math.floor(window.innerHeight * dpr));
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
+        return true;
       }
+      return false;
     };
-    resize();
+    syncCanvasSize();
 
     const blit = (target: FBO | null, prog: ShaderProgram) => {
       if (!gl) return;
@@ -701,9 +708,10 @@ export const InteractiveMeshBackground: React.FC<InteractiveMeshBackgroundProps>
       let rafId = 0;
       let isHidden = document.hidden;
       const startTime = performance.now();
+      let resizeTimer = 0;
 
-      const stepMesh = (now: number) => {
-        if (isHidden || !gl) return;
+      const renderMeshFrame = (now: number) => {
+        if (!gl || gl.isContextLost()) return;
         const elapsed = (now - startTime) * 0.001;
         const pal = paletteRef.current;
 
@@ -720,10 +728,24 @@ export const InteractiveMeshBackground: React.FC<InteractiveMeshBackgroundProps>
         gl.uniform3fv(sys1Prog.uniforms.uC3, pal.colors[3]);
         gl.uniform3fv(sys1Prog.uniforms.uC4, pal.colors[4]);
         blit(null, sys1Prog);
+      };
 
+      const stepMesh = (now: number) => {
+        if (isHidden || !gl) return;
+        renderMeshFrame(now);
         if (!prefersReducedMotion) {
           rafId = window.requestAnimationFrame(stepMesh);
         }
+      };
+
+      const handleMeshResize = () => {
+        if (resizeTimer) window.clearTimeout(resizeTimer);
+        resizeTimer = window.setTimeout(() => {
+          resizeTimer = 0;
+          if (syncCanvasSize()) {
+            renderMeshFrame(performance.now());
+          }
+        }, 100);
       };
 
       const handleVisibility = () => {
@@ -741,14 +763,15 @@ export const InteractiveMeshBackground: React.FC<InteractiveMeshBackgroundProps>
         setFallbackMode(true);
       };
 
-      window.addEventListener('resize', resize, { passive: true });
+      window.addEventListener('resize', handleMeshResize, { passive: true });
       document.addEventListener('visibilitychange', handleVisibility);
       canvas.addEventListener('webglcontextlost', handleContextLost, false);
       rafId = window.requestAnimationFrame(stepMesh);
 
       return () => {
         window.cancelAnimationFrame(rafId);
-        window.removeEventListener('resize', resize);
+        if (resizeTimer) window.clearTimeout(resizeTimer);
+        window.removeEventListener('resize', handleMeshResize);
         document.removeEventListener('visibilitychange', handleVisibility);
         canvas.removeEventListener('webglcontextlost', handleContextLost);
         if (gl) {
@@ -1106,6 +1129,18 @@ export const InteractiveMeshBackground: React.FC<InteractiveMeshBackgroundProps>
       }
 
       // 7. Display composite
+      renderDisplayPass();
+
+      if (!prefersReducedMotion) {
+        rafId = window.requestAnimationFrame(step);
+      }
+    };
+
+    const renderDisplayPass = () => {
+      if (!gl || gl.isContextLost()) return;
+      const pal = paletteRef.current;
+      const bright = brightnessRef.current;
+      const mStr = mouseStrengthRef.current;
       const aspect = Math.max(canvas.width, 1) / Math.max(canvas.height, 1);
       gl.useProgram(displayProg!.program);
       gl.uniform1i(displayProg!.uniforms.uDye, bindTex(0, dye.read.texture));
@@ -1122,10 +1157,17 @@ export const InteractiveMeshBackground: React.FC<InteractiveMeshBackgroundProps>
         gl.uniform1f(displayProg!.uniforms.aspectRatio, aspect);
       }
       blit(null, displayProg!);
+    };
 
-      if (!prefersReducedMotion) {
-        rafId = window.requestAnimationFrame(step);
-      }
+    let fluidResizeTimer = 0;
+    const handleFluidResize = () => {
+      if (fluidResizeTimer) window.clearTimeout(fluidResizeTimer);
+      fluidResizeTimer = window.setTimeout(() => {
+        fluidResizeTimer = 0;
+        if (syncCanvasSize()) {
+          renderDisplayPass();
+        }
+      }, 100);
     };
 
     const handleVisibility = () => {
@@ -1145,7 +1187,7 @@ export const InteractiveMeshBackground: React.FC<InteractiveMeshBackgroundProps>
       setFallbackMode(true);
     };
 
-    window.addEventListener('resize', resize, { passive: true });
+    window.addEventListener('resize', handleFluidResize, { passive: true });
     window.addEventListener('pointermove', handlePointerMove, { passive: true });
     window.addEventListener('pointerup', handlePointerLeave, { passive: true });
     window.addEventListener('pointercancel', handlePointerLeave, { passive: true });
@@ -1157,7 +1199,8 @@ export const InteractiveMeshBackground: React.FC<InteractiveMeshBackgroundProps>
 
     return () => {
       window.cancelAnimationFrame(rafId);
-      window.removeEventListener('resize', resize);
+      if (fluidResizeTimer) window.clearTimeout(fluidResizeTimer);
+      window.removeEventListener('resize', handleFluidResize);
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerLeave);
       window.removeEventListener('pointercancel', handlePointerLeave);

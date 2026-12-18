@@ -61,17 +61,27 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseM
   useLayoutEffect(() => {
     if (typeof document === 'undefined' || typeof window === 'undefined') return;
     const root = document.documentElement;
+    const mql = window.matchMedia('(min-width: 768px)');
+    let lastWidth = '';
     const syncWidth = () => {
-      const isDesktop = window.innerWidth >= 768;
-      const el = desktopAsideRef.current;
-      const isVisible = isDesktop && Boolean(el && window.getComputedStyle(el).display !== 'none');
-      const targetWidth = isVisible ? (collapsed ? 80 : 256) : 0;
-      root.style.setProperty('--app-sidebar-width', `${targetWidth}px`);
+      const targetWidth = mql.matches ? (collapsed ? '80px' : '256px') : '0px';
+      if (targetWidth !== lastWidth) {
+        lastWidth = targetWidth;
+        root.style.setProperty('--app-sidebar-width', targetWidth);
+      }
     };
     syncWidth();
-    window.addEventListener('resize', syncWidth);
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', syncWidth);
+    } else {
+      mql.addListener(syncWidth);
+    }
     return () => {
-      window.removeEventListener('resize', syncWidth);
+      if (typeof mql.removeEventListener === 'function') {
+        mql.removeEventListener('change', syncWidth);
+      } else {
+        mql.removeListener(syncWidth);
+      }
       root.style.setProperty('--app-sidebar-width', '0px');
     };
   }, [collapsed]);
@@ -308,7 +318,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseM
       <aside
         ref={desktopAsideRef}
         data-timeline-sidebar-rail={currentView === 'timeline-preview' ? '' : undefined}
-        className={`hidden md:flex h-[100dvh] flex-col glass-panel border-r border-border transition-all duration-300 relative z-30 ${
+        className={`hidden md:flex h-[100dvh] flex-col glass-panel border-r border-border transition-[width] duration-300 relative z-30 ${
           collapsed ? 'w-20' : 'w-64'
         }`}
       >

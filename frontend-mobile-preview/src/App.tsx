@@ -207,23 +207,27 @@ const AppShell: React.FC<AppShellProps> = ({
   useLayoutEffect(() => {
     if (!mainEl || typeof window === 'undefined') return;
     let rafId = 0;
+    let lastSw = -1;
     const syncScrollbarWidth = () => {
+      rafId = 0;
       const style = window.getComputedStyle(mainEl);
       const borderX = (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.borderRightWidth) || 0);
       const sw = Math.max(0, Math.round(mainEl.offsetWidth - mainEl.clientWidth - borderX));
-      document.documentElement.style.setProperty('--app-main-scrollbar-width', `${sw}px`);
+      if (sw !== lastSw) {
+        lastSw = sw;
+        document.documentElement.style.setProperty('--app-main-scrollbar-width', `${sw}px`);
+      }
     };
     const scheduleSync = () => {
-      syncScrollbarWidth();
-      if (rafId) window.cancelAnimationFrame(rafId);
+      if (rafId !== 0) return;
       rafId = window.requestAnimationFrame(syncScrollbarWidth);
     };
-    scheduleSync();
+    syncScrollbarWidth();
     const ro = new ResizeObserver(scheduleSync);
     ro.observe(mainEl);
     const mo = new MutationObserver(scheduleSync);
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-ambient-mesh', 'class'] });
-    window.addEventListener('resize', scheduleSync);
+    window.addEventListener('resize', scheduleSync, { passive: true });
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
       ro.disconnect();
@@ -458,22 +462,40 @@ const AppShell: React.FC<AppShellProps> = ({
     };
   }, []);
 
-  // Apply Theme class to document element & sync browser chrome theme-color
+  // Apply Theme class to document element & sync browser chrome + native desktop host background
   useEffect(() => {
     const root = document.documentElement;
     root.classList.remove('theme-dark-slate', 'theme-deep-oled', 'theme-clean-light', 'theme-cyber-studio', 'theme-hub-violet');
     root.classList.add(`theme-${settings.theme}`);
+    const themeColors: Record<string, string> = {
+      'clean-light': '#f8fafc',
+      'deep-oled': '#000000',
+      'cyber-studio': '#080614',
+      'hub-violet': '#0c0a13',
+      'dark-slate': '#0b0f19',
+    };
+    const resolvedBg = themeColors[settings.theme] || '#0b0f19';
     const themeColorMeta = document.querySelector('meta[name="theme-color"]');
     if (themeColorMeta) {
-      const themeColors: Record<string, string> = {
-        'clean-light': '#f8fafc',
-        'deep-oled': '#000000',
-        'cyber-studio': '#080614',
-        'hub-violet': '#0c0a13',
-        'dark-slate': '#090b11',
-      };
-      themeColorMeta.setAttribute('content', themeColors[settings.theme] || '#090b11');
+      themeColorMeta.setAttribute('content', resolvedBg);
     }
+    const syncNativeBg = () => {
+      const api = (window as unknown as {
+        pywebview?: { api?: { set_window_background?: (hex: string) => unknown } };
+      }).pywebview?.api;
+      if (api?.set_window_background) {
+        try {
+          Promise.resolve(api.set_window_background(resolvedBg)).catch(() => {});
+        } catch {
+          // ignore outside desktop WebView2 host
+        }
+      }
+    };
+    syncNativeBg();
+    window.addEventListener('pywebviewready', syncNativeBg, { once: true });
+    return () => {
+      window.removeEventListener('pywebviewready', syncNativeBg);
+    };
   }, [settings.theme]);
 
   const ambientMeshEnabled = settings.interactiveMeshBackground === true && !settings.disableAllAnimations;

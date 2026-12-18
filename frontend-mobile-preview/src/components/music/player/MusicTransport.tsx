@@ -104,7 +104,7 @@ export const MusicTransport: React.FC<MusicTransportProps> = ({
   return (
     <div className="w-full space-y-1.5">
       {/* Control Row */}
-      <div className={`flex items-center justify-center ${compact ? 'gap-2' : 'gap-3'}`}>
+      <div className={`music-transport-row flex items-center justify-center ${compact ? 'gap-2' : 'gap-3'}`}>
         {!isSpoken && (
           <span className="music-slot-wrap">
             <button
@@ -113,7 +113,7 @@ export const MusicTransport: React.FC<MusicTransportProps> = ({
               aria-pressed={shuffle}
               aria-label={labels.shuffle}
               title={labels.shuffle}
-              className={`relative w-10 h-10 rounded-full music-tier1 border border-transparent inline-flex items-center justify-center transition-colors ${
+              className={`music-transport-btn relative w-10 h-10 rounded-full music-tier1 border border-transparent inline-flex items-center justify-center transition-colors ${
                 shuffle
                   ? 'text-[var(--music-accent-strong)]'
                   : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
@@ -136,7 +136,7 @@ export const MusicTransport: React.FC<MusicTransportProps> = ({
               type="button"
               onClick={() => onSkipOffset(-15)}
               aria-label={labels.rewind15 || '-15s'}
-              className="w-11 h-11 rounded-full music-tier1 border border-transparent inline-flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
+              className="music-transport-btn w-11 h-11 rounded-full music-tier1 border border-transparent inline-flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
             >
               <RotateCcw size={18} />
             </button>
@@ -146,7 +146,7 @@ export const MusicTransport: React.FC<MusicTransportProps> = ({
               onClick={onPrevious}
               aria-label={labels.previous}
               title={labels.previous}
-              className="w-10 h-10 rounded-full music-tier1 border border-transparent inline-flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
+              className="music-transport-btn w-10 h-10 rounded-full music-tier1 border border-transparent inline-flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
             >
               <SkipBack size={18} />
             </button>
@@ -157,7 +157,7 @@ export const MusicTransport: React.FC<MusicTransportProps> = ({
           <MusicPlayButton
             onClick={onTogglePlay}
             aria-label={isPlaying || isBusy ? labels.pause : labels.play}
-            className={largePlayButton ? 'w-16 h-16' : isSpoken ? 'w-11 h-11' : 'w-10 h-10'}
+            className={largePlayButton ? 'w-16 h-16' : isSpoken ? 'music-transport-btn w-11 h-11' : 'music-transport-btn w-10 h-10'}
             iconSize={largePlayButton ? 28 : 18}
             aria-pressed={isPlaying || isBusy}
             busy={isBusy}
@@ -170,7 +170,7 @@ export const MusicTransport: React.FC<MusicTransportProps> = ({
               type="button"
               onClick={() => onSkipOffset(30)}
               aria-label={labels.forward30 || '+30s'}
-              className="w-11 h-11 rounded-full music-tier1 border border-transparent inline-flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
+              className="music-transport-btn w-11 h-11 rounded-full music-tier1 border border-transparent inline-flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
             >
               <RotateCw size={18} />
             </button>
@@ -180,7 +180,7 @@ export const MusicTransport: React.FC<MusicTransportProps> = ({
               onClick={onNext}
               aria-label={labels.next}
               title={labels.next}
-              className="w-10 h-10 rounded-full music-tier1 border border-transparent inline-flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
+              className="music-transport-btn w-10 h-10 rounded-full music-tier1 border border-transparent inline-flex items-center justify-center text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
             >
               <SkipForward size={18} />
             </button>
@@ -195,7 +195,7 @@ export const MusicTransport: React.FC<MusicTransportProps> = ({
               aria-pressed={repeat !== 'off'}
               aria-label={`${labels.repeat} (${repeat})`}
               title={`${labels.repeat} (${repeat})`}
-              className={`relative w-10 h-10 rounded-full music-tier1 border border-transparent inline-flex items-center justify-center transition-colors ${
+              className={`music-transport-btn relative w-10 h-10 rounded-full music-tier1 border border-transparent inline-flex items-center justify-center transition-colors ${
                 repeat !== 'off'
                   ? 'text-[var(--music-accent-strong)]'
                   : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'

@@ -168,9 +168,19 @@ export const MiniTaskDock: React.FC = () => {
       };
     }
 
-    const updateHeight = () => {
+    let rafId = 0;
+    let lastHeight = -1;
+    const emitHeight = (value: number) => {
+      if (value !== lastHeight) {
+        lastHeight = value;
+        notifyDockHeight(value);
+      }
+    };
+
+    const measureHeight = () => {
+      rafId = 0;
       const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
-      let targetEl: HTMLElement | null = null;
+      let targetEl: HTMLDivElement | null = null;
       if (isDockMinimized) {
         targetEl = isMobile ? mobilePillRef.current : desktopPillRef.current;
       } else {
@@ -181,26 +191,33 @@ export const MiniTaskDock: React.FC = () => {
         const rect = targetEl.getBoundingClientRect();
         if (rect && rect.height > 0) {
           const heightFromBottom = Math.ceil(window.innerHeight - rect.top + 8);
-          notifyDockHeight(Math.max(0, heightFromBottom));
+          emitHeight(Math.max(0, heightFromBottom));
           return;
         }
       }
 
       if (isDockMinimized) {
-        notifyDockHeight(isMobile ? 64 : 52);
+        emitHeight(isMobile ? 64 : 52);
       } else {
-        notifyDockHeight(180);
+        emitHeight(180);
       }
     };
 
-    updateHeight();
+    const scheduleUpdate = () => {
+      if (typeof window === 'undefined') {
+        measureHeight();
+        return;
+      }
+      if (rafId !== 0) return;
+      rafId = window.requestAnimationFrame(measureHeight);
+    };
+
+    measureHeight();
 
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
       try {
-        ro = new ResizeObserver(() => {
-          updateHeight();
-        });
+        ro = new ResizeObserver(scheduleUpdate);
         if (mobilePillRef.current) ro.observe(mobilePillRef.current);
         if (desktopPillRef.current) ro.observe(desktopPillRef.current);
         if (expandedDockRef.current) ro.observe(expandedDockRef.current);
@@ -210,13 +227,16 @@ export const MiniTaskDock: React.FC = () => {
     }
 
     if (typeof window !== 'undefined') {
-      window.addEventListener('resize', updateHeight);
+      window.addEventListener('resize', scheduleUpdate, { passive: true });
     }
 
     return () => {
+      if (rafId && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(rafId);
+      }
       if (ro) ro.disconnect();
       if (typeof window !== 'undefined') {
-        window.removeEventListener('resize', updateHeight);
+        window.removeEventListener('resize', scheduleUpdate);
       }
       notifyDockHeight(0);
     };

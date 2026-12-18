@@ -18,6 +18,7 @@ import {
   AlertTriangle,
   Car,
   ChevronUp,
+  Heart,
   Info,
   Laptop2,
   ListMusic,
@@ -265,28 +266,40 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   // Publish --music-dock-height ONLY when an active player (local or remote_controlling) is shown.
   // Passive remote playback invitations never reserve --music-dock-height so Timeline bottom nav stays anchored.
   useEffect(() => {
-    if (typeof document === 'undefined') return;
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
     const root = document.documentElement;
+    const mql = window.matchMedia('(max-width: 639px)');
+    let lastHeight = '';
+    let offsetApplied = false;
     const syncDockHeight = () => {
-      if (hasActivePlayer) {
-        const isMobile = typeof window !== 'undefined' && window.innerWidth < 640;
-        root.style.setProperty(
-          '--music-dock-height',
-          localOnly ? 'calc(128px + env(safe-area-inset-bottom, 0px))' : isMobile ? '72px' : '92px',
-        );
-      } else {
-        root.style.setProperty('--music-dock-height', '0px');
+      const nextHeight = hasActivePlayer
+        ? (localOnly ? 'calc(128px + env(safe-area-inset-bottom, 0px))' : mql.matches ? '72px' : '92px')
+        : '0px';
+      if (nextHeight !== lastHeight) {
+        lastHeight = nextHeight;
+        root.style.setProperty('--music-dock-height', nextHeight);
       }
-      root.style.setProperty(
-        '--music-bottom-offset',
-        'calc(var(--music-nav-height, 0px) + var(--music-dock-height, 0px) + var(--music-passive-banner-height, 0px) + var(--music-visual-footer-inset, 0px))',
-      );
+      if (!offsetApplied) {
+        offsetApplied = true;
+        root.style.setProperty(
+          '--music-bottom-offset',
+          'calc(var(--music-nav-height, 0px) + var(--music-dock-height, 0px) + var(--music-passive-banner-height, 0px) + var(--music-visual-footer-inset, 0px))',
+        );
+      }
     };
     syncDockHeight();
-    window.addEventListener('resize', syncDockHeight);
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', syncDockHeight);
+    } else {
+      mql.addListener(syncDockHeight);
+    }
     window.addEventListener('orientationchange', syncDockHeight);
     return () => {
-      window.removeEventListener('resize', syncDockHeight);
+      if (typeof mql.removeEventListener === 'function') {
+        mql.removeEventListener('change', syncDockHeight);
+      } else {
+        mql.removeListener(syncDockHeight);
+      }
       window.removeEventListener('orientationchange', syncDockHeight);
       root.style.setProperty('--music-dock-height', '0px');
     };
@@ -771,321 +784,399 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
         </div>
       </div>
 
-      {/* DESKTOP FLOATING DOCK (>= 640px, 78px, balanced 3-zone Spotify layout + Dismiss ×, capped to global shell width) */}
-      <div
-        data-music-wave-host="player-desktop"
-        className="relative pointer-events-auto hidden sm:grid grid-cols-[minmax(0,1fr)_minmax(250px,1.5fr)_minmax(0,1fr)] items-center gap-4 h-[78px] w-[calc(100%-1rem)] md:w-[calc(100%-var(--app-desktop-shell-gutter,16px)*2)] max-w-[var(--app-desktop-shell-max-width,1810px)] mx-auto mb-2 px-4 rounded-2xl bg-[var(--tl-surface-elevated,#111827)]/95 backdrop-blur-2xl border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] shadow-[0_14px_38px_rgba(0,0,0,0.55)]"
-      >
-        {/* Left: Cover + Title/Artist + adjacent Like heart */}
-        <div className="relative z-10 flex items-center gap-3 min-w-0">
-          <button
-            type="button"
-            onClick={() => setNowPlayingOpen(true)}
-            className="w-[52px] h-[52px] rounded-xl overflow-hidden shrink-0 border border-[var(--tl-border,rgba(148,163,184,0.16))] bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center relative group transition-transform duration-200 hover:scale-[1.03]"
-            aria-label={pt.expandNowPlaying}
-          >
-            {isRemote && coverCandidates.length === 0 ? (
-              renderRemoteDeviceGlyph(controlledDevice?.kind, 22)
-            ) : (
-              <MusicCoverMosaic
-                covers={coverCandidates}
-                alt={displayTitle}
-                roundedClass="rounded-xl"
-              />
-            )}
-            <span className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
-              <ChevronUp size={18} />
-            </span>
-          </button>
-
-          <div className="min-w-0 max-w-[210px] lg:max-w-[250px]">
-            <button
-              type="button"
-              onClick={handleOpenOrigin}
-              className="block text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] hover:underline truncate max-w-full text-left"
-            >
-              {displayTitle}
-            </button>
-            <div className="flex items-center gap-1.5 text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate mt-0.5">
-              <span className="truncate">{displayArtist}</span>
-              <span className="inline-flex items-center gap-1 shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium bg-[var(--tl-surface-hover,rgba(148,163,184,0.16))] text-[var(--tl-text-primary,#f1f5f9)]">
-                {isRemote ? (
-                  <>
-                    <Laptop2 size={10} className="text-[var(--music-accent-strong)]" />
-                    Connect
-                  </>
-                ) : playbackSource === 'offline_blob' ? (
-                  <>
-                    <WifiOff size={10} className="text-emerald-400" />
-                    {t.offlineBadge}
-                  </>
-                ) : (
-                  <>
-                    <Radio size={10} className="text-sky-400" />
-                    Stream
-                  </>
-                )}
-              </span>
-            </div>
-          </div>
-
-          {!isRemote && !isSpoken && (
-            <span className="music-slot-wrap">
-              <MusicLikeButton
-                onClick={handleToggleLike}
-                aria-pressed={isLiked}
-                aria-label={isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}
-                iconSize={17}
-                className="w-10 h-10"
-                shellClassName={isLiked ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)]'}
-              />
-            </span>
-          )}
-        </div>
-
-        {/* Center: Transport + Magnetic Scrubber */}
-        <div className="relative z-10 w-full max-w-[540px] mx-auto">
-          <MusicTransport
-            status={effectiveStatus}
-            isSpoken={isSpoken}
-            currentTimeSec={effectiveTimeSec}
-            durationSec={effectiveDurationSec}
-            shuffle={effectiveShuffle}
-            repeat={effectiveRepeat}
-            labels={{
-              play: pt.play,
-              pause: pt.pause,
-              previous: pt.previous,
-              next: pt.next,
-              shuffle: pt.shuffle,
-              repeat: pt.repeat,
-              mute: pt.mute,
-              unmute: pt.unmute,
-              toggleRemaining: pt.toggleRemaining,
-              rewind15: t.podcasts.rewind15,
-              forward30: t.podcasts.forward30,
-            }}
-            onTogglePlay={() => musicTransport.togglePlay()}
-            onPrevious={() => musicTransport.previous(currentTimeSec)}
-            onNext={() => musicTransport.next()}
-            onSeek={(sec) => musicTransport.seek(sec)}
-            onSkipOffset={(delta) => musicTransport.seekDelta(delta)}
-            onToggleShuffle={() => musicTransport.toggleShuffle()}
-            onCycleRepeat={() => musicTransport.cycleRepeat()}
-          />
-        </div>
-
-        {/* Right: Decluttered primary controls + More popover + Expand + Close × */}
-        <div className="relative z-10 flex items-center justify-end gap-1">
-          {!isRemote && !isSpoken && (
-            <span className="music-slot-wrap hidden md:inline-flex">
-              <button
-                type="button"
-                onClick={() =>
-                  window.dispatchEvent(
-                    new CustomEvent('imagex:music-open-lyrics', { detail: { immersive: true } }),
-                  )
-                }
-                aria-label={pt.tabLyrics}
-                title={pt.tabLyrics}
-                className="music-tier1 border border-transparent flex w-8 h-8 rounded-full items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors"
-              >
-                <Mic2 size={15} />
-              </button>
-            </span>
-          )}
-
-          <span className="music-slot-wrap">
+      {/* DESKTOP FLOATING DOCK (>= 640px, 78px, container-query responsive 3-zone layout with 0px overlap) */}
+      <div className="music-dock-cq hidden sm:block w-[calc(100%-1rem)] md:w-[calc(100%-var(--app-desktop-shell-gutter,16px)*2)] max-w-[var(--app-desktop-shell-max-width,1810px)] mx-auto mb-2">
+        <div
+          data-music-wave-host="player-desktop"
+          className="music-dock-bar relative pointer-events-auto rounded-2xl bg-[var(--tl-surface-elevated,#111827)]/95 backdrop-blur-2xl border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] shadow-[0_14px_38px_rgba(0,0,0,0.55)]"
+        >
+          {/* Left: Cover + Title/Artist + adjacent Like heart */}
+          <div className="music-dock-left relative z-10">
             <button
               type="button"
               onClick={() => setNowPlayingOpen(true)}
-              aria-label={pt.tabQueue}
-              title={pt.tabQueue}
-              className="music-tier1 border border-transparent w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors"
+              className="music-dock-art rounded-xl overflow-hidden border border-[var(--tl-border,rgba(148,163,184,0.16))] bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center relative group transition-transform duration-200 hover:scale-[1.03]"
+              aria-label={pt.expandNowPlaying}
             >
-              <ListMusic size={16} />
+              {isRemote && coverCandidates.length === 0 ? (
+                renderRemoteDeviceGlyph(controlledDevice?.kind, 22)
+              ) : (
+                <MusicCoverMosaic
+                  covers={coverCandidates}
+                  alt={displayTitle}
+                  roundedClass="rounded-xl"
+                />
+              )}
+              <span className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+                <ChevronUp size={18} />
+              </span>
             </button>
-          </span>
 
-          <span className="music-slot-wrap hidden lg:inline-flex">
-            <button
-              type="button"
-              onClick={() => window.dispatchEvent(new CustomEvent('imagex:music-toggle-devices'))}
-              aria-label={t.connect.title}
-              title={t.connect.title}
-              className={`music-tier1 border border-transparent flex w-8 h-8 rounded-full items-center justify-center transition-colors ${
-                connectMode === 'remote_controlling'
-                  ? 'text-[var(--music-accent-strong)] bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
-                  : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]'
-              }`}
-            >
-              <Laptop2 size={16} />
-            </button>
-          </span>
-
-          <div className="hidden md:flex items-center gap-1 px-1">
-            <span className="music-slot-wrap">
+            <div className="music-dock-meta max-w-[210px] lg:max-w-[250px]">
               <button
                 type="button"
-                onClick={() => musicTransport.toggleMute()}
-                aria-label={effectiveMuted ? pt.unmute : pt.mute}
-                className="music-tier1 border border-transparent w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors"
+                onClick={handleOpenOrigin}
+                className="block text-sm font-bold text-[var(--tl-text-primary,#f1f5f9)] hover:underline truncate max-w-full text-left"
               >
-                {effectiveMuted || effectiveVolume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
+                {displayTitle}
               </button>
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.02}
-              value={effectiveMuted ? 0 : effectiveVolume}
-              onChange={(e) => musicTransport.setVolume(Number(e.target.value))}
-              aria-label="Volume"
-              className="w-20 accent-[var(--tl-accent,#38bdf8)] cursor-pointer"
+              <div className="flex items-center gap-1.5 text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate mt-0.5">
+                <span className="truncate">{displayArtist}</span>
+                <span className="music-dock-badge inline-flex items-center gap-1 shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium bg-[var(--tl-surface-hover,rgba(148,163,184,0.16))] text-[var(--tl-text-primary,#f1f5f9)]">
+                  {isRemote ? (
+                    <>
+                      <Laptop2 size={10} className="text-[var(--music-accent-strong)]" />
+                      Connect
+                    </>
+                  ) : playbackSource === 'offline_blob' ? (
+                    <>
+                      <WifiOff size={10} className="text-emerald-400" />
+                      {t.offlineBadge}
+                    </>
+                  ) : (
+                    <>
+                      <Radio size={10} className="text-sky-400" />
+                      Stream
+                    </>
+                  )}
+                </span>
+              </div>
+            </div>
+
+            {!isRemote && !isSpoken && (
+              <span className="music-slot-wrap music-dock-like">
+                <MusicLikeButton
+                  onClick={handleToggleLike}
+                  aria-pressed={isLiked}
+                  aria-label={isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}
+                  iconSize={17}
+                  className="w-full h-full"
+                  shellClassName={isLiked ? 'text-rose-400' : 'text-[var(--tl-text-secondary,#94a3b8)]'}
+                />
+              </span>
+            )}
+          </div>
+
+          {/* Center: Transport + Magnetic Scrubber */}
+          <div className="music-dock-center relative z-10">
+            <MusicTransport
+              status={effectiveStatus}
+              isSpoken={isSpoken}
+              currentTimeSec={effectiveTimeSec}
+              durationSec={effectiveDurationSec}
+              shuffle={effectiveShuffle}
+              repeat={effectiveRepeat}
+              labels={{
+                play: pt.play,
+                pause: pt.pause,
+                previous: pt.previous,
+                next: pt.next,
+                shuffle: pt.shuffle,
+                repeat: pt.repeat,
+                mute: pt.mute,
+                unmute: pt.unmute,
+                toggleRemaining: pt.toggleRemaining,
+                rewind15: t.podcasts.rewind15,
+                forward30: t.podcasts.forward30,
+              }}
+              onTogglePlay={() => musicTransport.togglePlay()}
+              onPrevious={() => musicTransport.previous(currentTimeSec)}
+              onNext={() => musicTransport.next()}
+              onSeek={(sec) => musicTransport.seek(sec)}
+              onSkipOffset={(delta) => musicTransport.seekDelta(delta)}
+              onToggleShuffle={() => musicTransport.toggleShuffle()}
+              onCycleRepeat={() => musicTransport.cycleRepeat()}
             />
           </div>
 
-          {/* Compact More Controls Popover (Context, EQ, Sleep Timer, PiP, Telemetry) */}
-          <div ref={moreMenuRef} className="relative">
-            <span className="music-slot-wrap">
+          {/* Right: Container-query responsive primary controls + More popover + Expand + Close × */}
+          <div className="music-dock-right relative z-10">
+            {!isRemote && !isSpoken && (
+              <span className="music-slot-wrap dock-ctl-lyrics inline-flex">
+                <button
+                  type="button"
+                  onClick={() =>
+                    window.dispatchEvent(
+                      new CustomEvent('imagex:music-open-lyrics', { detail: { immersive: true } }),
+                    )
+                  }
+                  aria-label={pt.tabLyrics}
+                  title={pt.tabLyrics}
+                  className="music-tier1 border border-transparent flex w-8 h-8 rounded-full items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors"
+                >
+                  <Mic2 size={15} />
+                </button>
+              </span>
+            )}
+
+            <span className="music-slot-wrap dock-ctl-queue inline-flex">
               <button
                 type="button"
-                onClick={() => setShowMoreMenu((v) => !v)}
-                aria-expanded={showMoreMenu}
-                aria-label={t.moreOptions}
-                title={t.moreOptions}
-                className={`music-tier1 border border-transparent w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
-                  showMoreMenu || contextPanelOpen || (!isRemote && sleepTimerMode !== 'off')
+                onClick={() => setNowPlayingOpen(true)}
+                aria-label={pt.tabQueue}
+                title={pt.tabQueue}
+                className="music-tier1 border border-transparent w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors"
+              >
+                <ListMusic size={16} />
+              </button>
+            </span>
+
+            <span className="music-slot-wrap dock-ctl-devices inline-flex">
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('imagex:music-toggle-devices'))}
+                aria-label={t.connect.title}
+                title={t.connect.title}
+                className={`music-tier1 border border-transparent flex w-8 h-8 rounded-full items-center justify-center transition-colors ${
+                  connectMode === 'remote_controlling'
                     ? 'text-[var(--music-accent-strong)] bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
                     : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]'
                 }`}
               >
-                <MoreHorizontal size={16} />
+                <Laptop2 size={16} />
               </button>
             </span>
 
-            {showMoreMenu && (
-              <div className="absolute right-0 bottom-11 w-52 rounded-xl bg-[var(--tl-surface-elevated,#151e30)] border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] shadow-2xl p-1.5 z-50 text-xs">
-                {currentView === 'music-lab' && !isRemote && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setContextPanelOpen(!contextPanelOpen);
-                      setShowMoreMenu(false);
-                    }}
-                    className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
-                  >
-                    <Info size={14} className={contextPanelOpen ? 'text-[var(--music-accent-strong)]' : ''} />
-                    <span>{pt.toggleContextPanel}</span>
-                  </button>
-                )}
-                {!isRemote && !isSpoken && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      window.dispatchEvent(new CustomEvent('imagex:music-open-eq'));
-                      setShowMoreMenu(false);
-                    }}
-                    className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
-                  >
-                    <SlidersHorizontal size={14} />
-                    <span>{t.equalizer.title}</span>
-                  </button>
-                )}
-                {!isRemote && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSleepMenuOpen(true);
-                      setShowMoreMenu(false);
-                    }}
-                    className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
-                  >
-                    <Timer size={14} className={sleepTimerMode !== 'off' ? 'text-[var(--music-accent-strong)]' : ''} />
-                    <span>{pt.sleepTimer}</span>
-                  </button>
-                )}
+            <div className="dock-vol-group">
+              <span className="music-slot-wrap">
                 <button
                   type="button"
-                  onClick={() => {
-                    window.dispatchEvent(new CustomEvent('imagex:music-toggle-devices'));
-                    setShowMoreMenu(false);
-                  }}
-                  className={`${isRemote ? '' : 'lg:hidden '}w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]`}
+                  onClick={() => musicTransport.toggleMute()}
+                  aria-label={effectiveMuted ? pt.unmute : pt.mute}
+                  className="music-tier1 border border-transparent w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors"
                 >
-                  <Laptop2 size={14} />
-                  <span>{t.connect.title}</span>
+                  {effectiveMuted || effectiveVolume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
                 </button>
-                {!isRemote && supportsDocPip && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPopoutOpen(true);
-                      setShowMoreMenu(false);
-                    }}
-                    className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
-                  >
-                    <PictureInPicture2 size={14} />
-                    <span>{pt.popoutMiniPlayer}</span>
-                  </button>
-                )}
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.02}
+                value={effectiveMuted ? 0 : effectiveVolume}
+                onChange={(e) => musicTransport.setVolume(Number(e.target.value))}
+                aria-label="Volume"
+                className="dock-vol-slider accent-[var(--tl-accent,#38bdf8)] cursor-pointer"
+              />
+            </div>
+
+            {/* Compact More Controls Popover (auto-surfaces any container-hidden controls + Context, EQ, Sleep Timer, PiP, Telemetry) */}
+            <div ref={moreMenuRef} className="relative">
+              <span className="music-slot-wrap">
                 <button
                   type="button"
-                  onClick={() => {
-                    setDriveModeOpen(true);
-                    setShowMoreMenu(false);
-                  }}
-                  className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                  onClick={() => setShowMoreMenu((v) => !v)}
+                  aria-expanded={showMoreMenu}
+                  aria-label={t.moreOptions}
+                  title={t.moreOptions}
+                  className={`music-tier1 border border-transparent w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
+                    showMoreMenu || contextPanelOpen || (!isRemote && sleepTimerMode !== 'off')
+                      ? 'text-[var(--music-accent-strong)] bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
+                      : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]'
+                  }`}
                 >
-                  <Car size={14} />
-                  <span>{pt.driveMode}</span>
+                  <MoreHorizontal size={16} />
                 </button>
-                {!isRemote && activeTelemetry && (
+              </span>
+
+              {showMoreMenu && (
+                <div className="absolute right-0 bottom-11 w-56 rounded-xl bg-[var(--tl-surface-elevated,#151e30)] border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] shadow-2xl p-1.5 z-50 text-xs">
+                  {/* Container-query overflow volume slider when dock is compact */}
+                  <div className="dock-more-item-volume items-center gap-2 px-2.5 py-2 border-b border-[var(--tl-border,rgba(148,163,184,0.16))] mb-1">
+                    <button
+                      type="button"
+                      onClick={() => musicTransport.toggleMute()}
+                      aria-label={effectiveMuted ? pt.unmute : pt.mute}
+                      className="shrink-0 w-7 h-7 rounded-full inline-flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                    >
+                      {effectiveMuted || effectiveVolume === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                    </button>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      value={effectiveMuted ? 0 : effectiveVolume}
+                      onChange={(e) => musicTransport.setVolume(Number(e.target.value))}
+                      aria-label="Volume"
+                      className="w-full accent-[var(--tl-accent,#38bdf8)] cursor-pointer"
+                    />
+                  </div>
+
+                  {!isRemote && !isSpoken && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleToggleLike();
+                        setShowMoreMenu(false);
+                      }}
+                      className="dock-more-item-like w-full px-2.5 py-2 rounded-lg items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                    >
+                      <Heart size={14} className={isLiked ? 'text-rose-400 fill-rose-400' : ''} />
+                      <span>{isLiked ? t.discovery.menu.unlike : t.discovery.menu.like}</span>
+                    </button>
+                  )}
+
+                  {!isRemote && !isSpoken && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        window.dispatchEvent(
+                          new CustomEvent('imagex:music-open-lyrics', { detail: { immersive: true } }),
+                        );
+                        setShowMoreMenu(false);
+                      }}
+                      className="dock-more-item-lyrics w-full px-2.5 py-2 rounded-lg items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                    >
+                      <Mic2 size={14} />
+                      <span>{pt.tabLyrics}</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => {
-                      setShowTelemetry((v) => !v);
+                      setNowPlayingOpen(true);
+                      setShowMoreMenu(false);
+                    }}
+                    className="dock-more-item-queue w-full px-2.5 py-2 rounded-lg items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                  >
+                    <ListMusic size={14} />
+                    <span>{pt.tabQueue}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNowPlayingOpen(true);
+                      setShowMoreMenu(false);
+                    }}
+                    className="dock-more-item-expand w-full px-2.5 py-2 rounded-lg items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                  >
+                    <Maximize2 size={14} />
+                    <span>{pt.expandNowPlaying}</span>
+                  </button>
+
+                  {currentView === 'music-lab' && !isRemote && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContextPanelOpen(!contextPanelOpen);
+                        setShowMoreMenu(false);
+                      }}
+                      className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                    >
+                      <Info size={14} className={contextPanelOpen ? 'text-[var(--music-accent-strong)]' : ''} />
+                      <span>{pt.toggleContextPanel}</span>
+                    </button>
+                  )}
+                  {!isRemote && !isSpoken && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        window.dispatchEvent(new CustomEvent('imagex:music-open-eq'));
+                        setShowMoreMenu(false);
+                      }}
+                      className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                    >
+                      <SlidersHorizontal size={14} />
+                      <span>{t.equalizer.title}</span>
+                    </button>
+                  )}
+                  {!isRemote && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSleepMenuOpen(true);
+                        setShowMoreMenu(false);
+                      }}
+                      className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                    >
+                      <Timer size={14} className={sleepTimerMode !== 'off' ? 'text-[var(--music-accent-strong)]' : ''} />
+                      <span>{pt.sleepTimer}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      window.dispatchEvent(new CustomEvent('imagex:music-toggle-devices'));
+                      setShowMoreMenu(false);
+                    }}
+                    className="dock-more-item-devices w-full px-2.5 py-2 rounded-lg items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                  >
+                    <Laptop2 size={14} />
+                    <span>{t.connect.title}</span>
+                  </button>
+                  {!isRemote && supportsDocPip && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPopoutOpen(true);
+                        setShowMoreMenu(false);
+                      }}
+                      className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                    >
+                      <PictureInPicture2 size={14} />
+                      <span>{pt.popoutMiniPlayer}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDriveModeOpen(true);
                       setShowMoreMenu(false);
                     }}
                     className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
                   >
-                    <Info size={14} />
-                    <span>
-                      {t.discovery.menu.creditsTelemetry}
-                      {activeTelemetry.saved_file?.is_lossless ? ' (Lossless)' : ''}
-                    </span>
+                    <Car size={14} />
+                    <span>{pt.driveMode}</span>
                   </button>
-                )}
-              </div>
-            )}
+                  {!isRemote && activeTelemetry && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowTelemetry((v) => !v);
+                        setShowMoreMenu(false);
+                      }}
+                      className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                    >
+                      <Info size={14} />
+                      <span>
+                        {t.discovery.menu.creditsTelemetry}
+                        {activeTelemetry.saved_file?.is_lossless ? ' (Lossless)' : ''}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <span className="music-slot-wrap dock-ctl-expand inline-flex">
+              <button
+                type="button"
+                onClick={() => setNowPlayingOpen(true)}
+                aria-label={pt.expandNowPlaying}
+                title={pt.expandNowPlaying}
+                className="music-tier1 border border-transparent w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors"
+              >
+                <Maximize2 size={15} />
+              </button>
+            </span>
+
+            <span className="dock-ctl-divider" aria-hidden="true" />
+
+            <span className="music-slot-wrap">
+              <button
+                type="button"
+                onClick={handleCloseOrDisconnect}
+                aria-label={isRemote ? disconnectLabel : labT.closePlayer}
+                title={isRemote ? disconnectLabel : labT.closePlayer}
+                className="music-tier1 border border-transparent w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+              >
+                <X size={16} />
+              </button>
+            </span>
           </div>
-
-          <span className="music-slot-wrap">
-            <button
-              type="button"
-              onClick={() => setNowPlayingOpen(true)}
-              aria-label={pt.expandNowPlaying}
-              title={pt.expandNowPlaying}
-              className="music-tier1 border border-transparent w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors"
-            >
-              <Maximize2 size={15} />
-            </button>
-          </span>
-
-          <span className="w-px h-5 bg-[var(--tl-border,rgba(148,163,184,0.22))] mx-0.5" aria-hidden="true" />
-
-          <span className="music-slot-wrap">
-            <button
-              type="button"
-              onClick={handleCloseOrDisconnect}
-              aria-label={isRemote ? disconnectLabel : labT.closePlayer}
-              title={isRemote ? disconnectLabel : labT.closePlayer}
-              className="music-tier1 border border-transparent w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
-            >
-              <X size={16} />
-            </button>
-          </span>
         </div>
       </div>
 

@@ -483,6 +483,56 @@ def main():
                 def is_fullscreen(self) -> bool:
                     return self._is_fullscreen
 
+                def set_window_background(self, hex_color: str) -> bool:
+                    if not isinstance(hex_color, str) or sys.platform != "win32":
+                        return False
+                    cleaned = hex_color.strip()
+                    if len(cleaned) != 7 or not cleaned.startswith("#"):
+                        return False
+                    try:
+                        r = int(cleaned[1:3], 16)
+                        g = int(cleaned[3:5], 16)
+                        b = int(cleaned[5:7], 16)
+                    except ValueError:
+                        return False
+                    try:
+                        if not (hasattr(webview, "windows") and webview.windows):
+                            return False
+                        native_form = getattr(webview.windows[0], "native", None)
+                        if native_form is None or getattr(native_form, "IsDisposed", False):
+                            return False
+                        from System import Action
+                        from System.Drawing import Color
+
+                        target_color = Color.FromArgb(255, r, g, b)
+
+                        def _apply_bg():
+                            if getattr(native_form, "IsDisposed", False):
+                                return
+                            native_form.BackColor = target_color
+                            wv = getattr(native_form, "webview", None)
+                            if wv is None:
+                                try:
+                                    for ctrl in native_form.Controls:
+                                        if hasattr(ctrl, "DefaultBackgroundColor"):
+                                            wv = ctrl
+                                            break
+                                except Exception:
+                                    wv = None
+                            if wv is not None:
+                                try:
+                                    wv.DefaultBackgroundColor = target_color
+                                except Exception:
+                                    pass
+
+                        if getattr(native_form, "InvokeRequired", False):
+                            native_form.BeginInvoke(Action(_apply_bg))
+                        else:
+                            _apply_bg()
+                        return True
+                    except Exception:
+                        return False
+
                 def hide_overlay(self, reason: str = "close") -> bool:
                     return get_desktop_overlay_service().hide_overlay(restore_focus=(reason != "blur"))
 
@@ -498,7 +548,7 @@ def main():
                 width=1280,
                 height=800,
                 resizable=True,
-                background_color='#000000',
+                background_color='#0b0f19',
                 js_api=desktop_api,
                 hidden=background,
             )
@@ -976,8 +1026,56 @@ def main():
                     profile = get_app_base_dir() / "data" / "desktop-webview2"
                     profile.mkdir(parents=True, exist_ok=True)
                     options.update(gui="edgechromium", private_mode=False, storage_path=str(profile))
+                def _apply_main_window_resize_guard() -> None:
+                    if sys.platform != "win32":
+                        return
+                    try:
+                        import ctypes
+                        from ctypes import wintypes
+
+                        user32 = ctypes.WinDLL("user32", use_last_error=True)
+                        user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+                        user32.GetWindowLongW.restype = wintypes.LONG
+                        user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
+                        user32.SetWindowLongW.restype = wintypes.LONG
+                        user32.SetWindowPos.argtypes = [
+                            wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                            ctypes.c_int, ctypes.c_int, wintypes.UINT,
+                        ]
+                        user32.SetWindowPos.restype = wintypes.BOOL
+
+                        def _apply_ws_clipchildren() -> None:
+                            hwnd = desktop_api._get_hwnd()
+                            if not hwnd:
+                                return
+                            GWL_STYLE = -16
+                            WS_CLIPCHILDREN = 0x02000000
+                            SWP_NOSIZE = 0x0001
+                            SWP_NOMOVE = 0x0002
+                            SWP_NOZORDER = 0x0004
+                            SWP_NOACTIVATE = 0x0010
+                            SWP_FRAMECHANGED = 0x0020
+                            style = user32.GetWindowLongW(hwnd, GWL_STYLE)
+                            if not (style & WS_CLIPCHILDREN):
+                                user32.SetWindowLongW(hwnd, GWL_STYLE, style | WS_CLIPCHILDREN)
+                                user32.SetWindowPos(
+                                    hwnd, 0, 0, 0, 0, 0,
+                                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                                )
+
+                        native_form = getattr(win, "native", None)
+                        if native_form is not None and not getattr(native_form, "IsDisposed", False):
+                            if getattr(native_form, "InvokeRequired", False):
+                                from System import Action
+                                native_form.BeginInvoke(Action(_apply_ws_clipchildren))
+                                return
+                        _apply_ws_clipchildren()
+                    except Exception:
+                        pass
+
                 def _on_webview_started() -> None:
                     _mark_gui_ready()
+                    _apply_main_window_resize_guard()
                     _ensure_overlay_hidden_if_closed()
 
                 webview.start(func=_on_webview_started, **options)

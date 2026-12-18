@@ -1150,6 +1150,260 @@ input[type="range"] {
   accent-color: var(--accent-color, #3b82f6);
 }
 
+/* ============================================================================
+ * GPU Optimization (Zero Visual Degradation):
+ * Removes redundant nested backdrop-filter passes on Tier 3/4 controls that
+ * already sit inside an active frosted-glass surface (.glass-panel / elevated).
+ * Preserves 100% of --fg-well-bg, --fg-pill-bg, sheen, 3D rim & shadows, and
+ * keeps full backdrop-filter intact on all cards, chrome, headers & sidebars.
+ * ============================================================================ */
+html[data-ambient-mesh="on"] :is(.glass-panel, .glass-panel-elevated) :where(
+  button,
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+  select,
+  textarea
+):not(.glass-panel):not(.glass-panel-elevated):not([data-glass-independent="true"]) {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* ============================================================================
+ * MusicPlayerBar — Responsive Container Queries (Zero-Overlap Dynamic Dock)
+ * Adapts smoothly to the real available width of the player card regardless
+ * of Sidebar state (256px / 80px / 0px) or window size, with 0px overlap.
+ * ============================================================================ */
+.music-dock-cq {
+  container-type: inline-size;
+  container-name: music-dock;
+  min-width: 0;
+}
+
+.music-dock-bar {
+  --dock-pad-x: 16px;
+  --dock-gap-x: 16px;
+  --dock-left-min: 168px;
+  --dock-center-min: 248px;
+  --dock-right-gap: 4px;
+  --dock-vol-width: 80px;
+  --dock-art-size: 52px;
+  --dock-like-size: 40px;
+  --dock-transport-gap: 12px;
+  --dock-transport-btn: 40px;
+
+  display: grid;
+  grid-template-columns:
+    minmax(var(--dock-left-min), 1fr)
+    minmax(var(--dock-center-min), 1.35fr)
+    auto;
+  align-items: center;
+  column-gap: var(--dock-gap-x);
+  padding-inline: var(--dock-pad-x);
+  height: 78px;
+  min-width: 0;
+}
+
+.music-dock-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.music-dock-art {
+  width: var(--dock-art-size);
+  height: var(--dock-art-size);
+  flex-shrink: 0;
+}
+
+.music-dock-meta {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  padding: 2px 0;
+}
+
+.music-dock-like {
+  width: var(--dock-like-size);
+  height: var(--dock-like-size);
+  flex-shrink: 0;
+}
+
+.music-dock-center {
+  min-width: 0;
+  width: 100%;
+  max-width: 540px;
+  margin-inline: auto;
+}
+
+.music-dock-center .music-transport-row {
+  gap: var(--dock-transport-gap);
+}
+
+.music-dock-center .music-transport-btn {
+  width: var(--dock-transport-btn);
+  height: var(--dock-transport-btn);
+  flex-shrink: 0;
+}
+
+.music-dock-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--dock-right-gap);
+  flex-shrink: 0;
+}
+
+.dock-vol-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline: 4px;
+  flex-shrink: 0;
+}
+
+.dock-vol-slider {
+  width: var(--dock-vol-width);
+  flex-shrink: 0;
+}
+
+.dock-ctl-divider {
+  width: 1px;
+  height: 20px;
+  margin-inline: 2px;
+  flex-shrink: 0;
+  background: linear-gradient(
+    to bottom,
+    transparent,
+    var(--tl-border, rgba(148, 163, 184, 0.28)),
+    transparent
+  );
+}
+
+/* Overflow items inside More (...) popover remain hidden while shown inline */
+.dock-more-item-devices,
+.dock-more-item-lyrics,
+.dock-more-item-volume,
+.dock-more-item-queue,
+.dock-more-item-expand,
+.dock-more-item-like {
+  display: none;
+}
+
+.music-dock-bar button:focus-visible,
+.music-dock-bar input[type="range"]:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 2px var(--tl-surface-elevated, #111827),
+    0 0 0 4px var(--tl-accent, #38bdf8);
+}
+
+/* Tier 3 — Medium: 760px .. 899px (min total: 28 + 24 + 148 + 216 + 297 = 713px <= 760px) */
+@container music-dock (max-width: 899px) {
+  .music-dock-bar {
+    --dock-pad-x: 14px;
+    --dock-gap-x: 12px;
+    --dock-left-min: 148px;
+    --dock-center-min: 216px;
+    --dock-vol-width: 64px;
+    --dock-art-size: 46px;
+    --dock-like-size: 36px;
+    --dock-transport-gap: 8px;
+    --dock-transport-btn: 36px;
+  }
+
+  .music-dock-left {
+    gap: 8px;
+  }
+
+  .dock-ctl-devices {
+    display: none !important;
+  }
+
+  .dock-more-item-devices {
+    display: flex;
+  }
+}
+
+/* Tier 2 — Compact: 640px .. 759px (min total: 24 + 20 + 140 + 208 + 193 = 585px <= 640px) */
+@container music-dock (max-width: 759px) {
+  .music-dock-bar {
+    --dock-pad-x: 12px;
+    --dock-gap-x: 10px;
+    --dock-left-min: 140px;
+    --dock-center-min: 208px;
+    --dock-transport-gap: 6px;
+    --dock-transport-btn: 36px;
+  }
+
+  .dock-ctl-lyrics,
+  .dock-vol-slider,
+  .music-dock-badge {
+    display: none !important;
+  }
+
+  .dock-more-item-lyrics,
+  .dock-more-item-volume {
+    display: flex;
+  }
+}
+
+/* Tier 1 — Ultra-Compact: 450px .. 639px (min total: 20 + 16 + 124 + 180 + 68 = 408px <= 450px) */
+@container music-dock (max-width: 639px) {
+  .music-dock-bar {
+    --dock-pad-x: 10px;
+    --dock-gap-x: 8px;
+    --dock-left-min: 124px;
+    --dock-center-min: 180px;
+    --dock-art-size: 40px;
+    --dock-like-size: 32px;
+    --dock-transport-gap: 4px;
+    --dock-transport-btn: 32px;
+  }
+
+  .music-dock-left {
+    gap: 6px;
+  }
+
+  .dock-ctl-queue,
+  .dock-vol-group,
+  .dock-ctl-expand,
+  .dock-ctl-divider {
+    display: none !important;
+  }
+
+  .dock-more-item-queue,
+  .dock-more-item-expand {
+    display: flex;
+  }
+}
+
+/* Safety Floor: < 450px (min total: 16 + 12 + 92 + 152 + 68 = 340px <= 360px) */
+@container music-dock (max-width: 449px) {
+  .music-dock-bar {
+    --dock-pad-x: 8px;
+    --dock-gap-x: 6px;
+    --dock-left-min: 92px;
+    --dock-center-min: 152px;
+    --dock-transport-gap: 2px;
+    --dock-transport-btn: 28px;
+  }
+
+  .music-dock-like {
+    display: none !important;
+  }
+
+  .dock-more-item-like {
+    display: flex;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .music-dock-bar,
+  .music-dock-bar * {
+    transition-duration: 0.01ms !important;
+  }
+}
+
 /* Style 5: Metallic Gradients & Neon Glow */
 .gold-grad {
   background: linear-gradient(135deg, #f59e0b, #d97706);

@@ -168,7 +168,7 @@ export const AiChatDrawer: React.FC = () => {
 
           {/* Chat Drawer */}
           <div
-            className={`relative h-full bg-surface border-l border-border shadow-2xl flex flex-col z-10 transition-all duration-300 ease-in-out ${getWidthClass()} ${getDrawerAnimationClass(settings.drawerAnimation || 'slide', settings.disableAllAnimations)} ${getSpeedClass(settings.animationSpeed || 'normal')} ${getDistanceClass(settings.animationDistance || 'normal')}`}
+            className={`relative h-full bg-surface border-l border-border shadow-2xl flex flex-col z-10 transition-[width,transform,opacity] duration-300 ease-in-out ${getWidthClass()} ${getDrawerAnimationClass(settings.drawerAnimation || 'slide', settings.disableAllAnimations)} ${getSpeedClass(settings.animationSpeed || 'normal')} ${getDistanceClass(settings.animationDistance || 'normal')}`}
           >
             {/* Chat Header */}
             <div className="p-4 border-b border-border space-y-3 bg-surface-elevated/80 backdrop-blur-md">
