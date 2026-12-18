@@ -90,25 +90,26 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
       ></div>
 
       {/* Drawer Content */}
-      <div className={`relative w-full max-w-sm h-full bg-surface border-l border-border shadow-2xl flex flex-col z-10 ${getDrawerAnimationClass(settings.drawerAnimation || 'slide', settings.disableAllAnimations)} ${getSpeedClass(settings.animationSpeed || 'normal')} ${getDistanceClass(settings.animationDistance || 'normal')}`}>
-        <div className="p-4 border-b border-border flex items-center justify-between">
+      <div className={`relative w-full max-w-sm h-full bg-surface border-l border-border shadow-2xl flex flex-col z-10 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] pr-[env(safe-area-inset-right,0px)] ${getDrawerAnimationClass(settings.drawerAnimation || 'slide', settings.disableAllAnimations)} ${getSpeedClass(settings.animationSpeed || 'normal')} ${getDistanceClass(settings.animationDistance || 'normal')}`}>
+        <div className="px-4 py-3 border-b border-border flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Bell size={18} className="text-brand-400" />
             <h3 className="font-bold text-sm text-slate-100">{t.centerTitle}</h3>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1">
             <button
               onClick={onMarkAllRead}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-surface-elevated text-xs flex items-center gap-1 transition-colors"
+              className="min-w-[40px] min-h-[40px] p-2 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-surface-elevated text-xs flex items-center justify-center gap-1 transition-colors"
               title={t.markAllRead}
             >
-              <CheckCheck size={14} />
+              <CheckCheck size={16} />
             </button>
             <button
               onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-surface-elevated transition-colors"
+              aria-label="Close"
+              className="min-w-[40px] min-h-[40px] p-2 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-surface-elevated flex items-center justify-center transition-colors"
             >
-              <X size={16} />
+              <X size={18} />
             </button>
           </div>
         </div>
