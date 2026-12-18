@@ -1,7 +1,6 @@
 import React from 'react';
-import { Bell, Layers } from 'lucide-react';
+import { Bell } from 'lucide-react';
 import { useAppStore } from '../../../store/useAppStore';
-import { useProfileTimelineStore } from '../../../store/useProfileTimelineStore';
 import { updateNeedsAttention } from '../../../services/updateAlerts';
 import { translations } from '../../../i18n/translations';
 import { ImagexAppMark } from './ImagexAppMark';
@@ -18,20 +17,13 @@ export interface TimelineMobileHeaderProps {
 
 export const TimelineMobileHeader: React.FC<TimelineMobileHeaderProps> = ({
   onOpenMobileMenu,
-  sourcesCount,
   collapsed = false,
-  onOpenSourcesSheet,
 }) => {
   const isEn = useAppStore(state => state.settings?.language === 'en-US');
   const updateAttention = useAppStore(state => updateNeedsAttention(state.updateInfo, state.dismissedUpdateVersion));
   const setNotificationDrawerOpen = useAppStore(state => state.setNotificationDrawerOpen);
   const unreadCount = useAppStore(state => state.notifications.filter(notification => !notification.isRead).length);
-  const storeSourcesCount = useProfileTimelineStore(state => state.integratedSources.length);
-  const effectiveCount = typeof sourcesCount === 'number' ? sourcesCount : storeSourcesCount;
   const tBrowse = (translations[isEn ? 'en-US' : 'pt-BR'] as any).timelineBrowse || {};
-
-  const sourcesBtnText = String(tBrowse.sourcesButtonLabel || (isEn ? 'Sources ({count})' : 'Fontes ({count})'))
-    .replace('{count}', String(effectiveCount));
 
   return (
     <header
@@ -71,18 +63,6 @@ export const TimelineMobileHeader: React.FC<TimelineMobileHeaderProps> = ({
         </button>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            data-open-sources-sheet="true"
-            onClick={(e) => onOpenSourcesSheet?.(e.currentTarget)}
-            className="tl-pressable h-9 px-2.5 rounded-full bg-[var(--tl-accent)] text-[var(--tl-accent-contrast)] text-[11px] min-[375px]:text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shadow-sm hover:bg-[var(--tl-accent-hover)] shrink-0"
-            aria-label={sourcesBtnText}
-            title={sourcesBtnText}
-          >
-            <Layers className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            <span>{sourcesBtnText}</span>
-          </button>
-
           <SafeModeToggleButton variant="mobile" className="!w-9 !h-9 !min-w-0 !min-h-0 shrink-0" />
 
           <button
