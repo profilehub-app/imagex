@@ -2,7 +2,7 @@
 
 ## Português (BR)
 
-A versão **6.4.0** traz a maior renovação visual e de usabilidade do IMAGEX até hoje. Destaque para a **Galeria de Álbuns redesenhada**, o **plano de fundo fluido interativo com vidro fosco 3D**, o **overlay de notificações para jogos**, a **integração completa com o Pinterest** e melhorias em todo o **Desktop**, **Music Hub** e **iPhone (iOS)**.
+A versão **6.4.0** traz a **Galeria de Álbuns redesenhada**, o **plano de fundo fluido interativo com vidro fosco 3D**, o **overlay de notificações para jogos**, a **integração completa com o Pinterest** e melhorias em todo o **Desktop**, **Music Hub** e **iPhone (iOS)**.
 
 ### Novo Design da Galeria de Álbuns e Pastas Categorizadas
 - **Galeria de Álbuns redesenhada:** Novo visual com proporções mais equilibradas nos cards (incluindo o modo **XL**), acabamento em vidro fosco limpo e melhor acessibilidade.
@@ -37,7 +37,7 @@ A versão **6.4.0** traz a maior renovação visual e de usabilidade do IMAGEX a
 
 ## English
 
-**IMAGEX v6.4.0** brings our biggest visual and usability upgrade yet. Highlights include a **redesigned Album Gallery**, an **interactive fluid background with 3D frosted glass**, an **in-game Notification & Music Overlay**, **full Pinterest integration**, and refinements across **Desktop**, **Music Hub**, and **iPhone (iOS)**.
+**IMAGEX v6.4.0** introduces a **redesigned Album Gallery**, an **interactive fluid background with 3D frosted glass**, an **in-game Notification & Music Overlay**, **full Pinterest integration**, and refinements across **Desktop**, **Music Hub**, and **iPhone (iOS)**.
 
 ### Redesigned Album Gallery & Categorized Folders
 - **Refreshed Album Gallery:** Completely updated visual design with balanced card proportions (including **XL** view), clean frosted-glass surfaces, and improved accessibility.
