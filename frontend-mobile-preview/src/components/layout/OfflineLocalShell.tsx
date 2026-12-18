@@ -55,8 +55,8 @@ export function OfflineLocalShell({ state, authorized, retry }: {
       {links()}
     </aside>
     <div className="min-w-0 flex flex-1 flex-col">
-      <header className="md:hidden shrink-0 glass-panel border-b border-border pt-[env(safe-area-inset-top,0px)] pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))]">
-        <div className="flex h-14 items-center gap-2">
+      <header className="md:hidden shrink-0 glass-panel border-b border-border pt-[var(--safe-top-compact,env(safe-area-inset-top,0px))] pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))]">
+        <div className="flex h-11 items-center gap-2">
           <button type="button" aria-label={menuLabel} aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}
             className="h-11 w-11 inline-flex items-center justify-center rounded-xl border border-border bg-surface-elevated leading-tight">
             <Menu size={18} aria-hidden="true" />

@@ -38,8 +38,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: calc(44px + env(safe-area-inset-top, 0px));
-  padding-top: env(safe-area-inset-top, 0px);
+  min-height: calc(44px + var(--safe-top-compact, env(safe-area-inset-top, 0px)));
+  padding-top: var(--safe-top-compact, env(safe-area-inset-top, 0px));
   padding-bottom: 2px;
   padding-left: max(12px, env(safe-area-inset-left, 0px));
   padding-right: max(12px, env(safe-area-inset-right, 0px));
@@ -93,7 +93,7 @@
 }
 
 .music-hub-viewport[data-collection-navbar] {
-  --music-collection-navbar-height: calc(var(--music-collection-navbar-row-height, var(--music-compact-header-height)) + env(safe-area-inset-top, 0px));
+  --music-collection-navbar-height: calc(var(--music-collection-navbar-row-height, 2.75rem) + var(--safe-top-compact, env(safe-area-inset-top, 0px)));
   --music-collection-navbar-occlusion: var(--music-collection-navbar-height);
   --music-collection-base: var(--tl-surface, var(--bg-surface, #111827));
   --music-collection-cover: var(--music-collection-atmosphere, var(--tl-accent, #38bdf8));
@@ -132,7 +132,7 @@
   grid-template-columns: 44px minmax(0, 1fr) 44px;
   align-items: center;
   gap: 8px;
-  padding-top: env(safe-area-inset-top, 0px);
+  padding-top: var(--safe-top-compact, env(safe-area-inset-top, 0px));
   padding-inline: max(var(--music-hub-inline-padding), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
   background-color: var(--music-collection-base);
   background-image: linear-gradient(180deg, var(--music-collection-glow), var(--music-collection-seam));
