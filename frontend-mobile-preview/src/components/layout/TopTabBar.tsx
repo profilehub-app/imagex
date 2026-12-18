@@ -57,12 +57,18 @@ export const TopTabBar: React.FC = () => {
     }
   };
 
+  const ambientMeshOn = settings.interactiveMeshBackground !== false && !settings.disableAllAnimations;
+
   return (
     <div
       onWheel={(e) => {
         e.currentTarget.scrollLeft += e.deltaY;
       }}
-      className="h-10 bg-surface/90 border-b border-border flex items-center px-2 gap-1 overflow-x-auto no-scrollbar touch-scroll select-none"
+      className={`h-11 border-b flex items-center px-2.5 gap-1.5 overflow-x-auto no-scrollbar touch-scroll select-none ${
+        ambientMeshOn
+          ? 'imagex-tabbar-glass'
+          : 'bg-surface/90 border-border'
+      }`}
     >
       {openTabs.map(tab => {
         const isActive = tab.id === activeTabId;
@@ -70,10 +76,14 @@ export const TopTabBar: React.FC = () => {
           <div
             key={tab.id}
             onClick={() => setActiveTab(tab.id)}
-            className={`group h-8 px-2.5 sm:px-3 rounded-lg flex items-center gap-1.5 sm:gap-2 text-xs font-medium cursor-pointer transition-all border shrink-0 max-w-[160px] ${
-              isActive
-                ? 'bg-surface-elevated text-slate-100 border-border shadow-sm'
-                : 'text-slate-400 hover:bg-surface-elevated/40 hover:text-slate-200 border-transparent'
+            className={`group h-8 px-2.5 sm:px-3 rounded-xl flex items-center gap-1.5 sm:gap-2 text-xs font-medium cursor-pointer transition-all border shrink-0 max-w-[168px] ${
+              ambientMeshOn
+                ? isActive
+                  ? 'imagex-tab-pill-glass imagex-tab-pill-active text-slate-100'
+                  : 'imagex-tab-pill-glass text-slate-300 hover:text-slate-100'
+                : isActive
+                  ? 'bg-surface-elevated text-slate-100 border-border shadow-sm'
+                  : 'text-slate-400 hover:bg-surface-elevated/40 hover:text-slate-200 border-transparent'
             }`}
           >
             <span className="shrink-0">{getTabIcon(tab.viewId)}</span>

@@ -10,6 +10,7 @@ import { useProfileHubStore } from './store/useProfileHubStore';
 import { restoreProfileHubLocation } from './services/profileHubRuntime';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopHeader } from './components/layout/TopHeader';
+import { InteractiveMeshBackground } from './components/layout/InteractiveMeshBackground';
 import { BrowserSetupNotice } from './components/layout/BrowserSetupNotice';
 import { TopTabBar } from './components/layout/TopTabBar';
 import { MiniTaskDock } from './components/layout/MiniTaskDock';
@@ -69,6 +70,8 @@ import { MusicDriveMode } from './components/music/player/MusicDriveMode';
 import { SAFETY_HYDRATION_OFFLINE_GRACE_MS, resolveBootSurface, type SafetyConnection } from './services/offlineBootPolicy';
 import { canReadOfflineMusic, musicAccessChanged } from './services/musicApi';
 import { OfflineLocalShell } from './components/layout/OfflineLocalShell';
+import { OverlayNotificationsShell } from './components/layout/OverlayNotificationsShell';
+import { OverlaySyncHost } from './components/layout/OverlaySyncHost';
 import { AddToPlaylistModal } from './components/profile-hub/library/AddToPlaylistModal';
 import { claimDiagnosticsNotice, initializeFeedback, setDiagnosticScreen } from './services/feedbackService';
 
@@ -85,6 +88,13 @@ interface AppShellProps {
 }
 
 export const App: React.FC = () => {
+  if (typeof window !== 'undefined' && window.location.hash.startsWith('#/overlay-notifications')) {
+    return <OverlayNotificationsShell />;
+  }
+  return <MainApp />;
+};
+
+const MainApp: React.FC = () => {
   const safetyHydrated = useContentSafetyStore(state => state.hydrated);
   const safetyConnection = useContentSafetyStore(state => state.connection);
   const offlineAuthorized = useContentSafetyStore(state => state.offlineAuthorized);
@@ -136,6 +146,7 @@ export const App: React.FC = () => {
   return (
     <>
       {canMountAudioEngine && <MusicAudioEngine localOnly={!safetyHydrated} />}
+      <OverlaySyncHost />
       <AppShell
         safetyHydrated={safetyHydrated}
         safetyConnection={safetyConnection}
@@ -430,6 +441,60 @@ const AppShell: React.FC<AppShellProps> = ({
     }
   }, [settings.theme]);
 
+  const ambientMeshEnabled = settings.interactiveMeshBackground !== false && !settings.disableAllAnimations;
+  const ambientMeshStyle = settings.interactiveMeshStyle || 'fluid-hd';
+  const ambientMeshBrightness = typeof settings.interactiveMeshBrightness === 'number' ? settings.interactiveMeshBrightness : 0.85;
+  const ambientMeshMouseStrength = typeof settings.interactiveMeshMouseStrength === 'number' ? settings.interactiveMeshMouseStrength : 1.0;
+  const frostedGlassOpacity = typeof settings.frostedGlassOpacity === 'number' ? settings.frostedGlassOpacity : 0.58;
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const clamped = Math.min(0.85, Math.max(0.25, frostedGlassOpacity));
+    const cardPct = Math.round(clamped * 100);
+    const elevPct = Math.min(88, cardPct + 10);
+    const chromePct = Math.min(86, cardPct + 8);
+    root.dataset.ambientMesh = ambientMeshEnabled ? 'on' : 'off';
+    root.style.setProperty('--fg-opacity', clamped.toFixed(2));
+    root.style.setProperty('--fg-opacity-pct', `${cardPct}%`);
+    root.style.setProperty('--fg-elevated-pct', `${elevPct}%`);
+    root.style.setProperty('--fg-chrome-pct', `${chromePct}%`);
+  }, [ambientMeshEnabled, frostedGlassOpacity]);
+
+  // Subtle pointer-reactive specular glint on 3D frosted glass cards (inspired by Liquid Glass Recorder)
+  useEffect(() => {
+    if (!ambientMeshEnabled) return;
+    let raf = 0;
+    let lastCard: HTMLElement | null = null;
+    let lastX = 0;
+    let lastY = 0;
+    const onPointerMove = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      const card = target?.closest?.(
+        '.glass-panel, .glass-panel-elevated, .pd-profile-card, .pd-hero, .tl-x-profile-card, .music-shelf-card-slot > *, .music-quick-access-grid > *'
+      ) as HTMLElement | null;
+      if (!card) return;
+      lastCard = card;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      if (!raf) {
+        raf = window.requestAnimationFrame(() => {
+          raf = 0;
+          if (!lastCard) return;
+          const r = lastCard.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            lastCard.style.setProperty('--mx', `${(((lastX - r.left) / r.width) * 100).toFixed(1)}%`);
+            lastCard.style.setProperty('--my', `${(((lastY - r.top) / r.height) * 100).toFixed(1)}%`);
+          }
+        });
+      }
+    };
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      if (raf) window.cancelAnimationFrame(raf);
+    };
+  }, [ambientMeshEnabled]);
+
   const renderActiveView = () => {
     switch (currentView) {
       case 'home':
@@ -505,13 +570,25 @@ const AppShell: React.FC<AppShellProps> = ({
     <div
       data-music-app={currentView === 'music-lab' || undefined}
       data-music-motion={settings.disableAllAnimations ? 'off' : undefined}
-      className={`flex h-[100dvh] w-full max-w-full bg-background text-slate-100 overflow-hidden select-none ${currentView === 'music-lab' ? 'relative' : ''}`}
+      data-ambient-mesh={ambientMeshEnabled ? 'on' : 'off'}
+      className={`relative flex h-[100dvh] w-full max-w-full ${ambientMeshEnabled ? 'bg-transparent' : 'bg-background'} text-slate-100 overflow-hidden select-none`}
     >
+      {/* App-Wide Interactive WebGL Fluid Background */}
+      <InteractiveMeshBackground
+        enabled={ambientMeshEnabled}
+        theme={settings.theme}
+        style={ambientMeshStyle}
+        brightness={ambientMeshBrightness}
+        mouseStrength={ambientMeshMouseStrength}
+      />
+
       {/* Sidebar Navigation with Mobile Drawer Support */}
-      <Sidebar isMobileOpen={mobileMenuOpen} onCloseMobile={() => setMobileMenuOpen(false)} />
+      <div className="relative z-20 flex shrink-0">
+        <Sidebar isMobileOpen={mobileMenuOpen} onCloseMobile={() => setMobileMenuOpen(false)} />
+      </div>
 
       {/* Main Layout Area */}
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden relative">
+      <div className="flex-1 flex flex-col min-w-0 overflow-hidden relative z-10">
         {/* Top Header (Hidden in Shorts, Timeline Preview, and Music Hub; desktop-only for Profile Hub Library views) */}
         {currentView !== 'shorts' && currentView !== 'timeline-preview' && currentView !== 'music-lab' && (
           <div className={isTimelineLibraryView ? 'hidden md:block shrink-0' : 'shrink-0'}>

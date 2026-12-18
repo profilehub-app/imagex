@@ -1355,6 +1355,167 @@ export const SettingsView: React.FC = () => {
           </div>
         )}
 
+        {/* Fundo Interativo WebGL (3 Sistemas de Fluido + Brilho + Mouse + Vidro Fosco 3D) */}
+        <div className="p-4 rounded-2xl bg-surface-elevated/55 border border-border space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-stitch-primary/20 border border-stitch-primary/40 text-stitch-primary flex items-center justify-center shrink-0">
+                <Sparkles size={17} />
+              </div>
+              <div className="min-w-0">
+                <div className="font-bold text-xs sm:text-sm text-slate-100">
+                  {t.interactiveMeshBackgroundLabel || (isEn ? 'Interactive WebGL Background (Fluid Systems & 3D Glass)' : 'Fundo Interativo WebGL (Sistemas de Fluido & Vidro 3D)')}
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                  {t.interactiveMeshBackgroundDesc || (isEn ? 'Renders theme-adaptive WebGL fluid shaders behind the entire app with 3D Frosted Glass cards.' : 'Renderiza fluidos WebGL adaptados ao tema atrás de todo o app com cards em vidro fosco 3D (Frosted Glass).')}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="toggle-interactive-mesh-bg"
+              disabled={Boolean(settings.disableAllAnimations)}
+              onClick={() => {
+                soundEffects.click(settings.soundEnabled);
+                updateSettings({ interactiveMeshBackground: settings.interactiveMeshBackground === false });
+              }}
+              className={`px-4 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition-all shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                settings.interactiveMeshBackground !== false && !settings.disableAllAnimations
+                  ? 'bg-stitch-primary text-white border-stitch-primary shadow-md'
+                  : 'bg-surface border-border text-slate-300 hover:text-slate-100'
+              }`}
+            >
+              <span className={`w-2 h-2 rounded-full ${settings.interactiveMeshBackground !== false && !settings.disableAllAnimations ? 'bg-emerald-300' : 'bg-slate-500'}`} />
+              <span>
+                {settings.interactiveMeshBackground !== false && !settings.disableAllAnimations
+                  ? (isEn ? 'Enabled' : 'Ativado')
+                  : (isEn ? 'Disabled' : 'Desativado')}
+              </span>
+            </button>
+          </div>
+
+          {settings.interactiveMeshBackground !== false && !settings.disableAllAnimations && (
+            <div className="pt-3 border-t border-border/60 space-y-4">
+              {/* Seletor dos 3 Sistemas de Fluido */}
+              <div className="space-y-2">
+                <div className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
+                  {t.fluidStyleLabel || (isEn ? 'Fluid System Style' : 'Estilo do Sistema Fluido')}
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                  {[
+                    {
+                      id: 'mesh-v1' as const,
+                      title: t.fluidStyleMeshV1 || (isEn ? 'System 1 — Velvety Fluid Mesh' : 'Sistema 1 — Mesh Fluido Aveludado'),
+                      desc: t.fluidStyleMeshV1Desc || (isEn ? 'Calm organic morphing waves with velvety gradients and zero cursor drag.' : 'Ondas orgânicas calmas e aveludadas em morphing contínuo, sem interferência do mouse.'),
+                    },
+                    {
+                      id: 'fluid-hd' as const,
+                      title: t.fluidStyleFluidHd || (isEn ? 'System 2 — Liquid Smoke HD' : 'Sistema 2 — Fumaça Líquida HD'),
+                      desc: t.fluidStyleFluidHdDesc || (isEn ? 'High-definition Navier-Stokes simulation with crisp swirls, cursor wake, and anti-whiteout protection.' : 'Simulação Navier-Stokes em alta definição com redemoinhos nítidos, reação ao cursor e proteção anti-estouro.'),
+                    },
+                    {
+                      id: 'fluid-classic' as const,
+                      title: t.fluidStyleFluidClassic || (isEn ? 'System 3 — Classic Smoke (Original)' : 'Sistema 3 — Fumaça Clássica (Original)'),
+                      desc: t.fluidStyleFluidClassicDesc || (isEn ? 'The original main-branch fluid simulation preserved intact with broad cursor attraction.' : 'O sistema fluido original da versão principal mantido intacto com atração ampla ao cursor.'),
+                    },
+                  ].map((opt) => {
+                    const active = (settings.interactiveMeshStyle || 'fluid-hd') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`fluid-style-${opt.id}`}
+                        onClick={() => {
+                          soundEffects.click(settings.soundEnabled);
+                          updateSettings({ interactiveMeshStyle: opt.id });
+                        }}
+                        className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex flex-col gap-1 ${
+                          active
+                            ? 'bg-stitch-primary/20 border-stitch-primary text-slate-100 shadow-sm ring-1 ring-stitch-primary/40'
+                            : 'bg-surface/60 border-border text-slate-300 hover:border-stitch-primary/50 hover:text-slate-100'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold leading-snug">{opt.title}</span>
+                          <span className={`w-2 h-2 rounded-full shrink-0 ${active ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]' : 'bg-slate-600'}`} />
+                        </div>
+                        <span className="text-[11px] text-slate-400 leading-relaxed">{opt.desc}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Sliders: Brilho, Influência do Mouse e Opacidade do Vidro 3D */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-200">
+                      {t.fluidBrightnessLabel || (isEn ? 'Fluid Brightness' : 'Brilho do Fluido')}
+                    </span>
+                    <span className="font-mono text-[11px] font-bold text-purple-300">
+                      {Math.round((settings.interactiveMeshBrightness ?? 0.85) * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    data-testid="slider-fluid-brightness"
+                    min={0.4}
+                    max={1.3}
+                    step={0.05}
+                    value={settings.interactiveMeshBrightness ?? 0.85}
+                    onChange={(e) => updateSettings({ interactiveMeshBrightness: Number(e.target.value) })}
+                    className="w-full accent-stitch-primary cursor-pointer"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-200">
+                      {t.frostedGlassOpacityLabel || (isEn ? '3D Frosted Glass Opacity' : 'Opacidade do Vidro Fosco 3D')}
+                    </span>
+                    <span className="font-mono text-[11px] font-bold text-purple-300">
+                      {Math.round((settings.frostedGlassOpacity ?? 0.58) * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    data-testid="slider-frosted-glass-opacity"
+                    min={0.25}
+                    max={0.85}
+                    step={0.03}
+                    value={settings.frostedGlassOpacity ?? 0.58}
+                    onChange={(e) => updateSettings({ frostedGlassOpacity: Number(e.target.value) })}
+                    className="w-full accent-stitch-primary cursor-pointer"
+                  />
+                </div>
+
+                <div className={`space-y-1.5 transition-opacity ${(settings.interactiveMeshStyle || 'fluid-hd') === 'mesh-v1' ? 'opacity-50' : ''}`}>
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-200">
+                      {t.fluidMouseStrengthLabel || (isEn ? 'Mouse Flow Influence' : 'Influência do Mouse no Fluxo')}
+                    </span>
+                    <span className="font-mono text-[11px] font-bold text-purple-300">
+                      {Math.round((settings.interactiveMeshMouseStrength ?? 1.0) * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    data-testid="slider-fluid-mouse-strength"
+                    min={0}
+                    max={1.6}
+                    step={0.05}
+                    disabled={(settings.interactiveMeshStyle || 'fluid-hd') === 'mesh-v1'}
+                    value={settings.interactiveMeshMouseStrength ?? 1.0}
+                    onChange={(e) => updateSettings({ interactiveMeshMouseStrength: Number(e.target.value) })}
+                    className="w-full accent-stitch-primary cursor-pointer disabled:cursor-not-allowed"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* 1. Controles Globais de Física e Ritmo */}
         <div className="space-y-4">
           <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-2">

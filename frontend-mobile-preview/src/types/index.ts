@@ -471,6 +471,11 @@ export interface AppSettings {
   animationSpeed?: AnimationSpeed;
   animationDistance?: AnimationDistance;
   disableAllAnimations?: boolean;
+  interactiveMeshBackground?: boolean;
+  interactiveMeshStyle?: 'mesh-v1' | 'fluid-hd' | 'fluid-classic';
+  interactiveMeshBrightness?: number;
+  interactiveMeshMouseStrength?: number;
+  frostedGlassOpacity?: number;
   viewTransitionAnimation?: ViewTransitionAnimation;
   modalAnimation?: ModalAnimation;
   drawerAnimation?: DrawerAnimation;
