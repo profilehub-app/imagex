@@ -1,6 +1,6 @@
 import { useShallow } from 'zustand/react/shallow';
 import { toggleDesktopFullscreen, restoreDesktopWindow, isDesktopApp } from './services/desktopService';
-import React, { useEffect, useLayoutEffect, useState, useRef } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useState, useRef } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { useAppStore } from './store/useAppStore';
 import { useContentSafetyStore } from './store/useContentSafetyStore';
@@ -186,6 +186,11 @@ const AppShell: React.FC<AppShellProps> = ({
   const profileHubVisited = useRef(false);
   if (currentView === 'profile-hub') profileHubVisited.current = true;
   const mainContainerRef = useRef<HTMLElement | null>(null);
+  const [mainEl, setMainEl] = useState<HTMLElement | null>(null);
+  const setMainRef = useCallback((node: HTMLElement | null) => {
+    mainContainerRef.current = node;
+    setMainEl(node);
+  }, []);
   const hubRouteToken = useProfileHubStore(state => state.routeToken);
 
   // Unified scroll position retention & seamless restoration across views and tabs
@@ -200,23 +205,32 @@ const AppShell: React.FC<AppShellProps> = ({
   // Publish live <main> vertical scrollbar width so TopHeader, TopTabBar, and fixed MusicPlayerBar
   // align to the exact 0.0px vertical ruler with scrollable views on Windows/Linux.
   useLayoutEffect(() => {
-    const main = mainContainerRef.current;
-    if (!main || typeof window === 'undefined') return;
+    if (!mainEl || typeof window === 'undefined') return;
+    let rafId = 0;
     const syncScrollbarWidth = () => {
-      const style = window.getComputedStyle(main);
+      const style = window.getComputedStyle(mainEl);
       const borderX = (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.borderRightWidth) || 0);
-      const sw = Math.max(0, Math.round(main.offsetWidth - main.clientWidth - borderX));
+      const sw = Math.max(0, Math.round(mainEl.offsetWidth - mainEl.clientWidth - borderX));
       document.documentElement.style.setProperty('--app-main-scrollbar-width', `${sw}px`);
     };
-    syncScrollbarWidth();
-    const ro = new ResizeObserver(syncScrollbarWidth);
-    ro.observe(main);
-    window.addEventListener('resize', syncScrollbarWidth);
-    return () => {
-      ro.disconnect();
-      window.removeEventListener('resize', syncScrollbarWidth);
+    const scheduleSync = () => {
+      syncScrollbarWidth();
+      if (rafId) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(syncScrollbarWidth);
     };
-  }, [currentView, activeTabId, settings.interactiveMeshBackground, settings.disableAllAnimations]);
+    scheduleSync();
+    const ro = new ResizeObserver(scheduleSync);
+    ro.observe(mainEl);
+    const mo = new MutationObserver(scheduleSync);
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-ambient-mesh', 'class'] });
+    window.addEventListener('resize', scheduleSync);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      ro.disconnect();
+      mo.disconnect();
+      window.removeEventListener('resize', scheduleSync);
+    };
+  }, [mainEl, currentView, activeTabId, settings.interactiveMeshBackground, settings.disableAllAnimations, settings.theme]);
 
   // Global safety keyboard listener for Ctrl/Cmd+Shift+L (Quick Lock), F11 and Escape
   useEffect(() => {
@@ -468,7 +482,7 @@ const AppShell: React.FC<AppShellProps> = ({
   const ambientMeshMouseStrength = typeof settings.interactiveMeshMouseStrength === 'number' ? settings.interactiveMeshMouseStrength : 1.0;
   const frostedGlassOpacity = typeof settings.frostedGlassOpacity === 'number' ? settings.frostedGlassOpacity : 0.58;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = document.documentElement;
     const clamped = Math.min(0.85, Math.max(0.25, frostedGlassOpacity));
     const cardPct = Math.round(clamped * 100);
@@ -628,7 +642,7 @@ const AppShell: React.FC<AppShellProps> = ({
 
         {/* Active View Container with Unified Safe Viewport Scroll */}
         <main
-          ref={mainContainerRef}
+          ref={setMainRef}
           className={`flex-1 relative ${
             currentView === 'shorts' || currentView === 'music-lab'
               ? 'overflow-hidden flex flex-col pb-0'
