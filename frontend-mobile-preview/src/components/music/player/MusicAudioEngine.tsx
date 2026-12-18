@@ -741,6 +741,31 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     return readyRemoteSource(entry);
   };
 
+  const currentTrackCacheProgressRef = useRef<{ key: string; ratio: number }>({ key: '', ratio: 0 });
+
+  const publishEffectiveBuffered = (el: HTMLAudioElement | null, entry: MusicQueueEntry | null, durSec?: number | null) => {
+    const elBuf = el ? readBufferedEndSec(el) : 0;
+    const ps = useMusicPlayerStore.getState();
+    const effDur =
+      typeof durSec === 'number' && Number.isFinite(durSec) && durSec > 0
+        ? durSec
+        : (el && Number.isFinite(el.duration) && el.duration > 0 ? el.duration : (ps.durationSec || 0));
+    if (!entry || effDur <= 0) {
+      publishPlaybackBuffered(elBuf);
+      return;
+    }
+    const curKey = getPlaybackCacheKey(entry);
+    if (ps.playbackSource === 'offline_blob' || (curKey && musicPlaybackCache.has(curKey))) {
+      publishPlaybackBuffered(Math.max(elBuf, effDur));
+      return;
+    }
+    if (curKey && currentTrackCacheProgressRef.current.key === curKey && currentTrackCacheProgressRef.current.ratio > 0) {
+      publishPlaybackBuffered(Math.max(elBuf, currentTrackCacheProgressRef.current.ratio * effDur));
+      return;
+    }
+    publishPlaybackBuffered(elBuf);
+  };
+
   const maybeTriggerProactivePrefetch = (el: HTMLAudioElement | null, forceLoaded = false) => {
     if (
       safeModeEnabled ||
@@ -758,11 +783,12 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       ps.playbackSource === 'offline_blob' ||
       Boolean(activeCacheUrlRef.current);
 
-    if (!isAudioElementReadyForPrefetch(el, { isLocalOrCached, fallbackDurationSec: ps.durationSec })) {
+    if (!isAudioElementReadyForPrefetch(el, { isLocalOrCached, fallbackDurationSec: ps.durationSec, aheadLeadSec: 5 })) {
       return;
     }
 
     const activeEntry = ps.currentEntry;
+    const curKey = getPlaybackCacheKey(activeEntry);
     const upcoming = getUpcomingQueueEntry({
       currentEntry: activeEntry,
       userQueue: ps.userQueue,
@@ -774,7 +800,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       autoplayEnabled: useMusicPreferencesStore.getState().autoplayEnabled,
     });
 
-    const maybeCacheCurrentTrack = () => {
+    const prefetchUpcomingTrack = () => {
       const latest = useMusicPlayerStore.getState();
       if (
         !latest.currentEntry ||
@@ -785,30 +811,50 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       ) {
         return;
       }
-      if (isEntryStoredOffline(activeEntry)) return;
-      const curKey = getPlaybackCacheKey(activeEntry);
-      if (!curKey || musicPlaybackCache.has(curKey)) return;
-      if (musicPrefetchCoordinator.activeKey) return;
-      void musicPrefetchCoordinator.prefetch(activeEntry, (sig) =>
-        resolveRemoteUrlForPrefetch(activeEntry, sig),
+      if (!upcoming || isEntryStoredOffline(upcoming)) return;
+      const nextKey = getPlaybackCacheKey(upcoming);
+      if (!nextKey || musicPlaybackCache.has(nextKey)) return;
+      if (musicPrefetchCoordinator.activeKey === nextKey) return;
+      void musicPrefetchCoordinator.prefetch(upcoming, (sig) =>
+        resolveRemoteUrlForPrefetch(upcoming, sig),
       );
     };
 
-    if (upcoming && !isEntryStoredOffline(upcoming)) {
-      const nextKey = getPlaybackCacheKey(upcoming);
-      if (nextKey && !musicPlaybackCache.has(nextKey)) {
-        if (musicPrefetchCoordinator.activeKey !== nextKey) {
-          void musicPrefetchCoordinator
-            .prefetch(upcoming, (sig) => resolveRemoteUrlForPrefetch(upcoming, sig))
-            .then(() => {
-              maybeCacheCurrentTrack();
-            });
-        }
-        return;
+    // Priority 1: Load 100% of the CURRENT track first (reporting live progress to the scrubber bar),
+    // then immediately prefetch 100% of the NEXT track in queue.
+    if (
+      !isLocalOrCached &&
+      !isEntryStoredOffline(activeEntry) &&
+      curKey &&
+      !musicPlaybackCache.has(curKey) &&
+      !musicPrefetchCoordinator.isOversized(curKey)
+    ) {
+      if (musicPrefetchCoordinator.activeKey !== curKey) {
+        currentTrackCacheProgressRef.current = { key: curKey, ratio: 0 };
+        void musicPrefetchCoordinator
+          .prefetch(
+            activeEntry,
+            (sig) => resolveRemoteUrlForPrefetch(activeEntry, sig),
+            (ratio) => {
+              const latest = useMusicPlayerStore.getState();
+              if (!latest.currentEntry || latest.currentEntry.entry_id !== activeEntry.entry_id) return;
+              currentTrackCacheProgressRef.current = { key: curKey, ratio };
+              publishEffectiveBuffered(getActiveEl(), activeEntry, latest.durationSec);
+            },
+          )
+          .then(() => {
+            const latest = useMusicPlayerStore.getState();
+            if (latest.currentEntry?.entry_id === activeEntry.entry_id) {
+              publishEffectiveBuffered(getActiveEl(), activeEntry, latest.durationSec);
+            }
+            prefetchUpcomingTrack();
+          });
       }
+      return;
     }
 
-    maybeCacheCurrentTrack();
+    // Priority 2: Current track is already 100% cached/offline (or oversized) -> prefetch next track.
+    prefetchUpcomingTrack();
   };
 
   const resolveEntryAudioSource = async (
@@ -2740,7 +2786,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         const el = e.currentTarget;
         const ps = useMusicPlayerStore.getState();
         if (!isDeckEventForActiveGeneration(deckId, el, ps.generation)) return;
-        publishPlaybackBuffered(readBufferedEndSec(el));
+        publishEffectiveBuffered(el, ps.currentEntry, ps.durationSec);
         maybeTriggerProactivePrefetch(el);
       }}
       onStalled={(e) => {
@@ -2857,6 +2903,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       }}
       onEmptied={() => {
         if (deckId !== activeDeckRef.current) return;
+        currentTrackCacheProgressRef.current = { key: '', ratio: 0 };
         publishPlaybackBuffered(0);
       }}
       onTimeUpdate={(e) => {
@@ -2873,7 +2920,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           ? clamped.durationSec
           : (Number.isFinite(el.duration) && el.duration > 0 ? el.duration : (durationSec || 0));
         publishPlaybackTime(clamped ? Math.min(cur, clamped.durationSec) : cur);
-        publishPlaybackBuffered(readBufferedEndSec(el));
+        publishEffectiveBuffered(el, ps.currentEntry, dur);
 
         if (el.ended && earlyEndedGenRef.current !== ps.generation) {
           completeTrackAtEof(deckId, ps.generation);

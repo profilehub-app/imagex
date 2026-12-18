@@ -402,11 +402,17 @@ export class MusicPrefetchCoordinator {
   prefetch(
     entry: MusicQueueEntry,
     resolveUrl: (signal: AbortSignal) => Promise<string | null>,
+    onProgress?: (ratio: number) => void,
   ): Promise<boolean> {
     const key = getPlaybackCacheKey(entry);
     if (!key) return Promise.resolve(false);
     if (this.cache.has(key)) {
       this.failedAttempts.delete(key);
+      try {
+        onProgress?.(1);
+      } catch {
+        // Ignore progress callback errors
+      }
       return Promise.resolve(true);
     }
 
@@ -458,7 +464,51 @@ export class MusicPrefetchCoordinator {
           return false;
         }
 
-        const rawBlob = await res.blob();
+        let rawBlob: Blob;
+        if (
+          onProgress &&
+          res.body &&
+          typeof res.body.getReader === 'function' &&
+          Number.isFinite(contentLength) &&
+          contentLength > 0
+        ) {
+          const reader = res.body.getReader();
+          const chunks: Uint8Array[] = [];
+          let received = 0;
+          let lastReportedRatio = -1;
+          while (true) {
+            const { done, value } = await reader.read();
+            if (signal.aborted) {
+              void reader.cancel().catch(() => undefined);
+              return false;
+            }
+            if (done) break;
+            if (value && value.byteLength > 0) {
+              received += value.byteLength;
+              if (received > this.cache.maxSingleEntryBytes) {
+                void reader.cancel().catch(() => undefined);
+                this.oversizedKeys.add(key);
+                this.failedAttempts.delete(key);
+                return false;
+              }
+              chunks.push(value);
+              const ratio = Math.min(0.99, received / contentLength);
+              if (ratio - lastReportedRatio >= 0.015) {
+                lastReportedRatio = ratio;
+                try {
+                  onProgress(ratio);
+                } catch {
+                  // Ignore progress callback errors
+                }
+              }
+            }
+          }
+          const mimeType = res.headers?.get?.('content-type') || 'audio/mp4';
+          rawBlob = new Blob(chunks as BlobPart[], { type: mimeType });
+        } else {
+          rawBlob = await res.blob();
+        }
+
         if (signal.aborted) return false;
         if (!rawBlob || rawBlob.size <= 0) {
           this.recordFailure(key);
@@ -476,6 +526,11 @@ export class MusicPrefetchCoordinator {
         const stored = this.cache.put(key, normalized);
         if (stored) {
           this.failedAttempts.delete(key);
+          try {
+            onProgress?.(1);
+          } catch {
+            // Ignore progress callback errors
+          }
         } else {
           this.recordFailure(key);
         }
