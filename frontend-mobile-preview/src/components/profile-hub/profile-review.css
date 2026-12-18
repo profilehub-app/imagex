@@ -1,6 +1,6 @@
 /* The approved review reuses the directory's --pd-* palette and button owner. */
 .phr-page { padding-bottom: calc(156px + env(safe-area-inset-bottom)); }
-.phr-content { max-width: 1600px; margin: 0 auto; container-type: inline-size; }
+.phr-content { max-width: var(--app-desktop-shell-max-width, 1810px); margin: 0 auto; container-type: inline-size; }
 .phr-page :is(button, input, select, summary), .phr-selection-bar button { cursor: pointer; }
 .phr-page button:disabled, .phr-selection-bar button:disabled { cursor: not-allowed; opacity: .5; }
 .phr-page :is(button, input, select, summary):focus-visible, .phr-selection-bar button:focus-visible, .phr-folder-dialog :is(input, select, summary):focus-visible { outline: 2px solid var(--pd-accent); outline-offset: 3px; }

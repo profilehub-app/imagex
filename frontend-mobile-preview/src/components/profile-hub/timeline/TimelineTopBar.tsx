@@ -80,6 +80,7 @@ export const TimelineTopBar: React.FC<TimelineTopBarProps> = ({
 
   return (
     <header className="tl-top-bar" data-timeline-topbar="true">
+      <div className="tl-top-bar-inner">
       {/* Left: History navigation + Home */}
       <div className="flex items-center gap-1.5 shrink-0">
         <button
@@ -227,6 +228,7 @@ export const TimelineTopBar: React.FC<TimelineTopBarProps> = ({
             )}
           </div>
         )}
+      </div>
       </div>
     </header>
   );
