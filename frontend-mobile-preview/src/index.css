@@ -1176,9 +1176,9 @@ input[type="range"] {
 
   display: grid;
   grid-template-columns:
-    minmax(var(--dock-left-min), 1fr)
-    minmax(var(--dock-center-min), 1.5fr)
-    minmax(0, 1fr);
+    minmax(var(--dock-left-min), auto)
+    minmax(var(--dock-center-min), 1fr)
+    auto;
   align-items: center;
   column-gap: var(--dock-gap-x);
   padding-inline: var(--dock-pad-x);
@@ -1281,14 +1281,67 @@ input[type="range"] {
     0 0 0 4px var(--tl-accent, #38bdf8);
 }
 
-/* Narrower than 1220px: switch right column to auto so right controls never overflow into center */
-@container music-dock (max-width: 1219px) {
-  .music-dock-bar {
-    grid-template-columns:
-      minmax(var(--dock-left-min), 1fr)
-      minmax(var(--dock-center-min), 1.35fr)
-      auto;
-  }
+/* Music duration scrubber: subtle glass inactive track + balanced 5px thickness (volume slider untouched) */
+.music-scrubber-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  --music-scrubber-track: rgba(255, 255, 255, 0.20);
+}
+
+html.theme-clean-light .music-scrubber-range,
+html:not(.dark) .music-scrubber-range {
+  --music-scrubber-track: rgba(15, 23, 42, 0.18);
+}
+
+.music-scrubber-range::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    var(--tl-accent, #8b5cf6) 0%,
+    var(--tl-accent, #8b5cf6) var(--scrubber-pct, 0%),
+    var(--music-scrubber-track) var(--scrubber-pct, 0%),
+    var(--music-scrubber-track) 100%
+  );
+}
+
+.music-scrubber-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  margin-top: -4px;
+  border-radius: 9999px;
+  background: var(--tl-accent, #8b5cf6);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  transition: transform 0.14s ease;
+}
+
+.music-scrubber-range:hover::-webkit-slider-thumb {
+  transform: scale(1.15);
+}
+
+.music-scrubber-range::-moz-range-track {
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--music-scrubber-track);
+}
+
+.music-scrubber-range::-moz-range-progress {
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--tl-accent, #8b5cf6);
+}
+
+.music-scrubber-range::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border: none;
+  border-radius: 9999px;
+  background: var(--tl-accent, #8b5cf6);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  transition: transform 0.14s ease;
 }
 
 /* Tier 3 — Medium: 760px .. 899px (min total: 28 + 24 + 148 + 216 + 297 = 713px <= 760px) */

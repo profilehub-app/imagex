@@ -271,7 +271,12 @@ export const MusicTransport: React.FC<MusicTransportProps> = ({
             disabled={safeDur <= 0}
             onChange={(e) => onSeek(Number(e.target.value))}
             aria-label={labels.seek || 'Seek'}
-            className={`w-full ${compact ? 'h-6' : 'h-1 group-hover:scale-y-150'} transition-transform accent-[var(--tl-accent,#38bdf8)] cursor-pointer`}
+            style={
+              {
+                '--scrubber-pct': `${safeDur > 0 ? Math.max(0, Math.min(100, (clampedCur / safeDur) * 100)) : 0}%`,
+              } as React.CSSProperties
+            }
+            className={`music-scrubber-range w-full ${compact ? 'h-6' : 'h-5'} cursor-pointer`}
           />
         </div>
 
