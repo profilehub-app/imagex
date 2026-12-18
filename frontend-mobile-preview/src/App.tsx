@@ -476,7 +476,7 @@ const AppShell: React.FC<AppShellProps> = ({
     }
   }, [settings.theme]);
 
-  const ambientMeshEnabled = settings.interactiveMeshBackground !== false && !settings.disableAllAnimations;
+  const ambientMeshEnabled = settings.interactiveMeshBackground === true && !settings.disableAllAnimations;
   const ambientMeshStyle = settings.interactiveMeshStyle || 'fluid-hd';
   const ambientMeshBrightness = typeof settings.interactiveMeshBrightness === 'number' ? settings.interactiveMeshBrightness : 0.85;
   const ambientMeshMouseStrength = typeof settings.interactiveMeshMouseStrength === 'number' ? settings.interactiveMeshMouseStrength : 1.0;

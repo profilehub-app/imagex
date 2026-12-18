@@ -146,7 +146,7 @@ export const GalleryView: React.FC = () => {
   );
 
   const isEn = settings?.language === 'en-US';
-  const frosted = settings.interactiveMeshBackground !== false && !settings.disableAllAnimations;
+  const frosted = settings.interactiveMeshBackground === true && !settings.disableAllAnimations;
 
   const t: any = translations[settings.language].gallery || {};
   const tSafe = translations[settings.language]?.safeMode || translations['pt-BR'].safeMode;

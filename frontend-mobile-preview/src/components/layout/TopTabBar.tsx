@@ -57,7 +57,7 @@ export const TopTabBar: React.FC = () => {
     }
   };
 
-  const ambientMeshOn = settings.interactiveMeshBackground !== false && !settings.disableAllAnimations;
+  const ambientMeshOn = settings.interactiveMeshBackground === true && !settings.disableAllAnimations;
 
   return (
     <div className="imagex-top-tabbar-outer select-none">

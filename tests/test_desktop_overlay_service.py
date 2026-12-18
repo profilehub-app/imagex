@@ -1,4 +1,4 @@
-"""Tests for Windows Desktop Global Overlay Hotkey, Mouse Keybind, and Conflict Detection."""
+"""Tests for Windows Desktop Global Overlay Hotkey, Mouse Keybind, Active-Game Detection, and Conflict Detection."""
 
 from pathlib import Path
 
@@ -10,6 +10,7 @@ from src.server.desktop_overlay_router import create_desktop_overlay_router
 from src.server.desktop_overlay_service import (
     DEFAULT_OVERLAY_BINDING,
     DesktopOverlayService,
+    classify_foreground_window_as_game,
     parse_overlay_binding,
 )
 
@@ -39,6 +40,148 @@ def test_parse_rejects_unsafe_or_unmodified_keys():
         parse_overlay_binding("RightClick")
 
 
+def test_overlay_disabled_by_default(tmp_path: Path):
+    svc = DesktopOverlayService(
+        config_path=tmp_path / "overlay.json",
+        platform="win32",
+        hotkey_probe=lambda _m, _v: (True, 0),
+        game_detector=lambda: False,
+    )
+    cfg = svc.get_config()
+    assert cfg["enabled"] is False
+    assert cfg["registrationStatus"] == "disabled"
+    assert cfg["binding"] == DEFAULT_OVERLAY_BINDING
+
+
+def test_active_game_classifier_blocks_desktop_and_apps_and_accepts_games():
+    own_pid = 9999
+
+    # Desktop, taskbar, explorer, browsers, terminals, ImageX itself MUST be rejected
+    assert classify_foreground_window_as_game(
+        class_name="Progman",
+        exe_path=r"C:\Windows\explorer.exe",
+        pid=100,
+        own_pid=own_pid,
+        covers_monitor=True,
+        has_caption=False,
+    ) is False
+    assert classify_foreground_window_as_game(
+        class_name="WorkerW",
+        exe_path=r"C:\Windows\explorer.exe",
+        pid=101,
+        own_pid=own_pid,
+        covers_monitor=True,
+        has_caption=False,
+    ) is False
+    assert classify_foreground_window_as_game(
+        class_name="ConsoleWindowClass",
+        exe_path=r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        pid=102,
+        own_pid=own_pid,
+        covers_monitor=True,
+        has_caption=False,
+    ) is False
+    assert classify_foreground_window_as_game(
+        class_name="Chrome_WidgetWin_1",
+        exe_path=r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        pid=103,
+        own_pid=own_pid,
+        covers_monitor=True,
+        has_caption=False,
+    ) is False
+    assert classify_foreground_window_as_game(
+        class_name="WindowsForms10.Window",
+        exe_path=r"C:\Program Files\ImageX\ImageX.exe",
+        pid=own_pid,
+        own_pid=own_pid,
+        is_d3d_fullscreen=True,
+    ) is False
+
+    # Actual games (Riot/Valorant, Steam, Unreal Engine, D3D Fullscreen, Borderless Windowed) MUST be accepted
+    assert classify_foreground_window_as_game(
+        class_name="UnrealWindow",
+        exe_path=r"C:\Riot Games\VALORANT\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe",
+        pid=200,
+        own_pid=own_pid,
+        covers_monitor=True,
+        has_caption=False,
+    ) is True
+    assert classify_foreground_window_as_game(
+        class_name="SDL_app",
+        exe_path=r"C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe",
+        pid=201,
+        own_pid=own_pid,
+        covers_monitor=False,
+        has_caption=True,
+    ) is True
+    assert classify_foreground_window_as_game(
+        class_name="Engine",
+        exe_path=r"D:\Games\MyCustomGame\MyGame.exe",
+        pid=202,
+        own_pid=own_pid,
+        is_d3d_fullscreen=True,
+    ) is True
+    assert classify_foreground_window_as_game(
+        class_name="Engine",
+        exe_path=r"D:\Games\MyCustomGame\MyGame.exe",
+        pid=203,
+        own_pid=own_pid,
+        covers_monitor=True,
+        has_caption=False,
+    ) is True
+    # Launchers (Riot Client, Epic Games Launcher, Steam) MUST be rejected even in borderless fullscreen
+    assert classify_foreground_window_as_game(
+        class_name="RCLIENT",
+        exe_path=r"C:\Riot Games\Riot Client\RiotClientUx.exe",
+        pid=204,
+        own_pid=own_pid,
+        covers_monitor=True,
+        has_caption=False,
+    ) is False
+    assert classify_foreground_window_as_game(
+        class_name="UnrealWindow",
+        exe_path=r"C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe",
+        pid=205,
+        own_pid=own_pid,
+        covers_monitor=True,
+        has_caption=False,
+    ) is False
+    assert classify_foreground_window_as_game(
+        class_name="SDL_app",
+        exe_path=r"C:\Program Files (x86)\Steam\steam.exe",
+        pid=206,
+        own_pid=own_pid,
+        covers_monitor=True,
+        has_caption=False,
+    ) is False
+
+
+def test_legacy_v1_config_migrates_enabled_to_false_once(tmp_path: Path):
+    cfg_path = tmp_path / "overlay.json"
+    cfg_path.write_text('{"enabled": true, "binding": "Mouse4", "bindingType": "mouse"}', encoding="utf-8")
+
+    svc1 = DesktopOverlayService(
+        config_path=cfg_path,
+        platform="win32",
+        hotkey_probe=lambda _m, _v: (True, 0),
+        game_detector=lambda: False,
+    )
+    cfg1 = svc1.get_config()
+    assert cfg1["enabled"] is False
+    assert cfg1["binding"] == "Mouse4"
+
+    # Once user explicitly re-enables under schema v2, reload preserves enabled=True
+    svc1.update_config({"enabled": True})
+    svc2 = DesktopOverlayService(
+        config_path=cfg_path,
+        platform="win32",
+        hotkey_probe=lambda _m, _v: (True, 0),
+        game_detector=lambda: False,
+    )
+    assert svc2.get_config()["enabled"] is True
+    assert svc2.get_config()["binding"] == "Mouse4"
+
+
 def test_conflict_detection_internal_and_win32_os(tmp_path: Path):
     busy_vks = {ord("N")}
 
@@ -51,6 +194,7 @@ def test_conflict_detection_internal_and_win32_os(tmp_path: Path):
         config_path=tmp_path / "overlay.json",
         platform="win32",
         hotkey_probe=fake_probe,
+        game_detector=lambda: True,
     )
     assert svc.get_config()["binding"] == DEFAULT_OVERLAY_BINDING
 
@@ -72,46 +216,89 @@ def test_conflict_detection_internal_and_win32_os(tmp_path: Path):
     assert updated["bindingType"] == "mouse"
 
 
-def test_overlay_router_endpoints(tmp_path: Path):
-    toggled = {"count": 0}
+def test_overlay_router_endpoints_and_active_game_guard(tmp_path: Path):
+    state = {"toggled": 0, "visible": False, "in_game": False}
     hide_calls: list[bool] = []
 
     def fake_probe(_mod_mask: int, vk: int) -> tuple[bool, int]:
         return (False, 1409) if vk == ord("Z") else (True, 0)
 
+    def fake_toggle() -> bool:
+        state["toggled"] += 1
+        state["visible"] = not state["visible"]
+        return True
+
+    def fake_hide(restore_focus: bool) -> bool:
+        hide_calls.append(restore_focus)
+        state["visible"] = False
+        return True
+
     svc = DesktopOverlayService(
         config_path=tmp_path / "overlay.json",
         platform="win32",
         hotkey_probe=fake_probe,
+        game_detector=lambda: state["in_game"],
     )
     svc.register_controller(
-        toggle_overlay=lambda: (toggled.__setitem__("count", toggled["count"] + 1) or True),
-        hide_overlay=lambda restore_focus: (hide_calls.append(restore_focus) or True),
+        toggle_overlay=fake_toggle,
+        hide_overlay=fake_hide,
+        is_overlay_visible=lambda: state["visible"],
     )
 
     app = FastAPI()
     app.include_router(create_desktop_overlay_router(svc))
     client = TestClient(app)
 
+    # Disabled by default
     cfg = client.get("/api/desktop/overlay/config").json()
+    assert cfg["enabled"] is False
     assert cfg["binding"] == "Alt+N"
     assert cfg["supported"] is True
 
+    # Toggle while disabled MUST fail and force-hide
+    disabled_toggle = client.post("/api/desktop/overlay/toggle").json()
+    assert disabled_toggle["ok"] is False
+    assert disabled_toggle["reason"] == "disabled"
+    assert state["toggled"] == 0
+
+    # Conflict check still returns 409
     conflict_resp = client.put("/api/desktop/overlay/config", json={"binding": "Alt+Z"})
     assert conflict_resp.status_code == 409
     assert conflict_resp.json()["detail"]["code"] == "HOTKEY_CONFLICT"
 
+    # Enable overlay
     ok_resp = client.put("/api/desktop/overlay/config", json={"binding": "Ctrl+Shift+M", "enabled": True})
     assert ok_resp.status_code == 200
+    assert ok_resp.json()["enabled"] is True
     assert ok_resp.json()["binding"] == "Ctrl+Shift+M"
 
+    # Toggle OUTSIDE a game MUST be rejected
+    no_game_toggle = client.post("/api/desktop/overlay/toggle").json()
+    assert no_game_toggle["ok"] is False
+    assert no_game_toggle["reason"] == "no_active_game"
+    assert state["toggled"] == 0
+
+    # Toggle INSIDE a game MUST succeed
+    state["in_game"] = True
+    in_game_toggle = client.post("/api/desktop/overlay/toggle").json()
+    assert in_game_toggle["ok"] is True
+    assert state["visible"] is True
+    assert state["toggled"] == 1
+
+    # Disabling overlay while visible MUST immediately call hide_overlay(restore_focus=False)
+    disable_resp = client.put("/api/desktop/overlay/config", json={"enabled": False})
+    assert disable_resp.status_code == 200
+    assert disable_resp.json()["enabled"] is False
+    assert state["visible"] is False
+    assert hide_calls[-1] is False
+
+    # Capture mode
     assert client.post("/api/desktop/overlay/capture", json={"active": True}).json()["active"] is True
     assert svc.is_capture_mode_active() is True
     assert client.post("/api/desktop/overlay/capture", json={"active": False}).json()["active"] is False
     assert svc.is_capture_mode_active() is False
 
-    assert client.post("/api/desktop/overlay/toggle").json()["ok"] is True
+    # Explicit hide endpoints
     assert client.post("/api/desktop/overlay/hide", json={"reason": "blur"}).json()["ok"] is True
     assert client.post("/api/desktop/overlay/hide", json={"reason": "esc"}).json()["ok"] is True
-    assert toggled["count"] == 1
-    assert hide_calls == [False, True]
+    assert hide_calls[-2:] == [False, True]

@@ -101,7 +101,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   animationSpeed: 'normal',
   animationDistance: 'normal',
   disableAllAnimations: false,
-  interactiveMeshBackground: true,
+  interactiveMeshBackground: false,
   interactiveMeshStyle: 'fluid-hd',
   interactiveMeshBrightness: 0.85,
   interactiveMeshMouseStrength: 1.0,
@@ -611,14 +611,29 @@ export const useAppStore = create<AppState>((set, get) => {
   if (typeof window !== 'undefined') {
     try {
       const stored = localStorage.getItem('imagex_settings');
+      const meshOptInMigrated = localStorage.getItem('imagex_v641_mesh_optin_migrated') === '1';
       if (stored) {
         savedSettings = { ...DEFAULT_SETTINGS, ...JSON.parse(stored) };
+        let dirty = false;
         if (savedSettings.defaultAlbumFolder === 'My Fun new Collection') {
           savedSettings.defaultAlbumFolder = 'Geral';
+          dirty = true;
+        }
+        if (!meshOptInMigrated) {
+          // One-time migration from v6.4.0 default-on WebGL mesh: reset to opt-in OFF once
+          savedSettings.interactiveMeshBackground = false;
+          dirty = true;
+        }
+        if (dirty) {
           try {
             localStorage.setItem('imagex_settings', JSON.stringify(savedSettings));
           } catch (_) {}
         }
+      }
+      if (!meshOptInMigrated) {
+        try {
+          localStorage.setItem('imagex_v641_mesh_optin_migrated', '1');
+        } catch (_) {}
       }
 
       const storedTabs = localStorage.getItem('imagex_open_tabs');

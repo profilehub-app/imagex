@@ -78,8 +78,8 @@ export const desktopOverlayApi = {
       body: JSON.stringify({ active }),
     });
   },
-  toggle(): Promise<{ ok: boolean }> {
-    return requestOverlayJson<{ ok: boolean }>('/api/desktop/overlay/toggle', {
+  toggle(): Promise<{ ok: boolean; reason?: string | null }> {
+    return requestOverlayJson<{ ok: boolean; reason?: string | null }>('/api/desktop/overlay/toggle', {
       method: 'POST',
     });
   },

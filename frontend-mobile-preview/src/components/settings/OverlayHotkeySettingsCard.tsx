@@ -234,8 +234,26 @@ export const OverlayHotkeySettingsCard: React.FC = () => {
   };
 
   const handleTestOverlay = async () => {
+    setFeedback(null);
     try {
-      await desktopOverlayApi.toggle();
+      const res = await desktopOverlayApi.toggle();
+      if (!res.ok) {
+        if (res.reason === 'disabled') {
+          setFeedback({
+            kind: 'conflict',
+            text: isEn
+              ? 'Enable the in-game overlay switch first before using it inside a game.'
+              : 'Ative o overlay de jogos primeiro antes de usá-lo dentro de um jogo.',
+          });
+        } else if (res.reason === 'no_active_game') {
+          setFeedback({
+            kind: 'conflict',
+            text: isEn
+              ? 'No active game detected in the foreground. Open a game (Borderless Windowed or Fullscreen) and press your shortcut inside it.'
+              : 'Nenhum jogo ativo detectado em primeiro plano. Abra um jogo (Janela sem bordas ou Tela cheia) e pressione o atalho dentro dele.',
+          });
+        }
+      }
     } catch {
       // Ignore if running in browser preview
     }
@@ -279,8 +297,8 @@ export const OverlayHotkeySettingsCard: React.FC = () => {
           </div>
           <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
             {isEn
-              ? 'Press a global keyboard shortcut or gamer mouse button while playing to slide open the Notification Center and control music over your game.'
-              : 'Aperte um atalho global no teclado ou botão lateral do mouse gamer enquanto joga para abrir a Central de Notificações e controlar a música por cima do jogo.'}
+              ? 'Off by default. When enabled, press your shortcut only while inside a running game to open the Notification Center and control music without appearing on the Windows Desktop.'
+              : 'Desativado por padrão. Quando ativado, o atalho só abre a Central de Notificações e o controle de música enquanto você estiver dentro de um jogo ativo — nunca sobre a área de trabalho do Windows.'}
           </p>
         </div>
 

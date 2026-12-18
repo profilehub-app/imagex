@@ -55,7 +55,7 @@ const EMPTY_SNAPSHOT: OverlayStateSnapshot = {
  */
 export const OverlayNotificationsShell: React.FC = () => {
   const [snapshot, setSnapshot] = useState<OverlayStateSnapshot>(EMPTY_SNAPSHOT);
-  const [panelVisible, setPanelVisible] = useState<boolean>(true);
+  const [panelVisible, setPanelVisible] = useState<boolean>(false);
   const [draggingSec, setDraggingSec] = useState<number | null>(null);
 
   const channelRef = useRef<BroadcastChannel | null>(null);
@@ -75,7 +75,7 @@ export const OverlayNotificationsShell: React.FC = () => {
     void desktopOverlayApi.hide(reason).catch(() => {});
   }, []);
 
-  // Ensure transparent root background for frameless WebView2 overlay window
+  // Lock dark high-contrast root background so WebView2 never flashes white or washes out text
   useEffect(() => {
     const html = document.documentElement;
     const body = document.body;
@@ -83,9 +83,10 @@ export const OverlayNotificationsShell: React.FC = () => {
     const prevHtmlBg = html.style.background;
     const prevBodyBg = body.style.background;
     const prevRootBg = root?.style.background ?? '';
-    html.style.background = 'transparent';
-    body.style.background = 'transparent';
-    if (root) root.style.background = 'transparent';
+    html.style.background = '#0b101d';
+    body.style.background = '#0b101d';
+    if (root) root.style.background = '#0b101d';
+    html.dataset.ambientMesh = 'off';
     return () => {
       html.style.background = prevHtmlBg;
       body.style.background = prevBodyBg;
@@ -93,17 +94,16 @@ export const OverlayNotificationsShell: React.FC = () => {
     };
   }, []);
 
-  // Sync theme attribute from main window snapshot
+  // Keep overlay always in high-contrast dark gaming surface regardless of main app light/dark theme
   useEffect(() => {
-    if (snapshot.theme) {
-      document.documentElement.setAttribute('data-theme', snapshot.theme);
-    }
+    document.documentElement.setAttribute('data-theme', 'dark-slate');
+    document.documentElement.dataset.ambientMesh = 'off';
     if (snapshot.disableAllAnimations) {
       document.documentElement.setAttribute('data-disable-animations', 'true');
     } else {
       document.documentElement.removeAttribute('data-disable-animations');
     }
-  }, [snapshot.theme, snapshot.disableAllAnimations]);
+  }, [snapshot.disableAllAnimations]);
 
   // Connect BroadcastChannel to main ImageX window
   useEffect(() => {
@@ -189,21 +189,22 @@ export const OverlayNotificationsShell: React.FC = () => {
   return (
     <div
       data-overlay-notifications-shell="true"
-      className="fixed inset-0 flex justify-end overflow-hidden select-none pointer-events-none"
+      data-ambient-mesh="off"
+      className="fixed inset-0 flex justify-end overflow-hidden select-none bg-[#0b101d]"
     >
-      <style>{'html, body, #root { background: transparent !important; background-color: transparent !important; }'}</style>
+      <style>{'html, body, #root { background: #0b101d !important; background-color: #0b101d !important; color-scheme: dark; }'}</style>
       <aside
         data-overlay-panel-open={panelVisible ? 'true' : 'false'}
-        className={`pointer-events-auto w-full max-w-[404px] h-full bg-surface/95 backdrop-blur-2xl border-l border-border shadow-2xl flex flex-col transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          panelVisible ? 'translate-x-0 opacity-100' : 'translate-x-full opacity-0'
+        className={`pointer-events-auto w-full max-w-[404px] h-full bg-[#0b101d] text-slate-100 border-l border-white/15 shadow-2xl flex flex-col transition-opacity duration-150 ${
+          panelVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
         {/* Header */}
-        <div className="px-4 h-12 border-b border-border flex items-center justify-between shrink-0">
+        <div className="px-4 h-12 bg-[#0f1628] border-b border-white/10 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <Bell size={18} className="text-brand-400 shrink-0" />
             <h1 className="font-bold text-sm text-slate-100 truncate">{t.centerTitle}</h1>
-            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-brand-500/15 border border-brand-500/30 text-brand-300 shrink-0">
+            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-brand-500/20 border border-brand-400/40 text-brand-300 shrink-0">
               OVERLAY
             </span>
           </div>
@@ -211,7 +212,7 @@ export const OverlayNotificationsShell: React.FC = () => {
             <button
               type="button"
               onClick={() => sendCommand({ type: 'mark-all-read' })}
-              className="w-9 h-9 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-surface-elevated flex items-center justify-center transition-colors"
+              className="w-9 h-9 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 flex items-center justify-center transition-colors"
               title={t.markAllRead}
               aria-label={t.markAllRead}
             >
@@ -220,7 +221,7 @@ export const OverlayNotificationsShell: React.FC = () => {
             <button
               type="button"
               onClick={() => requestClose('close')}
-              className="w-9 h-9 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-surface-elevated flex items-center justify-center transition-colors"
+              className="w-9 h-9 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 flex items-center justify-center transition-colors"
               title={isEn ? 'Close overlay (Esc)' : 'Fechar overlay (Esc)'}
               aria-label={isEn ? 'Close overlay' : 'Fechar overlay'}
             >
@@ -377,8 +378,8 @@ export const OverlayNotificationsShell: React.FC = () => {
                 key={notif.id}
                 className={`p-3 rounded-xl border transition-all ${
                   notif.isRead
-                    ? 'bg-surface-elevated/40 border-border text-slate-400'
-                    : 'bg-surface-elevated border-brand-500/30 text-slate-200 shadow-sm'
+                    ? 'bg-[#121a2d] border-white/10 text-slate-300'
+                    : 'bg-[#16213a] border-brand-400/40 text-slate-100 shadow-sm'
                 }`}
               >
                 <div className="flex items-start gap-2.5">
@@ -390,14 +391,14 @@ export const OverlayNotificationsShell: React.FC = () => {
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between gap-2">
-                      <h4 className="text-xs font-semibold text-slate-100 truncate">{notif.title}</h4>
+                      <h4 className="text-xs font-semibold text-white truncate">{notif.title}</h4>
                       <div className="flex items-center gap-1 shrink-0">
-                        <span className="text-[10px] font-mono text-slate-500">{notif.timestamp}</span>
+                        <span className="text-[10px] font-mono text-slate-400">{notif.timestamp}</span>
                         {notif.serverManaged && (
                           <button
                             type="button"
                             onClick={() => sendCommand({ type: 'dismiss-notification', id: notif.id })}
-                            className="p-0.5 rounded text-slate-500 hover:text-slate-200 hover:bg-surface"
+                            className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-white/10"
                             aria-label={isEn ? 'Dismiss' : 'Dispensar'}
                           >
                             <X size={11} />
@@ -405,7 +406,7 @@ export const OverlayNotificationsShell: React.FC = () => {
                         )}
                       </div>
                     </div>
-                    <p className="text-[11px] text-slate-300 mt-1 leading-relaxed">{notif.message}</p>
+                    <p className="text-[11px] text-slate-200 mt-1 leading-relaxed">{notif.message}</p>
                   </div>
                 </div>
               </div>
@@ -414,7 +415,7 @@ export const OverlayNotificationsShell: React.FC = () => {
         </div>
 
         {/* Footer Hint */}
-        <div className="px-4 py-2 border-t border-border/70 text-[10.5px] text-slate-400 flex items-center justify-between shrink-0">
+        <div className="px-4 py-2 bg-[#0f1628] border-t border-white/10 text-[10.5px] text-slate-300 flex items-center justify-between shrink-0">
           <span>{isEn ? 'Click back on the game or press Esc to close' : 'Clique no jogo ou aperte Esc para fechar'}</span>
         </div>
       </aside>

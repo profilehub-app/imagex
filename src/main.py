@@ -506,16 +506,20 @@ def main():
             overlay_win = None
             if sys.platform == "win32":
                 try:
+                    # Keep on_top=False & transparent=False at creation time so WinForms/WebView2
+                    # never leaks a topmost or solid-white ghost slab over the Windows Desktop.
                     overlay_win = webview.create_window(
                         title="IMAGEX Overlay",
                         url=f"http://127.0.0.1:{desktop_server.port}/#/overlay-notifications",
                         width=404,
                         height=840,
+                        x=-32000,
+                        y=-32000,
                         resizable=False,
                         frameless=True,
-                        on_top=True,
-                        transparent=True,
-                        background_color='#000000',
+                        on_top=False,
+                        transparent=False,
+                        background_color='#0b101d',
                         js_api=desktop_api,
                         hidden=True,
                     )
@@ -595,6 +599,8 @@ def main():
                 user32.BringWindowToTop.restype = wintypes.BOOL
                 user32.IsWindow.argtypes = [wintypes.HWND]
                 user32.IsWindow.restype = wintypes.BOOL
+                user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+                user32.ShowWindow.restype = wintypes.BOOL
                 user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
                 user32.MonitorFromWindow.restype = wintypes.HMONITOR
                 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
@@ -668,7 +674,11 @@ def main():
                 WS_EX_APPWINDOW = 0x00040000
                 WS_EX_TOPMOST = 0x00000008
                 try:
-                    ex_style = user32.GetWindowLongW(ov_hwnd, GWL_EXSTYLE)
+                    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+                    user32.GetWindowLongW.restype = ctypes.c_long
+                    user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+                    user32.SetWindowLongW.restype = ctypes.c_long
+                    ex_style = int(user32.GetWindowLongW(ov_hwnd, GWL_EXSTYLE))
                     ex_style = (ex_style | WS_EX_TOOLWINDOW | WS_EX_TOPMOST) & ~WS_EX_APPWINDOW
                     user32.SetWindowLongW(ov_hwnd, GWL_EXSTYLE, ex_style)
                 except Exception:
@@ -682,6 +692,8 @@ def main():
                         ("dwFlags", wintypes.DWORD),
                     ]
 
+                user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
+                user32.GetMonitorInfoW.restype = wintypes.BOOL
                 mi = MONITORINFO()
                 mi.cbSize = ctypes.sizeof(MONITORINFO)
                 ref_hwnd = anchor_hwnd if anchor_hwnd and user32.IsWindow(anchor_hwnd) else ov_hwnd
@@ -707,8 +719,59 @@ def main():
                     )
                 return ov_hwnd
 
+            def _force_hide_overlay_win32() -> None:
+                """Unconditionally hide the overlay HWND via Win32 + PyWebView so no ghost window ever remains."""
+                if overlay_win is None:
+                    return
+                if sys.platform == "win32":
+                    try:
+                        import ctypes
+                        from ctypes import wintypes
+
+                        user32 = ctypes.windll.user32
+                        _bind_overlay_win32(user32)
+                        ov_hwnd = _get_overlay_hwnd()
+                        if ov_hwnd and user32.IsWindow(ov_hwnd):
+                            SW_HIDE = 0
+                            HWND_NOTOPMOST = wintypes.HWND(-2)
+                            SWP_HIDEWINDOW = 0x0080
+                            SWP_NOACTIVATE = 0x0010
+                            SWP_NOSIZE = 0x0001
+                            user32.ShowWindow(ov_hwnd, SW_HIDE)
+                            user32.SetWindowPos(
+                                ov_hwnd,
+                                HWND_NOTOPMOST,
+                                -32000,
+                                -32000,
+                                0,
+                                0,
+                                SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOSIZE,
+                            )
+                    except Exception:
+                        pass
+                try:
+                    overlay_win.hide()
+                except Exception:
+                    pass
+
+            def _ensure_overlay_hidden_if_closed(*_args, **_kwargs) -> None:
+                with overlay_state["lock"]:
+                    is_vis = bool(overlay_state["visible"])
+                if not is_vis:
+                    _force_hide_overlay_win32()
+
+            if overlay_win is not None and hasattr(overlay_win, "events"):
+                if hasattr(overlay_win.events, "loaded"):
+                    overlay_win.events.loaded += _ensure_overlay_hidden_if_closed
+                if hasattr(overlay_win.events, "shown"):
+                    overlay_win.events.shown += _ensure_overlay_hidden_if_closed
+
             def _show_overlay() -> bool:
                 if overlay_win is None or not gui_ready.is_set():
+                    return False
+                # Strict defense-in-depth: never open overlay when disabled or outside an active game
+                if not overlay_service.get_config().get("enabled") or not overlay_service.is_game_active():
+                    _force_hide_overlay_win32()
                     return False
                 with overlay_state["lock"]:
                     if overlay_state["visible"]:
@@ -726,31 +789,64 @@ def main():
                         except Exception:
                             prev_hwnd = None
                     overlay_state["seq"] += 1
+                    my_seq = overlay_state["seq"]
                     overlay_state["prev_hwnd"] = prev_hwnd
                     overlay_state["visible"] = True
                 try:
-                    overlay_win.show()
-                    ov_hwnd = _configure_overlay_window_win32(anchor_hwnd=prev_hwnd)
-                    if sys.platform == "win32" and ov_hwnd:
-                        _force_foreground_win32(ov_hwnd, source_hwnd=prev_hwnd)
                     try:
                         overlay_win.evaluate_js("window.dispatchEvent(new CustomEvent('imagex:overlay-open'))")
                     except Exception:
                         pass
+                    overlay_win.show()
+                    ov_hwnd = _configure_overlay_window_win32(anchor_hwnd=prev_hwnd)
+                    if sys.platform == "win32" and ov_hwnd:
+                        import ctypes
+                        user32 = ctypes.windll.user32
+                        _bind_overlay_win32(user32)
+                        user32.ShowWindow(ov_hwnd, 5)  # SW_SHOW
+                        _force_foreground_win32(ov_hwnd, source_hwnd=prev_hwnd)
+
+                        # Auto-hide watcher: if the game closes or user Alt+Tabs away from game/overlay, hide immediately
+                        def _watch_active_game(watch_seq: int, game_hwnd, overlay_hwnd) -> None:
+                            time.sleep(0.35)
+                            while True:
+                                with overlay_state["lock"]:
+                                    if not overlay_state["visible"] or overlay_state["seq"] != watch_seq:
+                                        return
+                                try:
+                                    u32 = ctypes.windll.user32
+                                    _bind_overlay_win32(u32)
+                                    if game_hwnd and not u32.IsWindow(game_hwnd):
+                                        _hide_overlay(restore_focus=False)
+                                        return
+                                    fg_now = u32.GetForegroundWindow()
+                                    if fg_now and fg_now != overlay_hwnd and fg_now != game_hwnd:
+                                        if not overlay_service.is_game_active():
+                                            _hide_overlay(restore_focus=False)
+                                            return
+                                except Exception:
+                                    pass
+                                time.sleep(0.25)
+
+                        threading.Thread(
+                            target=_watch_active_game,
+                            args=(my_seq, prev_hwnd, ov_hwnd),
+                            name="ImageXOverlayGameWatch",
+                            daemon=True,
+                        ).start()
                     return True
                 except Exception:
                     with overlay_state["lock"]:
                         overlay_state["visible"] = False
+                    _force_hide_overlay_win32()
                     return False
 
             def _hide_overlay(restore_focus: bool = True) -> bool:
                 if overlay_win is None:
                     return False
                 with overlay_state["lock"]:
-                    if not overlay_state["visible"]:
-                        return True
+                    was_visible = bool(overlay_state["visible"])
                     overlay_state["seq"] += 1
-                    my_seq = overlay_state["seq"]
                     overlay_state["visible"] = False
                     prev_hwnd = overlay_state["prev_hwnd"]
                     overlay_state["prev_hwnd"] = None
@@ -759,24 +855,17 @@ def main():
                         overlay_win.evaluate_js("window.dispatchEvent(new CustomEvent('imagex:overlay-close'))")
                     except Exception:
                         pass
-                    def _finish_hide():
-                        time.sleep(0.18)
-                        with overlay_state["lock"]:
-                            if overlay_state["seq"] != my_seq:
-                                return
-                        try:
-                            overlay_win.hide()
-                            if restore_focus and sys.platform == "win32" and prev_hwnd:
-                                import ctypes
-                                user32 = ctypes.windll.user32
-                                _bind_overlay_win32(user32)
-                                if user32.IsWindow(prev_hwnd):
-                                    _force_foreground_win32(prev_hwnd)
-                        except Exception:
-                            pass
-                    threading.Thread(target=_finish_hide, name="ImageXOverlayHide", daemon=True).start()
+                    # Hide native Win32 HWND immediately (never leave a blank white window behind)
+                    _force_hide_overlay_win32()
+                    if was_visible and restore_focus and sys.platform == "win32" and prev_hwnd:
+                        import ctypes
+                        user32 = ctypes.windll.user32
+                        _bind_overlay_win32(user32)
+                        if user32.IsWindow(prev_hwnd):
+                            _force_foreground_win32(prev_hwnd)
                     return True
                 except Exception:
+                    _force_hide_overlay_win32()
                     return False
 
             def _toggle_overlay() -> bool:
@@ -787,6 +876,7 @@ def main():
             overlay_service.register_controller(
                 toggle_overlay=_toggle_overlay,
                 hide_overlay=_hide_overlay,
+                is_overlay_visible=lambda: bool(overlay_state["visible"]),
             )
 
             def _stop_desktop_server():
@@ -858,7 +948,11 @@ def main():
                     profile = get_app_base_dir() / "data" / "desktop-webview2"
                     profile.mkdir(parents=True, exist_ok=True)
                     options.update(gui="edgechromium", private_mode=False, storage_path=str(profile))
-                webview.start(func=_mark_gui_ready, **options)
+                def _on_webview_started() -> None:
+                    _mark_gui_ready()
+                    _ensure_overlay_hidden_if_closed()
+
+                webview.start(func=_on_webview_started, **options)
             except Exception as exc:
                 _log_startup_error(
                     f"Desktop host error: {exc}\n{traceback.format_exc()}",

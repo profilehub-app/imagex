@@ -1377,24 +1377,24 @@ export const SettingsView: React.FC = () => {
               disabled={Boolean(settings.disableAllAnimations)}
               onClick={() => {
                 soundEffects.click(settings.soundEnabled);
-                updateSettings({ interactiveMeshBackground: settings.interactiveMeshBackground === false });
+                updateSettings({ interactiveMeshBackground: settings.interactiveMeshBackground !== true });
               }}
               className={`px-4 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition-all shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-                settings.interactiveMeshBackground !== false && !settings.disableAllAnimations
+                settings.interactiveMeshBackground === true && !settings.disableAllAnimations
                   ? 'bg-stitch-primary text-white border-stitch-primary shadow-md'
                   : 'bg-surface border-border text-slate-300 hover:text-slate-100'
               }`}
             >
-              <span className={`w-2 h-2 rounded-full ${settings.interactiveMeshBackground !== false && !settings.disableAllAnimations ? 'bg-emerald-300' : 'bg-slate-500'}`} />
+              <span className={`w-2 h-2 rounded-full ${settings.interactiveMeshBackground === true && !settings.disableAllAnimations ? 'bg-emerald-300' : 'bg-slate-500'}`} />
               <span>
-                {settings.interactiveMeshBackground !== false && !settings.disableAllAnimations
+                {settings.interactiveMeshBackground === true && !settings.disableAllAnimations
                   ? (isEn ? 'Enabled' : 'Ativado')
                   : (isEn ? 'Disabled' : 'Desativado')}
               </span>
             </button>
           </div>
 
-          {settings.interactiveMeshBackground !== false && !settings.disableAllAnimations && (
+          {settings.interactiveMeshBackground === true && !settings.disableAllAnimations && (
             <div className="pt-3 border-t border-border/60 space-y-4">
               {/* Seletor dos 3 Sistemas de Fluido */}
               <div className="space-y-2">

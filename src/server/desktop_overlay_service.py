@@ -293,6 +293,315 @@ def _configure_win32_user32(user32: Any) -> None:
     user32.GetAsyncKeyState.restype = ctypes.c_short
 
 
+_DESKTOP_AND_SHELL_CLASSES = {
+    "progman",
+    "workerw",
+    "shell_traywnd",
+    "shell_secondarytraywnd",
+    "notifyiconoverflowwindow",
+    "tasklistthumbnailwnd",
+    "windows.ui.core.corewindow",
+    "multiswitcher",
+    "xaml_windowedpopupclass",
+    "foregroundstaging",
+    "cabinetwclass",
+    "#32769",
+}
+
+_NON_GAME_EXECUTABLES = {
+    "explorer.exe",
+    "searchhost.exe",
+    "shellexperiencehost.exe",
+    "startmenuexperiencehost.exe",
+    "lockapp.exe",
+    "dwm.exe",
+    "taskmgr.exe",
+    "mmc.exe",
+    "regedit.exe",
+    "chrome.exe",
+    "msedge.exe",
+    "msedgewebview2.exe",
+    "firefox.exe",
+    "brave.exe",
+    "opera.exe",
+    "opera_gx.exe",
+    "vivaldi.exe",
+    "arc.exe",
+    "code.exe",
+    "cursor.exe",
+    "devenv.exe",
+    "pycharm64.exe",
+    "idea64.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "cmd.exe",
+    "windowsterminal.exe",
+    "wt.exe",
+    "conhost.exe",
+    "notepad.exe",
+    "notepad++.exe",
+    "discord.exe",
+    "spotify.exe",
+    "telegram.exe",
+    "whatsapp.exe",
+    "slack.exe",
+    "teams.exe",
+    "ms-teams.exe",
+    "vlc.exe",
+    "mpv.exe",
+    "obs64.exe",
+    "obs32.exe",
+    "blender.exe",
+    "capcut.exe",
+    "photoshop.exe",
+    "premiere pro.exe",
+    "winword.exe",
+    "excel.exe",
+    "powerpnt.exe",
+    "imagex.exe",
+    "python.exe",
+    "pythonw.exe",
+    "applicationframehost.exe",
+    "systemsettings.exe",
+    "steam.exe",
+    "steamwebhelper.exe",
+    "epicgameslauncher.exe",
+    "riotclientux.exe",
+    "riotclientservices.exe",
+    "eadesktop.exe",
+    "upc.exe",
+    "ubisoftconnect.exe",
+    "battle.net.exe",
+    "goggalaxy.exe",
+    "hoyoplay.exe",
+}
+
+_NON_GAME_EXE_TOKENS = (
+    "launcher",
+    "updater",
+    "installer",
+    "crashhandler",
+    "riotclient",
+)
+
+_GAME_PATH_MARKERS = (
+    "\\steam\\steamapps\\common\\",
+    "\\steamlibrary\\steamapps\\common\\",
+    "\\epic games\\",
+    "\\riot games\\",
+    "\\xboxgames\\",
+    "\\ubisoft\\ubisoft game launcher\\games\\",
+    "\\ea games\\",
+    "\\origin games\\",
+    "\\battle.net\\",
+    "\\gog galaxy\\games\\",
+    "\\gog games\\",
+    "\\rockstar games\\",
+    "\\minecraft",
+    "\\roblox\\",
+    "\\hoYoPlay\\games\\".lower(),
+)
+
+_KNOWN_GAME_EXES = {
+    "valorant-win64-shipping.exe",
+    "cs2.exe",
+    "csgo.exe",
+    "league of legends.exe",
+    "gta5.exe",
+    "gtav.exe",
+    "rdr2.exe",
+    "fortniteclient-win64-shipping.exe",
+    "overwatch.exe",
+    "r5apex.exe",
+    "dota2.exe",
+    "minecraft.windows.exe",
+    "javaw.exe",
+    "robloxplayerbeta.exe",
+    "genshinimpact.exe",
+    "starrail.exe",
+    "eldenring.exe",
+    "cyberpunk2077.exe",
+    "witcher3.exe",
+    "pubg.exe",
+    "tslgame.exe",
+    "cod.exe",
+    "rocketleague.exe",
+    "rainbowsix.exe",
+    "rainbowsix_vulkan.exe",
+    "deadbydaylight-win64-shipping.exe",
+}
+
+_GAME_EXE_SUFFIXES = (
+    "-win64-shipping.exe",
+    "-win64-test.exe",
+    "-win32-shipping.exe",
+)
+
+
+def classify_foreground_window_as_game(
+    *,
+    class_name: str,
+    exe_path: str,
+    pid: int,
+    own_pid: int,
+    is_d3d_fullscreen: bool = False,
+    covers_monitor: bool = False,
+    has_caption: bool = True,
+) -> bool:
+    """Pure classifier determining whether a Windows foreground window is an active game."""
+    if pid <= 0 or pid == own_pid:
+        return False
+
+    cls_lower = (class_name or "").strip().lower()
+    if not cls_lower or cls_lower in _DESKTOP_AND_SHELL_CLASSES:
+        return False
+
+    path_lower = (exe_path or "").strip().lower().replace("/", "\\")
+    exe_name = path_lower.rsplit("\\", 1)[-1] if path_lower else ""
+
+    if exe_name in _NON_GAME_EXECUTABLES:
+        return False
+    # Early-reject launchers, updaters, installers, crash handlers before any fullscreen fallback
+    if exe_name and any(tok in exe_name for tok in _NON_GAME_EXE_TOKENS):
+        return False
+
+    # Signal 1: Windows shell reports an active Direct3D exclusive fullscreen app
+    if is_d3d_fullscreen:
+        return True
+
+    # Signal 2: Process lives in a known game library or matches known game executable
+    if exe_name in _KNOWN_GAME_EXES or any(exe_name.endswith(sfx) for sfx in _GAME_EXE_SUFFIXES):
+        return True
+    if path_lower and any(marker in path_lower for marker in _GAME_PATH_MARKERS):
+        return True
+
+    # Signal 3: Borderless fullscreen / fullscreen window (covers >=95% of monitor without standard title bar)
+    if covers_monitor and not has_caption:
+        return True
+
+    return False
+
+
+def _win32_is_active_game_foreground() -> bool:
+    """Inspect the live Windows foreground window to verify the user is inside a game."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+
+        user32.GetForegroundWindow.argtypes = []
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return False
+
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        fg_pid = int(pid.value)
+        if fg_pid <= 0 or fg_pid == os.getpid():
+            return False
+
+        cls_buf = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetClassNameW.restype = ctypes.c_int
+        user32.GetClassNameW(hwnd, cls_buf, 256)
+        class_name = cls_buf.value or ""
+
+        # Query executable path safely (PROCESS_QUERY_LIMITED_INFORMATION = 0x1000)
+        exe_path = ""
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        h_proc = kernel32.OpenProcess(0x1000, False, fg_pid)
+        if h_proc:
+            try:
+                path_buf = ctypes.create_unicode_buffer(1024)
+                size = wintypes.DWORD(1024)
+                kernel32.QueryFullProcessImageNameW.argtypes = [
+                    wintypes.HANDLE,
+                    wintypes.DWORD,
+                    wintypes.LPWSTR,
+                    ctypes.POINTER(wintypes.DWORD),
+                ]
+                kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+                if kernel32.QueryFullProcessImageNameW(h_proc, 0, path_buf, ctypes.byref(size)):
+                    exe_path = path_buf.value or ""
+            finally:
+                kernel32.CloseHandle(h_proc)
+
+        # Check Windows D3D fullscreen state (QUNS_RUNNING_D3D_FULL_SCREEN == 3)
+        is_d3d_fullscreen = False
+        try:
+            shell32 = ctypes.windll.shell32
+            qstate = ctypes.c_int(0)
+            shell32.SHQueryUserNotificationState.argtypes = [ctypes.POINTER(ctypes.c_int)]
+            shell32.SHQueryUserNotificationState.restype = ctypes.c_long
+            if shell32.SHQueryUserNotificationState(ctypes.byref(qstate)) == 0:
+                is_d3d_fullscreen = int(qstate.value) == 3
+        except Exception:
+            pass
+
+        # Check borderless / fullscreen monitor coverage & WS_CAPTION
+        covers_monitor = False
+        has_caption = True
+        try:
+            GWL_STYLE = -16
+            WS_CAPTION = 0x00C00000
+            user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+            user32.GetWindowLongW.restype = ctypes.c_long
+            style = int(user32.GetWindowLongW(hwnd, GWL_STYLE))
+            has_caption = bool((style & WS_CAPTION) == WS_CAPTION)
+
+            rect = wintypes.RECT()
+            user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+            user32.GetWindowRect.restype = wintypes.BOOL
+
+            class MONITORINFO(ctypes.Structure):
+                _fields_ = [
+                    ("cbSize", wintypes.DWORD),
+                    ("rcMonitor", wintypes.RECT),
+                    ("rcWork", wintypes.RECT),
+                    ("dwFlags", wintypes.DWORD),
+                ]
+
+            user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+            user32.MonitorFromWindow.restype = wintypes.HMONITOR
+            user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
+            user32.GetMonitorInfoW.restype = wintypes.BOOL
+
+            if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                h_mon = user32.MonitorFromWindow(hwnd, 2)
+                mi = MONITORINFO()
+                mi.cbSize = ctypes.sizeof(MONITORINFO)
+                if h_mon and user32.GetMonitorInfoW(h_mon, ctypes.byref(mi)):
+                    mon_w = max(1, mi.rcMonitor.right - mi.rcMonitor.left)
+                    mon_h = max(1, mi.rcMonitor.bottom - mi.rcMonitor.top)
+                    win_w = max(0, rect.right - rect.left)
+                    win_h = max(0, rect.bottom - rect.top)
+                    covers_monitor = (win_w >= mon_w * 0.95) and (win_h >= mon_h * 0.95)
+        except Exception:
+            pass
+
+        return classify_foreground_window_as_game(
+            class_name=class_name,
+            exe_path=exe_path,
+            pid=fg_pid,
+            own_pid=os.getpid(),
+            is_d3d_fullscreen=is_d3d_fullscreen,
+            covers_monitor=covers_monitor,
+            has_caption=has_caption,
+        )
+    except Exception:
+        return False
+
+
 def _win32_probe_hotkey_available(mod_mask: int, vk: int) -> tuple[bool, int]:
     """Thread-safe probe checking whether Windows accepts RegisterHotKey for (mod_mask, vk)."""
     if sys.platform != "win32":
@@ -324,15 +633,18 @@ class DesktopOverlayService:
         *,
         platform: str | None = None,
         hotkey_probe: Callable[[int, int], tuple[bool, int]] | None = None,
+        game_detector: Callable[[], bool] | None = None,
     ) -> None:
         self._config_path = config_path or (get_app_base_dir() / "data" / "desktop_overlay_config.json")
         self._platform = platform if platform is not None else sys.platform
         self._hotkey_probe = hotkey_probe or _win32_probe_hotkey_available
+        self._game_detector = game_detector or _win32_is_active_game_foreground
         self._lock = threading.RLock()
         self._config = self._load_config()
 
         self._on_toggle: Callable[[], bool] | None = None
         self._on_hide: Callable[[bool], bool] | None = None
+        self._is_visible: Callable[[], bool] | None = None
 
         self._registration_status: str = "disabled" if not self._config["enabled"] else "idle"
         self._conflict_reason: str | None = None
@@ -349,31 +661,49 @@ class DesktopOverlayService:
         self._stop_event = threading.Event()
         self._last_trigger_ts: float = 0.0
 
+    SCHEMA_VERSION = 2
+
     def _default_config(self) -> dict[str, Any]:
         return {
-            "enabled": True,
+            "schemaVersion": self.SCHEMA_VERSION,
+            "enabled": False,
             "binding": DEFAULT_OVERLAY_BINDING,
             "bindingType": "keyboard",
         }
 
     def _load_config(self) -> dict[str, Any]:
         cfg = self._default_config()
+        needs_migration_save = False
         try:
             if self._config_path.exists():
                 raw = json.loads(self._config_path.read_text(encoding="utf-8"))
                 if isinstance(raw, dict):
-                    if isinstance(raw.get("enabled"), bool):
-                        cfg["enabled"] = raw["enabled"]
+                    raw_ver = raw.get("schemaVersion")
+                    schema_ver = raw_ver if isinstance(raw_ver, int) else 1
                     if isinstance(raw.get("binding"), str) and raw["binding"].strip():
                         parsed = parse_overlay_binding(raw["binding"])
                         cfg["binding"] = parsed["canonical"]
                         cfg["bindingType"] = parsed["bindingType"]
+                    if schema_ver < self.SCHEMA_VERSION:
+                        # One-time migration from v6.4.0 default-enabled schema: force OFF once
+                        cfg["enabled"] = False
+                        cfg["schemaVersion"] = self.SCHEMA_VERSION
+                        needs_migration_save = True
+                    elif isinstance(raw.get("enabled"), bool):
+                        cfg["enabled"] = raw["enabled"]
         except Exception:
             pass
+        if needs_migration_save:
+            try:
+                _atomic_write_json(self._config_path, dict(cfg))
+            except Exception:
+                pass
         return cfg
 
     def _save_config(self) -> None:
-        _atomic_write_json(self._config_path, dict(self._config))
+        payload = dict(self._config)
+        payload["schemaVersion"] = self.SCHEMA_VERSION
+        _atomic_write_json(self._config_path, payload)
 
     def set_capture_mode(self, active: bool, ttl_seconds: float = 15.0) -> None:
         with self._lock:
@@ -385,25 +715,52 @@ class DesktopOverlayService:
     def is_capture_mode_active(self) -> bool:
         return time.monotonic() < self._capture_until_monotonic
 
+    def is_game_active(self) -> bool:
+        """Return True only when an active game is currently in the foreground."""
+        try:
+            return bool(self._game_detector())
+        except Exception:
+            return False
+
     def register_controller(
         self,
         *,
         toggle_overlay: Callable[[], bool] | None = None,
         hide_overlay: Callable[[bool], bool] | None = None,
+        is_overlay_visible: Callable[[], bool] | None = None,
     ) -> None:
         with self._lock:
             self._on_toggle = toggle_overlay
             self._on_hide = hide_overlay
+            self._is_visible = is_overlay_visible
 
-    def toggle_overlay(self) -> bool:
+    def toggle_overlay_with_status(self, *, require_game: bool = True) -> dict[str, Any]:
         with self._lock:
+            enabled = bool(self._config["enabled"])
             cb = self._on_toggle
+            vis_cb = self._is_visible
         if cb is None:
-            return False
+            return {"ok": False, "reason": "controller_unavailable"}
+        currently_visible = False
+        if vis_cb is not None:
+            try:
+                currently_visible = bool(vis_cb())
+            except Exception:
+                currently_visible = False
+        if not enabled:
+            # Always ensure any stray overlay window is hidden when feature is disabled
+            self.hide_overlay(restore_focus=False)
+            return {"ok": False, "reason": "disabled"}
+        if not currently_visible and require_game and not self.is_game_active():
+            return {"ok": False, "reason": "no_active_game"}
         try:
-            return bool(cb())
+            ok = bool(cb())
+            return {"ok": ok, "reason": None if ok else "toggle_failed"}
         except Exception:
-            return False
+            return {"ok": False, "reason": "toggle_failed"}
+
+    def toggle_overlay(self, *, require_game: bool = True) -> bool:
+        return bool(self.toggle_overlay_with_status(require_game=require_game).get("ok"))
 
     def hide_overlay(self, *, restore_focus: bool = True) -> bool:
         with self._lock:
@@ -543,6 +900,8 @@ class DesktopOverlayService:
                 self._conflict_reason = None
                 self._conflict_message_pt = None
                 self._conflict_message_en = None
+                if self._listener_thread is not None and self._listener_thread.is_alive():
+                    self._post_reload()
             elif self._platform != "win32":
                 self._registration_status = "unsupported"
                 self._conflict_reason = None
@@ -556,7 +915,11 @@ class DesktopOverlayService:
                 self._conflict_message_pt = None
                 self._conflict_message_en = None
 
-            return self.get_config()
+            result = self.get_config()
+
+        if not next_enabled:
+            self.hide_overlay(restore_focus=False)
+        return result
 
     def _post_reload(self) -> None:
         if self._platform != "win32" or not self._listener_thread_id:
