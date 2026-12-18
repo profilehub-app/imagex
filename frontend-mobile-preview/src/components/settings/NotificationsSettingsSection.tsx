@@ -19,6 +19,7 @@ import {
 import { useAppStore } from '../../store/useAppStore';
 import { translations } from '../../i18n/translations';
 import { IconBadge } from '../common/IconBadge';
+import { OverlayHotkeySettingsCard } from './OverlayHotkeySettingsCard';
 import {
   notificationsApi,
   type PushSubscriptionSummary,
@@ -413,6 +414,9 @@ export const NotificationsSettingsSection: React.FC = () => {
           onToggle={(next) => void patchConfig({ discreetLockScreen: next })}
         />
       </div>
+
+      {/* In-Game Desktop Overlay Shortcut & Mouse Keybind */}
+      <OverlayHotkeySettingsCard />
 
       {/* Cross-Platform Delivery Channels */}
       <div className="space-y-3">

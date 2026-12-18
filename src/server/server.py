@@ -14805,11 +14805,13 @@ from .notifications_service import get_notifications_service
 from .notifications_pollers import NotificationsScheduler
 from .notifications_router import create_notifications_router
 from .desktop_background_router import create_desktop_background_router
+from .desktop_overlay_router import create_desktop_overlay_router
 
 _notifications_service = get_notifications_service()
 _notifications_scheduler = NotificationsScheduler(_notifications_service, APP_VERSION)
 app.include_router(create_notifications_router(service=_notifications_service, current_version=APP_VERSION))
 app.include_router(create_desktop_background_router())
+app.include_router(create_desktop_overlay_router())
 from .tailscale_remote_service import create_tailscale_remote_router
 app.include_router(create_tailscale_remote_router())
 

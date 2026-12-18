@@ -278,6 +278,7 @@ def main():
 
             from src.core.desktop_server import DesktopServer
             from src.server.desktop_background_service import get_desktop_background_service
+            from src.server.desktop_overlay_service import get_desktop_overlay_service
             from src.server.notifications_service import get_notifications_service
 
             background = args.background
@@ -482,6 +483,12 @@ def main():
                 def is_fullscreen(self) -> bool:
                     return self._is_fullscreen
 
+                def hide_overlay(self, reason: str = "close") -> bool:
+                    return get_desktop_overlay_service().hide_overlay(restore_focus=(reason != "blur"))
+
+                def toggle_overlay(self) -> bool:
+                    return get_desktop_overlay_service().toggle_overlay()
+
             _configure_windows_app_identity()
             desktop_api = DesktopApi()
 
@@ -495,6 +502,26 @@ def main():
                 js_api=desktop_api,
                 hidden=background,
             )
+
+            overlay_win = None
+            if sys.platform == "win32":
+                try:
+                    overlay_win = webview.create_window(
+                        title="IMAGEX Overlay",
+                        url=f"http://127.0.0.1:{desktop_server.port}/#/overlay-notifications",
+                        width=404,
+                        height=840,
+                        resizable=False,
+                        frameless=True,
+                        on_top=True,
+                        transparent=True,
+                        background_color='#000000',
+                        js_api=desktop_api,
+                        hidden=True,
+                    )
+                except Exception as exc:
+                    _log_startup_error(f"Overlay window init failed: {exc}", background=background)
+                    overlay_win = None
             base_dir = getattr(sys, '_MEIPASS', os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
             icon_file = os.path.join(base_dir, 'assets', 'app-icon.ico')
             if not os.path.exists(icon_file):
@@ -554,14 +581,229 @@ def main():
                         ),
                     )
 
+            overlay_service = get_desktop_overlay_service()
+            overlay_state = {"visible": False, "prev_hwnd": None, "seq": 0, "lock": threading.Lock()}
+
+            def _bind_overlay_win32(user32):
+                import ctypes
+                from ctypes import wintypes
+                user32.GetForegroundWindow.argtypes = []
+                user32.GetForegroundWindow.restype = wintypes.HWND
+                user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+                user32.SetForegroundWindow.restype = wintypes.BOOL
+                user32.BringWindowToTop.argtypes = [wintypes.HWND]
+                user32.BringWindowToTop.restype = wintypes.BOOL
+                user32.IsWindow.argtypes = [wintypes.HWND]
+                user32.IsWindow.restype = wintypes.BOOL
+                user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+                user32.MonitorFromWindow.restype = wintypes.HMONITOR
+                user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+                user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+                user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+                user32.AttachThreadInput.restype = wintypes.BOOL
+                user32.SetWindowPos.argtypes = [
+                    wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                    ctypes.c_int, ctypes.c_int, wintypes.UINT,
+                ]
+                user32.SetWindowPos.restype = wintypes.BOOL
+
+            def _force_foreground_win32(target_hwnd, source_hwnd=None):
+                if sys.platform != "win32" or not target_hwnd:
+                    return
+                import ctypes
+                from ctypes import wintypes
+                user32 = ctypes.windll.user32
+                kernel32 = ctypes.windll.kernel32
+                _bind_overlay_win32(user32)
+                fg_hwnd = source_hwnd or user32.GetForegroundWindow()
+                cur_tid = int(kernel32.GetCurrentThreadId())
+                fg_tid = int(user32.GetWindowThreadProcessId(fg_hwnd, None)) if fg_hwnd else 0
+                attached = False
+                try:
+                    if fg_tid and fg_tid != cur_tid:
+                        attached = bool(user32.AttachThreadInput(fg_tid, cur_tid, True))
+                    user32.BringWindowToTop(target_hwnd)
+                    user32.SetForegroundWindow(target_hwnd)
+                except Exception:
+                    pass
+                finally:
+                    if attached:
+                        try:
+                            user32.AttachThreadInput(fg_tid, cur_tid, False)
+                        except Exception:
+                            pass
+
+            def _get_overlay_hwnd():
+                if sys.platform != "win32" or overlay_win is None:
+                    return None
+                try:
+                    if hasattr(overlay_win, "native") and overlay_win.native:
+                        h = getattr(overlay_win.native, "Handle", None)
+                        if h is not None:
+                            if hasattr(h, "ToInt64"):
+                                return h.ToInt64()
+                            if hasattr(h, "ToInt32"):
+                                return h.ToInt32()
+                            return int(h)
+                    if hasattr(overlay_win, "handle") and overlay_win.handle:
+                        return int(overlay_win.handle)
+                except Exception:
+                    pass
+                return None
+
+            def _configure_overlay_window_win32(anchor_hwnd=None):
+                if sys.platform != "win32" or overlay_win is None:
+                    return None
+                import ctypes
+                from ctypes import wintypes
+
+                user32 = ctypes.windll.user32
+                _bind_overlay_win32(user32)
+                ov_hwnd = _get_overlay_hwnd()
+                if not ov_hwnd:
+                    return None
+
+                GWL_EXSTYLE = -20
+                WS_EX_TOOLWINDOW = 0x00000080
+                WS_EX_APPWINDOW = 0x00040000
+                WS_EX_TOPMOST = 0x00000008
+                try:
+                    ex_style = user32.GetWindowLongW(ov_hwnd, GWL_EXSTYLE)
+                    ex_style = (ex_style | WS_EX_TOOLWINDOW | WS_EX_TOPMOST) & ~WS_EX_APPWINDOW
+                    user32.SetWindowLongW(ov_hwnd, GWL_EXSTYLE, ex_style)
+                except Exception:
+                    pass
+
+                class MONITORINFO(ctypes.Structure):
+                    _fields_ = [
+                        ("cbSize", wintypes.DWORD),
+                        ("rcMonitor", wintypes.RECT),
+                        ("rcWork", wintypes.RECT),
+                        ("dwFlags", wintypes.DWORD),
+                    ]
+
+                mi = MONITORINFO()
+                mi.cbSize = ctypes.sizeof(MONITORINFO)
+                ref_hwnd = anchor_hwnd if anchor_hwnd and user32.IsWindow(anchor_hwnd) else ov_hwnd
+                h_mon = user32.MonitorFromWindow(ref_hwnd, 2)
+                if h_mon and user32.GetMonitorInfoW(h_mon, ctypes.byref(mi)):
+                    mon_left = mi.rcMonitor.left
+                    mon_top = mi.rcMonitor.top
+                    mon_right = mi.rcMonitor.right
+                    mon_height = max(480, mi.rcMonitor.bottom - mi.rcMonitor.top)
+                    panel_w = min(404, max(320, mon_right - mon_left))
+                    x = mon_right - panel_w
+                    HWND_TOPMOST = wintypes.HWND(-1)
+                    SWP_SHOWWINDOW = 0x0040
+                    SWP_FRAMECHANGED = 0x0020
+                    user32.SetWindowPos(
+                        ov_hwnd,
+                        HWND_TOPMOST,
+                        int(x),
+                        int(mon_top),
+                        int(panel_w),
+                        int(mon_height),
+                        SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+                    )
+                return ov_hwnd
+
+            def _show_overlay() -> bool:
+                if overlay_win is None or not gui_ready.is_set():
+                    return False
+                with overlay_state["lock"]:
+                    if overlay_state["visible"]:
+                        return True
+                    prev_hwnd = None
+                    if sys.platform == "win32":
+                        try:
+                            import ctypes
+                            user32 = ctypes.windll.user32
+                            _bind_overlay_win32(user32)
+                            fg = user32.GetForegroundWindow()
+                            ov_h = _get_overlay_hwnd()
+                            if fg and fg != ov_h:
+                                prev_hwnd = fg
+                        except Exception:
+                            prev_hwnd = None
+                    overlay_state["seq"] += 1
+                    overlay_state["prev_hwnd"] = prev_hwnd
+                    overlay_state["visible"] = True
+                try:
+                    overlay_win.show()
+                    ov_hwnd = _configure_overlay_window_win32(anchor_hwnd=prev_hwnd)
+                    if sys.platform == "win32" and ov_hwnd:
+                        _force_foreground_win32(ov_hwnd, source_hwnd=prev_hwnd)
+                    try:
+                        overlay_win.evaluate_js("window.dispatchEvent(new CustomEvent('imagex:overlay-open'))")
+                    except Exception:
+                        pass
+                    return True
+                except Exception:
+                    with overlay_state["lock"]:
+                        overlay_state["visible"] = False
+                    return False
+
+            def _hide_overlay(restore_focus: bool = True) -> bool:
+                if overlay_win is None:
+                    return False
+                with overlay_state["lock"]:
+                    if not overlay_state["visible"]:
+                        return True
+                    overlay_state["seq"] += 1
+                    my_seq = overlay_state["seq"]
+                    overlay_state["visible"] = False
+                    prev_hwnd = overlay_state["prev_hwnd"]
+                    overlay_state["prev_hwnd"] = None
+                try:
+                    try:
+                        overlay_win.evaluate_js("window.dispatchEvent(new CustomEvent('imagex:overlay-close'))")
+                    except Exception:
+                        pass
+                    def _finish_hide():
+                        time.sleep(0.18)
+                        with overlay_state["lock"]:
+                            if overlay_state["seq"] != my_seq:
+                                return
+                        try:
+                            overlay_win.hide()
+                            if restore_focus and sys.platform == "win32" and prev_hwnd:
+                                import ctypes
+                                user32 = ctypes.windll.user32
+                                _bind_overlay_win32(user32)
+                                if user32.IsWindow(prev_hwnd):
+                                    _force_foreground_win32(prev_hwnd)
+                        except Exception:
+                            pass
+                    threading.Thread(target=_finish_hide, name="ImageXOverlayHide", daemon=True).start()
+                    return True
+                except Exception:
+                    return False
+
+            def _toggle_overlay() -> bool:
+                with overlay_state["lock"]:
+                    currently_visible = bool(overlay_state["visible"])
+                return _hide_overlay(restore_focus=True) if currently_visible else _show_overlay()
+
+            overlay_service.register_controller(
+                toggle_overlay=_toggle_overlay,
+                hide_overlay=_hide_overlay,
+            )
+
             def _stop_desktop_server():
                 desktop_server.stop_accepting()
                 bg_service.register_controller()
+                overlay_service.stop_listener()
+                overlay_service.register_controller()
 
             def _quit_desktop_app():
                 force_quit["value"] = True
                 _stop_desktop_server()
                 tray_manager.stop()
+                if overlay_win is not None:
+                    try:
+                        overlay_win.destroy()
+                    except Exception:
+                        pass
                 try:
                     win.destroy()
                 except Exception:
@@ -608,6 +850,7 @@ def main():
                     return
                 if sys.platform == "win32":
                     tray_manager.start()
+                    overlay_service.start_listener()
                 options = {"icon": icon_path} if icon_path else {}
                 if sys.platform == "win32":
                     # Dedicated WebView2 profile for this installation and its loopback origin.
