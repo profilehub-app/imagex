@@ -434,7 +434,7 @@ export const GalleryView: React.FC = () => {
         frosted ? 'bg-transparent' : 'bg-stitch-background'
       }`}
     >
-      <div className="px-3 py-3 pb-20 md:px-5 md:py-3 flex flex-col gap-3 md:gap-2.5 max-w-[1440px] w-full mx-auto min-w-0">
+      <div className="px-3 py-3 pb-20 md:px-5 md:py-3 imagex-desktop-shell-container flex flex-col gap-3 md:gap-2.5 max-w-[1440px] w-full mx-auto min-w-0">
         {/* 3. Page Title & Primary Action Row (Single active tree: Desktop OR Mobile) */}
         {isDesktop ? (
         <div className="flex items-center justify-between gap-3">
@@ -1383,10 +1383,10 @@ export const GalleryView: React.FC = () => {
             highlightedKey={highlightedItemId}
             containerColumns={
               galleryViewMode === 'grid-xl'
-                ? [[0, 1], [620, 2]]
+                ? [[0, 1], [620, 2], [1520, 3]]
                 : galleryViewMode === 'grid-md'
-                ? [[0, 2], [640, 3], [940, 4], [1280, 5]]
-                : [[0, 1], [560, 2], [880, 3], [1260, 4]]
+                ? [[0, 2], [640, 3], [940, 4], [1280, 5], [1560, 6]]
+                : [[0, 1], [560, 2], [880, 3], [1260, 4], [1580, 5]]
             }
             className="gpu-accelerated-grid grid gap-3 md:gap-3.5"
             renderItem={album => {

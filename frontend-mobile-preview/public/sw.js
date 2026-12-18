@@ -7,7 +7,7 @@
  *   and a broken install is rejected rather than replacing the active Service Worker.
  */
 
-const APP_SHELL_CACHE = 'imagex-app-shell-v30';
+const APP_SHELL_CACHE = 'imagex-app-shell-v31';
 const AUXILIARY_PRECACHE = ['/manifest.webmanifest', '/icon-192.png'];
 
 function shouldBypassCache(request, url) {

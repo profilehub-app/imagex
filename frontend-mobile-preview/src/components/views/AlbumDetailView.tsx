@@ -1942,7 +1942,7 @@ export const AlbumDetailView: React.FC = () => {
   };
 
   return (
-    <div className="p-3 sm:p-6 max-w-7xl mx-auto space-y-4 sm:space-y-6 min-w-0 max-w-full">
+    <div className="p-3 sm:p-6 imagex-desktop-shell-container max-w-7xl mx-auto space-y-4 sm:space-y-6 min-w-0 max-w-full">
       {/* Hero Header Card - Responsive Multi-Tier Layout */}
       <div className="p-4 sm:p-6 rounded-3xl glass-panel-elevated border border-border space-y-4 min-w-0 max-w-full overflow-hidden">
         {/* Tier 1: Breadcrumbs Navigation + Quick Utility Actions */}

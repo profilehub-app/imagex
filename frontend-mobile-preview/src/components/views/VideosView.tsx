@@ -625,7 +625,7 @@ export const VideosView: React.FC = () => {
 
   return (
     <div
-      className={`p-3 sm:p-6 max-w-7xl mx-auto space-y-4 sm:space-y-6 min-w-0 max-w-full select-none relative transition-all ${
+      className={`p-3 sm:p-6 imagex-desktop-shell-container max-w-7xl mx-auto space-y-4 sm:space-y-6 min-w-0 max-w-full select-none relative transition-all ${
         isDragging ? 'ring-4 ring-brand-500/50 rounded-3xl' : ''
       }`}
       onDragOver={handleDragOver}
@@ -1380,7 +1380,7 @@ export const VideosView: React.FC = () => {
       ) : (
         <VirtualCollection items={filtered} itemKey={video => video.id} layoutKey="video-grid" estimatedRowHeight={420}
           columns={[[0, 1], [640, 2], [1024, 3], [1280, 4]]} pinnedKeys={[...playingVideoIds, ...(activeMenuVideoId ? [activeMenuVideoId] : [])]} highlightedKey={highlightedItemId}
-          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5"
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4 sm:gap-5"
           renderItem={video => {
             const isSelected = selectedVideoIds.includes(video.id);
             const dupKey = getCanonicalMediaFingerprint(video.title, video.sourceUrl || video.url, video.height);
