@@ -239,27 +239,44 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
     const hub = viewport?.closest<HTMLElement>('.music-hub');
     if (!viewport || !hub) return;
 
+    let lastViewportInset = -1;
+    let lastHubInset = -1;
+    let rafId = 0;
     const sync = () => {
       const dockTop = dock.getBoundingClientRect().top;
       const viewportInset = Math.max(0, viewport.getBoundingClientRect().bottom - dockTop);
       const hubInset = Math.max(0, hub.getBoundingClientRect().bottom - dockTop);
-      viewport.style.setProperty('--music-collection-dock-inset', `${viewportInset}px`);
-      hub.style.setProperty('--music-hub-dock-occlusion', `${hubInset}px`);
+      if (viewportInset !== lastViewportInset) {
+        lastViewportInset = viewportInset;
+        viewport.style.setProperty('--music-collection-dock-inset', `${viewportInset}px`);
+      }
+      if (hubInset !== lastHubInset) {
+        lastHubInset = hubInset;
+        hub.style.setProperty('--music-hub-dock-occlusion', `${hubInset}px`);
+      }
+    };
+    const scheduleSync = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        sync();
+      });
     };
     sync();
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(sync);
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleSync);
     observer?.observe(viewport);
     observer?.observe(dock);
     const nav = hub.querySelector('.music-hub-mobile-nav');
     if (nav) observer?.observe(nav);
-    window.addEventListener('resize', sync);
-    window.visualViewport?.addEventListener('resize', sync);
-    window.visualViewport?.addEventListener('scroll', sync);
+    window.addEventListener('resize', scheduleSync);
+    window.visualViewport?.addEventListener('resize', scheduleSync);
+    window.visualViewport?.addEventListener('scroll', scheduleSync);
     return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
       observer?.disconnect();
-      window.removeEventListener('resize', sync);
-      window.visualViewport?.removeEventListener('resize', sync);
-      window.visualViewport?.removeEventListener('scroll', sync);
+      window.removeEventListener('resize', scheduleSync);
+      window.visualViewport?.removeEventListener('resize', scheduleSync);
+      window.visualViewport?.removeEventListener('scroll', scheduleSync);
       viewport.style.removeProperty('--music-collection-dock-inset');
       hub.style.removeProperty('--music-hub-dock-occlusion');
     };
@@ -270,27 +287,39 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const root = document.documentElement;
+    root.style.setProperty(
+      '--music-bottom-offset',
+      'calc(var(--music-nav-height, 0px) + var(--music-dock-height, 0px) + var(--music-passive-banner-height, 0px) + var(--music-visual-footer-inset, 0px))',
+    );
+    let lastDockHeight = '';
+    let rafId = 0;
     const syncDockHeight = () => {
-      if (hasActivePlayer) {
-        const isMobile = typeof window !== 'undefined' && window.innerWidth < 640;
-        root.style.setProperty(
-          '--music-dock-height',
-          localOnly ? 'calc(128px + env(safe-area-inset-bottom, 0px))' : isMobile ? '72px' : '92px',
-        );
-      } else {
-        root.style.setProperty('--music-dock-height', '0px');
+      const nextHeight = hasActivePlayer
+        ? localOnly
+          ? 'calc(128px + env(safe-area-inset-bottom, 0px))'
+          : typeof window !== 'undefined' && window.innerWidth < 640
+            ? '72px'
+            : '92px'
+        : '0px';
+      if (nextHeight !== lastDockHeight) {
+        lastDockHeight = nextHeight;
+        root.style.setProperty('--music-dock-height', nextHeight);
       }
-      root.style.setProperty(
-        '--music-bottom-offset',
-        'calc(var(--music-nav-height, 0px) + var(--music-dock-height, 0px) + var(--music-passive-banner-height, 0px) + var(--music-visual-footer-inset, 0px))',
-      );
+    };
+    const scheduleSyncDockHeight = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        syncDockHeight();
+      });
     };
     syncDockHeight();
-    window.addEventListener('resize', syncDockHeight);
-    window.addEventListener('orientationchange', syncDockHeight);
+    window.addEventListener('resize', scheduleSyncDockHeight);
+    window.addEventListener('orientationchange', scheduleSyncDockHeight);
     return () => {
-      window.removeEventListener('resize', syncDockHeight);
-      window.removeEventListener('orientationchange', syncDockHeight);
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', scheduleSyncDockHeight);
+      window.removeEventListener('orientationchange', scheduleSyncDockHeight);
       root.style.setProperty('--music-dock-height', '0px');
     };
   }, [hasActivePlayer, localOnly]);
@@ -304,19 +333,32 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
       root.style.setProperty('--music-passive-banner-height', '0px');
       return;
     }
+    let lastHeight = -1;
+    let rafId = 0;
     const syncPassiveHeight = () => {
       const height = Math.ceil(dock.getBoundingClientRect().height);
-      root.style.setProperty('--music-passive-banner-height', height > 0 ? `${height}px` : '0px');
+      if (height !== lastHeight) {
+        lastHeight = height;
+        root.style.setProperty('--music-passive-banner-height', height > 0 ? `${height}px` : '0px');
+      }
+    };
+    const scheduleSyncPassiveHeight = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        syncPassiveHeight();
+      });
     };
     syncPassiveHeight();
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(syncPassiveHeight);
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleSyncPassiveHeight);
     observer?.observe(dock);
-    window.addEventListener('resize', syncPassiveHeight);
-    window.addEventListener('orientationchange', syncPassiveHeight);
+    window.addEventListener('resize', scheduleSyncPassiveHeight);
+    window.addEventListener('orientationchange', scheduleSyncPassiveHeight);
     return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
       observer?.disconnect();
-      window.removeEventListener('resize', syncPassiveHeight);
-      window.removeEventListener('orientationchange', syncPassiveHeight);
+      window.removeEventListener('resize', scheduleSyncPassiveHeight);
+      window.removeEventListener('orientationchange', scheduleSyncPassiveHeight);
       root.style.setProperty('--music-passive-banner-height', '0px');
     };
   }, [hasActivePlayer, inMusicHub, showPullBanner]);

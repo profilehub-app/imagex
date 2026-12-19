@@ -658,7 +658,10 @@ export const InteractiveMeshBackground: React.FC<InteractiveMeshBackgroundProps>
 
     const resize = () => {
       if (!canvas) return;
-      const dpr = Math.min(window.devicePixelRatio || 1, isCoarse ? 1.0 : 1.25);
+      const dpr =
+        style === 'mesh-v1'
+          ? Math.min(window.devicePixelRatio || 1, isCoarse ? 1.0 : 1.25)
+          : Math.min(window.devicePixelRatio || 1, 1.0);
       const w = Math.max(1, Math.floor(window.innerWidth * dpr));
       const h = Math.max(1, Math.floor(window.innerHeight * dpr));
       if (canvas.width !== w || canvas.height !== h) {
@@ -667,6 +670,15 @@ export const InteractiveMeshBackground: React.FC<InteractiveMeshBackgroundProps>
       }
     };
     resize();
+    let resizeTimer: number | null = null;
+    const scheduleResize = (onAfter?: () => void) => {
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = null;
+        resize();
+        onAfter?.();
+      }, 150);
+    };
 
     const blit = (target: FBO | null, prog: ShaderProgram) => {
       if (!gl) return;
@@ -704,7 +716,7 @@ export const InteractiveMeshBackground: React.FC<InteractiveMeshBackgroundProps>
 
       const stepMesh = (now: number) => {
         if (isHidden || !gl) return;
-        const elapsed = (now - startTime) * 0.001;
+        const elapsed = Math.max(0, (now - startTime) * 0.001);
         const pal = paletteRef.current;
 
         gl.useProgram(sys1Prog.program);
@@ -741,14 +753,23 @@ export const InteractiveMeshBackground: React.FC<InteractiveMeshBackgroundProps>
         setFallbackMode(true);
       };
 
-      window.addEventListener('resize', resize, { passive: true });
+      const handleMeshResize = () => {
+        scheduleResize(() => {
+          if (prefersReducedMotion && !isHidden && gl) {
+            stepMesh(performance.now());
+          }
+        });
+      };
+
+      window.addEventListener('resize', handleMeshResize, { passive: true });
       document.addEventListener('visibilitychange', handleVisibility);
       canvas.addEventListener('webglcontextlost', handleContextLost, false);
       rafId = window.requestAnimationFrame(stepMesh);
 
       return () => {
+        if (resizeTimer !== null) window.clearTimeout(resizeTimer);
         window.cancelAnimationFrame(rafId);
-        window.removeEventListener('resize', resize);
+        window.removeEventListener('resize', handleMeshResize);
         document.removeEventListener('visibilitychange', handleVisibility);
         canvas.removeEventListener('webglcontextlost', handleContextLost);
         if (gl) {
@@ -970,13 +991,19 @@ export const InteractiveMeshBackground: React.FC<InteractiveMeshBackgroundProps>
     let rafId = 0;
     let isHidden = document.hidden;
     let lastTime = performance.now();
+    let lastDrawTime = 0;
     const startTime = lastTime;
 
     const step = (now: number) => {
       if (isHidden || !gl) return;
+      if (!prefersReducedMotion && lastDrawTime > 0 && now - lastDrawTime < 10.6) {
+        rafId = window.requestAnimationFrame(step);
+        return;
+      }
+      lastDrawTime = lastDrawTime > 0 ? Math.max(now - 22, lastDrawTime + 1000 / 90) : now;
       const dt = Math.max(0.001, Math.min((now - lastTime) * 0.001, 1 / 30));
       lastTime = now;
-      const elapsed = (now - startTime) * 0.001;
+      const elapsed = Math.max(0, (now - startTime) * 0.001);
       const pal = paletteRef.current;
       const mStr = mouseStrengthRef.current;
       const bright = brightnessRef.current;
@@ -1132,6 +1159,7 @@ export const InteractiveMeshBackground: React.FC<InteractiveMeshBackgroundProps>
       isHidden = document.hidden;
       if (!isHidden) {
         lastTime = performance.now();
+        lastDrawTime = 0;
         window.cancelAnimationFrame(rafId);
         rafId = window.requestAnimationFrame(step);
       } else {
@@ -1145,7 +1173,15 @@ export const InteractiveMeshBackground: React.FC<InteractiveMeshBackgroundProps>
       setFallbackMode(true);
     };
 
-    window.addEventListener('resize', resize, { passive: true });
+    const handleFluidResize = () => {
+      scheduleResize(() => {
+        if (prefersReducedMotion && !isHidden && gl) {
+          step(performance.now());
+        }
+      });
+    };
+
+    window.addEventListener('resize', handleFluidResize, { passive: true });
     window.addEventListener('pointermove', handlePointerMove, { passive: true });
     window.addEventListener('pointerup', handlePointerLeave, { passive: true });
     window.addEventListener('pointercancel', handlePointerLeave, { passive: true });
@@ -1156,8 +1192,9 @@ export const InteractiveMeshBackground: React.FC<InteractiveMeshBackgroundProps>
     rafId = window.requestAnimationFrame(step);
 
     return () => {
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       window.cancelAnimationFrame(rafId);
-      window.removeEventListener('resize', resize);
+      window.removeEventListener('resize', handleFluidResize);
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerLeave);
       window.removeEventListener('pointercancel', handlePointerLeave);

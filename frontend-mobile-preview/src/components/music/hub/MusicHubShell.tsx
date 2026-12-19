@@ -158,35 +158,49 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     openedSongs.current.clear();
     openedHomeCollections.current.clear();
   }), []);
-  const [shellWidth, setShellWidth] = useState<number>(() =>
-    typeof window !== 'undefined' ? window.innerWidth : 1280,
-  );
+  const [isRailAutoCompactBand, setIsRailAutoCompactBand] = useState<boolean>(() => {
+    const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    return w >= 1080 && w < 1260;
+  });
 
   useLayoutEffect(() => {
     const viewport = canvasRef.current?.parentElement;
     const nav = shellRef.current?.querySelector('.music-hub-mobile-nav');
     if (!viewport || !nav) return;
 
+    let lastInset = -1;
+    let rafId = 0;
     const sync = () => {
       const navRect = nav.getBoundingClientRect();
       const viewportRect = viewport.getBoundingClientRect();
       const center = (viewportRect.left + viewportRect.right) / 2;
       const isBottomNav = navRect.height > 0 && navRect.left <= center && navRect.right >= center;
       const inset = isBottomNav ? Math.max(0, viewportRect.bottom - navRect.top) : 0;
-      viewport.style.setProperty('--music-collection-nav-inset', `${inset}px`);
+      if (inset !== lastInset) {
+        lastInset = inset;
+        viewport.style.setProperty('--music-collection-nav-inset', `${inset}px`);
+      }
+    };
+    const scheduleSync = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        sync();
+      });
     };
     sync();
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(sync);
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleSync);
     observer?.observe(viewport);
     observer?.observe(nav);
-    window.addEventListener('resize', sync);
-    window.visualViewport?.addEventListener('resize', sync);
-    window.visualViewport?.addEventListener('scroll', sync);
+    window.addEventListener('resize', scheduleSync);
+    window.visualViewport?.addEventListener('resize', scheduleSync);
+    window.visualViewport?.addEventListener('scroll', scheduleSync);
     return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
       observer?.disconnect();
-      window.removeEventListener('resize', sync);
-      window.visualViewport?.removeEventListener('resize', sync);
-      window.visualViewport?.removeEventListener('scroll', sync);
+      window.removeEventListener('resize', scheduleSync);
+      window.visualViewport?.removeEventListener('resize', scheduleSync);
+      window.visualViewport?.removeEventListener('scroll', scheduleSync);
       viewport.style.removeProperty('--music-collection-nav-inset');
     };
   }, []);
@@ -197,7 +211,10 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver((entries) => {
       const w = entries[0]?.contentRect?.width;
-      if (typeof w === 'number' && w > 0) setShellWidth(w);
+      if (typeof w === 'number' && w > 0) {
+        const nextBand = w >= 1080 && w < 1260;
+        setIsRailAutoCompactBand((prev) => (prev === nextBand ? prev : nextBand));
+      }
     });
     ro.observe(el);
     return () => ro.disconnect();
@@ -993,7 +1010,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   };
 
   const contextOpen = Boolean(contextPanelOpen || route.panel === 'context') && !safeModeLocked;
-  const autoCompactRail = contextOpen && shellWidth >= 1080 && shellWidth < 1260;
+  const autoCompactRail = contextOpen && isRailAutoCompactBand;
   const isCollectionDetail = route.screen === 'album' || route.screen === 'playlist' || route.screen === 'song';
 
   if (safeModeLocked) {

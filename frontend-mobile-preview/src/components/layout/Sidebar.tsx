@@ -61,17 +61,30 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseM
   useLayoutEffect(() => {
     if (typeof document === 'undefined' || typeof window === 'undefined') return;
     const root = document.documentElement;
+    let lastWidth = -1;
+    let rafId = 0;
     const syncWidth = () => {
       const isDesktop = window.innerWidth >= 768;
       const el = desktopAsideRef.current;
       const isVisible = isDesktop && Boolean(el && window.getComputedStyle(el).display !== 'none');
       const targetWidth = isVisible ? (collapsed ? 80 : 256) : 0;
-      root.style.setProperty('--app-sidebar-width', `${targetWidth}px`);
+      if (targetWidth !== lastWidth) {
+        lastWidth = targetWidth;
+        root.style.setProperty('--app-sidebar-width', `${targetWidth}px`);
+      }
+    };
+    const scheduleSync = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        syncWidth();
+      });
     };
     syncWidth();
-    window.addEventListener('resize', syncWidth);
+    window.addEventListener('resize', scheduleSync);
     return () => {
-      window.removeEventListener('resize', syncWidth);
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', scheduleSync);
       root.style.setProperty('--app-sidebar-width', '0px');
     };
   }, [collapsed]);

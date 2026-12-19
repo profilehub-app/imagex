@@ -207,18 +207,24 @@ const AppShell: React.FC<AppShellProps> = ({
   useLayoutEffect(() => {
     if (!mainEl || typeof window === 'undefined') return;
     let rafId = 0;
+    let lastSw = -1;
     const syncScrollbarWidth = () => {
       const style = window.getComputedStyle(mainEl);
       const borderX = (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.borderRightWidth) || 0);
       const sw = Math.max(0, Math.round(mainEl.offsetWidth - mainEl.clientWidth - borderX));
-      document.documentElement.style.setProperty('--app-main-scrollbar-width', `${sw}px`);
+      if (sw !== lastSw) {
+        lastSw = sw;
+        document.documentElement.style.setProperty('--app-main-scrollbar-width', `${sw}px`);
+      }
     };
     const scheduleSync = () => {
-      syncScrollbarWidth();
-      if (rafId) window.cancelAnimationFrame(rafId);
-      rafId = window.requestAnimationFrame(syncScrollbarWidth);
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        syncScrollbarWidth();
+      });
     };
-    scheduleSync();
+    syncScrollbarWidth();
     const ro = new ResizeObserver(scheduleSync);
     ro.observe(mainEl);
     const mo = new MutationObserver(scheduleSync);

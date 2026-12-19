@@ -323,26 +323,39 @@ export const MusicMobileNav: React.FC<{
     if (!hub || !viewport) return;
 
     const rootStyle = document.documentElement.style;
+    let lastInset = -1;
+    let rafId = 0;
     const update = () => {
       // The fixed layout viewport can be larger than both the app and the visible page.
       const visibleBottom = viewport.offsetTop + viewport.height;
       const inset = Math.abs(viewport.scale - 1) < 0.01
         ? Math.max(0, hub.getBoundingClientRect().bottom - visibleBottom)
         : 0;
-      rootStyle.setProperty('--music-visual-footer-inset', `${inset}px`);
+      if (inset !== lastInset) {
+        lastInset = inset;
+        rootStyle.setProperty('--music-visual-footer-inset', `${inset}px`);
+      }
+    };
+    const scheduleUpdate = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        update();
+      });
     };
 
     update();
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleUpdate);
     observer?.observe(hub);
-    viewport.addEventListener('resize', update);
-    viewport.addEventListener('scroll', update);
-    window.addEventListener('resize', update);
+    viewport.addEventListener('resize', scheduleUpdate);
+    viewport.addEventListener('scroll', scheduleUpdate);
+    window.addEventListener('resize', scheduleUpdate);
     return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
       observer?.disconnect();
-      viewport.removeEventListener('resize', update);
-      viewport.removeEventListener('scroll', update);
-      window.removeEventListener('resize', update);
+      viewport.removeEventListener('resize', scheduleUpdate);
+      viewport.removeEventListener('scroll', scheduleUpdate);
+      window.removeEventListener('resize', scheduleUpdate);
       rootStyle.removeProperty('--music-visual-footer-inset');
     };
   }, []);
