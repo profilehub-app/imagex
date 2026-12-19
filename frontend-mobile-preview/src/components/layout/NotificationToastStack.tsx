@@ -220,6 +220,7 @@ const ToastCard: React.FC<{
 
 export const NotificationToastStack: React.FC = () => {
   const activeToasts = useAppStore(state => state.activeToasts);
+  const notificationDrawerOpen = useAppStore(state => state.notificationDrawerOpen);
   const dismissToast = useAppStore(state => state.dismissToast);
   const navigateToView = useAppStore(state => state.navigateToView);
   const setSettingsFocusSection = useAppStore(state => state.setSettingsFocusSection);
@@ -227,7 +228,7 @@ export const NotificationToastStack: React.FC = () => {
   const animationSpeed = useAppStore(state => state.settings.animationSpeed);
   const disableAllAnimations = useAppStore(state => state.settings.disableAllAnimations);
 
-  if (!activeToasts || activeToasts.length === 0) return null;
+  if (notificationDrawerOpen || !activeToasts || activeToasts.length === 0) return null;
 
   const isEn = language === 'en-US';
   const speedClass = getSpeedClass(animationSpeed || 'normal');

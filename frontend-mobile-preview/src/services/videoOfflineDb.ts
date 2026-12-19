@@ -1,5 +1,11 @@
 import type { VideoItem } from '../types';
 import { resolveApiUrl } from './apiBase';
+import {
+  emitBackgroundNotification,
+  getActivityLanguage,
+  removeBackgroundActivity,
+  upsertBackgroundActivity,
+} from './backgroundActivityStore';
 
 export const VIDEO_OFFLINE_DB_NAME = 'imagex-offline-videos';
 export const VIDEO_OFFLINE_CHANGED_EVENT = 'imagex:video-offline-changed';
@@ -467,6 +473,15 @@ async function checkAvailableStorage(expectedBytes: number): Promise<void> {
   }
 }
 
+function videoActivityId(videoId: string): string {
+  return `video-offline:${videoId}`;
+}
+
+export function cancelOfflineVideoSave(videoId: string): void {
+  saveEpochs.set(videoId, (saveEpochs.get(videoId) ?? 0) + 1);
+  inFlightAbortControllers.get(videoId)?.abort();
+}
+
 export function saveVideoOffline(
   video: VideoItem,
   onProgress?: (percent: number) => void,
@@ -474,6 +489,7 @@ export function saveVideoOffline(
   const existing = inFlightSaves.get(video.id);
   if (existing) return existing;
 
+  const isEn = getActivityLanguage() === 'en-US';
   const abortController = new AbortController();
   const epoch = saveEpochs.get(video.id) ?? 0;
   inFlightAbortControllers.set(video.id, abortController);
@@ -482,6 +498,45 @@ export function saveVideoOffline(
       throw new DOMException('Save cancelled', 'AbortError');
     }
   };
+  let lastPercent = 0;
+  let lastBytes = 0;
+  let knownTotalBytes = video.fileSizeBytes || 0;
+  const pushActivity = (
+    status: 'running' | 'completed' | 'failed' | 'cancelled',
+    percent: number | null,
+    subtitle?: string,
+    errorMessage?: string,
+  ) => {
+    upsertBackgroundActivity({
+      id: videoActivityId(video.id),
+      kind: 'video_offline',
+      title: video.title || video.filename || video.id,
+      subtitle,
+      status,
+      bytesLoaded: lastBytes > 0 ? lastBytes : undefined,
+      totalBytes: knownTotalBytes > 0 ? knownTotalBytes : undefined,
+      percent,
+      errorMessage,
+      isNsfw: Boolean(video.contentSafety?.isNsfw),
+      linkViewId: 'videos',
+      updatedAt: Date.now(),
+      onCancel: status === 'running' ? () => cancelOfflineVideoSave(video.id) : undefined,
+      onRetry: status === 'failed' || status === 'cancelled' ? () => { void saveVideoOffline(video); } : undefined,
+      onDismiss:
+        status === 'completed' || status === 'failed' || status === 'cancelled'
+          ? () => removeBackgroundActivity(videoActivityId(video.id))
+          : undefined,
+    });
+  };
+  const wrappedProgress = (pct: number) => {
+    lastPercent = pct;
+    if (knownTotalBytes > 0) {
+      lastBytes = Math.round((knownTotalBytes * pct) / 100);
+    }
+    pushActivity('running', pct, isEn ? 'Saving video offline' : 'Salvando vídeo offline');
+    onProgress?.(pct);
+  };
+  pushActivity('running', 0, isEn ? 'Connecting...' : 'Conectando...');
 
   const task = (async () => {
     void navigator.storage?.persist?.().catch(() => false);
@@ -513,6 +568,7 @@ export function saveVideoOffline(
     const parsedLength = contentLengthHeader ? Number(contentLengthHeader) : NaN;
     const expectedTotal =
       Number.isFinite(parsedLength) && parsedLength > 0 ? parsedLength : (video.fileSizeBytes || 0);
+    knownTotalBytes = expectedTotal;
     await checkAvailableStorage(expectedTotal);
 
     let storageBackend: 'opfs' | 'idb' = 'idb';
@@ -531,7 +587,7 @@ export function saveVideoOffline(
             opfsDir,
             candidateFileName,
             expectedTotal,
-            onProgress,
+            wrappedProgress,
             () => {
               bodyTouched = true;
             },
@@ -553,7 +609,7 @@ export function saveVideoOffline(
             response,
             candidateFileName,
             expectedTotal,
-            onProgress,
+            wrappedProgress,
             () => {
               bodyTouched = true;
             },
@@ -587,11 +643,12 @@ export function saveVideoOffline(
             if (value) {
               chunks.push(value);
               received += value.byteLength;
-              if (expectedTotal > 0 && onProgress) {
+              lastBytes = received;
+              if (expectedTotal > 0) {
                 const pct = Math.min(99, Math.round((received * 100) / expectedTotal));
                 if (pct !== lastPct) {
                   lastPct = pct;
-                  onProgress(pct);
+                  wrappedProgress(pct);
                 }
               }
             }
@@ -699,9 +756,32 @@ export function saveVideoOffline(
       await deleteOpfsFileQuietly(previousOpfsFileName);
     }
 
+    lastBytes = totalBytes;
+    knownTotalBytes = totalBytes;
+    pushActivity('completed', 100, isEn ? 'Saved offline' : 'Salvo offline');
     onProgress?.(100);
     emitChanged();
-  })().finally(() => {
+  })().catch((err) => {
+    const aborted = (err as { name?: string })?.name === 'AbortError' || abortController.signal.aborted;
+    if (aborted) {
+      pushActivity('cancelled', lastPercent, isEn ? 'Cancelled' : 'Cancelado');
+      emitBackgroundNotification({
+        type: 'info',
+        title: isEn ? 'Video download canceled' : 'Download de vídeo cancelado',
+        message: video.title || video.filename || video.id,
+        isNsfw: Boolean(video.contentSafety?.isNsfw),
+        category: 'local',
+        silent: true,
+      });
+    } else {
+      const isQuota = err instanceof DOMException && err.name === 'QuotaExceededError';
+      const msg = isQuota
+        ? (isEn ? 'Storage is full on this device.' : 'Espaço insuficiente neste aparelho.')
+        : (isEn ? 'Could not save video offline.' : 'Não foi possível salvar o vídeo offline.');
+      pushActivity('failed', lastPercent, msg, msg);
+    }
+    throw err;
+  }).finally(() => {
     if (inFlightAbortControllers.get(video.id) === abortController) {
       inFlightAbortControllers.delete(video.id);
     }

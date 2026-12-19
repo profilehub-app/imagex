@@ -1600,6 +1600,7 @@ export const AlbumDetailView: React.FC = () => {
     albumId: album?.id || '',
     albumTitle: album?.title,
     photoCount: album?.images?.length || 0,
+    isNsfw: Boolean(album?.contentSafety?.isNsfw),
   });
   const canSaveCurrentAlbumOffline = Boolean(
     album &&
@@ -2269,17 +2270,21 @@ export const AlbumDetailView: React.FC = () => {
                 aria-label={localT.save}
                 title={localT.save}
                 disabled={offlineSaveState.busy}
-                onClick={() => void offlineSaveState.startSave()}
+                onClick={() => void (offlineSaveState.paused ? offlineSaveState.resumeSave() : offlineSaveState.startSave())}
                 className="h-9 px-3 rounded-xl border border-border bg-surface-elevated hover:bg-surface-hover hover:border-brand-500/40 text-slate-200 text-xs font-semibold leading-tight inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 {offlineSaveState.busy ? (
                   <Loader2 size={14} className="shrink-0 text-brand-400 motion-safe:animate-spin" aria-hidden="true" />
+                ) : offlineSaveState.paused ? (
+                  <Play size={14} className="shrink-0 text-amber-400" aria-hidden="true" />
                 ) : (
                   <HardDriveDownload size={14} className="shrink-0 text-brand-400" aria-hidden="true" />
                 )}
                 <span>
                   {offlineSaveState.busy && offlineSaveState.progress && offlineSaveState.progress.total > 0
                     ? `${offlineSaveState.progress.percent}%`
+                    : offlineSaveState.paused
+                    ? (translations[settings.language]?.notifications?.activityResume || 'Resume')
                     : (localT.saveShort || localT.save)}
                 </span>
               </button>

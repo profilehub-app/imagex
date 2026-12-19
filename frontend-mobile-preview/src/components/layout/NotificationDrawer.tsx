@@ -4,6 +4,8 @@ import { useAppStore } from '../../store/useAppStore';
 import { useMusicPlayerStore } from '../../store/useMusicPlayerStore';
 import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { NotificationMusicCard } from '../music/player/NotificationMusicCard';
+import { NotificationActivitySection } from './NotificationActivitySection';
+import { useBackgroundActivities } from '../../hooks/useBackgroundActivities';
 import { useProfileHubStore } from '../../store/useProfileHubStore';
 import { isNotificationVisibleInSafeMode } from '../../services/safeModeRuntime';
 import { validatePublicHttpsUrl } from '../../services/communityConfig';
@@ -77,6 +79,22 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
       isNotificationVisibleInSafeMode(notif, albums, effectiveMusicLocked),
     );
   }, [notifications, albums, safeModeEnabled, effectiveMusicLocked]);
+  const clientActivities = useBackgroundActivities();
+  const hasVisibleClientActivity = clientActivities.some((item) => {
+    if (effectiveMusicLocked && item.kind === 'music_collection') return false;
+    if (safeModeEnabled && item.isNsfw) return false;
+    return true;
+  });
+  const jobs = useAppStore((s) => s.jobs);
+  const sessionJobIds = useAppStore((s) => s.sessionJobIds);
+  const dismissedDockJobIds = useAppStore((s) => s.dismissedDockJobIds);
+  const hasVisibleJobActivity = jobs.some(
+    (job) =>
+      sessionJobIds.includes(job.id) &&
+      !dismissedDockJobIds.includes(job.id) &&
+      !(safeModeEnabled && Boolean((job as { contentSafety?: { isNsfw?: boolean } }).contentSafety?.isNsfw)),
+  );
+  const hasAnyActivity = hasVisibleClientActivity || hasVisibleJobActivity;
 
   useEffect(() => {
     if (!open) return;
@@ -124,8 +142,15 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
 
         <div className="flex-1 overflow-y-auto p-4 space-y-3">
           {showMusicCard && <NotificationMusicCard isEn={isEn} onCloseDrawer={onClose} />}
+          <NotificationActivitySection
+            safeModeEnabled={safeModeEnabled}
+            musicSafeModeLocked={effectiveMusicLocked}
+            language={settings.language}
+            onNavigate={onNavigate}
+            onCloseDrawer={onClose}
+          />
           {visibleNotifications.length === 0 ? (
-            !showMusicCard && (
+            !showMusicCard && !hasAnyActivity && (
               <div className="text-center py-12 text-slate-500 text-xs">
                 {t.noNotifications}
               </div>

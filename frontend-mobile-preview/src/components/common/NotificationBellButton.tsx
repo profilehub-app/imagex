@@ -1,7 +1,9 @@
 import React from 'react';
 import { Bell } from 'lucide-react';
+import { useAppStore } from '../../store/useAppStore';
 import { useMusicPlayerStore } from '../../store/useMusicPlayerStore';
 import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../store/useContentSafetyStore';
+import { useBackgroundActivities } from '../../hooks/useBackgroundActivities';
 
 export interface NotificationBellButtonProps {
   onClick: () => void;
@@ -35,6 +37,24 @@ export const NotificationBellButton: React.FC<NotificationBellButtonProps> = ({
   const status = useMusicPlayerStore((s) => s.status);
   const connectMode = useMusicPlayerStore((s) => s.connectMode);
   const musicSafeLocked = useContentSafetyStore(selectIsMusicLockedBySafeMode);
+  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
+  const clientActivities = useBackgroundActivities();
+  const activeClientCount = clientActivities.filter((item) => {
+    if (item.status !== 'running' && item.status !== 'queued') return false;
+    if (musicSafeLocked && item.kind === 'music_collection') return false;
+    if (safeModeEnabled && item.isNsfw) return false;
+    return true;
+  }).length;
+  const activeJobCount = useAppStore((s) =>
+    s.jobs.filter(
+      (job) =>
+        s.sessionJobIds.includes(job.id) &&
+        !s.dismissedDockJobIds.includes(job.id) &&
+        (job.status === 'active' || job.status === 'queued') &&
+        !(safeModeEnabled && Boolean((job as { contentSafety?: { isNsfw?: boolean } }).contentSafety?.isNsfw)),
+    ).length,
+  );
+  const activeBackgroundCount = activeClientCount + activeJobCount;
 
   const hasMinimizedMusic = Boolean(
     minimized &&
@@ -65,7 +85,17 @@ export const NotificationBellButton: React.FC<NotificationBellButtonProps> = ({
       className={`${className} ${ringClass}`.trim()}
     >
       <Bell size={iconSize} className={iconClassName} aria-hidden="true" />
-      {unreadCount > 0 && <span className={unreadDotClassName} aria-hidden="true" />}
+      {activeBackgroundCount > 0 ? (
+        <span
+          data-testid="notif-bell-active-count"
+          aria-hidden="true"
+          className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-brand-500 text-white text-[9px] font-bold leading-none inline-flex items-center justify-center ring-2 ring-surface tabular-nums"
+        >
+          {activeBackgroundCount > 9 ? '9+' : activeBackgroundCount}
+        </span>
+      ) : unreadCount > 0 ? (
+        <span className={unreadDotClassName} aria-hidden="true" />
+      ) : null}
       {hasMinimizedMusic && (
         <span
           className="notif-eq-badge"

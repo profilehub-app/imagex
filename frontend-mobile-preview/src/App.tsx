@@ -5,6 +5,10 @@ import { AlertTriangle } from 'lucide-react';
 import { useAppStore } from './store/useAppStore';
 import { useContentSafetyStore } from './store/useContentSafetyStore';
 import { soundEffects } from './services/soundEffects';
+import {
+  registerActivityLanguageGetter,
+  registerBackgroundNotificationSink,
+} from './services/backgroundActivityStore';
 import { useScrollRestoration } from './hooks/useScrollRestoration';
 import { useProfileHubStore } from './store/useProfileHubStore';
 import { restoreProfileHubLocation } from './services/profileHubRuntime';
@@ -290,6 +294,29 @@ const AppShell: React.FC<AppShellProps> = ({
   }, [mainEl, currentView, activeTabId, settings.interactiveMeshBackground, settings.disableAllAnimations, settings.theme]);
 
   // Global safety keyboard listener for Ctrl/Cmd+Shift+L (Quick Lock), F11 and Escape
+  useEffect(() => {
+    registerActivityLanguageGetter(() =>
+      useAppStore.getState().settings?.language === 'en-US' ? 'en-US' : 'pt-BR',
+    );
+    registerBackgroundNotificationSink((event) => {
+      useAppStore.getState().addNotification({
+        type: event.type,
+        title: event.title,
+        message: event.message,
+        linkViewId: event.linkViewId,
+        linkAlbumId: event.linkAlbumId,
+        musicRoute: event.musicRoute,
+        isNsfw: event.isNsfw,
+        category: event.category,
+        silent: event.silent,
+      });
+    });
+    return () => {
+      registerActivityLanguageGetter(null);
+      registerBackgroundNotificationSink(null);
+    };
+  }, []);
+
   useEffect(() => {
     const isEditableElement = (el: EventTarget | null): boolean => {
       if (!el || typeof el !== 'object') return false;

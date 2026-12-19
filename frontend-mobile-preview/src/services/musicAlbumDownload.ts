@@ -17,6 +17,13 @@ import { saveSharedAlbum } from './musicApi';
 import { cacheRemoteCoverBlob } from './musicCoverBlobCache';
 import { getCoverBlob } from './musicOfflineDb';
 import { registerMusicSafetyCleanup } from './musicSafetySession';
+import {
+  emitBackgroundNotification,
+  getActivityLanguage,
+  removeBackgroundActivity,
+  upsertBackgroundActivity,
+  type BackgroundActivityStatus,
+} from './backgroundActivityStore';
 
 export type VerifiableDownloadErrorReason =
   | 'quota'
@@ -88,7 +95,103 @@ export function classifyDownloadError(error: unknown): VerifiableDownloadErrorRe
 const listeners = new Set<() => void>();
 const batches = new Map<string, Batch>();
 const active = new Map<string, AbortController>();
+const pausedIds = new Set<string>();
+const collectionMeta = new Map<
+  string,
+  {
+    title: string;
+    musicRoute?: string;
+    total: number;
+    currentSongTitle?: string;
+    resumeFn: () => void;
+  }
+>();
 const prefix = 'imagex_music_download_v1:';
+
+function musicActivityId(id: string): string {
+  return `music-collection:${id}`;
+}
+
+export function pauseAlbumDownload(id: string): void {
+  if (!active.has(id)) return;
+  pausedIds.add(id);
+  active.get(id)?.abort();
+}
+
+export function resumeAlbumDownload(id: string): void {
+  const meta = collectionMeta.get(id);
+  if (!meta || active.has(id)) return;
+  pausedIds.delete(id);
+  meta.resumeFn();
+}
+
+function syncMusicActivity(id: string, batch: Batch, currentSongTitle?: string): void {
+  const meta = collectionMeta.get(id);
+  const title = meta?.title || id;
+  const states = Object.values(batch.states || {});
+  const total = Math.max(meta?.total || 0, states.length);
+  const saved = states.filter((s) => s === 'saved').length;
+  const failed = states.filter((s) => s === 'failed').length;
+  const isPaused = !batch.active && pausedIds.has(id);
+  let status: BackgroundActivityStatus;
+  if (batch.active) status = 'running';
+  else if (isPaused) status = 'paused';
+  else if (batch.error && failed > 0) status = 'failed';
+  else if (states.some((s) => s === 'cancelled') && saved < total) status = 'cancelled';
+  else if (total > 0 && saved >= total) status = 'completed';
+  else status = 'cancelled';
+
+  const isEn = getActivityLanguage() === 'en-US';
+  const percent = total > 0 ? Math.round((saved / total) * 100) : (batch.active ? null : 0);
+  const subtitle =
+    status === 'paused'
+      ? (isEn ? 'Paused' : 'Pausado')
+      : status === 'completed'
+      ? (isEn ? 'Available offline' : 'Disponível offline')
+      : status === 'failed'
+      ? (isEn ? `${failed} track(s) failed` : `${failed} faixa(s) falharam`)
+      : status === 'cancelled'
+      ? (isEn ? 'Cancelled' : 'Cancelado')
+      : (currentSongTitle || meta?.currentSongTitle || (isEn ? 'Downloading tracks...' : 'Baixando faixas...'));
+
+  upsertBackgroundActivity({
+    id: musicActivityId(id),
+    kind: 'music_collection',
+    title,
+    subtitle,
+    status,
+    current: saved,
+    total,
+    percent,
+    linkViewId: 'music-lab',
+    musicRoute: meta?.musicRoute,
+    updatedAt: Date.now(),
+    onPause: status === 'running' ? () => pauseAlbumDownload(id) : undefined,
+    onResume: status === 'paused' && meta ? () => resumeAlbumDownload(id) : undefined,
+    onCancel:
+      status === 'running' || status === 'paused'
+        ? () => {
+            pausedIds.delete(id);
+            if (active.has(id)) {
+              cancelAlbumDownload(id);
+            } else {
+              syncMusicActivity(id, { ...batch, active: false });
+            }
+          }
+        : undefined,
+    onRetry:
+      (status === 'failed' || status === 'cancelled') && meta
+        ? () => {
+            pausedIds.delete(id);
+            meta.resumeFn();
+          }
+        : undefined,
+    onDismiss:
+      status === 'completed' || status === 'failed' || status === 'cancelled'
+        ? () => removeBackgroundActivity(musicActivityId(id))
+        : undefined,
+  });
+}
 
 export function albumDownloadId(ref: AlbumDetail['album']['ref']): string {
   if (ref.provider === 'device' || ref.id.startsWith('catalog:')) return ref.id;
@@ -137,6 +240,7 @@ export function useAlbumDownload(id: string) {
 }
 
 export function cancelAlbumDownload(id: string) {
+  pausedIds.delete(id);
   active.get(id)?.abort();
 }
 
@@ -490,6 +594,13 @@ export function canDownloadAlbumSong(song: Song): boolean {
 
 export function startAlbumDownload(source: AlbumDetail, quality: QualityProfile): Promise<void> {
   const id = albumDownloadId(source.album.ref);
+  const route = `#/music-lab?screen=album&p=${encodeURIComponent(source.album.ref.provider)}&id=${encodeURIComponent(source.album.ref.id)}`;
+  collectionMeta.set(id, {
+    title: source.album.title || id,
+    musicRoute: route,
+    total: source.tracks.items.length,
+    resumeFn: () => { void startAlbumDownload(source, quality); },
+  });
   return startCollectionDownload(id, source.tracks.items.map(row => row.song), quality, async signal => {
     const detail = await completeAlbum(source, signal);
     await cacheCover(detail.album.art?.path ?? source.album.art?.path, id, signal).catch(() => null);
@@ -499,8 +610,18 @@ export function startAlbumDownload(source: AlbumDetail, quality: QualityProfile)
 }
 
 export function startPlaylistDownload(
-  playlistId: string, songs: Song[], coverUrl: string | null | undefined, quality: QualityProfile,
+  playlistId: string,
+  songs: Song[],
+  coverUrl: string | null | undefined,
+  quality: QualityProfile,
+  meta?: { title?: string; musicRoute?: string },
 ): Promise<void> {
+  collectionMeta.set(playlistId, {
+    title: meta?.title || playlistId,
+    musicRoute: meta?.musicRoute,
+    total: songs.length,
+    resumeFn: () => { void startPlaylistDownload(playlistId, songs, coverUrl, quality, meta); },
+  });
   return startCollectionDownload(playlistId, songs, quality, async () => songs, coverUrl, song => song.album?.id ?? null);
 }
 
@@ -537,15 +658,20 @@ async function startCollectionDownload(
       createdByBatchRecordingIds: Array.from(createdByBatchRecSet),
       preexistingRecordingIds: Array.from(preexistingRecSet),
     };
-    const notify = () =>
-      publish(id, {
+    const notify = (currentSongTitle?: string) => {
+      const m = collectionMeta.get(id);
+      if (m && currentSongTitle !== undefined) m.currentSongTitle = currentSongTitle;
+      const snapshot: Batch = {
         ...batch,
         states: { ...batch.states },
         failedTracks: batch.failedTracks ? [...batch.failedTracks] : [],
         createdByBatchKeys: Array.from(createdByBatchKeySet),
         createdByBatchRecordingIds: Array.from(createdByBatchRecSet),
         preexistingRecordingIds: Array.from(preexistingRecSet),
-      });
+      };
+      publish(id, snapshot);
+      syncMusicActivity(id, snapshot, currentSongTitle);
+    };
     const store = useMusicStore.getState;
     const pending = (song: Song) => !store().offlineIndex[songRecordingId(song)] && canDownloadAlbumSong(song);
     const markPreexistingIfNeeded = (key: string, recId: string) => {
@@ -570,6 +696,8 @@ async function startCollectionDownload(
       notify();
       void navigator.storage?.persist?.().catch(() => false);
       const songs = [...new Map((await prepare(controller.signal)).map(song => [refKey(song.ref), song])).values()];
+      const m = collectionMeta.get(id);
+      if (m) m.total = songs.length;
       seedSongStates(songs);
       notify();
       const coverKey = await cacheCover(coverUrl, id, controller.signal).catch(() => null);
@@ -592,7 +720,7 @@ async function startCollectionDownload(
         batch.states[key] = 'downloading';
         const releaseId = releaseForSong(song);
         store().setOfflineJobState(recordingId, 'downloading', { releaseId, qualityProfile: quality, progress: 0 });
-        notify();
+        notify(song.title);
         try {
           const result = await saveDiscoveredSongOffline(candidate, {
             quality, existingRecordingId: recordingId, existingRecording: current, releaseId,
@@ -646,7 +774,45 @@ async function startCollectionDownload(
       batch.active = false;
       active.delete(id);
       cleanUp();
-      notify();
+      notify('');
+
+      const m = collectionMeta.get(id);
+      const isEn = getActivityLanguage() === 'en-US';
+      const title = m?.title || id;
+      const values = Object.values(batch.states);
+      const savedCount = values.filter((s) => s === 'saved').length;
+      const totalCount = Math.max(m?.total || 0, values.length);
+      if (pausedIds.has(id)) {
+        emitBackgroundNotification({
+          type: 'info',
+          title: isEn ? 'Music download paused' : 'Download de música pausado',
+          message: `"${title}" (${savedCount}/${totalCount})`,
+          linkViewId: 'music-lab',
+          musicRoute: m?.musicRoute,
+          category: 'music',
+          silent: true,
+        });
+      } else if (!controller.signal.aborted && !batch.error && totalCount > 0 && savedCount >= totalCount) {
+        emitBackgroundNotification({
+          type: 'success',
+          title: isEn ? 'Music saved offline' : 'Música salva offline',
+          message: isEn
+            ? `"${title}" (${savedCount} tracks) is ready offline.`
+            : `"${title}" (${savedCount} faixas) está disponível offline.`,
+          linkViewId: 'music-lab',
+          musicRoute: m?.musicRoute,
+          category: 'music',
+        });
+      } else if (batch.error) {
+        emitBackgroundNotification({
+          type: 'error',
+          title: isEn ? 'Music offline download failed' : 'Falha ao salvar música offline',
+          message: `"${title}" (${savedCount}/${totalCount})`,
+          linkViewId: 'music-lab',
+          musicRoute: m?.musicRoute,
+          category: 'music',
+        });
+      }
     }
   };
   const publishBusy = () => {

@@ -2761,6 +2761,16 @@ progress.imagex-offline-progress:dir(rtl) {
 html[data-music-motion="off"] progress.imagex-offline-progress {
   --progress-bar-indeterminate-animation-duration: 10s;
 }
+progress.imagex-offline-progress[data-state="paused"] {
+  --progress-bar-fill: #f59e0b;
+}
+progress.imagex-offline-progress[data-state="completed"] {
+  --progress-bar-fill: #10b981;
+}
+progress.imagex-offline-progress[data-state="failed"],
+progress.imagex-offline-progress[data-state="cancelled"] {
+  --progress-bar-fill: #f43f5e;
+}
 @keyframes imagex-offline-indeterminate {
   from, to {
     inline-size: var(--progress-bar-indeterminate-size);

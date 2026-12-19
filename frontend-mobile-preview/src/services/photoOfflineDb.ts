@@ -1,5 +1,14 @@
 import type { Album, ImageItem } from '../types';
 import { isAndroidEmbeddedApp, resolveApiUrl } from './apiBase';
+import {
+  emitBackgroundNotification,
+  getActivityLanguage,
+  removeBackgroundActivity,
+  upsertBackgroundActivity,
+  type BackgroundActivityStatus,
+} from './backgroundActivityStore';
+import { isSafeModeLocked } from './safeModeRuntime';
+import { useSyncExternalStore } from 'react';
 
 export const OFFLINE_PHOTOS_CHANGED_EVENT = 'imagex:photo-offline-changed';
 
@@ -509,4 +518,522 @@ export function saveOfflinePhotoAlbum(
 
   if (!callerSignal) inFlight.set(id, save);
   return save;
+}
+
+export interface OfflinePhotoTaskSnapshot {
+  id: string;
+  title: string;
+  isNsfw: boolean;
+  status: BackgroundActivityStatus;
+  phase: OfflinePhotoSavePhase;
+  saved: number;
+  total: number;
+  bytesLoaded: number;
+  percent: number;
+  errorCode?: string;
+  errorStatus?: number;
+  errorMessage?: string;
+}
+
+interface InternalPhotoTask extends OfflinePhotoTaskSnapshot {
+  manifest?: PhotoManifest;
+  images: Array<PhotoBytes | undefined>;
+  controller: AbortController | null;
+  pausedByUser: boolean;
+  cancelledByUser: boolean;
+  running: boolean;
+  updatedAt: number;
+}
+
+const photoTasks = new Map<string, InternalPhotoTask>();
+const photoTaskSnapshots = new Map<string, OfflinePhotoTaskSnapshot>();
+const photoTaskListeners = new Set<() => void>();
+
+function formatSimpleBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function getPhotoCopy() {
+  const isEn = getActivityLanguage() === 'en-US';
+  return isEn
+    ? {
+        phaseManifest: 'Preparing manifest...',
+        phaseDownloading: 'Downloading photos offline',
+        phaseVerifying: 'Verifying integrity...',
+        phaseSaving: 'Saving to device...',
+        paused: 'Paused',
+        savedTitle: 'Album saved offline',
+        saved: 'Album saved on this device.',
+        savedMsg: (count: number, size: string, title: string) =>
+          `${count} photos (${size}) from "${title}" are available offline.`,
+        canceledTitle: 'Offline download canceled',
+        canceledMsg: (title: string) => `Offline save for "${title}" was canceled.`,
+        saveErrorTitle: 'Failed to save album offline',
+        saveError: 'Could not save the complete album. Check the originals and try again.',
+        safeModeBlocked: 'Blocked by Safe Mode. Disable Safe Mode to save this album offline.',
+        networkError: 'Lost connection to the server while downloading.',
+        notPhoto: 'Only albums with static photos can be saved offline.',
+        unavailable: 'One or more originals in this album are unavailable from the source.',
+        changed: 'The album changed while downloading. Please try again.',
+        decode: 'One of the downloaded images is corrupted or uses an unsupported format.',
+        quota: 'Storage is full. Free up space on this device and try again.',
+      }
+    : {
+        phaseManifest: 'Preparando manifesto...',
+        phaseDownloading: 'Baixando fotos offline',
+        phaseVerifying: 'Verificando integridade...',
+        phaseSaving: 'Salvando no aparelho...',
+        paused: 'Pausado',
+        savedTitle: 'Álbum salvo offline',
+        saved: 'Álbum salvo neste aparelho.',
+        savedMsg: (count: number, size: string, title: string) =>
+          `${count} fotos (${size}) de "${title}" estão disponíveis sem conexão.`,
+        canceledTitle: 'Download offline cancelado',
+        canceledMsg: (title: string) => `O salvamento offline de "${title}" foi cancelado.`,
+        saveErrorTitle: 'Falha ao salvar álbum offline',
+        saveError: 'Não foi possível salvar o álbum completo. Verifique os originais e tente novamente.',
+        safeModeBlocked: 'Bloqueado pelo Modo Seguro. Desative o Modo Seguro para salvar este álbum offline.',
+        networkError: 'Sem conexão com o servidor durante o download.',
+        notPhoto: 'Apenas álbuns compostos exclusivamente por fotos estáticas podem ser salvos offline.',
+        unavailable: 'Um ou mais originais deste álbum estão indisponíveis na origem.',
+        changed: 'O álbum foi alterado durante o download. Tente novamente.',
+        decode: 'Uma das imagens retornadas está corrompida ou em formato não suportado.',
+        quota: 'Espaço insuficiente. Libere espaço neste aparelho e tente novamente.',
+      };
+}
+
+function describePhotoError(error: unknown): { code?: string; status?: number; message: string } {
+  const c = getPhotoCopy();
+  if (error instanceof DOMException && error.name === 'QuotaExceededError') {
+    return { code: 'quota', message: c.quota };
+  }
+  if (error instanceof OfflinePhotoSaveError) {
+    if (error.code === 'safe_mode_blocked') return { code: error.code, status: error.status, message: c.safeModeBlocked };
+    if (error.code === 'network_error') return { code: error.code, status: error.status, message: `${c.saveError} ${c.networkError}` };
+    if (error.code === 'not_photo_album') return { code: error.code, status: error.status, message: c.notPhoto };
+    if (error.code === 'original_unavailable') return { code: error.code, status: error.status, message: `${c.saveError} ${c.unavailable}` };
+    if (error.code === 'manifest_changed') return { code: error.code, status: error.status, message: `${c.saveError} ${c.changed}` };
+    if (error.code === 'decode_failed' || error.code === 'invalid_image_type') {
+      return { code: error.code, status: error.status, message: `${c.saveError} ${c.decode}` };
+    }
+    const suffix = error.status ? ` (HTTP ${error.status})` : '';
+    return { code: error.code, status: error.status, message: `${c.saveError}${suffix}` };
+  }
+  return { message: c.saveError };
+}
+
+function photoActivityId(albumId: string): string {
+  return `photo-album:${albumId}`;
+}
+
+function publishPhotoTask(task: InternalPhotoTask): void {
+  task.updatedAt = Date.now();
+  const snap: OfflinePhotoTaskSnapshot = {
+    id: task.id,
+    title: task.title,
+    isNsfw: task.isNsfw,
+    status: task.status,
+    phase: task.phase,
+    saved: task.saved,
+    total: task.total,
+    bytesLoaded: task.bytesLoaded,
+    percent: task.percent,
+    errorCode: task.errorCode,
+    errorStatus: task.errorStatus,
+    errorMessage: task.errorMessage,
+  };
+  photoTaskSnapshots.set(task.id, snap);
+
+  const c = getPhotoCopy();
+  const subtitle =
+    task.status === 'paused'
+      ? c.paused
+      : task.status === 'completed'
+      ? c.saved
+      : task.status === 'failed'
+      ? (task.errorMessage || c.saveError)
+      : task.phase === 'manifest'
+      ? c.phaseManifest
+      : task.phase === 'verifying'
+      ? c.phaseVerifying
+      : task.phase === 'saving'
+      ? c.phaseSaving
+      : c.phaseDownloading;
+
+  upsertBackgroundActivity({
+    id: photoActivityId(task.id),
+    kind: 'photo_album',
+    title: task.title || task.id,
+    subtitle,
+    status: task.status,
+    current: task.saved,
+    total: task.total,
+    bytesLoaded: task.bytesLoaded,
+    percent: task.status === 'running' && task.phase === 'manifest' ? null : task.percent,
+    errorMessage: task.errorMessage,
+    isNsfw: task.isNsfw,
+    linkViewId: 'album-detail',
+    linkAlbumId: task.id,
+    updatedAt: task.updatedAt,
+    onPause: task.status === 'running' ? () => pauseOfflinePhotoSave(task.id) : undefined,
+    onResume: task.status === 'paused' ? () => void resumeOfflinePhotoSave(task.id) : undefined,
+    onCancel:
+      task.status === 'running' || task.status === 'paused' || task.status === 'queued'
+        ? () => cancelOfflinePhotoSave(task.id)
+        : undefined,
+    onRetry:
+      task.status === 'failed' || task.status === 'cancelled'
+        ? () => void startOfflinePhotoSave(task.id, { title: task.title, photoCount: task.total, isNsfw: task.isNsfw })
+        : undefined,
+    onDismiss:
+      task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled'
+        ? () => dismissOfflinePhotoSave(task.id)
+        : undefined,
+  });
+
+  for (const listener of photoTaskListeners) listener();
+}
+
+export function getOfflinePhotoSaveTask(id: string): OfflinePhotoTaskSnapshot | null {
+  return id ? (photoTaskSnapshots.get(id) ?? null) : null;
+}
+
+export function subscribeOfflinePhotoSaveTasks(listener: () => void): () => void {
+  photoTaskListeners.add(listener);
+  return () => {
+    photoTaskListeners.delete(listener);
+  };
+}
+
+export function useOfflinePhotoSaveTask(id: string): OfflinePhotoTaskSnapshot | null {
+  return useSyncExternalStore(
+    subscribeOfflinePhotoSaveTasks,
+    () => getOfflinePhotoSaveTask(id),
+    () => getOfflinePhotoSaveTask(id),
+  );
+}
+
+async function fetchManifestForTask(id: string, signal: AbortSignal): Promise<PhotoManifest> {
+  const path = `/api/albums/${encodeURIComponent(id)}/offline`;
+  throwIfAborted(signal);
+  let response: Response;
+  try {
+    response = await fetch(resolveApiUrl(path), {
+      cache: 'no-store',
+      credentials: requestCredentials(),
+      redirect: 'follow',
+      signal,
+    });
+  } catch (err) {
+    if ((err as { name?: string })?.name === 'AbortError') throw err;
+    throw new OfflinePhotoSaveError('network_error');
+  }
+  if (response.status !== 200) {
+    const detail = await readErrorDetail(response);
+    if (response.status === 403) {
+      throw new OfflinePhotoSaveError('safe_mode_blocked', { status: response.status, detail });
+    }
+    if (response.status === 422 && detail === 'offline_photo_album_required') {
+      throw new OfflinePhotoSaveError('not_photo_album', { status: response.status, detail });
+    }
+    if (response.status === 422 && detail === 'offline_photo_original_unavailable') {
+      throw new OfflinePhotoSaveError('original_unavailable', { status: response.status, detail });
+    }
+    throw new OfflinePhotoSaveError(`photo_manifest_${response.status}`, { status: response.status, detail });
+  }
+  const manifest: PhotoManifest = await response.json();
+  if (
+    manifest.id !== id ||
+    typeof manifest.title !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(manifest.revision) ||
+    !Array.isArray(manifest.photos) ||
+    !manifest.photos.length ||
+    !Number.isInteger(manifest.coverIndex) ||
+    !manifest.photos[manifest.coverIndex] ||
+    manifest.photos.some((photo) => !/^[a-f0-9]{64}$/.test(photo?.id)) ||
+    new Set(manifest.photos.map((photo) => photo.id)).size !== manifest.photos.length
+  ) {
+    throw new OfflinePhotoSaveError('photo_manifest_invalid');
+  }
+  return manifest;
+}
+
+async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
+  if (task.running) return;
+  task.running = true;
+  task.pausedByUser = false;
+  task.cancelledByUser = false;
+  task.errorCode = undefined;
+  task.errorStatus = undefined;
+  task.errorMessage = undefined;
+  const controller = new AbortController();
+  task.controller = controller;
+  task.status = 'running';
+
+  const path = `/api/albums/${encodeURIComponent(task.id)}/offline`;
+  try {
+    void navigator.storage?.persist?.().catch(() => false);
+    if (task.isNsfw && isSafeModeLocked()) {
+      throw new OfflinePhotoSaveError('safe_mode_blocked', { status: 403 });
+    }
+
+    if (!task.manifest) {
+      task.phase = 'manifest';
+      publishPhotoTask(task);
+      const manifest = await fetchManifestForTask(task.id, controller.signal);
+      task.manifest = manifest;
+      task.title = task.title || manifest.title;
+      task.isNsfw = Boolean(task.isNsfw || manifest.isNsfw);
+      task.total = manifest.photos.length;
+      if (task.images.length !== manifest.photos.length) {
+        task.images = new Array(manifest.photos.length);
+        task.saved = 0;
+        task.bytesLoaded = 0;
+      }
+    }
+
+    const manifest = task.manifest;
+    const total = manifest.photos.length;
+    task.phase = 'downloading';
+    task.percent = total > 0 ? Math.min(96, Math.round((task.saved / total) * 96)) : 0;
+    publishPhotoTask(task);
+
+    const pendingIndices: number[] = [];
+    for (let i = 0; i < total; i += 1) {
+      if (!task.images[i]) pendingIndices.push(i);
+    }
+
+    let cursor = 0;
+    let firstError: unknown = null;
+    const workerCount = Math.min(OFFLINE_DOWNLOAD_CONCURRENCY, Math.max(1, pendingIndices.length));
+
+    if (pendingIndices.length > 0) {
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (true) {
+          if (firstError !== null || controller.signal.aborted) return;
+          if (task.isNsfw && isSafeModeLocked()) {
+            firstError = new OfflinePhotoSaveError('safe_mode_blocked', { status: 403 });
+            controller.abort();
+            return;
+          }
+          const pos = cursor++;
+          if (pos >= pendingIndices.length) return;
+          const idx = pendingIndices[pos];
+          const photo = manifest.photos[idx];
+          try {
+            const downloaded = await fetchOriginal(
+              `${path}/${photo.id}?revision=${manifest.revision}`,
+              controller.signal,
+            );
+            if (task.images[idx]) continue;
+            task.images[idx] = downloaded;
+            task.saved += 1;
+            task.bytesLoaded += downloaded.bytes.byteLength;
+            task.percent = Math.min(96, Math.round((task.saved / total) * 96));
+            publishPhotoTask(task);
+          } catch (err) {
+            if (task.pausedByUser || task.cancelledByUser) return;
+            if (firstError === null) {
+              firstError = err;
+              controller.abort();
+            }
+            return;
+          }
+        }
+      });
+      await Promise.all(workers);
+    }
+
+    if (task.pausedByUser) {
+      task.status = 'paused';
+      publishPhotoTask(task);
+      return;
+    }
+    if (task.cancelledByUser) {
+      task.status = 'cancelled';
+      task.images = [];
+      task.manifest = undefined;
+      publishPhotoTask(task);
+      const c = getPhotoCopy();
+      emitBackgroundNotification({
+        type: 'info',
+        title: c.canceledTitle,
+        message: c.canceledMsg(task.title),
+        isNsfw: task.isNsfw,
+        category: 'local',
+        silent: true,
+      });
+      return;
+    }
+    if (firstError !== null) throw firstError;
+    throwIfAborted(controller.signal);
+
+    task.phase = 'verifying';
+    task.percent = 97;
+    publishPhotoTask(task);
+    const fresh = await fetchManifestForTask(task.id, controller.signal);
+    if (fresh.revision !== manifest.revision) {
+      throw new OfflinePhotoSaveError('manifest_changed');
+    }
+
+    task.phase = 'saving';
+    task.percent = 99;
+    publishPhotoTask(task);
+    const completeImages = task.images as PhotoBytes[];
+    if (completeImages.length !== total || completeImages.some((img) => !img)) {
+      throw new OfflinePhotoSaveError('photo_incomplete');
+    }
+    await write((albums, originals) => {
+      albums.put({ ...manifest, isNsfw: Boolean(manifest.isNsfw), cover: completeImages[manifest.coverIndex] });
+      originals.put(completeImages, task.id);
+    });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(OFFLINE_PHOTOS_CHANGED_EVENT));
+    }
+
+    task.status = 'completed';
+    task.percent = 100;
+    task.images = [];
+    task.manifest = undefined;
+    publishPhotoTask(task);
+
+    const c = getPhotoCopy();
+    emitBackgroundNotification({
+      type: 'success',
+      title: c.savedTitle,
+      message: `${c.saved} ${c.savedMsg(total, formatSimpleBytes(task.bytesLoaded), task.title)}`,
+      linkViewId: 'album-detail',
+      linkAlbumId: task.id,
+      isNsfw: task.isNsfw,
+      category: 'local',
+    });
+  } catch (err) {
+    if (task.pausedByUser) {
+      task.status = 'paused';
+      publishPhotoTask(task);
+      return;
+    }
+    if (task.cancelledByUser || (err as { name?: string })?.name === 'AbortError') {
+      task.status = 'cancelled';
+      task.images = [];
+      task.manifest = undefined;
+      publishPhotoTask(task);
+      const c = getPhotoCopy();
+      emitBackgroundNotification({
+        type: 'info',
+        title: c.canceledTitle,
+        message: c.canceledMsg(task.title),
+        isNsfw: task.isNsfw,
+        category: 'local',
+        silent: true,
+      });
+      return;
+    }
+    const info = describePhotoError(err);
+    task.status = 'failed';
+    task.errorCode = info.code;
+    task.errorStatus = info.status;
+    task.errorMessage = info.message;
+    task.images = [];
+    task.manifest = undefined;
+    publishPhotoTask(task);
+
+    const c = getPhotoCopy();
+    emitBackgroundNotification({
+      type: 'error',
+      title: c.saveErrorTitle,
+      message: info.message,
+      linkViewId: 'album-detail',
+      linkAlbumId: task.id,
+      isNsfw: task.isNsfw,
+      category: 'local',
+    });
+  } finally {
+    if (task.controller === controller) task.controller = null;
+    task.running = false;
+  }
+}
+
+export function startOfflinePhotoSave(
+  id: string,
+  meta?: { title?: string; photoCount?: number; isNsfw?: boolean },
+): void {
+  if (!id) return;
+  const existing = photoTasks.get(id);
+  if (existing?.running) return;
+  if (existing && existing.status === 'paused' && existing.manifest) {
+    void resumeOfflinePhotoSave(id);
+    return;
+  }
+  const task: InternalPhotoTask = {
+    id,
+    title: meta?.title || existing?.title || id,
+    isNsfw: Boolean(meta?.isNsfw ?? existing?.isNsfw),
+    status: 'queued',
+    phase: 'manifest',
+    saved: 0,
+    total: meta?.photoCount || existing?.total || 0,
+    bytesLoaded: 0,
+    percent: 0,
+    images: [],
+    controller: null,
+    pausedByUser: false,
+    cancelledByUser: false,
+    running: false,
+    updatedAt: Date.now(),
+  };
+  photoTasks.set(id, task);
+  publishPhotoTask(task);
+  void runPhotoTaskLoop(task);
+}
+
+export function pauseOfflinePhotoSave(id: string): void {
+  const task = photoTasks.get(id);
+  if (!task || !task.running) return;
+  task.pausedByUser = true;
+  task.status = 'paused';
+  task.controller?.abort();
+  publishPhotoTask(task);
+}
+
+export function resumeOfflinePhotoSave(id: string): void {
+  const task = photoTasks.get(id);
+  if (!task || task.running || task.status !== 'paused') return;
+  void runPhotoTaskLoop(task);
+}
+
+export function cancelOfflinePhotoSave(id: string): void {
+  const task = photoTasks.get(id);
+  if (!task) return;
+  task.cancelledByUser = true;
+  task.pausedByUser = false;
+  if (task.running) {
+    task.controller?.abort();
+  } else {
+    task.status = 'cancelled';
+    task.images = [];
+    task.manifest = undefined;
+    publishPhotoTask(task);
+    const c = getPhotoCopy();
+    emitBackgroundNotification({
+      type: 'info',
+      title: c.canceledTitle,
+      message: c.canceledMsg(task.title),
+      isNsfw: task.isNsfw,
+      category: 'local',
+      silent: true,
+    });
+  }
+}
+
+export function dismissOfflinePhotoSave(id: string): void {
+  const task = photoTasks.get(id);
+  if (task?.running) return;
+  photoTasks.delete(id);
+  photoTaskSnapshots.delete(id);
+  removeBackgroundActivity(photoActivityId(id));
+  for (const listener of photoTaskListeners) listener();
 }

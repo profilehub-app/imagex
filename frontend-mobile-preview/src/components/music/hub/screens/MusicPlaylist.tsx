@@ -606,6 +606,10 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
       baseRows.map((row) => row.song),
       localPlaylist.cover_url,
       quality,
+      {
+        title: localPlaylist.name,
+        musicRoute: `#/music-lab?screen=playlist&scope=device&id=${encodeURIComponent(localPlaylist.playlist_id)}`,
+      },
     );
   };
   const handleConfirmRemoveDownloads = async (confirmedAllRecordingIds?: readonly string[]) => {

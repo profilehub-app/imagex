@@ -1,11 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, Camera, CheckCircle2, HardDriveDownload, Loader2, RefreshCw, X } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { AlertCircle, Camera, CheckCircle2, HardDriveDownload, Loader2, Pause, Play, RefreshCw, X } from 'lucide-react';
 import { translations } from '../../i18n/translations';
 import { useAppStore } from '../../store/useAppStore';
 import { useContentSafetyStore } from '../../store/useContentSafetyStore';
 import {
-  listOfflinePhotoAlbums, OfflinePhotoSaveError, photoObjectUrl, readOfflinePhoto, removeOfflinePhotoAlbum,
-  saveOfflinePhotoAlbum, type OfflinePhotoAlbum, type OfflinePhotoProgress,
+  cancelOfflinePhotoSave,
+  dismissOfflinePhotoSave,
+  listOfflinePhotoAlbums,
+  OfflinePhotoSaveError,
+  pauseOfflinePhotoSave,
+  photoObjectUrl,
+  readOfflinePhoto,
+  removeOfflinePhotoAlbum,
+  resumeOfflinePhotoSave,
+  startOfflinePhotoSave,
+  useOfflinePhotoSaveTask,
+  type OfflinePhotoAlbum,
+  type OfflinePhotoProgress,
 } from '../../services/photoOfflineDb';
 import { formatFileSize } from '../../utils/formatters';
 import { AppDialog } from '../common/AppDialog';
@@ -34,146 +45,96 @@ export function formatOfflineSaveErrorMessage(error: unknown, t: Record<string, 
 
 export interface OfflinePhotoSaveState {
   busy: boolean;
+  paused: boolean;
   progress: OfflinePhotoProgress | null;
   errorMessage: string;
   statusMessage: string;
   startSave: () => Promise<void>;
+  pauseSave: () => void;
+  resumeSave: () => void;
   cancelSave: () => void;
   clearError: () => void;
 }
 
+/**
+ * Attaches to the module-level persistent background photo save manager so
+ * navigating away from AlbumDetailView NEVER cancels or loses download progress.
+ */
 export function useOfflinePhotoSave({
   albumId,
   albumTitle,
   photoCount,
+  isNsfw,
 }: {
   albumId: string;
   albumTitle?: string;
   photoCount?: number;
+  isNsfw?: boolean;
 }): OfflinePhotoSaveState {
   const language = useAppStore(s => s.settings.language);
-  const addNotification = useAppStore(s => s.addNotification);
   const t = translations[language].localLibrary;
-  const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState<OfflinePhotoProgress | null>(null);
-  const [errorMessage, setErrorMessage] = useState('');
-  const [statusMessage, setStatusMessage] = useState('');
-  const controllerRef = useRef<AbortController | null>(null);
-  const mountedRef = useRef(true);
+  const task = useOfflinePhotoSaveTask(albumId);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      controllerRef.current?.abort();
-    };
-  }, []);
+  const busy = Boolean(task && (task.status === 'running' || task.status === 'queued'));
+  const paused = Boolean(task && task.status === 'paused');
 
-  useEffect(() => {
-    setErrorMessage('');
-    setStatusMessage('');
-    setProgress(null);
+  const progress: OfflinePhotoProgress | null =
+    task && (busy || paused)
+      ? {
+          phase: task.phase,
+          saved: task.saved,
+          total: task.total,
+          bytesLoaded: task.bytesLoaded,
+          percent: task.percent,
+        }
+      : null;
+
+  const errorMessage = task && task.status === 'failed' ? (task.errorMessage || t.saveError) : '';
+  const statusMessage =
+    task && task.status === 'completed'
+      ? t.saved
+      : task && task.status === 'failed'
+      ? errorMessage
+      : task && task.status === 'paused'
+      ? (translations[language]?.notifications?.activityPaused || 'Paused')
+      : busy
+      ? (t.phaseDownloading || t.saving)
+      : '';
+
+  const startSave = useCallback(async () => {
+    if (!albumId) return;
+    startOfflinePhotoSave(albumId, { title: albumTitle, photoCount, isNsfw });
+  }, [albumId, albumTitle, isNsfw, photoCount]);
+
+  const pauseSave = useCallback(() => {
+    if (!albumId) return;
+    pauseOfflinePhotoSave(albumId);
+  }, [albumId]);
+
+  const resumeSave = useCallback(() => {
+    if (!albumId) return;
+    resumeOfflinePhotoSave(albumId);
   }, [albumId]);
 
   const cancelSave = useCallback(() => {
-    if (!controllerRef.current) return;
-    controllerRef.current.abort();
-  }, []);
+    if (!albumId) return;
+    cancelOfflinePhotoSave(albumId);
+  }, [albumId]);
 
   const clearError = useCallback(() => {
-    setErrorMessage('');
-    setStatusMessage('');
-  }, []);
-
-  const startSave = useCallback(async () => {
-    if (busy || !albumId) return;
-    const controller = new AbortController();
-    controllerRef.current = controller;
-    setBusy(true);
-    setErrorMessage('');
-    setProgress({ phase: 'manifest', saved: 0, total: photoCount || 0, bytesLoaded: 0, percent: 0 });
-    setStatusMessage(t.phaseManifest || t.saving);
-
-    const displayTitle = albumTitle || albumId;
-
-    try {
-      // Persistence requests are best effort, especially in a Home Screen app.
-      void navigator.storage?.persist?.().catch(() => false);
-      const result = await saveOfflinePhotoAlbum(
-        albumId,
-        (current, total, rich) => {
-          if (!mountedRef.current) return;
-          const next: OfflinePhotoProgress = rich || {
-            phase: 'downloading',
-            saved: current,
-            total,
-            bytesLoaded: 0,
-            percent: total > 0 ? Math.round((current / total) * 100) : 0,
-          };
-          setProgress(next);
-          if (next.phase === 'manifest') setStatusMessage(t.phaseManifest || t.saving);
-          else if (next.phase === 'verifying') setStatusMessage(t.phaseVerifying || t.saving);
-          else if (next.phase === 'saving') setStatusMessage(t.phaseSaving || t.saving);
-          else setStatusMessage(`${t.phaseDownloading || t.saving} ${current}/${total} (${next.percent}%)`);
-        },
-        { signal: controller.signal },
-      );
-
-      if (mountedRef.current) {
-        setProgress(null);
-        setStatusMessage(t.saved);
-      }
-      addNotification({
-        type: 'success',
-        title: t.savedTitle || t.saved,
-        message: `${t.saved} ${(t.savedMsg || '')
-          .replace('{count}', String(result.total))
-          .replace('{size}', formatFileSize(result.bytesLoaded))
-          .replace('{title}', displayTitle)}`.trim(),
-        linkViewId: 'album-detail',
-        linkAlbumId: albumId,
-      });
-    } catch (error) {
-      if ((error as { name?: string })?.name === 'AbortError') {
-        if (mountedRef.current) {
-          setProgress(null);
-          setStatusMessage((t.canceledTitle || t.cancel));
-        }
-        addNotification({
-          type: 'info',
-          title: t.canceledTitle || t.cancel,
-          message: (t.canceledMsg || '').replace('{title}', displayTitle),
-          silent: true,
-        });
-      } else {
-        const message = formatOfflineSaveErrorMessage(error, t);
-        if (mountedRef.current) {
-          setProgress(null);
-          setErrorMessage(message);
-          setStatusMessage(message);
-        }
-        addNotification({
-          type: 'error',
-          title: t.saveErrorTitle || t.save,
-          message,
-        });
-      }
-    } finally {
-      if (controllerRef.current === controller) {
-        controllerRef.current = null;
-      }
-      if (mountedRef.current) {
-        setBusy(false);
-      }
-    }
-  }, [addNotification, albumId, albumTitle, busy, photoCount, t]);
+    if (!albumId) return;
+    dismissOfflinePhotoSave(albumId);
+  }, [albumId]);
 
   return {
     busy,
+    paused,
     progress,
     errorMessage,
     statusMessage,
     startSave,
+    pauseSave,
+    resumeSave,
     cancelSave,
     clearError,
   };
@@ -186,43 +147,70 @@ export function OfflinePhotoProgressPanel({
   state: OfflinePhotoSaveState;
   className?: string;
 }) {
-  const t = translations[useAppStore(s => s.settings.language)].localLibrary;
-  const { busy, progress, errorMessage, cancelSave, startSave, clearError } = state;
+  const language = useAppStore(s => s.settings.language);
+  const t = translations[language].localLibrary;
+  const nt = translations[language].notifications || {};
+  const { busy, paused, progress, errorMessage, pauseSave, resumeSave, cancelSave, startSave, clearError } = state;
 
-  if (busy && progress) {
-    const isIndeterminate = progress.phase === 'manifest' || progress.total <= 0;
-    const phaseText =
-      progress.phase === 'manifest'
-        ? (t.phaseManifest || t.saving)
-        : progress.phase === 'verifying'
-        ? (t.phaseVerifying || t.saving)
-        : progress.phase === 'saving'
-        ? (t.phaseSaving || t.saving)
-        : (t.phaseDownloading || t.saving);
+  if ((busy || paused) && progress) {
+    const isIndeterminate = !paused && (progress.phase === 'manifest' || progress.total <= 0);
+    const phaseText = paused
+      ? (nt.activityPaused || 'Paused')
+      : progress.phase === 'manifest'
+      ? (t.phaseManifest || t.saving)
+      : progress.phase === 'verifying'
+      ? (t.phaseVerifying || t.saving)
+      : progress.phase === 'saving'
+      ? (t.phaseSaving || t.saving)
+      : (t.phaseDownloading || t.saving);
     return (
       <div
         role="status"
         aria-live="polite"
         data-testid="offline-photo-progress"
-        className={`rounded-2xl border border-brand-500/35 bg-surface-elevated/85 px-3.5 py-3 space-y-2 shadow-sm ${className}`}
+        data-status={paused ? 'paused' : 'running'}
+        className={`rounded-2xl border ${paused ? 'border-amber-500/35' : 'border-brand-500/35'} bg-surface-elevated/85 px-3.5 py-3 space-y-2 shadow-sm ${className}`}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <Loader2 size={15} className="text-brand-400 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
+            {paused ? (
+              <Pause size={15} className="text-amber-400 shrink-0" aria-hidden="true" />
+            ) : (
+              <Loader2 size={15} className="text-brand-400 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
+            )}
             <span className="text-xs font-semibold text-slate-100 truncate">{phaseText}</span>
           </div>
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             {progress.total > 0 && (
-              <span className="text-[11px] font-mono text-slate-300 tabular-nums whitespace-nowrap">
+              <span className="text-[11px] font-mono text-slate-300 tabular-nums whitespace-nowrap mr-1">
                 {progress.saved}/{progress.total}
                 {progress.bytesLoaded > 0 ? ` · ${formatFileSize(progress.bytesLoaded)}` : ''}
                 {!isIndeterminate ? ` · ${progress.percent}%` : ''}
               </span>
             )}
+            {paused ? (
+              <button
+                type="button"
+                onClick={resumeSave}
+                className="h-7 px-2.5 rounded-lg inline-flex items-center justify-center gap-1 border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-[11px] font-semibold text-amber-200 leading-tight transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Play size={12} aria-hidden="true" />
+                <span>{nt.activityResume || 'Resume'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={pauseSave}
+                className="h-7 px-2.5 rounded-lg inline-flex items-center justify-center gap-1 border border-border bg-surface hover:bg-surface-hover text-[11px] font-semibold text-slate-200 leading-tight transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Pause size={12} aria-hidden="true" />
+                <span>{nt.activityPause || 'Pause'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={cancelSave}
-              className="h-7 px-2.5 rounded-lg inline-flex items-center justify-center gap-1 border border-border bg-surface hover:bg-surface-hover text-[11px] font-semibold text-slate-200 leading-tight transition-colors cursor-pointer whitespace-nowrap"
+              className="h-7 px-2.5 rounded-lg inline-flex items-center justify-center gap-1 border border-border bg-surface hover:border-rose-500/40 hover:bg-rose-500/15 text-[11px] font-semibold text-slate-200 hover:text-rose-200 leading-tight transition-colors cursor-pointer whitespace-nowrap"
             >
               <X size={12} aria-hidden="true" />
               <span>{t.cancel || 'Cancel'}</span>
@@ -231,6 +219,7 @@ export function OfflinePhotoProgressPanel({
         </div>
         <progress
           className="imagex-offline-progress block w-full h-2"
+          data-state={paused ? 'paused' : 'running'}
           max={100}
           value={isIndeterminate ? undefined : progress.percent}
           aria-label={phaseText}
@@ -304,13 +293,15 @@ export function OfflinePhotoSave({
   albumId,
   albumTitle,
   photoCount,
+  isNsfw,
 }: {
   albumId: string;
   albumTitle?: string;
   photoCount?: number;
+  isNsfw?: boolean;
 }) {
   const t = translations[useAppStore(s => s.settings.language)].localLibrary;
-  const state = useOfflinePhotoSave({ albumId, albumTitle, photoCount });
+  const state = useOfflinePhotoSave({ albumId, albumTitle, photoCount, isNsfw });
   return (
     <div className="space-y-2.5">
       <button
@@ -319,10 +310,12 @@ export function OfflinePhotoSave({
         title={t.save}
         className={`${action} cursor-pointer disabled:opacity-60`}
         disabled={state.busy}
-        onClick={() => void state.startSave()}
+        onClick={() => void (state.paused ? state.resumeSave() : state.startSave())}
       >
         {state.busy ? (
           <Loader2 size={15} className="motion-safe:animate-spin" aria-hidden="true" />
+        ) : state.paused ? (
+          <Play size={15} aria-hidden="true" />
         ) : (
           <HardDriveDownload size={15} aria-hidden="true" />
         )}
