@@ -153,7 +153,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         },
-        onApplyUpdate = { downloadUrl, targetVersion, mode ->
+        onApplyUpdate = { downloadUrl, targetVersion, mode, expectedSha256 ->
             val safeUrl = ServerUrlValidator.normalize(downloadUrl)
             if (safeUrl.isBlank()) {
                 dispatchUpdateEvent("error", 0, "error", "URL de atualização inválida.", mode, targetVersion)
@@ -164,6 +164,7 @@ class MainActivity : ComponentActivity() {
                     AndroidOtaUpdater.applyApkUpdate(
                         context = applicationContext,
                         downloadUrl = safeUrl,
+                        expectedSha256 = expectedSha256,
                         onProgress = { progress, step, message ->
                             dispatchUpdateEvent("in_progress", progress, step, message, "apk", targetVersion)
                         },
@@ -186,6 +187,7 @@ class MainActivity : ComponentActivity() {
                         context = applicationContext,
                         downloadUrl = safeUrl,
                         targetVersion = targetVersion,
+                        expectedSha256 = expectedSha256,
                         onProgress = { progress, step, message ->
                             dispatchUpdateEvent("in_progress", progress, step, message, "zip", targetVersion)
                         },
@@ -265,7 +267,7 @@ class MainActivity : ComponentActivity() {
     class ImageXAndroidBridge(
         private val context: Context,
         private val onStartQrScan: () -> Unit,
-        private val onApplyUpdate: (downloadUrl: String, targetVersion: String, mode: String) -> Unit,
+        private val onApplyUpdate: (downloadUrl: String, targetVersion: String, mode: String, expectedSha256: String) -> Unit,
         private val onReloadApp: () -> Unit
     ) {
         private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -298,7 +300,17 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun applyWebUpdate(downloadUrl: String, targetVersion: String, mode: String) {
-            onApplyUpdate(downloadUrl, targetVersion, mode)
+            onApplyUpdate(downloadUrl, targetVersion, mode, "")
+        }
+
+        @JavascriptInterface
+        fun applyWebUpdateWithSha256(
+            downloadUrl: String,
+            targetVersion: String,
+            mode: String,
+            expectedSha256: String
+        ) {
+            onApplyUpdate(downloadUrl, targetVersion, mode, expectedSha256)
         }
 
         @JavascriptInterface

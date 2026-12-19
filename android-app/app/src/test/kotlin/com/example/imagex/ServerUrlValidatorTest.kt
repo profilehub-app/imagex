@@ -67,4 +67,17 @@ class ServerUrlValidatorTest {
         assertFalse(AndroidOtaUpdater.isNewerVersion("6.4.0", "6.4.0"))
         assertFalse(AndroidOtaUpdater.isNewerVersion("6.3.9", "6.4.0"))
     }
+
+    @Test
+    fun sha256Verification_validatesHashesCorrectly() {
+        val sample = "a".repeat(64)
+        val upperWithPrefix = "sha256:" + "A".repeat(64)
+        val wrong = "b".repeat(64)
+
+        assertEquals(sample, AndroidOtaUpdater.normalizeSha256(upperWithPrefix))
+        assertEquals("", AndroidOtaUpdater.normalizeSha256("not-a-hash"))
+        assertTrue(AndroidOtaUpdater.verifySha256(sample, upperWithPrefix))
+        assertTrue(AndroidOtaUpdater.verifySha256(sample, ""))
+        assertFalse(AndroidOtaUpdater.verifySha256(sample, wrong))
+    }
 }

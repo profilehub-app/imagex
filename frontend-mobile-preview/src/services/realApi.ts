@@ -21,6 +21,7 @@ export interface UpdateCheckResponse {
   android_update_source?: 'github_zip' | 'github_apk' | 'pc_server';
   android_server_version?: string;
   android_version_skew?: 'none' | 'minor_ahead' | 'major_ahead';
+  android_expected_sha256?: string;
 }
 
 export interface UpdateStatusResponse {

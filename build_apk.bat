@@ -4,14 +4,21 @@ set "PROJECT_ROOT=%~dp0"
 chcp 65001 > nul
 cd /d "%PROJECT_ROOT%"
 
+set "BUILD_MODE=debug"
+set "NO_GUI=0"
+for %%A in (%*) do (
+    if /I "%%~A"=="release" set "BUILD_MODE=release"
+    if /I "%%~A"=="nogui" set "NO_GUI=1"
+)
+
 echo ========================================================
-echo   IMAGEX - Compilador de APK Android / Android APK Build
+echo   IMAGEX - Compilador de APK Android [%BUILD_MODE%]
 echo ========================================================
 echo.
 
 call "%PROJECT_ROOT%scripts\setup_android_env.bat"
 if errorlevel 1 (
-    if "%~1"=="" pause
+    if "%NO_GUI%"=="0" pause
     exit /b 1
 )
 
@@ -21,7 +28,7 @@ if %errorlevel% neq 0 (
     echo [ERRO] Node.js / npm nao encontrado no PATH do sistema!
     echo [ERROR] Node.js / npm not found in system PATH.
     echo.
-    if "%~1"=="" pause
+    if "%NO_GUI%"=="0" pause
     exit /b 1
 )
 
@@ -30,7 +37,7 @@ if not exist "%PROJECT_ROOT%frontend-mobile-preview" (
     echo [ERRO] Pasta frontend-mobile-preview nao encontrada!
     echo [ERROR] frontend-mobile-preview folder not found.
     echo.
-    if "%~1"=="" pause
+    if "%NO_GUI%"=="0" pause
     exit /b 1
 )
 
@@ -49,7 +56,7 @@ if !errorlevel! neq 0 (
     echo [ERROR] Frontend build failed.
     echo.
     cd /d "%PROJECT_ROOT%"
-    if "%~1"=="" pause
+    if "%NO_GUI%"=="0" pause
     exit /b 1
 )
 
@@ -64,7 +71,7 @@ if not exist "!WEB_DIST_DIR!\index.html" (
     echo [ERRO] index.html nao encontrado em !WEB_DIST_DIR!
     echo [ERROR] index.html not found in !WEB_DIST_DIR!
     echo.
-    if "%~1"=="" pause
+    if "%NO_GUI%"=="0" pause
     exit /b 1
 )
 if not exist "!WEB_ASSETS_DIR!" mkdir "!WEB_ASSETS_DIR!"
@@ -74,7 +81,7 @@ if !errorlevel! geq 8 (
     echo [ERRO] Falha ao copiar bundle web para assets\web robocopy exit !errorlevel!
     echo [ERROR] Failed to mirror web bundle to assets\web.
     echo.
-    if "%~1"=="" pause
+    if "%NO_GUI%"=="0" pause
     exit /b 1
 )
 if not exist "!WEB_ASSETS_DIR!\index.html" (
@@ -82,24 +89,35 @@ if not exist "!WEB_ASSETS_DIR!\index.html" (
     echo [ERRO] Falha na validacao de !WEB_ASSETS_DIR!\index.html!
     echo [ERROR] Validation failed for !WEB_ASSETS_DIR!\index.html!
     echo.
-    if "%~1"=="" pause
+    if "%NO_GUI%"=="0" pause
     exit /b 1
 )
 
+set "GRADLE_TASK=assembleDebug"
+set "SOURCE_APK=%PROJECT_ROOT%android-app\app\build\outputs\apk\debug\app-debug.apk"
+set "TARGET_APK=%PROJECT_ROOT%dist\IMAGEX-app-debug.apk"
+set "TARGET_LABEL=dist\IMAGEX-app-debug.apk"
+if /I "%BUILD_MODE%"=="release" (
+    set "GRADLE_TASK=assembleRelease"
+    set "SOURCE_APK=%PROJECT_ROOT%android-app\app\build\outputs\apk\release\app-release.apk"
+    set "TARGET_APK=%PROJECT_ROOT%dist\IMAGEX-app-release.apk"
+    set "TARGET_LABEL=dist\IMAGEX-app-release.apk"
+)
+
 echo.
-echo [3/4] Compilando APK Android com Gradle (forçando montagem nova)...
-echo [3/4] Assembling Android APK with Gradle (fresh packaging)...
+echo [3/4] Compilando APK Android com Gradle (%GRADLE_TASK%)...
+echo [3/4] Assembling Android APK with Gradle (%GRADLE_TASK%)...
 cd /d "%PROJECT_ROOT%android-app" || exit /b 1
 set "GRADLE_OFFLINE_FLAG="
 if "%IMAGEX_GRADLE_OFFLINE%"=="1" set "GRADLE_OFFLINE_FLAG=--offline"
-call "%PROJECT_ROOT%android-app\gradlew.bat" assembleDebug --rerun-tasks %GRADLE_OFFLINE_FLAG%
+call "%PROJECT_ROOT%android-app\gradlew.bat" %GRADLE_TASK% --rerun-tasks %GRADLE_OFFLINE_FLAG%
 if !errorlevel! neq 0 (
     echo.
     echo [ERRO] Falha ao compilar o APK no Gradle.
     echo [ERROR] Gradle APK build failed.
     echo.
     cd /d "%PROJECT_ROOT%"
-    if "%~1"=="" pause
+    if "%NO_GUI%"=="0" pause
     exit /b 1
 )
 
@@ -109,15 +127,12 @@ echo [4/4] Copying APK to dist folder and updating timestamp...
 cd /d "%PROJECT_ROOT%"
 if not exist "%PROJECT_ROOT%dist" mkdir "%PROJECT_ROOT%dist"
 
-set "SOURCE_APK=%PROJECT_ROOT%android-app\app\build\outputs\apk\debug\app-debug.apk"
-set "TARGET_APK=%PROJECT_ROOT%dist\IMAGEX-app-debug.apk"
-
 if not exist "!SOURCE_APK!" (
     echo.
     echo [ERRO] Arquivo APK gerado nao foi localizado em !SOURCE_APK!
     echo [ERROR] Generated APK file not found at !SOURCE_APK!
     echo.
-    if "%~1"=="" pause
+    if "%NO_GUI%"=="0" pause
     exit /b 1
 )
 
@@ -127,20 +142,17 @@ if !errorlevel! neq 0 (
     echo [ERRO] Falha ao copiar o APK para a pasta dist!
     echo [ERROR] Failed to copy APK to dist folder!
     echo.
-    if "%~1"=="" pause
+    if "%NO_GUI%"=="0" pause
     exit /b 1
 )
 
-:: Atualiza a data/hora do arquivo no Windows para o momento exato da conclusao
 powershell -NoProfile -Command "(Get-Item '!TARGET_APK!').LastWriteTime = Get-Date" 2>nul
 
 echo.
 echo ========================================================
-echo   [SUCESSO / SUCCESS] APK Gerado e Atualizado!
-echo   Local: dist\IMAGEX-app-debug.apk
+echo   [SUCESSO / SUCCESS] APK Gerado e Atualizado
+echo   Local: !TARGET_LABEL!
 echo ========================================================
 echo.
-echo O instalador APK esta pronto na pasta dist com data e hora atualizadas.
-echo.
-if "%~1"=="" pause
+if "%NO_GUI%"=="0" pause
 exit /b 0

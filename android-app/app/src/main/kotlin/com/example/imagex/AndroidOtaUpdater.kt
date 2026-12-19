@@ -10,6 +10,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.zip.ZipInputStream
 
 object AndroidOtaUpdater {
@@ -24,6 +26,21 @@ object AndroidOtaUpdater {
     private const val CURRENT_DIR = "current"
     private const val STAGING_DIR = "staging"
     private const val PREVIOUS_DIR = "previous"
+    private const val HEADER_BUNDLE_SHA256 = "X-ImageX-Bundle-Sha256"
+
+    private data class DownloadResult(val sha256Hex: String, val headerSha256: String)
+
+    fun normalizeSha256(raw: String?): String {
+        val cleaned = raw?.trim()?.removePrefix("sha256:")?.removePrefix("SHA256:")?.lowercase(Locale.ROOT).orEmpty()
+        return if (cleaned.length == 64 && cleaned.all { it in '0'..'9' || it in 'a'..'f' }) cleaned else ""
+    }
+
+    fun verifySha256(actualHex: String, expectedRaw: String?): Boolean {
+        val expected = normalizeSha256(expectedRaw)
+        if (expected.isEmpty()) return true
+        val actual = normalizeSha256(actualHex)
+        return actual.isNotEmpty() && MessageDigest.isEqual(actual.toByteArray(), expected.toByteArray())
+    }
 
     private fun parseVersionParts(raw: String): List<Int> {
         val clean = raw.trim().removePrefix("v").removePrefix("V")
@@ -141,6 +158,7 @@ object AndroidOtaUpdater {
         context: Context,
         downloadUrl: String,
         targetVersion: String,
+        expectedSha256: String = "",
         onProgress: (progress: Int, step: String, message: String) -> Unit,
         onComplete: (version: String) -> Unit,
         onError: (message: String) -> Unit,
@@ -158,14 +176,24 @@ object AndroidOtaUpdater {
             if (tempZip.exists()) tempZip.delete()
 
             onProgress(5, "downloading", "Baixando pacote de atualização do front-end...")
-            downloadFileWithRedirects(downloadUrl, tempZip) { pct ->
+            val downloadResult = downloadFileWithRedirects(downloadUrl, tempZip) { pct ->
                 val mapped = 5 + (pct * 0.65).toInt()
                 onProgress(mapped.coerceIn(5, 70), "downloading", "Baixando atualização ($pct%)...")
+            }
+
+            val effectiveExpectedSha = normalizeSha256(expectedSha256)
+                .ifEmpty { normalizeSha256(downloadResult.headerSha256) }
+            if (effectiveExpectedSha.isNotEmpty()) {
+                onProgress(72, "verifying", "Verificando integridade SHA-256...")
+                if (!verifySha256(downloadResult.sha256Hex, effectiveExpectedSha)) {
+                    throw SecurityException("Falha na verificação de integridade SHA-256 do pacote.")
+                }
             }
 
             onProgress(74, "extracting", "Verificando e extraindo arquivos...")
             val canonicalStaging = stagingDir.canonicalPath + File.separator
             var extractedCount = 0
+            var hasJsAsset = false
 
             ZipInputStream(BufferedInputStream(tempZip.inputStream())).use { zis ->
                 var entry = zis.nextEntry
@@ -184,6 +212,9 @@ object AndroidOtaUpdater {
                             FileOutputStream(outFile).use { fos ->
                                 zis.copyTo(fos)
                             }
+                            if (safeName.endsWith(".js", ignoreCase = true) || safeName.endsWith(".mjs", ignoreCase = true)) {
+                                hasJsAsset = true
+                            }
                             extractedCount++
                         }
                     }
@@ -193,8 +224,8 @@ object AndroidOtaUpdater {
             }
 
             val indexFile = File(stagingDir, "index.html")
-            if (extractedCount == 0 || !indexFile.exists()) {
-                throw IllegalStateException("Pacote ZIP inválido: index.html não encontrado.")
+            if (extractedCount == 0 || !indexFile.exists() || !hasJsAsset) {
+                throw IllegalStateException("Pacote ZIP inválido: index.html ou bundle JS ausente.")
             }
 
             onProgress(90, "applying", "Aplicando atualização...")
@@ -236,6 +267,7 @@ object AndroidOtaUpdater {
     fun applyApkUpdate(
         context: Context,
         downloadUrl: String,
+        expectedSha256: String = "",
         onProgress: (progress: Int, step: String, message: String) -> Unit,
         onComplete: () -> Unit,
         onError: (message: String) -> Unit,
@@ -246,12 +278,18 @@ object AndroidOtaUpdater {
         try {
             if (apkFile.exists()) apkFile.delete()
             onProgress(5, "downloading", "Baixando instalador APK...")
-            downloadFileWithRedirects(downloadUrl, apkFile) { pct ->
+            val downloadResult = downloadFileWithRedirects(downloadUrl, apkFile) { pct ->
                 val mapped = 5 + (pct * 0.90).toInt()
                 onProgress(mapped.coerceIn(5, 95), "downloading", "Baixando APK ($pct%)...")
             }
             if (!apkFile.exists() || apkFile.length() == 0L) {
                 throw IllegalStateException("Arquivo APK baixado está vazio.")
+            }
+            val effectiveExpectedSha = normalizeSha256(expectedSha256)
+                .ifEmpty { normalizeSha256(downloadResult.headerSha256) }
+            if (effectiveExpectedSha.isNotEmpty() && !verifySha256(downloadResult.sha256Hex, effectiveExpectedSha)) {
+                apkFile.delete()
+                throw SecurityException("Falha na verificação de integridade SHA-256 do APK.")
             }
 
             onProgress(100, "installing", "Abrindo instalador do Android...")
@@ -275,7 +313,7 @@ object AndroidOtaUpdater {
         initialUrl: String,
         targetFile: File,
         onPercent: (Int) -> Unit,
-    ) {
+    ): DownloadResult {
         var currentUrl = initialUrl
         var redirects = 0
         while (redirects < 6) {
@@ -291,7 +329,13 @@ object AndroidOtaUpdater {
                 val loc = conn.getHeaderField("Location")
                 conn.disconnect()
                 if (loc.isNullOrBlank()) throw IllegalStateException("Redirecionamento inválido (HTTP $code)")
-                currentUrl = URL(URL(currentUrl), loc).toString()
+                val prevScheme = URL(currentUrl).protocol.lowercase(Locale.ROOT)
+                val nextUrl = URL(URL(currentUrl), loc)
+                val nextScheme = nextUrl.protocol.lowercase(Locale.ROOT)
+                if (prevScheme == "https" && nextScheme != "https") {
+                    throw SecurityException("Bloqueado downgrade de protocolo HTTPS para $nextScheme durante atualização.")
+                }
+                currentUrl = nextUrl.toString()
                 redirects++
                 continue
             }
@@ -299,9 +343,11 @@ object AndroidOtaUpdater {
                 conn.disconnect()
                 throw IllegalStateException("Falha no download (HTTP $code)")
             }
+            val headerSha256 = conn.getHeaderField(HEADER_BUNDLE_SHA256)?.trim().orEmpty()
             val totalBytes = conn.contentLengthLong
             var readBytes = 0L
             var lastPct = -1
+            val digest = MessageDigest.getInstance("SHA-256")
             conn.inputStream.use { input ->
                 FileOutputStream(targetFile).use { output ->
                     val buffer = ByteArray(16 * 1024)
@@ -309,6 +355,7 @@ object AndroidOtaUpdater {
                         val n = input.read(buffer)
                         if (n <= 0) break
                         output.write(buffer, 0, n)
+                        digest.update(buffer, 0, n)
                         readBytes += n
                         if (totalBytes > 0L) {
                             val pct = ((readBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
@@ -322,7 +369,8 @@ object AndroidOtaUpdater {
             }
             conn.disconnect()
             if (lastPct < 100) onPercent(100)
-            return
+            val shaHex = digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
+            return DownloadResult(sha256Hex = shaHex, headerSha256 = headerSha256)
         }
         throw IllegalStateException("Excesso de redirecionamentos ao baixar atualização.")
     }

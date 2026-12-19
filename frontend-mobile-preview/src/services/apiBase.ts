@@ -16,6 +16,12 @@ export interface ImageXAndroidBridgeInterface {
   getInstalledWebVersion?: () => string;
   startQrScan?: () => void;
   applyWebUpdate?: (downloadUrl: string, targetVersion: string, mode: string) => void;
+  applyWebUpdateWithSha256?: (
+    downloadUrl: string,
+    targetVersion: string,
+    mode: string,
+    expectedSha256: string,
+  ) => void;
   reloadApp?: () => void;
   markBootHealthy?: () => void;
 }

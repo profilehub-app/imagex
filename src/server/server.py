@@ -285,8 +285,69 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["Content-Range", "Accept-Ranges", "Content-Length", "X-ImageX-Version"],
+    expose_headers=["Content-Range", "Accept-Ranges", "Content-Length", "X-ImageX-Version", "X-ImageX-Bundle-Sha256"],
 )
+
+
+_TRUSTED_PNA_ORIGIN_RE = re.compile(
+    r"^https?://("
+    r"appassets\.androidplatform\.net"
+    r"|localhost|127\.0\.0\.1|\[::1\]"
+    r"|10\.\d{1,3}\.\d{1,3}\.\d{1,3}"
+    r"|192\.168\.\d{1,3}\.\d{1,3}"
+    r"|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}"
+    r"|[a-z0-9-]+\.ts\.net"
+    r"|[a-z0-9-]+\.trycloudflare\.com"
+    r")(?::\d+)?$",
+    re.IGNORECASE,
+)
+
+
+class PrivateNetworkAccessMiddleware:
+    """Pure ASGI middleware (zero BaseHTTPMiddleware streaming overhead) allowing trusted app/LAN origins through PNA."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        headers = {k.lower(): v for k, v in scope.get("headers", ())}
+        origin = headers.get(b"origin", b"").decode("latin-1", errors="ignore").strip()
+        req_pna = headers.get(b"access-control-request-private-network", b"").decode("latin-1", errors="ignore").strip().lower()
+        allow_pna = bool(origin and _TRUSTED_PNA_ORIGIN_RE.match(origin) and (req_pna == "true" or scope.get("method") == "OPTIONS"))
+
+        if not allow_pna:
+            await self.app(scope, receive, send)
+            return
+
+        # Strip Access-Control-Request-Private-Network before Starlette's inner CORSMiddleware
+        # (which rejects it with 400 when allow_private_network=False), and explicitly allow it
+        # on the response only for origins matched by _TRUSTED_PNA_ORIGIN_RE.
+        filtered_headers = [
+            (k, v)
+            for k, v in scope.get("headers", ())
+            if k.lower() != b"access-control-request-private-network"
+        ]
+        forwarded_scope = {**scope, "headers": filtered_headers}
+
+        async def send_with_pna(message):
+            if message["type"] == "http.response.start":
+                raw_headers = [
+                    (k, v)
+                    for k, v in message.get("headers", ())
+                    if k.lower() != b"access-control-allow-private-network"
+                ]
+                raw_headers.append((b"access-control-allow-private-network", b"true"))
+                message = {**message, "headers": raw_headers}
+            await send(message)
+
+        await self.app(forwarded_scope, receive, send_with_pna)
+
+
+app.add_middleware(PrivateNetworkAccessMiddleware)
 
 # Optional Cloud Security: Basic Auth when AUTH_PASSWORD is set
 AUTH_USERNAME = os.getenv("AUTH_USERNAME", "admin")
@@ -1461,12 +1522,21 @@ async def get_android_web_bundle():
         index_mtime = 0.0
 
     cache_key = (os.path.abspath(dist_dir), index_mtime, APP_VERSION)
-    if _android_web_bundle_cache.get("key") != cache_key or _android_web_bundle_cache.get("bytes") is None:
-        zip_bytes = await asyncio.to_thread(_build_android_web_bundle_zip, dist_dir)
-        _android_web_bundle_cache["key"] = cache_key
-        _android_web_bundle_cache["bytes"] = zip_bytes
-    else:
-        zip_bytes = _android_web_bundle_cache["bytes"]
+    bundle_lock = _android_web_bundle_cache.setdefault("lock", asyncio.Lock())
+    async with bundle_lock:
+        if (
+            _android_web_bundle_cache.get("key") != cache_key
+            or _android_web_bundle_cache.get("bytes") is None
+            or not _android_web_bundle_cache.get("sha256")
+        ):
+            zip_bytes = await asyncio.to_thread(_build_android_web_bundle_zip, dist_dir)
+            zip_sha256 = hashlib.sha256(zip_bytes).hexdigest()
+            _android_web_bundle_cache["key"] = cache_key
+            _android_web_bundle_cache["bytes"] = zip_bytes
+            _android_web_bundle_cache["sha256"] = zip_sha256
+        else:
+            zip_bytes = _android_web_bundle_cache["bytes"]
+            zip_sha256 = _android_web_bundle_cache["sha256"]
 
     return Response(
         content=zip_bytes,
@@ -1474,6 +1544,7 @@ async def get_android_web_bundle():
         headers={
             "Content-Disposition": 'attachment; filename="imagex-web-bundle.zip"',
             "X-ImageX-Version": str(APP_VERSION),
+            "X-ImageX-Bundle-Sha256": zip_sha256,
             "Cache-Control": "no-store",
         },
     )

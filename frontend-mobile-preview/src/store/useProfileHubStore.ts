@@ -370,9 +370,30 @@ export const useProfileHubStore = create<ProfileHubStore>((set, get) => ({
   })),
 }));
 
+const FALLBACK_EMPTY_PROFILE: ProfileHeroData = Object.freeze({
+  id: '',
+  name: '',
+  handle: '',
+  tagline: '',
+  avatarUrl: '',
+  coverUrl: '',
+  verified: false,
+  following: false,
+  stats: Object.freeze({ videos: 0, playlists: 0, albums: 0 }),
+  destinationFolder: '',
+  availableFolders: Object.freeze([]) as unknown as string[],
+});
+
+const FALLBACK_EMPTY_SESSION: ProfileHubSession = Object.freeze(
+  createProfileHubSession('', FALLBACK_EMPTY_PROFILE),
+);
+
 /** Setters capture the originating profile, so async completions cannot write into another profile. */
 export function useProfileHubField<K extends keyof ProfileHubSession>(profileKey: string, field: K): [ProfileHubSession[K], Dispatch<SetStateAction<ProfileHubSession[K]>>] {
-  const value = useProfileHubStore(state => state.profiles[profileKey][field]);
+  const value = useProfileHubStore((state) => {
+    const session = state.profiles?.[profileKey] ?? FALLBACK_EMPTY_SESSION;
+    return session[field];
+  });
   return [value, profileHubFieldSetter(profileKey, field)];
 }
 

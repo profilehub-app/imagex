@@ -12,6 +12,12 @@ const DEFAULT_GITHUB_REPO = 'profilehub-app/imagex';
 interface GithubAsset {
   name?: string;
   browser_download_url?: string;
+  digest?: string;
+}
+
+function normalizeSha256(raw?: string): string | undefined {
+  const cleaned = String(raw || '').trim().replace(/^sha256:/i, '').toLowerCase();
+  return /^[a-f0-9]{64}$/.test(cleaned) ? cleaned : undefined;
 }
 
 interface GithubReleaseResponse {
@@ -60,6 +66,7 @@ function pickGithubAsset(assets: GithubAsset[] | undefined): {
   mode: 'zip' | 'apk';
   url: string;
   source: 'github_zip' | 'github_apk';
+  sha256?: string;
 } | null {
   if (!Array.isArray(assets) || assets.length === 0) return null;
 
@@ -72,7 +79,12 @@ function pickGithubAsset(assets: GithubAsset[] | undefined): {
     );
   });
   if (zipAsset?.browser_download_url) {
-    return { mode: 'zip', url: zipAsset.browser_download_url, source: 'github_zip' };
+    return {
+      mode: 'zip',
+      url: zipAsset.browser_download_url,
+      source: 'github_zip',
+      sha256: normalizeSha256(zipAsset.digest),
+    };
   }
 
   const apkAsset = assets.find((a) => {
@@ -80,7 +92,12 @@ function pickGithubAsset(assets: GithubAsset[] | undefined): {
     return name.endsWith('.apk') && Boolean(a.browser_download_url);
   });
   if (apkAsset?.browser_download_url) {
-    return { mode: 'apk', url: apkAsset.browser_download_url, source: 'github_apk' };
+    return {
+      mode: 'apk',
+      url: apkAsset.browser_download_url,
+      source: 'github_apk',
+      sha256: normalizeSha256(apkAsset.digest),
+    };
   }
 
   return null;
@@ -180,6 +197,7 @@ export async function checkAndroidUpdates(_force = false): Promise<UpdateCheckRe
         android_update_source: ghAsset.source,
         android_server_version: pcVersion,
         android_version_skew: skew,
+        android_expected_sha256: ghAsset.sha256,
       };
     }
 

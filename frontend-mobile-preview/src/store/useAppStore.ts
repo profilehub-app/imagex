@@ -4353,7 +4353,17 @@ export const useAppStore = create<AppState>((set, get) => {
         };
 
         window.addEventListener(ANDROID_UPDATE_PROGRESS_EVENT, handleProgress);
-        window.ImageXAndroidBridge.applyWebUpdate(downloadUrl, targetVersion, mode);
+        const expectedSha256 = info?.android_expected_sha256 || '';
+        if (window.ImageXAndroidBridge.applyWebUpdateWithSha256) {
+          window.ImageXAndroidBridge.applyWebUpdateWithSha256(
+            downloadUrl,
+            targetVersion,
+            mode,
+            expectedSha256,
+          );
+        } else {
+          window.ImageXAndroidBridge.applyWebUpdate(downloadUrl, targetVersion, mode);
+        }
         return;
       }
       try {

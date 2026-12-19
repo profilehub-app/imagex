@@ -858,7 +858,7 @@ export const SafeModeSettingsPanel: React.FC<SafeModeSettingsPanelProps> = ({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full w-full sm:w-auto">
               <button
                 type="button"
                 disabled={busy || auditBusy}

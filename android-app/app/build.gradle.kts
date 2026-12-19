@@ -1,4 +1,5 @@
 import groovy.json.JsonSlurper
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -17,6 +18,27 @@ val webBundleVersion: String = run {
   }
 }
 
+val keystoreProps = Properties()
+val keystorePropsFile = rootProject.file("keystore.properties")
+if (keystorePropsFile.isFile) {
+  keystorePropsFile.inputStream().use { keystoreProps.load(it) }
+}
+val releaseStorePath = (keystoreProps.getProperty("storeFile") ?: System.getenv("IMAGEX_KEYSTORE_PATH") ?: "").trim()
+val releaseStorePassword = (keystoreProps.getProperty("storePassword") ?: System.getenv("IMAGEX_KEYSTORE_PASSWORD") ?: "").trim()
+val releaseKeyAlias = (keystoreProps.getProperty("keyAlias") ?: System.getenv("IMAGEX_KEY_ALIAS") ?: "").trim()
+val releaseKeyPassword = (keystoreProps.getProperty("keyPassword") ?: System.getenv("IMAGEX_KEY_PASSWORD") ?: "").trim()
+val releaseStoreFile: File? = if (releaseStorePath.isNotEmpty()) {
+  val candidate = File(releaseStorePath)
+  if (candidate.isAbsolute) candidate else rootProject.file(releaseStorePath)
+} else {
+  null
+}
+val hasReleaseSigning = releaseStoreFile != null &&
+  releaseStoreFile.isFile &&
+  releaseStorePassword.isNotEmpty() &&
+  releaseKeyAlias.isNotEmpty() &&
+  releaseKeyPassword.isNotEmpty()
+
 android {
   namespace = "com.example.imagex"
   compileSdk = 36
@@ -29,9 +51,23 @@ android {
     buildConfigField("String", "WEB_BUNDLE_VERSION", "\"$webBundleVersion\"")
   }
 
+  signingConfigs {
+    if (hasReleaseSigning) {
+      create("release") {
+        storeFile = releaseStoreFile
+        storePassword = releaseStorePassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
+      }
+    }
+  }
+
   buildTypes {
     release {
       isMinifyEnabled = false
+      if (hasReleaseSigning) {
+        signingConfig = signingConfigs.getByName("release")
+      }
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
   }

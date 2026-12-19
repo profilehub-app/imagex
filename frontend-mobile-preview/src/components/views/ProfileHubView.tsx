@@ -133,7 +133,7 @@ export const ProfileHubView: React.FC<{ active?: boolean }> = React.memo(({ acti
   metadataPriority.current = activeCategoryTab === 'albuns' ? 'album' : activeCategoryTab === 'playlists' ? 'playlist' : activeCategoryTab === 'videos' ? 'video' : undefined;
   const [activeSidePanel] = useProfileHubField(profileKey, 'activeSidePanel');
   const setActiveSidePanel: React.Dispatch<React.SetStateAction<ActiveSidePanel>> = next => {
-    const previous = useProfileHubStore.getState().profiles[profileKey].activeSidePanel;
+    const previous = useProfileHubStore.getState().profiles[profileKey]?.activeSidePanel ?? null;
     const panel = typeof next === 'function' ? next(previous) : next;
     hubNavigation.navigate({ mode: 'profile', profileKey, panel }, true);
   };
