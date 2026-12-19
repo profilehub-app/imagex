@@ -138,7 +138,7 @@ export const ColorFilterPopover: React.FC<ColorFilterPopoverProps> = ({
         }
         title={isPt ? 'Filtrar coleção por tonalidade' : 'Filter collection by color'}
       >
-        <Palette size={14} className={variant === 'stitch' ? 'text-stitch-primary' : (activeColor ? 'text-brand-400' : 'text-slate-400')} />
+        <Palette size={14} className={variant === 'stitch' ? 'text-stitch-on-primary-container' : (activeColor ? 'text-brand-400' : 'text-slate-400')} />
         {variant === 'stitch' ? (
           <span>
             <span className="hidden 2xl:inline">{isPt ? 'Filtrar por ' : 'Filter by '}</span>
@@ -177,7 +177,7 @@ export const ColorFilterPopover: React.FC<ColorFilterPopoverProps> = ({
           <button
             type="button"
             onClick={() => onSelectColor(null)}
-            className={variant === 'stitch' ? 'text-xs text-stitch-primary hover:underline font-semibold ml-1 cursor-pointer' : 'text-xs text-brand-400 hover:text-brand-300 font-semibold underline ml-1 cursor-pointer'}
+            className={variant === 'stitch' ? 'text-xs text-stitch-on-primary-container hover:underline font-semibold ml-1 cursor-pointer' : 'text-xs text-brand-400 hover:text-brand-300 font-semibold underline ml-1 cursor-pointer'}
             title={isPt ? 'Limpar filtro de cor' : 'Clear color filter'}
           >
             {isPt ? 'Limpar' : 'Clear'}
@@ -204,7 +204,7 @@ export const ColorFilterPopover: React.FC<ColorFilterPopoverProps> = ({
           {/* Header */}
           <div className={`flex items-center justify-between border-b pb-2.5 ${variant === 'stitch' ? 'border-stitch-outline-variant/80' : 'border-border'}`}>
             <span className={variant === 'stitch' ? 'font-label text-stitch-label-md text-stitch-on-surface uppercase tracking-wider flex items-center gap-1.5' : 'text-xs font-bold text-slate-100 uppercase tracking-wider flex items-center gap-1.5'}>
-              <Layers size={13} className={variant === 'stitch' ? 'text-stitch-primary' : 'text-brand-400'} />
+              <Layers size={13} className={variant === 'stitch' ? 'text-stitch-on-primary-container' : 'text-brand-400'} />
               <span>{isPt ? 'Cores da Coleção' : 'Collection Colors'}</span>
             </span>
 

@@ -445,7 +445,7 @@ export const GalleryView: React.FC = () => {
     }
   };
 
-  // Surface helper classes: exact Stitch Frosted Glass (ON) vs Violet Dark Solid (OFF)
+  // Surface helper classes: theme-aware Frosted Glass (ON) vs solid theme surface (OFF)
   const panelSurfaceCls = frosted
     ? 'bg-stitch-surface-low/45 backdrop-blur-xl border border-stitch-outline-variant/50 shadow-lg'
     : 'bg-stitch-surface-low border border-stitch-outline-variant';
@@ -510,7 +510,7 @@ export const GalleryView: React.FC = () => {
         {isDesktop ? (
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-[12px] bg-stitch-primary/20 border border-stitch-primary/40 flex items-center justify-center text-stitch-primary shrink-0">
+            <div className="w-10 h-10 rounded-[12px] bg-stitch-primary/20 border border-stitch-primary/40 flex items-center justify-center text-stitch-on-primary-container shrink-0">
               <FolderHeart size={20} />
             </div>
             <div className="min-w-0">
@@ -627,7 +627,7 @@ export const GalleryView: React.FC = () => {
         <div className="flex flex-col gap-2.5">
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-9 h-9 rounded-[12px] bg-stitch-primary/20 border border-stitch-primary/40 flex items-center justify-center text-stitch-primary shrink-0">
+              <div className="w-9 h-9 rounded-[12px] bg-stitch-primary/20 border border-stitch-primary/40 flex items-center justify-center text-stitch-on-primary-container shrink-0">
                 <FolderHeart size={18} />
               </div>
               <div className="min-w-0">
@@ -983,7 +983,7 @@ export const GalleryView: React.FC = () => {
                       : 'text-stitch-on-surface-variant hover:text-stitch-on-surface'
                   }`}
                 >
-                  <VideoIcon size={13} className={mediaTypeFilter === 'video' ? 'text-white' : 'text-stitch-primary'} />
+                  <VideoIcon size={13} className={mediaTypeFilter === 'video' ? 'text-white' : 'text-stitch-on-primary-container'} />
                   <span>{t.mediaVideos || (isEn ? 'Video Albums' : 'Álbuns de Vídeos')} ({mediaCounts.video})</span>
                 </button>
                 <button
@@ -1035,7 +1035,7 @@ export const GalleryView: React.FC = () => {
                       : 'text-stitch-on-surface-variant hover:text-stitch-on-surface'
                   }`}
                 >
-                  <Cloud size={13} className={originFilter === 'remote' ? 'text-white' : 'text-stitch-primary'} />
+                  <Cloud size={13} className={originFilter === 'remote' ? 'text-white' : 'text-stitch-on-primary-container'} />
                   <span>{t.originRemote || (isEn ? 'Cloud' : 'Nuvem')} ({mediaCounts.remote})</span>
                 </button>
               </div>
@@ -1109,7 +1109,7 @@ export const GalleryView: React.FC = () => {
                   : `${controlSurfaceCls} text-stitch-on-surface`
               }`}
             >
-              <SlidersHorizontal size={14} className={mobileMoreFiltersOpen || hasActiveSecondaryFilters ? 'text-white' : 'text-stitch-primary'} />
+              <SlidersHorizontal size={14} className={mobileMoreFiltersOpen || hasActiveSecondaryFilters ? 'text-white' : 'text-stitch-on-primary-container'} />
               <span>{isEn ? 'Filters' : 'Filtros'}</span>
             </button>
           </div>
@@ -1344,7 +1344,7 @@ export const GalleryView: React.FC = () => {
                         <button
                           type="button"
                           onClick={e => handleQuickPreview(e, album)}
-                          className="w-7 h-7 rounded-[8px] bg-stitch-primary/20 border border-stitch-primary/40 flex items-center justify-center text-stitch-primary hover:bg-stitch-primary hover:text-white cursor-pointer"
+                          className="w-7 h-7 rounded-[8px] bg-stitch-primary/20 border border-stitch-primary/40 flex items-center justify-center text-stitch-on-primary-container hover:bg-stitch-primary hover:text-white cursor-pointer"
                         >
                           <Eye size={14} />
                         </button>
@@ -1663,7 +1663,7 @@ export const GalleryView: React.FC = () => {
                           type="button"
                           aria-label={isEn ? 'Preview' : 'Pré-visualizar'}
                           onClick={e => handleQuickPreview(e, album)}
-                          className={`${actionBtnSizeCls} rounded-[8px] bg-stitch-primary/20 border border-stitch-primary/40 flex items-center justify-center text-stitch-primary hover:bg-stitch-primary hover:text-stitch-on-primary transition-colors cursor-pointer`}
+                          className={`${actionBtnSizeCls} rounded-[8px] bg-stitch-primary/20 border border-stitch-primary/40 flex items-center justify-center text-stitch-on-primary-container hover:bg-stitch-primary hover:text-stitch-on-primary transition-colors cursor-pointer`}
                         >
                           <Eye size={actionIconSize} />
                         </button>
@@ -1736,7 +1736,7 @@ export const GalleryView: React.FC = () => {
         {/* Empty Filter State */}
         {filtered.length === 0 && (
           <div className={`rounded-[16px] p-8 flex flex-col items-center justify-center text-center gap-2 ${panelSurfaceCls}`}>
-            <Filter size={28} className="text-stitch-primary" />
+            <Filter size={28} className="text-stitch-on-primary-container" />
             <p className="font-title text-stitch-title-sm text-stitch-on-surface">
               {isEn ? 'No albums match current filters' : 'Nenhum álbum corresponde aos filtros atuais'}
             </p>
@@ -1768,7 +1768,7 @@ export const GalleryView: React.FC = () => {
               onClick={e => e.stopPropagation()}
             >
               <div className="flex items-center gap-3">
-                <div className="p-3 rounded-[16px] bg-stitch-primary/20 text-stitch-primary border border-stitch-primary/40">
+                <div className="p-3 rounded-[16px] bg-stitch-primary/20 text-stitch-on-primary-container border border-stitch-primary/40">
                   <FolderHeart size={20} />
                 </div>
                 <div>
@@ -2009,7 +2009,7 @@ export const GalleryView: React.FC = () => {
               onClick={e => e.stopPropagation()}
             >
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-[14px] bg-stitch-primary/20 text-stitch-primary border border-stitch-primary/40 flex items-center justify-center">
+                <div className="w-10 h-10 rounded-[14px] bg-stitch-primary/20 text-stitch-on-primary-container border border-stitch-primary/40 flex items-center justify-center">
                   <FolderPlus size={20} />
                 </div>
                 <div>
@@ -2079,7 +2079,7 @@ export const GalleryView: React.FC = () => {
               onClick={e => e.stopPropagation()}
             >
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-[14px] bg-stitch-primary/20 text-stitch-primary border border-stitch-primary/40 flex items-center justify-center">
+                <div className="w-10 h-10 rounded-[14px] bg-stitch-primary/20 text-stitch-on-primary-container border border-stitch-primary/40 flex items-center justify-center">
                   <Edit2 size={20} />
                 </div>
                 <div>
@@ -2155,7 +2155,7 @@ export const GalleryView: React.FC = () => {
               onClick={e => e.stopPropagation()}
             >
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-[14px] bg-stitch-primary/20 text-stitch-primary border border-stitch-primary/40 flex items-center justify-center">
+                <div className="w-10 h-10 rounded-[14px] bg-stitch-primary/20 text-stitch-on-primary-container border border-stitch-primary/40 flex items-center justify-center">
                   <Folder size={20} />
                 </div>
                 <div>

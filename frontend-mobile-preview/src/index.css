@@ -15,6 +15,37 @@
   --text-muted: #64748b;
   --accent-color: #3b82f6;
   --safe-top-compact: max(0px, calc(env(safe-area-inset-top, 0px) - 8px));
+  /* Stitch Gallery tokens aligned with default Dark Slate theme */
+  --stitch-primary: 37 99 235;
+  --stitch-on-primary: 255 255 255;
+  --stitch-primary-container: 29 78 216;
+  --stitch-on-primary-container: 147 197 253;
+  --stitch-secondary: 244 63 94;
+  --stitch-on-secondary: 255 255 255;
+  --stitch-secondary-container: 76 17 36;
+  --stitch-on-secondary-container: 254 205 211;
+  --stitch-tertiary: 245 158 11;
+  --stitch-on-tertiary: 31 22 0;
+  --stitch-tertiary-container: 61 43 8;
+  --stitch-on-tertiary-container: 254 243 199;
+  --stitch-success: 34 197 94;
+  --stitch-success-container: 13 46 26;
+  --stitch-on-success-container: 134 239 172;
+  --stitch-error: 239 68 68;
+  --stitch-error-container: 59 18 25;
+  --stitch-on-error-container: 252 165 165;
+  --stitch-background: 11 15 25;
+  --stitch-on-background: 248 250 252;
+  --stitch-surface: 11 15 25;
+  --stitch-surface-lowest: 9 13 22;
+  --stitch-surface-low: 17 24 39;
+  --stitch-surface-container: 22 32 50;
+  --stitch-surface-high: 30 41 59;
+  --stitch-surface-highest: 41 55 76;
+  --stitch-on-surface: 248 250 252;
+  --stitch-on-surface-variant: 148 163 184;
+  --stitch-outline: 100 116 139;
+  --stitch-outline-variant: 39 53 73;
 }
 
 /* Theme: Deep OLED */
@@ -25,6 +56,23 @@
   --bg-surface-hover: #1a1a1a;
   --border-color: rgba(255, 255, 255, 0.12);
   --border-focus: #3b82f6;
+  /* Stitch Gallery tokens calibrated for pure OLED black */
+  --stitch-primary: 37 99 235;
+  --stitch-on-primary: 255 255 255;
+  --stitch-primary-container: 29 78 216;
+  --stitch-on-primary-container: 147 197 253;
+  --stitch-background: 0 0 0;
+  --stitch-on-background: 248 250 252;
+  --stitch-surface: 0 0 0;
+  --stitch-surface-lowest: 5 5 5;
+  --stitch-surface-low: 10 10 10;
+  --stitch-surface-container: 18 18 18;
+  --stitch-surface-high: 26 26 26;
+  --stitch-surface-highest: 38 38 38;
+  --stitch-on-surface: 248 250 252;
+  --stitch-on-surface-variant: 148 163 184;
+  --stitch-outline: 138 138 150;
+  --stitch-outline-variant: 38 38 38;
 }
 
 /* Theme: Clean Light */
@@ -59,10 +107,10 @@
   --brand-600: 29 78 216;
   --brand-700: 30 64 175;
   /* Complete Stitch Gallery light-surface calibration (works inside ModalPortal too) */
-  --stitch-primary: 109 40 217;
+  --stitch-primary: 37 99 235;
   --stitch-on-primary: 255 255 255;
-  --stitch-primary-container: 91 33 182;
-  --stitch-on-primary-container: 91 33 182;
+  --stitch-primary-container: 29 78 216;
+  --stitch-on-primary-container: 29 78 216;
   --stitch-secondary: 219 39 119;
   --stitch-on-secondary: 255 255 255;
   --stitch-secondary-container: 252 231 243;
@@ -226,6 +274,24 @@
   --bg-surface-hover: #221c48;
   --border-color: rgba(168, 85, 247, 0.2);
   --border-focus: #a855f7;
+  /* Stitch Gallery tokens calibrated for Cyber Studio neon violet */
+  --stitch-primary: 147 51 234;
+  --stitch-on-primary: 255 255 255;
+  --stitch-primary-container: 126 34 206;
+  --stitch-on-primary-container: 233 213 255;
+  --stitch-secondary: 236 72 153;
+  --stitch-background: 8 6 20;
+  --stitch-on-background: 248 250 252;
+  --stitch-surface: 8 6 20;
+  --stitch-surface-lowest: 11 8 27;
+  --stitch-surface-low: 14 11 32;
+  --stitch-surface-container: 22 18 48;
+  --stitch-surface-high: 34 28 72;
+  --stitch-surface-highest: 49 40 99;
+  --stitch-on-surface: 248 250 252;
+  --stitch-on-surface-variant: 158 148 196;
+  --stitch-outline: 139 130 173;
+  --stitch-outline-variant: 67 44 102;
 }
 
 /* Hub Violet shares the Profile Hub palette across the application shell and portals.
@@ -263,6 +329,24 @@
   --brand-800: 75 31 111;
   --brand-900: 54 23 77;
   --brand-950: 33 22 39;
+  /* Stitch Gallery tokens aligned with exact Hub Violet palette */
+  --stitch-primary: 141 48 232;
+  --stitch-on-primary: 255 255 255;
+  --stitch-primary-container: 107 33 168;
+  --stitch-on-primary-container: 226 196 251;
+  --stitch-secondary: 236 72 153;
+  --stitch-background: 12 10 19;
+  --stitch-on-background: 242 237 246;
+  --stitch-surface: 12 10 19;
+  --stitch-surface-lowest: 16 13 24;
+  --stitch-surface-low: 25 21 31;
+  --stitch-surface-container: 33 26 42;
+  --stitch-surface-high: 40 30 50;
+  --stitch-surface-highest: 58 44 70;
+  --stitch-on-surface: 242 237 246;
+  --stitch-on-surface-variant: 182 173 191;
+  --stitch-outline: 165 153 175;
+  --stitch-outline-variant: 58 44 70;
   color-scheme: dark;
 }
 .theme-hub-violet .glass-panel { background: color-mix(in srgb, var(--bg-surface) 85%, transparent); }
@@ -1013,7 +1097,7 @@ html[data-ambient-mesh="on"].theme-clean-light ::-webkit-scrollbar-thumb:hover {
   scrollbar-color: transparent transparent;
 }
 .whisper-scroll:hover {
-  scrollbar-color: rgba(165, 158, 196, 0.20) transparent;
+  scrollbar-color: color-mix(in srgb, var(--text-muted) 32%, transparent) transparent;
 }
 .whisper-scroll::-webkit-scrollbar {
   width: 3px;
@@ -1030,7 +1114,7 @@ html[data-ambient-mesh="on"].theme-clean-light ::-webkit-scrollbar-thumb:hover {
   border: none !important;
 }
 .whisper-scroll:hover::-webkit-scrollbar-thumb {
-  background: rgba(165, 158, 196, 0.22) !important;
+  background: color-mix(in srgb, var(--text-muted) 34%, transparent) !important;
 }
 html.theme-clean-light .whisper-scroll:hover {
   scrollbar-color: rgba(15, 23, 42, 0.18) transparent;
@@ -1074,19 +1158,19 @@ html.theme-clean-light .whisper-scroll:hover::-webkit-scrollbar-thumb {
 [data-testid="gallery-stitch-root"] :where(button, a, input, select, textarea, article[tabindex]):focus-visible,
 [data-testid="folder-mega-sheet-mobile"] :where(button, a, input, select):focus-visible,
 [data-testid="stitch-color-popover"] :where(button, input):focus-visible {
-  outline: 2px solid rgb(var(--stitch-primary, 124 58 237));
+  outline: 2px solid rgb(var(--stitch-primary));
   outline-offset: 2px;
 }
 
 /* Keep Clean Light text readable inside Stitch Gallery when user selects Clean Light theme */
 html.theme-clean-light [data-testid="gallery-stitch-root"] .text-stitch-on-surface {
-  color: #0f172a;
+  color: rgb(var(--stitch-on-surface));
 }
 html.theme-clean-light [data-testid="gallery-stitch-root"] .text-stitch-on-surface-variant {
-  color: #475569;
+  color: rgb(var(--stitch-on-surface-variant));
 }
 html.theme-clean-light [data-testid="gallery-stitch-root"] .text-stitch-on-primary-container {
-  color: #5b21b6;
+  color: rgb(var(--stitch-on-primary-container));
 }
 
 /* Theme-aware Safe Mode surfaces across dark & Clean Light themes */

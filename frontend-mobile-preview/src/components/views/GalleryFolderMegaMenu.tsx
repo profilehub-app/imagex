@@ -344,7 +344,7 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
         >
           <span className="truncate flex items-center gap-1.5 min-w-0">
             {showPinBadge && (
-              <Pin size={11} className={`shrink-0 ${isActive ? 'text-stitch-on-primary/80' : 'text-stitch-primary/80'}`} />
+              <Pin size={11} className={`shrink-0 ${isActive ? 'text-stitch-on-primary/80' : 'text-stitch-on-primary-container/80'}`} />
             )}
             <span className="truncate">{displayName}</span>
             <ContentSafetyBadge entityType="albumFolders" entityId={folder.name} safetyMeta={folder.contentSafety} />
@@ -463,7 +463,7 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
               >
                 <ChevronRight
                   size={14}
-                  className={`text-stitch-primary shrink-0 transition-transform duration-200 ${
+                  className={`text-stitch-on-primary-container shrink-0 transition-transform duration-200 ${
                     isExpanded ? 'rotate-90' : ''
                   }`}
                 />
@@ -491,7 +491,7 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
                     setEditingCategoryId(cat.id);
                     setEditingCategoryName(cat.name);
                   }}
-                  className="w-6 h-6 rounded-[8px] text-stitch-on-surface-variant hover:text-stitch-primary hover:bg-stitch-surface-high flex items-center justify-center cursor-pointer"
+                  className="w-6 h-6 rounded-[8px] text-stitch-on-surface-variant hover:text-stitch-on-primary-container hover:bg-stitch-surface-high flex items-center justify-center cursor-pointer"
                 >
                   <Edit2 size={12} />
                 </button>
@@ -564,7 +564,7 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
             <span
               data-stitch-badge="true"
               className={`px-1.5 py-0.5 rounded-[12px] font-stitch-mono text-stitch-mono-xs tabular-nums ${
-                isAllActive ? 'bg-stitch-surface-lowest/30' : inactiveCountCls
+                isAllActive ? 'bg-black/20' : inactiveCountCls
               }`}
             >
               {totalAlbumsCount}
@@ -585,7 +585,7 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
             <span
               data-stitch-badge="true"
               className={`px-1.5 py-0.5 rounded-[12px] font-stitch-mono text-stitch-mono-xs tabular-nums ${
-                favoritesOnly ? 'bg-stitch-surface-lowest/30' : inactiveCountCls
+                favoritesOnly ? 'bg-black/20' : inactiveCountCls
               }`}
             >
               {favoritesCount}
@@ -617,7 +617,7 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
                 <span
                   data-stitch-badge="true"
                   className={`px-1.5 py-0.5 rounded-[12px] font-stitch-mono text-stitch-mono-xs tabular-nums ${
-                    isActive ? 'bg-stitch-surface-lowest/30' : inactiveCountCls
+                    isActive ? 'bg-black/20' : inactiveCountCls
                   }`}
                 >
                   {folder.count}
@@ -647,7 +647,7 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
                 : 'bg-stitch-surface-high border border-stitch-outline-variant text-stitch-on-surface hover:border-stitch-primary'
             }`}
           >
-            <FolderOpen size={16} className="text-stitch-primary" />
+            <FolderOpen size={16} className="text-stitch-on-primary-container" />
             <span>
               {isEn
                 ? `Browse ${totalFolderCount} Folders`
@@ -671,7 +671,7 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
                 : 'bg-stitch-surface-high border border-stitch-primary/40 text-stitch-on-surface'
             }`}
           >
-            <FolderOpen size={15} className="text-stitch-primary" />
+            <FolderOpen size={15} className="text-stitch-on-primary-container" />
             <span>{isEn ? `${totalFolderCount} Folders` : `${totalFolderCount} Pastas`}</span>
             <ChevronDown size={15} className="text-stitch-on-surface-variant" />
           </button>
@@ -724,7 +724,7 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
                       : 'bg-stitch-surface-container border-stitch-outline-variant text-stitch-on-surface hover:border-stitch-primary'
                   }`}
                 >
-                  <FolderKanban size={14} className={isCreatingCategory ? 'text-white' : 'text-stitch-primary'} />
+                  <FolderKanban size={14} className={isCreatingCategory ? 'text-white' : 'text-stitch-on-primary-container'} />
                   <span>{isEn ? 'New Category' : 'Nova Categoria'}</span>
                 </button>
                 <button
@@ -758,7 +758,7 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
                 }}
                 className="flex items-center gap-2 px-3 py-2 rounded-[14px] bg-stitch-surface-low border border-stitch-primary/40"
               >
-                <FolderKanban size={15} className="text-stitch-primary shrink-0" />
+                <FolderKanban size={15} className="text-stitch-on-primary-container shrink-0" />
                 <input
                   type="text"
                   autoFocus
@@ -880,7 +880,7 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
                   </div>
                 ) : (
                   <div className="h-full flex flex-col items-center justify-center text-center gap-2 px-6">
-                    <FolderKanban size={24} className="text-stitch-primary/70" />
+                    <FolderKanban size={24} className="text-stitch-on-primary-container/70" />
                     <p className="font-label text-stitch-label-md text-stitch-on-surface">
                       {isEn ? 'No custom categories yet' : 'Nenhuma categoria personalizada ainda'}
                     </p>
@@ -918,7 +918,7 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
           <button
             type="button"
             onClick={onSelectAll}
-            className="font-label text-stitch-label-sm text-stitch-primary shrink-0 cursor-pointer"
+            className="font-label text-stitch-label-sm text-stitch-on-primary-container shrink-0 cursor-pointer"
           >
             {isEn ? 'Reset' : 'Limpar'}
           </button>
@@ -957,7 +957,7 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
                       onClick={() => setIsCreatingCategory(prev => !prev)}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-stitch-surface-container border border-stitch-outline-variant text-stitch-on-surface font-label text-stitch-label-sm"
                     >
-                      <FolderKanban size={13} className="text-stitch-primary" />
+                      <FolderKanban size={13} className="text-stitch-on-primary-container" />
                       <span>{isEn ? '+ Cat' : '+ Cat'}</span>
                     </button>
                     <button
@@ -1181,7 +1181,7 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
                     </>
                   ) : (
                     <>
-                      <Pin size={13} className="text-stitch-primary" />
+                      <Pin size={13} className="text-stitch-on-primary-container" />
                       <span>{isEn ? 'Pin Folder' : 'Fixar Pasta'}</span>
                     </>
                   )}
@@ -1204,7 +1204,7 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
                 }`}
               >
                 <span className="truncate">{isEn ? 'Library A–Z' : 'Biblioteca A–Z'}</span>
-                {!catState.assignments[activeFolderMenu.folder.name] && <Check size={12} className="text-stitch-primary shrink-0" />}
+                {!catState.assignments[activeFolderMenu.folder.name] && <Check size={12} className="text-stitch-on-primary-container shrink-0" />}
               </button>
               {catState.categories.map(cat => {
                 const isAssigned = catState.assignments[activeFolderMenu.folder.name] === cat.id;
@@ -1220,7 +1220,7 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
                     }`}
                   >
                     <span className="truncate">{cat.name}</span>
-                    {isAssigned && <Check size={12} className="text-stitch-primary shrink-0" />}
+                    {isAssigned && <Check size={12} className="text-stitch-on-primary-container shrink-0" />}
                   </button>
                 );
               })}
@@ -1239,7 +1239,7 @@ export const GalleryFolderMegaMenu: React.FC<GalleryFolderMegaMenuProps> = ({
                   }}
                   className="w-full text-left px-2.5 py-1.5 text-xs font-medium text-stitch-on-surface hover:bg-stitch-surface-container rounded-[10px] flex items-center gap-2 cursor-pointer"
                 >
-                  <Edit2 size={13} className="text-stitch-primary" />
+                  <Edit2 size={13} className="text-stitch-on-primary-container" />
                   <span>{t.renameFolder || (isEn ? 'Rename Folder' : 'Renomear Pasta')}</span>
                 </button>
                 <button
