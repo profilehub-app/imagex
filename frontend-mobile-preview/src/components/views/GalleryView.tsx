@@ -44,13 +44,21 @@ import { ModalPortal } from '../common/ModalPortal';
 import { StableVirtualTable, VirtualCollection } from '../common/VirtualCollection';
 import { OfflinePhotoView } from './OfflinePhotoView';
 import { GalleryFolderMegaMenu } from './GalleryFolderMegaMenu';
+import { OfflineSavedBadge } from '../common/OfflineSavedBadge';
+import {
+  OFFLINE_PHOTOS_CHANGED_EVENT,
+  listOfflinePhotoAlbumIds,
+  listOfflinePhotoAlbumsAsAlbums,
+} from '../../services/photoOfflineDb';
 import { isAndroidEmbeddedApp, isServerConfigured } from '../../services/apiBase';
+import type { Album as GalleryAlbum } from '../../types';
 import { formatFolderDisplayName, syncDeletedFolderInCategories, syncRenamedFolderInCategories } from '../../services/galleryFolderCategories';
 
 export const GalleryView: React.FC = () => {
-  const [showOfflinePhotos, setShowOfflinePhotos] = useState<boolean>(
-    () => isAndroidEmbeddedApp() && !isServerConfigured(),
-  );
+  // Always render the exact same GalleryView UX online and offline (never redirect automatically to a bare list).
+  const [showOfflinePhotos, setShowOfflinePhotos] = useState(false);
+  const [offlineAlbumIds, setOfflineAlbumIds] = useState<Set<string>>(() => new Set());
+  const [offlineAlbums, setOfflineAlbums] = useState<GalleryAlbum[]>([]);
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
     typeof window === 'undefined' ? true : window.matchMedia('(min-width: 768px)').matches
   );
@@ -159,11 +167,44 @@ export const GalleryView: React.FC = () => {
   const tGlobalSlider: any = translations[settings.language].globalSlider || {};
   const uploadPhotoAlbum = useAppStore(state => state.uploadPhotoAlbum);
 
-  // Sync albums and folders on mount
+  // Sync albums and folders on mount (skip server calls when Android has no server configured).
   useEffect(() => {
+    if (isAndroidEmbeddedApp() && !isServerConfigured()) return;
     syncAlbums(false);
     syncAlbumFolders();
   }, [syncAlbums, syncAlbumFolders]);
+
+  // Track offline-saved album IDs and hydrate offline album cards for seamless offline browsing.
+  useEffect(() => {
+    let active = true;
+    let revoke: (() => void) | null = null;
+    const refreshOffline = async () => {
+      try {
+        const ids = await listOfflinePhotoAlbumIds();
+        if (!active) return;
+        setOfflineAlbumIds(ids);
+        const hydrated = await listOfflinePhotoAlbumsAsAlbums();
+        if (!active) {
+          hydrated.revokeAll();
+          return;
+        }
+        if (revoke) revoke();
+        revoke = hydrated.revokeAll;
+        setOfflineAlbums(hydrated.albums);
+      } catch {
+        // IndexedDB unavailable.
+      }
+    };
+    void refreshOffline();
+    window.addEventListener(OFFLINE_PHOTOS_CHANGED_EVENT, refreshOffline);
+    return () => {
+      active = false;
+      window.removeEventListener(OFFLINE_PHOTOS_CHANGED_EVENT, refreshOffline);
+      if (revoke) revoke();
+    };
+  }, []);
+
+  const displayAlbums = albums.length > 0 ? albums : offlineAlbums;
 
   // Scroll to highlighted item if coming from redirect badge
   useEffect(() => {
@@ -243,7 +284,7 @@ export const GalleryView: React.FC = () => {
   // Ultra-fast memoized filter & sort
   const filtered = useMemo(() => {
     const q = gallerySearchQuery.trim().toLowerCase();
-    const result = albums.filter(album => {
+    const result = displayAlbums.filter(album => {
       if (q) {
         const matchesTitle = album.title.toLowerCase().includes(q);
         const matchesDomain = album.sourceDomain.toLowerCase().includes(q);
@@ -316,7 +357,7 @@ export const GalleryView: React.FC = () => {
 
     return result;
   }, [
-    albums,
+    displayAlbums,
     gallerySearchQuery,
     favoritesOnly,
     galleryTagFilter,
@@ -330,12 +371,12 @@ export const GalleryView: React.FC = () => {
   ]);
 
   const allTags = useMemo<string[]>(() => {
-    return Array.from(new Set(albums.flatMap(a => a.tags))).filter(Boolean).sort();
-  }, [albums]);
+    return Array.from(new Set(displayAlbums.flatMap(a => a.tags))).filter(Boolean).sort();
+  }, [displayAlbums]);
 
   const allDomains = useMemo<string[]>(() => {
-    return Array.from(new Set(albums.map(a => a.sourceDomain))).filter(Boolean).sort();
-  }, [albums]);
+    return Array.from(new Set(displayAlbums.map(a => a.sourceDomain))).filter(Boolean).sort();
+  }, [displayAlbums]);
 
   const isAlbumWithVideos = (album: Album) => hasAlbumVideoTransport(album);
 
@@ -1246,6 +1287,7 @@ export const GalleryView: React.FC = () => {
                           }}
                         />
                         <span className="truncate max-w-[200px]">{album.title}</span>
+                        {offlineAlbumIds.has(album.id) && <OfflineSavedBadge variant="compact" className="shrink-0" />}
                       </div>
                     </td>
                     <td className="p-3 font-stitch-mono text-stitch-mono-xs text-stitch-on-success-container">{album.imageCount}</td>
@@ -1324,7 +1366,10 @@ export const GalleryView: React.FC = () => {
                     }}
                   />
                   <div className="min-w-0">
-                    <h3 className="font-title text-stitch-title-sm text-stitch-on-surface truncate">{album.title}</h3>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <h3 className="font-title text-stitch-title-sm text-stitch-on-surface truncate">{album.title}</h3>
+                      {offlineAlbumIds.has(album.id) && <OfflineSavedBadge variant="compact" className="shrink-0" />}
+                    </div>
                     <p className="font-body text-stitch-body-sm text-stitch-on-primary-container truncate">
                       {formatFolderDisplayName(album.folder, isEn)} • {album.imageCount} {isEn ? 'items' : 'itens'} •{' '}
                       {album.totalSizeBytes > 0 ? formatFileSize(album.totalSizeBytes) : 'N/D'}
@@ -1536,6 +1581,14 @@ export const GalleryView: React.FC = () => {
                     <span data-stitch-badge="true" className="absolute bottom-2.5 left-2.5 px-2 py-0.5 rounded-[8px] bg-stitch-surface-lowest/90 text-stitch-on-surface font-stitch-mono text-stitch-mono-xs tabular-nums">
                       {album.totalSizeBytes > 0 ? formatFileSize(album.totalSizeBytes) : 'N/D'}
                     </span>
+
+                    {/* Bottom-Right Offline Saved Badge */}
+                    {offlineAlbumIds.has(album.id) && (
+                      <OfflineSavedBadge
+                        variant="compact"
+                        className="absolute bottom-2.5 right-2.5 z-10"
+                      />
+                    )}
                   </div>
 
                   {/* Card Body (Exact Stitch p-3 flex flex-col gap-2) */}

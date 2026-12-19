@@ -50,7 +50,15 @@ import { IconBadge } from '../common/IconBadge';
 import { ModalPortal } from '../common/ModalPortal';
 import { VirtualCollection } from '../common/VirtualCollection';
 import { AndroidOfflineStateCard } from '../common/AndroidOfflineStateCard';
-import { isAndroidEmbeddedApp, isServerConfigured } from '../../services/apiBase';
+import { OfflineSavedBadge } from '../common/OfflineSavedBadge';
+import {
+  VIDEO_OFFLINE_CHANGED_EVENT,
+  hydrateOfflineVideosAsVideoItems,
+  listOfflineVideoIds,
+  removeOfflineVideo,
+  saveVideoOffline,
+} from '../../services/videoOfflineDb';
+import { isAndroidEmbeddedApp, isServerConfigured, resolveApiUrl } from '../../services/apiBase';
 
 const getVideoResolutionLabel = (video?: Partial<VideoItem>, title?: string, filename?: string) => {
   const h = video?.height || 0;
@@ -172,6 +180,86 @@ export const VideosView: React.FC = () => {
   const isEn = settings?.language === 'en-US';
 
   const t = translations[settings.language]?.videos || translations['en-US'].videos;
+  const tAndroid = (translations[settings.language]?.androidServer || translations['pt-BR'].androidServer) as Record<string, string>;
+
+  const [offlineVideoIds, setOfflineVideoIds] = useState<Set<string>>(() => new Set());
+  const [offlineVideos, setOfflineVideos] = useState<VideoItem[]>([]);
+  const [savingOfflineProgress, setSavingOfflineProgress] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    let active = true;
+    let revoke: (() => void) | null = null;
+    const refreshOffline = async () => {
+      try {
+        const ids = await listOfflineVideoIds();
+        if (!active) return;
+        setOfflineVideoIds(ids);
+        const hydrated = await hydrateOfflineVideosAsVideoItems();
+        if (!active) {
+          hydrated.revokeAll();
+          return;
+        }
+        if (revoke) revoke();
+        revoke = hydrated.revokeAll;
+        setOfflineVideos(hydrated.items);
+      } catch {
+        // IndexedDB unavailable.
+      }
+    };
+    void refreshOffline();
+    window.addEventListener(VIDEO_OFFLINE_CHANGED_EVENT, refreshOffline);
+    return () => {
+      active = false;
+      window.removeEventListener(VIDEO_OFFLINE_CHANGED_EVENT, refreshOffline);
+      if (revoke) revoke();
+    };
+  }, []);
+
+  const displayVideos = videos.length > 0 ? videos : offlineVideos;
+
+  const handleSaveVideoOffline = useCallback(async (video: VideoItem) => {
+    setSavingOfflineProgress(prev => ({ ...prev, [video.id]: 0 }));
+    try {
+      await saveVideoOffline(video, (pct) => {
+        setSavingOfflineProgress(prev => ({ ...prev, [video.id]: pct }));
+      });
+      addNotification({
+        type: 'success',
+        title: tAndroid.offlineBadge || 'Offline',
+        message: tAndroid.videoSavedOffline,
+      });
+    } catch (err) {
+      const isQuota = err instanceof DOMException && err.name === 'QuotaExceededError';
+      addNotification({
+        type: 'error',
+        title: tAndroid.offlineBadge || 'Offline',
+        message: isQuota ? tAndroid.videoOfflineQuotaError : tAndroid.videoSaveOfflineError,
+      });
+    } finally {
+      setSavingOfflineProgress(prev => {
+        const next = { ...prev };
+        delete next[video.id];
+        return next;
+      });
+    }
+  }, [addNotification, tAndroid]);
+
+  const handleRemoveVideoOffline = useCallback(async (videoId: string) => {
+    try {
+      await removeOfflineVideo(videoId);
+      addNotification({
+        type: 'info',
+        title: tAndroid.offlineBadge || 'Offline',
+        message: tAndroid.videoRemovedOffline,
+      });
+    } catch {
+      addNotification({
+        type: 'error',
+        title: tAndroid.offlineBadge || 'Offline',
+        message: tAndroid.videoSaveOfflineError,
+      });
+    }
+  }, [addNotification, tAndroid]);
 
   // Scroll to highlighted item if coming from redirect badge
   React.useEffect(() => {
@@ -429,7 +517,7 @@ export const VideosView: React.FC = () => {
   };
 
   // Filter videos
-  let filtered = videos.filter((v) => {
+  let filtered = displayVideos.filter((v) => {
     if (videoFilterFavoritesOnly && !v.isFavorite) return false;
     if (activeVideoFolder) {
       const activeNorm = normalizeFolderKey(activeVideoFolder);
@@ -484,7 +572,7 @@ export const VideosView: React.FC = () => {
     return (timeB - timeA) || a.title.localeCompare(b.title) || (a.id || '').localeCompare(b.id || '');
   });
 
-  const totalBytes = videos.reduce((acc, v) => acc + v.fileSizeBytes, 0);
+  const totalBytes = displayVideos.reduce((acc, v) => acc + v.fileSizeBytes, 0);
 
   const streamVideosInList = useMemo(() => {
     return filtered.filter(v => v.storageLocation === 'stream_url' || v.sourceOrigin === 'web' || Boolean(v.cloudUrl));
@@ -625,7 +713,7 @@ export const VideosView: React.FC = () => {
     setActiveFolderMenuName(null);
   };
 
-  if (isAndroidEmbeddedApp() && !isServerConfigured() && videos.length === 0) {
+  if (isAndroidEmbeddedApp() && !isServerConfigured() && displayVideos.length === 0) {
     return (
       <div className="p-4 sm:p-6 min-h-[60vh] flex items-center justify-center">
         <AndroidOfflineStateCard />
@@ -668,7 +756,7 @@ export const VideosView: React.FC = () => {
             </h1>
           </div>
           <p className="text-xs text-slate-400 flex flex-wrap items-center gap-2">
-            <span>{t.savedCount.replace('{count}', String(videos.length))}</span>
+            <span>{t.savedCount.replace('{count}', String(displayVideos.length))}</span>
             <span>•</span>
             <span className="text-cyan-400 font-mono font-semibold">{t.onDisk.replace('{size}', formatFileSize(totalBytes))}</span>
             <span>•</span>
@@ -1026,7 +1114,7 @@ export const VideosView: React.FC = () => {
           <Film size={14} />
           <span>{t.tabAll}</span>
           <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-black/30">
-            {videos.length}
+            {displayVideos.length}
           </span>
         </button>
 
@@ -1045,7 +1133,7 @@ export const VideosView: React.FC = () => {
           <Star size={14} className={videoFilterFavoritesOnly ? 'fill-black' : 'text-amber-400'} />
           <span>{t.tabFavs}</span>
           <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-black/30">
-            {videos.filter(v => v.isFavorite).length}
+            {displayVideos.filter(v => v.isFavorite).length}
           </span>
         </button>
 
@@ -1268,7 +1356,7 @@ export const VideosView: React.FC = () => {
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            {t.originAll} ({videos.length})
+            {t.originAll} ({displayVideos.length})
           </button>
           <button
             type="button"
@@ -1281,7 +1369,7 @@ export const VideosView: React.FC = () => {
             title={t.importedFromPcTooltip || "Videos imported from your computer"}
           >
             <HardDrive size={13} />
-            <span>{t.originPc} ({videos.filter(v => !isVideoWebOrigin(v)).length})</span>
+            <span>{t.originPc} ({displayVideos.filter(v => !isVideoWebOrigin(v)).length})</span>
           </button>
           <button
             type="button"
@@ -1294,7 +1382,7 @@ export const VideosView: React.FC = () => {
             title={t.webScrapedTooltip || "Videos extracted from Web / Scraper or Streaming"}
           >
             <ExternalLink size={13} />
-            <span>{t.originWeb} ({videos.filter(v => isVideoWebOrigin(v)).length})</span>
+            <span>{t.originWeb} ({displayVideos.filter(v => isVideoWebOrigin(v)).length})</span>
           </button>
           <button
             type="button"
@@ -1307,7 +1395,7 @@ export const VideosView: React.FC = () => {
             title={t.originHfTooltip || (isEn ? "Videos stored in Hugging Face Hub dataset" : "Vídeos armazenados no dataset do Hugging Face Hub")}
           >
             <Globe size={13} className={videoOriginFilter === 'hf' ? 'text-white' : 'text-purple-400'} />
-            <span>{t.originHf || (isEn ? "Hugging Face" : "Nuvem Hugging Face")} ({videos.filter(v => isVideoHuggingFace(v)).length})</span>
+            <span>{t.originHf || (isEn ? "Hugging Face" : "Nuvem Hugging Face")} ({displayVideos.filter(v => isVideoHuggingFace(v)).length})</span>
           </button>
           {brokenVideosCount > 0 && (
             <button
@@ -1440,11 +1528,13 @@ export const VideosView: React.FC = () => {
                       } catch {
                         defaultRef = '';
                       }
-                      const effectiveStream = (!rawStream.startsWith('/api/') && rawStream.startsWith('http'))
-                        ? `/api/proxy-video-stream?url=${encodeURIComponent(rawStream)}&referer=${encodeURIComponent(video.sourceUrl || defaultRef)}`
+                      const effectiveStream = (!rawStream.startsWith('blob:') && !rawStream.startsWith('/api/') && rawStream.startsWith('http'))
+                        ? resolveApiUrl(`/api/proxy-video-stream?url=${encodeURIComponent(rawStream)}&referer=${encodeURIComponent(video.sourceUrl || defaultRef)}`)
                         : rawStream;
                       const inlinePoster = video.thumbnailUrl
-                        ? `${video.thumbnailUrl}${video.thumbnailUrl.includes('?') ? '&' : '?'}_k=${thumbRefreshKey}&v=${encodeURIComponent(video.createdAt || 'now')}`
+                        ? video.thumbnailUrl.startsWith('blob:')
+                          ? video.thumbnailUrl
+                          : `${video.thumbnailUrl}${video.thumbnailUrl.includes('?') ? '&' : '?'}_k=${thumbRefreshKey}&v=${encodeURIComponent(video.createdAt || 'now')}`
                         : undefined;
                       return (
                         <UniversalVideoPlayer
@@ -1511,7 +1601,11 @@ export const VideosView: React.FC = () => {
                     {/* High-speed Cached Smart Thumbnail Image with Fallback */}
                     <img
                       key={`${video.id}-${thumbRefreshKey}`}
-                      src={video.thumbnailUrl ? `${video.thumbnailUrl}${video.thumbnailUrl.includes('?') ? '&' : '?'}_k=${thumbRefreshKey}&v=${encodeURIComponent(video.createdAt || 'now')}` : ''}
+                      src={video.thumbnailUrl
+                        ? video.thumbnailUrl.startsWith('blob:')
+                          ? video.thumbnailUrl
+                          : `${video.thumbnailUrl}${video.thumbnailUrl.includes('?') ? '&' : '?'}_k=${thumbRefreshKey}&v=${encodeURIComponent(video.createdAt || 'now')}`
+                        : ''}
                       alt={video.title}
                       loading="lazy"
                       className="w-full h-full object-cover group-hover/thumb:scale-105 transition-transform duration-500"
@@ -1616,6 +1710,9 @@ export const VideosView: React.FC = () => {
                       <span className="px-1.5 py-0.5 rounded bg-black/70 border border-white/10 text-emerald-400">
                         {video.format}
                       </span>
+                      {offlineVideoIds.has(video.id) && (
+                        <OfflineSavedBadge variant="compact" />
+                      )}
                       {(() => {
                         const qInfo = getVideoResolutionLabel(video, video.title, video.filename);
                         if (!qInfo) return null;
@@ -1888,6 +1985,50 @@ export const VideosView: React.FC = () => {
                       <ExternalLink size={14} className="text-cyan-400 shrink-0" />
                       <span>{isEn ? "Open Stream in New Tab" : "Abrir Stream em Nova Aba"}</span>
                     </a>
+
+                    {(() => {
+                      const isSaved = offlineVideoIds.has(video.id);
+                      const savePct = savingOfflineProgress[video.id];
+                      const isSaving = typeof savePct === 'number';
+                      if (isSaved) {
+                        return (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              void handleRemoveVideoOffline(video.id);
+                              closeVideoActionMenu();
+                            }}
+                            className={itemBtnClass}
+                            data-testid="video-menu-remove-offline"
+                          >
+                            <Trash2 size={14} className="text-amber-400 shrink-0" />
+                            <span>{tAndroid.removeVideoOffline}</span>
+                          </button>
+                        );
+                      }
+                      if (isAndroidEmbeddedApp() && !isServerConfigured()) return null;
+                      return (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={isSaving}
+                          onClick={() => {
+                            void handleSaveVideoOffline(video);
+                            closeVideoActionMenu();
+                          }}
+                          className={itemBtnClass}
+                          data-testid="video-menu-save-offline"
+                        >
+                          <Download size={14} className="text-emerald-400 shrink-0" />
+                          <span>
+                            {isSaving
+                              ? tAndroid.savingVideoOffline.replace('{progress}', String(savePct))
+                              : tAndroid.saveVideoOffline}
+                          </span>
+                        </button>
+                      );
+                    })()}
 
                     {(originalLink || hasExternalSource) && <div className="h-px bg-white/10 my-1" />}
 

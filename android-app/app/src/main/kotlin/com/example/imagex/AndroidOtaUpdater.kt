@@ -15,6 +15,10 @@ import java.util.zip.ZipInputStream
 object AndroidOtaUpdater {
     const val PREFS_NAME = "imagex_prefs"
     const val KEY_OTA_WEB_VERSION = "ota_web_version"
+    const val KEY_OTA_PENDING_VERIFY = "ota_pending_verify"
+    const val KEY_OTA_BOOT_ATTEMPTS = "ota_boot_attempts"
+    const val KEY_OTA_PREVIOUS_VERSION = "ota_previous_version"
+    const val MAX_OTA_BOOT_ATTEMPTS = 2
 
     private const val OTA_ROOT_DIR = "web_ota"
     private const val CURRENT_DIR = "current"
@@ -40,6 +44,67 @@ object AndroidOtaUpdater {
             if (av != bv) return av > bv
         }
         return false
+    }
+
+    /**
+     * Watchdog executed before mounting the WebView.
+     * If an OTA update has not confirmed a healthy boot after MAX_OTA_BOOT_ATTEMPTS,
+     * rolls back automatically to the previous OTA version (or APK embedded assets/web/).
+     * Never touches WebStorage / IndexedDB / localStorage.
+     */
+    fun prepareBootOrRollback(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(KEY_OTA_PENDING_VERIFY, false)) return false
+
+        val attempts = prefs.getInt(KEY_OTA_BOOT_ATTEMPTS, 0)
+        if (attempts >= MAX_OTA_BOOT_ATTEMPTS) {
+            val otaRoot = File(context.filesDir, OTA_ROOT_DIR)
+            val currentDir = File(otaRoot, CURRENT_DIR)
+            val previousDir = File(otaRoot, PREVIOUS_DIR)
+            val prevVersion = prefs.getString(KEY_OTA_PREVIOUS_VERSION, "")?.trim().orEmpty()
+
+            if (currentDir.exists()) currentDir.deleteRecursively()
+            if (previousDir.exists() && File(previousDir, "index.html").exists()) {
+                previousDir.renameTo(currentDir)
+                prefs.edit()
+                    .putString(KEY_OTA_WEB_VERSION, prevVersion)
+                    .putBoolean(KEY_OTA_PENDING_VERIFY, false)
+                    .putInt(KEY_OTA_BOOT_ATTEMPTS, 0)
+                    .remove(KEY_OTA_PREVIOUS_VERSION)
+                    .apply()
+            } else {
+                if (previousDir.exists()) previousDir.deleteRecursively()
+                prefs.edit()
+                    .remove(KEY_OTA_WEB_VERSION)
+                    .putBoolean(KEY_OTA_PENDING_VERIFY, false)
+                    .putInt(KEY_OTA_BOOT_ATTEMPTS, 0)
+                    .remove(KEY_OTA_PREVIOUS_VERSION)
+                    .apply()
+            }
+            return true
+        }
+
+        prefs.edit().putInt(KEY_OTA_BOOT_ATTEMPTS, attempts + 1).apply()
+        return false
+    }
+
+    /**
+     * Called by the frontend once React mounts cleanly to confirm the active OTA bundle
+     * is healthy. Clears rollback staging to reclaim disk space.
+     */
+    fun markBootHealthy(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_OTA_PENDING_VERIFY, false) || prefs.getInt(KEY_OTA_BOOT_ATTEMPTS, 0) > 0) {
+            prefs.edit()
+                .putBoolean(KEY_OTA_PENDING_VERIFY, false)
+                .putInt(KEY_OTA_BOOT_ATTEMPTS, 0)
+                .remove(KEY_OTA_PREVIOUS_VERSION)
+                .apply()
+        }
+        val previousDir = File(File(context.filesDir, OTA_ROOT_DIR), PREVIOUS_DIR)
+        if (previousDir.exists()) {
+            previousDir.deleteRecursively()
+        }
     }
 
     fun getInstalledWebVersion(context: Context): String {
@@ -133,6 +198,9 @@ object AndroidOtaUpdater {
             }
 
             onProgress(90, "applying", "Aplicando atualização...")
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val oldVersion = prefs.getString(KEY_OTA_WEB_VERSION, "")?.trim().orEmpty()
+
             if (previousDir.exists()) previousDir.deleteRecursively()
             if (currentDir.exists()) {
                 if (!currentDir.renameTo(previousDir)) {
@@ -140,17 +208,19 @@ object AndroidOtaUpdater {
                 }
             }
             if (!stagingDir.renameTo(currentDir)) {
-                // Rollback if swap failed
+                // Rollback immediately if swap failed
                 if (previousDir.exists()) previousDir.renameTo(currentDir)
                 throw IllegalStateException("Não foi possível ativar a nova versão.")
             }
-            if (previousDir.exists()) previousDir.deleteRecursively()
 
+            // Keep previousDir and mark pending verify so watchdog can auto-rollback if boot fails.
             val cleanVersion = targetVersion.trim().removePrefix("v").removePrefix("V")
                 .ifBlank { BuildConfig.WEB_BUNDLE_VERSION }
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
+            prefs.edit()
+                .putString(KEY_OTA_PREVIOUS_VERSION, oldVersion)
                 .putString(KEY_OTA_WEB_VERSION, cleanVersion)
+                .putBoolean(KEY_OTA_PENDING_VERIFY, true)
+                .putInt(KEY_OTA_BOOT_ATTEMPTS, 0)
                 .apply()
 
             onProgress(100, "completed", "Atualização concluída! Reiniciando aplicativo...")

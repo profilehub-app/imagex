@@ -42,6 +42,14 @@ import { getAlbumMediaSummary, getMediaCategory, getMediaExtension, isVideoMedia
 import { FolderSelectModal } from '../common/FolderSelectModal';
 import { SavedRedirectBadge } from '../common/SavedRedirectBadge';
 import { OfflinePhotoSave } from './OfflinePhotoView';
+import { OfflineSavedBadge } from '../common/OfflineSavedBadge';
+import {
+  OFFLINE_PHOTOS_CHANGED_EVENT,
+  listOfflinePhotoAlbumIds,
+  loadOfflinePhotoAlbumAsAlbum,
+} from '../../services/photoOfflineDb';
+import { isAndroidEmbeddedApp, isServerConfigured } from '../../services/apiBase';
+import type { Album as DetailAlbum } from '../../types';
 import { ContentSafetyBadge, ContentSafetyMenuItem } from '../common/ContentSafetyMenuItem';
 import { CHROMATIC_PALETTE_COLORS, matchesPaletteFuzzy, colorPaletteCache } from '../../services/colorExtractor';
 import { ColorFilterPopover } from '../common/ColorFilterPopover';
@@ -1569,19 +1577,76 @@ export const AlbumDetailView: React.FC = () => {
 
   const t: any = (translations[settings.language]?.albumDetail || translations['pt-BR']?.albumDetail || {});
   const isEn = settings.language === 'en-US';
-  const album = albums.find(a => a.id === activeAlbumId) || albums[0];
+  const [offlineFallbackAlbum, setOfflineFallbackAlbum] = useState<DetailAlbum | null>(null);
+  const [offlineAlbumIds, setOfflineAlbumIds] = useState<Set<string>>(() => new Set());
+
+  const serverAlbum = activeAlbumId ? albums.find(a => a.id === activeAlbumId) : albums[0];
+  const album = serverAlbum || offlineFallbackAlbum || albums[0];
+  const isCurrentAlbumSavedOffline = Boolean(album?.id && offlineAlbumIds.has(album.id));
+
+  // Track offline-saved status reactively.
+  useEffect(() => {
+    let active = true;
+    const refreshIds = async () => {
+      try {
+        const ids = await listOfflinePhotoAlbumIds();
+        if (active) setOfflineAlbumIds(ids);
+      } catch { /* ignore */ }
+    };
+    void refreshIds();
+    window.addEventListener(OFFLINE_PHOTOS_CHANGED_EVENT, refreshIds);
+    return () => {
+      active = false;
+      window.removeEventListener(OFFLINE_PHOTOS_CHANGED_EVENT, refreshIds);
+    };
+  }, []);
+
+  // Load full offline album originals from IndexedDB when server album is unavailable or offline.
+  useEffect(() => {
+    const targetId = activeAlbumId;
+    if (!targetId) {
+      setOfflineFallbackAlbum(null);
+      return;
+    }
+    const hasServerImages = Boolean(serverAlbum && serverAlbum.images && serverAlbum.images.length > 0);
+    if (hasServerImages) {
+      setOfflineFallbackAlbum(null);
+      return;
+    }
+    let active = true;
+    let revoke: (() => void) | null = null;
+    void loadOfflinePhotoAlbumAsAlbum(targetId).then((loaded) => {
+      if (!active) {
+        loaded?.revokeAll();
+        return;
+      }
+      if (loaded) {
+        revoke = loaded.revokeAll;
+        setOfflineFallbackAlbum(loaded.album);
+      } else {
+        setOfflineFallbackAlbum(null);
+      }
+    }).catch(() => {
+      if (active) setOfflineFallbackAlbum(null);
+    });
+    return () => {
+      active = false;
+      if (revoke) revoke();
+    };
+  }, [activeAlbumId, serverAlbum?.id, serverAlbum?.images?.length]);
 
   useEffect(() => {
-    if (album && album.id && (!album.images || album.images.length === 0 || album.images.length < (album.imageCount || 0))) {
-      backendApi.fetchAlbumDetails(album.id).then(fresh => {
+    if (isAndroidEmbeddedApp() && !isServerConfigured()) return;
+    if (serverAlbum && serverAlbum.id && (!serverAlbum.images || serverAlbum.images.length === 0 || serverAlbum.images.length < (serverAlbum.imageCount || 0))) {
+      backendApi.fetchAlbumDetails(serverAlbum.id).then(fresh => {
         if (fresh && fresh.images && fresh.images.length > 0) {
           useAppStore.setState(state => ({
-            albums: state.albums.map(a => a.id === album.id ? fresh : a)
+            albums: state.albums.map(a => a.id === serverAlbum.id ? fresh : a)
           }));
         }
       }).catch(() => {});
     }
-  }, [album?.id, album?.images?.length, album?.imageCount]);
+  }, [serverAlbum?.id, serverAlbum?.images?.length, serverAlbum?.imageCount]);
 
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [editedTitle, setEditedTitle] = useState(album?.title || '');
@@ -2189,8 +2254,13 @@ export const AlbumDetailView: React.FC = () => {
         </div>
       </div>
 
-      {!album.isTransient && album.images.length > 0 && getAlbumMediaSummary(album).photoCount === album.images.length && (
-        <OfflinePhotoSave key={album.id} albumId={album.id} />
+      {album && (isCurrentAlbumSavedOffline || (!album.isTransient && album.images.length > 0 && getAlbumMediaSummary(album).photoCount === album.images.length)) && (
+        <div className="flex flex-wrap items-center gap-2.5">
+          {isCurrentAlbumSavedOffline && <OfflineSavedBadge variant="pill" />}
+          {!album.isTransient && (!isAndroidEmbeddedApp() || isServerConfigured()) && album.images.length > 0 && getAlbumMediaSummary(album).photoCount === album.images.length && (
+            <OfflinePhotoSave key={album.id} albumId={album.id} />
+          )}
+        </div>
       )}
       {/* Media Type Filter & View Mode Bar */}
       {(() => {

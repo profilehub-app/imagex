@@ -139,9 +139,16 @@ const MainApp: React.FC = () => {
     return connectSafetyRealtime();
   }, [safetyHydrate, connectSafetyRealtime]);
 
-  // Embedded Android APK: re-hydrate and sync library immediately when user saves/clears server URL.
+  // Embedded Android APK: confirm healthy boot for OTA rollback watchdog, request persistent storage,
+  // and re-hydrate/sync library immediately when user saves/clears server URL.
   useEffect(() => {
     if (!isAndroidEmbeddedApp()) return;
+    try {
+      window.ImageXAndroidBridge?.markBootHealthy?.();
+    } catch {
+      // Ignore bridge error in simulation environments.
+    }
+    void navigator.storage?.persist?.().catch(() => false);
     const handleServerChanged = () => {
       if (isServerConfigured()) {
         void useContentSafetyStore.getState().hydrate(true).then(() => {

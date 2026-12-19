@@ -17,6 +17,7 @@ export interface ImageXAndroidBridgeInterface {
   startQrScan?: () => void;
   applyWebUpdate?: (downloadUrl: string, targetVersion: string, mode: string) => void;
   reloadApp?: () => void;
+  markBootHealthy?: () => void;
 }
 
 export interface AndroidQrScanEventDetail {

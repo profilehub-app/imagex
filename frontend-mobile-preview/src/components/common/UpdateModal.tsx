@@ -552,6 +552,28 @@ export const UpdateModal: React.FC = () => {
           ) : (
             /* Idle / Prompt view */
             <div className="space-y-3.5">
+              {isAndroid && (updateInfo?.android_version_skew === 'minor_ahead' || updateInfo?.android_version_skew === 'major_ahead') && (
+                <div
+                  role="alert"
+                  data-testid="android-version-skew-warning"
+                  className="p-3.5 rounded-2xl border border-amber-500/35 bg-amber-500/[0.10] text-amber-200 text-xs leading-relaxed flex items-start gap-2.5"
+                >
+                  <AlertTriangle size={16} className="text-amber-400 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="font-bold text-amber-300">
+                      {updateInfo.android_version_skew === 'major_ahead'
+                        ? androidT.versionSkewMajorTitle
+                        : androidT.versionSkewMinorTitle}
+                    </div>
+                    <p className="text-[11px] text-amber-100/85">
+                      {(updateInfo.android_version_skew === 'major_ahead'
+                        ? androidT.versionSkewMajorDesc
+                        : androidT.versionSkewMinorDesc
+                      )?.replace('{serverVersion}', updateInfo.android_server_version || '?')}
+                    </p>
+                  </div>
+                </div>
+              )}
               <div className="flex items-center justify-between text-xs text-slate-400">
                 <span className="font-semibold text-slate-300">{releaseName}</span>
                 {publishedDate && <span>{t.publishedAt}: {publishedDate}</span>}

@@ -108,6 +108,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Auto-rollback broken OTA bundles before the WebView mounts.
+        AndroidOtaUpdater.prepareBootOrRollback(applicationContext)
         enableEdgeToEdge()
 
         setContent {
@@ -302,6 +304,11 @@ class MainActivity : ComponentActivity() {
         @JavascriptInterface
         fun reloadApp() {
             onReloadApp()
+        }
+
+        @JavascriptInterface
+        fun markBootHealthy() {
+            AndroidOtaUpdater.markBootHealthy(context.applicationContext)
         }
     }
 }

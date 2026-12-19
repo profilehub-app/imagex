@@ -45,6 +45,17 @@ export function isNewerVersion(candidate: string, current: string): boolean {
   return false;
 }
 
+export function compareVersionSkew(
+  targetVersion: string,
+  referenceVersion: string | undefined,
+): 'none' | 'minor_ahead' | 'major_ahead' {
+  if (!referenceVersion || !isNewerVersion(targetVersion, referenceVersion)) return 'none';
+  const targetParts = parseVersionParts(targetVersion);
+  const refParts = parseVersionParts(referenceVersion);
+  if ((targetParts[0] ?? 0) > (refParts[0] ?? 0)) return 'major_ahead';
+  return 'minor_ahead';
+}
+
 function pickGithubAsset(assets: GithubAsset[] | undefined): {
   mode: 'zip' | 'apk';
   url: string;
@@ -115,12 +126,43 @@ export async function checkAndroidUpdates(_force = false): Promise<UpdateCheckRe
     githubError = err instanceof Error ? err.message : 'GitHub unreachable';
   }
 
+  // SAFETY FIRST: When connected to an updated PC server, ALWAYS prefer matching the PC server's
+  // exact compiled frontend bundle so Android and PC never suffer API version skew.
+  if (pcVersion && baseUrl && isNewerVersion(pcVersion, currentVersion)) {
+    const matchesGithub =
+      releaseData?.tag_name && releaseData.tag_name.trim().replace(/^v/i, '') === pcVersion;
+    return {
+      update_available: true,
+      current_version: currentVersion,
+      latest_version: pcVersion,
+      release_name: (matchesGithub && releaseData?.name) || `IMAGEX ${pcVersion}`,
+      release_notes: (matchesGithub && releaseData?.body) || '',
+      published_at: (matchesGithub && releaseData?.published_at) || new Date().toISOString(),
+      html_url: releaseData?.html_url || `https://github.com/${DEFAULT_GITHUB_REPO}/releases`,
+      is_git_repo: false,
+      is_frozen: false,
+      repository: DEFAULT_GITHUB_REPO,
+      checked_at: checkedAt,
+      android_update_mode: 'zip',
+      android_download_url: `${baseUrl}/api/android/web-bundle.zip`,
+      android_update_source: 'pc_server',
+      android_server_version: pcVersion,
+      android_version_skew: 'none',
+    };
+  }
+
   if (releaseData?.tag_name) {
     const latestVersion = releaseData.tag_name.trim().replace(/^v/i, '');
     const ghAsset = pickGithubAsset(releaseData.assets);
     const hasNewerGithub = isNewerVersion(latestVersion, currentVersion);
 
     if (hasNewerGithub && ghAsset) {
+      // Detect potential API version skew against connected PC (or major jump when offline).
+      const skew = pcVersion
+        ? compareVersionSkew(latestVersion, pcVersion)
+        : compareVersionSkew(latestVersion, currentVersion) === 'major_ahead'
+          ? 'major_ahead'
+          : 'none';
       return {
         update_available: true,
         current_version: currentVersion,
@@ -136,26 +178,8 @@ export async function checkAndroidUpdates(_force = false): Promise<UpdateCheckRe
         android_update_mode: ghAsset.mode,
         android_download_url: ghAsset.url,
         android_update_source: ghAsset.source,
-      };
-    }
-
-    // If GitHub release is newer and connected PC server matches or is newer, pull OTA zip directly from PC.
-    if (pcVersion && baseUrl && isNewerVersion(pcVersion, currentVersion)) {
-      return {
-        update_available: true,
-        current_version: currentVersion,
-        latest_version: pcVersion,
-        release_name: releaseData.name || `IMAGEX ${pcVersion}`,
-        release_notes: releaseData.body || '',
-        published_at: releaseData.published_at || '',
-        html_url: releaseData.html_url || `https://github.com/${DEFAULT_GITHUB_REPO}/releases`,
-        is_git_repo: false,
-        is_frozen: false,
-        repository: DEFAULT_GITHUB_REPO,
-        checked_at: checkedAt,
-        android_update_mode: 'zip',
-        android_download_url: `${baseUrl}/api/android/web-bundle.zip`,
-        android_update_source: 'pc_server',
+        android_server_version: pcVersion,
+        android_version_skew: skew,
       };
     }
 
@@ -171,26 +195,8 @@ export async function checkAndroidUpdates(_force = false): Promise<UpdateCheckRe
       is_frozen: false,
       repository: DEFAULT_GITHUB_REPO,
       checked_at: checkedAt,
-    };
-  }
-
-  // Offline from GitHub but connected to an updated PC server -> still offer direct OTA zip!
-  if (pcVersion && baseUrl && isNewerVersion(pcVersion, currentVersion)) {
-    return {
-      update_available: true,
-      current_version: currentVersion,
-      latest_version: pcVersion,
-      release_name: `IMAGEX ${pcVersion}`,
-      release_notes: '',
-      published_at: new Date().toISOString(),
-      html_url: `https://github.com/${DEFAULT_GITHUB_REPO}/releases`,
-      is_git_repo: false,
-      is_frozen: false,
-      repository: DEFAULT_GITHUB_REPO,
-      checked_at: checkedAt,
-      android_update_mode: 'zip',
-      android_download_url: `${baseUrl}/api/android/web-bundle.zip`,
-      android_update_source: 'pc_server',
+      android_server_version: pcVersion,
+      android_version_skew: 'none',
     };
   }
 
@@ -206,6 +212,8 @@ export async function checkAndroidUpdates(_force = false): Promise<UpdateCheckRe
     is_frozen: false,
     repository: DEFAULT_GITHUB_REPO,
     checked_at: checkedAt,
+    android_server_version: pcVersion,
+    android_version_skew: 'none',
     error: githubError,
   };
 }

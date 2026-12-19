@@ -1,3 +1,7 @@
+import type { Album, ImageItem } from '../types';
+
+export const OFFLINE_PHOTOS_CHANGED_EVENT = 'imagex:photo-offline-changed';
+
 interface PhotoManifest {
   id: string;
   title: string;
@@ -58,16 +62,148 @@ export function listOfflinePhotoAlbums(): Promise<OfflinePhotoAlbum[]> {
   return read('albums', store => store.getAll());
 }
 
+export async function listOfflinePhotoAlbumIds(): Promise<Set<string>> {
+  const items = await listOfflinePhotoAlbums();
+  return new Set(items.map(item => item.id));
+}
+
 export function readOfflinePhoto(id: string, index: number): Promise<PhotoBytes | undefined> {
   return read('originals', store => store.get(id)).then((items) => (items as PhotoBytes[] | undefined)?.[index]);
 }
 
-export function removeOfflinePhotoAlbum(id: string): Promise<void> {
-  return write((albums, originals) => { albums.delete(id); originals.delete(id); });
+export async function readOfflineAlbumPhotos(id: string): Promise<PhotoBytes[] | undefined> {
+  return read('originals', store => store.get(id));
+}
+
+export async function removeOfflinePhotoAlbum(id: string): Promise<void> {
+  await write((albums, originals) => { albums.delete(id); originals.delete(id); });
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(OFFLINE_PHOTOS_CHANGED_EVENT));
+  }
 }
 
 export function photoObjectUrl(photo: PhotoBytes): string {
   return URL.createObjectURL(new Blob([photo.bytes], { type: photo.type }));
+}
+
+export async function listOfflinePhotoAlbumsAsAlbums(): Promise<{
+  albums: Album[];
+  revokeAll: () => void;
+}> {
+  const items = await listOfflinePhotoAlbums();
+  const createdUrls: string[] = [];
+  const albums: Album[] = items.map(item => {
+    const coverUrl = photoObjectUrl(item.cover);
+    createdUrls.push(coverUrl);
+    return {
+      id: item.id,
+      title: item.title,
+      sourceUrl: '',
+      sourceDomain: 'offline',
+      coverImage: coverUrl,
+      rawCoverImage: coverUrl,
+      imageCount: item.photos.length,
+      resolvedOriginalCount: item.photos.length,
+      totalSizeBytes: item.cover.bytes.byteLength,
+      createdAt: '',
+      updatedAt: '',
+      isFavorite: false,
+      folder: 'Offline',
+      mediaType: 'photo',
+      images: [],
+      tags: ['offline'],
+      extractionMode: 'classic',
+      aiModel: 'offline',
+      durationSeconds: 0,
+      sourceOrigin: 'local',
+    };
+  });
+  return {
+    albums,
+    revokeAll: () => {
+      for (const u of createdUrls) {
+        try { URL.revokeObjectURL(u); } catch { /* ignore */ }
+      }
+    },
+  };
+}
+
+export async function loadOfflinePhotoAlbumAsAlbum(id: string): Promise<{
+  album: Album;
+  revokeAll: () => void;
+} | null> {
+  const items = await listOfflinePhotoAlbums();
+  const manifest = items.find(item => item.id === id);
+  if (!manifest) return null;
+  const originals = (await readOfflineAlbumPhotos(id)) || [];
+  if (!originals.length) return null;
+
+  const createdUrls: string[] = [];
+  const images: ImageItem[] = manifest.photos.map((photo, index) => {
+    const bytes = originals[index] || manifest.cover;
+    const url = photoObjectUrl(bytes);
+    createdUrls.push(url);
+    const rawExt = (bytes.type.split('/')[1] || 'jpeg').toLowerCase();
+    const safeFormat: ImageItem['format'] =
+      rawExt === 'png' || rawExt === 'webp' || rawExt === 'avif' || rawExt === 'apng' || rawExt === 'gif'
+        ? rawExt
+        : 'jpeg';
+    return {
+      id: photo.id,
+      title: photo.title || `#${index + 1}`,
+      thumbnailUrl: url,
+      previewUrl: url,
+      originalUrl: url,
+      rawThumbnailUrl: url,
+      rawOriginalUrl: url,
+      width: 0,
+      height: 0,
+      fileSizeBytes: bytes.bytes.byteLength,
+      aspectRatio: '1:1',
+      megapixels: 0,
+      format: safeFormat,
+      isResolvedOriginal: true,
+      status: 'resolved',
+      aestheticScore: 0,
+      sharpnessScore: 0,
+      colorPalette: [],
+      tags: ['offline'],
+      isFavorite: false,
+      mediaType: 'image',
+    };
+  });
+  const totalBytes = originals.reduce((sum, p) => sum + (p?.bytes?.byteLength || 0), 0);
+  const coverUrl = images[manifest.coverIndex]?.originalUrl || images[0]?.originalUrl || '';
+
+  return {
+    album: {
+      id: manifest.id,
+      title: manifest.title,
+      sourceUrl: '',
+      sourceDomain: 'offline',
+      coverImage: coverUrl,
+      rawCoverImage: coverUrl,
+      imageCount: images.length,
+      resolvedOriginalCount: images.length,
+      totalSizeBytes: totalBytes,
+      createdAt: '',
+      updatedAt: '',
+      isFavorite: false,
+      folder: 'Offline',
+      mediaType: 'photo',
+      images,
+      tags: ['offline'],
+      extractionMode: 'classic',
+      aiModel: 'offline',
+      durationSeconds: 0,
+      sourceOrigin: 'local',
+    },
+    revokeAll: () => {
+      for (const u of createdUrls) {
+        try { URL.revokeObjectURL(u); } catch { /* ignore */ }
+      }
+    },
+  };
 }
 
 async function fetchOriginal(path: string): Promise<PhotoBytes> {
@@ -124,6 +260,9 @@ export function saveOfflinePhotoAlbum(id: string, onProgress: (saved: number, to
       albums.put({ ...manifest, cover: images[manifest.coverIndex] });
       originals.put(images, id);
     });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(OFFLINE_PHOTOS_CHANGED_EVENT));
+    }
   })().finally(() => inFlight.delete(id));
   inFlight.set(id, save);
   return save;
