@@ -203,6 +203,24 @@ interface PreloadedOfflineTrack {
   offlineRev: number;
 }
 
+function setIosAudioSessionType(mode: 'playback' | 'auto'): void {
+  if (typeof navigator === 'undefined' || !isIosWebKit()) return;
+  try {
+    const audioSession = (navigator as Navigator & {
+      audioSession?: { type?: string };
+    }).audioSession;
+    if (audioSession && audioSession.type !== mode) {
+      audioSession.type = mode;
+    }
+  } catch {
+    // Ignore unsupported or read-only audioSession implementations.
+  }
+}
+
+function ensureIosPlaybackAudioSession(): void {
+  setIosAudioSessionType('playback');
+}
+
 export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly = false }) => {
   const safeModeEnabled = useContentSafetyStore((s) => selectIsMusicLockedForAudio(s, localOnly));
 
@@ -1217,6 +1235,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       musicPlaybackCache.clear();
       promotedEntryIdRef.current = null;
       graphRef.current?.suspend();
+      setIosAudioSessionType('auto');
       setDeckASrc(null);
       setDeckBSrc(null);
       setLockscreenArtSrc(null);
@@ -1406,6 +1425,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         }
       }
       claimAudioFocusForMusic();
+      ensureIosPlaybackAudioSession();
       void ensureAudioGraphIfNeeded()?.resumeIfSuspended();
       applyVolumeAndMaster();
       startDeckPlayback(el, next.generation);
@@ -2111,6 +2131,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     activeEl.load();
     bindDeckMedia(activeDeckRef.current, refreshedUrl, snapGen);
     claimAudioFocusForMusic();
+    ensureIosPlaybackAudioSession();
     void ensureAudioGraphIfNeeded()?.resumeIfSuspended();
     applyVolumeAndMaster();
     startDeckPlayback(activeEl, snapGen);
@@ -2491,6 +2512,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         const expectedGen = useMusicPlayerStore.getState().generation;
         bindDeckMedia(activeId, preloaded.url, expectedGen);
         playInFlightGenRef.current = expectedGen;
+        ensureIosPlaybackAudioSession();
 
         activeEl.play()
           .then(() => {
@@ -2592,6 +2614,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         const expectedGen = useMusicPlayerStore.getState().generation;
         bindDeckMedia(activeId, hit.url, expectedGen);
         playInFlightGenRef.current = expectedGen;
+        ensureIosPlaybackAudioSession();
 
         activeEl.play()
           .then(() => {
@@ -2733,6 +2756,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         clearWaitTimers();
         getReconnectController().markRecovered(ps.generation);
         setStatus('playing', null);
+        ensureIosPlaybackAudioSession();
         if (lockscreenTimerRef.current !== null) {
           window.clearTimeout(lockscreenTimerRef.current);
           lockscreenTimerRef.current = null;

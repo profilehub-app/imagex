@@ -9,6 +9,8 @@
  */
 
 import { useAppStore } from '../store/useAppStore';
+import { isAndroidEmbeddedApp } from './apiBase';
+import { isIosWebKit } from './musicAudioGraph';
 
 export type HapticKind = 'tick' | 'confirm' | 'gesture_end';
 
@@ -48,6 +50,73 @@ export function isHapticsEnabled(): boolean {
   }
 }
 
+let iosSwitchLabel: HTMLLabelElement | null = null;
+
+function isIos18OrLater(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  if (typeof HTMLInputElement === 'undefined' || !('switch' in HTMLInputElement.prototype)) {
+    return false;
+  }
+  const ua = navigator.userAgent || '';
+  const osMatch = ua.match(/OS (\d+)_/i);
+  if (osMatch) {
+    return Number(osMatch[1]) >= 18;
+  }
+  // iPadOS desktop-mode UA omits `OS <ver>_` and exposes `Version/<major>`.
+  const versionMatch = ua.match(/Version\/(\d+)/i);
+  if (versionMatch) {
+    return Number(versionMatch[1]) >= 18;
+  }
+  return false;
+}
+
+function stopSyntheticEventPropagation(e: Event): void {
+  e.stopPropagation();
+}
+
+function bindSyntheticIsolation(input: HTMLInputElement, label: HTMLLabelElement): void {
+  label.addEventListener('click', stopSyntheticEventPropagation);
+  input.addEventListener('click', stopSyntheticEventPropagation);
+  input.addEventListener('input', stopSyntheticEventPropagation);
+  input.addEventListener('change', stopSyntheticEventPropagation);
+}
+
+function triggerIosSwitchHaptic(): boolean {
+  if (typeof document === 'undefined' || !document.body) return false;
+  if (!isIos18OrLater()) return false;
+  if (!iosSwitchLabel || !iosSwitchLabel.isConnected || !document.getElementById('imagex-ios-haptic-switch')) {
+    const existingInput = document.getElementById('imagex-ios-haptic-switch') as HTMLInputElement | null;
+    const existingLabel = document.querySelector<HTMLLabelElement>('label[for="imagex-ios-haptic-switch"]');
+    if (existingInput && existingLabel) {
+      iosSwitchLabel = existingLabel;
+    } else {
+      existingLabel?.remove();
+      existingInput?.remove();
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.id = 'imagex-ios-haptic-switch';
+      input.setAttribute('switch', '');
+      input.setAttribute('aria-hidden', 'true');
+      input.tabIndex = -1;
+      input.style.cssText =
+        'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;margin:0;padding:0;border:0;';
+
+      const label = document.createElement('label');
+      label.htmlFor = input.id;
+      label.setAttribute('aria-hidden', 'true');
+      label.style.cssText =
+        'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;margin:0;padding:0;';
+
+      bindSyntheticIsolation(input, label);
+      document.body.appendChild(input);
+      document.body.appendChild(label);
+      iosSwitchLabel = label;
+    }
+  }
+  iosSwitchLabel.click();
+  return true;
+}
+
 export function triggerHaptic(kind: HapticKind): void {
   if (!ALLOWED_KINDS.has(kind)) return;
   if (typeof window === 'undefined') return;
@@ -70,7 +139,21 @@ export function triggerHaptic(kind: HapticKind): void {
     }
   }
 
-  // 2. Gentle optional fallback for browsers / older APKs supporting Vibration API.
+  // 2. Best-effort iOS 18+ Taptic Engine trigger via hidden `<input type="checkbox" switch>`.
+  //    Never runs on Desktop or Android APK; skips navigator.vibrate on WebKit (unsupported).
+  if (isIosWebKit() && !isAndroidEmbeddedApp()) {
+    try {
+      if (triggerIosSwitchHaptic()) {
+        lastGlobalFiredAt = now;
+        lastFiredAt[kind] = now;
+      }
+    } catch {
+      // Ignore WebKit click/activation restrictions silently.
+    }
+    return;
+  }
+
+  // 3. Gentle optional fallback for browsers / older APKs supporting Vibration API.
   if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
     try {
       navigator.vibrate(FALLBACK_VIBRATE_MS[kind]);

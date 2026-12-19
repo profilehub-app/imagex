@@ -3,8 +3,19 @@ const fs = require('node:fs');
 const path = require('node:path');
 const ts = require(path.resolve(__dirname, '../frontend-mobile-preview/node_modules/typescript'));
 
+const tsModuleCache = new Map();
+
+function resolveLocalTs(fromFile, specifier) {
+  const base = path.resolve(path.dirname(fromFile), specifier);
+  const candidates = [base, `${base}.ts`, `${base}.tsx`, path.join(base, 'index.ts')];
+  return candidates.find((p) => fs.existsSync(p) && fs.statSync(p).isFile()) || null;
+}
+
 function loadTsModule(relPath) {
   const fullPath = path.resolve(__dirname, '..', relPath);
+  if (tsModuleCache.has(fullPath)) {
+    return tsModuleCache.get(fullPath).exports;
+  }
   const src = fs.readFileSync(fullPath, 'utf8');
   const transpiled = ts.transpileModule(src, {
     compilerOptions: {
@@ -15,8 +26,18 @@ function loadTsModule(relPath) {
     fileName: fullPath,
   }).outputText;
   const mod = { exports: {} };
-  const fn = new Function('require', 'module', 'exports', transpiled);
-  fn(require, mod, mod.exports);
+  tsModuleCache.set(fullPath, mod);
+  const localRequire = (specifier) => {
+    if (specifier.startsWith('.')) {
+      const target = resolveLocalTs(fullPath, specifier);
+      if (target) {
+        return loadTsModule(path.relative(path.resolve(__dirname, '..'), target));
+      }
+    }
+    return require(specifier);
+  };
+  const fn = new Function('require', 'module', 'exports', '__filename', '__dirname', transpiled);
+  fn(localRequire, mod, mod.exports, fullPath, path.dirname(fullPath));
   return mod.exports;
 }
 

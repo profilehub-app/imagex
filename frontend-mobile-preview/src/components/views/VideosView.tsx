@@ -278,14 +278,14 @@ export const VideosView: React.FC = () => {
   // Group duplicates with resolution awareness (720p vs 1080p are NOT duplicates)
   const duplicateVideoMap = React.useMemo(() => {
     const counts = new Map<string, number>();
-    videos.forEach(v => {
+    displayVideos.forEach(v => {
       const key = getCanonicalMediaFingerprint(v.title, v.sourceUrl || v.url, v.height);
       if (key) {
         counts.set(key, (counts.get(key) || 0) + 1);
       }
     });
     return counts;
-  }, [videos]);
+  }, [displayVideos]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const foldersScrollRef = useRef<HTMLDivElement | null>(null);
@@ -411,6 +411,8 @@ export const VideosView: React.FC = () => {
     };
   }, [activeMenuVideoId, closeVideoActionMenu]);
   const [activeFolderMenuName, setActiveFolderMenuName] = useState<string | null>(null);
+  const safetyHydrated = useContentSafetyStore((s) => s.hydrated);
+  const canSyncRemote = safetyHydrated && !(isAndroidEmbeddedApp() && !isServerConfigured());
   const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
   const setEntityOverride = useContentSafetyStore((s) => s.setEntityOverride);
   const tSafe = translations[settings.language]?.safeMode || translations['pt-BR'].safeMode;
@@ -580,16 +582,16 @@ export const VideosView: React.FC = () => {
   }, [filtered]);
 
   const selectedStreamVideos = useMemo(() => {
-    return videos.filter(v => selectedVideoIds.includes(v.id) && (v.storageLocation === 'stream_url' || v.sourceOrigin === 'web' || Boolean(v.cloudUrl)));
-  }, [videos, selectedVideoIds]);
+    return displayVideos.filter(v => selectedVideoIds.includes(v.id) && (v.storageLocation === 'stream_url' || v.sourceOrigin === 'web' || Boolean(v.cloudUrl)));
+  }, [displayVideos, selectedVideoIds]);
 
   const selectedLocalPendingHfVideos = useMemo(() => {
-    return videos.filter(v => selectedVideoIds.includes(v.id) && !isVideoHuggingFace(v) && !isVideoWebOrigin(v));
-  }, [videos, selectedVideoIds]);
+    return displayVideos.filter(v => selectedVideoIds.includes(v.id) && !isVideoHuggingFace(v) && !isVideoWebOrigin(v));
+  }, [displayVideos, selectedVideoIds]);
 
   const brokenVideosCount = useMemo(() => {
-    return videos.filter(v => v.streamStatus === 'deleted_on_source' || v.streamStatus === 'expired').length;
-  }, [videos]);
+    return displayVideos.filter(v => v.streamStatus === 'deleted_on_source' || v.streamStatus === 'expired').length;
+  }, [displayVideos]);
 
   const handleRenewFolderStreams = async (targetIds?: string[]) => {
     const ids = targetIds && targetIds.length > 0 ? targetIds : streamVideosInList.map((v: any) => v.id);
@@ -725,11 +727,11 @@ export const VideosView: React.FC = () => {
   }, [isEn, settings.language]);
 
   const videosPtr = usePullToRefresh({
-    enabled: !(isAndroidEmbeddedApp() && !isServerConfigured()),
+    enabled: canSyncRemote,
     boundaryRef: videosPtrRef,
     getScrollContainer: () => videosPtrRef.current?.closest('main') as HTMLElement | null,
     onRefresh: async () => {
-      if (isAndroidEmbeddedApp() && !isServerConfigured()) return;
+      if (!canSyncRemote) return;
       // Lightweight list reload (no background thumbnail healing or toast spam).
       await syncVideos(false);
     },
@@ -1778,6 +1780,7 @@ export const VideosView: React.FC = () => {
                           </span>
                         )
                       ) : (
+                        !video.streamUrl?.startsWith('blob:') &&
                         (video.storageLocation === 'local' || !isVideoHuggingFace(video)) && (
                           <span className="px-1.5 py-0.5 rounded bg-amber-950/80 border border-amber-500/40 text-amber-300 flex items-center gap-1" title={isEn ? "Imported from your PC (Upload / Local PC)" : "Importado do seu Computador (Upload / PC Local)"}>
                             <HardDrive size={10} />
@@ -1840,17 +1843,19 @@ export const VideosView: React.FC = () => {
                       <Maximize2 size={15} />
                     </button>
 
-                    {/* Direct Native New Tab Stream Link */}
-                    <a
-                      href={video.streamUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      onClick={(e) => e.stopPropagation()}
-                      className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400 hover:text-cyan-300 transition-colors"
-                      title={t.openNewTab || (isEn ? "Open Video in New Tab (Native Player)" : "Abrir Vídeo em Nova Aba (Player Nativo)")}
-                    >
-                      <ExternalLink size={15} />
-                    </a>
+                    {/* Direct Native New Tab Stream Link (hidden for local blob: URLs so standalone PWA stays in-app) */}
+                    {!video.streamUrl?.startsWith('blob:') && (
+                      <a
+                        href={video.streamUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400 hover:text-cyan-300 transition-colors"
+                        title={t.openNewTab || (isEn ? "Open Video in New Tab (Native Player)" : "Abrir Vídeo em Nova Aba (Player Nativo)")}
+                      >
+                        <ExternalLink size={15} />
+                      </a>
+                    )}
 
                     {/* 3-dots Menu Button */}
                     <button
@@ -1999,17 +2004,19 @@ export const VideosView: React.FC = () => {
                       <span>{isEn ? "Play on Card" : "Reproduzir no Card"}</span>
                     </button>
 
-                    <a
-                      role="menuitem"
-                      href={video.streamUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      onClick={closeVideoActionMenu}
-                      className={itemBtnClass}
-                    >
-                      <ExternalLink size={14} className="text-cyan-400 shrink-0" />
-                      <span>{isEn ? "Open Stream in New Tab" : "Abrir Stream em Nova Aba"}</span>
-                    </a>
+                    {!video.streamUrl?.startsWith('blob:') && (
+                      <a
+                        role="menuitem"
+                        href={video.streamUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={closeVideoActionMenu}
+                        className={itemBtnClass}
+                      >
+                        <ExternalLink size={14} className="text-cyan-400 shrink-0" />
+                        <span>{isEn ? "Open Stream in New Tab" : "Abrir Stream em Nova Aba"}</span>
+                      </a>
+                    )}
 
                     {(() => {
                       const isSaved = offlineVideoIds.has(video.id);
@@ -2032,7 +2039,7 @@ export const VideosView: React.FC = () => {
                           </button>
                         );
                       }
-                      if (isAndroidEmbeddedApp() && !isServerConfigured()) return null;
+                      if (!canSyncRemote) return null;
                       return (
                         <button
                           type="button"

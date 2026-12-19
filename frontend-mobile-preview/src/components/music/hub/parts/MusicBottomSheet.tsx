@@ -14,6 +14,7 @@ import {
   SpringController,
   VelocityTracker,
   decideDragCommit,
+  isEdgeBackZone,
   rubberBand,
 } from '../../../../services/motionGestures';
 import { triggerHaptic } from '../../../../services/haptics';
@@ -157,8 +158,8 @@ export const MusicBottomSheet: React.FC<MusicBottomSheetProps> = ({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isMobile || !e.isPrimary || e.button !== 0) return;
-    // Preserve iOS Safari edge swipe-back gesture (< 24px from left edge)
-    if (e.clientX < 24) return;
+    // Preserve Android/iOS edge swipe-back gesture (24px default / 28px iOS + right edge).
+    if (isEdgeBackZone(e.clientX)) return;
     cancelPendingRaf();
     const midFlight = springRef.current ? springRef.current.getValue() : 0;
     springRef.current?.stop();

@@ -62,7 +62,7 @@ export const AndroidServerStatusBanner: React.FC = () => {
       className="mx-3 mt-2 mb-1 sm:mx-4 rounded-2xl border border-amber-500/35 bg-amber-500/[0.10] backdrop-blur-md px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 shrink-0"
     >
       <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
-        <span className="mt-0.5 sm:mt-0 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300">
+        <span className="mt-0.5 sm:mt-0 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-500/40 bg-amber-500/15 text-amber-300">
           <ServerOff size={15} />
         </span>
         <div className="min-w-0 flex-1">

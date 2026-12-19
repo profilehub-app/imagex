@@ -30,7 +30,7 @@ export function OfflineLocalShell({ state, authorized, retry }: {
   const route = getLocalRoute(hash);
   const params = new URLSearchParams(hash.split('?')[1]);
   const canRead = state === 'offline' && authorized;
-  const canReadMusic = state === 'offline' && canReadOfflineMusic();
+  const canReadMusic = state === 'offline' && authorized && canReadOfflineMusic();
   const menuLabel = copy.header.openMenu;
   const items = [
     { route: 'home', icon: Home, title: copy.sidebar.home },

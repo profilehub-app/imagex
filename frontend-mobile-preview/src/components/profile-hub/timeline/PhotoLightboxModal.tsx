@@ -4,6 +4,7 @@ import {
   TimelineLightboxState,
   buildTimelineStreamUrl,
   isTimelineGifStreamUrl,
+  unwrapProxiedVideoUrl,
   upgradePhotoUrlFast,
 } from './timelineModel';
 import { resolvePhotoOriginal } from '../../../services/profileHubApi';
@@ -162,8 +163,14 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
   const currentIndex = lightbox.currentIndex;
   const currentImage = lightbox.images[currentIndex] || '';
   const currentItem = lightbox.items?.[currentIndex];
-  const cleanLower = currentImage.split('?')[0].toLowerCase();
-  const isVideoClip = isTimelineGifStreamUrl(currentImage) || cleanLower.endsWith('.mp4') || cleanLower.endsWith('.webm');
+  const unwrappedLower = (unwrapProxiedVideoUrl(currentImage).innerUrl || currentImage)
+    .split('?')[0]
+    .split('#')[0]
+    .toLowerCase();
+  const isVideoClip =
+    isTimelineGifStreamUrl(currentImage) ||
+    currentImage.toLowerCase().includes('/api/profile-hub/gif-stream?url=') ||
+    /\.(?:mp4|webm|mov|m4v|m3u8)$/.test(unwrappedLower);
   const photoRef = useRef<HTMLImageElement>(null);
   const previousMotion = useRef<{ album: string; key: string; opening: boolean } | null>(null);
   const motionAlbum = lightbox.albumUrl || '';

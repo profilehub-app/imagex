@@ -140,7 +140,7 @@ export function usePinchZoom({
 
     const onTouchStart = (e: TouchEvent) => {
       const el = e.target as Element | null;
-      if (el?.closest?.('[data-player-control], [data-player-scrubber], button, input[type="range"]')) {
+      if (el?.closest?.('[data-player-control], [data-player-scrubber], [data-uvp-scrubber], button, input[type="range"]')) {
         return;
       }
 
@@ -196,6 +196,12 @@ export function usePinchZoom({
     };
 
     const onTouchMove = (e: TouchEvent) => {
+      const webkitScale = (e as TouchEvent & { scale?: number }).scale;
+      // Always block two-finger WebKit page zoom regardless of target (including split pinch over controls).
+      if (e.touches.length >= 2 || (typeof webkitScale === 'number' && webkitScale !== 1)) {
+        if (e.cancelable) e.preventDefault();
+      }
+
       if (pinching && e.touches.length === 2) {
         if (e.cancelable) e.preventDefault();
         const dist = getTouchDistance(e.touches[0], e.touches[1]);
@@ -258,7 +264,13 @@ export function usePinchZoom({
           panOriginX = panXRef.current;
           panOriginY = panYRef.current;
         } else {
+          // Keep scale returning cleanly to minScale if user lifted one finger while rubber-banded below 1x.
           interactingRef.current = false;
+          if (scaleRef.current < minScale - 0.005) {
+            scaleSpring.animateTo(minScale, { config: SPRING_PRESETS.sheet });
+            xSpring.animateTo(0, { config: SPRING_PRESETS.sheet });
+            ySpring.animateTo(0, { config: SPRING_PRESETS.sheet });
+          }
         }
         return;
       }
@@ -267,19 +279,28 @@ export function usePinchZoom({
       }
     };
 
+    const onWebKitGesture = (e: Event) => {
+      if (e.cancelable) e.preventDefault();
+    };
+
     container.addEventListener('touchstart', onTouchStart, { passive: true });
     container.addEventListener('touchmove', onTouchMove, { passive: false });
     container.addEventListener('touchend', onTouchEnd, { passive: true });
     container.addEventListener('touchcancel', settle, { passive: true });
+    container.addEventListener('gesturestart', onWebKitGesture, { passive: false });
+    container.addEventListener('gesturechange', onWebKitGesture, { passive: false });
 
     return () => {
       stopSprings();
       springsRef.current = null;
+      interactingRef.current = false;
       container.removeAttribute('data-uvp-zoomed');
       container.removeEventListener('touchstart', onTouchStart);
       container.removeEventListener('touchmove', onTouchMove);
       container.removeEventListener('touchend', onTouchEnd);
       container.removeEventListener('touchcancel', settle);
+      container.removeEventListener('gesturestart', onWebKitGesture);
+      container.removeEventListener('gesturechange', onWebKitGesture);
     };
   }, [enabled, containerRef, targetRef, minScale, maxScale, doubleTapScale, enableDoubleTap]);
 

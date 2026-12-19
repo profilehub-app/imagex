@@ -1,13 +1,18 @@
 import { create } from 'zustand';
 import { backendApi, ContentSafetyApiError } from '../services/realApi';
 import { setSafeModeCatalogLocked } from '../services/timelineCatalogCache';
-import { canReadOfflineMusic } from '../services/musicApi';
+import { canReadOfflineMusic, rememberMusicAccess } from '../services/musicApi';
 import { runMusicSafetyTeardown, unlockMusicSafetySession } from '../services/musicSafetySession';
 import { runSafeModeRehydrate, runSafeModeTeardown } from '../services/safeModeTeardown';
 import { useAppStore } from './useAppStore';
 import { translations } from '../i18n/translations';
-import { readOfflineAuthorization, rememberOfflineAuthorization, type SafetyConnection } from '../services/offlineBootPolicy';
-import { isAndroidEmbeddedApp, isServerConfigured, isServerNotConfiguredError } from '../services/apiBase';
+import {
+  isOfflineAuthorizationExplicitlyDenied,
+  readOfflineAuthorization,
+  rememberOfflineAuthorization,
+  type SafetyConnection,
+} from '../services/offlineBootPolicy';
+import { isAndroidEmbeddedApp, isIosStandalonePwa, isServerConfigured, isServerNotConfiguredError } from '../services/apiBase';
 import type {
   ContentSafetyEntityType,
   ContentSafetyLearnedDomainEntry,
@@ -191,15 +196,28 @@ export function selectIsMusicLockedBySafeMode(
   return Boolean(state.enabled && state.policies.allowMusicHubInSafeMode === false);
 }
 
+let pendingSafetyRetryTimer: number | null = null;
+
+function clearSafetyRetryTimer(): void {
+  if (pendingSafetyRetryTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(pendingSafetyRetryTimer);
+    pendingSafetyRetryTimer = null;
+  }
+}
+
 export function selectIsMusicLockedForAudio(
-  state: Pick<ContentSafetyStoreState, 'enabled' | 'hydrated' | 'connection' | 'policies'>,
+  state: Pick<ContentSafetyStoreState, 'enabled' | 'hydrated' | 'connection' | 'policies'> & {
+    offlineAuthorized?: boolean;
+  },
   localOnly: boolean,
 ): boolean {
   if (!state.hydrated) {
     if (state.connection === 'denied') return true;
-    // Allow embedded Android APK to play offline IndexedDB music before first PC server connection.
-    if (isAndroidEmbeddedApp()) return false;
-    return Boolean(state.enabled && (!localOnly || !canReadOfflineMusic()));
+    // Allow embedded Android APK to play offline IndexedDB music only if not previously locked by Safe Mode.
+    if (isAndroidEmbeddedApp() && !isOfflineAuthorizationExplicitlyDenied()) return false;
+    return Boolean(
+      state.enabled && (!localOnly || !canReadOfflineMusic() || state.offlineAuthorized !== true),
+    );
   }
   return selectIsMusicLockedBySafeMode(state);
 }
@@ -214,14 +232,16 @@ function syncMusicSafetyTransition(wasMusicLocked: boolean, nextMusicLocked: boo
 
 export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) => {
   const applyStatusPayload = (payload: ContentSafetyStatusPayload) => {
+    clearSafetyRetryTimer();
     const enabled = Boolean(payload.enabled);
-    rememberOfflineAuthorization(!enabled);
+    const authorizeOffline = !enabled && !payload.startLockedOnBoot;
+    rememberOfflineAuthorization(authorizeOffline);
     (globalThis as any).__imagexSafeModeLocked = enabled;
     setSafeModeCatalogLocked(enabled);
     set({
       hydrated: true,
       connection: 'ready',
-      offlineAuthorized: !enabled,
+      offlineAuthorized: authorizeOffline,
       enabled,
       revision: Number(payload.revision || 1),
       startLockedOnBoot: Boolean(payload.startLockedOnBoot),
@@ -244,7 +264,8 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
     connection: 'checking',
     offlineAuthorized: readOfflineAuthorization(),
     loading: false,
-    enabled: false,
+    // Fail-closed default until server status or explicit authorized offline mode clears it.
+    enabled: true,
     revision: 0,
     startLockedOnBoot: false,
     pinEnabled: false,
@@ -263,11 +284,14 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
       if (get().hydrated && !force) return;
       if (inFlightHydration) return inFlightHydration;
       if (isAndroidEmbeddedApp() && !isServerConfigured()) {
+        const keepOpen = get().connection !== 'denied' && !isOfflineAuthorizationExplicitlyDenied();
+        (globalThis as any).__imagexSafeModeLocked = !keepOpen;
+        setSafeModeCatalogLocked(!keepOpen);
         set({
           loading: false,
           hydrated: false,
-          connection: 'unavailable',
-          enabled: false,
+          connection: get().connection === 'denied' ? 'denied' : 'unavailable',
+          enabled: !keepOpen,
           overrides: createEmptyOverrides(),
           learnedDomains: {},
         });
@@ -295,40 +319,59 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
           const isExplicitDenied =
             error instanceof ContentSafetyApiError && (error.status === 401 || error.status === 403);
           const isUnconfiguredAndroid = isServerNotConfiguredError(error);
+          const stickyDenied = get().connection === 'denied';
           const unavailable =
             !isExplicitDenied &&
+            !stickyDenied &&
             (isUnconfiguredAndroid ||
               error instanceof TypeError ||
               error instanceof SyntaxError ||
               controller.signal.aborted ||
               (typeof error === 'object' && error !== null && (error as { name?: string }).name === 'AbortError') ||
               (error instanceof ContentSafetyApiError &&
-                (error.status >= 500 || error.status === 404 || error.status === 408)) ||
+                (error.status >= 500 || error.status === 408)) ||
               (error instanceof Error && /Invalid content safety status/i.test(error.message)));
-          if (!unavailable) rememberOfflineAuthorization(false);
-          const keepAndroidOpenOffline = isAndroidEmbeddedApp() && unavailable;
+          if (!unavailable) {
+            rememberOfflineAuthorization(false);
+          }
+          if (isExplicitDenied) {
+            rememberMusicAccess(403);
+            runMusicSafetyTeardown();
+            void runSafeModeTeardown({ skipBackendResync: true });
+          }
+          const keepOpenOffline =
+            unavailable &&
+            ((isAndroidEmbeddedApp() && !isOfflineAuthorizationExplicitlyDenied()) ||
+              (isIosStandalonePwa() && get().offlineAuthorized));
           // Fail closed when status endpoint is unreachable at startup or on refresh
-          (globalThis as any).__imagexSafeModeLocked = !keepAndroidOpenOffline;
-          setSafeModeCatalogLocked(!keepAndroidOpenOffline);
+          // (Android APK respects explicit prior denial; iOS Standalone PWA requires offlineAuthorized).
+          (globalThis as any).__imagexSafeModeLocked = !keepOpenOffline;
+          setSafeModeCatalogLocked(!keepOpenOffline);
           set({
-            enabled: !keepAndroidOpenOffline,
+            enabled: !keepOpenOffline,
             hydrated: false,
             connection: unavailable ? 'unavailable' : 'denied',
             ...(unavailable ? {} : { offlineAuthorized: false }),
             overrides: createEmptyOverrides(),
             learnedDomains: {},
           });
+          clearSafetyRetryTimer();
           const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
-          const shouldRetry = !isUnconfiguredAndroid && (!isAndroidEmbeddedApp() || isServerConfigured());
+          const shouldRetry =
+            !isExplicitDenied &&
+            !stickyDenied &&
+            !isUnconfiguredAndroid &&
+            (!isAndroidEmbeddedApp() || isServerConfigured());
           if (shouldRetry && isOnline && typeof window !== 'undefined' && typeof EventSource !== 'undefined') {
             const retryCount = ((globalThis as any).__imagexSafetyRetryCount || 0) + 1;
             (globalThis as any).__imagexSafetyRetryCount = retryCount;
             const delayMs = retryCount <= 1 ? 1500 : retryCount === 2 ? 5000 : retryCount === 3 ? 15000 : 30000;
-            const retryTimer = window.setTimeout(() => {
+            pendingSafetyRetryTimer = window.setTimeout(() => {
+              pendingSafetyRetryTimer = null;
               if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
               void get().hydrate(true);
             }, delayMs);
-            (retryTimer as any)?.unref?.();
+            (pendingSafetyRetryTimer as any)?.unref?.();
           }
         } finally {
           clearTimeout(timeout);

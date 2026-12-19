@@ -78,6 +78,7 @@ import { musicTransport } from '../../../services/musicTransportController';
 
 export interface MusicHubShellProps {
   onOpenMobileMenu?: () => void;
+  offlineShell?: boolean;
   legacyContent?: React.ReactNode;
   lanPairingRequired?: boolean;
   onLanPaired?: () => void;
@@ -111,6 +112,7 @@ function songToRecording(song: Song): MusicRecording {
 
 export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   onOpenMobileMenu,
+  offlineShell = false,
   legacyContent,
   lanPairingRequired = false,
   onLanPaired,
@@ -149,7 +151,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const dt = t.discovery;
   const lt = t.library;
 
-  const isOfflineShell = !onOpenMobileMenu;
+  const isOfflineShell = offlineShell || !onOpenMobileMenu;
   const shellRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const homeKeepAliveRef = useRef<HTMLDivElement | null>(null);

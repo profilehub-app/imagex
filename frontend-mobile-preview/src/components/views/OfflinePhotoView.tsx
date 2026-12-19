@@ -50,7 +50,9 @@ function PhotoCover({ album }: { album: OfflinePhotoAlbum }) {
 
 export function OfflinePhotoView({ initialId, onBack }: { initialId?: string | null; onBack?: () => void }) {
   const t = translations[useAppStore(s => s.settings.language)].localLibrary;
-  const locked = useContentSafetyStore(s => s.hydrated && s.enabled);
+  const locked = useContentSafetyStore(
+    s => s.connection === 'denied' || (s.enabled && !s.offlineAuthorized) || (s.hydrated && s.enabled),
+  );
   const [albums, setAlbums] = useState<OfflinePhotoAlbum[] | null>(null);
   const [error, setError] = useState(false);
   const [revision, setRevision] = useState(0);

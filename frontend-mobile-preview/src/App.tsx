@@ -67,10 +67,11 @@ import { MusicConnectHost } from './components/music/player/MusicConnectHost';
 import { MusicNowPlaying } from './components/music/player/MusicNowPlaying';
 import { MusicPopoutMiniPlayer } from './components/music/player/MusicPopoutMiniPlayer';
 import { MusicDriveMode } from './components/music/player/MusicDriveMode';
-import { SAFETY_HYDRATION_OFFLINE_GRACE_MS, resolveBootSurface, type SafetyConnection } from './services/offlineBootPolicy';
+import { isOfflineAuthorizationExplicitlyDenied, SAFETY_HYDRATION_OFFLINE_GRACE_MS, resolveBootSurface, type SafetyConnection } from './services/offlineBootPolicy';
 import { canReadOfflineMusic, musicAccessChanged } from './services/musicApi';
-import { ANDROID_SERVER_CHANGED_EVENT, isAndroidEmbeddedApp, isServerConfigured } from './services/apiBase';
+import { ANDROID_SERVER_CHANGED_EVENT, isAndroidEmbeddedApp, isIosStandalonePwa, isServerConfigured } from './services/apiBase';
 import { AndroidServerStatusBanner } from './components/layout/AndroidServerStatusBanner';
+import { IosSecureContextNotice } from './components/layout/IosSecureContextNotice';
 import { OfflineLocalShell } from './components/layout/OfflineLocalShell';
 import { OverlayNotificationsShell } from './components/layout/OverlayNotificationsShell';
 import { OverlaySyncHost } from './components/layout/OverlaySyncHost';
@@ -84,6 +85,7 @@ interface AppShellProps {
   safetyHydrated: boolean;
   safetyConnection: SafetyConnection;
   offlineAuthorized: boolean;
+  allowUnifiedOfflineShell: boolean;
   isOnline: boolean;
   safetyTimeoutElapsed: boolean;
   safetyHydrate: (force?: boolean) => Promise<void>;
@@ -151,16 +153,19 @@ const MainApp: React.FC = () => {
     return connectSafetyRealtime();
   }, [safetyHydrate, connectSafetyRealtime]);
 
-  // Embedded Android APK: confirm healthy boot for OTA rollback watchdog, request persistent storage,
-  // and re-hydrate/sync library immediately when user saves/clears server URL.
+  // Request persistent storage for embedded Android APK and iOS Standalone PWA.
+  // Android-only OTA watchdog & server URL listener stay strictly gated.
   useEffect(() => {
-    if (!isAndroidEmbeddedApp()) return;
+    const isAndroid = isAndroidEmbeddedApp();
+    if (isAndroid || isIosStandalonePwa()) {
+      void navigator.storage?.persist?.().catch(() => false);
+    }
+    if (!isAndroid) return;
     try {
       window.ImageXAndroidBridge?.markBootHealthy?.();
     } catch {
       // Ignore bridge error in simulation environments.
     }
-    void navigator.storage?.persist?.().catch(() => false);
     const handleServerChanged = () => {
       if (isServerConfigured()) {
         void useContentSafetyStore.getState().hydrate(true).then(() => {
@@ -177,10 +182,15 @@ const MainApp: React.FC = () => {
   const bootSurface = safetyHydrated
     ? 'app'
     : resolveBootSurface(safetyConnection, isOnline, safetyTimeoutElapsed);
-  const allowAndroidOfflineShell =
-    isAndroidEmbeddedApp() && bootSurface !== 'denied';
+  // Gate full offline shell strictly on bootSurface === 'offline' so online boots never flash unlocked UI while checking.
+  const allowUnifiedOfflineShell =
+    bootSurface === 'offline' &&
+    ((isAndroidEmbeddedApp() && !isOfflineAuthorizationExplicitlyDenied()) ||
+      (isIosStandalonePwa() && offlineAuthorized));
   const canMountAudioEngine =
-    safetyHydrated || allowAndroidOfflineShell || (bootSurface === 'offline' && offlineMusicAllowed);
+    safetyHydrated ||
+    allowUnifiedOfflineShell ||
+    (bootSurface === 'offline' && offlineAuthorized && offlineMusicAllowed);
 
   return (
     <>
@@ -190,6 +200,7 @@ const MainApp: React.FC = () => {
         safetyHydrated={safetyHydrated}
         safetyConnection={safetyConnection}
         offlineAuthorized={offlineAuthorized}
+        allowUnifiedOfflineShell={allowUnifiedOfflineShell}
         isOnline={isOnline}
         safetyTimeoutElapsed={safetyTimeoutElapsed}
         safetyHydrate={safetyHydrate}
@@ -202,6 +213,7 @@ const AppShell: React.FC<AppShellProps> = ({
   safetyHydrated,
   safetyConnection,
   offlineAuthorized,
+  allowUnifiedOfflineShell,
   isOnline,
   safetyTimeoutElapsed,
   safetyHydrate,
@@ -503,9 +515,14 @@ const AppShell: React.FC<AppShellProps> = ({
     };
   }, []);
 
-  // Apply Theme class to document element & sync browser chrome theme-color
+  // Apply Theme class + iOS standalone marker to document element & sync browser chrome theme-color
   useEffect(() => {
     const root = document.documentElement;
+    if (isIosStandalonePwa()) {
+      root.setAttribute('data-ios-standalone', 'true');
+    } else {
+      root.removeAttribute('data-ios-standalone');
+    }
     root.classList.remove('theme-dark-slate', 'theme-deep-oled', 'theme-clean-light', 'theme-cyber-studio', 'theme-hub-violet');
     root.classList.add(`theme-${settings.theme}`);
     const themeColorMeta = document.querySelector('meta[name="theme-color"]');
@@ -607,7 +624,7 @@ const AppShell: React.FC<AppShellProps> = ({
       case 'videos':
         return <VideosView />;
       case 'music-lab':
-        return <MusicLabView onOpenMobileMenu={() => setMobileMenuOpen(true)} />;
+        return <MusicLabView onOpenMobileMenu={() => setMobileMenuOpen(true)} offlineShell={!safetyHydrated} />;
       case 'shorts':
         return <ShortsView />;
       case 'trash':
@@ -649,7 +666,7 @@ const AppShell: React.FC<AppShellProps> = ({
 
   if (!safetyHydrated) {
     const surface = resolveBootSurface(safetyConnection, isOnline, safetyTimeoutElapsed);
-    if (!isAndroidEmbeddedApp() || surface === 'denied') {
+    if (!allowUnifiedOfflineShell) {
       if (surface === 'offline' || surface === 'checking-local' || surface === 'denied') {
         return <OfflineLocalShell state={surface} authorized={offlineAuthorized} retry={() => { void safetyHydrate(true); }} />;
       }
@@ -703,6 +720,9 @@ const AppShell: React.FC<AppShellProps> = ({
         {/* Android-ONLY dismissible notice when PC server is disconnected */}
         {isAndroidEmbeddedApp() && <AndroidServerStatusBanner />}
 
+        {/* iOS-ONLY dismissible notice when opened over non-secure HTTP (LAN IP) */}
+        {currentView !== 'shorts' && <IosSecureContextNotice />}
+
         {/* Active View Container with Unified Safe Viewport Scroll */}
         <main
           ref={setMainRef}
@@ -715,7 +735,7 @@ const AppShell: React.FC<AppShellProps> = ({
                   ? 'imagex-main-scroll profile-hub-scroll timeline-scroll-surface flex flex-col overflow-y-auto overflow-x-clip touch-scroll pb-0'
                   : currentView === 'profile-hub'
                     ? 'imagex-main-scroll profile-hub-scroll overflow-y-auto overflow-x-clip touch-scroll pb-0'
-                    : 'imagex-main-scroll overflow-y-auto touch-scroll pb-6'
+                    : 'imagex-main-scroll overflow-y-auto touch-scroll pb-[max(1.5rem,env(safe-area-inset-bottom,0px))]'
           }`}
         >
           {currentView !== 'profile-hub' && <ErrorBoundary>

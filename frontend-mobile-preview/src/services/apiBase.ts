@@ -9,6 +9,8 @@
  * `window.ImageXAndroidBridge` (with localStorage fallback for browser-based simulation tests).
  */
 
+import { isIosWebKit } from './musicAudioGraph';
+
 export interface ImageXAndroidBridgeInterface {
   isAndroidApp: () => boolean;
   getServerUrl: () => string;
@@ -96,6 +98,22 @@ export function isAndroidEmbeddedApp(): boolean {
     // Ignore bridge invocation errors and check fallback flag.
   }
   return Boolean(window.__IMAGEX_ANDROID_APP__);
+}
+
+export function isStandalonePwa(): boolean {
+  if (typeof window === 'undefined') return false;
+  const nav = window.navigator as Navigator & { standalone?: boolean };
+  return Boolean(nav.standalone || window.matchMedia?.('(display-mode: standalone)')?.matches);
+}
+
+export function isIosStandalonePwa(): boolean {
+  if (typeof window === 'undefined') return false;
+  return !isAndroidEmbeddedApp() && isIosWebKit() && isStandalonePwa();
+}
+
+export function isIosInsecureHttp(): boolean {
+  if (typeof window === 'undefined') return false;
+  return !isAndroidEmbeddedApp() && isIosWebKit() && !window.isSecureContext;
 }
 
 export function normalizeServerUrl(raw: string): string {

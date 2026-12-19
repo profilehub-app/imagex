@@ -136,7 +136,23 @@ export function usePullToRefresh({
       applyVisual(value, refreshing, armed);
     });
 
+    const host = boundaryRef?.current ?? getScrollRef.current();
+    if (!host) return;
+
+    let moveAttached = false;
+    const detachMove = () => {
+      if (!moveAttached) return;
+      moveAttached = false;
+      host.removeEventListener('touchmove', onTouchMove);
+    };
+    const attachMove = () => {
+      if (moveAttached) return;
+      moveAttached = true;
+      host.addEventListener('touchmove', onTouchMove, { passive: false });
+    };
+
     const resetVisual = () => {
+      detachMove();
       tracking = false;
       activeTouchId = null;
       axisRejected = false;
@@ -146,13 +162,6 @@ export function usePullToRefresh({
         spring.animateTo(0, { config: SPRING_PRESETS.pull });
       }
     };
-
-    const getEventTargetHost = (): HTMLElement | null => {
-      return boundaryRef?.current ?? getScrollRef.current();
-    };
-
-    const host = getEventTargetHost();
-    if (!host) return;
 
     const onTouchStart = (e: TouchEvent) => {
       if (refreshing) return;
@@ -176,6 +185,8 @@ export function usePullToRefresh({
       axisRejected = false;
       currentRawPull = 0;
       armed = false;
+      // Dynamically attach non-passive touchmove ONLY when touch starts at scrollTop <= 1.
+      attachMove();
       // Mid-flight interruption: freeze spring immediately if user catches it.
       if (spring.isAnimating()) {
         spring.stop();
@@ -202,9 +213,14 @@ export function usePullToRefresh({
 
       if (!tracking) {
         if (axisRejected) return;
+        // Cancel native iOS rubber-banding early on initial downward pull at top before 8px commit deadzone.
+        if (dy > 2 && Math.abs(dx) <= dy && e.cancelable) {
+          e.preventDefault();
+        }
         if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
         if (dy <= 0 || Math.abs(dx) * 1.15 >= dy) {
           axisRejected = true;
+          detachMove();
           return;
         }
         tracking = true;
@@ -215,6 +231,10 @@ export function usePullToRefresh({
         armed = false;
         spring.set(0);
         return;
+      }
+
+      if (e.cancelable) {
+        e.preventDefault();
       }
 
       const damped = rubberBand(dy, maxPullPx, 0.58);
@@ -234,6 +254,7 @@ export function usePullToRefresh({
     };
 
     const onTouchEnd = () => {
+      detachMove();
       if (activeTouchId === null) return;
       const shouldRefresh = tracking && armed && !refreshing && currentRawPull >= thresholdPx;
       activeTouchId = null;
@@ -307,7 +328,6 @@ export function usePullToRefresh({
     };
 
     host.addEventListener('touchstart', onTouchStart, { passive: true });
-    host.addEventListener('touchmove', onTouchMove, { passive: true });
     host.addEventListener('touchend', onTouchEndGuarded, { passive: true });
     host.addEventListener('touchcancel', onTouchCancel, { passive: true });
 
@@ -319,8 +339,8 @@ export function usePullToRefresh({
       if (safetyTimer !== null) window.clearTimeout(safetyTimer);
       spring.stop();
       applyVisual(0, false, false);
+      detachMove();
       host.removeEventListener('touchstart', onTouchStart);
-      host.removeEventListener('touchmove', onTouchMove);
       host.removeEventListener('touchend', onTouchEndGuarded);
       host.removeEventListener('touchcancel', onTouchCancel);
     };

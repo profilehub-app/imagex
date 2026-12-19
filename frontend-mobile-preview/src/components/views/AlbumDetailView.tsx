@@ -49,6 +49,7 @@ import {
   loadOfflinePhotoAlbumAsAlbum,
 } from '../../services/photoOfflineDb';
 import { isAndroidEmbeddedApp, isServerConfigured } from '../../services/apiBase';
+import { useContentSafetyStore } from '../../store/useContentSafetyStore';
 import type { Album as DetailAlbum } from '../../types';
 import { ContentSafetyBadge, ContentSafetyMenuItem } from '../common/ContentSafetyMenuItem';
 import { CHROMATIC_PALETTE_COLORS, matchesPaletteFuzzy, colorPaletteCache } from '../../services/colorExtractor';
@@ -1580,8 +1581,10 @@ export const AlbumDetailView: React.FC = () => {
   const [offlineFallbackAlbum, setOfflineFallbackAlbum] = useState<DetailAlbum | null>(null);
   const [offlineAlbumIds, setOfflineAlbumIds] = useState<Set<string>>(() => new Set());
 
+  const safetyHydrated = useContentSafetyStore(s => s.hydrated);
+  const canSyncRemote = safetyHydrated && !(isAndroidEmbeddedApp() && !isServerConfigured());
   const serverAlbum = activeAlbumId ? albums.find(a => a.id === activeAlbumId) : albums[0];
-  const album = serverAlbum || offlineFallbackAlbum || albums[0];
+  const album = serverAlbum || offlineFallbackAlbum || (!activeAlbumId ? albums[0] : undefined);
   const isCurrentAlbumSavedOffline = Boolean(album?.id && offlineAlbumIds.has(album.id));
 
   // Track offline-saved status reactively.
@@ -1636,7 +1639,7 @@ export const AlbumDetailView: React.FC = () => {
   }, [activeAlbumId, serverAlbum?.id, serverAlbum?.images?.length]);
 
   useEffect(() => {
-    if (isAndroidEmbeddedApp() && !isServerConfigured()) return;
+    if (!canSyncRemote) return;
     if (serverAlbum && serverAlbum.id && (!serverAlbum.images || serverAlbum.images.length === 0 || serverAlbum.images.length < (serverAlbum.imageCount || 0))) {
       backendApi.fetchAlbumDetails(serverAlbum.id).then(fresh => {
         if (fresh && fresh.images && fresh.images.length > 0) {
@@ -1646,7 +1649,7 @@ export const AlbumDetailView: React.FC = () => {
         }
       }).catch(() => {});
     }
-  }, [serverAlbum?.id, serverAlbum?.images?.length, serverAlbum?.imageCount]);
+  }, [canSyncRemote, serverAlbum?.id, serverAlbum?.images?.length, serverAlbum?.imageCount]);
 
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [editedTitle, setEditedTitle] = useState(album?.title || '');
@@ -1669,10 +1672,9 @@ export const AlbumDetailView: React.FC = () => {
 
   // Pré-aquecimento preemptivo em background das miniaturas ao abrir o álbum
   useEffect(() => {
-    if (album?.id) {
-      fetch(`/api/albums/${album.id}/prewarm`, { method: 'POST' }).catch(() => {});
-    }
-  }, [album?.id]);
+    if (!canSyncRemote || !album?.id || album.id === offlineFallbackAlbum?.id) return;
+    fetch(`/api/albums/${album.id}/prewarm`, { method: 'POST' }).catch(() => {});
+  }, [canSyncRemote, album?.id, offlineFallbackAlbum?.id]);
   const [folderModalState, setFolderModalState] = useState<{
     isOpen: boolean;
     mode: 'single' | 'batch';
@@ -2254,10 +2256,10 @@ export const AlbumDetailView: React.FC = () => {
         </div>
       </div>
 
-      {album && (isCurrentAlbumSavedOffline || (!album.isTransient && album.images.length > 0 && getAlbumMediaSummary(album).photoCount === album.images.length)) && (
+      {album && (isCurrentAlbumSavedOffline || (!album.isTransient && canSyncRemote && album.images.length > 0 && getAlbumMediaSummary(album).photoCount === album.images.length)) && (
         <div className="flex flex-wrap items-center gap-2.5">
           {isCurrentAlbumSavedOffline && <OfflineSavedBadge variant="pill" />}
-          {!album.isTransient && (!isAndroidEmbeddedApp() || isServerConfigured()) && album.images.length > 0 && getAlbumMediaSummary(album).photoCount === album.images.length && (
+          {!isCurrentAlbumSavedOffline && !album.isTransient && canSyncRemote && album.images.length > 0 && getAlbumMediaSummary(album).photoCount === album.images.length && (
             <OfflinePhotoSave key={album.id} albumId={album.id} />
           )}
         </div>

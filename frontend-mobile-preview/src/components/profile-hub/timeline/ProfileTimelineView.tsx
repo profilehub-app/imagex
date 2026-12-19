@@ -44,6 +44,7 @@ import { smoothScrollToTop } from '../../../utils/smoothScrollToTop';
 import { computeMobileChromeCollapsed, deriveActiveTimelineSources } from './timelineOptIn';
 import { AppDialog } from '../../common/AppDialog';
 import { PullToRefreshPill, usePullToRefresh } from '../../common/usePullToRefresh';
+import { getEdgeBackGuardPx } from '../../../services/motionGestures';
 import { PinterestSessionBanner } from '../../common/PinterestSessionBanner';
 import { SafeModeToggleButton } from '../../common/SafeModeToggleButton';
 import { fetchPlaylistVideos } from '../../../services/profileHubApi';
@@ -2540,6 +2541,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
         durationMs,
         destinations,
         currentIndex: currentIdx >= 0 ? currentIdx : 0,
+        edgeGuardPx: getEdgeBackGuardPx(),
       });
       if (gesture.kind === 'edge_back') {
         if (watchSession) closeWatch();

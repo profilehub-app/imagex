@@ -125,6 +125,11 @@ const rawTranslations: Record<Language, any> = {
       videoOfflineQuotaError: "Espaço insuficiente no dispositivo para salvar este vídeo.",
       albumOfflineBadgeTitle: "Álbum salvo localmente no dispositivo (disponível offline)"
     },
+    iosPwa: {
+      insecureTitle: "Modo offline indisponível neste endereço HTTP",
+      insecureDesc: "No iPhone, o Safari desativa Service Worker e salvamento offline em HTTP local. Abra e instale pelo link HTTPS (Tailscale *.ts.net ou Cloudflare Tunnel).",
+      dismiss: "Fechar aviso"
+    },
     support: {
       buttonLabel: "Comunidade & Apoio",
       dialogTitle: "Comunidade & Apoio",
@@ -2024,6 +2029,11 @@ const rawTranslations: Record<Language, any> = {
       videoSaveOfflineError: "Could not save video offline.",
       videoOfflineQuotaError: "Not enough device storage to save this video.",
       albumOfflineBadgeTitle: "Album saved locally on this device (available offline)"
+    },
+    iosPwa: {
+      insecureTitle: "Offline mode is unavailable on this HTTP address",
+      insecureDesc: "On iPhone, Safari disables Service Workers and offline storage over local HTTP. Open and install via your HTTPS link (Tailscale *.ts.net or Cloudflare Tunnel).",
+      dismiss: "Dismiss notice"
     },
     support: {
       buttonLabel: "Community & Support",

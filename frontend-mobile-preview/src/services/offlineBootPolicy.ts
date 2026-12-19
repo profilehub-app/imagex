@@ -8,6 +8,10 @@ export function readOfflineAuthorization(): boolean {
   try { return localStorage.getItem(accessKey) === 'allowed'; } catch { return false; }
 }
 
+export function isOfflineAuthorizationExplicitlyDenied(): boolean {
+  try { return localStorage.getItem(accessKey) === 'denied'; } catch { return false; }
+}
+
 export function rememberOfflineAuthorization(allowed: boolean): void {
   try { localStorage.setItem(accessKey, allowed ? 'allowed' : 'denied'); } catch { /* Storage unavailable. */ }
 }

@@ -30,6 +30,9 @@ export default defineConfig({
       '@sentry/browser': fileURLToPath(new URL('./src/services/sentryUnavailable.ts', import.meta.url)),
     },
   },
+  worker: {
+    format: 'es',
+  },
   build: {
     target: 'esnext',
     // Terser keeps the mobile payload small without esbuild's large-output

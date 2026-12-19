@@ -78,7 +78,7 @@ export const LightboxModal: React.FC = () => {
   const canvasAreaRef = useRef<HTMLDivElement>(null);
   const mediaZoomTargetRef = useRef<HTMLDivElement>(null);
   const lightboxPinch = usePinchZoom({
-    enabled: Boolean(lightboxImage) && !isVideoMedia(lightboxImage || ({} as any)),
+    enabled: Boolean(lightboxImage && lightboxAlbum) && !isVideoMedia(lightboxImage || ({} as any)),
     containerRef: canvasAreaRef,
     targetRef: mediaZoomTargetRef,
     resetKey: lightboxImage?.id ?? null,

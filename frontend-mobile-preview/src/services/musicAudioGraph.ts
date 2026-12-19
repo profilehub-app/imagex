@@ -96,13 +96,22 @@ export function needsWebAudioDsp(
 }
 
 export function isIosWebKit(userAgent?: string): boolean {
-  const ua =
-    userAgent !== undefined
-      ? userAgent
-      : typeof navigator !== 'undefined'
-        ? navigator.userAgent || ''
-        : '';
-  return /iPad|iPhone|iPod/i.test(ua) || (/Macintosh/i.test(ua) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1);
+  const hasOverride = userAgent !== undefined;
+  const ua = hasOverride
+    ? userAgent
+    : typeof navigator !== 'undefined'
+      ? navigator.userAgent || ''
+      : '';
+  if (/Android/i.test(ua)) return false;
+  if (/iPad|iPhone|iPod/i.test(ua)) return true;
+  // iPadOS 13+ reports Macintosh in UA; only inspect host touchPoints/platform when no UA override is passed,
+  // and exclude Chrome/Edge on touchscreen macOS desktops.
+  if (!hasOverride && /Macintosh/i.test(ua) && typeof navigator !== 'undefined') {
+    const isTouchMac = navigator.maxTouchPoints > 1 && navigator.platform === 'MacIntel';
+    const isSafariLike = /Safari/i.test(ua) && !/Chrome|Chromium|Edg\//i.test(ua);
+    return isTouchMac && isSafariLike;
+  }
+  return false;
 }
 
 export class MusicAudioGraph {

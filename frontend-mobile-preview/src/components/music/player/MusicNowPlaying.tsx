@@ -1113,7 +1113,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
         {!isRemote && (
           <div
             className="sm:hidden border-t border-[var(--tl-border,rgba(148,163,184,0.14))] bg-[var(--tl-surface-elevated,#151e30)] grid grid-cols-3 shrink-0"
-            style={{ paddingBottom: 'max(6px, calc(env(safe-area-inset-bottom, 0px) - 10px))' }}
+            style={{ paddingBottom: 'max(6px, env(safe-area-inset-bottom, 0px))' }}
           >
             {(
               [

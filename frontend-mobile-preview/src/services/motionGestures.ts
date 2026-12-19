@@ -9,6 +9,8 @@
  * - Zero React re-renders during drag; respects `disableAllAnimations` & `prefers-reduced-motion`
  */
 
+import { isIosWebKit } from './musicAudioGraph';
+
 export type GestureAxis = 'x' | 'y';
 
 export interface SpringConfig {
@@ -28,6 +30,11 @@ export const SPRING_PRESETS = {
 } as const satisfies Record<string, SpringConfig>;
 
 export const EDGE_BACK_GUARD_PX = 24;
+export const IOS_EDGE_BACK_GUARD_PX = 28;
+
+export function getEdgeBackGuardPx(): number {
+  return isIosWebKit() ? IOS_EDGE_BACK_GUARD_PX : EDGE_BACK_GUARD_PX;
+}
 export const MAX_VELOCITY_PX_PER_MS = 4.0;
 const MAX_FRAME_DT_MS = 32;
 const FIXED_SUBSTEP_MS = 4;
@@ -306,7 +313,7 @@ export class SpringController {
   }
 }
 
-export function isEdgeBackZone(clientX: number, guardPx = EDGE_BACK_GUARD_PX, viewportWidth?: number): boolean {
+export function isEdgeBackZone(clientX: number, guardPx = getEdgeBackGuardPx(), viewportWidth?: number): boolean {
   if (clientX < guardPx) return true;
   const width =
     typeof viewportWidth === 'number' && Number.isFinite(viewportWidth)

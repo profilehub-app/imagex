@@ -126,9 +126,10 @@ async function fetchReleaseCoverBlob(
 
 export interface MusicLabViewProps {
   onOpenMobileMenu?: () => void;
+  offlineShell?: boolean;
 }
 
-export const MusicLabView: React.FC<MusicLabViewProps> = ({ onOpenMobileMenu }) => {
+export const MusicLabView: React.FC<MusicLabViewProps> = ({ onOpenMobileMenu, offlineShell = false }) => {
   const language = useAppStore((s) => s.settings.language || 'pt-BR');
   const t = translations[language]?.musicLab || translations['pt-BR']?.musicLab || {};
 
@@ -866,6 +867,7 @@ export const MusicLabView: React.FC<MusicLabViewProps> = ({ onOpenMobileMenu }) 
   return (
     <MusicHubShell
       onOpenMobileMenu={onOpenMobileMenu}
+      offlineShell={offlineShell}
       legacyContent={legacyLabContent}
       lanPairingRequired={lanPairRequired}
       onLanPaired={async () => {

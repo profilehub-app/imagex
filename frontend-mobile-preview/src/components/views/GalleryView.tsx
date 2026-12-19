@@ -168,12 +168,15 @@ export const GalleryView: React.FC = () => {
   const tGlobalSlider: any = translations[settings.language].globalSlider || {};
   const uploadPhotoAlbum = useAppStore(state => state.uploadPhotoAlbum);
 
-  // Sync albums and folders on mount (skip server calls when Android has no server configured).
+  const safetyHydrated = useContentSafetyStore(s => s.hydrated);
+  const canSyncRemote = safetyHydrated && !(isAndroidEmbeddedApp() && !isServerConfigured());
+
+  // Sync albums and folders on mount (skip server calls when offline or Android has no server configured).
   useEffect(() => {
-    if (isAndroidEmbeddedApp() && !isServerConfigured()) return;
+    if (!canSyncRemote) return;
     syncAlbums(false);
     syncAlbumFolders();
-  }, [syncAlbums, syncAlbumFolders]);
+  }, [canSyncRemote, syncAlbums, syncAlbumFolders]);
 
   // Track offline-saved album IDs and hydrate offline album cards for seamless offline browsing.
   useEffect(() => {
@@ -229,14 +232,14 @@ export const GalleryView: React.FC = () => {
   // Detect duplicate albums
   const duplicateAlbumMap = useMemo(() => {
     const counts = new Map<string, number>();
-    albums.forEach(a => {
+    displayAlbums.forEach(a => {
       const key = getCanonicalMediaFingerprint(a.title, a.sourceUrl);
       if (key) {
         counts.set(key, (counts.get(key) || 0) + 1);
       }
     });
     return counts;
-  }, [albums]);
+  }, [displayAlbums]);
 
   // Manual Photo Album Upload States
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
@@ -270,7 +273,7 @@ export const GalleryView: React.FC = () => {
     let remote = 0;
     let favorites = 0;
     let totalImages = 0;
-    for (const a of albums) {
+    for (const a of displayAlbums) {
       totalImages += a.imageCount || 0;
       if (a.isFavorite) favorites++;
       if (matchesAlbumMediaFilter(a, 'photo')) photo++;
@@ -280,7 +283,7 @@ export const GalleryView: React.FC = () => {
       else remote++;
     }
     return { photo, video, gif, local, remote, favorites, totalImages };
-  }, [albums]);
+  }, [displayAlbums]);
 
   // Ultra-fast memoized filter & sort
   const filtered = useMemo(() => {
@@ -470,11 +473,11 @@ export const GalleryView: React.FC = () => {
 
   const galleryPtrRef = React.useRef<HTMLDivElement>(null);
   const galleryPtr = usePullToRefresh({
-    enabled: !showOfflinePhotos && !(isAndroidEmbeddedApp() && !isServerConfigured()),
+    enabled: !showOfflinePhotos && canSyncRemote,
     boundaryRef: galleryPtrRef,
     getScrollContainer: () => galleryPtrRef.current?.closest('main') as HTMLElement | null,
     onRefresh: async () => {
-      if (isAndroidEmbeddedApp() && !isServerConfigured()) return;
+      if (!canSyncRemote) return;
       await Promise.allSettled([syncAlbums(false), syncAlbumFolders()]);
     },
     labels: galleryPtrLabels,
@@ -483,14 +486,14 @@ export const GalleryView: React.FC = () => {
   if (showOfflinePhotos) return <OfflinePhotoView onBack={() => setShowOfflinePhotos(false)} />;
 
   const subtitleText =
-    filtered.length === albums.length
-      ? `${albums.length} ${isEn ? 'albums' : 'álbuns'} • ${mediaCounts.totalImages.toLocaleString()} ${isEn ? 'originals on disk' : 'originais no disco'}`
-      : `${filtered.length} / ${albums.length} ${isEn ? 'albums' : 'álbuns'} • ${filtered.reduce((acc, a) => acc + (a.imageCount || 0), 0).toLocaleString()} ${isEn ? 'items' : 'itens'}`;
+    filtered.length === displayAlbums.length
+      ? `${displayAlbums.length} ${isEn ? 'albums' : 'álbuns'} • ${mediaCounts.totalImages.toLocaleString()} ${isEn ? 'originals on disk' : 'originais no disco'}`
+      : `${filtered.length} / ${displayAlbums.length} ${isEn ? 'albums' : 'álbuns'} • ${filtered.reduce((acc, a) => acc + (a.imageCount || 0), 0).toLocaleString()} ${isEn ? 'items' : 'itens'}`;
 
   const mobileSubtitleText =
-    filtered.length === albums.length
-      ? `${albums.length} ${isEn ? 'albums' : 'álbuns'} • ${mediaCounts.totalImages.toLocaleString()} ${isEn ? 'originals' : 'originais'}`
-      : `${filtered.length}/${albums.length} ${isEn ? 'albums' : 'álbuns'}`;
+    filtered.length === displayAlbums.length
+      ? `${displayAlbums.length} ${isEn ? 'albums' : 'álbuns'} • ${mediaCounts.totalImages.toLocaleString()} ${isEn ? 'originals' : 'originais'}`
+      : `${filtered.length}/${displayAlbums.length} ${isEn ? 'albums' : 'álbuns'}`;
 
   return (
     <div
@@ -798,7 +801,7 @@ export const GalleryView: React.FC = () => {
         {/* 4. Pinned Folders Bar + Category Mega-Menu (Desktop Popover / Mobile Bottom Sheet) */}
         <GalleryFolderMegaMenu
           albumFolders={albumFolders}
-          totalAlbumsCount={albums.length}
+          totalAlbumsCount={displayAlbums.length}
           favoritesCount={mediaCounts.favorites}
           activeAlbumFolder={activeAlbumFolder}
           favoritesOnly={favoritesOnly}
@@ -957,7 +960,7 @@ export const GalleryView: React.FC = () => {
                   }`}
                 >
                   <Layers size={13} />
-                  <span>{t.mediaAll || (isEn ? 'All' : 'Todos')} ({albums.length})</span>
+                  <span>{t.mediaAll || (isEn ? 'All' : 'Todos')} ({displayAlbums.length})</span>
                 </button>
                 <button
                   type="button"
@@ -1114,7 +1117,7 @@ export const GalleryView: React.FC = () => {
           {/* Row 2: Media Type Pills (Full Fit 4-Column Grid) */}
           <div data-stitch-well="true" className={`grid grid-cols-4 gap-1 p-1 rounded-[12px] ${inputSurfaceCls}`}>
             {[
-              { id: 'all', label: `${isEn ? 'All' : 'Todos'} (${albums.length})` },
+              { id: 'all', label: `${isEn ? 'All' : 'Todos'} (${displayAlbums.length})` },
               { id: 'photo', label: `${isEn ? 'Photos' : 'Fotos'} (${mediaCounts.photo})` },
               { id: 'video', label: `${isEn ? 'Videos' : 'Vídeos'} (${mediaCounts.video})` },
               { id: 'gif', label: `GIFs (${mediaCounts.gif})` },
@@ -1321,7 +1324,11 @@ export const GalleryView: React.FC = () => {
                     </td>
                     <td className="p-3 text-stitch-on-surface-variant truncate max-w-[130px]">{album.sourceDomain}</td>
                     <td className="p-3 font-stitch-mono text-stitch-mono-xs text-stitch-on-surface-variant">
-                      {new Date(album.createdAt).toLocaleDateString()}
+                      {(() => {
+                        if (!album.createdAt) return '—';
+                        const d = new Date(album.createdAt);
+                        return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString(settings.language || 'pt-BR');
+                      })()}
                     </td>
                     <td className="p-3 text-right" onClick={e => e.stopPropagation()}>
                       <div className="flex items-center justify-end gap-1">

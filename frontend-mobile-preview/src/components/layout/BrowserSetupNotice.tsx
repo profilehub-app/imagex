@@ -1,35 +1,92 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { useContentSafetyStore } from '../../store/useContentSafetyStore';
+import { isAndroidEmbeddedApp, isServerConfigured } from '../../services/apiBase';
 
 type Phase = 'starting' | 'preparing' | 'ready' | 'failed' | 'unmanaged';
 
 export function BrowserSetupNotice() {
   const english = useAppStore(s => s.settings.language === 'en-US');
+  const safetyHydrated = useContentSafetyStore(s => s.hydrated);
   const [phase, setPhase] = useState<Phase>('unmanaged');
   const [retrying, setRetrying] = useState(false);
   const onDesktop = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
 
   useEffect(() => {
-    const controller = new AbortController();
+    if (!safetyHydrated || (isAndroidEmbeddedApp() && !isServerConfigured())) {
+      setPhase('unmanaged');
+      return;
+    }
+    let disposed = false;
     let timer: number | undefined;
+    let requestController: AbortController | null = null;
+    const cancelPending = () => {
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        timer = undefined;
+      }
+      if (requestController) {
+        requestController.abort();
+        requestController = null;
+      }
+    };
+    const schedule = (delayMs: number) => {
+      if (disposed) return;
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        void refresh();
+      }, delayMs);
+    };
     async function refresh() {
+      cancelPending();
+      if (disposed) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const controller = new AbortController();
+      requestController = controller;
+      const timeoutId = window.setTimeout(() => controller.abort(), 5000);
       try {
         const response = await fetch('/api/browser-runtime', { signal: controller.signal });
-        if (!response.ok) return;
+        if (controller !== requestController || disposed) return;
+        if (!response.ok) {
+          if (response.status >= 500 || response.status === 408) {
+            schedule(5000);
+          }
+          return;
+        }
         const data = await response.json() as { phase: Phase };
-        if (controller.signal.aborted) return;
+        if (controller !== requestController || disposed) return;
         setPhase(data.phase);
         if (data.phase !== 'ready' && data.phase !== 'unmanaged') {
-          timer = window.setTimeout(refresh, data.phase === 'failed' ? 5000 : 2000);
+          schedule(data.phase === 'failed' ? 5000 : 2000);
         }
       } catch {
-        if (!controller.signal.aborted) timer = window.setTimeout(refresh, 5000);
+        if (controller !== requestController || disposed) return;
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          schedule(5000);
+        }
+      } finally {
+        window.clearTimeout(timeoutId);
+        if (requestController === controller) requestController = null;
       }
     }
+    const handleOnline = () => {
+      void refresh();
+    };
+    const handleOffline = () => {
+      cancelPending();
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
     void refresh();
-    return () => { controller.abort(); window.clearTimeout(timer); };
-  }, []);
+    return () => {
+      disposed = true;
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      cancelPending();
+    };
+  }, [safetyHydrated]);
 
   async function retry() {
     setRetrying(true);

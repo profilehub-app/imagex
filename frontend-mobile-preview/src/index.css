@@ -288,16 +288,23 @@ html, body, #root {
    `100dvh` and `100%` stop ~59px short of the bottom edge (subtracting safe-area-inset-top),
    leaving a white strip below the bottom nav. `100vh` / `100lvh` fills the full physical screen. */
 @media (display-mode: standalone) {
-  html, body, #root {
-    min-height: 100vh;
-    min-height: 100lvh;
-    height: 100vh;
-    height: 100lvh;
+  html, body {
+    overscroll-behavior: none;
   }
-  #root > div {
-    height: 100vh !important;
-    height: 100lvh !important;
-  }
+}
+
+html[data-ios-standalone="true"],
+html[data-ios-standalone="true"] body,
+html[data-ios-standalone="true"] #root {
+  overscroll-behavior: none;
+  min-height: 100vh;
+  min-height: 100lvh;
+  height: 100vh;
+  height: 100lvh;
+}
+html[data-ios-standalone="true"] #root > div {
+  height: 100vh !important;
+  height: 100lvh !important;
 }
 
 /* Prevent iOS Safari Auto-Zoom on Input Focus */

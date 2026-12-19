@@ -2119,6 +2119,11 @@ export const useAppStore = create<AppState>((set, get) => {
       };
 
       if (viewId === 'album-detail' && albumId) {
+        const offlineLocked = !useContentSafetyStore.getState().hydrated;
+        if (offlineLocked || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+          commitNavigation();
+          return;
+        }
         return backendApi.fetchAlbumDetails(albumId).then(fresh => {
           if (fresh && fresh.images && fresh.images.length > 0) {
             set(state => ({
