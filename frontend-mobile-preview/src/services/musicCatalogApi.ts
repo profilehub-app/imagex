@@ -8,6 +8,7 @@
  * - FastAPI error decoding (401 LAN pairing, 403 Safe Mode, 410 cursor expired, 429 Retry-After)
  */
 
+import { resolveApiUrl } from './apiBase';
 import type {
   AlbumDetail,
   AlbumRow,
@@ -540,7 +541,7 @@ async function renewBinding(occurrence: CatalogOccurrence, signal: AbortSignal) 
 }
 
 function boundStreamPath(key: string) {
-  return `/api/music/media/catalog/${encodeURIComponent(key)}?device=${encodeURIComponent(getOrCreateMusicDeviceId())}`;
+  return resolveApiUrl(`/api/music/media/catalog/${encodeURIComponent(key)}?device=${encodeURIComponent(getOrCreateMusicDeviceId())}`);
 }
 
 export function readyStreamUrl(occurrence: CatalogOccurrence): string | null {
@@ -551,7 +552,7 @@ export function readyStreamUrl(occurrence: CatalogOccurrence): string | null {
 
 /** Prime WebKit's initial range negotiation without loading a second audio element. */
 export async function warmVerifiedStream(url: string, signal: AbortSignal) {
-  if (signal.aborted || isMusicCatalogCacheSafeModeLocked() || !url.startsWith('/api/music/media/catalog/')) return;
+  if (signal.aborted || isMusicCatalogCacheSafeModeLocked() || !url.includes('/api/music/media/catalog/')) return;
   const res = await fetch(url, { signal, headers: { Range: 'bytes=0-1' }, cache: 'no-store', redirect: 'error' });
   if (res.status === 206 && res.headers.get('content-length') === '2') await res.arrayBuffer();
   else await res.body?.cancel();

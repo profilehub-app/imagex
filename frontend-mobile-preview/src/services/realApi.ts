@@ -1,5 +1,6 @@
 import { version as appVersion } from '../../package.json';
 import { getCommunityConfig } from './communityConfig';
+import { resolveApiUrl } from './apiBase';
 
 export interface UpdateCheckResponse {
   update_available: boolean;
@@ -15,6 +16,9 @@ export interface UpdateCheckResponse {
   repository: string;
   checked_at: number;
   error?: string | null;
+  android_update_mode?: 'zip' | 'apk';
+  android_download_url?: string;
+  android_update_source?: 'github_zip' | 'github_apk' | 'pc_server';
 }
 
 export interface UpdateStatusResponse {
@@ -883,9 +887,9 @@ export class BackendApiClient {
               sourceUrl: v.source_url || v.sourceUrl || v.url,
               sourceId: v.source_id,
               url: v.url || v.source_url,
-              streamUrl: v.stream_url,
-              downloadUrl: v.download_url,
-              thumbnailUrl: v.thumbnail_url || `/api/videos/${v.id}/thumbnail`,
+              streamUrl: v.stream_url ? resolveApiUrl(v.stream_url) : v.stream_url,
+              downloadUrl: v.download_url ? resolveApiUrl(v.download_url) : v.download_url,
+              thumbnailUrl: resolveApiUrl(v.thumbnail_url || `/api/videos/${v.id}/thumbnail`),
               width: v.width || 0,
               height: v.height || 0,
               fps: v.fps || 0,
@@ -955,9 +959,9 @@ export class BackendApiClient {
               relPath: v.rel_path,
               storageLocation: v.storage_location || 'render_local',
               sourceOrigin: v.source_origin || 'pc',
-              streamUrl: v.stream_url,
-              downloadUrl: v.download_url,
-              thumbnailUrl: v.thumbnail_url || `/api/videos/${v.id}/thumbnail`
+              streamUrl: v.stream_url ? resolveApiUrl(v.stream_url) : v.stream_url,
+              downloadUrl: v.download_url ? resolveApiUrl(v.download_url) : v.download_url,
+              thumbnailUrl: resolveApiUrl(v.thumbnail_url || `/api/videos/${v.id}/thumbnail`)
             });
           } catch {
             resolve(null);
@@ -970,7 +974,7 @@ export class BackendApiClient {
       xhr.onerror = () => resolve(null);
       xhr.ontimeout = () => resolve(null);
 
-      xhr.open('POST', '/api/videos/upload');
+      xhr.open('POST', resolveApiUrl('/api/videos/upload'));
       xhr.send(formData);
     });
   }
@@ -1003,9 +1007,9 @@ export class BackendApiClient {
           relPath: v.rel_path,
           storageLocation: v.storage_location || 'render_local',
           sourceOrigin: v.source_origin || 'pc',
-          streamUrl: v.stream_url,
-          downloadUrl: v.download_url,
-          thumbnailUrl: v.thumbnail_url || `/api/videos/${v.id}/thumbnail`
+          streamUrl: v.stream_url ? resolveApiUrl(v.stream_url) : v.stream_url,
+          downloadUrl: v.download_url ? resolveApiUrl(v.download_url) : v.download_url,
+          thumbnailUrl: resolveApiUrl(v.thumbnail_url || `/api/videos/${v.id}/thumbnail`)
         }))
       };
     } catch (err: any) {
@@ -1048,9 +1052,9 @@ export class BackendApiClient {
         storageLocation: v.storage_location || (streamOnly ? 'stream_url' : 'render_local'),
         sourceOrigin: v.source_origin || 'web',
         cloudUrl: v.cloud_url,
-        streamUrl: v.stream_url,
-        downloadUrl: v.download_url,
-        thumbnailUrl: v.thumbnail_url || `/api/videos/${v.id}/thumbnail`
+        streamUrl: v.stream_url ? resolveApiUrl(v.stream_url) : v.stream_url,
+        downloadUrl: v.download_url ? resolveApiUrl(v.download_url) : v.download_url,
+        thumbnailUrl: resolveApiUrl(v.thumbnail_url || `/api/videos/${v.id}/thumbnail`)
       };
     } catch {
       return null;
@@ -1383,7 +1387,7 @@ export class BackendApiClient {
       // Imagens públicas genéricas externas (ex: placeholders unsplash) não precisam de proxy
       // Toda e qualquer imagem da web de qualquer site passa pelo proxy para evitar CORS, hotlink e garantir cache SSD
       const wParam = width ? `&w=${width}` : '';
-      return `/api/proxy-image?url=${encodeURIComponent(url)}&referer=${encodeURIComponent(raw.source_page || url)}${wParam}`;
+      return resolveApiUrl(`/api/proxy-image?url=${encodeURIComponent(url)}&referer=${encodeURIComponent(raw.source_page || url)}${wParam}`);
     };
 
     const getSafeVideoUrl = (url?: string) => {
@@ -1395,7 +1399,7 @@ export class BackendApiClient {
         defaultRef = '';
       }
       const ref = raw.source_page || (raw as any).url || defaultRef;
-      return `/api/proxy-video-stream?url=${encodeURIComponent(url)}&referer=${encodeURIComponent(ref)}`;
+      return resolveApiUrl(`/api/proxy-video-stream?url=${encodeURIComponent(url)}&referer=${encodeURIComponent(ref)}`);
     };
 
     let hasVideoTransport = false;
@@ -1949,7 +1953,7 @@ export class BackendApiClient {
       const getSafeUrl = (u?: string) => {
         if (!u) return '';
         if (u.startsWith('http') && !u.includes('unsplash.com')) {
-          return `/api/proxy-image?url=${encodeURIComponent(u)}&referer=${encodeURIComponent(referer)}`;
+          return resolveApiUrl(`/api/proxy-image?url=${encodeURIComponent(u)}&referer=${encodeURIComponent(referer)}`);
         }
         return u;
       };

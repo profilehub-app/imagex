@@ -1,4 +1,5 @@
 import type { SyntheticEvent } from 'react';
+import { resolveApiUrl } from './apiBase';
 
 export interface ImageProxyFallbackOptions {
   rawUrl?: string | null;
@@ -12,7 +13,7 @@ export function buildProxyImageUrl(rawUrl: string, referer?: string | null): str
   if (referer && /^https?:\/\//i.test(referer)) {
     params.set('referer', referer);
   }
-  return `/api/proxy-image?${params.toString()}`;
+  return resolveApiUrl(`/api/proxy-image?${params.toString()}`);
 }
 
 export function handleProxiedImageError(

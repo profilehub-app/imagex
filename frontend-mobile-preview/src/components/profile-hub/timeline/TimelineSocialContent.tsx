@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ChevronLeft, ChevronRight, ExternalLink, Repeat2 } from 'lucide-react';
 import type { TimelinePostRelation, TimelineSocialMetrics } from './timelineModel';
+import { resolveApiUrl } from '../../../services/apiBase';
 
 const arrowClass = 'flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--tl-accent)] disabled:opacity-35';
 const textClass = 'tl-post-copy';
@@ -30,7 +31,7 @@ export function TimelineSocialCarousel({ images, previews, sourceUrl, isEn, onOp
   const src = previews?.[index] || images[index];
   const direct = safeSourceLink(src);
   const proxy = direct && proxyingUrl === src
-    ? `/api/proxy-image?url=${encodeURIComponent(direct)}&referer=${encodeURIComponent(safeSourceLink(sourceUrl) || direct)}`
+    ? resolveApiUrl(`/api/proxy-image?url=${encodeURIComponent(direct)}&referer=${encodeURIComponent(safeSourceLink(sourceUrl) || direct)}`)
     : undefined;
   const previewUrl = proxy || direct || (/^\/(?!\/)/.test(src) ? src : undefined);
   const label = isEn ? `Photo ${index + 1} of ${images.length}` : `Foto ${index + 1} de ${images.length}`;

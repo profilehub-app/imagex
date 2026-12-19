@@ -1,4 +1,5 @@
 import { getDuplicateSourceKey } from '../../../utils/duplicateSource';
+import { resolveApiUrl } from '../../../services/apiBase';
 
 import {
   getDynamicSourceLabel,
@@ -505,13 +506,7 @@ export function buildTimelineStreamUrl(
   const effectiveReferer = referer || innerReferer || canonicalYt || (targetUrl.startsWith('http') ? targetUrl : undefined);
   const effectiveHeight = height || innerHeight;
 
-  let built = `/api/proxy-video-stream?url=${encodeURIComponent(targetUrl)}`;
-  if (effectiveReferer) {
-    built += `&referer=${encodeURIComponent(effectiveReferer)}`;
-  }
-  if (effectiveHeight && effectiveHeight > 0) {
-    built += `&height=${effectiveHeight}`;
-  }
+  let built = resolveApiUrl(`/api/proxy-video-stream?url=${encodeURIComponent(targetUrl)}${effectiveReferer ? `&referer=${encodeURIComponent(effectiveReferer)}` : ''}${effectiveHeight && effectiveHeight > 0 ? `&height=${effectiveHeight}` : ''}`);
   return built;
 }
 
@@ -2044,7 +2039,7 @@ export function mapBrowseItemToTimelinePost(
     : undefined;
   const resolvedVideoUrl = typeof item.videoUrl === 'string' && item.videoUrl.trim()
     ? item.videoUrl.trim()
-    : (type === 'video' && originalUrl ? `/api/proxy-video-stream?url=${encodeURIComponent(originalUrl)}` : undefined);
+    : (type === 'video' && originalUrl ? resolveApiUrl(`/api/proxy-video-stream?url=${encodeURIComponent(originalUrl)}`) : undefined);
   const releaseLinks = normalizeReleaseLinks(item.releaseLinks);
   const releaseSpecs = Array.isArray(item.releaseSpecs)
     ? item.releaseSpecs.filter((s): s is string => typeof s === 'string' && Boolean(s.trim()))

@@ -55,6 +55,8 @@ import { IconBadge } from '../common/IconBadge';
 import { SafeModeSettingsSection } from '../settings/SafeModeSettingsSection';
 import { NotificationsSettingsSection } from '../settings/NotificationsSettingsSection';
 import { TailscaleRemoteAccessCard } from '../settings/TailscaleRemoteAccessCard';
+import { AndroidServerSettingsCard } from '../settings/AndroidServerSettingsCard';
+import { isAndroidEmbeddedApp } from '../../services/apiBase';
 import {
   getOpenAnimationClass,
   getSwitchAnimationClass,
@@ -444,6 +446,9 @@ export const SettingsView: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Android-ONLY PC Server Configuration (never rendered on Desktop or Web/PWA) */}
+      {isAndroidEmbeddedApp() && <AndroidServerSettingsCard />}
 
       {/* Safe Mode & NSFW Content Lock */}
       <SafeModeSettingsSection />

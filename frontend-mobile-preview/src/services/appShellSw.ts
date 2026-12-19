@@ -20,7 +20,13 @@ export function getAppShellOfflineReadiness(): AppShellSwReadiness {
   return { isSecureContext, supported };
 }
 
+import { isAndroidEmbeddedApp } from './apiBase';
+
 export function registerAppShellServiceWorker(): void {
+  // Embedded Android APK serves assets directly from WebViewAssetLoader / OTA storage.
+  // Registering a Service Worker there can pin stale bundles across updates.
+  if (isAndroidEmbeddedApp()) return;
+
   const { supported } = getAppShellOfflineReadiness();
   if (!supported) return;
 

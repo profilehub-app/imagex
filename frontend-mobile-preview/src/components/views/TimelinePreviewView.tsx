@@ -3,6 +3,8 @@ import { ProfileTimelineView } from '../profile-hub/timeline/ProfileTimelineView
 import { TimelineMobileHeader } from '../profile-hub/timeline/TimelineMobileHeader';
 import { TimelineLocalImport } from '../profile-hub/timeline/TimelineLocalImport';
 import { useProfileTimelineStore } from '../../store/useProfileTimelineStore';
+import { AndroidOfflineStateCard } from '../common/AndroidOfflineStateCard';
+import { isAndroidEmbeddedApp, isServerConfigured } from '../../services/apiBase';
 
 function isMobileTimeline(): boolean {
   if (typeof window === 'undefined') return false;
@@ -64,6 +66,30 @@ export const TimelinePreviewView: React.FC<{active?: boolean; onOpenMobileMenu?:
       return next;
     });
   };
+
+  if (isAndroidEmbeddedApp() && !isServerConfigured()) {
+    return (
+      <div ref={surfaceRef} className={`flex-1 tl-themed bg-[var(--tl-bg)] text-[var(--tl-text-primary)] flex flex-col ${isMobileDevice ? 'w-full antialiased' : 'lg:h-full lg:min-h-0 lg:overflow-hidden'}`}>
+        {isMobileDevice && (
+          <TimelineMobileHeader
+            onOpenMobileMenu={onOpenMobileMenu}
+            sourcesCount={integratedSourcesCount}
+            searchOpen={mobileSearchOpen}
+            collapsed={mobileChromeCollapsed}
+            onToggleSearch={toggleMobileSearch}
+            onOpenSourcesSheet={(trigger) => {
+              sourcesTriggerRef.current = trigger ?? null;
+              setMobileChromeCollapsed(false);
+              setSourcesSheetOpen(true);
+            }}
+          />
+        )}
+        <div className="flex-1 flex items-center justify-center p-4">
+          <AndroidOfflineStateCard />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div ref={surfaceRef} className={`flex-1 tl-themed bg-[var(--tl-bg)] text-[var(--tl-text-primary)] flex flex-col ${isMobileDevice ? 'w-full antialiased' : 'lg:h-full lg:min-h-0 lg:overflow-hidden'}`}>

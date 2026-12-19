@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { resolveApiUrl } from '../../../services/apiBase';
 import {
   ArrowLeft,
   Check,
@@ -202,7 +203,7 @@ export function XMediaImage({
   }
   const activeSrc =
     proxying && src.startsWith('http')
-      ? `/api/proxy-image?url=${encodeURIComponent(src)}&referer=${encodeURIComponent(sourceUrl || src)}`
+      ? resolveApiUrl(`/api/proxy-image?url=${encodeURIComponent(src)}&referer=${encodeURIComponent(sourceUrl || src)}`)
       : src;
 
   return (

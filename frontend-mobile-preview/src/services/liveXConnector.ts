@@ -1,4 +1,5 @@
 import { configureConnectorSessionCache } from './connectorSessionCache';
+import { resolveApiUrl } from './apiBase';
 
 const EXTENSION_ID = 'kioakhgfaddkgkogalnnbppmnkdgjdlj';
 configureConnectorSessionCache(EXTENSION_ID);
@@ -60,9 +61,9 @@ export function proxyXVideoUrl(url?: string): string | undefined {
   if (!url) return undefined;
   const trimmed = url.trim();
   if (!trimmed) return undefined;
-  if (trimmed.startsWith('/api/profile-hub/timeline/x-video-stream')) return trimmed;
+  if (trimmed.startsWith('/api/profile-hub/timeline/x-video-stream')) return resolveApiUrl(trimmed);
   if (/^https?:\/\/(?:video|pbs|ton)\.twimg\.com\//i.test(trimmed)) {
-    return `/api/profile-hub/timeline/x-video-stream?url=${encodeURIComponent(trimmed)}`;
+    return resolveApiUrl(`/api/profile-hub/timeline/x-video-stream?url=${encodeURIComponent(trimmed)}`);
   }
   return trimmed;
 }

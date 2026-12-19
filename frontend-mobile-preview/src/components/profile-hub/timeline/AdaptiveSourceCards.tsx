@@ -20,9 +20,10 @@ import {
 import { fetchDirectoryCover, type ForumBoardSection, type TimelineDirectoryItem } from '../../../services/timelineBrowse';
 import { useProfileTimelineStore } from '../../../store/useProfileTimelineStore';
 import { useAppStore } from '../../../store/useAppStore';
+import { resolveApiUrl } from '../../../services/apiBase';
 
 function buildProxyThumb(rawUrl: string, referer?: string): string {
-  return `/api/proxy-image?url=${encodeURIComponent(rawUrl)}&referer=${encodeURIComponent(referer || rawUrl)}`;
+  return resolveApiUrl(`/api/proxy-image?url=${encodeURIComponent(rawUrl)}&referer=${encodeURIComponent(referer || rawUrl)}`);
 }
 
 function handleSmartImgError(e: React.SyntheticEvent<HTMLImageElement>, rawUrl: string, referer?: string) {

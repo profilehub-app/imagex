@@ -18,9 +18,10 @@ import {
 import { fetchGalleryDetail, type GalleryDetailResponse } from '../../../services/timelineBrowse';
 import { useProfileTimelineStore } from '../../../store/useProfileTimelineStore';
 import { useAppStore } from '../../../store/useAppStore';
+import { resolveApiUrl } from '../../../services/apiBase';
 
 function proxyUrl(rawUrl: string, referer?: string): string {
-  return `/api/proxy-image?url=${encodeURIComponent(rawUrl)}&referer=${encodeURIComponent(referer || rawUrl)}`;
+  return resolveApiUrl(`/api/proxy-image?url=${encodeURIComponent(rawUrl)}&referer=${encodeURIComponent(referer || rawUrl)}`);
 }
 
 function handleImgError(e: React.SyntheticEvent<HTMLImageElement>, rawUrl: string, referer?: string) {

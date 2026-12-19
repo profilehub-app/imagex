@@ -1,15 +1,15 @@
 package com.example.imagex
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
-import android.net.http.SslError
 import android.os.Bundle
 import android.view.ViewGroup
-import android.webkit.SslErrorHandler
+import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -20,27 +20,91 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.webkit.WebViewAssetLoader
 import com.example.imagex.ui.theme.IMAGEXTheme
-import kotlinx.coroutines.delay
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
+import java.util.Locale
+import java.util.concurrent.Executors
+import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
 
-    private var filePathCallback: ValueCallback<Array<Uri>>? = null
-    private val filePickerLauncher = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
-        filePathCallback?.onReceiveValue(uris.toTypedArray())
-        filePathCallback = null
+    companion object {
+        const val APP_ORIGIN = "https://appassets.androidplatform.net"
+        const val APP_START_URL = "$APP_ORIGIN/index.html"
+        private const val PREFS_NAME = "imagex_prefs"
+        private const val KEY_SERVER_URL = "server_url"
     }
+
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var activeWebView: WebView? = null
+    private val updateExecutor = Executors.newSingleThreadExecutor()
+
+    private val filePickerLauncher =
+        registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+            filePathCallback?.onReceiveValue(uris.toTypedArray())
+            filePathCallback = null
+        }
+
+    private val qrScanLauncher = registerForActivityResult(ScanContract()) { result ->
+        val raw = result.contents?.trim().orEmpty()
+        if (raw.isEmpty()) {
+            dispatchQrEvent(
+                JSONObject().apply {
+                    put("rawValue", "")
+                    put("normalizedUrl", "")
+                    put("cancelled", true)
+                    put("error", getString(R.string.qr_scan_cancelled))
+                }
+            )
+            return@registerForActivityResult
+        }
+        val normalized = ServerUrlValidator.normalize(raw)
+        dispatchQrEvent(
+            JSONObject().apply {
+                put("rawValue", raw)
+                put("normalizedUrl", normalized)
+                put("cancelled", false)
+            }
+        )
+    }
+
+    private val cameraPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                launchQrScanner()
+            } else {
+                dispatchQrEvent(
+                    JSONObject().apply {
+                        put("rawValue", "")
+                        put("normalizedUrl", "")
+                        put("cancelled", true)
+                        put("error", getString(R.string.qr_permission_denied))
+                    }
+                )
+            }
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,415 +116,396 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    AppShell(
+                    EmbeddedAppShell(
+                        onWebViewReady = { webView -> activeWebView = webView },
                         onOpenFilePicker = { callback ->
                             filePathCallback?.onReceiveValue(null)
                             filePathCallback = callback
                             filePickerLauncher.launch("*/*")
-                        }
+                        },
+                        bridge = createJsBridge()
                     )
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        updateExecutor.shutdownNow()
+        activeWebView = null
+        super.onDestroy()
+    }
+
+    private fun createJsBridge(): ImageXAndroidBridge = ImageXAndroidBridge(
+        context = this,
+        onStartQrScan = {
+            runOnUiThread {
+                val hasPermission = ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.CAMERA
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasPermission) {
+                    launchQrScanner()
+                } else {
+                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                }
+            }
+        },
+        onApplyUpdate = { downloadUrl, targetVersion, mode ->
+            val safeUrl = ServerUrlValidator.normalize(downloadUrl)
+            if (safeUrl.isBlank()) {
+                dispatchUpdateEvent("error", 0, "error", "URL de atualização inválida.", mode, targetVersion)
+                return@ImageXAndroidBridge
+            }
+            updateExecutor.execute {
+                if (mode.equals("apk", ignoreCase = true)) {
+                    AndroidOtaUpdater.applyApkUpdate(
+                        context = applicationContext,
+                        downloadUrl = safeUrl,
+                        onProgress = { progress, step, message ->
+                            dispatchUpdateEvent("in_progress", progress, step, message, "apk", targetVersion)
+                        },
+                        onComplete = {
+                            dispatchUpdateEvent(
+                                "completed",
+                                100,
+                                "installing",
+                                "Instalador do Android aberto.",
+                                "apk",
+                                targetVersion
+                            )
+                        },
+                        onError = { message ->
+                            dispatchUpdateEvent("error", 0, "error", message, "apk", targetVersion)
+                        }
+                    )
+                } else {
+                    AndroidOtaUpdater.applyZipUpdate(
+                        context = applicationContext,
+                        downloadUrl = safeUrl,
+                        targetVersion = targetVersion,
+                        onProgress = { progress, step, message ->
+                            dispatchUpdateEvent("in_progress", progress, step, message, "zip", targetVersion)
+                        },
+                        onComplete = { appliedVersion ->
+                            dispatchUpdateEvent(
+                                "completed",
+                                100,
+                                "completed",
+                                "Atualização aplicada! Reiniciando...",
+                                "zip",
+                                appliedVersion
+                            )
+                            runOnUiThread {
+                                activeWebView?.postDelayed({
+                                    activeWebView?.clearCache(true)
+                                    activeWebView?.loadUrl(APP_START_URL)
+                                }, 1200L)
+                            }
+                        },
+                        onError = { message ->
+                            dispatchUpdateEvent("error", 0, "error", message, "zip", targetVersion)
+                        }
+                    )
+                }
+            }
+        },
+        onReloadApp = {
+            runOnUiThread {
+                activeWebView?.clearCache(true)
+                activeWebView?.loadUrl(APP_START_URL)
+            }
+        }
+    )
+
+    private fun launchQrScanner() {
+        val options = ScanOptions().apply {
+            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            setPrompt(getString(R.string.qr_scan_prompt))
+            setBeepEnabled(false)
+            setBarcodeImageEnabled(false)
+            setOrientationLocked(false)
+        }
+        qrScanLauncher.launch(options)
+    }
+
+    private fun dispatchCustomEvent(eventName: String, detailJson: JSONObject) {
+        val payloadLiteral = detailJson.toString()
+        val script = "(function(){try{window.dispatchEvent(new CustomEvent('$eventName',{detail:$payloadLiteral}));}catch(e){}})();"
+        runOnUiThread {
+            activeWebView?.evaluateJavascript(script, null)
+        }
+    }
+
+    private fun dispatchQrEvent(detailJson: JSONObject) {
+        dispatchCustomEvent("imagex:android-qr-scanned", detailJson)
+    }
+
+    private fun dispatchUpdateEvent(
+        status: String,
+        progress: Int,
+        step: String,
+        message: String,
+        mode: String,
+        version: String
+    ) {
+        val payload = JSONObject().apply {
+            put("status", status)
+            put("progress", progress)
+            put("step", step)
+            put("message", message)
+            put("mode", mode)
+            put("version", version)
+        }
+        dispatchCustomEvent("imagex:android-update-progress", payload)
+    }
+
+    class ImageXAndroidBridge(
+        private val context: Context,
+        private val onStartQrScan: () -> Unit,
+        private val onApplyUpdate: (downloadUrl: String, targetVersion: String, mode: String) -> Unit,
+        private val onReloadApp: () -> Unit
+    ) {
+        private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+        @JavascriptInterface
+        fun isAndroidApp(): Boolean = true
+
+        @JavascriptInterface
+        fun getServerUrl(): String {
+            val saved = prefs.getString(KEY_SERVER_URL, "") ?: ""
+            return ServerUrlValidator.normalize(saved)
+        }
+
+        @JavascriptInterface
+        fun setServerUrl(url: String): String {
+            val normalized = if (url.trim().isEmpty()) "" else ServerUrlValidator.normalize(url)
+            prefs.edit().putString(KEY_SERVER_URL, normalized).apply()
+            return normalized
+        }
+
+        @JavascriptInterface
+        fun getInstalledWebVersion(): String {
+            return AndroidOtaUpdater.getInstalledWebVersion(context)
+        }
+
+        @JavascriptInterface
+        fun startQrScan() {
+            onStartQrScan()
+        }
+
+        @JavascriptInterface
+        fun applyWebUpdate(downloadUrl: String, targetVersion: String, mode: String) {
+            onApplyUpdate(downloadUrl, targetVersion, mode)
+        }
+
+        @JavascriptInterface
+        fun reloadApp() {
+            onReloadApp()
+        }
+    }
+}
+
+private fun mimeTypeForPath(path: String): String {
+    val ext = path.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    return when (ext) {
+        "html", "htm" -> "text/html"
+        "js", "mjs", "cjs" -> "application/javascript"
+        "css" -> "text/css"
+        "json" -> "application/json"
+        "webmanifest" -> "application/manifest+json"
+        "svg" -> "image/svg+xml"
+        "png" -> "image/png"
+        "jpg", "jpeg" -> "image/jpeg"
+        "webp" -> "image/webp"
+        "gif" -> "image/gif"
+        "ico" -> "image/x-icon"
+        "woff" -> "font/woff"
+        "woff2" -> "font/woff2"
+        "ttf" -> "font/ttf"
+        "otf" -> "font/otf"
+        "wasm" -> "application/wasm"
+        "mp3" -> "audio/mpeg"
+        "m4a", "mp4" -> "video/mp4"
+        "webm" -> "video/webm"
+        "ogg" -> "audio/ogg"
+        "txt", "map" -> "text/plain"
+        else -> "application/octet-stream"
+    }
+}
+
+private fun openAssetOrOtaStream(context: Context, rawPath: String): Pair<String, InputStream>? {
+    val trimmed = rawPath.trimStart('/')
+    val cleanPath = if (trimmed.isEmpty() || trimmed == "/") "index.html" else trimmed
+    if (cleanPath.contains("..")) return null
+
+    // 1. Check OTA web directory if newer than APK embedded bundle.
+    val otaDir = AndroidOtaUpdater.resolveActiveWebDir(context)
+    if (otaDir != null) {
+        val candidate = File(otaDir, cleanPath)
+        val canonicalRoot = otaDir.canonicalPath + File.separator
+        if (candidate.exists() && candidate.isFile && candidate.canonicalPath.startsWith(canonicalRoot)) {
+            return cleanPath to FileInputStream(candidate)
+        }
+    }
+
+    // 2. Fallback to embedded APK assets/web/.
+    return try {
+        val assetPath = "web/$cleanPath"
+        cleanPath to context.assets.open(assetPath)
+    } catch (_: Exception) {
+        null
     }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun AppShell(
-    onOpenFilePicker: (ValueCallback<Array<Uri>>) -> Unit
+fun EmbeddedAppShell(
+    onWebViewReady: (WebView) -> Unit,
+    onOpenFilePicker: (ValueCallback<Array<Uri>>) -> Unit,
+    bridge: MainActivity.ImageXAndroidBridge
 ) {
-    val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("imagex_prefs", Context.MODE_PRIVATE) }
-    val defaultLocalHost = "http://192.168.50.109:8100"
-    val emulatorHost = "http://10.0.2.2:8100"
-
-    var serverUrl by remember { mutableStateOf(prefs.getString("server_url", defaultLocalHost) ?: defaultLocalHost) }
-    var isConfiguringServer by remember { mutableStateOf(serverUrl.isBlank()) }
-    var urlInput by remember { mutableStateOf(if (serverUrl.isNotBlank()) serverUrl else defaultLocalHost) }
-
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
-    var isLoading by remember { mutableStateOf(false) }
-    var loadingProgress by remember { mutableStateOf(0) }
-    var hasConnectionError by remember { mutableStateOf(false) }
 
-    // Automatic timeout: if loading exceeds 8 seconds without response, show error screen
-    LaunchedEffect(serverUrl, isLoading) {
-        if (isLoading) {
-            delay(8000L)
-            if (isLoading) {
-                webViewRef?.stopLoading()
-                isLoading = false
-                hasConnectionError = true
-            }
-        }
-    }
-
-    // Back key navigation: if history exists, go back in web; otherwise open server dialog
-    BackHandler(enabled = !isConfiguringServer) {
-        if (canGoBack && webViewRef?.canGoBack() == true) {
+    BackHandler(enabled = canGoBack) {
+        if (webViewRef?.canGoBack() == true) {
             webViewRef?.goBack()
         } else {
-            urlInput = serverUrl
-            isConfiguringServer = true
+            canGoBack = false
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-        if (serverUrl.isNotBlank()) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
+    DisposableEffect(Unit) {
+        onDispose {
+            webViewRef?.destroy()
+            webViewRef = null
+        }
+    }
 
-                        settings.apply {
-                            javaScriptEnabled = true
-                            domStorageEnabled = true
-                            mediaPlaybackRequiresUserGesture = false
-                            loadWithOverviewMode = true
-                            useWideViewPort = true
-                            setSupportZoom(false)
-                            allowFileAccess = true
-                            cacheMode = WebSettings.LOAD_DEFAULT
-                            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                        }
-
-                        webViewClient = object : WebViewClient() {
-                            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                                super.onPageStarted(view, url, favicon)
-                                if (url != "about:blank") {
-                                    isLoading = true
-                                    hasConnectionError = false
-                                }
-                                canGoBack = view?.canGoBack() == true
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+    ) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                val assetLoader = WebViewAssetLoader.Builder()
+                    .setDomain("appassets.androidplatform.net")
+                    .addPathHandler("/") { path ->
+                        val resolved = openAssetOrOtaStream(ctx, path)
+                            ?: if (!path.substringAfterLast('/').contains('.')) {
+                                openAssetOrOtaStream(ctx, "index.html")
+                            } else {
+                                null
                             }
 
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                super.onPageFinished(view, url)
-                                if (url != "about:blank") {
-                                    isLoading = false
-                                }
-                                canGoBack = view?.canGoBack() == true
-                            }
-
-                            override fun onReceivedError(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                                error: WebResourceError?
+                        if (resolved != null) {
+                            val (resolvedPath, stream) = resolved
+                            val mime = mimeTypeForPath(resolvedPath)
+                            val encoding = if (
+                                mime.startsWith("text/") ||
+                                mime == "application/javascript" ||
+                                mime == "application/json" ||
+                                mime == "application/manifest+json" ||
+                                mime == "image/svg+xml"
                             ) {
-                                super.onReceivedError(view, request, error)
-                                if (request?.isForMainFrame == true) {
-                                    isLoading = false
-                                    hasConnectionError = true
-                                }
+                                "utf-8"
+                            } else {
+                                null
                             }
-
-                            @Suppress("DEPRECATION")
-                            @Deprecated("Deprecated in Java")
-                            override fun onReceivedError(
-                                view: WebView?,
-                                errorCode: Int,
-                                description: String?,
-                                failingUrl: String?
-                            ) {
-                                super.onReceivedError(view, errorCode, description, failingUrl)
-                                isLoading = false
-                                hasConnectionError = true
-                            }
-
-                            override fun onReceivedHttpError(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                                errorResponse: WebResourceResponse?
-                            ) {
-                                super.onReceivedHttpError(view, request, errorResponse)
-                                if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 200) >= 400) {
-                                    isLoading = false
-                                    hasConnectionError = true
-                                }
-                            }
-
-                            override fun onReceivedSslError(
-                                view: WebView?,
-                                handler: SslErrorHandler?,
-                                error: SslError?
-                            ) {
-                                super.onReceivedSslError(view, handler, error)
-                                isLoading = false
-                                hasConnectionError = true
-                            }
-                        }
-
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                super.onProgressChanged(view, newProgress)
-                                loadingProgress = newProgress
-                                if (newProgress >= 100) {
-                                    isLoading = false
-                                }
-                            }
-
-                            override fun onShowFileChooser(
-                                webView: WebView?,
-                                filePathCallback: ValueCallback<Array<Uri>>?,
-                                fileChooserParams: FileChooserParams?
-                            ): Boolean {
-                                filePathCallback?.let { onOpenFilePicker(it) }
-                                return true
-                            }
-                        }
-
-                        loadUrl(serverUrl)
-                        webViewRef = this
-                    }
-                },
-                update = { view ->
-                    webViewRef = view
-                }
-            )
-        }
-
-        // Top loading progress bar
-        if (isLoading) {
-            LinearProgressIndicator(
-                progress = { loadingProgress / 100f },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(3.dp)
-                    .align(Alignment.TopCenter),
-                color = MaterialTheme.colorScheme.primary
-            )
-        }
-
-        // Floating Quick Settings Button (Always accessible in top corner)
-        if (!isConfiguringServer) {
-            SmallFloatingActionButton(
-                onClick = {
-                    urlInput = serverUrl
-                    isConfiguringServer = true
-                },
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 8.dp, end = 8.dp),
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f),
-                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-            ) {
-                Text(
-                    text = "⚙️",
-                    style = MaterialTheme.typography.titleMedium
-                )
-            }
-        }
-
-        // Loading banner with instant "Trocar Servidor" button
-        if (isLoading && !hasConnectionError && !isConfiguringServer) {
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(16.dp),
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.95f),
-                shadowElevation = 6.dp
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = stringResource(R.string.connecting_to, serverUrl),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
-                    )
-                    FilledTonalButton(
-                        onClick = {
-                            webViewRef?.stopLoading()
-                            isLoading = false
-                            urlInput = serverUrl
-                            isConfiguringServer = true
-                        },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.height(32.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.btn_change_server),
-                            style = MaterialTheme.typography.labelSmall
-                        )
-                    }
-                }
-            }
-        }
-
-        // Connection Error Screen
-        if (hasConnectionError && !isConfiguringServer) {
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.background
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Text(
-                        text = stringResource(R.string.connection_error_title),
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.error,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = stringResource(R.string.connection_error_message, serverUrl),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(20.dp))
-
-                    // Quick-switch suggestion buttons
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                val target = defaultLocalHost
-                                prefs.edit().putString("server_url", target).apply()
-                                serverUrl = target
-                                hasConnectionError = false
-                                isLoading = true
-                                webViewRef?.loadUrl(target)
-                            }
-                        ) {
-                            Text(stringResource(R.string.try_wifi))
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                val target = emulatorHost
-                                prefs.edit().putString("server_url", target).apply()
-                                serverUrl = target
-                                hasConnectionError = false
-                                isLoading = true
-                                webViewRef?.loadUrl(target)
-                            }
-                        ) {
-                            Text(stringResource(R.string.try_emulator))
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                urlInput = serverUrl
-                                isConfiguringServer = true
-                            }
-                        ) {
-                            Text(stringResource(R.string.btn_change_server))
-                        }
-                        Button(
-                            onClick = {
-                                hasConnectionError = false
-                                isLoading = true
-                                webViewRef?.loadUrl(serverUrl)
-                            }
-                        ) {
-                            Text(stringResource(R.string.btn_retry))
-                        }
-                    }
-                }
-            }
-        }
-
-        // Server URL Configuration Dialog
-        if (isConfiguringServer) {
-            AlertDialog(
-                onDismissRequest = {
-                    if (serverUrl.isNotBlank()) {
-                        isConfiguringServer = false
-                    }
-                },
-                title = {
-                    Text(text = stringResource(R.string.server_url_dialog_title))
-                },
-                text = {
-                    Column {
-                        Text(
-                            text = stringResource(R.string.server_url_dialog_message),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        // Suggestion chips
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            SuggestionChip(
-                                onClick = { urlInput = defaultLocalHost },
-                                label = { Text(stringResource(R.string.quick_wifi)) }
-                            )
-                            SuggestionChip(
-                                onClick = { urlInput = emulatorHost },
-                                label = { Text(stringResource(R.string.quick_emulator)) }
+                            WebResourceResponse(mime, encoding, stream)
+                        } else {
+                            WebResourceResponse(
+                                "text/plain",
+                                "utf-8",
+                                404,
+                                "Not Found",
+                                emptyMap(),
+                                ByteArrayInputStream(ByteArray(0))
                             )
                         }
+                    }
+                    .build()
 
-                        Spacer(modifier = Modifier.height(12.dp))
-                        OutlinedTextField(
-                            value = urlInput,
-                            onValueChange = { urlInput = it },
-                            placeholder = { Text(stringResource(R.string.server_url_hint)) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                WebView(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        @Suppress("DEPRECATION")
+                        databaseEnabled = true
+                        mediaPlaybackRequiresUserGesture = false
+                        loadWithOverviewMode = true
+                        useWideViewPort = true
+                        setSupportZoom(false)
+                        allowFileAccess = true
+                        cacheMode = WebSettings.LOAD_DEFAULT
+                        mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                     }
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            val formatted = ServerUrlValidator.normalize(urlInput)
-                            if (formatted.isNotBlank()) {
-                                prefs.edit().putString("server_url", formatted).apply()
-                                serverUrl = formatted
-                                isConfiguringServer = false
-                                hasConnectionError = false
-                                isLoading = true
-                                webViewRef?.loadUrl(formatted)
+
+                    // Register synchronous JS bridge BEFORE loading index.html so React sees it immediately.
+                    addJavascriptInterface(bridge, "ImageXAndroidBridge")
+
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): WebResourceResponse? {
+                            val uri = request?.url ?: return null
+                            if (uri.scheme == "https" && uri.host == "appassets.androidplatform.net") {
+                                // Never intercept /api/* as static assets — let the network/fetch interceptor handle it.
+                                if (uri.path?.startsWith("/api/") == true || uri.path == "/api") {
+                                    return null
+                                }
+                                return assetLoader.shouldInterceptRequest(uri)
                             }
+                            return null
                         }
-                    ) {
-                        Text(stringResource(R.string.btn_connect))
-                    }
-                },
-                dismissButton = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(
-                            onClick = { urlInput = defaultLocalHost }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            view?.evaluateJavascript("window.__IMAGEX_ANDROID_APP__ = true;", null)
+                            canGoBack = view?.canGoBack() == true
+                        }
+
+                        override fun doUpdateVisitedHistory(
+                            view: WebView?,
+                            url: String?,
+                            isReload: Boolean
                         ) {
-                            Text(stringResource(R.string.btn_reset))
-                        }
-                        if (serverUrl.isNotBlank()) {
-                            TextButton(onClick = { isConfiguringServer = false }) {
-                                Text(stringResource(R.string.btn_cancel))
-                            }
+                            super.doUpdateVisitedHistory(view, url, isReload)
+                            canGoBack = view?.canGoBack() == true
                         }
                     }
+
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onShowFileChooser(
+                            webView: WebView?,
+                            filePathCallback: ValueCallback<Array<Uri>>?,
+                            fileChooserParams: FileChooserParams?
+                        ): Boolean {
+                            filePathCallback?.let { onOpenFilePicker(it) }
+                            return true
+                        }
+                    }
+
+                    loadUrl(MainActivity.APP_START_URL)
+                    webViewRef = this
+                    onWebViewReady(this)
                 }
-            )
-        }
+            },
+            update = { view ->
+                webViewRef = view
+                onWebViewReady(view)
+            }
+        )
     }
 }

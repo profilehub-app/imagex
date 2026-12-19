@@ -34,6 +34,8 @@ import { getMediaCategory } from '../../utils/mediaClassification';
 import { resolveSafeDefaultFolder } from '../../utils/safeDefaultFolder';
 
 import { PinterestSessionBanner } from '../common/PinterestSessionBanner';
+import { AndroidOfflineStateCard } from '../common/AndroidOfflineStateCard';
+import { isAndroidEmbeddedApp, isServerConfigured } from '../../services/apiBase';
 
 export const ExtractorView: React.FC = () => {
   const {
@@ -485,6 +487,7 @@ export const ExtractorView: React.FC = () => {
 
   return (
     <div className="p-3 sm:p-6 imagex-desktop-shell-container max-w-7xl mx-auto space-y-4 sm:space-y-6 min-w-0 max-w-full">
+      {isAndroidEmbeddedApp() && !isServerConfigured() && <AndroidOfflineStateCard compact />}
       {/* Top Hero Banner */}
       <div className="p-6 rounded-3xl glass-panel-elevated border border-border relative overflow-hidden">
         <div className="relative z-10 max-w-3xl">

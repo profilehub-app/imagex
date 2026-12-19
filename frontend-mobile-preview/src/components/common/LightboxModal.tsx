@@ -1,4 +1,5 @@
 import { normalizePlayerHighlights } from '../video-player/engine/playerHighlights';
+import { resolveApiUrl } from '../../services/apiBase';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   X,
@@ -421,7 +422,7 @@ export const LightboxModal: React.FC = () => {
   })();
   const needsProxyVideo = Boolean(rawVideoSrc && sourceReferer && !rawVideoSrc.startsWith('/api/') && rawVideoSrc.startsWith('http'));
   const videoSrc = needsProxyVideo
-    ? `/api/proxy-video-stream?url=${encodeURIComponent(rawVideoSrc)}&referer=${encodeURIComponent(sourceReferer)}`
+    ? resolveApiUrl(`/api/proxy-video-stream?url=${encodeURIComponent(rawVideoSrc)}&referer=${encodeURIComponent(sourceReferer)}`)
     : rawVideoSrc;
 
   const isGifItem = getMediaCategory(lightboxImage) === 'gif' || (lightboxImage as any).format === 'gif' || (lightboxImage as any).isAnimated === true;
@@ -434,7 +435,7 @@ export const LightboxModal: React.FC = () => {
   const rawImgSrc = lightboxImage.originalUrl || lightboxImage.rawOriginalUrl || lightboxImage.previewUrl || lightboxImage.thumbnailUrl;
   const needsProxyImg = Boolean(rawImgSrc && sourceReferer && !rawImgSrc.startsWith('/api/') && rawImgSrc.startsWith('http'));
   const imgSrc = needsProxyImg
-    ? `/api/proxy-image?url=${encodeURIComponent(rawImgSrc)}&referer=${encodeURIComponent(sourceReferer)}`
+    ? resolveApiUrl(`/api/proxy-image?url=${encodeURIComponent(rawImgSrc)}&referer=${encodeURIComponent(sourceReferer)}`)
     : rawImgSrc;
 
   const ambientBgUrl = (isVideoItem || isGifItem)
@@ -566,7 +567,7 @@ export const LightboxModal: React.FC = () => {
           if (res.success && res.is_resolved && res.original_url) {
             const resUrl = res.original_url;
             targetSrc = (resUrl && sourceReferer && !resUrl.startsWith('/api/') && resUrl.startsWith('http'))
-              ? `/api/proxy-image?url=${encodeURIComponent(resUrl)}&referer=${encodeURIComponent(sourceReferer)}`
+              ? resolveApiUrl(`/api/proxy-image?url=${encodeURIComponent(resUrl)}&referer=${encodeURIComponent(sourceReferer)}`)
               : resUrl;
           }
         } catch (_) {}

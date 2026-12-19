@@ -278,13 +278,14 @@ async def on_app_shutdown():
         pass
 
 
-# Enable CORS for local network and iPhone Safari/Chrome access
+# Enable CORS for local network, mobile browsers, and embedded Android APK origin
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=".*",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Content-Range", "Accept-Ranges", "Content-Length", "X-ImageX-Version"],
 )
 
 # Optional Cloud Security: Basic Auth when AUTH_PASSWORD is set
@@ -1417,6 +1418,65 @@ async def health_check():
         "version": APP_VERSION,
         "timestamp": time.time()
     }
+
+
+_android_web_bundle_cache: Dict[str, Any] = {"key": None, "bytes": None}
+
+
+def _build_android_web_bundle_zip(dist_dir: str) -> bytes:
+    """Packs the compiled frontend dist directory into an OTA zip bundle with clean relative paths."""
+    buf = io.BytesIO()
+    dist_root = Path(dist_dir).resolve()
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for file_path in sorted(dist_root.rglob("*")):
+            if not file_path.is_file():
+                continue
+            resolved = file_path.resolve()
+            try:
+                rel = resolved.relative_to(dist_root)
+            except ValueError:
+                continue
+            rel_posix = rel.as_posix()
+            if ".." in rel.parts or not rel_posix:
+                continue
+            zf.write(resolved, arcname=rel_posix)
+    return buf.getvalue()
+
+
+@app.get("/api/android/web-bundle.zip")
+async def get_android_web_bundle():
+    """Serves the current compiled frontend dist/ as a ZIP bundle for Android OTA updates."""
+    dist_dir = _resolve_ui_directory()
+    index_path = os.path.join(dist_dir, "index.html")
+    if not os.path.exists(index_path):
+        raise HTTPException(status_code=404, detail="Compiled frontend bundle not found")
+
+    # Never serve legacy src/ui fallback as an Android SPA bundle.
+    if os.path.abspath(dist_dir) == os.path.abspath(legacy_ui):
+        raise HTTPException(status_code=404, detail="Modern frontend dist bundle not found")
+
+    try:
+        index_mtime = os.path.getmtime(index_path)
+    except OSError:
+        index_mtime = 0.0
+
+    cache_key = (os.path.abspath(dist_dir), index_mtime, APP_VERSION)
+    if _android_web_bundle_cache.get("key") != cache_key or _android_web_bundle_cache.get("bytes") is None:
+        zip_bytes = await asyncio.to_thread(_build_android_web_bundle_zip, dist_dir)
+        _android_web_bundle_cache["key"] = cache_key
+        _android_web_bundle_cache["bytes"] = zip_bytes
+    else:
+        zip_bytes = _android_web_bundle_cache["bytes"]
+
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="imagex-web-bundle.zip"',
+            "X-ImageX-Version": str(APP_VERSION),
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @app.get("/api/updates/check")

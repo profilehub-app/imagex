@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo, useId, useLayoutEffect } from 'react';
 import Hls from 'hls.js';
+import { resolveApiUrl } from '../../../services/apiBase';
 import {
   Heart,
   MessageSquare,
@@ -2039,7 +2040,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
                   const refUrl = post.originalUrl || post.sourcePage || '';
                   if (!imgEl.dataset.proxied && rawUrl.startsWith('http')) {
                     imgEl.dataset.proxied = '1';
-                    imgEl.src = `/api/proxy-image?url=${encodeURIComponent(rawUrl)}${refUrl ? `&referer=${encodeURIComponent(refUrl)}` : ''}`;
+                    imgEl.src = resolveApiUrl(`/api/proxy-image?url=${encodeURIComponent(rawUrl)}${refUrl ? `&referer=${encodeURIComponent(refUrl)}` : ''}`);
                   } else {
                     imgEl.style.display = 'none';
                   }
@@ -2154,7 +2155,7 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
                       const refUrl = post.originalUrl || post.sourcePage || '';
                       if (!imgEl.dataset.proxied && rawThumb.startsWith('http')) {
                         imgEl.dataset.proxied = '1';
-                        imgEl.src = `/api/proxy-image?url=${encodeURIComponent(rawThumb)}${refUrl ? `&referer=${encodeURIComponent(refUrl)}` : ''}`;
+                        imgEl.src = resolveApiUrl(`/api/proxy-image?url=${encodeURIComponent(rawThumb)}${refUrl ? `&referer=${encodeURIComponent(refUrl)}` : ''}`);
                       } else {
                         imgEl.style.display = 'none';
                       }

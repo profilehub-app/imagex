@@ -69,6 +69,8 @@ import { MusicPopoutMiniPlayer } from './components/music/player/MusicPopoutMini
 import { MusicDriveMode } from './components/music/player/MusicDriveMode';
 import { SAFETY_HYDRATION_OFFLINE_GRACE_MS, resolveBootSurface, type SafetyConnection } from './services/offlineBootPolicy';
 import { canReadOfflineMusic, musicAccessChanged } from './services/musicApi';
+import { ANDROID_SERVER_CHANGED_EVENT, isAndroidEmbeddedApp, isServerConfigured } from './services/apiBase';
+import { AndroidServerStatusBanner } from './components/layout/AndroidServerStatusBanner';
 import { OfflineLocalShell } from './components/layout/OfflineLocalShell';
 import { OverlayNotificationsShell } from './components/layout/OverlayNotificationsShell';
 import { OverlaySyncHost } from './components/layout/OverlaySyncHost';
@@ -137,11 +139,29 @@ const MainApp: React.FC = () => {
     return connectSafetyRealtime();
   }, [safetyHydrate, connectSafetyRealtime]);
 
+  // Embedded Android APK: re-hydrate and sync library immediately when user saves/clears server URL.
+  useEffect(() => {
+    if (!isAndroidEmbeddedApp()) return;
+    const handleServerChanged = () => {
+      if (isServerConfigured()) {
+        void useContentSafetyStore.getState().hydrate(true).then(() => {
+          void useAppStore.getState().syncBackendData();
+        });
+      } else {
+        void useContentSafetyStore.getState().hydrate(true);
+      }
+    };
+    window.addEventListener(ANDROID_SERVER_CHANGED_EVENT, handleServerChanged);
+    return () => window.removeEventListener(ANDROID_SERVER_CHANGED_EVENT, handleServerChanged);
+  }, []);
+
   const bootSurface = safetyHydrated
     ? 'app'
     : resolveBootSurface(safetyConnection, isOnline, safetyTimeoutElapsed);
+  const allowAndroidOfflineShell =
+    isAndroidEmbeddedApp() && bootSurface !== 'denied';
   const canMountAudioEngine =
-    safetyHydrated || (bootSurface === 'offline' && offlineMusicAllowed);
+    safetyHydrated || allowAndroidOfflineShell || (bootSurface === 'offline' && offlineMusicAllowed);
 
   return (
     <>
@@ -597,14 +617,16 @@ const AppShell: React.FC<AppShellProps> = ({
 
   if (!safetyHydrated) {
     const surface = resolveBootSurface(safetyConnection, isOnline, safetyTimeoutElapsed);
-    if (surface === 'offline' || surface === 'checking-local' || surface === 'denied') {
-      return <OfflineLocalShell state={surface} authorized={offlineAuthorized} retry={() => { void safetyHydrate(true); }} />;
+    if (!isAndroidEmbeddedApp() || surface === 'denied') {
+      if (surface === 'offline' || surface === 'checking-local' || surface === 'denied') {
+        return <OfflineLocalShell state={surface} authorized={offlineAuthorized} retry={() => { void safetyHydrate(true); }} />;
+      }
+      return (
+        <div className="flex h-[100dvh] w-full max-w-full bg-background text-slate-100 items-center justify-center overflow-hidden select-none">
+          <div className="w-8 h-8 rounded-full border-2 border-brand-500/30 border-t-brand-500 animate-spin" />
+        </div>
+      );
     }
-    return (
-      <div className="flex h-[100dvh] w-full max-w-full bg-background text-slate-100 items-center justify-center overflow-hidden select-none">
-        <div className="w-8 h-8 rounded-full border-2 border-brand-500/30 border-t-brand-500 animate-spin" />
-      </div>
-    );
   }
 
   return (
@@ -645,6 +667,9 @@ const AppShell: React.FC<AppShellProps> = ({
         )}
 
         {currentView !== 'shorts' && <BrowserSetupNotice />}
+
+        {/* Android-ONLY dismissible notice when PC server is disconnected */}
+        {isAndroidEmbeddedApp() && <AndroidServerStatusBanner />}
 
         {/* Active View Container with Unified Safe Viewport Scroll */}
         <main

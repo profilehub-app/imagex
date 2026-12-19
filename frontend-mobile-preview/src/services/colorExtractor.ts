@@ -2,6 +2,8 @@
  * Fast HTML5 Canvas Dominant Color Extractor & Perceptual HSL Harmony Engine.
  */
 
+import { resolveApiUrl } from './apiBase';
+
 export interface ChromaticColorOption {
   hex: string;
   namePt: string;
@@ -403,7 +405,7 @@ export async function extractDominantColors(imageUrl: string): Promise<string[]>
     !imageUrl.includes(window.location.host) &&
     !imageUrl.includes('/api/proxy-image')
   ) {
-    safeSrc = `/api/proxy-image?url=${encodeURIComponent(imageUrl)}`;
+    safeSrc = resolveApiUrl(`/api/proxy-image?url=${encodeURIComponent(imageUrl)}`);
   }
 
   return new Promise((resolve) => {

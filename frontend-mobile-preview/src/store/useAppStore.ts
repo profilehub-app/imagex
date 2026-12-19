@@ -59,6 +59,12 @@ import { claimUpdateNotification, hasServerUpdateNotification, vibrateForUpdate 
 import { notificationsApi } from '../services/notificationsApi';
 import { ambientAudio } from '../services/ambientAudio';
 import { backendApi, UpdateCheckResponse, UpdateStatusResponse } from '../services/realApi';
+import {
+  ANDROID_UPDATE_PROGRESS_EVENT,
+  type AndroidUpdateProgressEventDetail,
+  isAndroidEmbeddedApp,
+} from '../services/apiBase';
+import { checkAndroidUpdates } from '../services/androidUpdater';
 import { scrollRestorationManager, getViewScrollKey } from '../services/scrollRestoration';
 import { matchesPaletteFuzzy, colorPaletteCache } from '../services/colorExtractor';
 
@@ -4216,7 +4222,9 @@ export const useAppStore = create<AppState>((set, get) => {
     checkForUpdates: async (silent = false, force = false) => {
       set({ isCheckingUpdate: true });
       try {
-        const data = await backendApi.checkForUpdates(force);
+        const data = isAndroidEmbeddedApp()
+          ? await checkAndroidUpdates(force)
+          : await backendApi.checkForUpdates(force);
         set({ updateInfo: data, isCheckingUpdate: false });
 
         const dismissed = get().dismissedUpdateVersion;
@@ -4289,6 +4297,65 @@ export const useAppStore = create<AppState>((set, get) => {
     applyAppUpdate: async () => {
       set({ isApplyingUpdate: true });
       const isEn = get().settings?.language === 'en-US';
+      if (isAndroidEmbeddedApp()) {
+        const info = get().updateInfo;
+        const androidT = (translations[get().settings?.language || 'pt-BR']?.androidServer ||
+          translations['pt-BR'].androidServer) as Record<string, string>;
+        const downloadUrl = info?.android_download_url;
+        const mode = info?.android_update_mode || 'zip';
+        const targetVersion = info?.latest_version || '';
+
+        if (!downloadUrl || !window.ImageXAndroidBridge?.applyWebUpdate) {
+          set({ isApplyingUpdate: false });
+          get().addNotification({
+            type: 'warning',
+            title: isEn ? 'Update Package Unavailable' : 'Pacote de Atualização Indisponível',
+            message: androidT.noAssetError,
+          });
+          return;
+        }
+
+        set({
+          updateStatus: {
+            status: 'in_progress',
+            progress: 2,
+            step: 'downloading',
+            message: isEn ? 'Starting Android update...' : 'Iniciando atualização no Android...',
+            logs: [],
+          },
+        });
+
+        const handleProgress = (ev: Event) => {
+          const detail = (ev as CustomEvent<AndroidUpdateProgressEventDetail>).detail;
+          if (!detail) return;
+          const prevLogs = get().updateStatus?.logs || [];
+          const nextLogs = detail.message && prevLogs[prevLogs.length - 1] !== detail.message
+            ? [...prevLogs, detail.message]
+            : prevLogs;
+          set({
+            updateStatus: {
+              status: detail.status,
+              progress: detail.progress,
+              step: detail.step,
+              message: detail.message,
+              logs: nextLogs,
+            },
+          });
+          if (detail.status === 'error') {
+            window.removeEventListener(ANDROID_UPDATE_PROGRESS_EVENT, handleProgress);
+            set({ isApplyingUpdate: false });
+          } else if (detail.status === 'completed') {
+            window.removeEventListener(ANDROID_UPDATE_PROGRESS_EVENT, handleProgress);
+            if (detail.mode === 'apk') {
+              set({ isApplyingUpdate: false });
+            }
+          }
+        };
+
+        window.addEventListener(ANDROID_UPDATE_PROGRESS_EVENT, handleProgress);
+        window.ImageXAndroidBridge.applyWebUpdate(downloadUrl, targetVersion, mode);
+        return;
+      }
       try {
         const res = await backendApi.applyUpdate();
         if (res.status === 'error') {

@@ -1,4 +1,5 @@
 import type { Album, ImageItem } from '../types';
+import { resolveApiUrl } from '../services/apiBase';
 
 type MediaItem = Partial<ImageItem> & { is_video?: boolean };
 export type MediaCategory = 'photo' | 'gif' | 'video';
@@ -105,7 +106,7 @@ export const getAnimationVideoUrl = (
   const cleanUrl = unwrapMediaSource(rawUrl);
   const cleanQ = quality === 'ultrahq' ? 'ultrahq' : 'standard';
   const refParam = referer ? `&referer=${encodeURIComponent(referer)}` : '';
-  return `/api/animation-stream?url=${encodeURIComponent(cleanUrl)}&quality=${cleanQ}${refParam}`;
+  return resolveApiUrl(`/api/animation-stream?url=${encodeURIComponent(cleanUrl)}&quality=${cleanQ}${refParam}`);
 };
 
 export const normalizeAlbumMediaTags = (tags: string[] = [], isGifAlbum: boolean = false): string[] => {

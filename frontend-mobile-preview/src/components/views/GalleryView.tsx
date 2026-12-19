@@ -44,10 +44,13 @@ import { ModalPortal } from '../common/ModalPortal';
 import { StableVirtualTable, VirtualCollection } from '../common/VirtualCollection';
 import { OfflinePhotoView } from './OfflinePhotoView';
 import { GalleryFolderMegaMenu } from './GalleryFolderMegaMenu';
+import { isAndroidEmbeddedApp, isServerConfigured } from '../../services/apiBase';
 import { formatFolderDisplayName, syncDeletedFolderInCategories, syncRenamedFolderInCategories } from '../../services/galleryFolderCategories';
 
 export const GalleryView: React.FC = () => {
-  const [showOfflinePhotos, setShowOfflinePhotos] = useState(false);
+  const [showOfflinePhotos, setShowOfflinePhotos] = useState<boolean>(
+    () => isAndroidEmbeddedApp() && !isServerConfigured(),
+  );
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
     typeof window === 'undefined' ? true : window.matchMedia('(min-width: 768px)').matches
   );

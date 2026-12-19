@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { translations } from '../../i18n/translations';
+import { isAndroidEmbeddedApp } from '../../services/apiBase';
 
 export const UpdateModal: React.FC = () => {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
@@ -112,25 +113,41 @@ export const UpdateModal: React.FC = () => {
     : '';
 
   const progress = updateStatus?.progress || 0;
+  const isAndroid = isAndroidEmbeddedApp();
   const isFrozenExe = Boolean(updateInfo?.is_frozen);
-  const defaultUpdatingMsg = isFrozenExe
-    ? (isEn ? 'Downloading executable and preparing automatic restart.' : 'Baixando executável e preparando reinício automático.')
-    : t.updatingSubtitle;
+  const androidT = (translations[lang]?.androidServer || translations['pt-BR']?.androidServer) as Record<string, string>;
+  const isAndroidApk = isAndroid && updateInfo?.android_update_mode === 'apk';
+  const defaultUpdatingMsg = isAndroid
+    ? androidT.androidUpdateSubtitle
+    : isFrozenExe
+      ? (isEn ? 'Downloading executable and preparing automatic restart.' : 'Baixando executável e preparando reinício automático.')
+      : t.updatingSubtitle;
   const statusMsg = updateStatus?.message || defaultUpdatingMsg;
   const isCompleted = updateStatus?.status === 'completed';
   const isError = updateStatus?.status === 'error';
-  const checklistSteps = isFrozenExe
-    ? [
-        { threshold: 15, label: isEn ? 'Download new executable' : 'Download do novo executável' },
-        { threshold: 90, label: isEn ? 'Executable integrity check' : 'Validação de integridade do arquivo' },
-        { threshold: 92, label: isEn ? 'In-place update & automatic restart' : 'Atualização no arquivo atual e reinício automático' },
-      ]
-    : [
-        { threshold: 25, label: isEn ? 'GitHub Source Synchronization' : 'Sincronização com repositório GitHub' },
-        { threshold: 65, label: isEn ? 'Environment & Dependencies Validation' : 'Validação de Dependências' },
-        { threshold: 90, label: isEn ? 'Frontend Production Build (Vite)' : 'Compilação de Produção (Vite)' },
-        { threshold: 100, label: isEn ? 'Ready & Safe Reload' : 'Finalização & Reinicialização' },
-      ];
+  const checklistSteps = isAndroid
+    ? isAndroidApk
+      ? [
+          { threshold: 10, label: androidT.androidStepDownload },
+          { threshold: 95, label: androidT.androidApkStepInstall },
+        ]
+      : [
+          { threshold: 10, label: androidT.androidStepDownload },
+          { threshold: 74, label: androidT.androidStepExtract },
+          { threshold: 95, label: androidT.androidStepApply },
+        ]
+    : isFrozenExe
+      ? [
+          { threshold: 15, label: isEn ? 'Download new executable' : 'Download do novo executável' },
+          { threshold: 90, label: isEn ? 'Executable integrity check' : 'Validação de integridade do arquivo' },
+          { threshold: 92, label: isEn ? 'In-place update & automatic restart' : 'Atualização no arquivo atual e reinício automático' },
+        ]
+      : [
+          { threshold: 25, label: isEn ? 'GitHub Source Synchronization' : 'Sincronização com repositório GitHub' },
+          { threshold: 65, label: isEn ? 'Environment & Dependencies Validation' : 'Validação de Dependências' },
+          { threshold: 90, label: isEn ? 'Frontend Production Build (Vite)' : 'Compilação de Produção (Vite)' },
+          { threshold: 100, label: isEn ? 'Ready & Safe Reload' : 'Finalização & Reinicialização' },
+        ];
 
   // XSS-safe inline Markdown parser (bold, italic, code, strikethrough, safe links)
   const renderInlineMarkdown = (text: string, keyPrefix: string): React.ReactNode[] => {

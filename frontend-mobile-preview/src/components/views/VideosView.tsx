@@ -49,6 +49,8 @@ import { UniversalVideoPlayer } from '../video-player/ui/UniversalVideoPlayer';
 import { IconBadge } from '../common/IconBadge';
 import { ModalPortal } from '../common/ModalPortal';
 import { VirtualCollection } from '../common/VirtualCollection';
+import { AndroidOfflineStateCard } from '../common/AndroidOfflineStateCard';
+import { isAndroidEmbeddedApp, isServerConfigured } from '../../services/apiBase';
 
 const getVideoResolutionLabel = (video?: Partial<VideoItem>, title?: string, filename?: string) => {
   const h = video?.height || 0;
@@ -622,6 +624,14 @@ export const VideosView: React.FC = () => {
     setFolderToDelete(folderName);
     setActiveFolderMenuName(null);
   };
+
+  if (isAndroidEmbeddedApp() && !isServerConfigured() && videos.length === 0) {
+    return (
+      <div className="p-4 sm:p-6 min-h-[60vh] flex items-center justify-center">
+        <AndroidOfflineStateCard />
+      </div>
+    );
+  }
 
   return (
     <div

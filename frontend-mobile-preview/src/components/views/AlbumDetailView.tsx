@@ -1,4 +1,5 @@
 import { normalizePlayerHighlights, type PlayerHighlight } from '../video-player/engine/playerHighlights';
+import { resolveApiUrl } from '../../services/apiBase';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -82,7 +83,7 @@ export const getProxiedStreamUrl = (rawUrl?: string, referer?: string): string =
     }
     const ref = extractedReferer || defaultRef;
     const refParam = ref ? `&referer=${encodeURIComponent(ref)}` : '';
-    return `/api/proxy-video-stream?url=${encodeURIComponent(cleanUrl)}${refParam}`;
+    return resolveApiUrl(`/api/proxy-video-stream?url=${encodeURIComponent(cleanUrl)}${refParam}`);
   }
   return cleanUrl;
 };
@@ -683,7 +684,7 @@ const AlbumMediaCard: React.FC<{
         } else if (targetUrl) {
           const ref = (img as any).sourcePage || album.sourceUrl || '';
           const refParam = ref ? `&referer=${encodeURIComponent(ref)}` : '';
-          browserDlUrl = `/api/proxy-video-stream?url=${encodeURIComponent(targetUrl)}${refParam}&download=true&filename=${encodeURIComponent(fname)}`;
+          browserDlUrl = resolveApiUrl(`/api/proxy-video-stream?url=${encodeURIComponent(targetUrl)}${refParam}&download=true&filename=${encodeURIComponent(fname)}`);
         }
       } else if (targetUrl) {
         const ref = (img as any).sourcePage || album.sourceUrl || '';
@@ -888,7 +889,7 @@ const AlbumMediaCard: React.FC<{
                     createdAt: new Date().toISOString(),
                     relPath: '',
                     streamUrl: videoLink,
-                    downloadUrl: `/api/proxy-video-stream?url=${encodeURIComponent(rawVidSrc)}&referer=${encodeURIComponent(vRef)}&download=true&filename=${encodeURIComponent(img.title || 'video')}`,
+                    downloadUrl: resolveApiUrl(`/api/proxy-video-stream?url=${encodeURIComponent(rawVidSrc)}&referer=${encodeURIComponent(vRef)}&download=true&filename=${encodeURIComponent(img.title || 'video')}`),
                     thumbnailUrl: img.posterUrl || img.thumbnailUrl || '',
                     sourceUrl: vRef,
                     width: img.width,
@@ -1709,7 +1710,7 @@ export const AlbumDetailView: React.FC = () => {
           } else if (targetUrl) {
             const ref = (img as any).sourcePage || album.sourceUrl || '';
             const refParam = ref ? `&referer=${encodeURIComponent(ref)}` : '';
-            bUrl = `/api/proxy-video-stream?url=${encodeURIComponent(targetUrl)}${refParam}&download=true&filename=${encodeURIComponent(fname)}`;
+            bUrl = resolveApiUrl(`/api/proxy-video-stream?url=${encodeURIComponent(targetUrl)}${refParam}&download=true&filename=${encodeURIComponent(fname)}`);
           }
         } else if (targetUrl) {
           const ref = (img as any).sourcePage || album.sourceUrl || '';

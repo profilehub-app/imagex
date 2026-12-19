@@ -7,6 +7,7 @@ import {
   upgradePhotoUrlFast,
 } from './timelineModel';
 import { resolvePhotoOriginal } from '../../../services/profileHubApi';
+import { resolveApiUrl } from '../../../services/apiBase';
 import { useProfileTimelineStore } from '../../../store/useProfileTimelineStore';
 import { useAppStore } from '../../../store/useAppStore';
 import { AppDialog } from '../../common/AppDialog';
@@ -25,7 +26,7 @@ interface PhotoSwipeSession {
 }
 
 export function buildProxyImageUrl(targetUrl: string, refererUrl?: string): string {
-  return `/api/proxy-image?url=${encodeURIComponent(targetUrl)}&referer=${encodeURIComponent(refererUrl || targetUrl)}`;
+  return resolveApiUrl(`/api/proxy-image?url=${encodeURIComponent(targetUrl)}&referer=${encodeURIComponent(refererUrl || targetUrl)}`);
 }
 
 export function resolveLightboxDisplaySrc(

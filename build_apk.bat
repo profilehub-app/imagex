@@ -35,8 +35,8 @@ if not exist "%PROJECT_ROOT%frontend-mobile-preview" (
 )
 
 echo.
-echo [1/3] Compilando Bundle Web do Frontend (TypeScript + Vite)...
-echo [1/3] Building Frontend Web Bundle...
+echo [1/4] Compilando Bundle Web do Frontend (TypeScript + Vite)...
+echo [1/4] Building Frontend Web Bundle...
 cd /d "%PROJECT_ROOT%frontend-mobile-preview" || exit /b 1
 if not exist node_modules\.bin\vite.cmd (
     call npm ci
@@ -54,8 +54,41 @@ if !errorlevel! neq 0 (
 )
 
 echo.
-echo [2/3] Compilando APK Android com Gradle (forçando montagem nova)...
-echo [2/3] Assembling Android APK with Gradle (fresh packaging)...
+echo [2/4] Empacotando Bundle Web em android-app\app\src\main\assets\web...
+echo [2/4] Syncing Web Bundle into android-app\app\src\main\assets\web...
+cd /d "%PROJECT_ROOT%" || exit /b 1
+set "WEB_DIST_DIR=%PROJECT_ROOT%frontend-mobile-preview\dist"
+set "WEB_ASSETS_DIR=%PROJECT_ROOT%android-app\app\src\main\assets\web"
+if not exist "!WEB_DIST_DIR!\index.html" (
+    echo.
+    echo [ERRO] index.html nao encontrado em !WEB_DIST_DIR!
+    echo [ERROR] index.html not found in !WEB_DIST_DIR!
+    echo.
+    if "%~1"=="" pause
+    exit /b 1
+)
+if not exist "!WEB_ASSETS_DIR!" mkdir "!WEB_ASSETS_DIR!"
+robocopy "!WEB_DIST_DIR!" "!WEB_ASSETS_DIR!" /MIR /NFL /NDL /NJH /NJS /NC /NS /NP > nul
+if !errorlevel! geq 8 (
+    echo.
+    echo [ERRO] Falha ao copiar bundle web para assets\web robocopy exit !errorlevel!
+    echo [ERROR] Failed to mirror web bundle to assets\web.
+    echo.
+    if "%~1"=="" pause
+    exit /b 1
+)
+if not exist "!WEB_ASSETS_DIR!\index.html" (
+    echo.
+    echo [ERRO] Falha na validacao de !WEB_ASSETS_DIR!\index.html!
+    echo [ERROR] Validation failed for !WEB_ASSETS_DIR!\index.html!
+    echo.
+    if "%~1"=="" pause
+    exit /b 1
+)
+
+echo.
+echo [3/4] Compilando APK Android com Gradle (forçando montagem nova)...
+echo [3/4] Assembling Android APK with Gradle (fresh packaging)...
 cd /d "%PROJECT_ROOT%android-app" || exit /b 1
 set "GRADLE_OFFLINE_FLAG="
 if "%IMAGEX_GRADLE_OFFLINE%"=="1" set "GRADLE_OFFLINE_FLAG=--offline"
@@ -71,8 +104,8 @@ if !errorlevel! neq 0 (
 )
 
 echo.
-echo [3/3] Copiando APK para a pasta dist e atualizando data...
-echo [3/3] Copying APK to dist folder and updating timestamp...
+echo [4/4] Copiando APK para a pasta dist e atualizando data...
+echo [4/4] Copying APK to dist folder and updating timestamp...
 cd /d "%PROJECT_ROOT%"
 if not exist "%PROJECT_ROOT%dist" mkdir "%PROJECT_ROOT%dist"
 

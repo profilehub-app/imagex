@@ -11,6 +11,7 @@ import type {
 } from '../types/musicLab';
 
 import { MAX_CATALOG_PLAYLIST_TRACKS, CATALOG_PLAYLIST_LIMIT_ERROR } from './musicPlaylistCompletion';
+import { isAndroidEmbeddedApp, resolveApiUrl } from './apiBase';
 
 const API_BASE = '/api/music';
 const offlineMusicAccessKey = 'imagex_offline_music_access_v1';
@@ -28,7 +29,14 @@ export interface SavedCatalogPlaylist {
 }
 
 export function canReadOfflineMusic(): boolean {
-  try { return localStorage.getItem(offlineMusicAccessKey) === 'allowed'; } catch { return false; }
+  try {
+    const val = localStorage.getItem(offlineMusicAccessKey);
+    if (val === 'allowed') return true;
+    if (val === 'denied') return false;
+    return isAndroidEmbeddedApp();
+  } catch {
+    return isAndroidEmbeddedApp();
+  }
 }
 
 export function isMusicAccessDenied(): boolean {
@@ -135,16 +143,16 @@ async function apiJson<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export function getStreamAudioUrl(itemId: string): string {
-  return `${API_BASE}/stream/${encodeURIComponent(itemId)}`;
+  return resolveApiUrl(`${API_BASE}/stream/${encodeURIComponent(itemId)}`);
 }
 
 export function getTrackAudioUrl(trackId: string, attachment = false): string {
   const suffix = attachment ? '?attachment=true' : '';
-  return `${API_BASE}/tracks/${encodeURIComponent(trackId)}/audio${suffix}`;
+  return resolveApiUrl(`${API_BASE}/tracks/${encodeURIComponent(trackId)}/audio${suffix}`);
 }
 
 export function getCoverUrl(coverId: string): string {
-  return `${API_BASE}/metadata/covers/${encodeURIComponent(coverId)}`;
+  return resolveApiUrl(`${API_BASE}/metadata/covers/${encodeURIComponent(coverId)}`);
 }
 
 export function fetchStreamTelemetry(videoId: string): Promise<AudioTelemetry> {

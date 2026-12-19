@@ -1,6 +1,20 @@
+import groovy.json.JsonSlurper
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
+}
+
+val frontendDir = file("../../frontend-mobile-preview")
+val frontendDistDir = file("../../frontend-mobile-preview/dist")
+val frontendPackageJson = file("../../frontend-mobile-preview/package.json")
+val webBundleVersion: String = run {
+  if (frontendPackageJson.exists()) {
+    val parsed = JsonSlurper().parse(frontendPackageJson) as Map<*, *>
+    (parsed["version"] as? String)?.trim().takeUnless { it.isNullOrEmpty() } ?: "0.0.0"
+  } else {
+    "0.0.0"
+  }
 }
 
 android {
@@ -12,6 +26,7 @@ android {
     targetSdk = 36
     versionCode = 2
     versionName = "1.1"
+    buildConfigField("String", "WEB_BUNDLE_VERSION", "\"$webBundleVersion\"")
   }
 
   buildTypes {
@@ -27,7 +42,7 @@ android {
   buildFeatures {
     compose = true
     aidl = false
-    buildConfig = false
+    buildConfig = true
     shaders = false
   }
 
@@ -51,6 +66,8 @@ dependencies {
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.activity.compose)
+  implementation(libs.androidx.webkit)
+  implementation(libs.zxing.android.embedded)
 
   // Arch Components
   implementation(libs.androidx.lifecycle.runtime.compose)
@@ -75,4 +92,18 @@ dependencies {
   androidTestImplementation(libs.androidx.test.ext.junit)
   androidTestImplementation(libs.androidx.test.runner)
   androidTestImplementation(libs.androidx.test.espresso.core)
+}
+
+val webAssetsOutputDir = layout.projectDirectory.dir("src/main/assets/web")
+
+val syncWebAssets = tasks.register<Sync>("syncWebAssets") {
+  val sourceDir = layout.projectDirectory.dir("../../frontend-mobile-preview/dist")
+  val indexFile = sourceDir.file("index.html").asFile
+  onlyIf { indexFile.isFile }
+  from(sourceDir)
+  into(webAssetsOutputDir)
+}
+
+tasks.named("preBuild") {
+  dependsOn(syncWebAssets)
 }

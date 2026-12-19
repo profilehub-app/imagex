@@ -7,6 +7,7 @@ import { runSafeModeRehydrate, runSafeModeTeardown } from '../services/safeModeT
 import { useAppStore } from './useAppStore';
 import { translations } from '../i18n/translations';
 import { readOfflineAuthorization, rememberOfflineAuthorization, type SafetyConnection } from '../services/offlineBootPolicy';
+import { isAndroidEmbeddedApp, isServerConfigured, isServerNotConfiguredError } from '../services/apiBase';
 import type {
   ContentSafetyEntityType,
   ContentSafetyLearnedDomainEntry,
@@ -196,6 +197,8 @@ export function selectIsMusicLockedForAudio(
 ): boolean {
   if (!state.hydrated) {
     if (state.connection === 'denied') return true;
+    // Allow embedded Android APK to play offline IndexedDB music before first PC server connection.
+    if (isAndroidEmbeddedApp()) return false;
     return Boolean(state.enabled && (!localOnly || !canReadOfflineMusic()));
   }
   return selectIsMusicLockedBySafeMode(state);
@@ -259,6 +262,17 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
     hydrate: async (force = false) => {
       if (get().hydrated && !force) return;
       if (inFlightHydration) return inFlightHydration;
+      if (isAndroidEmbeddedApp() && !isServerConfigured()) {
+        set({
+          loading: false,
+          hydrated: false,
+          connection: 'unavailable',
+          enabled: false,
+          overrides: createEmptyOverrides(),
+          learnedDomains: {},
+        });
+        return;
+      }
       const run = (async () => {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 5000);
@@ -280,9 +294,11 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
         } catch (error) {
           const isExplicitDenied =
             error instanceof ContentSafetyApiError && (error.status === 401 || error.status === 403);
+          const isUnconfiguredAndroid = isServerNotConfiguredError(error);
           const unavailable =
             !isExplicitDenied &&
-            (error instanceof TypeError ||
+            (isUnconfiguredAndroid ||
+              error instanceof TypeError ||
               error instanceof SyntaxError ||
               controller.signal.aborted ||
               (typeof error === 'object' && error !== null && (error as { name?: string }).name === 'AbortError') ||
@@ -290,11 +306,12 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
                 (error.status >= 500 || error.status === 404 || error.status === 408)) ||
               (error instanceof Error && /Invalid content safety status/i.test(error.message)));
           if (!unavailable) rememberOfflineAuthorization(false);
+          const keepAndroidOpenOffline = isAndroidEmbeddedApp() && unavailable;
           // Fail closed when status endpoint is unreachable at startup or on refresh
-          (globalThis as any).__imagexSafeModeLocked = true;
-          setSafeModeCatalogLocked(true);
+          (globalThis as any).__imagexSafeModeLocked = !keepAndroidOpenOffline;
+          setSafeModeCatalogLocked(!keepAndroidOpenOffline);
           set({
-            enabled: true,
+            enabled: !keepAndroidOpenOffline,
             hydrated: false,
             connection: unavailable ? 'unavailable' : 'denied',
             ...(unavailable ? {} : { offlineAuthorized: false }),
@@ -302,7 +319,8 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
             learnedDomains: {},
           });
           const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
-          if (isOnline && typeof window !== 'undefined' && typeof EventSource !== 'undefined') {
+          const shouldRetry = !isUnconfiguredAndroid && (!isAndroidEmbeddedApp() || isServerConfigured());
+          if (shouldRetry && isOnline && typeof window !== 'undefined' && typeof EventSource !== 'undefined') {
             const retryCount = ((globalThis as any).__imagexSafetyRetryCount || 0) + 1;
             (globalThis as any).__imagexSafetyRetryCount = retryCount;
             const delayMs = retryCount <= 1 ? 1500 : retryCount === 2 ? 5000 : retryCount === 3 ? 15000 : 30000;

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { resolveApiUrl } from '../../services/apiBase';
 import {
   Compass,
   Search,
@@ -1217,7 +1218,7 @@ export const MultiAlbumView: React.FC = () => {
                       {album.thumbnail_url ? (
                         <>
                           <img
-                            src={`/api/proxy-image?url=${encodeURIComponent(album.thumbnail_url)}`}
+                            src={resolveApiUrl(`/api/proxy-image?url=${encodeURIComponent(album.thumbnail_url)}`)}
                             alt={album.title}
                             className="w-full h-full object-contain cursor-pointer transition-transform duration-300"
                             loading="lazy"
