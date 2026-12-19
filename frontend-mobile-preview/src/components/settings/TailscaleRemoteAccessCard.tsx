@@ -214,8 +214,8 @@ export const TailscaleRemoteAccessCard: React.FC<TailscaleRemoteAccessCardProps>
             </div>
             <p className="text-xs leading-relaxed text-[var(--tl-text-secondary,var(--text-secondary,#94a3b8))]">
               {isEn
-                ? 'Fixed private HTTPS link for your iPhone/mobile PWA. Only devices signed into your Tailscale account can reach it.'
-                : 'Link HTTPS privado e fixo para abrir o PWA no iPhone/celular. Apenas dispositivos na sua conta Tailscale conseguem acessar.'}
+                ? 'Fixed private HTTPS link for your iPhone or Android (PWA or app). Only devices signed into your Tailscale account can reach it.'
+                : 'Link HTTPS privado e fixo para conectar seu iPhone ou Android (PWA ou app). Apenas dispositivos na sua conta Tailscale conseguem acessar.'}
             </p>
           </div>
         </div>
@@ -265,8 +265,8 @@ export const TailscaleRemoteAccessCard: React.FC<TailscaleRemoteAccessCardProps>
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/25 bg-amber-500/5 p-3">
           <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] flex-1 min-w-[200px]">
             {isEn
-              ? 'Install Tailscale on this PC and on your iPhone to get an automatic private HTTPS address that never changes.'
-              : 'Instale o Tailscale neste PC e no seu iPhone para ter um endereço HTTPS privado que nunca muda.'}
+              ? 'Install Tailscale on this PC and on your phone (iPhone or Android) to get an automatic private HTTPS address that never changes.'
+              : 'Instale o Tailscale neste PC e no seu celular (iPhone ou Android) para ter um endereço HTTPS privado que nunca muda.'}
           </p>
           <a
             href={status.download_url || 'https://tailscale.com/download'}
@@ -348,12 +348,12 @@ export const TailscaleRemoteAccessCard: React.FC<TailscaleRemoteAccessCardProps>
               </div>
               <div className="space-y-1.5 text-center sm:text-left">
                 <p className="text-xs font-bold text-[var(--tl-text-primary,#f1f5f9)]">
-                  {isEn ? 'Open in iPhone Safari & Add to Home Screen' : 'Abra no Safari do iPhone e adicione à Tela de Início'}
+                  {isEn ? 'Scan with your iPhone or Android' : 'Escaneie no iPhone ou Android'}
                 </p>
                 <p className="text-xs leading-relaxed text-[var(--tl-text-secondary,#94a3b8)]">
                   {isEn
-                    ? 'Because this Tailscale domain never changes, your installed PWA and offline Music Hub downloads in IndexedDB stay intact permanently.'
-                    : 'Como esse domínio Tailscale nunca muda, o PWA instalado e suas músicas baixadas offline no IndexedDB ficam preservados permanentemente.'}
+                    ? 'On iPhone, open in Safari and add to Home Screen. On Android, install as a PWA in Chrome or scan this QR Code inside the IMAGEX APK (Settings → PC Server). Because this Tailscale domain never changes, your offline downloads stay preserved permanently.'
+                    : 'No iPhone, abra no Safari e adicione à Tela de Início. No Android, instale o PWA pelo Chrome ou escaneie este QR Code direto no APK do IMAGEX (Configurações → Servidor do PC). Como esse domínio Tailscale nunca muda, seus downloads offline ficam preservados permanentemente.'}
                 </p>
                 {!status.serve_active && (
                   <p className="text-[11px] font-semibold text-amber-300">
