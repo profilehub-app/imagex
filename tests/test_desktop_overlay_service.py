@@ -302,3 +302,35 @@ def test_overlay_router_endpoints_and_active_game_guard(tmp_path: Path):
     assert client.post("/api/desktop/overlay/hide", json={"reason": "blur"}).json()["ok"] is True
     assert client.post("/api/desktop/overlay/hide", json={"reason": "esc"}).json()["ok"] is True
     assert hide_calls[-2:] == [False, True]
+
+
+def test_main_overlay_host_invariants():
+    """Guard against recurring native WinForms/WebView2 overlay regressions in src/main.py."""
+    import ast
+
+    main_path = Path(__file__).resolve().parents[1] / "src" / "main.py"
+    source = main_path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(main_path))
+
+    # 1. Top-level `import time` must exist so _watch_active_game / _notify_overlay_open never NameError
+    top_level_imports = {
+        alias.name
+        for node in tree.body
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    }
+    assert "time" in top_level_imports
+
+    # 2. Overlay host block must not mutate global ctypes.windll.user32 (prevents tray/hotkey collisions)
+    overlay_start = source.index("overlay_service = get_desktop_overlay_service()")
+    overlay_end = source.index("overlay_service.register_controller(")
+    overlay_block = source[overlay_start:overlay_end]
+    assert "ctypes.windll.user32" not in overlay_block
+    assert 'ctypes.WinDLL("user32"' in overlay_block
+
+    # 3. Rank 1 WinForms WebView2 warm-up + invisible click-through parking invariants
+    assert "def _warmup_overlay_once()" in overlay_block
+    assert "def _park_overlay_invisible_ui(" in overlay_block
+    assert "WS_EX_TRANSPARENT = 0x00000020" in overlay_block
+    assert "overlay_diagnostics.log" in overlay_block
+    assert "x=-32000" not in source[source.index("overlay_win = None"):overlay_start]

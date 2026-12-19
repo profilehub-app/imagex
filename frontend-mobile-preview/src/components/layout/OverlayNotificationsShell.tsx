@@ -80,7 +80,7 @@ export const OverlayNotificationsShell: React.FC = () => {
     void desktopOverlayApi.hide(reason).catch(() => {});
   }, []);
 
-  // Lock dark high-contrast root background so WebView2 never flashes white or washes out text
+  // Lock dark high-contrast root background and publish mount readiness beacon for native diagnostics
   useEffect(() => {
     const html = document.documentElement;
     const body = document.body;
@@ -92,10 +92,14 @@ export const OverlayNotificationsShell: React.FC = () => {
     body.style.background = '#0b101d';
     if (root) root.style.background = '#0b101d';
     html.dataset.ambientMesh = 'off';
+    html.dataset.overlayMounted = 'true';
+    (window as unknown as { __IMAGEX_OVERLAY_MOUNTED__?: boolean }).__IMAGEX_OVERLAY_MOUNTED__ = true;
     return () => {
       html.style.background = prevHtmlBg;
       body.style.background = prevBodyBg;
       if (root) root.style.background = prevRootBg;
+      delete html.dataset.overlayMounted;
+      delete (window as unknown as { __IMAGEX_OVERLAY_MOUNTED__?: boolean }).__IMAGEX_OVERLAY_MOUNTED__;
     };
   }, []);
 
@@ -110,22 +114,40 @@ export const OverlayNotificationsShell: React.FC = () => {
     }
   }, [snapshot.disableAllAnimations]);
 
-  // Connect BroadcastChannel to main ImageX window
+  // Connect BroadcastChannel to main ImageX window with bounded hydration retries
   useEffect(() => {
     const ch = createOverlayChannel();
     channelRef.current = ch;
     if (!ch) return;
 
+    let receivedSnapshot = false;
+    const retryTimers: number[] = [];
+
     const onMessage = (event: MessageEvent<OverlayBridgeMessage>) => {
       const msg = event.data;
       if (msg && msg.type === 'state-snapshot' && msg.payload) {
+        receivedSnapshot = true;
         setSnapshot(msg.payload);
       }
     };
     ch.addEventListener('message', onMessage);
     ch.postMessage({ type: 'request-state' } satisfies OverlayCommandMessage);
 
+    for (const delayMs of [250, 750, 1500]) {
+      const id = window.setTimeout(() => {
+        if (!receivedSnapshot && channelRef.current === ch) {
+          try {
+            ch.postMessage({ type: 'request-state' } satisfies OverlayCommandMessage);
+          } catch {
+            // Ignore closed channel
+          }
+        }
+      }, delayMs);
+      retryTimers.push(id);
+    }
+
     return () => {
+      for (const id of retryTimers) window.clearTimeout(id);
       ch.removeEventListener('message', onMessage);
       ch.close();
       channelRef.current = null;
@@ -157,7 +179,11 @@ export const OverlayNotificationsShell: React.FC = () => {
     };
 
     const onWindowBlur = () => {
-      // Grace period right after opening so OS focus handoff never immediately dismisses overlay
+      // Evaluate window.pywebview dynamically (it may be injected after initial mount).
+      // Under Windows WS_EX_NOACTIVATE, document.hasFocus() is routinely false while interacting
+      // with the overlay over a borderless game; native _watch_active_game handles outside-click,
+      // Escape, game-exit, and Alt+Tab dismissal reliably without false self-dismissals.
+      if (Boolean((window as unknown as { pywebview?: unknown }).pywebview)) return;
       if (Date.now() - openedAtRef.current < 320) return;
       if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
       blurTimerRef.current = window.setTimeout(() => {
