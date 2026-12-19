@@ -32,6 +32,18 @@ import { getMediaCategory, getMediaExtension, isVideoMedia, getAnimationVideoUrl
 import { resolvePhotoOriginal } from '../../services/profileHubApi';
 import { backendApi } from '../../services/realApi';
 import { UniversalVideoPlayer } from '../video-player/ui/UniversalVideoPlayer';
+import { usePinchZoom } from './usePinchZoom';
+import {
+  SPRING_PRESETS,
+  SpringController,
+  VelocityTracker,
+  decideDragCommit,
+  isEdgeBackZone,
+  rubberBand,
+  shouldYieldToNestedGesture,
+} from '../../services/motionGestures';
+import { triggerHaptic } from '../../services/haptics';
+import { registerOverlayBack } from '../../services/overlayBackStack';
 
 export const LightboxModal: React.FC = () => {
   const {
@@ -63,7 +75,30 @@ export const LightboxModal: React.FC = () => {
   const [showInfoDrawer, setShowInfoDrawer] = useState(false);
   const [copiedHex, setCopiedHex] = useState<string | null>(null);
   const [touchStartX, setTouchStartX] = useState<number | null>(null);
+  const canvasAreaRef = useRef<HTMLDivElement>(null);
+  const mediaZoomTargetRef = useRef<HTMLDivElement>(null);
+  const lightboxPinch = usePinchZoom({
+    enabled: Boolean(lightboxImage) && !isVideoMedia(lightboxImage || ({} as any)),
+    containerRef: canvasAreaRef,
+    targetRef: mediaZoomTargetRef,
+    resetKey: lightboxImage?.id ?? null,
+    onScaleChange: (s) => {
+      if (s <= 1.02 && zoom > 1) {
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+      }
+    },
+  });
+  const backdropLayerRef = useRef<HTMLDivElement>(null);
+  const isFullscreenRef = useRef(false);
+  const toggleFullscreenRef = useRef<() => void>(() => {});
+  const handleNextRef = useRef<() => void>(() => {});
+  const handlePrevRef = useRef<() => void>(() => {});
+  const closeLightboxRef = useRef(closeLightbox);
+  closeLightboxRef.current = closeLightbox;
+  const indexInfoRef = useRef({ index: 0, length: 0 });
   const [isFullscreen, setIsFullscreen] = useState(false);
+  isFullscreenRef.current = isFullscreen;
   const [isCoverUpdating, setIsCoverUpdating] = useState(false);
   const [imagePalette, setImagePalette] = useState<string[]>(lightboxImage?.colorPalette || []);
   const [brokenImageIds, setBrokenImageIds] = useState<Set<string>>(new Set());
@@ -235,6 +270,7 @@ export const LightboxModal: React.FC = () => {
 
   const handleTopToolbarWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     if (topToolbarRef.current) {
+      e.stopPropagation();
       topToolbarRef.current.scrollLeft += (e.deltaY || e.deltaX);
     }
   };
@@ -404,6 +440,207 @@ export const LightboxModal: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [lightboxImage, lightboxAlbum, isFullscreen]);
 
+  useEffect(() => {
+    if (!lightboxImage || !lightboxAlbum) return;
+    return registerOverlayBack(() => {
+      if (isFullscreenRef.current) {
+        toggleFullscreenRef.current();
+        return true;
+      }
+      closeLightboxRef.current();
+      return true;
+    });
+  }, [Boolean(lightboxImage && lightboxAlbum)]);
+
+  // Continuous 120Hz finite-bounds horizontal swipe + vertical drag-to-close.
+  useEffect(() => {
+    const area = canvasAreaRef.current;
+    const mediaTarget = mediaZoomTargetRef.current;
+    const backdrop = backdropLayerRef.current;
+    if (!area || !lightboxImage || !lightboxAlbum) return;
+
+    const apply = (x: number, y: number) => {
+      const h = Math.max(320, window.innerHeight || 720);
+      const progressY = Math.min(1, Math.max(0, y / (h * 0.6)));
+      const scale = 1 - progressY * 0.24;
+      const moveTarget = mediaTarget || area;
+      if (x === 0 && y === 0) {
+        if (lightboxPinch.getScale() <= 1.02 && zoom <= 1) {
+          moveTarget.style.transform = '';
+        }
+        area.style.transform = '';
+      } else {
+        area.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
+      }
+      if (backdrop) {
+        backdrop.style.opacity = y > 0 ? String(Math.max(0.08, 1 - progressY * 0.92)) : '1';
+      }
+    };
+
+    let curX = 0;
+    let curY = 0;
+    const xSpring = new SpringController(0, (x) => {
+      curX = x;
+      apply(curX, curY);
+    });
+    const ySpring = new SpringController(0, (y) => {
+      curY = y;
+      apply(curX, curY);
+    });
+    const vxTracker = new VelocityTracker(100, 80);
+    const vyTracker = new VelocityTracker(100, 80);
+
+    let touchId: number | null = null;
+    let startX = 0;
+    let startY = 0;
+    let axis: 'none' | 'x' | 'y' | 'rejected' = 'none';
+    let rawDx = 0;
+    let rawDy = 0;
+
+    const onStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) {
+        touchId = null;
+        axis = 'none';
+        xSpring.animateTo(0, { config: SPRING_PRESETS.carousel });
+        ySpring.animateTo(0, { config: SPRING_PRESETS.sheet });
+        return;
+      }
+      if (zoom > 1.02 || lightboxPinch.getScale() > 1.02 || lightboxPinch.isInteracting()) return;
+      if (shouldYieldToNestedGesture(e.target, area)) return;
+      const t = e.touches[0];
+      if (isEdgeBackZone(t.clientX)) return;
+      if (xSpring.isAnimating()) xSpring.stop();
+      if (ySpring.isAnimating()) ySpring.stop();
+      touchId = t.identifier;
+      startX = t.clientX;
+      startY = t.clientY;
+      axis = 'none';
+      rawDx = 0;
+      rawDy = 0;
+      vxTracker.reset();
+      vyTracker.reset();
+      vxTracker.add(t.clientX, e.timeStamp);
+      vyTracker.add(t.clientY, e.timeStamp);
+    };
+
+    const onMove = (e: TouchEvent) => {
+      if (touchId === null || e.touches.length !== 1 || zoom > 1.02 || lightboxPinch.getScale() > 1.02) {
+        if (touchId !== null) {
+          touchId = null;
+          axis = 'none';
+          xSpring.animateTo(0, { config: SPRING_PRESETS.carousel });
+          ySpring.animateTo(0, { config: SPRING_PRESETS.sheet });
+        }
+        return;
+      }
+      const t = e.touches[0];
+      if (t.identifier !== touchId) return;
+      const dx = t.clientX - startX;
+      const dy = t.clientY - startY;
+      if (axis === 'none') {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < 10) return;
+        if (Math.abs(dx) >= Math.abs(dy) * 1.2) axis = 'x';
+        else if (dy > 0 && dy > Math.abs(dx) * 1.15) axis = 'y';
+        else { axis = 'rejected'; return; }
+      }
+      if (axis === 'rejected') return;
+      rawDx = dx;
+      rawDy = dy;
+      const { index, length } = indexInfoRef.current;
+      if (axis === 'x') {
+        vxTracker.add(t.clientX, e.timeStamp);
+        const hittingEdge = (dx > 0 && index <= 0) || (dx < 0 && index >= length - 1);
+        xSpring.set(hittingEdge ? rubberBand(dx, 76, 0.52) : dx);
+      } else {
+        vyTracker.add(t.clientY, e.timeStamp);
+        ySpring.set(dy < 0 ? rubberBand(dy, 48, 0.35) : dy);
+      }
+    };
+
+    const finish = (ts: number, cancelled: boolean) => {
+      if (touchId === null) return;
+      const activeAxis = axis;
+      const dx = rawDx;
+      const dy = rawDy;
+      const vx = cancelled ? 0 : vxTracker.getVelocity(ts);
+      const vy = cancelled ? 0 : vyTracker.getVelocity(ts);
+      touchId = null;
+      axis = 'none';
+
+      if (activeAxis === 'none') {
+        if (Math.abs(curX) > 1) xSpring.animateTo(0, { config: SPRING_PRESETS.carousel });
+        if (Math.abs(curY) > 1) ySpring.animateTo(0, { config: SPRING_PRESETS.sheet });
+        return;
+      }
+
+      if (activeAxis === 'x') {
+        const { index, length } = indexInfoRef.current;
+        const w = Math.max(240, area.clientWidth || window.innerWidth || 360);
+        const threshold = Math.min(110, Math.max(48, w * 0.2));
+        const goNext = !cancelled && index < length - 1 && decideDragCommit({
+          distancePx: Math.max(0, -dx),
+          velocityPxPerMs: Math.max(0, -vx),
+          distanceThresholdPx: threshold,
+          flickDistancePx: 30,
+          flickVelocityPxPerMs: 0.45,
+        });
+        const goPrev = !cancelled && index > 0 && decideDragCommit({
+          distancePx: Math.max(0, dx),
+          velocityPxPerMs: Math.max(0, vx),
+          distanceThresholdPx: threshold,
+          flickDistancePx: 30,
+          flickVelocityPxPerMs: 0.45,
+        });
+        xSpring.animateTo(0, { velocity: vx, config: SPRING_PRESETS.carousel });
+        if (goNext) {
+          triggerHaptic('tick');
+          handleNextRef.current();
+        } else if (goPrev) {
+          triggerHaptic('tick');
+          handlePrevRef.current();
+        }
+      } else if (activeAxis === 'y') {
+        const h = Math.max(320, window.innerHeight || 720);
+        const shouldClose = !cancelled && decideDragCommit({
+          distancePx: Math.max(0, dy),
+          velocityPxPerMs: Math.max(0, vy),
+          distanceThresholdPx: Math.min(160, h * 0.2),
+          flickDistancePx: 32,
+          flickVelocityPxPerMs: 0.45,
+        });
+        if (shouldClose) {
+          triggerHaptic('gesture_end');
+          ySpring.animateTo(h, {
+            velocity: vy,
+            config: SPRING_PRESETS.sheet,
+            onRest: () => closeLightboxRef.current(),
+          });
+        } else {
+          ySpring.animateTo(0, { velocity: vy, config: SPRING_PRESETS.sheet });
+        }
+      }
+    };
+
+    const onEnd = (e: TouchEvent) => finish(e.timeStamp, false);
+    const onCancel = (e: TouchEvent) => finish(e.timeStamp, true);
+
+    area.addEventListener('touchstart', onStart, { passive: true });
+    area.addEventListener('touchmove', onMove, { passive: true });
+    area.addEventListener('touchend', onEnd, { passive: true });
+    area.addEventListener('touchcancel', onCancel, { passive: true });
+
+    return () => {
+      xSpring.stop();
+      ySpring.stop();
+      area.style.transform = '';
+      if (backdrop) backdrop.style.opacity = '';
+      area.removeEventListener('touchstart', onStart);
+      area.removeEventListener('touchmove', onMove);
+      area.removeEventListener('touchend', onEnd);
+      area.removeEventListener('touchcancel', onCancel);
+    };
+  }, [Boolean(lightboxImage && lightboxAlbum), zoom]);
+
   if (!lightboxImage || !lightboxAlbum) return null;
 
   const albumImages = (lightboxAlbum.images || []).filter(img => !brokenImageIds.has(img.id));
@@ -444,10 +681,9 @@ export const LightboxModal: React.FC = () => {
 
   const handleNext = () => {
     if (albumImages.length === 0) return;
+    // Finite boundaries (matching Google Photos / Apple Photos; loop stays in Slideshow).
     if (currentIndex >= 0 && currentIndex < albumImages.length - 1) {
       openLightbox(albumImages[currentIndex + 1], lightboxAlbum);
-    } else {
-      openLightbox(albumImages[0], lightboxAlbum);
     }
   };
 
@@ -455,10 +691,11 @@ export const LightboxModal: React.FC = () => {
     if (albumImages.length === 0) return;
     if (currentIndex > 0) {
       openLightbox(albumImages[currentIndex - 1], lightboxAlbum);
-    } else {
-      openLightbox(albumImages[albumImages.length - 1], lightboxAlbum);
     }
   };
+  handleNextRef.current = handleNext;
+  handlePrevRef.current = handlePrev;
+  indexInfoRef.current = { index: currentIndex, length: albumImages.length };
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (zoom > 1) {
@@ -486,6 +723,7 @@ export const LightboxModal: React.FC = () => {
 
   const handleFilmstripWheel = (e: React.WheelEvent) => {
     if (filmstripRef.current) {
+      e.stopPropagation();
       filmstripRef.current.scrollLeft += e.deltaY;
     }
   };
@@ -510,27 +748,25 @@ export const LightboxModal: React.FC = () => {
   };
 
   const handleWheel = (e: React.WheelEvent) => {
+    if (isVideoItem || e.deltaY === 0) return;
     if (e.deltaY < 0) {
-      setZoom(z => Math.min(8, z + 0.25));
+      setZoom((z) => Math.min(8, z + 0.25));
     } else {
-      setZoom(z => Math.max(1, z - 0.25));
+      setZoom((z) => {
+        const next = Math.max(1, z - 0.25);
+        if (next === 1) setPan({ x: 0, y: 0 });
+        return next;
+      });
     }
   };
 
-  const handleTouchStart = (e: React.TouchEvent) => {
-    setTouchStartX(e.touches[0].clientX);
+  const handleTouchStart = () => {
+    // Handled by continuous 120Hz gesture effect below.
   };
 
-  const handleTouchEnd = (e: React.TouchEvent) => {
-    if (touchStartX === null) return;
-    const touchEndX = e.changedTouches[0].clientX;
-    const diff = touchStartX - touchEndX;
-    if (diff > 45) {
-      handleNext();
-    } else if (diff < -45) {
-      handlePrev();
-    }
-    setTouchStartX(null);
+  const handleTouchEnd = () => {
+    void touchStartX;
+    void setTouchStartX;
   };
 
   const handleCopyHex = (hex: string) => {
@@ -613,10 +849,16 @@ export const LightboxModal: React.FC = () => {
     }
   };
 
+    toggleFullscreenRef.current = toggleFullscreen;
   return (
-    <div className={`media-stage-dark fixed inset-0 h-[100dvh] max-h-[100dvh] select-none animate-fade-in flex flex-col bg-black overflow-hidden ${
+    <div className={`media-stage-dark fixed inset-0 h-[100dvh] max-h-[100dvh] select-none animate-fade-in flex flex-col overflow-hidden ${
       isFullscreen ? 'z-[999] w-screen h-screen max-w-screen max-h-screen' : 'z-50'
     }`}>
+      <div
+        ref={backdropLayerRef}
+        aria-hidden="true"
+        className="fixed inset-0 bg-black z-0 pointer-events-none"
+      />
       {/* Ambient Glacier Frosted Glass Background Layer */}
       {glacierBg && ambientBgUrl && (
         <div className="absolute inset-0 pointer-events-none select-none overflow-hidden z-0">
@@ -963,10 +1205,13 @@ export const LightboxModal: React.FC = () => {
       <div className="flex-1 min-h-0 min-w-0 flex overflow-hidden relative w-full z-10">
         {/* Canvas Center Area */}
         <div
-          className="flex-1 min-h-0 min-w-0 w-full h-full relative flex items-center justify-center overflow-hidden p-2 sm:p-4 cursor-grab active:cursor-grabbing"
+          ref={canvasAreaRef}
+          className="flex-1 min-h-0 min-w-0 w-full h-full relative flex items-center justify-center overflow-hidden p-2 sm:p-4 cursor-grab active:cursor-grabbing will-change-transform"
+          style={{ touchAction: 'none' }}
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}
+        onMouseLeave={handleMouseUp}
           onWheel={handleWheel}
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
@@ -1011,9 +1256,10 @@ export const LightboxModal: React.FC = () => {
           ) : (
             /* Visual Canvas: Fullscreen, Zoomable, Pannable for Images & Hardware-Accelerated High-Fidelity GIFs */
             <div
-              className="relative w-full h-full min-h-0 min-w-0 flex items-center justify-center transition-transform duration-75"
+              ref={mediaZoomTargetRef}
+              className="relative w-full h-full min-h-0 min-w-0 flex items-center justify-center will-change-transform"
               style={{
-                transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                transform: zoom > 1 ? `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` : undefined,
               }}
             >
               {isGifItem ? (
@@ -1094,22 +1340,30 @@ export const LightboxModal: React.FC = () => {
             </div>
           )}
 
-          {/* Navigation Arrows */}
-          <button
-            onClick={handlePrev}
-            className="absolute left-3 sm:left-4 p-2.5 sm:p-3 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/10 transition-all hover:scale-110 active:scale-95 shadow-xl"
-            title={isEn ? "Previous (Left Arrow)" : "Anterior (Seta Esquerda)"}
-          >
-            <ChevronLeft size={22} />
-          </button>
+          {/* Navigation Arrows (finite bounds) */}
+          {currentIndex > 0 && (
+            <button
+              type="button"
+              onClick={handlePrev}
+              aria-label={isEn ? 'Previous photo' : 'Foto anterior'}
+              className="absolute left-3 sm:left-4 p-2.5 sm:p-3 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/10 transition-all hover:scale-110 active:scale-95 shadow-xl"
+              title={isEn ? "Previous (Left Arrow)" : "Anterior (Seta Esquerda)"}
+            >
+              <ChevronLeft size={22} />
+            </button>
+          )}
 
-          <button
-            onClick={handleNext}
-            className="absolute right-3 sm:right-4 p-2.5 sm:p-3 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/10 transition-all hover:scale-110 active:scale-95 shadow-xl"
-            title={isEn ? "Next (Right Arrow)" : "Próxima (Seta Direita)"}
-          >
-            <ChevronRight size={22} />
-          </button>
+          {currentIndex >= 0 && currentIndex < albumImages.length - 1 && (
+            <button
+              type="button"
+              onClick={handleNext}
+              aria-label={isEn ? 'Next photo' : 'Próxima foto'}
+              className="absolute right-3 sm:right-4 p-2.5 sm:p-3 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/10 transition-all hover:scale-110 active:scale-95 shadow-xl"
+              title={isEn ? "Next (Right Arrow)" : "Próxima (Seta Direita)"}
+            >
+              <ChevronRight size={22} />
+            </button>
+          )}
         </div>
 
         {/* Right EXIF & Metadata Inspector Drawer */}

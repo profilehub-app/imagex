@@ -23,6 +23,7 @@ import {
   Palette,
   Volume2,
   VolumeX,
+  Smartphone,
   Headphones,
   Sparkles,
   CheckCircle2,
@@ -49,6 +50,7 @@ import {
 import { useAppStore } from '../../store/useAppStore';
 import { ThemeMode, Language } from '../../types';
 import { soundEffects } from '../../services/soundEffects';
+import { triggerHaptic } from '../../services/haptics';
 import { backendApi } from '../../services/realApi';
 import { translations } from '../../i18n/translations';
 import { IconBadge } from '../common/IconBadge';
@@ -1162,6 +1164,9 @@ export const SettingsView: React.FC = () => {
               <div className="text-[11px] text-slate-400">{t.sfxDesc}</div>
             </div>
             <button
+              type="button"
+              aria-pressed={Boolean(settings.soundEnabled)}
+              aria-label={t.sfxLabel}
               onClick={() => {
                 const next = !settings.soundEnabled;
                 updateSettings({ soundEnabled: next });
@@ -1174,6 +1179,33 @@ export const SettingsView: React.FC = () => {
               }`}
             >
               {settings.soundEnabled ? <Volume2 size={18} /> : <VolumeX size={18} />}
+            </button>
+          </div>
+
+          {/* Haptic Feedback Toggle */}
+          <div className="p-4 rounded-2xl bg-surface-elevated/60 border border-border flex items-center justify-between">
+            <div>
+              <div className="font-bold text-slate-100 mb-0.5">{t.hapticsLabel}</div>
+              <div className="text-[11px] text-slate-400">{t.hapticsDesc}</div>
+            </div>
+            <button
+              type="button"
+              aria-pressed={settings.hapticsEnabled !== false}
+              aria-label={t.hapticsLabel}
+              onClick={() => {
+                const next = settings.hapticsEnabled === false;
+                updateSettings({ hapticsEnabled: next });
+                if (next) {
+                  triggerHaptic('confirm');
+                }
+              }}
+              className={`p-2.5 rounded-xl border transition-all ${
+                settings.hapticsEnabled !== false
+                  ? 'bg-brand-500/20 border-brand-500 text-brand-300'
+                  : 'bg-surface-elevated border-border text-slate-500'
+              }`}
+            >
+              <Smartphone size={18} />
             </button>
           </div>
 

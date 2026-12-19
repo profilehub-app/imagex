@@ -17,6 +17,17 @@ import {useProfileHubLibraryStore} from '../../../store/useProfileHubLibraryStor
 import {canonicalLibraryMediaKey, normalizeTimelinePostToLibraryItem} from '../../../services/profileHubLibraryModel';
 import {profileShortcutIdentity, profileShortcutMatchKey, useProfileDirectoryLibraryStore} from '../../../store/useProfileDirectoryLibraryStore';
 import {useMiniPlayerStore} from '../../../store/useMiniPlayerStore';
+import {
+  SPRING_PRESETS,
+  SpringController,
+  VelocityTracker,
+  decideDragCommit,
+  isEdgeBackZone,
+  rubberBand,
+  shouldYieldToNestedGesture,
+} from '../../../services/motionGestures';
+import { triggerHaptic } from '../../../services/haptics';
+import { registerOverlayBack } from '../../../services/overlayBackStack';
 import {usePersistentPlayerStore} from '../../../store/usePersistentPlayerStore';
 import {runViewTransitionSafe} from '../../video-player/engine/playerMotion';
 import {detectIsIosWebKit} from '../../video-player/engine/videoPlayerCore';
@@ -94,6 +105,7 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
     });
   }, [disableMotion]);
   const localSnapshotRef = useRef<(() => TimelinePlaybackHandoff) | null>(null);
+  const handleMinimizeRef = useRef<(() => void) | null>(null);
   const handleRegisterPlaybackSnapshot = useCallback((snapshot: (() => TimelinePlaybackHandoff) | null) => {
     localSnapshotRef.current = snapshot;
     registerPlaybackSnapshot?.(snapshot);
@@ -694,6 +706,162 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
     useMiniPlayerStore.getState().setActiveWatchVideoId(null);
     onClose();
   }, [creatorName, creatorUrl, data?.title, effectiveHandoff, isEn, onClose, resolvedCreatorAvatar, session.authorUrl, session.post, sourceUrl]);
+
+  handleMinimizeRef.current = handleMinimizeToMiniPlayer;
+
+  // Register Android system Back dismissal while Watch View is active.
+  useEffect(() => {
+    if (!active) return;
+    return registerOverlayBack(() => {
+      if (document.fullscreenElement || document.querySelector('dialog[open]')) {
+        return false;
+      }
+      onClose();
+      return true;
+    });
+  }, [active, onClose]);
+
+  // YouTube-style continuous 1:1 swipe-down on Watch player to minimize into FloatingMiniPlayer.
+  useEffect(() => {
+    if (!active) return;
+    const playerEl = playerRef.current;
+    if (!playerEl) return;
+
+    const getScrollContainer = (): HTMLElement | null => {
+      let cur: HTMLElement | null = playerEl.parentElement;
+      while (cur) {
+        const style = typeof window !== 'undefined' ? window.getComputedStyle(cur) : null;
+        if (style && (style.overflowY === 'auto' || style.overflowY === 'scroll')) {
+          return cur;
+        }
+        cur = cur.parentElement;
+      }
+      return playerEl.closest('main') as HTMLElement | null;
+    };
+
+    const applyDrag = (y: number) => {
+      const h = Math.max(360, window.innerHeight || 720);
+      const clamped = Math.max(0, y);
+      const progress = Math.min(1, clamped / (h * 0.45));
+      const scale = 1 - progress * 0.24;
+      playerEl.style.transform =
+        clamped <= 0.5
+          ? ''
+          : `translate3d(0, ${clamped.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
+      playerEl.style.transformOrigin = clamped <= 0.5 ? '' : 'center top';
+    };
+
+    const ySpring = new SpringController(0, applyDrag);
+    const vyTracker = new VelocityTracker(100, 80);
+
+    let touchId: number | null = null;
+    let startX = 0;
+    let startY = 0;
+    let dragging = false;
+    let axisRejected = false;
+    let armedMinimize = false;
+
+    const onStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      if (document.fullscreenElement || playerEl.querySelector('[data-uvp-zoomed="true"]')) return;
+      if (shouldYieldToNestedGesture(e.target, playerEl, 'y')) return;
+      const t = e.touches[0];
+      if (isEdgeBackZone(t.clientX)) return;
+      const scroller = getScrollContainer();
+      if (scroller && scroller.scrollTop > 4) return;
+      if (ySpring.isAnimating()) ySpring.stop();
+      touchId = t.identifier;
+      startX = t.clientX;
+      startY = t.clientY;
+      dragging = false;
+      axisRejected = false;
+      armedMinimize = false;
+      vyTracker.reset();
+      vyTracker.add(t.clientY, e.timeStamp);
+    };
+
+    const onMove = (e: TouchEvent) => {
+      if (touchId === null || e.touches.length !== 1) {
+        if (touchId !== null && e.touches.length > 1) {
+          touchId = null;
+          dragging = false;
+          ySpring.animateTo(0, { config: SPRING_PRESETS.sheet });
+        }
+        return;
+      }
+      const t = e.touches[0];
+      if (t.identifier !== touchId) return;
+      const dx = t.clientX - startX;
+      const dy = t.clientY - startY;
+      if (!dragging) {
+        if (axisRejected) return;
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < 12) return;
+        if (dy > 0 && dy > Math.abs(dx) * 1.25) {
+          dragging = true;
+        } else {
+          axisRejected = true;
+          return;
+        }
+      }
+      vyTracker.add(t.clientY, e.timeStamp);
+      const damped = dy < 0 ? 0 : dy;
+      ySpring.set(damped);
+      const nextArmed = damped >= 110;
+      if (nextArmed && !armedMinimize) triggerHaptic('tick');
+      armedMinimize = nextArmed;
+    };
+
+    const finish = (ts: number, cancelled: boolean) => {
+      if (touchId === null) return;
+      const wasDragging = dragging;
+      const curY = ySpring.getValue();
+      const vy = cancelled ? 0 : vyTracker.getVelocity(ts);
+      touchId = null;
+      dragging = false;
+      axisRejected = false;
+      armedMinimize = false;
+      if (!wasDragging) {
+        if (ySpring.getValue() > 0.5) {
+          ySpring.animateTo(0, { config: SPRING_PRESETS.sheet });
+        }
+        return;
+      }
+
+      const shouldMinimize = !cancelled && decideDragCommit({
+        distancePx: curY,
+        velocityPxPerMs: vy,
+        distanceThresholdPx: 110,
+        flickDistancePx: 36,
+        flickVelocityPxPerMs: 0.48,
+      });
+
+      if (shouldMinimize && handleMinimizeRef.current) {
+        triggerHaptic('gesture_end');
+        playerEl.style.transform = '';
+        playerEl.style.transformOrigin = '';
+        handleMinimizeRef.current();
+      } else {
+        ySpring.animateTo(0, { velocity: vy, config: SPRING_PRESETS.sheet });
+      }
+    };
+
+    const onEnd = (e: TouchEvent) => finish(e.timeStamp, false);
+    const onCancel = (e: TouchEvent) => finish(e.timeStamp, true);
+
+    playerEl.addEventListener('touchstart', onStart, { passive: true });
+    playerEl.addEventListener('touchmove', onMove, { passive: true });
+    playerEl.addEventListener('touchend', onEnd, { passive: true });
+    playerEl.addEventListener('touchcancel', onCancel, { passive: true });
+
+    return () => {
+      ySpring.stop();
+      playerEl.style.transform = '';
+      playerEl.removeEventListener('touchstart', onStart);
+      playerEl.removeEventListener('touchmove', onMove);
+      playerEl.removeEventListener('touchend', onEnd);
+      playerEl.removeEventListener('touchcancel', onCancel);
+    };
+  }, [active]);
   const retryFailedRequests = () => {
     if (activeRelated?.error || !activeRelated) setRelated(null);
     if (activeDetails?.error || !activeDetails) setDetails(null);

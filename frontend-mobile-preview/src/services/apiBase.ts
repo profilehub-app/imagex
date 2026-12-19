@@ -24,6 +24,8 @@ export interface ImageXAndroidBridgeInterface {
   ) => void;
   reloadApp?: () => void;
   markBootHealthy?: () => void;
+  performHaptic?: (kind: string) => void;
+  setOverlayBackActive?: (active: boolean) => void;
 }
 
 export interface AndroidQrScanEventDetail {

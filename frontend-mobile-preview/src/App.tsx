@@ -90,7 +90,19 @@ interface AppShellProps {
 }
 
 export const App: React.FC = () => {
-  if (typeof window !== 'undefined' && window.location.hash.startsWith('#/overlay-notifications')) {
+  const [isOverlayRoute, setIsOverlayRoute] = useState<boolean>(() =>
+    typeof window !== 'undefined' && window.location.hash.startsWith('#/overlay-notifications'),
+  );
+
+  useEffect(() => {
+    const syncRoute = () => {
+      setIsOverlayRoute(window.location.hash.startsWith('#/overlay-notifications'));
+    };
+    window.addEventListener('hashchange', syncRoute);
+    return () => window.removeEventListener('hashchange', syncRoute);
+  }, []);
+
+  if (isOverlayRoute) {
     return <OverlayNotificationsShell />;
   }
   return <MainApp />;
@@ -324,7 +336,7 @@ const AppShell: React.FC<AppShellProps> = ({
             state.contactSheetOpen || state.coPilotOpen || state.exportModalOpen || state.keybindingsModalOpen ||
             state.webhookModalOpen || state.commandPaletteOpen || state.notificationDrawerOpen || state.albumDiffModalOpen ||
             state.colorHarmonyOpen || state.aiChatOpen || state.activeFolderModal || state.activeAlbumFolderModal || state.updateModalOpen ||
-            document.fullscreenElement || document.querySelector('dialog[open], [role="dialog"]')) return;
+            document.fullscreenElement || document.querySelector('dialog[open], [role="dialog"]:not([aria-hidden="true"]):not([inert])')) return;
         if (isDesktopApp()) void restoreDesktopWindow();
       }
     };
@@ -528,6 +540,18 @@ const AppShell: React.FC<AppShellProps> = ({
     root.style.setProperty('--fg-chrome-pct', `${chromePct}%`);
   }, [ambientMeshEnabled, frostedGlassOpacity]);
 
+  useLayoutEffect(() => {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    if (settings.disableAllAnimations) {
+      root.setAttribute('data-disable-animations', 'true');
+      root.setAttribute('data-music-motion', 'off');
+    } else {
+      root.removeAttribute('data-disable-animations');
+      root.removeAttribute('data-music-motion');
+    }
+  }, [settings.disableAllAnimations]);
+
   // Subtle pointer-reactive specular glint on 3D frosted glass cards (inspired by Liquid Glass Recorder)
   useEffect(() => {
     if (!ambientMeshEnabled) return;
@@ -536,6 +560,7 @@ const AppShell: React.FC<AppShellProps> = ({
     let lastX = 0;
     let lastY = 0;
     const onPointerMove = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return;
       const target = e.target as HTMLElement | null;
       const card = target?.closest?.(
         '.glass-panel, .glass-panel-elevated, .pd-profile-card, .pd-hero, .tl-x-profile-card, .music-shelf-card-slot > *, .music-quick-access-grid > *'
@@ -547,7 +572,7 @@ const AppShell: React.FC<AppShellProps> = ({
       if (!raf) {
         raf = window.requestAnimationFrame(() => {
           raf = 0;
-          if (!lastCard) return;
+          if (!lastCard || !lastCard.isConnected) return;
           const r = lastCard.getBoundingClientRect();
           if (r.width > 0 && r.height > 0) {
             lastCard.style.setProperty('--mx', `${(((lastX - r.left) / r.width) * 100).toFixed(1)}%`);

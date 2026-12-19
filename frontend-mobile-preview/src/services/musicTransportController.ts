@@ -180,7 +180,8 @@ export function createMusicTransportController(overrides?: Partial<MusicTranspor
     previous(currentLocalTimeSec?: number): void {
       const remote = getRemoteTarget();
       if (remote) {
-        void deps.sendRemoteCommand(remote.targetId, 'previous');
+        const forcePrev = currentLocalTimeSec === 0 ? 0 : undefined;
+        void deps.sendRemoteCommand(remote.targetId, 'previous', forcePrev);
         return;
       }
       const pos =

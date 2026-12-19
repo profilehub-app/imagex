@@ -4,8 +4,16 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.hardware.display.DisplayManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.HapticFeedbackConstants
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
@@ -44,6 +52,7 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
+import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.concurrent.Executors
 import org.json.JSONObject
@@ -58,8 +67,25 @@ class MainActivity : ComponentActivity() {
     }
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
-    private var activeWebView: WebView? = null
+    private var activeWebViewRef: WeakReference<WebView>? = null
+    private var hasOverlayBack by mutableStateOf(false)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val updateExecutor = Executors.newSingleThreadExecutor()
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            mainHandler.post {
+                val view = activeWebViewRef?.get() ?: return@post
+                if (!isFinishing && !isDestroyed && view.isAttachedToWindow) {
+                    applyAdaptiveHighRefreshRate(view)
+                }
+            }
+        }
+    }
+
+    private val activeWebView: WebView?
+        get() = activeWebViewRef?.get()
 
     private val filePickerLauncher =
         registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
@@ -111,6 +137,8 @@ class MainActivity : ComponentActivity() {
         // Auto-rollback broken OTA bundles before the WebView mounts.
         AndroidOtaUpdater.prepareBootOrRollback(applicationContext)
         enableEdgeToEdge()
+        (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
+            ?.registerDisplayListener(displayListener, mainHandler)
 
         setContent {
             IMAGEXTheme {
@@ -119,7 +147,15 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.background
                 ) {
                     EmbeddedAppShell(
-                        onWebViewReady = { webView -> activeWebView = webView },
+                        hasOverlayBack = hasOverlayBack,
+                        onWebViewReady = { webView ->
+                            activeWebViewRef = WeakReference(webView)
+                            scheduleAdaptiveHighRefreshRate(webView)
+                        },
+                        onWebViewDisposed = {
+                            activeWebViewRef = null
+                            hasOverlayBack = false
+                        },
                         onOpenFilePicker = { callback ->
                             filePathCallback?.onReceiveValue(null)
                             filePathCallback = callback
@@ -132,10 +168,93 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        activeWebViewRef?.get()?.let { scheduleAdaptiveHighRefreshRate(it) }
+    }
+
     override fun onDestroy() {
+        (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
+            ?.unregisterDisplayListener(displayListener)
         updateExecutor.shutdownNow()
-        activeWebView = null
+        mainHandler.removeCallbacksAndMessages(null)
+        activeWebViewRef = null
         super.onDestroy()
+    }
+
+    /**
+     * Schedules adaptive high refresh rate after window attach (so `display` is valid
+     * on API 26-36 without crashing or silently no-oping during `onCreate`).
+     */
+    private fun scheduleAdaptiveHighRefreshRate(webView: WebView) {
+        if (webView.isAttachedToWindow) {
+            webView.post {
+                if (!isFinishing && !isDestroyed && webView.isAttachedToWindow) {
+                    applyAdaptiveHighRefreshRate(webView)
+                }
+            }
+            return
+        }
+        val tagKey = R.id.imagex_refresh_rate_listener_attached
+        if (webView.getTag(tagKey) == true) return
+        webView.setTag(tagKey, true)
+        webView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                if (!isFinishing && !isDestroyed) {
+                    applyAdaptiveHighRefreshRate(webView)
+                }
+            }
+
+            override fun onViewDetachedFromWindow(v: View) = Unit
+        })
+    }
+
+    /**
+     * Enables adaptive high refresh rate (60Hz / 90Hz / 120Hz / VRR) across Android API levels:
+     * - API 35+ (Android 15+): Adaptive Refresh Rate vote via REQUESTED_FRAME_RATE_CATEGORY_HIGH.
+     * - API 30-34: preferredRefreshRate matching current resolution's highest supported mode.
+     * - API 26-29: preferredDisplayModeId matching current resolution's highest supported mode.
+     */
+    private fun applyAdaptiveHighRefreshRate(webView: WebView) {
+        if (isFinishing || isDestroyed || !webView.isAttachedToWindow) return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                // On Android 15+, delegate dynamic/adaptive VRR (60/90/120Hz) to ARR without locking window preferredRefreshRate.
+                webView.setRequestedFrameRate(View.REQUESTED_FRAME_RATE_CATEGORY_HIGH)
+                return
+            }
+            val currentDisplay = webView.display ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return
+            val currentMode = currentDisplay.mode ?: return
+            val bestMode = currentDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+                ?: return
+
+            val attrs = window.attributes ?: return
+            var changed = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                if (attrs.preferredRefreshRate != bestMode.refreshRate) {
+                    attrs.preferredRefreshRate = bestMode.refreshRate
+                    changed = true
+                }
+            } else if (attrs.preferredDisplayModeId != bestMode.modeId) {
+                attrs.preferredDisplayModeId = bestMode.modeId
+                changed = true
+            }
+            if (changed) {
+                window.attributes = attrs
+            }
+        } catch (_: Exception) {
+            // Leave system refresh-rate defaults untouched on restricted/virtual displays.
+        }
     }
 
     private fun createJsBridge(): ImageXAndroidBridge = ImageXAndroidBridge(
@@ -200,12 +319,12 @@ class MainActivity : ComponentActivity() {
                                 "zip",
                                 appliedVersion
                             )
-                            runOnUiThread {
-                                activeWebView?.postDelayed({
+                            mainHandler.postDelayed({
+                                if (!isFinishing && !isDestroyed) {
                                     activeWebView?.clearCache(true)
                                     activeWebView?.loadUrl(APP_START_URL)
-                                }, 1200L)
-                            }
+                                }
+                            }, 1200L)
                         },
                         onError = { message ->
                             dispatchUpdateEvent("error", 0, "error", message, "zip", targetVersion)
@@ -218,6 +337,36 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 activeWebView?.clearCache(true)
                 activeWebView?.loadUrl(APP_START_URL)
+            }
+        },
+        onPerformHaptic = { kind ->
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                val view = activeWebViewRef?.get() ?: return@post
+                if (!view.isAttachedToWindow) return@post
+                val constant = when (kind) {
+                    "tick" -> HapticFeedbackConstants.CLOCK_TICK
+                    "confirm" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        HapticFeedbackConstants.CONFIRM
+                    } else {
+                        HapticFeedbackConstants.VIRTUAL_KEY
+                    }
+                    "gesture_end" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        HapticFeedbackConstants.GESTURE_END
+                    } else {
+                        HapticFeedbackConstants.CONTEXT_CLICK
+                    }
+                    else -> return@post
+                }
+                // Honor OS-level haptic preferences (never pass FLAG_IGNORE_*).
+                view.performHapticFeedback(constant)
+            }
+        },
+        onSetOverlayBackActive = { active ->
+            mainHandler.post {
+                if (!isFinishing && !isDestroyed) {
+                    hasOverlayBack = active
+                }
             }
         }
     )
@@ -268,9 +417,14 @@ class MainActivity : ComponentActivity() {
         private val context: Context,
         private val onStartQrScan: () -> Unit,
         private val onApplyUpdate: (downloadUrl: String, targetVersion: String, mode: String, expectedSha256: String) -> Unit,
-        private val onReloadApp: () -> Unit
+        private val onReloadApp: () -> Unit,
+        private val onPerformHaptic: (kind: String) -> Unit,
+        private val onSetOverlayBackActive: (active: Boolean) -> Unit
     ) {
         private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        private val hapticLock = Any()
+        private var lastGlobalHapticAt = 0L
+        private val lastHapticByKind = mutableMapOf<String, Long>()
 
         @JavascriptInterface
         fun isAndroidApp(): Boolean = true
@@ -321,6 +475,40 @@ class MainActivity : ComponentActivity() {
         @JavascriptInterface
         fun markBootHealthy() {
             AndroidOtaUpdater.markBootHealthy(context.applicationContext)
+        }
+
+        @JavascriptInterface
+        fun performHaptic(kind: String?) {
+            val normalized = kind?.trim()?.lowercase(Locale.ROOT) ?: return
+            val minKindIntervalMs = when (normalized) {
+                "tick" -> 55L
+                "confirm" -> 80L
+                "gesture_end" -> 65L
+                else -> return
+            }
+            val now = SystemClock.elapsedRealtime()
+            val allowed = synchronized(hapticLock) {
+                if (now - lastGlobalHapticAt < 25L) {
+                    false
+                } else {
+                    val prevKind = lastHapticByKind[normalized] ?: 0L
+                    if (now - prevKind < minKindIntervalMs) {
+                        false
+                    } else {
+                        lastGlobalHapticAt = now
+                        lastHapticByKind[normalized] = now
+                        true
+                    }
+                }
+            }
+            if (allowed) {
+                onPerformHaptic(normalized)
+            }
+        }
+
+        @JavascriptInterface
+        fun setOverlayBackActive(active: Boolean) {
+            onSetOverlayBackActive(active)
         }
     }
 }
@@ -380,16 +568,35 @@ private fun openAssetOrOtaStream(context: Context, rawPath: String): Pair<String
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun EmbeddedAppShell(
+    hasOverlayBack: Boolean,
     onWebViewReady: (WebView) -> Unit,
+    onWebViewDisposed: () -> Unit,
     onOpenFilePicker: (ValueCallback<Array<Uri>>) -> Unit,
     bridge: MainActivity.ImageXAndroidBridge
 ) {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = canGoBack) {
-        if (webViewRef?.canGoBack() == true) {
-            webViewRef?.goBack()
+    BackHandler(enabled = hasOverlayBack || canGoBack) {
+        val view = webViewRef
+        if (hasOverlayBack && view != null) {
+            view.evaluateJavascript(
+                "(function(){try{return window.__imagexHandleBack?window.__imagexHandleBack():false;}catch(e){return false;}})();"
+            ) { result ->
+                if (view !== webViewRef) return@evaluateJavascript
+                if (result != "true") {
+                    if (view.canGoBack()) {
+                        view.goBack()
+                    } else {
+                        canGoBack = false
+                        (view.context as? ComponentActivity)?.moveTaskToBack(true)
+                    }
+                }
+            }
+            return@BackHandler
+        }
+        if (view?.canGoBack() == true) {
+            view.goBack()
         } else {
             canGoBack = false
         }
@@ -397,8 +604,18 @@ fun EmbeddedAppShell(
 
     DisposableEffect(Unit) {
         onDispose {
-            webViewRef?.destroy()
+            webViewRef?.let { view ->
+                try {
+                    view.stopLoading()
+                    view.removeJavascriptInterface("ImageXAndroidBridge")
+                    (view.parent as? ViewGroup)?.removeView(view)
+                } catch (_: Exception) {
+                    // Safe teardown guard
+                }
+                view.destroy()
+            }
             webViewRef = null
+            onWebViewDisposed()
         }
     }
 
@@ -451,6 +668,7 @@ fun EmbeddedAppShell(
                     .build()
 
                 WebView(ctx).apply {
+                    overScrollMode = View.OVER_SCROLL_NEVER
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
@@ -522,8 +740,10 @@ fun EmbeddedAppShell(
                 }
             },
             update = { view ->
-                webViewRef = view
-                onWebViewReady(view)
+                if (webViewRef !== view) {
+                    webViewRef = view
+                    onWebViewReady(view)
+                }
             }
         )
     }

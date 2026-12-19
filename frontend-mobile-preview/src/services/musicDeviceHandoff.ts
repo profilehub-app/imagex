@@ -863,10 +863,12 @@ export class MusicConnectClient {
         ps.nextTrack(false);
         shouldPushState = true;
         break;
-      case 'previous':
-        ps.previousTrack(getPlaybackTimeSec());
+      case 'previous': {
+        const pos = typeof value === 'number' && Number.isFinite(value) ? value : getPlaybackTimeSec();
+        ps.previousTrack(pos);
         shouldPushState = true;
         break;
+      }
       case 'seek':
         if (typeof value === 'number' && Number.isFinite(value)) {
           ps.requestSeek(value);

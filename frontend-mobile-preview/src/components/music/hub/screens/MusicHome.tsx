@@ -133,9 +133,16 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
     };
     refresh();
     window.addEventListener('imagex:music-listening-event', refresh);
+    const onPullRefresh = (e: Event) => {
+      setHomeRetry((n) => n + 1);
+      const done = (e as CustomEvent<{ done?: () => void }>).detail?.done;
+      if (typeof done === 'function') window.setTimeout(done, 450);
+    };
+    window.addEventListener('imagex:music-pull-refresh', onPullRefresh);
     return () => {
       revision += 1;
       window.removeEventListener('imagex:music-listening-event', refresh);
+      window.removeEventListener('imagex:music-pull-refresh', onPullRefresh);
     };
   }, []);
 

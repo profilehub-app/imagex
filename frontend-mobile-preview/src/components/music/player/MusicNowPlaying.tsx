@@ -15,7 +15,19 @@
 import { MusicActionMenu, MusicActionMenuItem } from '../hub/parts/MusicActionMenu';
 import { MusicPlayButton, MusicLikeButton } from '../hub/parts/MusicActionButton';
 import { MusicSafeImage } from '../hub/parts/MusicSafeImage';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  SPRING_PRESETS,
+  SpringController,
+  VelocityTracker,
+  decideDragCommit,
+  isEdgeBackZone,
+  rubberBand,
+  shouldYieldToNestedGesture,
+} from '../../../services/motionGestures';
+import { triggerHaptic } from '../../../services/haptics';
+import { registerOverlayBack } from '../../../services/overlayBackStack';
+import { selectIsMusicLockedForAudio, useContentSafetyStore } from '../../../store/useContentSafetyStore';
 import {
   Car,
   ChevronDown,
@@ -107,11 +119,26 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
   const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
   const [relatedSongs, setRelatedSongs] = useState<Song[]>([]);
   const [relatedLoading, setRelatedLoading] = useState(false);
+  const [sheetEngaged, setSheetEngaged] = useState(open);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const scrimRef = useRef<HTMLDivElement | null>(null);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+  const coverTrackRef = useRef<HTMLDivElement | null>(null);
+  const yOffsetRef = useRef<number | null>(null);
+  const pendingVelocityRef = useRef<number | undefined>(undefined);
+  const mobileState2Ref = useRef(mobileState2);
+  mobileState2Ref.current = mobileState2;
+  const sleepMenuOpenRef = useRef(sleepMenuOpen);
+  sleepMenuOpenRef.current = sleepMenuOpen;
+  const openRef = useRef(open);
+  openRef.current = open;
+  const safeModeLocked = useContentSafetyStore((s) => selectIsMusicLockedForAudio(s, false));
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
   const playEntries = useMusicPlayerStore((s) => s.playEntries);
   const addToUserQueue = useMusicPlayerStore((s) => s.addToUserQueue);
 
   const isRemote = connectMode === 'remote_controlling' && Boolean(remoteDeviceId);
+  const hasTrack = Boolean(currentEntry || isRemote);
   const controlledDevice = isRemote ? getRemoteControlledDevice(connectUi, remoteDeviceId) : null;
 
   const radioSongId =
@@ -150,19 +177,407 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
     return () => ctrl.abort();
   }, [open, isRemote, activeTab, radioSongId, language, offlineModeManual]);
 
-  useEffect(() => subscribePlaybackTime(setCurrentTimeSec), []);
+  useEffect(() => {
+    if (!open) return;
+    setCurrentTimeSec(getPlaybackTimeSec());
+    return subscribePlaybackTime(setCurrentTimeSec);
+  }, [open]);
+
+  // Reset cached drag offsets immediately on Safe Mode / track teardown so reopening never flashes.
+  useEffect(() => {
+    if (safeModeLocked || !hasTrack) {
+      yOffsetRef.current = null;
+      pendingVelocityRef.current = undefined;
+      setSheetEngaged(false);
+    }
+  }, [safeModeLocked, hasTrack]);
+
+  // Collapse mobile-only State 2 when resizing into desktop 2-column mode.
+  useEffect(() => {
+    if (!mobileState2 || typeof window === 'undefined') return;
+    const mq = window.matchMedia('(min-width: 640px)');
+    const onResize = () => {
+      if (mq.matches) setMobileState2(false);
+    };
+    onResize();
+    mq.addEventListener?.('change', onResize);
+    return () => mq.removeEventListener?.('change', onResize);
+  }, [mobileState2]);
 
   useEffect(() => {
-    if (!open) {
+    if (!open || safeModeLocked || !hasTrack) {
       setMobileState2(false);
       return;
     }
+    setSheetEngaged(true);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setNowPlayingOpen(false);
+      if (
+        e.key === 'Escape' &&
+        !e.defaultPrevented &&
+        !sleepMenuOpenRef.current &&
+        !document.querySelector('dialog[open]')
+      ) {
+        setNowPlayingOpen(false);
+      }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, setNowPlayingOpen]);
+    const unregisterBack = registerOverlayBack(() => {
+      if (sleepMenuOpenRef.current || document.querySelector('dialog[open]')) {
+        return false;
+      }
+      if (mobileState2Ref.current) {
+        setMobileState2(false);
+        return true;
+      }
+      setNowPlayingOpen(false);
+      return true;
+    });
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      unregisterBack();
+    };
+  }, [open, safeModeLocked, hasTrack, setNowPlayingOpen]);
+
+  // Continuous 1:1 vertical open/minimize (coupled with MusicPlayerBar drag)
+  // keyed on `[hasTrack, safeModeLocked]` so first swipe-up always works and flick velocity is never dropped.
+  useEffect(() => {
+    const root = rootRef.current;
+    const scrim = scrimRef.current;
+    const sheet = sheetRef.current;
+    if (!root || !scrim || !sheet || !hasTrack || safeModeLocked) return;
+
+    const getHeight = () => Math.max(320, window.innerHeight || 720);
+
+    const applyY = (y: number) => {
+      const h = getHeight();
+      const clampedY = Math.max(0, Math.min(h, y));
+      yOffsetRef.current = clampedY;
+      const progress = 1 - clampedY / h;
+      sheet.style.transform = `translate3d(0, ${clampedY.toFixed(2)}px, 0)`;
+      scrim.style.opacity = String(Math.max(0, Math.min(1, progress)));
+    };
+
+    const initialH = getHeight();
+    const startY =
+      openRef.current
+        ? (yOffsetRef.current !== null && yOffsetRef.current <= initialH ? yOffsetRef.current : initialH)
+        : initialH;
+    const ySpring = new SpringController(startY, applyY);
+    root.inert = !openRef.current;
+
+    if (openRef.current) {
+      root.style.visibility = 'visible';
+      root.style.pointerEvents = 'auto';
+      const vel = pendingVelocityRef.current;
+      pendingVelocityRef.current = undefined;
+      ySpring.animateTo(0, { velocity: vel, config: SPRING_PRESETS.sheet });
+    } else {
+      applyY(initialH);
+      root.style.visibility = 'hidden';
+      root.style.pointerEvents = 'none';
+    }
+
+    const onToggleIntent = (ev: Event) => {
+      const isOpen = (ev as CustomEvent<{ open: boolean }>).detail?.open;
+      const h = getHeight();
+      if (isOpen) {
+        setSheetEngaged(true);
+        root.inert = false;
+        root.style.visibility = 'visible';
+        root.style.pointerEvents = 'auto';
+        const vel = pendingVelocityRef.current;
+        pendingVelocityRef.current = undefined;
+        ySpring.animateTo(0, { velocity: vel, config: SPRING_PRESETS.sheet });
+      } else {
+        ySpring.animateTo(h, {
+          config: SPRING_PRESETS.sheet,
+          onRest: () => {
+            if (!openRef.current) {
+              root.inert = true;
+              root.style.visibility = 'hidden';
+              root.style.pointerEvents = 'none';
+              yOffsetRef.current = null;
+              setSheetEngaged(false);
+            }
+          },
+        });
+      }
+    };
+
+    const onExternalDrag = (ev: Event) => {
+      const detail = (ev as CustomEvent<{
+        phase: 'start' | 'move' | 'end' | 'cancel';
+        offsetY: number;
+        velocityY: number;
+      }>).detail;
+      if (!detail) return;
+      const h = getHeight();
+      if (detail.phase === 'start') {
+        setSheetEngaged(true);
+        root.inert = false;
+        root.style.visibility = 'visible';
+        root.style.pointerEvents = 'auto';
+        ySpring.set(h);
+      } else if (detail.phase === 'move') {
+        ySpring.set(Math.max(0, h + detail.offsetY));
+      } else if (detail.phase === 'end') {
+        const currentY = ySpring.getValue();
+        const shouldOpen = decideDragCommit({
+          distancePx: Math.max(0, h - currentY),
+          velocityPxPerMs: Math.max(0, -detail.velocityY),
+          distanceThresholdPx: h * 0.2,
+          flickDistancePx: 28,
+          flickVelocityPxPerMs: 0.42,
+        });
+        if (shouldOpen) {
+          triggerHaptic('confirm');
+          pendingVelocityRef.current = detail.velocityY;
+          setNowPlayingOpen(true);
+          ySpring.animateTo(0, { velocity: detail.velocityY, config: SPRING_PRESETS.sheet });
+        } else {
+          ySpring.animateTo(h, {
+            velocity: detail.velocityY,
+            config: SPRING_PRESETS.sheet,
+            onRest: () => {
+              if (!openRef.current) {
+                root.inert = true;
+                root.style.visibility = 'hidden';
+                root.style.pointerEvents = 'none';
+                yOffsetRef.current = null;
+                setSheetEngaged(false);
+              }
+            },
+          });
+        }
+      } else if (detail.phase === 'cancel') {
+        ySpring.animateTo(h, {
+          config: SPRING_PRESETS.sheet,
+          onRest: () => {
+            if (!openRef.current) {
+              root.inert = true;
+              root.style.visibility = 'hidden';
+              root.style.pointerEvents = 'none';
+              yOffsetRef.current = null;
+              setSheetEngaged(false);
+            }
+          },
+        });
+      }
+    };
+
+    const yVelocity = new VelocityTracker(100, 80);
+    let activeTouchId: number | null = null;
+    let tStartX = 0;
+    let tStartY = 0;
+    let dragStartY = 0;
+    let dragging = false;
+    let axisRejected = false;
+
+    const onSheetTouchStart = (e: TouchEvent) => {
+      if (!openRef.current || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      if (isEdgeBackZone(t.clientX)) return;
+      if (shouldYieldToNestedGesture(e.target, sheet, 'y')) return;
+      if (ySpring.isAnimating()) ySpring.stop();
+      activeTouchId = t.identifier;
+      tStartX = t.clientX;
+      tStartY = t.clientY;
+      dragStartY = Math.max(0, ySpring.getValue());
+      dragging = false;
+      axisRejected = false;
+      yVelocity.reset();
+      yVelocity.add(t.clientY, e.timeStamp);
+    };
+
+    const onSheetTouchMove = (e: TouchEvent) => {
+      if (activeTouchId === null || e.touches.length !== 1) {
+        if (activeTouchId !== null && e.touches.length > 1) {
+          activeTouchId = null;
+          dragging = false;
+          ySpring.animateTo(0, { config: SPRING_PRESETS.sheet });
+        }
+        return;
+      }
+      const t = e.touches[0];
+      if (t.identifier !== activeTouchId) return;
+      const dx = t.clientX - tStartX;
+      const dy = t.clientY - tStartY;
+      if (!dragging) {
+        if (axisRejected) return;
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < 10) return;
+        if (dy <= 0 || Math.abs(dx) >= dy * 1.15) {
+          axisRejected = true;
+          return;
+        }
+        dragging = true;
+      }
+      yVelocity.add(t.clientY, e.timeStamp);
+      ySpring.set(Math.max(0, dragStartY + dy));
+    };
+
+    const finishSheet = (releaseTs: number, cancelled: boolean) => {
+      if (activeTouchId === null) return;
+      const wasDragging = dragging;
+      activeTouchId = null;
+      dragging = false;
+      axisRejected = false;
+      if (!wasDragging) {
+        if (openRef.current && ySpring.getValue() > 1) {
+          ySpring.animateTo(0, { config: SPRING_PRESETS.sheet });
+        }
+        return;
+      }
+
+      const h = getHeight();
+      const currentY = ySpring.getValue();
+      const vy = cancelled ? 0 : yVelocity.getVelocity(releaseTs);
+      const shouldDismiss = !cancelled && decideDragCommit({
+        distancePx: currentY,
+        velocityPxPerMs: vy,
+        distanceThresholdPx: Math.min(180, h * 0.24),
+        flickDistancePx: 36,
+        flickVelocityPxPerMs: 0.45,
+      });
+
+      if (shouldDismiss) {
+        if (mobileState2Ref.current) {
+          setMobileState2(false);
+          triggerHaptic('tick');
+          ySpring.animateTo(0, { velocity: vy, config: SPRING_PRESETS.sheet });
+          return;
+        }
+        triggerHaptic('gesture_end');
+        ySpring.animateTo(h, {
+          velocity: vy,
+          config: SPRING_PRESETS.sheet,
+          onRest: () => setNowPlayingOpen(false),
+        });
+      } else {
+        ySpring.animateTo(0, { velocity: vy, config: SPRING_PRESETS.sheet });
+      }
+    };
+
+    const onSheetTouchEnd = (e: TouchEvent) => finishSheet(e.timeStamp, false);
+    const onSheetTouchCancel = (e: TouchEvent) => finishSheet(e.timeStamp, true);
+
+    window.addEventListener('imagex:music-np-drag', onExternalDrag);
+    window.addEventListener('imagex:music-np-toggle', onToggleIntent);
+    sheet.addEventListener('touchstart', onSheetTouchStart, { passive: true });
+    sheet.addEventListener('touchmove', onSheetTouchMove, { passive: true });
+    sheet.addEventListener('touchend', onSheetTouchEnd, { passive: true });
+    sheet.addEventListener('touchcancel', onSheetTouchCancel, { passive: true });
+
+    return () => {
+      ySpring.stop();
+      window.removeEventListener('imagex:music-np-drag', onExternalDrag);
+      window.removeEventListener('imagex:music-np-toggle', onToggleIntent);
+      sheet.removeEventListener('touchstart', onSheetTouchStart);
+      sheet.removeEventListener('touchmove', onSheetTouchMove);
+      sheet.removeEventListener('touchend', onSheetTouchEnd);
+      sheet.removeEventListener('touchcancel', onSheetTouchCancel);
+    };
+  }, [hasTrack, safeModeLocked, setNowPlayingOpen]);
+
+  // Trigger open/close spring transition whenever `open` flips without remounting external listeners.
+  useEffect(() => {
+    if (!hasTrack || safeModeLocked) return;
+    window.dispatchEvent(new CustomEvent('imagex:music-np-toggle', { detail: { open } }));
+  }, [open, hasTrack, safeModeLocked]);
+
+  // Horizontal swipe on Now Playing cover: next / ALWAYS previous track.
+  useEffect(() => {
+    const cover = coverTrackRef.current;
+    if (!cover || !open) return;
+    const xSpring = new SpringController(0, (px) => {
+      cover.style.transform = px === 0 ? '' : `translate3d(${px.toFixed(2)}px, 0, 0)`;
+    });
+    const vxTracker = new VelocityTracker(100, 80);
+    let touchId: number | null = null;
+    let startX = 0;
+    let startY = 0;
+    let locked = false;
+    let rejected = false;
+    let armedDir: -1 | 0 | 1 = 0;
+    let rawDx = 0;
+
+    const onStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      const t = e.touches[0];
+      if (isEdgeBackZone(t.clientX)) return;
+      if (xSpring.isAnimating()) xSpring.stop();
+      touchId = t.identifier;
+      startX = t.clientX;
+      startY = t.clientY;
+      locked = false;
+      rejected = false;
+      armedDir = 0;
+      rawDx = 0;
+      vxTracker.reset();
+      vxTracker.add(t.clientX, e.timeStamp);
+    };
+    const onMove = (e: TouchEvent) => {
+      if (touchId === null || e.touches.length !== 1) {
+        if (touchId !== null && e.touches.length > 1) {
+          touchId = null;
+          locked = false;
+          rejected = false;
+          armedDir = 0;
+          rawDx = 0;
+          xSpring.animateTo(0, { config: SPRING_PRESETS.carousel });
+        }
+        return;
+      }
+      const t = e.touches[0];
+      if (t.identifier !== touchId) return;
+      const dx = t.clientX - startX;
+      const dy = t.clientY - startY;
+      if (!locked) {
+        if (rejected) return;
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < 10) return;
+        if (Math.abs(dx) > Math.abs(dy) * 1.25) locked = true;
+        else { rejected = true; return; }
+      }
+      rawDx = dx;
+      vxTracker.add(t.clientX, e.timeStamp);
+      xSpring.set(rubberBand(dx, 140, 0.72));
+      const nextDir: -1 | 0 | 1 = dx <= -64 ? 1 : dx >= 64 ? -1 : 0;
+      if (nextDir !== 0 && nextDir !== armedDir) triggerHaptic('tick');
+      armedDir = nextDir;
+    };
+    const finish = (ts: number, cancelled: boolean) => {
+      if (touchId === null) return;
+      const dx = rawDx;
+      const vx = cancelled ? 0 : vxTracker.getVelocity(ts);
+      const wasLocked = locked;
+      touchId = null;
+      locked = false;
+      rejected = false;
+      armedDir = 0;
+      rawDx = 0;
+      xSpring.animateTo(0, { velocity: vx, config: SPRING_PRESETS.carousel });
+      if (!wasLocked || cancelled) return;
+      if (decideDragCommit({ distancePx: Math.max(0, -dx), velocityPxPerMs: Math.max(0, -vx), distanceThresholdPx: 64, flickDistancePx: 32, flickVelocityPxPerMs: 0.45 })) {
+        triggerHaptic('confirm');
+        musicTransport.next();
+      } else if (decideDragCommit({ distancePx: Math.max(0, dx), velocityPxPerMs: Math.max(0, vx), distanceThresholdPx: 64, flickDistancePx: 32, flickVelocityPxPerMs: 0.45 })) {
+        triggerHaptic('confirm');
+        musicTransport.previous(0);
+      }
+    };
+    const onEnd = (e: TouchEvent) => finish(e.timeStamp, false);
+    const onCancel = (e: TouchEvent) => finish(e.timeStamp, true);
+    cover.addEventListener('touchstart', onStart, { passive: true });
+    cover.addEventListener('touchmove', onMove, { passive: true });
+    cover.addEventListener('touchend', onEnd, { passive: true });
+    cover.addEventListener('touchcancel', onCancel, { passive: true });
+    return () => {
+      xSpring.stop();
+      cover.removeEventListener('touchstart', onStart);
+      cover.removeEventListener('touchmove', onMove);
+      cover.removeEventListener('touchend', onEnd);
+      cover.removeEventListener('touchcancel', onCancel);
+    };
+  }, [open]);
 
   useEffect(() => {
     const onLyricsEvent = (e: Event) => {
@@ -176,8 +591,8 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
     return () => window.removeEventListener('imagex:music-open-lyrics', onLyricsEvent);
   }, []);
 
-  const localCover = useMusicPlayerCover(open && !isRemote ? currentEntry : null, language);
-  if (!open || (!currentEntry && !isRemote)) return null;
+  const localCover = useMusicPlayerCover((open || sheetEngaged) && !isRemote ? currentEntry : null, language);
+  if (safeModeLocked || (!currentEntry && !isRemote)) return null;
 
   const isEn = language === 'en-US';
   const remoteLabel = controlledDevice?.label || remoteDeviceName || t.connect.title;
@@ -402,12 +817,29 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
 
   return (
     <div
-      role="dialog"
-      aria-modal="true"
+      ref={rootRef}
+      role={open || sheetEngaged ? 'dialog' : undefined}
+      aria-modal={open ? 'true' : undefined}
+      aria-hidden={!open}
       aria-label={pt.nowPlayingHeading}
-      className="music-player fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center sm:p-6"
+      className="music-player fixed inset-0 z-50 flex items-center justify-center sm:p-6"
+      style={{
+        visibility: open || sheetEngaged ? 'visible' : 'hidden',
+        pointerEvents: open || sheetEngaged ? 'auto' : 'none',
+      }}
     >
-      <div className="w-full h-full sm:h-[min(740px,90dvh)] sm:max-w-[1040px] sm:rounded-2xl bg-[var(--tl-surface,#0f172a)] border-0 sm:border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] shadow-2xl flex flex-col overflow-hidden">
+      <div
+        ref={scrimRef}
+        aria-hidden="true"
+        onClick={() => setNowPlayingOpen(false)}
+        className="fixed inset-0 bg-black/80"
+        style={{ opacity: 0 }}
+      />
+      <div
+        ref={sheetRef}
+        className="relative z-10 w-full h-full sm:h-[min(740px,90dvh)] sm:max-w-[1040px] sm:rounded-2xl bg-[var(--tl-surface,#0f172a)] border-0 sm:border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] shadow-2xl flex flex-col overflow-hidden"
+        style={{ transform: 'translate3d(0, 100%, 0)' }}
+      >
         {/* Top Header */}
         <header
           className="px-4 pb-2 sm:py-3 flex items-center justify-between gap-3 border-b border-[var(--tl-border,rgba(148,163,184,0.12))] shrink-0"
@@ -491,7 +923,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
               mobileState2 ? 'hidden sm:flex' : 'flex'
             } flex-col justify-between p-5 sm:p-6 overflow-y-auto`}
           >
-            <div className="relative z-10 flex-1 flex items-center justify-center py-2">
+            <div ref={coverTrackRef} className="relative z-10 flex-1 flex items-center justify-center py-2 will-change-transform">
               <div
                 className="w-[min(80vw,36dvh,340px)] sm:w-[min(100%,340px)] aspect-square rounded-2xl overflow-hidden bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border,rgba(148,163,184,0.18))] flex items-center justify-center transition-transform duration-300"
                 style={{
@@ -673,7 +1105,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
               </div>
             )}
 
-            <div data-music-player-scroll className="flex-1 min-h-0 overflow-y-auto p-4">{renderTabBody()}</div>
+            <div data-music-player-scroll className="flex-1 min-h-0 overflow-y-auto p-4">{(open || sheetEngaged) ? renderTabBody() : null}</div>
           </div>
         </div>
 

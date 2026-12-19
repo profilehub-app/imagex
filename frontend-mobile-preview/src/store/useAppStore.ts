@@ -85,6 +85,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   accent: 'blue',
   language: 'en-US',
   soundEnabled: true,
+  hapticsEnabled: true,
   automaticErrorReports: true,
   ambientSoundVolume: 0.3,
   ambientSoundType: 'none',

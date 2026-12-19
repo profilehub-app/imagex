@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { ModalPortal } from './ModalPortal';
+import { registerOverlayBack } from '../../services/overlayBackStack';
 
 /** App-owned modal contents with native focus containment and background isolation. */
 export function AppDialog({ children, titleId, descriptionId, className = '', onClose, initialFocusRef }: {
@@ -7,12 +8,22 @@ export function AppDialog({ children, titleId, descriptionId, className = '', on
   onClose: () => void; initialFocusRef?: React.RefObject<HTMLElement>;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
     const dialog = ref.current;
     const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dialog?.showModal();
     initialFocusRef?.current?.focus();
-    return () => { dialog?.close(); if (trigger?.isConnected) trigger.focus({ preventScroll: true }); };
+    const unregisterBack = registerOverlayBack(() => {
+      onCloseRef.current();
+      return true;
+    });
+    return () => {
+      unregisterBack();
+      dialog?.close();
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+    };
   }, [initialFocusRef]);
   return <ModalPortal><dialog ref={ref} className={className} aria-labelledby={titleId} aria-describedby={descriptionId}
     onCancel={event => { event.preventDefault(); onClose(); }}

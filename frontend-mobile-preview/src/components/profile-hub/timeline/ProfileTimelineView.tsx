@@ -43,6 +43,7 @@ import { TimelineMobileNav } from './TimelineMobileNav';
 import { smoothScrollToTop } from '../../../utils/smoothScrollToTop';
 import { computeMobileChromeCollapsed, deriveActiveTimelineSources } from './timelineOptIn';
 import { AppDialog } from '../../common/AppDialog';
+import { PullToRefreshPill, usePullToRefresh } from '../../common/usePullToRefresh';
 import { PinterestSessionBanner } from '../../common/PinterestSessionBanner';
 import { SafeModeToggleButton } from '../../common/SafeModeToggleButton';
 import { fetchPlaylistVideos } from '../../../services/profileHubApi';
@@ -88,7 +89,6 @@ import { AdaptiveProfileContent } from './AdaptiveProfileContent';
 import { TimelineWatchSession, TimelineWatchView } from './TimelineWatchView';
 import {
   evaluateHorizontalDestinationSwipe,
-  evaluatePullToRefresh,
   isHorizontalScrollableAncestor,
 } from './timelineTouchGestures';
 import {
@@ -562,6 +562,9 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
       !isMobileOnly &&
       !watchRef.current &&
       !creatorEntryRef.current &&
+      !selectedCreator &&
+      !activeThreadView &&
+      !activeGallery &&
       desktopCanvasScrollRef.current &&
       desktopCanvasScrollRef.current.isConnected
     ) {
@@ -2434,8 +2437,11 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     setCameraPinNonce((n) => n + 1);
     if (source === 'x') await loadX(xTarget, true);
     else if (source === 'all') {
-      void refreshFeed(refreshControllerRef.current?.signal, { force: true, flushImmediately: true });
-      if (xFeed?.status === 'ready') void loadX(xTarget, true);
+      const tasks: Promise<unknown>[] = [
+        Promise.resolve(refreshFeed(refreshControllerRef.current?.signal, { force: true, flushImmediately: true })),
+      ];
+      if (xFeed?.status === 'ready') tasks.push(Promise.resolve(loadX(xTarget, true)));
+      await Promise.allSettled(tasks);
     } else if (isVisualBrowseSource && (portalModeSource !== null || visualScopeMode === 'discover')) {
       await loadBrowseFeed(source, catalogMode, currentBrowseSubfilter, true);
     } else {
@@ -2447,6 +2453,44 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     }
   };
 
+  const handleRefreshCreatorProfile = useCallback(async () => {
+    const activeEntry = creatorEntryRef.current;
+    if (!activeEntry) return;
+    creatorCacheRef.current.delete(activeEntry.value.url);
+    completedCreatorTokensRef.current.delete(activeEntry.token);
+    settledCreatorTokensRef.current.delete(activeEntry.token);
+    setCreatorAttempt((n) => n + 1);
+  }, []);
+
+  const timelinePtrLabels = useMemo(() => {
+    const s = translations[isEn ? 'en-US' : 'pt-BR'].settings;
+    return {
+      pull: s.pullToRefreshPull || (isEn ? 'Pull to refresh' : 'Puxe para atualizar'),
+      release: s.pullToRefreshRelease || (isEn ? 'Release to refresh' : 'Solte para atualizar'),
+      refreshing: s.pullToRefreshRefreshing || (isEn ? 'Refreshing...' : 'Atualizando...'),
+    };
+  }, [isEn]);
+
+  const timelinePtr = usePullToRefresh({
+    enabled: active && !watchSession && !activeThreadView && !activeGallery && !lightbox.isOpen,
+    boundaryRef: timelineRef,
+    getScrollContainer: () => {
+      if (creatorEntryRef.current) {
+        const isDesktopLg = typeof window !== 'undefined' && window.innerWidth >= 1024;
+        return isDesktopLg ? timelineRef.current : (timelineRef.current?.closest('main') as HTMLElement | null);
+      }
+      return getTimelineScrollContainer();
+    },
+    onRefresh: async () => {
+      if (creatorEntryRef.current) {
+        await handleRefreshCreatorProfile();
+      } else {
+        await handleRefreshCurrentScope();
+      }
+    },
+    labels: timelinePtrLabels,
+  });
+
   const touchGestureRef = useRef<{
     startX: number;
     startY: number;
@@ -2454,15 +2498,13 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     scrollTop: number;
     ignoreHoriz: boolean;
   } | null>(null);
-  const [pullRefreshState, setPullRefreshState] = useState<{
-    active: boolean;
-    pullPx: number;
-    armed: boolean;
-  }>({ active: false, pullPx: 0, armed: false });
 
   const handleTimelineTouchStart = useCallback(
     (e: React.TouchEvent<HTMLDivElement>) => {
-      if (!active || e.touches.length !== 1) return;
+      if (!active || e.touches.length !== 1) {
+        touchGestureRef.current = null;
+        return;
+      }
       const t = e.touches[0];
       const scrollContainer = getTimelineScrollContainer();
       const scrollTop = scrollContainer
@@ -2479,44 +2521,10 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
     [active, getTimelineScrollContainer],
   );
 
-  const handleTimelineTouchMove = useCallback(
-    (e: React.TouchEvent<HTMLDivElement>) => {
-      const start = touchGestureRef.current;
-      if (!start || e.touches.length !== 1) return;
-      if (watchSession || creatorEntry || activeThreadView || activeGallery || lightbox.isOpen) {
-        return;
-      }
-      const t = e.touches[0];
-      const deltaY = t.clientY - start.startY;
-      const deltaX = t.clientX - start.startX;
-      const nextPull = evaluatePullToRefresh({
-        scrollTop: start.scrollTop,
-        deltaY,
-        deltaX,
-      });
-      setPullRefreshState((prev) =>
-        prev.active === nextPull.active &&
-        prev.pullPx === nextPull.pullPx &&
-        prev.armed === nextPull.armed
-          ? prev
-          : { active: nextPull.active, pullPx: nextPull.pullPx, armed: nextPull.armed },
-      );
-    },
-    [activeGallery, activeThreadView, creatorEntry, lightbox.isOpen, watchSession],
-  );
-
   const handleTimelineTouchEnd = useCallback(
     (e: React.TouchEvent<HTMLDivElement>) => {
       const start = touchGestureRef.current;
       touchGestureRef.current = null;
-      const wasArmed = pullRefreshState.armed;
-      if (pullRefreshState.active) {
-        setPullRefreshState({ active: false, pullPx: 0, armed: false });
-      }
-      if (wasArmed) {
-        void handleRefreshCurrentScope();
-        return;
-      }
       if (!start || start.ignoreHoriz) return;
       const t = e.changedTouches[0];
       if (!t) return;
@@ -2564,8 +2572,6 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
       lightbox.isOpen,
       navDestination,
       portalModeSource,
-      pullRefreshState.active,
-      pullRefreshState.armed,
       selectedCreator,
       watchSession,
     ],
@@ -2933,14 +2939,15 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
       data-disable-animations={disableAllAnimations ? 'true' : undefined}
       data-safety-transitioning={isSafetyTransitioning ? 'true' : 'false'}
       onTouchStart={handleTimelineTouchStart}
-      onTouchMove={handleTimelineTouchMove}
       onTouchEnd={handleTimelineTouchEnd}
+      onTouchCancel={() => { touchGestureRef.current = null; }}
       className={`w-full max-w-full min-w-0 text-[var(--tl-text-primary)] flex flex-col ${
         isOverlayViewActive
           ? `space-y-4 lg:h-full lg:overflow-y-auto lg:px-6 lg:py-4 ${watchSession && !creatorEntry && !activeThreadView && !activeGallery ? 'max-w-7xl mx-auto' : 'tl-workspace mx-auto'}`
           : 'tl-workspace tl-workspace--hub lg:h-full lg:min-h-0 lg:overflow-hidden'
       }${isSafetyTransitioning ? ' tl-safety-transitioning' : ''}`}
     >
+      <PullToRefreshPill bindings={timelinePtr} initialLabel={timelinePtrLabels.pull} />
       {activeThreadView && !watchSession && (
         <ForumThreadReaderView
           threadState={activeThreadView}
@@ -3145,23 +3152,6 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
       </div>);})}
       <div hidden={!!watchSession || !!creatorEntry || !!activeThreadView || !!activeGallery} className={`tl-feed-surface flex-1 min-h-0 ${watchSession || creatorEntry || activeThreadView || activeGallery ? 'hidden' : 'flex flex-col'} ${isMobileOnly || selectedCreator ? 'space-y-4' : 'lg:overflow-hidden'}`}
         data-wide-feed={!selectedCreator || mediaGrid || undefined}>
-      {pullRefreshState.active && pullRefreshState.pullPx > 8 && (
-        <div
-          data-pull-refresh-indicator="true"
-          data-armed={pullRefreshState.armed ? 'true' : 'false'}
-          style={{ height: `${Math.min(56, pullRefreshState.pullPx)}px` }}
-          className="flex items-center justify-center overflow-hidden"
-        >
-          <span className="tl-pull-refresh-pill">
-            <RefreshCw size={14} className={pullRefreshState.armed ? 'animate-spin' : ''} aria-hidden="true" />
-            <span>
-              {pullRefreshState.armed
-                ? ((translations[isEn ? 'en-US' : 'pt-BR'].profileTimeline as any).releaseToRefresh || (isEn ? 'Release to refresh' : 'Solte para atualizar'))
-                : ((translations[isEn ? 'en-US' : 'pt-BR'].profileTimeline as any).pullToRefresh || (isEn ? 'Pull to refresh' : 'Puxe para atualizar'))}
-            </span>
-          </span>
-        </div>
-      )}
       <div className={!selectedCreator && !isMobileOnly ? 'tl-hub-shell' : 'contents'} data-rail-collapsed={!selectedCreator && !isMobileOnly && railCollapsed ? 'true' : undefined}>
       {!selectedCreator && !isMobileOnly && (
         <TimelineTopBar

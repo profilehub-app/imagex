@@ -43,6 +43,7 @@ import { useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { ContentSafetyBadge, ContentSafetyMenuItem } from '../common/ContentSafetyMenuItem';
 import { backendApi } from '../../services/realApi';
 import { VideoItem, Album } from '../../types';
+import { PullToRefreshPill, usePullToRefresh } from '../common/usePullToRefresh';
 import { formatFileSize } from '../../utils/formatters';
 import { translations } from '../../i18n/translations';
 import { UniversalVideoPlayer } from '../video-player/ui/UniversalVideoPlayer';
@@ -713,6 +714,28 @@ export const VideosView: React.FC = () => {
     setActiveFolderMenuName(null);
   };
 
+  const videosPtrRef = useRef<HTMLDivElement>(null);
+  const videosPtrLabels = useMemo(() => {
+    const s = translations[settings.language].settings;
+    return {
+      pull: s.pullToRefreshPull || (isEn ? 'Pull to refresh' : 'Puxe para atualizar'),
+      release: s.pullToRefreshRelease || (isEn ? 'Release to refresh' : 'Solte para atualizar'),
+      refreshing: s.pullToRefreshRefreshing || (isEn ? 'Refreshing...' : 'Atualizando...'),
+    };
+  }, [isEn, settings.language]);
+
+  const videosPtr = usePullToRefresh({
+    enabled: !(isAndroidEmbeddedApp() && !isServerConfigured()),
+    boundaryRef: videosPtrRef,
+    getScrollContainer: () => videosPtrRef.current?.closest('main') as HTMLElement | null,
+    onRefresh: async () => {
+      if (isAndroidEmbeddedApp() && !isServerConfigured()) return;
+      // Lightweight list reload (no background thumbnail healing or toast spam).
+      await syncVideos(false);
+    },
+    labels: videosPtrLabels,
+  });
+
   if (isAndroidEmbeddedApp() && !isServerConfigured() && displayVideos.length === 0) {
     return (
       <div className="p-4 sm:p-6 min-h-[60vh] flex items-center justify-center">
@@ -723,6 +746,7 @@ export const VideosView: React.FC = () => {
 
   return (
     <div
+      ref={videosPtrRef}
       className={`p-3 sm:p-6 imagex-desktop-shell-container max-w-7xl mx-auto space-y-4 sm:space-y-6 min-w-0 max-w-full select-none relative transition-all ${
         isDragging ? 'ring-4 ring-brand-500/50 rounded-3xl' : ''
       }`}
@@ -734,6 +758,7 @@ export const VideosView: React.FC = () => {
         setActiveFolderMenuName(null);
       }}
     >
+      <PullToRefreshPill bindings={videosPtr} initialLabel={videosPtrLabels.pull} />
       {/* Hidden File Input */}
       <input
         ref={fileInputRef}

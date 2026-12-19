@@ -2099,7 +2099,8 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     set((state) => {
       const { images, currentIndex } = state.lightbox;
       if (images.length === 0) return state;
-      const nextIdx = (currentIndex + 1) % images.length;
+      const nextIdx = Math.min(images.length - 1, currentIndex + 1);
+      if (nextIdx === currentIndex) return state;
       return { lightbox: { ...state.lightbox, currentIndex: nextIdx } };
     });
   },
@@ -2108,7 +2109,8 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     set((state) => {
       const { images, currentIndex } = state.lightbox;
       if (images.length === 0) return state;
-      const prevIdx = (currentIndex - 1 + images.length) % images.length;
+      const prevIdx = Math.max(0, currentIndex - 1);
+      if (prevIdx === currentIndex) return state;
       return { lightbox: { ...state.lightbox, currentIndex: prevIdx } };
     });
   },

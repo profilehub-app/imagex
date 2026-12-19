@@ -34,6 +34,15 @@ import { updateNeedsAttention } from '../../services/updateAlerts';
 import { FeedbackButton } from '../common/FeedbackButton';
 import { SupportButton } from '../common/SupportButton';
 import { ViewId } from '../../types';
+import {
+  SPRING_PRESETS,
+  SpringController,
+  VelocityTracker,
+  decideDragCommit,
+  shouldYieldToNestedGesture,
+} from '../../services/motionGestures';
+import { triggerHaptic } from '../../services/haptics';
+import { registerOverlayBack } from '../../services/overlayBackStack';
 
 interface SidebarProps {
   isMobileOpen?: boolean;
@@ -55,6 +64,214 @@ interface NavSection {
 export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseMobile }) => {
   const [collapsed, setCollapsed] = useState(false);
   const desktopAsideRef = useRef<HTMLElement | null>(null);
+  const mobileOverlayRef = useRef<HTMLDivElement | null>(null);
+  const mobileScrimRef = useRef<HTMLDivElement | null>(null);
+  const mobilePanelRef = useRef<HTMLDivElement | null>(null);
+  const mobileSpringRef = useRef<SpringController | null>(null);
+  const mobileOffsetRef = useRef<number | null>(null);
+  const mobileWasOpenRef = useRef(false);
+  const onCloseMobileRef = useRef(onCloseMobile);
+  onCloseMobileRef.current = onCloseMobile;
+
+  // Auto-close mobile drawer when crossing into desktop / unfolded width (>= 768px).
+  useEffect(() => {
+    if (!isMobileOpen || typeof window === 'undefined') return;
+    const mq = window.matchMedia('(min-width: 768px)');
+    const handleChange = () => {
+      if (mq.matches) onCloseMobileRef.current?.();
+    };
+    handleChange();
+    mq.addEventListener?.('change', handleChange);
+    return () => mq.removeEventListener?.('change', handleChange);
+  }, [isMobileOpen]);
+
+  // Keep closed mobile drawer genuinely inert for keyboard/focus safety,
+  // and register Android system Back dismissal while open.
+  useEffect(() => {
+    const overlay = mobileOverlayRef.current;
+    if (overlay) {
+      overlay.inert = !isMobileOpen;
+    }
+    if (!isMobileOpen || !onCloseMobile) return;
+    if (typeof window !== 'undefined' && window.innerWidth >= 768) return;
+    return registerOverlayBack(() => {
+      onCloseMobileRef.current?.();
+      return true;
+    });
+  }, [isMobileOpen, onCloseMobile]);
+
+  // Continuous 1:1 right-to-left drag-to-close with spring physics & mid-flight interruption.
+  // Opening remains button-only (never hijacks left edge or mid-screen vertical scrolling).
+  useEffect(() => {
+    const panel = mobilePanelRef.current;
+    const scrim = mobileScrimRef.current;
+    const overlay = mobileOverlayRef.current;
+    if (!panel || !scrim || !overlay) return;
+
+    const getPanelWidth = () => Math.max(220, panel.getBoundingClientRect().width || Math.min(288, (window.innerWidth || 360) * 0.85));
+
+    const applyProgress = (offsetX: number) => {
+      const width = getPanelWidth();
+      const clampedX = Math.min(0, Math.max(-width, offsetX));
+      mobileOffsetRef.current = clampedX;
+      const progress = 1 + clampedX / width; // 1 = open, 0 = closed
+      panel.style.transform = `translate3d(${clampedX.toFixed(2)}px, 0, 0)`;
+      scrim.style.opacity = String(Math.max(0, Math.min(1, progress)));
+    };
+
+    const initialWidth = getPanelWidth();
+    const startOffset =
+      mobileOffsetRef.current !== null && mobileWasOpenRef.current
+        ? mobileOffsetRef.current
+        : -initialWidth;
+    const spring = new SpringController(startOffset, (value) => {
+      applyProgress(value);
+    });
+    mobileSpringRef.current = spring;
+
+    if (isMobileOpen) {
+      mobileWasOpenRef.current = true;
+      overlay.style.visibility = 'visible';
+      overlay.style.pointerEvents = 'auto';
+      panel.style.transition = 'none';
+      scrim.style.transition = 'none';
+      spring.animateTo(0, { config: SPRING_PRESETS.drawer });
+    } else if (mobileWasOpenRef.current) {
+      mobileWasOpenRef.current = false;
+      panel.style.transition = 'none';
+      scrim.style.transition = 'none';
+      spring.animateTo(-initialWidth, {
+        config: SPRING_PRESETS.drawer,
+        onRest: () => {
+          if (!panel.dataset.open || panel.dataset.open === 'false') {
+            mobileOffsetRef.current = null;
+            overlay.style.visibility = 'hidden';
+            overlay.style.pointerEvents = 'none';
+          }
+        },
+      });
+    } else {
+      applyProgress(-initialWidth);
+      overlay.style.visibility = 'hidden';
+      overlay.style.pointerEvents = 'none';
+    }
+
+    if (!isMobileOpen) {
+      return () => {
+        spring.stop();
+        mobileSpringRef.current = null;
+      };
+    }
+
+    let activePointerId: number | null = null;
+    let startX = 0;
+    let startY = 0;
+    let dragStartOffset = 0;
+    let dragging = false;
+    let axisRejected = false;
+    const velocity = new VelocityTracker(100, 80);
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (!e.isPrimary || e.button !== 0) return;
+      if (e.pointerType === 'mouse') return;
+      if (shouldYieldToNestedGesture(e.target, overlay, 'x')) return;
+      if (spring.isAnimating()) spring.stop();
+      activePointerId = e.pointerId;
+      startX = e.clientX;
+      startY = e.clientY;
+      dragStartOffset = Math.min(0, spring.getValue());
+      dragging = false;
+      axisRejected = false;
+      velocity.reset();
+      velocity.add(e.clientX, e.timeStamp);
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (activePointerId === null || e.pointerId !== activePointerId) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (!dragging) {
+        if (axisRejected) return;
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
+        if (dx >= 0 || Math.abs(dy) >= Math.abs(dx) * 1.15) {
+          axisRejected = true;
+          return;
+        }
+        dragging = true;
+        try {
+          panel.setPointerCapture?.(e.pointerId);
+        } catch {
+          // Ignore unsupported capture
+        }
+      }
+      velocity.add(e.clientX, e.timeStamp);
+      const width = getPanelWidth();
+      spring.set(Math.min(0, Math.max(-width, dragStartOffset + dx)));
+    };
+
+    const finishDrag = (releaseTs: number, cancelled = false) => {
+      if (activePointerId === null) return;
+      const wasDragging = dragging;
+      const pid = activePointerId;
+      activePointerId = null;
+      dragging = false;
+      axisRejected = false;
+      if (panel.hasPointerCapture?.(pid)) {
+        try {
+          panel.releasePointerCapture(pid);
+        } catch {
+          // Ignore already released capture
+        }
+      }
+      if (!wasDragging) {
+        if (spring.getValue() < -1) {
+          spring.animateTo(0, { config: SPRING_PRESETS.drawer });
+        }
+        return;
+      }
+
+      const width = getPanelWidth();
+      const currentX = spring.getValue();
+      const vx = cancelled ? 0 : velocity.getVelocity(releaseTs);
+      const shouldClose = !cancelled && decideDragCommit({
+        distancePx: Math.max(0, -currentX),
+        velocityPxPerMs: Math.max(0, -vx),
+        distanceThresholdPx: width * 0.3,
+        flickDistancePx: 28,
+        flickVelocityPxPerMs: 0.42,
+      });
+
+      if (shouldClose) {
+        triggerHaptic('gesture_end');
+        spring.animateTo(-width, {
+          velocity: vx,
+          config: SPRING_PRESETS.drawer,
+          onRest: () => {
+            onCloseMobileRef.current?.();
+          },
+        });
+      } else {
+        spring.animateTo(0, { velocity: vx, config: SPRING_PRESETS.drawer });
+      }
+    };
+
+    const onPointerUp = (e: PointerEvent) => finishDrag(e.timeStamp, false);
+    const onPointerCancel = (e: PointerEvent) => finishDrag(e.timeStamp, true);
+
+    overlay.addEventListener('pointerdown', onPointerDown, { passive: true });
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    window.addEventListener('pointerup', onPointerUp, { passive: true });
+    window.addEventListener('pointercancel', onPointerCancel, { passive: true });
+
+    return () => {
+      spring.stop();
+      mobileSpringRef.current = null;
+      overlay.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+    };
+  }, [isMobileOpen]);
 
   // Publish exact desktop Sidebar width so desktop MusicPlayerBar stays outside the Sidebar
   // and smoothly adapts whenever the user expands or collapses the menu.
@@ -331,23 +548,27 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen = false, onCloseM
       {/* Mobile Drawer Overlay portaled to document.body (z-45 > MusicPlayerBar z-30, < z-50 modals) */}
       {typeof document !== 'undefined' && createPortal(
         <div
+          ref={mobileOverlayRef}
           data-timeline-sidebar-overlay={currentView === 'timeline-preview' ? '' : undefined}
-          className={`fixed inset-0 z-[45] md:hidden transition-all duration-300 ease-out ${
-            isMobileOpen ? 'visible pointer-events-auto' : 'invisible pointer-events-none delay-200'
-          }`}
+          className="fixed inset-0 z-[46] md:hidden"
+          style={{
+            visibility: isMobileOpen ? 'visible' : 'hidden',
+            pointerEvents: isMobileOpen ? 'auto' : 'none',
+          }}
           aria-hidden={!isMobileOpen}
         >
           <div
-            className={`fixed inset-0 bg-black/75 backdrop-blur-sm transition-opacity duration-300 ease-out ${
-              isMobileOpen ? 'opacity-100' : 'opacity-0'
-            }`}
+            ref={mobileScrimRef}
+            className="fixed inset-0 bg-black/75 backdrop-blur-sm"
+            style={{ opacity: isMobileOpen ? 1 : 0 }}
             onClick={onCloseMobile}
           />
           <div
+            ref={mobilePanelRef}
             data-sidebar-panel=""
-            className={`fixed inset-y-0 left-0 w-72 max-w-[85vw] bg-surface shadow-2xl border-r border-border z-[45] flex flex-col pt-[var(--safe-top-compact,env(safe-area-inset-top,0px))] pb-[env(safe-area-inset-bottom,0px)] transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] ${
-              isMobileOpen ? 'translate-x-0' : '-translate-x-full'
-            }`}
+            data-open={isMobileOpen ? 'true' : 'false'}
+            className="fixed inset-y-0 left-0 w-72 max-w-[85vw] bg-surface shadow-2xl border-r border-border z-[46] flex flex-col pt-[var(--safe-top-compact,env(safe-area-inset-top,0px))] pb-[env(safe-area-inset-bottom,0px)] touch-pan-y"
+            style={{ transform: isMobileOpen ? 'translate3d(0px, 0, 0)' : 'translate3d(-100%, 0, 0)' }}
           >
             {sidebarContent}
           </div>

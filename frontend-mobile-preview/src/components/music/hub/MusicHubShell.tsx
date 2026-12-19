@@ -46,6 +46,7 @@ import { MusicLibraryRail } from './MusicLibraryRail';
 import { MusicMobileHeader, MusicMobileNav } from './MusicMobileNav';
 import { MusicBottomSheet } from './parts/MusicBottomSheet';
 import { MusicScreenState } from './parts/MusicScreenState';
+import { PullToRefreshPill, usePullToRefresh } from '../../common/usePullToRefresh';
 import { MusicTrackMenu, type MusicPlaylistTrackActions } from './parts/MusicTrackMenu';
 import { MusicAddToPlaylistModal } from './parts/MusicAddToPlaylistModal';
 import { MusicContextPanel } from './parts/MusicContextPanel';
@@ -1013,6 +1014,46 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const autoCompactRail = contextOpen && isRailAutoCompactBand;
   const isCollectionDetail = route.screen === 'album' || route.screen === 'playlist' || route.screen === 'song';
 
+  const musicPtrLabels = useMemo(() => {
+    const s = translations[language]?.settings || translations['pt-BR'].settings;
+    return {
+      pull: s.pullToRefreshPull || (language === 'en-US' ? 'Pull to refresh' : 'Puxe para atualizar'),
+      release: s.pullToRefreshRelease || (language === 'en-US' ? 'Release to refresh' : 'Solte para atualizar'),
+      refreshing: s.pullToRefreshRefreshing || (language === 'en-US' ? 'Refreshing...' : 'Atualizando...'),
+    };
+  }, [language]);
+
+  const musicPtr = usePullToRefresh({
+    enabled: !safeModeLocked && route.screen === 'home',
+    boundaryRef: canvasRef,
+    getScrollContainer: () => canvasRef.current,
+    onRefresh: async () => {
+      if (safeModeLocked) return;
+      try {
+        await useMusicStore.getState().hydrateOfflineLibrary?.();
+      } catch {
+        // Non-destructive best-effort refresh
+      }
+      if (typeof window !== 'undefined') {
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          const done = () => {
+            if (settled) return;
+            settled = true;
+            resolve();
+          };
+          window.dispatchEvent(
+            new CustomEvent('imagex:music-pull-refresh', {
+              detail: { screen: route.screen, done },
+            }),
+          );
+          window.setTimeout(done, 1200);
+        });
+      }
+    },
+    labels: musicPtrLabels,
+  });
+
   if (safeModeLocked) {
     return (
       <div ref={shellRef} className="music-hub" data-music-screen="safe-mode-locked">
@@ -1117,6 +1158,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
           style={{ '--music-collection-atmosphere': atmosphericHex || undefined } as React.CSSProperties}
         >
           <div className="music-compact-header-slot" />
+          <PullToRefreshPill bindings={musicPtr} initialLabel={musicPtrLabels.pull} />
           <div ref={canvasRef} className="music-hub-canvas">
             {isCollectionDetail && (
               <div className="music-collection-navbar-anchor">

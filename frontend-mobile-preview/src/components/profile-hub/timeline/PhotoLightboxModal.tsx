@@ -11,19 +11,21 @@ import { resolveApiUrl } from '../../../services/apiBase';
 import { useProfileTimelineStore } from '../../../store/useProfileTimelineStore';
 import { useAppStore } from '../../../store/useAppStore';
 import { AppDialog } from '../../common/AppDialog';
-import { PHOTO_SWIPE, getPhotoSwipeDirection, getPhotoSwipeIntent, PhotoSwipeIntent } from './photoSwipeGesture';
+import { PHOTO_SWIPE } from './photoSwipeGesture';
 import { getOpenAnimationClass, getSwitchAnimationClass, getSpeedClass } from '../../../services/motionConfig';
 import { UniversalVideoPlayer } from '../../video-player/ui/UniversalVideoPlayer';
-
-interface PhotoSwipeSession {
-  identifier: number;
-  x: number;
-  y: number;
-  startedAt: number;
-  width: number;
-  context: string;
-  intent: PhotoSwipeIntent;
-}
+import { usePinchZoom } from '../../common/usePinchZoom';
+import {
+  SPRING_PRESETS,
+  SpringController,
+  VelocityTracker,
+  decideDragCommit,
+  isEdgeBackZone,
+  rubberBand,
+  shouldYieldToNestedGesture,
+} from '../../../services/motionGestures';
+import { triggerHaptic } from '../../../services/haptics';
+import { registerOverlayBack } from '../../../services/overlayBackStack';
 
 export function buildProxyImageUrl(targetUrl: string, refererUrl?: string): string {
   return resolveApiUrl(`/api/proxy-image?url=${encodeURIComponent(targetUrl)}&referer=${encodeURIComponent(refererUrl || targetUrl)}`);
@@ -195,77 +197,291 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
   ]);
   const latestGestureContext = useRef(gestureContext);
   latestGestureContext.current = gestureContext;
-  const swipe = useRef<PhotoSwipeSession | null>(null);
   const suppressClickUntil = useRef(0);
-  const [swipeOffset, setSwipeOffset] = useState(0);
-  const [isSwiping, setIsSwiping] = useState(false);
+  const backdropRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const pullPagePillRef = useRef<HTMLDivElement>(null);
+  const pullPageLabelRef = useRef<HTMLSpanElement>(null);
+  const pinchZoom = usePinchZoom({
+    enabled: lightbox.isOpen && hasPhoto,
+    containerRef: stageRef,
+    targetRef: photoRef,
+    resetKey: motionKey,
+  });
+
+  const onNextRef = useRef(onNext);
+  onNextRef.current = onNext;
+  const onPrevRef = useRef(onPrev);
+  onPrevRef.current = onPrev;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const loadNextRef = useRef(loadNextAlbumPage);
+  loadNextRef.current = loadNextAlbumPage;
+  const lbRef = useRef(lightbox);
+  lbRef.current = lightbox;
+  const isEnRef = useRef(isEn);
+  isEnRef.current = isEn;
+  const armedPullPageRef = useRef(false);
 
   const resetSwipe = () => {
-    swipe.current = null;
-    setSwipeOffset(0);
-    setIsSwiping(false);
+    // Handled by continuous 120Hz gesture effect.
   };
 
   useEffect(() => {
-    resetSwipe();
     if (!lightbox.isOpen) return;
-    // Observe a second finger even when it lands outside the image. Leave the
-    // event passive so native browser pinch/zoom owns the multi-touch gesture.
-    const cancelMultiTouch = (event: TouchEvent) => {
-      if (event.touches.length > 1) resetSwipe();
+    return registerOverlayBack(() => {
+      onCloseRef.current();
+      return true;
+    });
+  }, [lightbox.isOpen]);
+
+  // Continuous 120Hz finite-bounds carousel + vertical drag-to-close + pull-to-load-next-page.
+  useEffect(() => {
+    if (!lightbox.isOpen) return;
+    const stage = stageRef.current;
+    const backdrop = backdropRef.current;
+    if (!stage || !backdrop) return;
+
+    const applyTransform = (x: number, y: number) => {
+      const h = Math.max(320, window.innerHeight || 720);
+      const progressY = Math.min(1, Math.max(0, y / (h * 0.6)));
+      const scale = 1 - progressY * 0.24;
+      stage.style.transform =
+        x === 0 && y === 0
+          ? ''
+          : `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
+      backdrop.style.opacity = String(Math.max(0, 1 - progressY * 0.92));
+
+      const pill = pullPagePillRef.current;
+      const lbl = pullPageLabelRef.current;
+      const cur = lbRef.current;
+      const atLast = cur.images.length > 0 && cur.currentIndex >= cur.images.length - 1;
+      if (pill && lbl && atLast && cur.albumHasMore && x < -12) {
+        const armed = armedPullPageRef.current;
+        pill.style.opacity = String(Math.min(1, (-x - 12) / 22));
+        lbl.textContent = cur.isLoadingMoreAlbumPages
+          ? (isEnRef.current ? 'Loading...' : 'Carregando...')
+          : armed
+            ? (isEnRef.current
+                ? `Release for page ${(cur.albumPage || 1) + 1}`
+                : `Solte para página ${(cur.albumPage || 1) + 1}`)
+            : (isEnRef.current
+                ? `Pull for page ${(cur.albumPage || 1) + 1}`
+                : `Puxe para página ${(cur.albumPage || 1) + 1}`);
+      } else if (pill) {
+        pill.style.opacity = '0';
+      }
     };
-    window.addEventListener('touchstart', cancelMultiTouch, { passive: true });
+
+    let curX = 0;
+    let curY = 0;
+    const xSpring = new SpringController(0, (x) => {
+      curX = x;
+      applyTransform(curX, curY);
+    });
+    const ySpring = new SpringController(0, (y) => {
+      curY = y;
+      applyTransform(curX, curY);
+    });
+    const vxTracker = new VelocityTracker(100, 80);
+    const vyTracker = new VelocityTracker(100, 80);
+
+    let touchId: number | null = null;
+    let startX = 0;
+    let startY = 0;
+    let axis: 'none' | 'x' | 'y' | 'rejected' = 'none';
+    let armedPullPage = false;
+    let rawDx = 0;
+    let rawDy = 0;
+
+    const onStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) {
+        touchId = null;
+        axis = 'none';
+        xSpring.animateTo(0, { config: SPRING_PRESETS.carousel });
+        ySpring.animateTo(0, { config: SPRING_PRESETS.sheet });
+        return;
+      }
+      if (pinchZoom.getScale() > 1.02 || pinchZoom.isInteracting()) return;
+      if (shouldYieldToNestedGesture(e.target, stage)) return;
+      const t = e.touches[0];
+      if (isEdgeBackZone(t.clientX)) return;
+      if (xSpring.isAnimating()) xSpring.stop();
+      if (ySpring.isAnimating()) ySpring.stop();
+      touchId = t.identifier;
+      startX = t.clientX;
+      startY = t.clientY;
+      axis = 'none';
+      armedPullPage = false;
+      rawDx = 0;
+      rawDy = 0;
+      vxTracker.reset();
+      vyTracker.reset();
+      vxTracker.add(t.clientX, e.timeStamp);
+      vyTracker.add(t.clientY, e.timeStamp);
+    };
+
+    const onMove = (e: TouchEvent) => {
+      if (touchId === null || e.touches.length !== 1 || pinchZoom.getScale() > 1.02) {
+        if (touchId !== null) {
+          touchId = null;
+          axis = 'none';
+          armedPullPage = false;
+          armedPullPageRef.current = false;
+          xSpring.animateTo(0, { config: SPRING_PRESETS.carousel });
+          ySpring.animateTo(0, { config: SPRING_PRESETS.sheet });
+        }
+        return;
+      }
+      const t = e.touches[0];
+      if (t.identifier !== touchId) return;
+      const dx = t.clientX - startX;
+      const dy = t.clientY - startY;
+
+      if (axis === 'none') {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < 10) return;
+        if (Math.abs(dx) >= Math.abs(dy) * 1.2) {
+          axis = 'x';
+          suppressClickUntil.current = performance.now() + PHOTO_SWIPE.syntheticClickWindow;
+        } else if (dy > 0 && dy > Math.abs(dx) * 1.15) {
+          axis = 'y';
+          suppressClickUntil.current = performance.now() + PHOTO_SWIPE.syntheticClickWindow;
+        } else {
+          axis = 'rejected';
+          return;
+        }
+      }
+      if (axis === 'rejected') return;
+
+      rawDx = dx;
+      rawDy = dy;
+      const cur = lbRef.current;
+      const atFirst = cur.currentIndex <= 0;
+      const atLast = cur.currentIndex >= cur.images.length - 1;
+
+      if (axis === 'x') {
+        vxTracker.add(t.clientX, e.timeStamp);
+        const hittingEdge = (dx > 0 && atFirst) || (dx < 0 && atLast);
+        const dampedX = hittingEdge
+          ? rubberBand(dx, atLast && cur.albumHasMore ? 110 : 72, 0.52)
+          : dx;
+        xSpring.set(dampedX);
+        if (atLast && cur.albumHasMore && !cur.isLoadingMoreAlbumPages) {
+          const nextArmed = -dx >= 96;
+          if (nextArmed && !armedPullPage) triggerHaptic('tick');
+          armedPullPage = nextArmed;
+          armedPullPageRef.current = nextArmed;
+        } else {
+          armedPullPageRef.current = false;
+        }
+      } else if (axis === 'y') {
+        vyTracker.add(t.clientY, e.timeStamp);
+        const dampedY = dy < 0 ? rubberBand(dy, 52, 0.35) : dy;
+        ySpring.set(dampedY);
+      }
+    };
+
+    const finish = (ts: number, cancelled: boolean) => {
+      if (touchId === null) return;
+      const activeAxis = axis;
+      const dx = rawDx;
+      const dy = rawDy;
+      const vx = cancelled ? 0 : vxTracker.getVelocity(ts);
+      const vy = cancelled ? 0 : vyTracker.getVelocity(ts);
+      const shouldLoadPage = !cancelled && armedPullPage;
+      touchId = null;
+      axis = 'none';
+      armedPullPage = false;
+      armedPullPageRef.current = false;
+
+      if (activeAxis === 'none') {
+        if (Math.abs(curX) > 1) xSpring.animateTo(0, { config: SPRING_PRESETS.carousel });
+        if (Math.abs(curY) > 1) ySpring.animateTo(0, { config: SPRING_PRESETS.sheet });
+        return;
+      }
+
+      if (activeAxis === 'x') {
+        const cur = lbRef.current;
+        const atFirst = cur.currentIndex <= 0;
+        const atLast = cur.currentIndex >= cur.images.length - 1;
+        const width = Math.max(240, stage.clientWidth || window.innerWidth || 360);
+        const distThreshold = Math.min(110, Math.max(48, width * 0.2));
+
+        if (shouldLoadPage && atLast && cur.albumHasMore && !cur.isLoadingMoreAlbumPages) {
+          triggerHaptic('confirm');
+          xSpring.animateTo(0, { velocity: vx, config: SPRING_PRESETS.carousel });
+          void loadNextRef.current();
+          return;
+        }
+
+        const goNext = !cancelled && !atLast && decideDragCommit({
+          distancePx: Math.max(0, -dx),
+          velocityPxPerMs: Math.max(0, -vx),
+          distanceThresholdPx: distThreshold,
+          flickDistancePx: 30,
+          flickVelocityPxPerMs: 0.45,
+        });
+        const goPrev = !cancelled && !atFirst && decideDragCommit({
+          distancePx: Math.max(0, dx),
+          velocityPxPerMs: Math.max(0, vx),
+          distanceThresholdPx: distThreshold,
+          flickDistancePx: 30,
+          flickVelocityPxPerMs: 0.45,
+        });
+
+        xSpring.animateTo(0, { velocity: vx, config: SPRING_PRESETS.carousel });
+        if (goNext) {
+          triggerHaptic('tick');
+          onNextRef.current();
+        } else if (goPrev) {
+          triggerHaptic('tick');
+          onPrevRef.current();
+        }
+      } else if (activeAxis === 'y') {
+        const h = Math.max(320, window.innerHeight || 720);
+        const shouldClose = !cancelled && decideDragCommit({
+          distancePx: Math.max(0, dy),
+          velocityPxPerMs: Math.max(0, vy),
+          distanceThresholdPx: Math.min(160, h * 0.2),
+          flickDistancePx: 32,
+          flickVelocityPxPerMs: 0.45,
+        });
+        if (shouldClose) {
+          triggerHaptic('gesture_end');
+          ySpring.animateTo(h, {
+            velocity: vy,
+            config: SPRING_PRESETS.sheet,
+            onRest: () => onCloseRef.current(),
+          });
+        } else {
+          ySpring.animateTo(0, { velocity: vy, config: SPRING_PRESETS.sheet });
+        }
+      }
+    };
+
+    const onEnd = (e: TouchEvent) => finish(e.timeStamp, false);
+    const onCancel = (e: TouchEvent) => finish(e.timeStamp, true);
+
+    stage.addEventListener('touchstart', onStart, { passive: true });
+    stage.addEventListener('touchmove', onMove, { passive: true });
+    stage.addEventListener('touchend', onEnd, { passive: true });
+    stage.addEventListener('touchcancel', onCancel, { passive: true });
+
     return () => {
-      swipe.current = null;
-      window.removeEventListener('touchstart', cancelMultiTouch);
+      xSpring.stop();
+      ySpring.stop();
+      stage.style.transform = '';
+      backdrop.style.opacity = '1';
+      stage.removeEventListener('touchstart', onStart);
+      stage.removeEventListener('touchmove', onMove);
+      stage.removeEventListener('touchend', onEnd);
+      stage.removeEventListener('touchcancel', onCancel);
     };
-  }, [gestureContext, lightbox.isOpen]);
+  }, [lightbox.isOpen]);
 
-  const startSwipe = (event: React.TouchEvent<HTMLDivElement>) => {
-    if (event.touches.length !== 1 || !currentImage || isVideoClip || lightbox.images.length < 2
-      || (window.visualViewport && window.visualViewport.scale !== 1)) {
-      resetSwipe();
-      return;
-    }
-    const touch = event.touches[0];
-    swipe.current = {
-      identifier: touch.identifier, x: touch.clientX, y: touch.clientY,
-      startedAt: event.timeStamp, width: event.currentTarget.clientWidth,
-      context: gestureContext, intent: 'pending',
-    };
-  };
-
-  const moveSwipe = (event: React.TouchEvent<HTMLDivElement>) => {
-    const session = swipe.current;
-    if (!session) return;
-    if (event.touches.length !== 1 || session.context !== latestGestureContext.current) {
-      resetSwipe();
-      return;
-    }
-    const touch = event.touches[0];
-    if (touch.identifier !== session.identifier) { resetSwipe(); return; }
-    const dx = touch.clientX - session.x;
-    const dy = touch.clientY - session.y;
-    // Rejection is sticky: a vertical/diagonal start never becomes navigation.
-    if (session.intent === 'pending') session.intent = getPhotoSwipeIntent(dx, dy);
-    if (session.intent !== 'horizontal') return;
-    suppressClickUntil.current = performance.now() + PHOTO_SWIPE.syntheticClickWindow;
-    setIsSwiping(true);
-    setSwipeOffset(Math.sign(dx) * Math.min(Math.abs(dx) * PHOTO_SWIPE.feedbackRatio, PHOTO_SWIPE.maximumFeedback));
-  };
-
-  const endSwipe = (event: React.TouchEvent<HTMLDivElement>) => {
-    const session = swipe.current;
-    resetSwipe();
-    if (!session || event.touches.length || session.context !== latestGestureContext.current || session.intent === 'rejected') return;
-    const touch = Array.from(event.changedTouches).find(item => item.identifier === session.identifier);
-    if (!touch) return;
-    const direction = getPhotoSwipeDirection(touch.clientX - session.x, touch.clientY - session.y, event.timeStamp - session.startedAt, session.width);
-    if (!direction) return;
-    suppressClickUntil.current = performance.now() + PHOTO_SWIPE.syntheticClickWindow;
-    if (direction > 0) onNext();
-    else onPrev();
-  };
+  const startSwipe = () => {};
+  const moveSwipe = () => {};
+  const endSwipe = () => {};
 
   // Dynamically resolve full-resolution original image via /api/profile-hub/resolve-photo
   useEffect(() => {
@@ -375,7 +591,7 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
     >
     <div
       data-modal="photo-lightbox"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/95 backdrop-blur-md transition-opacity duration-300"
+      className="fixed inset-0 z-50 flex items-center justify-center"
       onClick={onClose}
       onTouchStartCapture={(event) => {
         // A fresh deliberate tap may close/use controls immediately after a swipe.
@@ -393,6 +609,19 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
       }}
     >
       <h2 id="timeline-photo-lightbox-title" className="sr-only">{lightbox.title || (isEn ? 'Photo Lightbox' : 'Visualizador de Fotos')}</h2>
+      <div
+        ref={backdropRef}
+        aria-hidden="true"
+        className="fixed inset-0 bg-black/95 z-0"
+      />
+      <div
+        ref={pullPagePillRef}
+        aria-hidden="true"
+        style={{ opacity: 0 }}
+        className="fixed right-3 top-1/2 -translate-y-1/2 z-20 rounded-full bg-black/80 border border-white/20 px-3 py-1.5 text-[11px] font-bold text-white shadow-xl pointer-events-none"
+      >
+        <span ref={pullPageLabelRef} />
+      </div>
       {/* Botão Fechar */}
       <button
         autoFocus
@@ -429,14 +658,15 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
         )}
       </div>
 
-      {/* Navegação Anterior */}
-      {lightbox.images.length > 1 && (
+      {/* Navegação Anterior (finite bounds) */}
+      {lightbox.images.length > 1 && lightbox.currentIndex > 0 && (
         <button
           onClick={(e) => {
             e.stopPropagation();
             onPrev();
           }}
           className="absolute left-3 top-1/2 -translate-y-1/2 z-10 p-2.5 rounded-full bg-black/60 hover:bg-white/20 text-white transition-all border border-white/10 hover:scale-110 active:scale-95"
+          aria-label={isEn ? 'Previous photo' : 'Foto anterior'}
           title={isEn ? 'Previous photo' : 'Foto anterior'}
         >
           <ChevronLeft className="w-6 h-6" />
@@ -445,16 +675,11 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
 
       {/* Imagem ou GIF/WebM Central */}
       <div
-        className="relative max-w-4xl max-h-[85vh] p-2 flex items-center justify-center motion-reduce:!transition-none"
+        ref={stageRef}
+        className="relative z-10 max-w-4xl max-h-[85vh] p-2 flex items-center justify-center"
         style={{
-          touchAction: !isVideoClip && lightbox.images.length > 1 ? 'pan-y pinch-zoom' : undefined,
-          transform: swipeOffset && swipe.current?.context === gestureContext ? `translateX(${swipeOffset}px)` : undefined,
-          transition: isSwiping || disabledMotion ? 'none' : `transform ${PHOTO_SWIPE.settleDuration}ms ease-out`,
+          touchAction: isVideoClip ? 'pan-y' : 'none',
         }}
-        onTouchStart={startSwipe}
-        onTouchMove={moveSwipe}
-        onTouchEnd={endSwipe}
-        onTouchCancel={resetSwipe}
         onClick={(e) => e.stopPropagation()}
       >
         {!currentImage ? (
@@ -517,14 +742,15 @@ export const PhotoLightboxModal: React.FC<PhotoLightboxModalProps> = ({
         )}
       </div>
 
-      {/* Navegação Próximo */}
-      {lightbox.images.length > 1 && (
+      {/* Navegação Próximo (finite bounds) */}
+      {lightbox.images.length > 1 && lightbox.currentIndex < lightbox.images.length - 1 && (
         <button
           onClick={(e) => {
             e.stopPropagation();
             onNext();
           }}
           className="absolute right-3 top-1/2 -translate-y-1/2 z-10 p-2.5 rounded-full bg-black/60 hover:bg-white/20 text-white transition-all border border-white/10 hover:scale-110 active:scale-95"
+          aria-label={isEn ? 'Next photo' : 'Próxima foto'}
           title={isEn ? 'Next photo' : 'Próxima foto'}
         >
           <ChevronRight className="w-6 h-6" />

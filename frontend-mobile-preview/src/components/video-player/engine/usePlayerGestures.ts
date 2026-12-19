@@ -985,7 +985,11 @@ export function usePlayerGestures(options: UsePlayerGesturesOptions): UsePlayerG
 
   const onPointerDown = useCallback((e: GesturePointerEventLike) => {
     if (optionsFlagsRef.current.disabled) return;
-    if (e?.isPrimary === false) return;
+    if (e?.isPrimary === false) {
+      // Cancel any active hold/tap immediately when a second finger lands (e.g. pinch-to-zoom).
+      cancelActiveGestures();
+      return;
+    }
     if (isInteractiveGestureTarget(e?.target, e?.currentTarget)) return;
 
     const coords = resolveRelativePointerCoords(e);

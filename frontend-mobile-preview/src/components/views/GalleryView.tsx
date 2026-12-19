@@ -43,6 +43,7 @@ import { ColorFilterPopover } from '../common/ColorFilterPopover';
 import { ModalPortal } from '../common/ModalPortal';
 import { StableVirtualTable, VirtualCollection } from '../common/VirtualCollection';
 import { OfflinePhotoView } from './OfflinePhotoView';
+import { PullToRefreshPill, usePullToRefresh } from '../common/usePullToRefresh';
 import { GalleryFolderMegaMenu } from './GalleryFolderMegaMenu';
 import { OfflineSavedBadge } from '../common/OfflineSavedBadge';
 import {
@@ -458,6 +459,27 @@ export const GalleryView: React.FC = () => {
     ? 'bg-stitch-surface-low/45 backdrop-blur-xl border border-stitch-outline-variant/50 hover:border-stitch-primary/50 shadow-lg'
     : 'bg-stitch-surface-low border border-stitch-outline-variant hover:border-stitch-primary/50';
 
+  const galleryPtrLabels = useMemo(() => {
+    const s = translations[settings.language].settings;
+    return {
+      pull: s.pullToRefreshPull || (isEn ? 'Pull to refresh' : 'Puxe para atualizar'),
+      release: s.pullToRefreshRelease || (isEn ? 'Release to refresh' : 'Solte para atualizar'),
+      refreshing: s.pullToRefreshRefreshing || (isEn ? 'Refreshing...' : 'Atualizando...'),
+    };
+  }, [isEn, settings.language]);
+
+  const galleryPtrRef = React.useRef<HTMLDivElement>(null);
+  const galleryPtr = usePullToRefresh({
+    enabled: !showOfflinePhotos && !(isAndroidEmbeddedApp() && !isServerConfigured()),
+    boundaryRef: galleryPtrRef,
+    getScrollContainer: () => galleryPtrRef.current?.closest('main') as HTMLElement | null,
+    onRefresh: async () => {
+      if (isAndroidEmbeddedApp() && !isServerConfigured()) return;
+      await Promise.allSettled([syncAlbums(false), syncAlbumFolders()]);
+    },
+    labels: galleryPtrLabels,
+  });
+
   if (showOfflinePhotos) return <OfflinePhotoView onBack={() => setShowOfflinePhotos(false)} />;
 
   const subtitleText =
@@ -472,12 +494,14 @@ export const GalleryView: React.FC = () => {
 
   return (
     <div
+      ref={galleryPtrRef}
       data-testid="gallery-stitch-root"
       data-frosted={frosted ? 'on' : 'off'}
       className={`min-h-full w-full font-body text-stitch-on-background ${
         frosted ? 'bg-transparent' : 'bg-stitch-background'
       }`}
     >
+      <PullToRefreshPill bindings={galleryPtr} initialLabel={galleryPtrLabels.pull} />
       <div className="px-3 py-3 pb-20 md:py-3 imagex-desktop-shell-container flex flex-col gap-3 md:gap-2.5 max-w-[1440px] w-full mx-auto min-w-0">
         {/* 3. Page Title & Primary Action Row (Single active tree: Desktop OR Mobile) */}
         {isDesktop ? (

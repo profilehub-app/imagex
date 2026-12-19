@@ -38,6 +38,7 @@ import {
   registerPlayerOverlayLayer,
 } from '../engine/playerOverlayStack';
 import { resolvePlayerMotionClasses } from '../engine/playerMotion';
+import { usePinchZoom } from '../../common/usePinchZoom';
 import {
   type UniversalPlayerDensity,
   type UniversalVideoSource,
@@ -412,6 +413,8 @@ export const UniversalVideoPlayer = forwardRef<
     return () => ro.disconnect();
   }, [autoHide.controlsVisible, density, hasTopActions]);
 
+  const videoPinchRef = useRef<{ getScale: () => number; isInteracting: () => boolean } | null>(null);
+
   // 3. Gestures Hook
   const gestures = usePlayerGestures({
     playbackRate: engine.playbackRate,
@@ -419,8 +422,12 @@ export const UniversalVideoPlayer = forwardRef<
     isFullscreen,
     disabled: suspended,
     onSetPlaybackRate: engine.setPlaybackRate,
-    onSeekDelta: engine.skipBy,
+    onSeekDelta: (delta) => {
+      if (videoPinchRef.current && (videoPinchRef.current.getScale() > 1.02 || videoPinchRef.current.isInteracting())) return;
+      engine.skipBy(delta);
+    },
     onSingleTap: () => {
+      if (videoPinchRef.current && (videoPinchRef.current.getScale() > 1.02 || videoPinchRef.current.isInteracting())) return;
       if (lastPointerTypeRef.current === 'mouse') {
         engine.togglePlay();
         autoHide.onPointerActivity();
@@ -429,6 +436,7 @@ export const UniversalVideoPlayer = forwardRef<
       }
     },
     onCenterDoubleTap: () => {
+      if (videoPinchRef.current && (videoPinchRef.current.getScale() > 1.02 || videoPinchRef.current.isInteracting())) return;
       toggleFullscreen();
     },
     onSwipeUp: () => {
@@ -444,6 +452,16 @@ export const UniversalVideoPlayer = forwardRef<
       }
     },
   });
+
+  // Live YouTube-style pinch-to-zoom while video plays (disabled in mini floating mode).
+  const videoPinch = usePinchZoom({
+    enabled: !suspended && density !== 'mini',
+    containerRef,
+    targetRef: engine.videoRef as React.RefObject<HTMLElement | null>,
+    enableDoubleTap: false,
+    resetKey: `${source?.id ?? ''}:${fillMode}:${isFullscreen}`,
+  });
+  videoPinchRef.current = videoPinch;
 
   // 4. Keyboard Shortcuts Hook
   usePlayerShortcuts({
@@ -633,7 +651,7 @@ export const UniversalVideoPlayer = forwardRef<
       <video
         ref={engine.videoRef as any}
         poster={posterUrl || source?.posterUrl || source?.thumbnailUrl}
-        className="uvp-video-el"
+        className="uvp-video-el will-change-transform"
         playsInline
         disableRemotePlayback
       />

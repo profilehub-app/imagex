@@ -9,6 +9,15 @@
 
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { X } from 'lucide-react';
+import {
+  SPRING_PRESETS,
+  SpringController,
+  VelocityTracker,
+  decideDragCommit,
+  rubberBand,
+} from '../../../../services/motionGestures';
+import { triggerHaptic } from '../../../../services/haptics';
+import { registerOverlayBack } from '../../../../services/overlayBackStack';
 
 export interface MusicBottomSheetProps {
   open: boolean;
@@ -65,16 +74,18 @@ export const MusicBottomSheet: React.FC<MusicBottomSheetProps> = ({
   const isMobile = useIsSheetMobile();
 
   const dragStartY = useRef(0);
-  const dragStartTime = useRef(0);
   const currentDragY = useRef(0);
   const dragging = useRef(false);
   const rafId = useRef<number | null>(null);
+  const velocityRef = useRef(new VelocityTracker(100, 80));
+  const springRef = useRef<SpringController | null>(null);
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
     const doc = dialog.ownerDocument;
     const previousFocus = doc.activeElement;
+    let unregisterBack: (() => void) | null = null;
     if (open) {
       if (!dialog.open) {
         try {
@@ -87,10 +98,25 @@ export const MusicBottomSheet: React.FC<MusicBottomSheetProps> = ({
         panelRef.current.style.setProperty('--sheet-drag-y', '0px');
         panelRef.current.removeAttribute('data-dragging');
       }
-    } else if (dialog.open) {
-      dialog.close();
+      unregisterBack = registerOverlayBack(() => {
+        onClose();
+        return true;
+      });
+    } else {
+      springRef.current?.stop();
+      if (rafId.current !== null) {
+        cancelAnimationFrame(rafId.current);
+        rafId.current = null;
+      }
+      if (dialog.open) dialog.close();
     }
     return () => {
+      unregisterBack?.();
+      springRef.current?.stop();
+      if (rafId.current !== null) {
+        cancelAnimationFrame(rafId.current);
+        rafId.current = null;
+      }
       if (dialog.open) dialog.close();
       requestAnimationFrame(() => {
         if (
@@ -101,7 +127,7 @@ export const MusicBottomSheet: React.FC<MusicBottomSheetProps> = ({
         }
       });
     };
-  }, [open]);
+  }, [open, onClose]);
 
   useEffect(() => {
     return () => {
@@ -112,49 +138,106 @@ export const MusicBottomSheet: React.FC<MusicBottomSheetProps> = ({
   if (!open) return null;
 
   const setDragOffset = (px: number) => {
-    currentDragY.current = Math.max(0, px);
+    currentDragY.current = px;
     if (rafId.current !== null) return;
     rafId.current = requestAnimationFrame(() => {
       rafId.current = null;
       if (panelRef.current) {
-        panelRef.current.style.setProperty('--sheet-drag-y', `${currentDragY.current}px`);
+        panelRef.current.style.setProperty('--sheet-drag-y', `${currentDragY.current.toFixed(2)}px`);
       }
     });
+  };
+
+  const cancelPendingRaf = () => {
+    if (rafId.current !== null) {
+      cancelAnimationFrame(rafId.current);
+      rafId.current = null;
+    }
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isMobile || !e.isPrimary || e.button !== 0) return;
     // Preserve iOS Safari edge swipe-back gesture (< 24px from left edge)
     if (e.clientX < 24) return;
+    cancelPendingRaf();
+    const midFlight = springRef.current ? springRef.current.getValue() : 0;
+    springRef.current?.stop();
     dragging.current = true;
-    dragStartY.current = e.clientY;
-    dragStartTime.current = performance.now();
-    currentDragY.current = 0;
+    dragStartY.current = e.clientY - Math.max(0, midFlight);
+    currentDragY.current = Math.max(0, midFlight);
+    velocityRef.current.reset();
+    velocityRef.current.add(e.clientY, e.timeStamp);
     panelRef.current?.setAttribute('data-dragging', 'true');
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic/unsupported pointer capture
+    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragging.current) return;
-    setDragOffset(Math.max(0, e.clientY - dragStartY.current));
+    velocityRef.current.add(e.clientY, e.timeStamp);
+    const dy = e.clientY - dragStartY.current;
+    setDragOffset(dy < 0 ? rubberBand(dy, 28, 0.3) : dy);
   };
 
   const resetDrag = () => {
     if (!dragging.current) return;
     dragging.current = false;
+    cancelPendingRaf();
     panelRef.current?.removeAttribute('data-dragging');
-    setDragOffset(0);
+    const panel = panelRef.current;
+    if (!panel) return;
+    const spring = new SpringController(currentDragY.current, (v) => {
+      currentDragY.current = v;
+      panel.style.setProperty('--sheet-drag-y', `${v.toFixed(2)}px`);
+    });
+    springRef.current = spring;
+    spring.animateTo(0, { config: SPRING_PRESETS.sheet });
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragging.current) return;
-    const elapsed = Math.max(1, performance.now() - dragStartTime.current);
-    const distance = currentDragY.current;
+    cancelPendingRaf();
+    const distance = Math.max(0, currentDragY.current);
+    const velocityY = velocityRef.current.getVelocity(e.timeStamp);
     const panelH = panelRef.current?.getBoundingClientRect().height || 400;
-    resetDrag();
+    dragging.current = false;
+    panelRef.current?.removeAttribute('data-dragging');
 
-    if (distance / elapsed > 0.65 || distance > panelH * 0.35) {
-      onClose();
+    if (decideDragCommit({
+      distancePx: distance,
+      velocityPxPerMs: velocityY,
+      distanceThresholdPx: panelH * 0.32,
+      flickDistancePx: 28,
+      flickVelocityPxPerMs: 0.45,
+    })) {
+      triggerHaptic('gesture_end');
+      const panel = panelRef.current;
+      if (panel) {
+        const spring = new SpringController(distance, (v) => {
+          panel.style.setProperty('--sheet-drag-y', `${v.toFixed(2)}px`);
+        });
+        springRef.current = spring;
+        spring.animateTo(panelH, {
+          velocity: velocityY,
+          config: SPRING_PRESETS.sheet,
+          onRest: () => onClose(),
+        });
+      } else {
+        onClose();
+      }
+    } else {
+      const panel = panelRef.current;
+      if (panel) {
+        const spring = new SpringController(distance, (v) => {
+          currentDragY.current = v;
+          panel.style.setProperty('--sheet-drag-y', `${v.toFixed(2)}px`);
+        });
+        springRef.current = spring;
+        spring.animateTo(0, { velocity: velocityY, config: SPRING_PRESETS.sheet });
+      }
     }
   };
 

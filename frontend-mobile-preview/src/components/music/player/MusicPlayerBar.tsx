@@ -15,6 +15,15 @@
 import { MusicPlayButton, MusicLikeButton } from '../hub/parts/MusicActionButton';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
+  SPRING_PRESETS,
+  SpringController,
+  VelocityTracker,
+  decideDragCommit,
+  isEdgeBackZone,
+  rubberBand,
+} from '../../../services/motionGestures';
+import { triggerHaptic } from '../../../services/haptics';
+import {
   AlertTriangle,
   Car,
   ChevronUp,
@@ -128,6 +137,9 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   const [dismissedRemoteDeviceId, setDismissedRemoteDeviceId] = useState<string | null>(null);
 
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const mobileCardRef = useRef<HTMLDivElement | null>(null);
+  const mobileCardInnerRef = useRef<HTMLDivElement | null>(null);
+  const suppressMobileClickUntilRef = useRef(0);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const dockRef = useRef<HTMLDivElement | null>(null);
   const dismissResetTimerRef = useRef<number | null>(null);
@@ -364,6 +376,172 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   }, [hasActivePlayer, inMusicHub, showPullBanner]);
 
   const localCover = useMusicPlayerCover(visible && !isRemote ? currentEntry : null, language, localOnly);
+
+  // Continuous 1:1 gestures MUST stay above all early returns (Rules of Hooks!).
+  useEffect(() => {
+    const card = mobileCardRef.current;
+    const inner = mobileCardInnerRef.current;
+    if (!visible || !hasActivePlayer || !card || !inner || localOnly) return;
+
+    const xSpring = new SpringController(0, (px) => {
+      inner.style.transform = px === 0 ? '' : `translate3d(${px.toFixed(2)}px, 0, 0)`;
+    });
+    const yVelocity = new VelocityTracker(100, 80);
+    const xVelocity = new VelocityTracker(100, 80);
+
+    let activeTouchId: number | null = null;
+    let startX = 0;
+    let startY = 0;
+    let lockAxis: 'none' | 'x' | 'y' | 'rejected' = 'none';
+    let armedDir: -1 | 0 | 1 = 0;
+    let rawDx = 0;
+    let rawDy = 0;
+
+    const emitNpDrag = (detail: {
+      phase: 'start' | 'move' | 'end' | 'cancel';
+      offsetY: number;
+      velocityY: number;
+    }) => {
+      window.dispatchEvent(new CustomEvent('imagex:music-np-drag', { detail }));
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      if (touch.clientX < 24 || isEdgeBackZone(touch.clientX)) return;
+      const targetEl = e.target as Element | null;
+      if (targetEl?.closest?.('.music-slot-wrap, input[type="range"], [role="slider"]')) return;
+      if (xSpring.isAnimating()) xSpring.stop();
+      activeTouchId = touch.identifier;
+      startX = touch.clientX;
+      startY = touch.clientY;
+      lockAxis = 'none';
+      armedDir = 0;
+      rawDx = 0;
+      rawDy = 0;
+      yVelocity.reset();
+      xVelocity.reset();
+      yVelocity.add(touch.clientY, e.timeStamp);
+      xVelocity.add(touch.clientX, e.timeStamp);
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (activeTouchId === null || e.touches.length !== 1) {
+        if (activeTouchId !== null && e.touches.length > 1) {
+          if (lockAxis === 'y') emitNpDrag({ phase: 'cancel', offsetY: 0, velocityY: 0 });
+          activeTouchId = null;
+          lockAxis = 'none';
+          xSpring.animateTo(0, { config: SPRING_PRESETS.bouncy });
+        }
+        return;
+      }
+      const t = e.touches[0];
+      if (t.identifier !== activeTouchId) return;
+      const dx = t.clientX - startX;
+      const dy = t.clientY - startY;
+
+      if (lockAxis === 'none') {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
+        if (Math.abs(dy) >= Math.abs(dx) * 1.15 && dy < 0) {
+          lockAxis = 'y';
+          suppressMobileClickUntilRef.current = performance.now() + 500;
+          emitNpDrag({ phase: 'start', offsetY: 0, velocityY: 0 });
+        } else if (Math.abs(dx) > Math.abs(dy) * 1.15) {
+          lockAxis = 'x';
+          suppressMobileClickUntilRef.current = performance.now() + 500;
+        } else {
+          lockAxis = 'rejected';
+          return;
+        }
+      }
+
+      if (lockAxis === 'rejected') return;
+      rawDx = dx;
+      rawDy = dy;
+
+      if (lockAxis === 'x') {
+        xVelocity.add(t.clientX, e.timeStamp);
+        xSpring.set(rubberBand(dx, 92, 0.7));
+        const nextDir: -1 | 0 | 1 = dx <= -52 ? 1 : dx >= 52 ? -1 : 0;
+        if (nextDir !== 0 && nextDir !== armedDir) {
+          triggerHaptic('tick');
+        }
+        armedDir = nextDir;
+      } else if (lockAxis === 'y') {
+        yVelocity.add(t.clientY, e.timeStamp);
+        emitNpDrag({ phase: 'move', offsetY: Math.min(0, dy), velocityY: 0 });
+      }
+    };
+
+    const finish = (releaseTs: number, cancelled: boolean) => {
+      if (activeTouchId === null) return;
+      const axis = lockAxis;
+      const dx = rawDx;
+      const dy = rawDy;
+      const vx = cancelled ? 0 : xVelocity.getVelocity(releaseTs);
+      const vy = cancelled ? 0 : yVelocity.getVelocity(releaseTs);
+      activeTouchId = null;
+      lockAxis = 'none';
+      armedDir = 0;
+
+      if (axis === 'x' || axis === 'y') {
+        suppressMobileClickUntilRef.current = performance.now() + 450;
+      }
+
+      if (axis === 'x') {
+        const shouldNext = !cancelled && decideDragCommit({
+          distancePx: Math.max(0, -dx),
+          velocityPxPerMs: Math.max(0, -vx),
+          distanceThresholdPx: 52,
+          flickDistancePx: 26,
+          flickVelocityPxPerMs: 0.42,
+        });
+        const shouldPrev = !cancelled && decideDragCommit({
+          distancePx: Math.max(0, dx),
+          velocityPxPerMs: Math.max(0, vx),
+          distanceThresholdPx: 52,
+          flickDistancePx: 26,
+          flickVelocityPxPerMs: 0.42,
+        });
+        xSpring.animateTo(0, { velocity: vx, config: SPRING_PRESETS.bouncy });
+        if (shouldNext) {
+          triggerHaptic('confirm');
+          musicTransport.next();
+        } else if (shouldPrev) {
+          triggerHaptic('confirm');
+          musicTransport.previous(0);
+        }
+      } else if (axis === 'y') {
+        if (cancelled) {
+          emitNpDrag({ phase: 'cancel', offsetY: 0, velocityY: 0 });
+        } else {
+          emitNpDrag({ phase: 'end', offsetY: Math.min(0, dy), velocityY: vy });
+        }
+      } else {
+        xSpring.animateTo(0, { config: SPRING_PRESETS.bouncy });
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => finish(e.timeStamp, false);
+    const onTouchCancel = (e: TouchEvent) => finish(e.timeStamp, true);
+
+    card.addEventListener('touchstart', onTouchStart, { passive: true });
+    card.addEventListener('touchmove', onTouchMove, { passive: true });
+    card.addEventListener('touchend', onTouchEnd, { passive: true });
+    card.addEventListener('touchcancel', onTouchCancel, { passive: true });
+
+    return () => {
+      if (lockAxis === 'y') {
+        emitNpDrag({ phase: 'cancel', offsetY: 0, velocityY: 0 });
+      }
+      xSpring.stop();
+      card.removeEventListener('touchstart', onTouchStart);
+      card.removeEventListener('touchmove', onTouchMove);
+      card.removeEventListener('touchend', onTouchEnd);
+      card.removeEventListener('touchcancel', onTouchCancel);
+    };
+  }, [visible, hasActivePlayer, localOnly]);
+
   if (!visible) return null;
 
   if (!currentEntry && !isRemote && showPullBanner && activeRemoteDevice) {
@@ -540,6 +718,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
         setMinimizedToNotificationCenter(true);
         return;
       }
+      setNowPlayingOpen(false);
       setConnectState('local', null, null);
       return;
     }
@@ -549,32 +728,6 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
     }
     musicConnectClient.clearAwaitingGesture();
     dismissPlayer();
-  };
-
-  const handleTouchStart = (e: React.TouchEvent) => {
-    const touch = e.touches[0];
-    if (!touch) return;
-    // Protect native iOS Safari Swipe Back (< 24px from left edge, Plan 3 §3.3)
-    if (touch.clientX < 24) {
-      touchStartRef.current = null;
-      return;
-    }
-    touchStartRef.current = { x: touch.clientX, y: touch.clientY };
-  };
-
-  const handleTouchEnd = (e: React.TouchEvent) => {
-    const start = touchStartRef.current;
-    touchStartRef.current = null;
-    const touch = e.changedTouches[0];
-    if (!start || !touch) return;
-    const dx = touch.clientX - start.x;
-    const dy = touch.clientY - start.y;
-    if (dy < -40 && Math.abs(dy) > Math.abs(dx)) {
-      setNowPlayingOpen(true);
-    } else if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy)) {
-      if (dx < 0) musicTransport.next();
-      else musicTransport.previous(currentTimeSec);
-    }
   };
 
   const supportsDocPip =
@@ -737,15 +890,18 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
 
       {/* MOBILE FLOATING MINI-PLAYER (< 640px, 60px tall, `[♡ 44px]` in >= 360px + Close ×) */}
       <div
+        ref={mobileCardRef}
         data-music-wave-host="player-mobile"
-        onTouchStart={handleTouchStart}
-        onTouchEnd={handleTouchEnd}
-        className="music-player-mobile-card relative overflow-hidden pointer-events-auto sm:hidden mx-2 mb-1.5 h-[60px] rounded-2xl bg-[var(--tl-surface-elevated,#151e30)]/95 backdrop-blur-xl border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] shadow-card-elevated flex flex-col justify-between"
+        className="music-player-mobile-card relative overflow-x-clip pointer-events-auto sm:hidden mx-2 mb-1.5 h-[60px] rounded-2xl bg-[var(--tl-surface-elevated,#151e30)]/95 backdrop-blur-xl border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] shadow-card-elevated flex flex-col justify-between"
+        style={{ touchAction: 'none' }}
       >
-        <div className="relative z-10 flex-1 px-2 flex items-center gap-2 min-w-0">
+        <div ref={mobileCardInnerRef} className="relative z-10 flex-1 px-2 flex items-center gap-2 min-w-0 will-change-transform">
           <button
             type="button"
-            onClick={() => setNowPlayingOpen(true)}
+            onClick={() => {
+              if (performance.now() < suppressMobileClickUntilRef.current) return;
+              setNowPlayingOpen(true);
+            }}
             className="flex-1 min-w-0 flex items-center gap-2.5 text-left"
           >
             <div className="w-10 h-10 min-[360px]:w-11 min-[360px]:h-11 rounded-lg overflow-hidden shrink-0 bg-[var(--tl-bg,#0b0f19)] flex items-center justify-center">
