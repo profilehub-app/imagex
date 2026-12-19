@@ -726,6 +726,91 @@ def main():
                         int(mon_height),
                         SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                     )
+                    # Wake WinForms WebView2 child control & child HWNDs (hidden=True at startup leaves
+                    # CoreWebView2Controller.IsVisible=False and child HWNDs hidden/0x0 if only Win32 ShowWindow is called).
+                    try:
+                        u32_child = ctypes.WinDLL("user32", use_last_error=True)
+                        u32_child.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+                        u32_child.ShowWindow.restype = wintypes.BOOL
+                        u32_child.MoveWindow.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.BOOL]
+                        u32_child.MoveWindow.restype = wintypes.BOOL
+                        u32_child.GetParent.argtypes = [wintypes.HWND]
+                        u32_child.GetParent.restype = wintypes.HWND
+                        WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+                        u32_child.EnumChildWindows.argtypes = [wintypes.HWND, WNDENUMPROC, wintypes.LPARAM]
+                        u32_child.EnumChildWindows.restype = wintypes.BOOL
+                        child_hwnds = []
+
+                        def _collect_child(ch_hwnd, _lp):
+                            if u32_child.GetParent(ch_hwnd) == ov_hwnd:
+                                child_hwnds.append(ch_hwnd)
+                            return True
+
+                        u32_child.EnumChildWindows(ov_hwnd, WNDENUMPROC(_collect_child), 0)
+                        for ch_hwnd in child_hwnds:
+                            u32_child.ShowWindow(ch_hwnd, 4)  # SW_SHOWNOACTIVATE
+                            u32_child.MoveWindow(ch_hwnd, 0, 0, int(panel_w), int(mon_height), True)
+                    except Exception:
+                        pass
+
+                    try:
+                        native_form = getattr(overlay_win, "native", None)
+                        if native_form is not None:
+                            def _sync_winforms_webview() -> None:
+                                try:
+                                    rect_obj = getattr(native_form, "ClientRectangle", None)
+                                    controls = getattr(native_form, "Controls", None)
+                                    if controls is not None:
+                                        for ctrl in controls:
+                                            try:
+                                                ctrl.Visible = True
+                                                if rect_obj is not None:
+                                                    ctrl.Bounds = rect_obj
+                                                controller = getattr(ctrl, "CoreWebView2Controller", None)
+                                                if controller is not None:
+                                                    controller.IsVisible = True
+                                                    if rect_obj is not None:
+                                                        controller.Bounds = rect_obj
+                                                    notify_fn = getattr(controller, "NotifyParentWindowPositionChanged", None)
+                                                    if callable(notify_fn):
+                                                        notify_fn()
+                                            except Exception:
+                                                pass
+                                    web_view = getattr(native_form, "web_view", None)
+                                    if web_view is not None:
+                                        try:
+                                            web_view.Visible = True
+                                            if rect_obj is not None:
+                                                web_view.Bounds = rect_obj
+                                            controller = getattr(web_view, "CoreWebView2Controller", None)
+                                            if controller is not None:
+                                                controller.IsVisible = True
+                                                if rect_obj is not None:
+                                                    controller.Bounds = rect_obj
+                                                notify_fn = getattr(controller, "NotifyParentWindowPositionChanged", None)
+                                                if callable(notify_fn):
+                                                    notify_fn()
+                                        except Exception:
+                                            pass
+                                    perform_layout = getattr(native_form, "PerformLayout", None)
+                                    if callable(perform_layout):
+                                        perform_layout()
+                                    invalidate = getattr(native_form, "Invalidate", None)
+                                    if callable(invalidate):
+                                        invalidate(True)
+                                except Exception:
+                                    pass
+
+                            if getattr(native_form, "InvokeRequired", False):
+                                try:
+                                    from System import Action  # type: ignore
+                                    native_form.BeginInvoke(Action(_sync_winforms_webview))
+                                except Exception:
+                                    _sync_winforms_webview()
+                            else:
+                                _sync_winforms_webview()
+                    except Exception:
+                        pass
                 return ov_hwnd
 
             def _force_hide_overlay_win32() -> None:
@@ -802,10 +887,6 @@ def main():
                     overlay_state["prev_hwnd"] = prev_hwnd
                     overlay_state["visible"] = True
                 try:
-                    try:
-                        overlay_win.evaluate_js("window.dispatchEvent(new CustomEvent('imagex:overlay-open'))")
-                    except Exception:
-                        pass
                     ov_hwnd = _configure_overlay_window_win32(anchor_hwnd=prev_hwnd)
                     if sys.platform == "win32" and ov_hwnd:
                         import ctypes
@@ -815,6 +896,26 @@ def main():
                         # SW_SHOWNOACTIVATE (4): show overlay topmost WITHOUT stealing foreground from the game,
                         # so Windows Explorer keeps the taskbar hidden behind borderless/fullscreen games.
                         user32.ShowWindow(ov_hwnd, 4)
+
+                        # Dispatch open event AFTER WebView2 is visible (plus a 150ms follow-up for cold wake)
+                        def _notify_overlay_open(open_seq: int) -> None:
+                            for delay_s in (0.0, 0.15):
+                                if delay_s > 0:
+                                    time.sleep(delay_s)
+                                with overlay_state["lock"]:
+                                    if not overlay_state["visible"] or overlay_state["seq"] != open_seq:
+                                        return
+                                try:
+                                    overlay_win.evaluate_js("window.dispatchEvent(new CustomEvent('imagex:overlay-open'))")
+                                except Exception:
+                                    pass
+
+                        threading.Thread(
+                            target=_notify_overlay_open,
+                            args=(my_seq,),
+                            name="ImageXOverlayNotifyOpen",
+                            daemon=True,
+                        ).start()
 
                         # Auto-hide watcher: dismiss on Esc, click outside overlay (back in game), game exit, or Alt+Tab
                         def _watch_active_game(watch_seq: int, game_hwnd, overlay_hwnd) -> None:

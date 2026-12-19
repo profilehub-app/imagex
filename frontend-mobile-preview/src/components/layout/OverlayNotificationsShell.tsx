@@ -55,7 +55,7 @@ const EMPTY_SNAPSHOT: OverlayStateSnapshot = {
  */
 export const OverlayNotificationsShell: React.FC = () => {
   const [snapshot, setSnapshot] = useState<OverlayStateSnapshot>(EMPTY_SNAPSHOT);
-  const [panelVisible, setPanelVisible] = useState<boolean>(false);
+  const [panelVisible, setPanelVisible] = useState<boolean>(true);
   const [draggingSec, setDraggingSec] = useState<number | null>(null);
   const [pendingSeekSec, setPendingSeekSec] = useState<number | null>(null);
 
@@ -77,7 +77,6 @@ export const OverlayNotificationsShell: React.FC = () => {
   }, []);
 
   const requestClose = useCallback((reason: 'blur' | 'esc' | 'close' = 'close') => {
-    setPanelVisible(false);
     void desktopOverlayApi.hide(reason).catch(() => {});
   }, []);
 
@@ -146,7 +145,8 @@ export const OverlayNotificationsShell: React.FC = () => {
     };
 
     const onOverlayClose = () => {
-      setPanelVisible(false);
+      // Keep panel mounted & opaque; native Win32 SW_HIDE hides the window cleanly without risking a blank #0b101d panel on reopen.
+      setPanelVisible(true);
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -168,10 +168,17 @@ export const OverlayNotificationsShell: React.FC = () => {
       }, 120);
     };
 
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        onOverlayOpen();
+      }
+    };
+
     window.addEventListener('imagex:overlay-open', onOverlayOpen);
     window.addEventListener('imagex:overlay-close', onOverlayClose);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('blur', onWindowBlur);
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
@@ -179,6 +186,7 @@ export const OverlayNotificationsShell: React.FC = () => {
       window.removeEventListener('imagex:overlay-close', onOverlayClose);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('blur', onWindowBlur);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [requestClose, sendCommand]);
 
