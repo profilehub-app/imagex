@@ -31,7 +31,8 @@ import {
   Heart,
   FolderHeart,
   CheckCircle2,
-  AlertCircle
+  AlertCircle,
+  HardDriveDownload,
 } from 'lucide-react';
 import { useAppStore, triggerJobsPollingLoop } from '../../store/useAppStore';
 import { useShallow } from 'zustand/react/shallow';
@@ -41,12 +42,15 @@ import { formatFileSize } from '../../utils/formatters';
 import { getAlbumMediaSummary, getMediaCategory, getMediaExtension, isVideoMedia, getAnimationVideoUrl } from '../../utils/mediaClassification';
 import { FolderSelectModal } from '../common/FolderSelectModal';
 import { SavedRedirectBadge } from '../common/SavedRedirectBadge';
-import { OfflinePhotoSave } from './OfflinePhotoView';
-import { OfflineSavedBadge } from '../common/OfflineSavedBadge';
+import { OfflinePhotoProgressPanel, useOfflinePhotoSave } from './OfflinePhotoView';
+import { AppDialog } from '../common/AppDialog';
 import {
   OFFLINE_PHOTOS_CHANGED_EVENT,
+  getOfflinePhotoAlbumSummary,
   listOfflinePhotoAlbumIds,
   loadOfflinePhotoAlbumAsAlbum,
+  removeOfflinePhotoAlbum,
+  type OfflinePhotoAlbumSummary,
 } from '../../services/photoOfflineDb';
 import { isAndroidEmbeddedApp, isServerConfigured } from '../../services/apiBase';
 import { useContentSafetyStore } from '../../store/useContentSafetyStore';
@@ -1582,10 +1586,29 @@ export const AlbumDetailView: React.FC = () => {
   const [offlineAlbumIds, setOfflineAlbumIds] = useState<Set<string>>(() => new Set());
 
   const safetyHydrated = useContentSafetyStore(s => s.hydrated);
+  const hideNsfwOffline = useContentSafetyStore(
+    s => s.connection === 'denied' || s.enabled || (!s.hydrated && !s.offlineAuthorized),
+  );
   const canSyncRemote = safetyHydrated && !(isAndroidEmbeddedApp() && !isServerConfigured());
   const serverAlbum = activeAlbumId ? albums.find(a => a.id === activeAlbumId) : albums[0];
   const album = serverAlbum || offlineFallbackAlbum || (!activeAlbumId ? albums[0] : undefined);
   const isCurrentAlbumSavedOffline = Boolean(album?.id && offlineAlbumIds.has(album.id));
+  const [offlineSummary, setOfflineSummary] = useState<OfflinePhotoAlbumSummary | null>(null);
+  const [confirmRemoveOffline, setConfirmRemoveOffline] = useState(false);
+  const localT = translations[settings.language].localLibrary;
+  const offlineSaveState = useOfflinePhotoSave({
+    albumId: album?.id || '',
+    albumTitle: album?.title,
+    photoCount: album?.images?.length || 0,
+  });
+  const canSaveCurrentAlbumOffline = Boolean(
+    album &&
+      !isCurrentAlbumSavedOffline &&
+      !album.isTransient &&
+      canSyncRemote &&
+      album.images.length > 0 &&
+      getAlbumMediaSummary(album).photoCount === album.images.length,
+  );
 
   // Track offline-saved status reactively.
   useEffect(() => {
@@ -1604,6 +1627,38 @@ export const AlbumDetailView: React.FC = () => {
     };
   }, []);
 
+  useEffect(() => {
+    if (!album?.id || !isCurrentAlbumSavedOffline) {
+      setOfflineSummary(null);
+      return;
+    }
+    let active = true;
+    void getOfflinePhotoAlbumSummary(album.id)
+      .then((summary) => { if (active) setOfflineSummary(summary); })
+      .catch(() => { if (active) setOfflineSummary(null); });
+    return () => { active = false; };
+  }, [album?.id, isCurrentAlbumSavedOffline]);
+
+  const handleRemoveOfflineCopy = async () => {
+    if (!album?.id) return;
+    try {
+      await removeOfflinePhotoAlbum(album.id);
+      setConfirmRemoveOffline(false);
+      addNotification({
+        type: 'info',
+        title: localT.removedTitle || localT.remove,
+        message: (localT.removedMsg || '').replace('{title}', album.title || album.id),
+      });
+    } catch {
+      setConfirmRemoveOffline(false);
+      addNotification({
+        type: 'error',
+        title: localT.saveErrorTitle || localT.remove,
+        message: localT.readError,
+      });
+    }
+  };
+
   // Load full offline album originals from IndexedDB when server album is unavailable or offline.
   useEffect(() => {
     const targetId = activeAlbumId;
@@ -1619,8 +1674,9 @@ export const AlbumDetailView: React.FC = () => {
     let active = true;
     let revoke: (() => void) | null = null;
     void loadOfflinePhotoAlbumAsAlbum(targetId).then((loaded) => {
-      if (!active) {
+      if (!active || (loaded && hideNsfwOffline && loaded.album.contentSafety?.isNsfw)) {
         loaded?.revokeAll();
+        if (active) setOfflineFallbackAlbum(null);
         return;
       }
       if (loaded) {
@@ -1636,7 +1692,7 @@ export const AlbumDetailView: React.FC = () => {
       active = false;
       if (revoke) revoke();
     };
-  }, [activeAlbumId, serverAlbum?.id, serverAlbum?.images?.length]);
+  }, [activeAlbumId, hideNsfwOffline, serverAlbum?.id, serverAlbum?.images?.length]);
 
   useEffect(() => {
     if (!canSyncRemote) return;
@@ -2174,49 +2230,92 @@ export const AlbumDetailView: React.FC = () => {
             </span>
           </div>
 
-          {/* Primary Action Buttons */}
+          {/* Primary Action Buttons (exact h-9 height parity per AGENTS.md) */}
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
+              type="button"
               onClick={() => setSlideshowOpen(true)}
-              className="px-3 py-1.5 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer shadow-sm"
+              className="h-9 px-3 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-200 text-xs font-semibold leading-tight inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer shadow-sm"
             >
-              <Play size={13} />
+              <Play size={13} className="shrink-0" aria-hidden="true" />
               <span>{t.slideshow}</span>
             </button>
 
             <button
+              type="button"
               onClick={() => setContactSheetOpen(true)}
-              className="px-3 py-1.5 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer shadow-sm"
+              className="h-9 px-3 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-200 text-xs font-semibold leading-tight inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer shadow-sm"
             >
-              <LayoutGrid size={13} />
+              <LayoutGrid size={13} className="shrink-0" aria-hidden="true" />
               <span>{t.contactSheet}</span>
             </button>
 
+            {isCurrentAlbumSavedOffline ? (
+              <button
+                type="button"
+                data-testid="offline-saved-badge"
+                onClick={() => setConfirmRemoveOffline(true)}
+                title={localT.remove}
+                aria-label={`${localT.savedShort || localT.saved} — ${localT.remove}`}
+                className="h-9 px-3 rounded-xl border border-emerald-500/35 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-semibold leading-tight inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer shadow-sm"
+              >
+                <CheckCircle2 size={14} className="shrink-0" aria-hidden="true" />
+                <span>{localT.savedShort || 'Offline'}</span>
+              </button>
+            ) : canSaveCurrentAlbumOffline ? (
+              <button
+                type="button"
+                data-testid="offline-save-album-btn"
+                aria-label={localT.save}
+                title={localT.save}
+                disabled={offlineSaveState.busy}
+                onClick={() => void offlineSaveState.startSave()}
+                className="h-9 px-3 rounded-xl border border-border bg-surface-elevated hover:bg-surface-hover hover:border-brand-500/40 text-slate-200 text-xs font-semibold leading-tight inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {offlineSaveState.busy ? (
+                  <Loader2 size={14} className="shrink-0 text-brand-400 motion-safe:animate-spin" aria-hidden="true" />
+                ) : (
+                  <HardDriveDownload size={14} className="shrink-0 text-brand-400" aria-hidden="true" />
+                )}
+                <span>
+                  {offlineSaveState.busy && offlineSaveState.progress && offlineSaveState.progress.total > 0
+                    ? `${offlineSaveState.progress.percent}%`
+                    : (localT.saveShort || localT.save)}
+                </span>
+              </button>
+            ) : null}
+
             <button
+              type="button"
               onClick={() => openExportModal(album)}
-              className="px-3.5 py-1.5 rounded-xl bg-brand-600 hover:bg-brand-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-glow-brand transition-colors whitespace-nowrap cursor-pointer"
+              className="h-9 px-3.5 rounded-xl border border-transparent bg-brand-600 hover:bg-brand-500 text-white text-xs font-bold leading-tight inline-flex items-center justify-center gap-1.5 shadow-glow-brand transition-colors whitespace-nowrap cursor-pointer"
             >
-              <Download size={14} />
+              <Download size={14} className="shrink-0" aria-hidden="true" />
               <span>{t.downloadZip}</span>
             </button>
 
             {hasVideos && (
               <button
+                type="button"
                 onClick={handleRefreshStreams}
                 disabled={isRefreshingStreams}
-                className="px-3 py-1.5 rounded-xl bg-violet-600/20 hover:bg-violet-600/30 border border-violet-500/40 text-violet-300 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-50 cursor-pointer shadow-sm"
+                className="h-9 px-3 rounded-xl bg-violet-600/20 hover:bg-violet-600/30 border border-violet-500/40 text-violet-300 text-xs font-semibold leading-tight inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-50 cursor-pointer shadow-sm"
                 title={isEn ? 'Renew video stream links' : 'Renovar links de stream dos vídeos'}
               >
-                <RefreshCw size={13} className={isRefreshingStreams ? 'animate-spin' : ''} />
+                <RefreshCw size={13} className={`shrink-0 ${isRefreshingStreams ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />
                 <span className="hidden sm:inline">{isRefreshingStreams ? 'Renovando...' : 'Renovar Streams'}</span>
                 <span className="sm:hidden">Renovar</span>
               </button>
             )}
           </div>
+        </div>
+
+        {/* Inline Offline Album Progress / Error / Confirmation HUD */}
+        <OfflinePhotoProgressPanel state={offlineSaveState} />
 
         {/* Dedicated Sync Feedback Banner HUD */}
         {syncBanner && (
-          <div className={`mt-3 p-3.5 sm:p-4 rounded-2xl border transition-all flex items-start justify-between gap-3 shadow-lg ${
+          <div className={`p-3.5 sm:p-4 rounded-2xl border transition-all flex items-start justify-between gap-3 shadow-lg ${
             syncBanner.type === 'success'
               ? 'bg-emerald-950/40 border-emerald-500/50 text-emerald-200'
               : syncBanner.type === 'warning'
@@ -2253,16 +2352,44 @@ export const AlbumDetailView: React.FC = () => {
             </button>
           </div>
         )}
-        </div>
       </div>
 
-      {album && (isCurrentAlbumSavedOffline || (!album.isTransient && canSyncRemote && album.images.length > 0 && getAlbumMediaSummary(album).photoCount === album.images.length)) && (
-        <div className="flex flex-wrap items-center gap-2.5">
-          {isCurrentAlbumSavedOffline && <OfflineSavedBadge variant="pill" />}
-          {!isCurrentAlbumSavedOffline && !album.isTransient && canSyncRemote && album.images.length > 0 && getAlbumMediaSummary(album).photoCount === album.images.length && (
-            <OfflinePhotoSave key={album.id} albumId={album.id} />
-          )}
-        </div>
+      {confirmRemoveOffline && album && (
+        <AppDialog
+          titleId="remove-offline-album-title"
+          onClose={() => setConfirmRemoveOffline(false)}
+          className="w-[min(92vw,420px)] rounded-2xl border border-border bg-surface p-5 text-slate-100 shadow-2xl backdrop:bg-black/70"
+        >
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <h2 id="remove-offline-album-title" className="text-base font-bold text-slate-100">
+                {localT.removeTitle || localT.remove}
+              </h2>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                {(localT.removeDesc || '')
+                  .replace('{count}', String(offlineSummary?.photoCount || album.images.length))
+                  .replace('{size}', formatFileSize(offlineSummary?.totalBytes || 0))}
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmRemoveOffline(false)}
+                className="h-9 px-3.5 rounded-xl border border-border bg-surface-elevated hover:bg-surface-hover text-xs font-semibold text-slate-200 leading-tight inline-flex items-center justify-center cursor-pointer"
+              >
+                {localT.cancel || localT.close}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleRemoveOfflineCopy()}
+                className="h-9 px-3.5 rounded-xl border border-rose-500/40 bg-rose-600/20 hover:bg-rose-600/30 text-xs font-semibold text-rose-300 leading-tight inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Trash2 size={13} aria-hidden="true" />
+                <span>{localT.remove}</span>
+              </button>
+            </div>
+          </div>
+        </AppDialog>
       )}
       {/* Media Type Filter & View Mode Bar */}
       {(() => {

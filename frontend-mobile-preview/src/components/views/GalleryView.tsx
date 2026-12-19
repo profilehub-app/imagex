@@ -208,7 +208,14 @@ export const GalleryView: React.FC = () => {
     };
   }, []);
 
-  const displayAlbums = albums.length > 0 ? albums : offlineAlbums;
+  const hideNsfwOffline = useContentSafetyStore(
+    s => s.connection === 'denied' || s.enabled || (!s.hydrated && !s.offlineAuthorized),
+  );
+  const visibleOfflineAlbums = useMemo(
+    () => (hideNsfwOffline ? offlineAlbums.filter(a => !a.contentSafety?.isNsfw) : offlineAlbums),
+    [hideNsfwOffline, offlineAlbums],
+  );
+  const displayAlbums = albums.length > 0 ? albums : visibleOfflineAlbums;
 
   // Scroll to highlighted item if coming from redirect badge
   useEffect(() => {

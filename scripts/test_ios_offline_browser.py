@@ -335,10 +335,10 @@ def check_offline(open_browser, server, base, *, airplane):
     save = page.get_by_role('button', name=re.compile('Download album for offline use|Baixar álbum para uso offline'))
     server.bad_photo = True
     save.click()
-    expect(page.get_by_text(re.compile('Could not save the complete album|Não foi possível salvar o álbum completo'))).to_be_visible()
+    expect(page.get_by_text(re.compile('Could not save the complete album|Não foi possível salvar o álbum completo')).first).to_be_visible()
     server.bad_photo = False
     save.click()
-    expect(page.get_by_text(re.compile('Album saved on this device|Álbum salvo neste aparelho'))).to_be_visible()
+    expect(page.get_by_text(re.compile('Album saved on this device|Álbum salvo neste aparelho')).first).to_be_visible()
     page.goto(base + '/' + MUSIC_HASH)
     page.wait_for_function("localStorage.getItem('imagex_offline_music_access_v1') === 'allowed'")
     start_music_download(page)

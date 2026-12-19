@@ -10248,14 +10248,38 @@ async def get_album(session_id: str):
 
 
 def _offline_photo_manifest(session_id: str):
-    # A copy which can be opened without the server must pass the album and
-    # asset policies even when the online UI is currently unlocked.
+    # Enforce Safe Mode strictly when enabled. When unlocked, allow saving the
+    # user's album offline and stamp `isNsfw` into the manifest (and revision) so
+    # clients hide/lock NSFW offline copies whenever Safe Mode is active or cold-locked.
     import hashlib
+    from .content_safety_service import is_generic_folder
 
-    album = _assert_album_safe_or_block(session_id, offline=True)
+    album = _assert_album_safe_or_block(session_id)
     safety = get_content_safety_service()
+    safe_enabled = bool(safety.is_enabled())
+    album_is_nsfw = False
+    try:
+        alb_dict = _album_to_safety_dict(album, session_id)
+        nsfw_creators = _load_nsfw_creator_folder_set(safety)
+        album_is_nsfw = bool(
+            safety.classify_album(alb_dict, nsfw_creator_folders=nsfw_creators).is_nsfw
+        )
+        folder = str(alb_dict.get("folder") or "").strip()
+        if not album_is_nsfw and folder and not is_generic_folder(folder) and hasattr(safety, "classify_album_folder"):
+            same_folder = [
+                _album_to_safety_dict(a, k)
+                for k, a in _completed_albums.items()
+                if str(getattr(a, "folder", None) or (a.metadata.get("folder") if isinstance(a.metadata, dict) else None) or "Geral").strip().casefold() == folder.casefold()
+            ]
+            album_is_nsfw = bool(
+                safety.classify_album_folder(folder, same_folder, nsfw_creator_folders=nsfw_creators).is_nsfw
+            )
+    except Exception:
+        album_is_nsfw = safe_enabled
+
     if not album.images or any(img.media_type != "image" or img.is_animated or img.video_stream_url for img in album.images):
         raise HTTPException(422, "offline_photo_album_required")
+    classify_url = getattr(safety, "classify_url", None)
     sources = []
     photos = []
     cover_index = 0
@@ -10275,17 +10299,27 @@ def _offline_photo_manifest(session_id: str):
             target = (Path(ALBUMS_DIR) / relative).resolve()
             if not target.is_relative_to(Path(ALBUMS_DIR).resolve() / session_id) or not target.is_file():
                 raise HTTPException(404, "offline_photo_not_found")
-        elif safety.classify_url(original, allow_safe_asset_rescue=True).is_nsfw:
-            raise_safe_mode_blocked("album_nsfw")
+        elif callable(classify_url) and classify_url(original, allow_safe_asset_rescue=True).is_nsfw:
+            if safe_enabled:
+                raise_safe_mode_blocked("album_nsfw")
+            album_is_nsfw = True
         referer = image.source_page or album.source_page
-        if referer.startswith(("https://", "http://")) and safety.classify_url(referer, allow_safe_asset_rescue=True).is_nsfw:
-            raise_safe_mode_blocked("album_nsfw")
+        if callable(classify_url) and referer.startswith(("https://", "http://")) and classify_url(referer, allow_safe_asset_rescue=True).is_nsfw:
+            if safe_enabled:
+                raise_safe_mode_blocked("album_nsfw")
+            album_is_nsfw = True
         if album.cover_image_url in (original, image.original_url, image.thumbnail_url):
             cover_index = index
         photo_id = hashlib.sha256(f"{session_id}:{index}:{image.id}:{original}".encode()).hexdigest()
         sources.append((original, referer))
         photos.append({"id": photo_id, "title": image.title or ""})
-    manifest = {"id": session_id, "title": album.title, "coverIndex": cover_index, "photos": photos}
+    manifest = {
+        "id": session_id,
+        "title": album.title,
+        "coverIndex": cover_index,
+        "isNsfw": album_is_nsfw,
+        "photos": photos,
+    }
     manifest["revision"] = hashlib.sha256(json.dumps([manifest, sources], ensure_ascii=False).encode()).hexdigest()
     return manifest, sources
 
@@ -10309,13 +10343,47 @@ async def get_offline_photo_album_image(session_id: str, photo_id: str, revision
                 # Read the exact original through the existing image transport and
                 # treat a redirect or provider refusal as an incomplete download.
                 headers = resolve_anti_hotlink_headers(url, referer=referer)
+                client = get_image_proxy_client()
                 try:
-                    result = await get_image_proxy_client().get(url, headers=headers, follow_redirects=False)
+                    result = await client.get(url, headers=headers, follow_redirects=False)
                 except httpx.RequestError as exc:
                     raise HTTPException(502, "offline_photo_origin_unreachable") from exc
+                valid, media_type = is_valid_image_response(
+                    result.status_code,
+                    result.headers.get("Content-Type", ""),
+                    result.content if result.status_code == 200 else b"",
+                )
+                if result.status_code in (401, 403) or (result.status_code == 200 and not valid):
+                    parsed_m = urllib.parse.urlparse(url)
+                    media_apex = get_apex_domain(parsed_m.netloc)
+                    media_origin = f"{parsed_m.scheme}://{media_apex}"
+                    fallbacks = [
+                        {"Referer": f"{media_origin}/", "Origin": media_origin, "Sec-Fetch-Site": "same-origin"},
+                        {"Sec-Fetch-Site": "none"},
+                        {"Referer": f"{parsed_m.scheme}://{parsed_m.netloc}/", "Origin": f"{parsed_m.scheme}://{parsed_m.netloc}"},
+                    ]
+                    for alt_hdrs in fallbacks:
+                        retry_hdrs = dict(headers)
+                        if "Referer" not in alt_hdrs and "Referer" in retry_hdrs:
+                            del retry_hdrs["Referer"]
+                            retry_hdrs.pop("Origin", None)
+                        retry_hdrs.update(alt_hdrs)
+                        try:
+                            retry_res = await client.get(url, headers=retry_hdrs, follow_redirects=False)
+                        except httpx.RequestError:
+                            continue
+                        retry_valid, retry_mime = is_valid_image_response(
+                            retry_res.status_code,
+                            retry_res.headers.get("Content-Type", ""),
+                            retry_res.content if retry_res.status_code == 200 else b"",
+                        )
+                        if retry_res.status_code == 200 and retry_valid:
+                            result = retry_res
+                            valid = True
+                            media_type = retry_mime
+                            break
                 if result.status_code != 200:
                     raise HTTPException(result.status_code if result.status_code in (401, 403, 404) else 502, "offline_photo_original_unavailable")
-                valid, media_type = is_valid_image_response(200, result.headers.get("Content-Type", ""), result.content)
                 if not valid:
                     raise HTTPException(502, "offline_photo_original_invalid")
                 response = Response(result.content, media_type=media_type or "application/octet-stream")

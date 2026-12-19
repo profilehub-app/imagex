@@ -24,8 +24,9 @@ def test_offline_original_manifest_order_cover_and_access(tmp_path, monkeypatch)
     album = Album(album_id=album_id, title="Offline fixture", original_title="Offline fixture",
                   source_page="Upload Local", cover_image_url=items[1].original_url, images=items)
     blocked = False
+    safe_mode_enabled = False
     safety = SimpleNamespace(
-        is_enabled=lambda: False,
+        is_enabled=lambda: safe_mode_enabled,
         classify_album=lambda *_args, **_kwargs: SimpleNamespace(is_nsfw=blocked),
     )
     monkeypatch.setattr(server, "ALBUMS_DIR", str(tmp_path))
@@ -41,6 +42,7 @@ def test_offline_original_manifest_order_cover_and_access(tmp_path, monkeypatch)
     assert manifest["id"] == album_id
     assert manifest["title"] == album.title
     assert manifest["coverIndex"] == 1
+    assert manifest["isNsfw"] is False
     assert [photo["title"] for photo in manifest["photos"]] == ["Photo 0", "Photo 1", "Photo 2"]
     for photo, expected in zip(manifest["photos"], originals):
         image_url = f'{endpoint}/{photo["id"]}?revision={manifest["revision"]}'
@@ -50,10 +52,23 @@ def test_offline_original_manifest_order_cover_and_access(tmp_path, monkeypatch)
         assert response.headers["cache-control"] == "private, no-store"
     assert client.get(f"{endpoint}/missing?revision={manifest['revision']}").status_code == 404
     assert client.get(f"{endpoint}/{manifest['photos'][0]['id']}?revision=stale").status_code == 409
+    # NSFW album is allowed when Safe Mode is explicitly OFF and stamped isNsfw=True.
     blocked = True
+    safe_mode_enabled = False
+    nsfw_manifest_res = client.get(endpoint)
+    assert nsfw_manifest_res.status_code == 200
+    nsfw_manifest = nsfw_manifest_res.json()
+    assert nsfw_manifest["isNsfw"] is True
+    assert nsfw_manifest["revision"] != manifest["revision"]
+    nsfw_image_url = f'{endpoint}/{nsfw_manifest["photos"][0]["id"]}?revision={nsfw_manifest["revision"]}'
+    assert client.get(nsfw_image_url).status_code == 200
+    # NSFW album MUST be blocked whenever Safe Mode is ON.
+    safe_mode_enabled = True
     assert client.get(endpoint).status_code in (403, 404)
-    assert client.get(image_url).status_code in (403, 404)
+    assert client.get(nsfw_image_url).status_code in (403, 404)
     blocked = False
+    assert client.get(endpoint).status_code == 200
+    safe_mode_enabled = False
     (directory / "2.png").unlink()
     assert client.get(endpoint).status_code == 404
 

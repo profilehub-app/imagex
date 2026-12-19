@@ -1,12 +1,44 @@
 import type { Album, ImageItem } from '../types';
+import { isAndroidEmbeddedApp, resolveApiUrl } from './apiBase';
 
 export const OFFLINE_PHOTOS_CHANGED_EVENT = 'imagex:photo-offline-changed';
+
+export type OfflinePhotoSavePhase = 'manifest' | 'downloading' | 'verifying' | 'saving';
+
+export interface OfflinePhotoProgress {
+  phase: OfflinePhotoSavePhase;
+  saved: number;
+  total: number;
+  bytesLoaded: number;
+  percent: number;
+}
+
+export interface OfflinePhotoSaveResult {
+  total: number;
+  bytesLoaded: number;
+  isNsfw: boolean;
+}
+
+export class OfflinePhotoSaveError extends Error {
+  readonly code: string;
+  readonly status?: number;
+  readonly detail?: string;
+
+  constructor(code: string, options?: { status?: number; detail?: string; message?: string }) {
+    super(options?.message || code);
+    this.name = 'OfflinePhotoSaveError';
+    this.code = code;
+    this.status = options?.status;
+    this.detail = options?.detail;
+  }
+}
 
 interface PhotoManifest {
   id: string;
   title: string;
   revision: string;
   coverIndex: number;
+  isNsfw?: boolean;
   photos: Array<{ id: string; title: string }>;
 }
 
@@ -16,6 +48,14 @@ interface PhotoBytes {
 }
 
 export type OfflinePhotoAlbum = PhotoManifest & { cover: PhotoBytes };
+
+export interface OfflinePhotoAlbumSummary {
+  id: string;
+  title: string;
+  photoCount: number;
+  totalBytes: number;
+  isNsfw: boolean;
+}
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -86,46 +126,70 @@ export function photoObjectUrl(photo: PhotoBytes): string {
   return URL.createObjectURL(new Blob([photo.bytes], { type: photo.type }));
 }
 
-export async function listOfflinePhotoAlbumsAsAlbums(): Promise<{
+export async function getOfflinePhotoAlbumSummary(id: string): Promise<OfflinePhotoAlbumSummary | null> {
+  const items = await listOfflinePhotoAlbums();
+  const manifest = items.find(item => item.id === id);
+  if (!manifest) return null;
+  const originals = await readOfflineAlbumPhotos(id);
+  const totalBytes = Array.isArray(originals)
+    ? originals.reduce((sum, p) => sum + (p?.bytes?.byteLength || 0), 0)
+    : (manifest.cover?.bytes?.byteLength || 0);
+  return {
+    id: manifest.id,
+    title: manifest.title,
+    photoCount: manifest.photos.length,
+    totalBytes,
+    isNsfw: Boolean(manifest.isNsfw),
+  };
+}
+
+export function listOfflinePhotoAlbumsAsAlbums(): Promise<{
   albums: Album[];
   revokeAll: () => void;
 }> {
-  const items = await listOfflinePhotoAlbums();
-  const createdUrls: string[] = [];
-  const albums: Album[] = items.map(item => {
-    const coverUrl = photoObjectUrl(item.cover);
-    createdUrls.push(coverUrl);
+  return listOfflinePhotoAlbums().then((items) => {
+    const createdUrls: string[] = [];
+    const albums: Album[] = items.map(item => {
+      const coverUrl = photoObjectUrl(item.cover);
+      createdUrls.push(coverUrl);
+      return {
+        id: item.id,
+        title: item.title,
+        sourceUrl: '',
+        sourceDomain: 'offline',
+        coverImage: coverUrl,
+        rawCoverImage: coverUrl,
+        imageCount: item.photos.length,
+        resolvedOriginalCount: item.photos.length,
+        totalSizeBytes: item.cover.bytes.byteLength,
+        createdAt: '',
+        updatedAt: '',
+        isFavorite: false,
+        folder: 'Offline',
+        mediaType: 'photo',
+        images: [],
+        tags: ['offline'],
+        extractionMode: 'classic',
+        aiModel: 'offline',
+        durationSeconds: 0,
+        sourceOrigin: 'local',
+        contentSafety: {
+          isNsfw: Boolean(item.isNsfw),
+          override: 'auto',
+          reason: 'offline_manifest',
+          source: 'offline_manifest',
+        },
+      };
+    });
     return {
-      id: item.id,
-      title: item.title,
-      sourceUrl: '',
-      sourceDomain: 'offline',
-      coverImage: coverUrl,
-      rawCoverImage: coverUrl,
-      imageCount: item.photos.length,
-      resolvedOriginalCount: item.photos.length,
-      totalSizeBytes: item.cover.bytes.byteLength,
-      createdAt: '',
-      updatedAt: '',
-      isFavorite: false,
-      folder: 'Offline',
-      mediaType: 'photo',
-      images: [],
-      tags: ['offline'],
-      extractionMode: 'classic',
-      aiModel: 'offline',
-      durationSeconds: 0,
-      sourceOrigin: 'local',
+      albums,
+      revokeAll: () => {
+        for (const u of createdUrls) {
+          try { URL.revokeObjectURL(u); } catch { /* ignore */ }
+        }
+      },
     };
   });
-  return {
-    albums,
-    revokeAll: () => {
-      for (const u of createdUrls) {
-        try { URL.revokeObjectURL(u); } catch { /* ignore */ }
-      }
-    },
-  };
 }
 
 export async function loadOfflinePhotoAlbumAsAlbum(id: string): Promise<{
@@ -197,6 +261,12 @@ export async function loadOfflinePhotoAlbumAsAlbum(id: string): Promise<{
       aiModel: 'offline',
       durationSeconds: 0,
       sourceOrigin: 'local',
+      contentSafety: {
+        isNsfw: Boolean(manifest.isNsfw),
+        override: 'auto',
+        reason: 'offline_manifest',
+        source: 'offline_manifest',
+      },
     },
     revokeAll: () => {
       for (const u of createdUrls) {
@@ -206,64 +276,237 @@ export async function loadOfflinePhotoAlbumAsAlbum(id: string): Promise<{
   };
 }
 
-async function fetchOriginal(path: string): Promise<PhotoBytes> {
-  const response = await fetch(path, { cache: 'no-store', credentials: 'same-origin', redirect: 'error' });
-  const type = response.headers.get('Content-Type')?.split(';')[0] || '';
-  if (response.status !== 200 || !/^image\/(jpeg|png|webp|avif|bmp|tiff)$/i.test(type)) {
-    throw new Error(`photo_response_${response.status}`);
+const SUPPORTED_OFFLINE_IMAGE_MIME = /^image\/(jpe?g|png|webp|avif|bmp|tiff|gif|heic)$/i;
+const OFFLINE_DOWNLOAD_CONCURRENCY = 3;
+
+function requestCredentials(): RequestCredentials {
+  return isAndroidEmbeddedApp() ? 'include' : 'same-origin';
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new DOMException('Offline save aborted', 'AbortError');
   }
-  const bytes = await response.arrayBuffer();
-  const length = response.headers.get('Content-Length');
-  if (!bytes.byteLength || (length !== null && Number(length) !== bytes.byteLength)) {
-    throw new Error('photo_incomplete');
+}
+
+async function readErrorDetail(response: Response): Promise<string | undefined> {
+  try {
+    const contentType = response.headers.get('Content-Type') || '';
+    if (contentType.includes('application/json')) {
+      const payload = await response.json();
+      if (typeof payload?.detail === 'string' && payload.detail.trim()) return payload.detail.trim();
+      if (typeof payload?.detail?.code === 'string') return payload.detail.code;
+      if (typeof payload?.error === 'string' && payload.error.trim()) return payload.error.trim();
+      if (typeof payload?.code === 'string' && payload.code.trim()) return payload.code.trim();
+    }
+    const text = (await response.text()).trim();
+    return text ? text.slice(0, 120) : undefined;
+  } catch {
+    return undefined;
   }
-  const url = photoObjectUrl({ bytes, type });
+}
+
+async function verifyDecodedImage(photo: PhotoBytes, signal?: AbortSignal): Promise<void> {
+  const url = photoObjectUrl(photo);
   try {
     const image = new Image();
     image.src = url;
-    await image.decode();
-    if (!image.naturalWidth || !image.naturalHeight) throw new Error('photo_decode_failed');
+    try {
+      await image.decode();
+      if (image.naturalWidth > 0 && image.naturalHeight > 0) return;
+    } catch {
+      // Fallback for iOS Safari / WebView where decode() can reject valid progressive/detached images.
+    }
+    throwIfAborted(signal);
+    await new Promise<void>((resolve, reject) => {
+      const loader = new Image();
+      let settled = false;
+      const timer = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new OfflinePhotoSaveError('decode_failed'));
+      }, 10000);
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        if (err) reject(err);
+        else resolve();
+      };
+      const onAbort = () => finish(new DOMException('Offline save aborted', 'AbortError'));
+      signal?.addEventListener('abort', onAbort, { once: true });
+      loader.onload = () => {
+        if (loader.naturalWidth > 0 && loader.naturalHeight > 0) finish();
+        else finish(new OfflinePhotoSaveError('decode_failed'));
+      };
+      loader.onerror = () => finish(new OfflinePhotoSaveError('decode_failed'));
+      loader.src = url;
+    });
   } finally {
     URL.revokeObjectURL(url);
   }
-  return { bytes, type };
 }
 
-const inFlight = new Map<string, Promise<void>>();
+async function fetchOriginal(path: string, signal?: AbortSignal): Promise<PhotoBytes> {
+  throwIfAborted(signal);
+  let response: Response;
+  try {
+    response = await fetch(resolveApiUrl(path), {
+      cache: 'no-store',
+      credentials: requestCredentials(),
+      redirect: 'follow',
+      signal,
+    });
+  } catch (err) {
+    if ((err as { name?: string })?.name === 'AbortError') throw err;
+    throw new OfflinePhotoSaveError('network_error');
+  }
+  const type = (response.headers.get('Content-Type')?.split(';')[0] || '').trim().toLowerCase();
+  if (response.status !== 200) {
+    const detail = await readErrorDetail(response);
+    if (response.status === 403 && detail && /safe|nsfw/i.test(detail)) {
+      throw new OfflinePhotoSaveError('safe_mode_blocked', { status: response.status, detail });
+    }
+    if (response.status === 409 || detail === 'offline_photo_manifest_changed') {
+      throw new OfflinePhotoSaveError('manifest_changed', { status: response.status, detail });
+    }
+    throw new OfflinePhotoSaveError(`photo_response_${response.status}`, { status: response.status, detail });
+  }
+  if (!SUPPORTED_OFFLINE_IMAGE_MIME.test(type)) {
+    throw new OfflinePhotoSaveError('invalid_image_type', { status: response.status, detail: type || 'unknown' });
+  }
+  const normalizedType = type === 'image/jpg' ? 'image/jpeg' : type;
+  const bytes = await response.arrayBuffer();
+  const length = response.headers.get('Content-Length');
+  if (!bytes.byteLength || (length !== null && Number.isFinite(Number(length)) && Number(length) > 0 && Number(length) !== bytes.byteLength)) {
+    throw new OfflinePhotoSaveError('photo_incomplete');
+  }
+  await verifyDecodedImage({ bytes, type: normalizedType }, signal);
+  return { bytes, type: normalizedType };
+}
 
-export function saveOfflinePhotoAlbum(id: string, onProgress: (saved: number, total: number) => void): Promise<void> {
-  const current = inFlight.get(id);
-  if (current) return current;
-  const save = (async () => {
+const inFlight = new Map<string, Promise<OfflinePhotoSaveResult>>();
+
+export function saveOfflinePhotoAlbum(
+  id: string,
+  onProgress: (saved: number, total: number, progress?: OfflinePhotoProgress) => void,
+  options?: { signal?: AbortSignal },
+): Promise<OfflinePhotoSaveResult> {
+  const existing = inFlight.get(id);
+  if (existing && !options?.signal) return existing;
+  const callerSignal = options?.signal;
+  const internalController = new AbortController();
+  const onCallerAbort = () => internalController.abort();
+  callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+
+  const save = (async (): Promise<OfflinePhotoSaveResult> => {
     const path = `/api/albums/${encodeURIComponent(id)}/offline`;
     const loadManifest = async (): Promise<PhotoManifest> => {
-      const response = await fetch(path, { cache: 'no-store', credentials: 'same-origin', redirect: 'error' });
-      if (response.status !== 200) throw new Error(`photo_manifest_${response.status}`);
+      throwIfAborted(internalController.signal);
+      let response: Response;
+      try {
+        response = await fetch(resolveApiUrl(path), {
+          cache: 'no-store',
+          credentials: requestCredentials(),
+          redirect: 'follow',
+          signal: internalController.signal,
+        });
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') throw err;
+        throw new OfflinePhotoSaveError('network_error');
+      }
+      if (response.status !== 200) {
+        const detail = await readErrorDetail(response);
+        if (response.status === 403) {
+          throw new OfflinePhotoSaveError('safe_mode_blocked', { status: response.status, detail });
+        }
+        if (response.status === 422 && detail === 'offline_photo_album_required') {
+          throw new OfflinePhotoSaveError('not_photo_album', { status: response.status, detail });
+        }
+        if (response.status === 422 && detail === 'offline_photo_original_unavailable') {
+          throw new OfflinePhotoSaveError('original_unavailable', { status: response.status, detail });
+        }
+        throw new OfflinePhotoSaveError(`photo_manifest_${response.status}`, { status: response.status, detail });
+      }
       const manifest: PhotoManifest = await response.json();
       if (manifest.id !== id || typeof manifest.title !== 'string' || !/^[a-f0-9]{64}$/.test(manifest.revision)
         || !Array.isArray(manifest.photos) || !manifest.photos.length
         || !Number.isInteger(manifest.coverIndex) || !manifest.photos[manifest.coverIndex]
         || manifest.photos.some(photo => !/^[a-f0-9]{64}$/.test(photo?.id))
         || new Set(manifest.photos.map(photo => photo.id)).size !== manifest.photos.length) {
-        throw new Error('photo_manifest_invalid');
+        throw new OfflinePhotoSaveError('photo_manifest_invalid');
       }
       return manifest;
     };
+
+    onProgress(0, 0, { phase: 'manifest', saved: 0, total: 0, bytesLoaded: 0, percent: 0 });
     const manifest = await loadManifest();
-    const images: PhotoBytes[] = [];
-    for (const photo of manifest.photos) {
-      images.push(await fetchOriginal(`${path}/${photo.id}?revision=${manifest.revision}`));
-      onProgress(images.length, manifest.photos.length);
+    const total = manifest.photos.length;
+    const images: PhotoBytes[] = new Array(total);
+    let saved = 0;
+    let bytesLoaded = 0;
+    let nextIndex = 0;
+    let firstError: unknown = null;
+
+    onProgress(0, total, { phase: 'downloading', saved: 0, total, bytesLoaded: 0, percent: 0 });
+
+    const workerCount = Math.min(OFFLINE_DOWNLOAD_CONCURRENCY, total);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (true) {
+        if (firstError !== null || internalController.signal.aborted) return;
+        const currentIndex = nextIndex++;
+        if (currentIndex >= total) return;
+        const photo = manifest.photos[currentIndex];
+        try {
+          const downloaded = await fetchOriginal(
+            `${path}/${photo.id}?revision=${manifest.revision}`,
+            internalController.signal,
+          );
+          images[currentIndex] = downloaded;
+          saved += 1;
+          bytesLoaded += downloaded.bytes.byteLength;
+          onProgress(saved, total, {
+            phase: 'downloading',
+            saved,
+            total,
+            bytesLoaded,
+            percent: Math.min(96, Math.round((saved / total) * 96)),
+          });
+        } catch (err) {
+          if (firstError === null) {
+            firstError = err;
+            internalController.abort();
+          }
+          return;
+        }
+      }
+    });
+
+    await Promise.all(workers);
+    if (firstError !== null) throw firstError;
+    throwIfAborted(internalController.signal);
+
+    onProgress(total, total, { phase: 'verifying', saved: total, total, bytesLoaded, percent: 97 });
+    if ((await loadManifest()).revision !== manifest.revision) {
+      throw new OfflinePhotoSaveError('manifest_changed');
     }
-    if ((await loadManifest()).revision !== manifest.revision) throw new Error('photo_manifest_changed');
+
+    onProgress(total, total, { phase: 'saving', saved: total, total, bytesLoaded, percent: 99 });
     await write((albums, originals) => {
-      albums.put({ ...manifest, cover: images[manifest.coverIndex] });
+      albums.put({ ...manifest, isNsfw: Boolean(manifest.isNsfw), cover: images[manifest.coverIndex] });
       originals.put(images, id);
     });
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent(OFFLINE_PHOTOS_CHANGED_EVENT));
     }
-  })().finally(() => inFlight.delete(id));
-  inFlight.set(id, save);
+    onProgress(total, total, { phase: 'saving', saved: total, total, bytesLoaded, percent: 100 });
+    return { total, bytesLoaded, isNsfw: Boolean(manifest.isNsfw) };
+  })().finally(() => {
+    callerSignal?.removeEventListener('abort', onCallerAbort);
+    inFlight.delete(id);
+  });
+
+  if (!callerSignal) inFlight.set(id, save);
   return save;
 }

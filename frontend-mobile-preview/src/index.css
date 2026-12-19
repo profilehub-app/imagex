@@ -2708,3 +2708,69 @@ dialog::backdrop {
   overscroll-behavior: contain;
 }
 
+/* Semantic offline album download progress bar (styled per Modern Web Guidance) */
+progress.imagex-offline-progress {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  container-type: inline-size;
+  --progress-bar-radius: 9999px;
+  --progress-bar-track: color-mix(in srgb, var(--text-muted) 22%, transparent);
+  --progress-bar-fill: var(--accent-color, #3b82f6);
+  --progress-bar-indeterminate-size: 32%;
+  --progress-bar-indeterminate-animation-duration: 1.4s;
+  border-radius: var(--progress-bar-radius);
+  background: var(--progress-bar-track);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.16);
+}
+progress.imagex-offline-progress::-webkit-progress-bar {
+  background: transparent;
+}
+progress.imagex-offline-progress::-webkit-progress-value {
+  background: var(--progress-bar-fill);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: var(--progress-bar-animation, revert-rule);
+}
+progress.imagex-offline-progress::-moz-progress-bar {
+  background: var(--progress-bar-fill);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: var(--progress-bar-animation, revert-rule);
+}
+progress.imagex-offline-progress:indeterminate {
+  --progress-bar-animation: var(
+    --progress-bar-indeterminate-animation,
+    imagex-offline-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear
+  );
+}
+progress.imagex-offline-progress:dir(rtl) {
+  --progress-bar-indeterminate-animation: imagex-offline-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear reverse;
+}
+@media (prefers-reduced-motion: reduce) {
+  progress.imagex-offline-progress {
+    --progress-bar-indeterminate-animation-duration: 10s;
+  }
+  progress.imagex-offline-progress::-webkit-progress-value {
+    transition-duration: 0.01ms;
+  }
+  progress.imagex-offline-progress::-moz-progress-bar {
+    transition-duration: 0.01ms;
+  }
+}
+html[data-music-motion="off"] progress.imagex-offline-progress {
+  --progress-bar-indeterminate-animation-duration: 10s;
+}
+@keyframes imagex-offline-indeterminate {
+  from, to {
+    inline-size: var(--progress-bar-indeterminate-size);
+    margin-right: auto;
+  }
+  from {
+    translate: -100%;
+  }
+  to {
+    translate: 100cqi;
+  }
+}
+
