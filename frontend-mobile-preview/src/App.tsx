@@ -232,6 +232,29 @@ const AppShell: React.FC<AppShellProps> = ({
     };
   }, [mainEl, currentView, activeTabId, settings.interactiveMeshBackground, settings.disableAllAnimations, settings.theme]);
 
+  // Mark documentElement with data-window-resizing="true" ONLY during active window drag (140ms settle)
+  // so expensive backdrop-filter blur passes pause during resize without mutating `class` or triggering MutationObservers.
+  useEffect(() => {
+    const root = document.documentElement;
+    let settleTimer: number | null = null;
+    const onResize = () => {
+      if (root.getAttribute('data-window-resizing') !== 'true') {
+        root.setAttribute('data-window-resizing', 'true');
+      }
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(() => {
+        settleTimer = null;
+        root.removeAttribute('data-window-resizing');
+      }, 140);
+    };
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => {
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      window.removeEventListener('resize', onResize);
+      root.removeAttribute('data-window-resizing');
+    };
+  }, []);
+
   // Global safety keyboard listener for Ctrl/Cmd+Shift+L (Quick Lock), F11 and Escape
   useEffect(() => {
     const isEditableElement = (el: EventTarget | null): boolean => {

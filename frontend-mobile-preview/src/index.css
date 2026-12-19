@@ -621,6 +621,22 @@ html[data-ambient-mesh="on"] .music-player {
   background: transparent !important;
 }
 
+/* Pause expensive backdrop-filter blur passes and layout transitions ONLY during active window drag */
+html[data-window-resizing="true"] .glass-panel,
+html[data-window-resizing="true"] .glass-panel-elevated,
+html[data-window-resizing="true"] .music-hub-rail,
+html[data-window-resizing="true"] .music-hub-context-panel,
+html[data-window-resizing="true"] .music-player > div:not(.music-dock-cq),
+html[data-window-resizing="true"] .music-player > .music-dock-cq > .music-dock-bar,
+html[data-window-resizing="true"] aside,
+html[data-window-resizing="true"] header,
+html[data-window-resizing="true"] .imagex-tabbar-glass,
+html[data-window-resizing="true"] .music-hub-desktop-topbar {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  transition: none !important;
+}
+
 html[data-ambient-mesh="on"] .music-player > div:not(.music-dock-cq),
 html[data-ambient-mesh="on"] .music-player > .music-dock-cq > .music-dock-bar {
   background-color: var(--fg-chrome-bg) !important;

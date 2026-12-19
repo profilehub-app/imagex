@@ -700,10 +700,12 @@ export const InteractiveMeshBackground: React.FC<InteractiveMeshBackgroundProps>
 
       let rafId = 0;
       let isHidden = document.hidden;
+      let isResizing = false;
+      let resizeTimer: number | null = null;
       const startTime = performance.now();
 
-      const stepMesh = (now: number) => {
-        if (isHidden || !gl) return;
+      const drawMeshFrame = (now: number) => {
+        if (!gl) return;
         const elapsed = (now - startTime) * 0.001;
         const pal = paletteRef.current;
 
@@ -720,15 +722,37 @@ export const InteractiveMeshBackground: React.FC<InteractiveMeshBackgroundProps>
         gl.uniform3fv(sys1Prog.uniforms.uC3, pal.colors[3]);
         gl.uniform3fv(sys1Prog.uniforms.uC4, pal.colors[4]);
         blit(null, sys1Prog);
+      };
+
+      const stepMesh = (now: number) => {
+        if (isHidden || isResizing || !gl) return;
+        drawMeshFrame(now);
 
         if (!prefersReducedMotion) {
           rafId = window.requestAnimationFrame(stepMesh);
         }
       };
 
+      const handleMeshResize = () => {
+        isResizing = true;
+        window.cancelAnimationFrame(rafId);
+        if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+        resizeTimer = window.setTimeout(() => {
+          resizeTimer = null;
+          isResizing = false;
+          resize();
+          if (!isHidden && gl) {
+            drawMeshFrame(performance.now());
+            if (!prefersReducedMotion) {
+              rafId = window.requestAnimationFrame(stepMesh);
+            }
+          }
+        }, 140);
+      };
+
       const handleVisibility = () => {
         isHidden = document.hidden;
-        if (!isHidden) {
+        if (!isHidden && !isResizing) {
           window.cancelAnimationFrame(rafId);
           rafId = window.requestAnimationFrame(stepMesh);
         } else {
@@ -741,14 +765,15 @@ export const InteractiveMeshBackground: React.FC<InteractiveMeshBackgroundProps>
         setFallbackMode(true);
       };
 
-      window.addEventListener('resize', resize, { passive: true });
+      window.addEventListener('resize', handleMeshResize, { passive: true });
       document.addEventListener('visibilitychange', handleVisibility);
       canvas.addEventListener('webglcontextlost', handleContextLost, false);
       rafId = window.requestAnimationFrame(stepMesh);
 
       return () => {
         window.cancelAnimationFrame(rafId);
-        window.removeEventListener('resize', resize);
+        if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+        window.removeEventListener('resize', handleMeshResize);
         document.removeEventListener('visibilitychange', handleVisibility);
         canvas.removeEventListener('webglcontextlost', handleContextLost);
         if (gl) {
@@ -1123,14 +1148,52 @@ export const InteractiveMeshBackground: React.FC<InteractiveMeshBackgroundProps>
       }
       blit(null, displayProg!);
 
-      if (!prefersReducedMotion) {
+      if (!prefersReducedMotion && !isResizingFluid) {
         rafId = window.requestAnimationFrame(step);
       }
     };
 
+    let isResizingFluid = false;
+    let fluidResizeTimer: number | null = null;
+    const handleFluidResize = () => {
+      isResizingFluid = true;
+      window.cancelAnimationFrame(rafId);
+      if (fluidResizeTimer !== null) window.clearTimeout(fluidResizeTimer);
+      fluidResizeTimer = window.setTimeout(() => {
+        fluidResizeTimer = null;
+        isResizingFluid = false;
+        resize();
+        if (!isHidden && gl) {
+          lastTime = performance.now();
+          // Synchronous single display blit so the resized backbuffer never flashes blank
+          const pal = paletteRef.current;
+          const bright = brightnessRef.current;
+          const mStr = mouseStrengthRef.current;
+          const aspect = Math.max(canvas.width, 1) / Math.max(canvas.height, 1);
+          gl.useProgram(displayProg!.program);
+          gl.uniform1i(displayProg!.uniforms.uDye, bindTex(0, dye.read.texture));
+          gl.uniform3f(displayProg!.uniforms.uBaseColor, pal.base[0], pal.base[1], pal.base[2]);
+          gl.uniform1f(displayProg!.uniforms.uLightMode, pal.lightMode ? 1.0 : 0.0);
+          if (isHd) {
+            gl.uniform2f(displayProg!.uniforms.dyeTexel, dye.texelSizeX, dye.texelSizeY);
+            gl.uniform1f(displayProg!.uniforms.uBrightness, bright);
+          } else {
+            gl.uniform1f(displayProg!.uniforms.uExposure, pal.exposure * (bright / 0.85));
+            gl.uniform2f(displayProg!.uniforms.uMouse, pointer.x, pointer.y);
+            gl.uniform1f(displayProg!.uniforms.uMouseActive, pointer.active * Math.min(1.0, mStr));
+            gl.uniform1f(displayProg!.uniforms.aspectRatio, aspect);
+          }
+          blit(null, displayProg!);
+          if (!prefersReducedMotion) {
+            rafId = window.requestAnimationFrame(step);
+          }
+        }
+      }, 140);
+    };
+
     const handleVisibility = () => {
       isHidden = document.hidden;
-      if (!isHidden) {
+      if (!isHidden && !isResizingFluid) {
         lastTime = performance.now();
         window.cancelAnimationFrame(rafId);
         rafId = window.requestAnimationFrame(step);
@@ -1145,7 +1208,7 @@ export const InteractiveMeshBackground: React.FC<InteractiveMeshBackgroundProps>
       setFallbackMode(true);
     };
 
-    window.addEventListener('resize', resize, { passive: true });
+    window.addEventListener('resize', handleFluidResize, { passive: true });
     window.addEventListener('pointermove', handlePointerMove, { passive: true });
     window.addEventListener('pointerup', handlePointerLeave, { passive: true });
     window.addEventListener('pointercancel', handlePointerLeave, { passive: true });
@@ -1157,7 +1220,8 @@ export const InteractiveMeshBackground: React.FC<InteractiveMeshBackgroundProps>
 
     return () => {
       window.cancelAnimationFrame(rafId);
-      window.removeEventListener('resize', resize);
+      if (fluidResizeTimer !== null) window.clearTimeout(fluidResizeTimer);
+      window.removeEventListener('resize', handleFluidResize);
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerLeave);
       window.removeEventListener('pointercancel', handlePointerLeave);
