@@ -288,12 +288,19 @@ class TrashService:
     def move_album_to_trash(self, session_id: str, album_summary: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Moves an entire album JSON into data/trash/albums/ and registers it in trash metadata."""
         src_path = os.path.join(self.albums_dir, f"{session_id}.json")
-        dst_path = os.path.join(self.trash_albums_dir, f"{session_id}.json")
-
-        if not os.path.isfile(src_path) or os.path.exists(dst_path):
+        if not os.path.isfile(src_path):
             return None
 
+        meta = self._load_meta()
+        trash_filename = f"{session_id}.json"
         trash_id = f"trash_album_{session_id}"
+        dst_path = os.path.join(self.trash_albums_dir, trash_filename)
+        while os.path.exists(dst_path) or trash_id in meta:
+            suffix = time.time_ns()
+            trash_filename = f"{session_id}_{suffix}.json"
+            trash_id = f"trash_album_{session_id}_{suffix}"
+            dst_path = os.path.join(self.trash_albums_dir, trash_filename)
+
         total_size = sum(img.get("file_size") or 0 for img in album_summary.get("images", []))
         cover = album_summary.get("cover_image_url") or ""
         if not cover and album_summary.get("images"):
@@ -309,13 +316,13 @@ class TrashService:
             "deleted_at": datetime.now(timezone.utc).isoformat(),
             "metadata": {
                 "session_id": session_id,
+                "trash_filename": trash_filename,
                 "album_title": album_summary.get("title") or album_summary.get("original_title"),
                 "total_images": len(album_summary.get("images", [])),
                 "source_page": album_summary.get("source_page", ""),
             },
         }
 
-        meta = self._load_meta()
         meta[trash_id] = item
         try:
             from src.server.os_file_hider import clear_os_hidden_before_write
@@ -461,7 +468,8 @@ class TrashService:
         elif item_type == "album":
             # Restore album JSON
             session_id = item_meta.get("session_id")
-            src_path = os.path.join(self.trash_albums_dir, f"{session_id}.json")
+            trash_filename = os.path.basename(item_meta.get("trash_filename") or f"{session_id}.json")
+            src_path = os.path.join(self.trash_albums_dir, trash_filename)
             dst_path = os.path.join(self.albums_dir, f"{session_id}.json")
 
             if not os.path.isfile(src_path) or os.path.exists(dst_path):
@@ -612,7 +620,8 @@ class TrashService:
         elif item_type == "album":
             session_id = item_meta.get("session_id")
             if session_id:
-                apath = os.path.join(self.trash_albums_dir, f"{session_id}.json")
+                trash_filename = os.path.basename(item_meta.get("trash_filename") or f"{session_id}.json")
+                apath = os.path.join(self.trash_albums_dir, trash_filename)
                 if os.path.exists(apath):
                     try:
                         from src.server.os_file_hider import clear_os_hidden_before_write

@@ -131,6 +131,35 @@ def test_failed_trash_metadata_save_rolls_back_album_move(trash, monkeypatch):
     assert not (Path(trash.trash_albums_dir) / "album.json").exists()
 
 
+def test_album_trash_handles_existing_trash_file_collision(trash):
+    orphan = Path(trash.trash_albums_dir) / "album.json"
+    orphan.write_text('{"album_id": "album", "title": "Orphan"}', encoding="utf-8")
+    path = put_album(trash, [{"id": "new-img", "position": 1}])
+
+    item = trash.move_album_to_trash("album", {"title": "New Album", "images": [{"id": "new-img"}]})
+    assert item is not None
+    assert not path.exists()
+    assert orphan.exists()
+    trash_filename = item["metadata"]["trash_filename"]
+    assert trash_filename != "album.json"
+    assert item["id"] != "trash_album_album"
+    trashed_path = Path(trash.trash_albums_dir) / trash_filename
+    assert trashed_path.exists()
+
+    assert trash.restore_item(item["id"])
+    assert not trashed_path.exists()
+    assert orphan.exists()
+    assert json.loads(path.read_text(encoding="utf-8"))["images"][0]["id"] == "new-img"
+
+    second_item = trash.move_album_to_trash("album", {"title": "New Album", "images": []})
+    assert second_item is not None
+    second_trashed_path = Path(trash.trash_albums_dir) / second_item["metadata"]["trash_filename"]
+    assert second_trashed_path.exists()
+    assert trash.permanent_delete_item(second_item["id"])
+    assert not second_trashed_path.exists()
+    assert orphan.exists()
+
+
 def test_failed_trash_metadata_save_rolls_back_album_restore(trash, monkeypatch):
     path = put_album(trash)
     item = trash.move_album_to_trash("album", {"images": []})
