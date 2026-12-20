@@ -338,22 +338,32 @@ def test_main_overlay_host_invariants():
     assert "overlay_diagnostics.log" in overlay_block
     assert "x=-32000" not in source[source.index("overlay_win = None"):overlay_start]
 
-    # 4. Stability invariants: Win32 LWA_ALPHA (never toggle native_form.Opacity=1.0),
-    #    ParkingWindow owner detach, private _coreWebView2Controller reflection,
+    # 4. Stability invariants: pure Win32 LWA_ALPHA (never assign native_form.Opacity or
+    #    native_form.ShowInTaskbar — ShowInTaskbar triggers WinForms RecreateHandle() and aborts
+    #    in-flight EnsureCoreWebView2Async with E_ABORT), HWND_NOTOPMOST on park, CoreWebView2
+    #    readiness guard before reveal, overlay_loaded guard before evaluate_js, async close JS
+    #    after Win32 park, ParkingWindow owner detach, private _coreWebView2Controller reflection,
     #    async watcher re-assertion with lifecycle logs, dual-trigger deferred warmup,
     #    closing guard, stale-visible resync, non-draggable right-docked window,
     #    and no focus-stealing overlay_win.show() fallback on win32
     overlay_create_block = source[source.index("overlay_win = webview.create_window("):overlay_start]
     assert "easy_drag=False" in overlay_create_block
     assert "draggable=False" in overlay_create_block
-    assert "native_form.Opacity = 1.0" not in overlay_code_only
+    assert "native_form.Opacity =" not in overlay_code_only
+    assert "native_form.ShowInTaskbar =" not in overlay_code_only
     assert "SetLayeredWindowAttributes" in overlay_code_only
     assert "def _set_overlay_alpha(" in overlay_block
+    assert "def _mask_overlay_early_ui()" in overlay_block
+    assert "def _demote_and_park_win32(" in overlay_block
+    assert "HWND_NOTOPMOST" in overlay_code_only
+    assert "present_abort_no_core_webview2" in overlay_block
+    assert "CoreWebView2InitializationCompleted" in overlay_block
     assert "def _detach_overlay_parking_owner(" in overlay_block
     assert "_coreWebView2Controller" in overlay_block
     assert "NotifyParentWindowPositionChanged" in overlay_block
     assert "def _spawn_deferred_warmup(" in overlay_block
     assert "def _deferred_warmup()" in overlay_block
+    assert "overlay_loaded.wait(timeout=12.0)" in overlay_block
     assert "watcher_start" in overlay_block
     assert "watcher_exit" in overlay_block
     assert "SWP_ASYNCWINDOWPOS" in overlay_block
@@ -363,6 +373,7 @@ def test_main_overlay_host_invariants():
     assert "toggle_resync_stale_visible" in source
     assert "present_returned_no_hwnd" in overlay_block
     assert "diag_logger=_log_overlay_diag" in source
+    assert overlay_code_only.index("_force_hide_overlay_win32(expected_seq=hide_seq)") < overlay_code_only.index("imagex:overlay-close")
 
     # 4b. OverlayNotificationsShell must not emit native OS title tooltips (spawn detached Chrome_WidgetWin_1 popups)
     shell_path = (

@@ -918,11 +918,100 @@ def main():
                     found.append(web_view)
                 return found
 
+            def _attach_overlay_init_logger(native_form) -> None:
+                """Attach CoreWebView2InitializationCompleted logging once per control."""
+                if overlay_state.get("init_logger_attached"):
+                    return
+                attached_any = False
+                for ctrl in _iter_webview_controls(native_form):
+                    ev = getattr(ctrl, "CoreWebView2InitializationCompleted", None)
+                    if ev is None:
+                        continue
+                    try:
+                        def _on_init_completed(_sender, args) -> None:
+                            is_ok = bool(getattr(args, "IsSuccess", False))
+                            exc = getattr(args, "InitializationException", None)
+                            _log_overlay_diag(
+                                "webview2_init_completed",
+                                f"ok={is_ok} exc={exc!r}" if not is_ok else "ok=True",
+                            )
+                            if not is_ok:
+                                overlay_state["webview2_init_failed"] = True
+
+                        ctrl.CoreWebView2InitializationCompleted += _on_init_completed
+                        attached_any = True
+                    except Exception as exc:
+                        _log_overlay_diag("init_logger_attach_error", repr(exc))
+                if attached_any:
+                    overlay_state["init_logger_attached"] = True
+
+            def _mask_overlay_early_ui() -> None:
+                """Hide the overlay via pure Win32 extended styles + LWA_ALPHA=0 WITHOUT recreating handles.
+                CRITICAL: Never assign Form.ShowInTaskbar or Form.Opacity — ShowInTaskbar calls WinForms
+                RecreateHandle(), which destroys WebView2.Handle and aborts in-flight EnsureCoreWebView2Async
+                with HRESULT 0x80004004 (E_ABORT), leaving a permanent blank #0b101d slab.
+                """
+                native_form = getattr(overlay_win, "native", None)
+                if native_form is None:
+                    return
+                _attach_overlay_init_logger(native_form)
+                w = _get_overlay_win32()
+                u32 = w["u32"]
+                ov_hwnd = _get_overlay_hwnd()
+                if ov_hwnd and u32.IsWindow(ov_hwnd):
+                    owner_after = _detach_overlay_parking_owner(ov_hwnd)
+                    ex_after = _set_overlay_ex_style(ov_hwnd, visible_interactive=False)
+                    alpha_ok, alpha_err = _set_overlay_alpha(ov_hwnd, 0)
+                    _log_overlay_diag(
+                        "mask_early_done",
+                        f"hwnd={ov_hwnd} ex=0x{ex_after:x} owner_after={owner_after} "
+                        f"alpha_ok={alpha_ok} alpha_err={alpha_err} loaded={overlay_loaded.is_set()}",
+                    )
+
+            def _demote_and_park_win32(ov_hwnd: int, park_x: int, park_y: int, park_w: int, park_h: int) -> tuple[bool, int, int]:
+                """Clear WS_EX_TOPMOST via HWND_NOTOPMOST before sending to HWND_BOTTOM.
+                In Win32, stripping WS_EX_TOPMOST via SetWindowLongPtrW alone does not leave the topmost band.
+                """
+                w = _get_overlay_win32()
+                u32 = w["u32"]
+                wintypes = w["wintypes"]
+                ctypes_mod = w["ctypes"]
+                HWND_NOTOPMOST = wintypes.HWND(-2)
+                HWND_BOTTOM = wintypes.HWND(1)
+                SWP_NOSIZE = 0x0001
+                SWP_NOMOVE = 0x0002
+                SWP_NOACTIVATE = 0x0010
+                SWP_FRAMECHANGED = 0x0020
+                u32.SetWindowPos(
+                    ov_hwnd,
+                    HWND_NOTOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                )
+                ctypes_mod.set_last_error(0)
+                swp_ok = bool(
+                    u32.SetWindowPos(
+                        ov_hwnd,
+                        HWND_BOTTOM,
+                        int(park_x),
+                        int(park_y),
+                        int(park_w),
+                        int(park_h),
+                        SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    )
+                )
+                swp_err = int(ctypes_mod.get_last_error()) if not swp_ok else 0
+                ex_after = int(w["get_wl"](ov_hwnd, -20))
+                return swp_ok, swp_err, ex_after
+
             def _park_overlay_invisible_ui(anchor_hwnd=None, *, expected_seq=None) -> None:
                 """Park the warmed-up WinForms overlay invisibly at 1x1 HWND_BOTTOM on the right monitor edge
-                using Win32 LWA_ALPHA=0 + WS_EX_TRANSPARENT.
-                CRITICAL: Never calls Form.Hide() / SW_HIDE or toggles Form.Opacity after warm-up, preserving
-                Form.Visible=True, CoreWebView2Controller.IsVisible=True, and Win32 GWL_EXSTYLE flags.
+                using Win32 LWA_ALPHA=0 + WS_EX_TRANSPARENT + HWND_NOTOPMOST.
+                CRITICAL: Never calls Form.Hide() / SW_HIDE or mutates Form.Opacity / Form.ShowInTaskbar,
+                preserving Form.Visible=True, CoreWebView2Controller.IsVisible=True, and window handles.
                 """
                 # Re-verify state on the UI thread to eliminate TOCTOU races with concurrent _show_overlay().
                 with overlay_state["lock"]:
@@ -935,30 +1024,14 @@ def main():
                     return
                 w = _get_overlay_win32()
                 u32 = w["u32"]
-                wintypes = w["wintypes"]
-                ctypes_mod = w["ctypes"]
                 ov_hwnd = _get_overlay_hwnd()
                 if not ov_hwnd or not u32.IsWindow(ov_hwnd):
                     return
-                ex_style = _set_overlay_ex_style(ov_hwnd, visible_interactive=False)
+                _detach_overlay_parking_owner(ov_hwnd)
+                _set_overlay_ex_style(ov_hwnd, visible_interactive=False)
                 alpha_ok, alpha_err = _set_overlay_alpha(ov_hwnd, 0)
                 park_x, park_y = _compute_monitor_park_pos(anchor_hwnd)
-                HWND_BOTTOM = wintypes.HWND(1)
-                SWP_NOACTIVATE = 0x0010
-                SWP_FRAMECHANGED = 0x0020
-                ctypes_mod.set_last_error(0)
-                swp_ok = bool(
-                    u32.SetWindowPos(
-                        ov_hwnd,
-                        HWND_BOTTOM,
-                        park_x,
-                        park_y,
-                        1,
-                        1,
-                        SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                    )
-                )
-                swp_err = int(ctypes_mod.get_last_error()) if not swp_ok else 0
+                swp_ok, swp_err, ex_after = _demote_and_park_win32(ov_hwnd, park_x, park_y, 1, 1)
                 for ctrl in _iter_webview_controls(native_form):
                     try:
                         controller = _get_webview2_controller(ctrl)
@@ -969,14 +1042,15 @@ def main():
                         pass
                 _log_overlay_diag(
                     "park_done",
-                    f"hwnd={ov_hwnd} ex=0x{ex_style:x} alpha_ok={alpha_ok} alpha_err={alpha_err} "
-                    f"swp_ok={swp_ok} swp_err={swp_err} form_vis={getattr(native_form, 'Visible', None)} "
-                    f"pos=({park_x},{park_y},1x1)",
+                    f"hwnd={ov_hwnd} ex=0x{ex_after:x} topmost={bool(ex_after & 0x8)} "
+                    f"alpha_ok={alpha_ok} alpha_err={alpha_err} swp_ok={swp_ok} swp_err={swp_err} "
+                    f"form_vis={getattr(native_form, 'Visible', None)} pos=({park_x},{park_y},1x1)",
                 )
 
             def _warmup_overlay_once() -> bool:
                 """Perform a one-time invisible managed Form.Show() so WinForms WebView2 initializes
-                Chrome_RenderWidgetHostHWND and CoreWebView2Controller cleanly without any visible Desktop flash.
+                Chrome_RenderWidgetHostHWND and CoreWebView2Controller cleanly without any visible Desktop flash
+                or handle recreation (never touches Form.ShowInTaskbar or Form.Opacity).
                 """
                 if sys.platform != "win32" or overlay_win is None:
                     return False
@@ -992,23 +1066,21 @@ def main():
                     def _do_warmup_show_ui() -> None:
                         w = _get_overlay_win32()
                         u32 = w["u32"]
-                        wintypes = w["wintypes"]
-                        # Set Opacity=0.0 and ShowInTaskbar=False ONLY once during initial warm-up
-                        # so WinForms enables WS_EX_LAYERED without recreating handles on later opens.
-                        if getattr(native_form, "Opacity", 1.0) != 0.0:
-                            native_form.Opacity = 0.0
-                        if getattr(native_form, "ShowInTaskbar", True):
-                            native_form.ShowInTaskbar = False
-                        ov_hwnd = _get_overlay_hwnd()
-                        if ov_hwnd and u32.IsWindow(ov_hwnd):
-                            _set_overlay_ex_style(ov_hwnd, visible_interactive=False)
-                            _set_overlay_alpha(ov_hwnd, 0)
+                        _attach_overlay_init_logger(native_form)
+                        h_before = _get_overlay_hwnd()
+                        if h_before and u32.IsWindow(h_before):
+                            _detach_overlay_parking_owner(h_before)
+                            _set_overlay_ex_style(h_before, visible_interactive=False)
+                            _set_overlay_alpha(h_before, 0)
                         # Managed Form.Show() transitions Form.Visible -> True (required for WebView2
                         # to create Chrome_RenderWidgetHostHWND and set CoreWebView2Controller.IsVisible=True).
+                        # Pure Win32 WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT
+                        # + LWA_ALPHA=0 hides the form from Desktop, taskbar, and Alt+Tab without RecreateHandle().
                         if not getattr(native_form, "Visible", False):
                             native_form.Show()
                         ov_hwnd = _get_overlay_hwnd()
                         owner_after = 0
+                        ex_after = 0
                         park_x, park_y = _compute_monitor_park_pos()
                         if ov_hwnd and u32.IsWindow(ov_hwnd):
                             owner_after = _detach_overlay_parking_owner(ov_hwnd)
@@ -1016,11 +1088,8 @@ def main():
                             _set_overlay_alpha(ov_hwnd, 0)
                             # Keep real size (404x840) at LWA_ALPHA=0 + WS_EX_TRANSPARENT + HWND_BOTTOM on the
                             # right edge so WebView2 commits an initial non-zero surface before shrinking to 1x1.
-                            HWND_BOTTOM = wintypes.HWND(1)
-                            SWP_NOACTIVATE = 0x0010
-                            SWP_FRAMECHANGED = 0x0020
                             warmup_x = park_x + 1 - 404
-                            u32.SetWindowPos(ov_hwnd, HWND_BOTTOM, warmup_x, park_y, 404, 840, SWP_NOACTIVATE | SWP_FRAMECHANGED)
+                            _swp_ok, _swp_err, ex_after = _demote_and_park_win32(ov_hwnd, warmup_x, park_y, 404, 840)
                         rect_obj = getattr(native_form, "ClientRectangle", None)
                         ctrl_vis = None
                         for ctrl in _iter_webview_controls(native_form):
@@ -1040,11 +1109,13 @@ def main():
                             except Exception as exc:
                                 _log_overlay_diag("warmup_ctrl_error", repr(exc))
                         ov_hwnd2 = _get_overlay_hwnd()
-                        ex_after = int(w["get_wl"](ov_hwnd2, -20)) if ov_hwnd2 else 0
+                        if ov_hwnd2 and u32.IsWindow(ov_hwnd2):
+                            ex_after = int(w["get_wl"](ov_hwnd2, -20))
                         children = _inspect_overlay_children(ov_hwnd2) if ov_hwnd2 else []
                         _log_overlay_diag(
                             "warmup_shown",
-                            f"hwnd={ov_hwnd2} ex=0x{ex_after:x} owner_after={owner_after} ctrl_vis={ctrl_vis} "
+                            f"hwnd={ov_hwnd2} handle_changed={ov_hwnd2 != h_before} ex=0x{ex_after:x} "
+                            f"topmost={bool(ex_after & 0x8)} owner_after={owner_after} ctrl_vis={ctrl_vis} "
                             f"form_vis={getattr(native_form, 'Visible', None)} children={children}",
                         )
 
@@ -1056,7 +1127,7 @@ def main():
 
                         def _finish_warmup_park(park_seq: int) -> None:
                             # Allow WinForms message loop + Chromium to finish initial document load & first paint
-                            # while 100% invisible (Opacity=0 + WS_EX_TRANSPARENT + HWND_BOTTOM), then park to 1x1.
+                            # while 100% invisible (LWA_ALPHA=0 + WS_EX_TRANSPARENT + HWND_BOTTOM), then park to 1x1.
                             loaded_ok = overlay_loaded.wait(timeout=3.5)
                             if not loaded_ok:
                                 _log_overlay_diag("warmup_park_timeout", "overlay_loaded did not fire within 3.5s")
@@ -1078,8 +1149,9 @@ def main():
                     return ok
 
             def _force_hide_overlay_win32(*, expected_seq=None) -> None:
-                """Hide overlay cleanly. After warm-up, parks invisibly with Opacity=0 + WS_EX_TRANSPARENT + HWND_BOTTOM
-                (never calling Form.Hide()/SW_HIDE so WebView2 never reverts to a blank #0b101d slab).
+                """Hide overlay cleanly. After warm-up, parks invisibly with LWA_ALPHA=0 + WS_EX_TRANSPARENT
+                + HWND_NOTOPMOST + HWND_BOTTOM (never calling Form.Hide()/SW_HIDE so WebView2 never reverts
+                to a blank #0b101d slab).
                 """
                 if overlay_win is None:
                     return
@@ -1095,13 +1167,25 @@ def main():
                         wait=True,
                     )
                     return
-                # Pre-warmup safety: keep hidden via Opacity=0 + SW_HIDE without parking at -32000
+                # Pre-warmup safety: keep hidden via LWA_ALPHA=0 + HWND_NOTOPMOST + SW_HIDE without parking at -32000
                 try:
                     w = _get_overlay_win32()
                     u32 = w["u32"]
+                    wintypes = w["wintypes"]
                     ov_hwnd = _get_overlay_hwnd()
                     if ov_hwnd and u32.IsWindow(ov_hwnd):
+                        _detach_overlay_parking_owner(ov_hwnd)
                         _set_overlay_ex_style(ov_hwnd, visible_interactive=False)
+                        _set_overlay_alpha(ov_hwnd, 0)
+                        u32.SetWindowPos(
+                            ov_hwnd,
+                            wintypes.HWND(-2),
+                            0,
+                            0,
+                            0,
+                            0,
+                            0x0001 | 0x0002 | 0x0010 | 0x0020,
+                        )
                         u32.ShowWindow(ov_hwnd, 0)
                 except Exception as exc:
                     _log_overlay_diag("pre_warmup_hide_error", repr(exc))
@@ -1125,23 +1209,44 @@ def main():
                     native_form = getattr(overlay_win, "native", None)
                     if native_form is None:
                         return
+                    _attach_overlay_init_logger(native_form)
                     ov_hwnd = _get_overlay_hwnd()
                     if not ov_hwnd or not u32.IsWindow(ov_hwnd):
                         if not getattr(native_form, "Visible", False):
-                            native_form.Opacity = 0.0
                             native_form.Show()
                         ov_hwnd = _get_overlay_hwnd()
                     if not ov_hwnd or not u32.IsWindow(ov_hwnd):
                         _log_overlay_diag("present_no_hwnd", "unable to obtain valid overlay HWND")
                         return
 
-                    # Ensure managed WinForms Form.Visible is True before positioning
+                    # Guard against ever revealing a blank opaque #0b101d slab if CoreWebView2 failed or is unready.
+                    has_core_wv2 = any(
+                        getattr(ctrl, "CoreWebView2", None) is not None
+                        for ctrl in _iter_webview_controls(native_form)
+                    )
+                    if not has_core_wv2:
+                        _set_overlay_ex_style(ov_hwnd, visible_interactive=False)
+                        _set_overlay_alpha(ov_hwnd, 0)
+                        park_x, park_y = _compute_monitor_park_pos(anchor_hwnd)
+                        _demote_and_park_win32(ov_hwnd, park_x, park_y, 1, 1)
+                        _log_overlay_diag(
+                            "present_abort_no_core_webview2",
+                            f"hwnd={ov_hwnd} loaded={overlay_loaded.is_set()} "
+                            f"init_failed={bool(overlay_state.get('webview2_init_failed'))} "
+                            f"children={_inspect_overlay_children(ov_hwnd)}",
+                        )
+                        return
+
+                    # Ensure managed WinForms Form.Visible is True before positioning (masked via Win32, zero handle recreation)
                     if not getattr(native_form, "Visible", False):
-                        if getattr(native_form, "Opacity", 1.0) != 0.0:
-                            native_form.Opacity = 0.0
-                        if getattr(native_form, "ShowInTaskbar", True):
-                            native_form.ShowInTaskbar = False
+                        _detach_overlay_parking_owner(ov_hwnd)
+                        _set_overlay_ex_style(ov_hwnd, visible_interactive=False)
+                        _set_overlay_alpha(ov_hwnd, 0)
                         native_form.Show()
+                        ov_hwnd = _get_overlay_hwnd()
+                        if not ov_hwnd or not u32.IsWindow(ov_hwnd):
+                            _log_overlay_diag("present_no_hwnd", "handle lost after Form.Show()")
+                            return
 
                     fg_before = u32.GetForegroundWindow()
                     mi = w["MONITORINFO"]()
@@ -1171,7 +1276,7 @@ def main():
 
                     # Detach hidden non-topmost WinForms ParkingWindow owner if still attached, then apply
                     # Win32 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE directly.
-                    # Never write native_form.Opacity here — Form.Opacity=1.0 overwrites GWL_EXSTYLE to 0x10000.
+                    # Never write Form.Opacity or Form.ShowInTaskbar here.
                     owner_after = _detach_overlay_parking_owner(ov_hwnd)
                     _set_overlay_ex_style(ov_hwnd, visible_interactive=True)
                     HWND_TOPMOST = wintypes.HWND(-1)
@@ -1202,9 +1307,8 @@ def main():
                         try:
                             controller = _get_webview2_controller(ctrl)
                             ctrl_was_vis = getattr(controller, "IsVisible", None) if controller is not None else None
-                            # WebView2Feedback #898/#1077: toggling Visible forces CoreWebView2Controller
-                            # to re-bind its swapchain after cold startup or 1x1 park.
-                            if first_open or ctrl_was_vis is False:
+                            # WebView2Feedback #898/#1077: only bounce Visible if controller actually hid.
+                            if ctrl_was_vis is False:
                                 ctrl.Visible = False
                             ctrl.Visible = True
                             if rect_obj is not None:
@@ -1336,7 +1440,15 @@ def main():
                         if force_quit["value"]:
                             return
                         if getattr(overlay_win, "native", None) is not None:
-                            _log_overlay_diag("deferred_warmup_ready", f"trigger={trigger}")
+                            _log_overlay_diag("deferred_warmup_ready", f"trigger={trigger} loaded={overlay_loaded.is_set()}")
+                            # Immediately apply pure Win32 mask & attach WebView2 init logger without recreating handles.
+                            _run_on_overlay_ui_thread(_mask_overlay_early_ui, wait=True)
+                            # Let EnsureCoreWebView2Async finish cleanly before warm-up Form.Show().
+                            if not overlay_loaded.is_set():
+                                loaded_ok = overlay_loaded.wait(timeout=12.0)
+                                _log_overlay_diag("deferred_warmup_wait_loaded", f"ok={loaded_ok}")
+                            if force_quit["value"]:
+                                return
                             _warmup_overlay_once()
                         else:
                             _log_overlay_diag("warmup_wait_timeout", f"trigger={trigger} native_form remained None for 15s")
@@ -1377,6 +1489,13 @@ def main():
                     _log_overlay_diag("show_blocked", "disabled_or_no_active_game")
                     _force_hide_overlay_win32()
                     return False
+                # Wait briefly for WebView2 initial load on cold startup so we never show an empty slab
+                if sys.platform == "win32" and not overlay_loaded.is_set():
+                    loaded_ok = overlay_loaded.wait(timeout=4.0)
+                    _log_overlay_diag("show_wait_loaded", f"ok={loaded_ok}")
+                    if not loaded_ok:
+                        _force_hide_overlay_win32()
+                        return False
                 # Guarantee one-time WinForms WebView2 warm-up has run before first presentation
                 if sys.platform == "win32" and not overlay_state["warmed_up"]:
                     _warmup_overlay_once()
@@ -1406,12 +1525,17 @@ def main():
                     if sys.platform == "win32" and ov_hwnd:
                         # Dispatch open event AFTER WebView2 is visible (plus a 150ms follow-up for cold wake)
                         def _notify_overlay_open(open_seq: int) -> None:
+                            if not overlay_loaded.is_set():
+                                _log_overlay_diag("notify_open_skipped", "overlay_loaded is False")
+                                return
                             for delay_s in (0.0, 0.15):
                                 if delay_s > 0:
                                     time.sleep(delay_s)
                                 with overlay_state["lock"]:
                                     if not overlay_state["visible"] or overlay_state["seq"] != open_seq:
                                         return
+                                if not overlay_loaded.is_set():
+                                    return
                                 try:
                                     mounted = overlay_win.evaluate_js(
                                         "(() => { window.dispatchEvent(new CustomEvent('imagex:overlay-open')); "
@@ -1552,12 +1676,20 @@ def main():
                     overlay_state["prev_hwnd"] = None
                 try:
                     _log_overlay_diag("hide_start", f"seq={hide_seq} was_visible={was_visible} restore_focus={restore_focus}")
-                    try:
-                        overlay_win.evaluate_js("window.dispatchEvent(new CustomEvent('imagex:overlay-close'))")
-                    except Exception as exc:
-                        _log_overlay_diag("hide_js_error", repr(exc))
-                    # Park invisibly (Opacity=0 + WS_EX_TRANSPARENT + HWND_BOTTOM); never steal/churn game focus.
+                    # Park invisibly via Win32 FIRST so hiding is always instant (<5ms) and never blocked by JS.
                     _force_hide_overlay_win32(expected_seq=hide_seq)
+                    if overlay_loaded.is_set():
+                        def _notify_overlay_close() -> None:
+                            try:
+                                overlay_win.evaluate_js("window.dispatchEvent(new CustomEvent('imagex:overlay-close'))")
+                            except Exception as exc:
+                                _log_overlay_diag("hide_js_error", repr(exc))
+
+                        threading.Thread(
+                            target=_notify_overlay_close,
+                            name="ImageXOverlayNotifyClose",
+                            daemon=True,
+                        ).start()
                     return True
                 except Exception as exc:
                     _log_overlay_diag("hide_exception", f"{exc!r}\n{traceback.format_exc()}")
