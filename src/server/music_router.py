@@ -1046,6 +1046,28 @@ def create_music_router(
     video_stream_cache = OrderedDict()
     video_locks = WeakValueDictionary()
     extraction_slots = asyncio.Semaphore(3)
+    active_extraction_tasks: set[asyncio.Task] = set()
+
+    async def _run_extracted(fn, *args, **kwargs):
+        """Run blocking yt-dlp extraction while keeping the semaphore slot held until the thread exits."""
+        loop = asyncio.get_running_loop()
+        result_future: asyncio.Future = loop.create_future()
+
+        async def _runner() -> None:
+            async with extraction_slots:
+                try:
+                    res = await run_in_threadpool(fn, *args, **kwargs)
+                except BaseException as exc:
+                    if not result_future.done():
+                        result_future.set_exception(exc)
+                    return
+                if not result_future.done():
+                    result_future.set_result(res)
+
+        task = loop.create_task(_runner())
+        active_extraction_tasks.add(task)
+        task.add_done_callback(active_extraction_tasks.discard)
+        return await asyncio.shield(result_future)
 
     @router.get("/stream/{item_id}/telemetry")
     async def stream_telemetry(item_id: str, request: Request):
@@ -1062,10 +1084,9 @@ def create_music_router(
                     stream_cache.move_to_end(key)
                     resolved = cached[1]
                 else:
-                    async with extraction_slots:
-                        guard(request)
-                        resolver = stream_resolver or resolve_public_youtube_audio_stream
-                        resolved = await run_in_threadpool(resolver, item_id)
+                    guard(request)
+                    resolver = stream_resolver or resolve_public_youtube_audio_stream
+                    resolved = await _run_extracted(resolver, item_id)
                     guard(request)
                     stream_cache[key] = (time.monotonic() + 1800, resolved)
                     while len(stream_cache) > 64:
@@ -1148,13 +1169,12 @@ def create_music_router(
                     return cached[1]
                 force_refresh = False
                 video_stream_cache.pop(key, None)
-                async with extraction_slots:
-                    guard(request)
-                    stream = await run_in_threadpool(
-                        resolve_public_youtube_video_stream,
-                        item_id,
-                        video_only=video_only,
-                    )
+                guard(request)
+                stream = await _run_extracted(
+                    resolve_public_youtube_video_stream,
+                    item_id,
+                    video_only=video_only,
+                )
                 guard(request)
                 video_stream_cache[key] = (time.monotonic() + 1800, stream)
                 while len(video_stream_cache) > 32:
@@ -1201,12 +1221,11 @@ def create_music_router(
                     return checked(cached[1])
                 force_refresh = False
                 stream_cache.pop(key, None)
-                async with extraction_slots:
-                    guard(request)
-                    if stream_resolver:
-                        stream = await run_in_threadpool(stream_resolver, item_id)
-                    else:
-                        stream = await run_in_threadpool(resolve_public_youtube_audio_stream, item_id, prefer_aac=True)
+                guard(request)
+                if stream_resolver:
+                    stream = await _run_extracted(stream_resolver, item_id)
+                else:
+                    stream = await _run_extracted(resolve_public_youtube_audio_stream, item_id, prefer_aac=True)
                 guard(request)
                 # YouTube googlevideo URLs remain valid for hours, and open_proxied_audio_stream
                 # already refreshes on 403/410. Keeping the cache TTL at 30 minutes prevents

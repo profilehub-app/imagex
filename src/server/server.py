@@ -3916,19 +3916,7 @@ async def _re_resolve_video_stream_impl(target_page: str, target_height: Optiona
         logger.warning("yt-dlp is not installed; video streams cannot be refreshed.")
         return None, None
     cookie_str = raw_hdrs.get("Cookie") or raw_hdrs.get("cookie")
-    hdrs = {k: v for k, v in raw_hdrs.items() if k.lower() != "cookie"}
-    hdrs.pop("Sec-Fetch-Dest", None)
-    hdrs.pop("Sec-Fetch-Mode", None)
-    hdrs["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-    ydl_opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "skip_download": True,
-        "http_headers": hdrs,
-        "socket_timeout": 10.0,
-        "retries": 2,
-        "extractor_retries": 2,
-    }
+    ydl_opts = _build_ytdlp_opts(raw_hdrs, socket_timeout=10.0, retries=2, extractor_retries=2)
     is_yt = "youtube.com" in target_page.lower() or "youtu.be" in target_page.lower()
     extracted_cookies = {}
     def _extract():
@@ -4955,6 +4943,56 @@ _qualities_inflight: dict[str, asyncio.Task] = {}
 _reresolve_inflight: dict[tuple[str, Optional[int]], asyncio.Task] = {}
 _renewed_stream_cache: dict[tuple[int, int, str, Optional[int]], tuple[float, str, Optional[str]]] = {}
 _stream_extract_semaphores: dict[int, asyncio.Semaphore] = {}
+
+
+_ytdlp_js_runtimes_cache: Optional[dict[str, dict]] = None
+
+
+def _detect_server_ytdlp_js_runtimes() -> dict[str, dict]:
+    global _ytdlp_js_runtimes_cache
+    if _ytdlp_js_runtimes_cache is None:
+        import shutil
+        found: dict[str, dict] = {}
+        for runtime in ("node", "deno"):
+            if shutil.which(runtime):
+                found[runtime] = {}
+        _ytdlp_js_runtimes_cache = found
+    return dict(_ytdlp_js_runtimes_cache)
+
+
+def _build_ytdlp_opts(
+    raw_headers: Optional[dict[str, str]] = None,
+    *,
+    socket_timeout: float = 10.0,
+    retries: int = 2,
+    extractor_retries: int = 2,
+    extra_headers: Optional[dict[str, str]] = None,
+) -> dict[str, Any]:
+    """Centralized yt-dlp options: strips leaking Fetch/Cookie headers, sets finite timeout and JS runtimes."""
+    strip = {"cookie", "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site", "origin"}
+    hdrs: dict[str, str] = {}
+    if extra_headers:
+        for k, v in extra_headers.items():
+            if k.lower() not in strip and v is not None:
+                hdrs[k] = v
+    if raw_headers:
+        for k, v in raw_headers.items():
+            if k.lower() not in strip and v is not None:
+                hdrs[k] = v
+    hdrs.setdefault("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+    opts: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "socket_timeout": float(socket_timeout),
+        "retries": int(retries),
+        "extractor_retries": int(extractor_retries),
+        "http_headers": hdrs,
+    }
+    js_rt = _detect_server_ytdlp_js_runtimes()
+    if js_rt:
+        opts["js_runtimes"] = js_rt
+    return opts
 
 
 def _get_stream_extract_semaphore() -> asyncio.Semaphore:
@@ -6203,19 +6241,7 @@ async def get_video_stream_qualities(
             import yt_dlp
             raw_hdrs = _get_video_download_headers(target_page, target_page)
             cookie_str = raw_hdrs.get("Cookie") or raw_hdrs.get("cookie")
-            hdrs = {k: v for k, v in raw_hdrs.items() if k.lower() != "cookie"}
-            hdrs.pop("Sec-Fetch-Dest", None)
-            hdrs.pop("Sec-Fetch-Mode", None)
-            hdrs["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-            ydl_opts = {
-                "quiet": True,
-                "no_warnings": True,
-                "skip_download": True,
-                "socket_timeout": 10.0,
-                "retries": 2,
-                "extractor_retries": 2,
-                "http_headers": hdrs,
-            }
+            ydl_opts = _build_ytdlp_opts(raw_hdrs, socket_timeout=10.0, retries=2, extractor_retries=2)
             is_yt = "youtube.com" in target_page.lower() or "youtu.be" in target_page.lower()
 
             def _extract():
@@ -8351,16 +8377,12 @@ async def extract_yandex_preview_video(url: str) -> dict:
                 safety_yt.assert_url_allowed(target_for_ytdlp, allow_safe_asset_rescue=True)
                 raw_hdrs = _get_video_download_headers(target_for_ytdlp, target_for_ytdlp)
                 existing_cookie = raw_hdrs.get("Cookie") or raw_hdrs.get("cookie")
-                ydl_opts = {
-                    "quiet": True,
-                    "no_warnings": True,
-                    "skip_download": True,
-                    "socket_timeout": 10.0,
-                    "http_headers": {
-                        "User-Agent": headers["User-Agent"],
-                        "Referer": target_for_ytdlp
-                    }
-                }
+                ydl_opts = _build_ytdlp_opts(
+                    {"User-Agent": headers["User-Agent"], "Referer": target_for_ytdlp},
+                    socket_timeout=10.0,
+                    retries=2,
+                    extractor_retries=2,
+                )
                 captured_cookies = {}
                 def _ytdl_resolve():
                     nonlocal captured_cookies
@@ -8371,7 +8393,8 @@ async def extract_yandex_preview_video(url: str) -> dict:
                         captured_cookies = {c.name: c.value for c in ydl.cookiejar}
                         return inf
 
-                info = await asyncio.to_thread(_ytdl_resolve)
+                async with _get_stream_extract_semaphore():
+                    info = await asyncio.to_thread(_ytdl_resolve)
                 if isinstance(info, dict):
                     safety_yt.assert_ytdlp_info_allowed(info, url=target_for_ytdlp)
                 if captured_cookies:
@@ -8926,18 +8949,14 @@ async def _run_agent_task(session_id: str, req: AnalyzeRequest, semaphore: Optio
                 import yt_dlp
                 anti_hdrs = resolve_anti_hotlink_headers(req.url, referer=req.url)
                 cookie_str = anti_hdrs.get("Cookie") or anti_hdrs.get("cookie")
-                clean_anti_hdrs = {k: v for k, v in anti_hdrs.items() if k.lower() != "cookie"}
                 cookie_domains = get_cookie_domains_for_url(req.url)
-                ydl_opts = {
-                    "quiet": True,
-                    "no_warnings": True,
-                    "skip_download": True,
-                    "socket_timeout": 10.0,
-                    "http_headers": {
-                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-                        **clean_anti_hdrs
-                    }
-                }
+                ydl_opts = _build_ytdlp_opts(
+                    anti_hdrs,
+                    socket_timeout=10.0,
+                    retries=2,
+                    extractor_retries=2,
+                    extra_headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"},
+                )
                 ph_cookies = {}
                 target_extract_url = ext_target or req.url
                 def _extract_ph():
@@ -8949,7 +8968,9 @@ async def _run_agent_task(session_id: str, req: AnalyzeRequest, semaphore: Optio
                         ph_cookies = {c.name: c.value for c in ydl.cookiejar}
                         return inf
 
-                info = normalize_ytdlp_video_info(await asyncio.to_thread(_extract_ph), target_extract_url)
+                async with _get_stream_extract_semaphore():
+                    raw_ph_info = await asyncio.to_thread(_extract_ph)
+                info = normalize_ytdlp_video_info(raw_ph_info, target_extract_url)
                 get_content_safety_service().assert_ytdlp_info_allowed(info or {}, url=target_extract_url)
                 if ph_cookies:
                     c_str = "; ".join(f"{k}={v}" for k, v in ph_cookies.items())
@@ -12097,28 +12118,21 @@ async def _resolve_best_video_stream_with_meta(vid_id: str, page_url: str) -> Di
             import yt_dlp
             anti_hdrs = resolve_anti_hotlink_headers(target_page, referer=target_page)
             cookie_str = anti_hdrs.get("Cookie") or anti_hdrs.get("cookie")
-            clean_anti_hdrs = {k: v for k, v in anti_hdrs.items() if k.lower() != "cookie"}
-            clean_anti_hdrs.pop("Sec-Fetch-Dest", None)
-            clean_anti_hdrs.pop("Sec-Fetch-Mode", None)
-            clean_anti_hdrs["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-            ydl_opts = {
-                "quiet": True,
-                "no_warnings": True,
-                "skip_download": True,
-                "socket_timeout": 6.0,
-                "retries": 3,
-                "extractor_retries": 3,
-                "http_headers": {
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-                    **clean_anti_hdrs
-                }
-            }
+            ydl_opts = _build_ytdlp_opts(
+                anti_hdrs,
+                socket_timeout=6.0,
+                retries=3,
+                extractor_retries=3,
+                extra_headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"},
+            )
             def _ytdl_ph():
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                     if cookie_str:
                         load_cookie_string_into_cookiejar(ydl.cookiejar, cookie_str, target_page)
                     return ydl.extract_info(target_page, download=False)
-            info = normalize_ytdlp_video_info(await asyncio.to_thread(_ytdl_ph), target_page)
+            async with _get_stream_extract_semaphore():
+                raw_ph = await asyncio.to_thread(_ytdl_ph)
+            info = normalize_ytdlp_video_info(raw_ph, target_page)
             safety.assert_ytdlp_info_allowed(info or {}, url=target_page)
             formats = [f for f in info.get("formats", []) if f.get("ext") == "mp4" and f.get("url")]
             av_formats = [
@@ -12210,26 +12224,16 @@ async def _resolve_best_video_stream_with_meta(vid_id: str, page_url: str) -> Di
             import yt_dlp
             raw_hdrs = _get_video_download_headers(target_page)
             cookie_str = raw_hdrs.get("Cookie") or raw_hdrs.get("cookie")
-            clean_generic_hdrs = {k: v for k, v in raw_hdrs.items() if k.lower() != "cookie"}
-            clean_generic_hdrs.pop("Sec-Fetch-Dest", None)
-            clean_generic_hdrs.pop("Sec-Fetch-Mode", None)
-            clean_generic_hdrs["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-            ydl_opts = {
-                "quiet": True,
-                "no_warnings": True,
-                "skip_download": True,
-                "socket_timeout": 6.0,
-                "retries": 3,
-                "extractor_retries": 3,
-                "http_headers": clean_generic_hdrs
-            }
+            ydl_opts = _build_ytdlp_opts(raw_hdrs, socket_timeout=6.0, retries=3, extractor_retries=3)
             is_yt = "youtube.com" in target_page.lower() or "youtu.be" in target_page.lower()
             def _ytdl_generic():
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                     if cookie_str:
                         load_cookie_string_into_cookiejar(ydl.cookiejar, cookie_str, target_page)
                     return ydl.extract_info(target_page, download=False)
-            info = normalize_ytdlp_video_info(await asyncio.to_thread(_ytdl_generic), target_page)
+            async with _get_stream_extract_semaphore():
+                raw_generic = await asyncio.to_thread(_ytdl_generic)
+            info = normalize_ytdlp_video_info(raw_generic, target_page)
             safety.assert_ytdlp_info_allowed(info or {}, url=target_page)
             formats = [
                 f for f in info.get("formats", [])
@@ -16055,19 +16059,7 @@ async def _refresh_single_image_stream(img, default_page: Optional[str] = None) 
 
     raw_hdrs = _get_video_download_headers(target_url, target_url)
     cookie_str = raw_hdrs.get("Cookie") or raw_hdrs.get("cookie")
-    hdrs = {k: v for k, v in raw_hdrs.items() if k.lower() != "cookie"}
-    hdrs.pop("Sec-Fetch-Dest", None)
-    hdrs.pop("Sec-Fetch-Mode", None)
-    hdrs["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-    ydl_opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "skip_download": True,
-        "http_headers": hdrs,
-        "socket_timeout": 6.0,
-        "retries": 3,
-        "extractor_retries": 3,
-    }
+    ydl_opts = _build_ytdlp_opts(raw_hdrs, socket_timeout=6.0, retries=3, extractor_retries=3)
     is_yt = "youtube.com" in target_url.lower() or "youtu.be" in target_url.lower()
     extracted_cookies = {}
     def _extract():
@@ -16259,19 +16251,7 @@ async def _refresh_album_video_streams(album: Album) -> tuple[list, list]:
 
         raw_hdrs = _get_video_download_headers(target_url, target_url)
         cookie_str = raw_hdrs.get("Cookie") or raw_hdrs.get("cookie")
-        hdrs = {k: v for k, v in raw_hdrs.items() if k.lower() != "cookie"}
-        hdrs.pop("Sec-Fetch-Dest", None)
-        hdrs.pop("Sec-Fetch-Mode", None)
-        hdrs["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-        ydl_opts = {
-            "quiet": True,
-            "no_warnings": True,
-            "skip_download": True,
-            "socket_timeout": 6.0,
-            "retries": 3,
-            "extractor_retries": 3,
-            "http_headers": hdrs
-        }
+        ydl_opts = _build_ytdlp_opts(raw_hdrs, socket_timeout=6.0, retries=3, extractor_retries=3)
         extracted_cookies = {}
         def _extract():
             nonlocal extracted_cookies

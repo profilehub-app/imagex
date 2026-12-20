@@ -188,6 +188,12 @@ export const VideosView: React.FC = () => {
   const [offlineVideoIds, setOfflineVideoIds] = useState<Set<string>>(() => new Set());
   const [offlineVideos, setOfflineVideos] = useState<VideoItem[]>([]);
   const [savingOfflineProgress, setSavingOfflineProgress] = useState<Record<string, number>>({});
+  const thumbRefreshTimersRef = useRef<number[]>([]);
+
+  useEffect(() => () => {
+    for (const id of thumbRefreshTimersRef.current) window.clearTimeout(id);
+    thumbRefreshTimersRef.current = [];
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -668,11 +674,15 @@ export const VideosView: React.FC = () => {
         type: 'info'
       });
       // Programar atualizações automáticas da interface para exibir as novas capas à medida que forem salvas
-      setTimeout(() => setThumbRefreshKey(Date.now()), 4000);
-      setTimeout(() => setThumbRefreshKey(Date.now()), 10000);
-      setTimeout(() => setThumbRefreshKey(Date.now()), 18000);
+      for (const prevTimer of thumbRefreshTimersRef.current) window.clearTimeout(prevTimer);
+      thumbRefreshTimersRef.current = [
+        window.setTimeout(() => setThumbRefreshKey(Date.now()), 4000),
+        window.setTimeout(() => setThumbRefreshKey(Date.now()), 10000),
+        window.setTimeout(() => setThumbRefreshKey(Date.now()), 18000),
+      ];
     } finally {
-      setTimeout(() => setIsSyncing(false), 500);
+      const resetTimer = window.setTimeout(() => setIsSyncing(false), 500);
+      thumbRefreshTimersRef.current.push(resetTimer);
     }
   };
 
@@ -2260,15 +2270,18 @@ export const VideosView: React.FC = () => {
                                 console.warn('Browser video download dispatch error:', eDl);
                               }
 
-                              // 2. Also execute host background download for local library disk mirroring
-                              const res = await backendApi.downloadToDisk(effectiveDl || video.streamUrl || '', video.filename, true);
-                              if (res && res.success) {
-                                addNotification({
-                                  type: 'success',
-                                  title: isEn ? 'Download Completed' : 'Download Concluído',
-                                  message: isEn ? `File saved to Downloads: "${res.filename || video.filename}".` : `Arquivo salvo em Downloads: "${res.filename || video.filename}".`,
-                                  filePath: res.filePath,
-                                });
+                              // 2. Execute host background download only on local PC host (avoid duplicate downloads on LAN/mobile/Android APK)
+                              const isLocalHostClient = !isAndroidEmbeddedApp() && typeof window !== 'undefined' && ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
+                              if (isLocalHostClient) {
+                                const res = await backendApi.downloadToDisk(effectiveDl || video.streamUrl || '', video.filename, true);
+                                if (res && res.success) {
+                                  addNotification({
+                                    type: 'success',
+                                    title: isEn ? 'Download Completed' : 'Download Concluído',
+                                    message: isEn ? `File saved to Downloads: "${res.filename || video.filename}".` : `Arquivo salvo em Downloads: "${res.filename || video.filename}".`,
+                                    filePath: res.filePath,
+                                  });
+                                }
                               }
                             } catch (e) {
                               addNotification({

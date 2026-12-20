@@ -1350,15 +1350,17 @@ export const GalleryView: React.FC = () => {
                     </td>
                     <td className="p-3 text-right" onClick={e => e.stopPropagation()}>
                       <div className="flex items-center justify-end gap-1">
-                        <button
-                          type="button"
-                          onClick={() => toggleFavoriteAlbum(album.id)}
-                          className={`w-7 h-7 rounded-[8px] bg-stitch-surface-container flex items-center justify-center cursor-pointer ${
-                            album.isFavorite ? 'text-stitch-secondary' : 'text-stitch-on-surface-variant hover:text-stitch-secondary'
-                          }`}
-                        >
-                          <Heart size={14} className={album.isFavorite ? 'fill-stitch-secondary' : ''} />
-                        </button>
+                        {album.sourceDomain !== 'offline' && (
+                          <button
+                            type="button"
+                            onClick={() => toggleFavoriteAlbum(album.id)}
+                            className={`w-7 h-7 rounded-[8px] bg-stitch-surface-container flex items-center justify-center cursor-pointer ${
+                              album.isFavorite ? 'text-stitch-secondary' : 'text-stitch-on-surface-variant hover:text-stitch-secondary'
+                            }`}
+                          >
+                            <Heart size={14} className={album.isFavorite ? 'fill-stitch-secondary' : ''} />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={e => handleQuickPreview(e, album)}
@@ -1366,20 +1368,24 @@ export const GalleryView: React.FC = () => {
                         >
                           <Eye size={14} />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => openExportModal(album)}
-                          className="w-7 h-7 rounded-[8px] bg-stitch-surface-container flex items-center justify-center text-stitch-on-surface-variant hover:text-stitch-on-surface cursor-pointer"
-                        >
-                          <Download size={14} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setAlbumToDelete({ id: album.id, title: album.title })}
-                          className="w-7 h-7 rounded-[8px] bg-stitch-surface-container flex items-center justify-center text-stitch-on-surface-variant hover:text-stitch-error cursor-pointer"
-                        >
-                          <Trash2 size={14} />
-                        </button>
+                        {album.sourceDomain !== 'offline' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openExportModal(album)}
+                              className="w-7 h-7 rounded-[8px] bg-stitch-surface-container flex items-center justify-center text-stitch-on-surface-variant hover:text-stitch-on-surface cursor-pointer"
+                            >
+                              <Download size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setAlbumToDelete({ id: album.id, title: album.title })}
+                              className="w-7 h-7 rounded-[8px] bg-stitch-surface-container flex items-center justify-center text-stitch-on-surface-variant hover:text-stitch-error cursor-pointer"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -1665,18 +1671,20 @@ export const GalleryView: React.FC = () => {
 
                       {/* Right Action Buttons (28x28 Desktop exact Stitch; 44x44 WCAG Mobile touch targets) */}
                       <div className="flex items-center gap-1 shrink-0" onClick={e => e.stopPropagation()}>
-                        <button
-                          type="button"
-                          aria-label={isEn ? 'Favorite' : 'Favoritar'}
-                          onClick={() => toggleFavoriteAlbum(album.id)}
-                          className={`${actionBtnSizeCls} rounded-[8px] bg-stitch-surface-container flex items-center justify-center transition-colors cursor-pointer ${
-                            album.isFavorite
-                              ? 'text-stitch-secondary'
-                              : 'text-stitch-on-surface-variant hover:text-stitch-secondary'
-                          }`}
-                        >
-                          <Heart size={actionIconSize} className={album.isFavorite ? 'fill-stitch-secondary' : ''} />
-                        </button>
+                        {album.sourceDomain !== 'offline' && (
+                          <button
+                            type="button"
+                            aria-label={isEn ? 'Favorite' : 'Favoritar'}
+                            onClick={() => toggleFavoriteAlbum(album.id)}
+                            className={`${actionBtnSizeCls} rounded-[8px] bg-stitch-surface-container flex items-center justify-center transition-colors cursor-pointer ${
+                              album.isFavorite
+                                ? 'text-stitch-secondary'
+                                : 'text-stitch-on-surface-variant hover:text-stitch-secondary'
+                            }`}
+                          >
+                            <Heart size={actionIconSize} className={album.isFavorite ? 'fill-stitch-secondary' : ''} />
+                          </button>
+                        )}
                         <button
                           type="button"
                           aria-label={isEn ? 'Preview' : 'Pré-visualizar'}
@@ -1685,26 +1693,30 @@ export const GalleryView: React.FC = () => {
                         >
                           <Eye size={actionIconSize} />
                         </button>
-                        <button
-                          type="button"
-                          aria-label={isEn ? 'Move folder' : 'Mover pasta'}
-                          onClick={() => {
-                            setTargetMoveFolder(album.folder || 'Geral');
-                            setActiveAlbumFolderModal({ type: 'move', albumId: album.id, albumIds: [album.id] });
-                          }}
-                          className={`${actionBtnSizeCls} rounded-[8px] bg-stitch-surface-container flex items-center justify-center text-stitch-on-surface-variant hover:text-stitch-on-surface transition-colors cursor-pointer`}
-                        >
-                          <Folder size={actionIconSize} />
-                        </button>
-                        {isDesktop && (
-                          <button
-                            type="button"
-                            aria-label={isEn ? 'Delete' : 'Excluir'}
-                            onClick={() => setAlbumToDelete({ id: album.id, title: album.title })}
-                            className="w-7 h-7 rounded-[8px] bg-stitch-surface-container flex items-center justify-center text-stitch-on-surface-variant hover:text-stitch-error transition-colors cursor-pointer"
-                          >
-                            <Trash2 size={14} />
-                          </button>
+                        {album.sourceDomain !== 'offline' && (
+                          <>
+                            <button
+                              type="button"
+                              aria-label={isEn ? 'Move folder' : 'Mover pasta'}
+                              onClick={() => {
+                                setTargetMoveFolder(album.folder || 'Geral');
+                                setActiveAlbumFolderModal({ type: 'move', albumId: album.id, albumIds: [album.id] });
+                              }}
+                              className={`${actionBtnSizeCls} rounded-[8px] bg-stitch-surface-container flex items-center justify-center text-stitch-on-surface-variant hover:text-stitch-on-surface transition-colors cursor-pointer`}
+                            >
+                              <Folder size={actionIconSize} />
+                            </button>
+                            {isDesktop && (
+                              <button
+                                type="button"
+                                aria-label={isEn ? 'Delete' : 'Excluir'}
+                                onClick={() => setAlbumToDelete({ id: album.id, title: album.title })}
+                                className="w-7 h-7 rounded-[8px] bg-stitch-surface-container flex items-center justify-center text-stitch-on-surface-variant hover:text-stitch-error transition-colors cursor-pointer"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     </div>

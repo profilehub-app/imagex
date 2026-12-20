@@ -85,6 +85,9 @@ interface CachedAlbumState {
 const albumPhotosMemoryCache = new Map<string, CachedAlbumState>();
 const browseControllers = new Map<string, AbortController>();
 const browseLoadMoreControllers = new Map<string, AbortController>();
+const directoryControllers = new Map<string, AbortController>();
+const forumBoardControllers = new Map<string, AbortController>();
+let enrichmentController: AbortController | undefined;
 const enrichedCatalogUrls = new Set<string>();
 const enrichingCatalogUrls = new Set<string>();
 let threadViewController: AbortController | undefined;
@@ -1148,6 +1151,12 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     browseControllers.clear();
     for (const controller of browseLoadMoreControllers.values()) controller.abort();
     browseLoadMoreControllers.clear();
+    for (const controller of directoryControllers.values()) controller.abort();
+    directoryControllers.clear();
+    for (const controller of forumBoardControllers.values()) controller.abort();
+    forumBoardControllers.clear();
+    enrichmentController?.abort();
+    enrichmentController = undefined;
     threadViewController?.abort();
     threadViewController = undefined;
     profileLoadMoreController?.abort();
@@ -2169,6 +2178,9 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
       return;
     }
     const safetyGen = getTimelineSafetyGeneration();
+    directoryControllers.get(key)?.abort();
+    const controller = new AbortController();
+    directoryControllers.set(key, controller);
     set((s) => ({
       directoriesByKey: {
         ...s.directoriesByKey,
@@ -2185,9 +2197,9 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     }));
     try {
       const res = await fetchTimelineDirectory({
-        source: sid, kind: k, page, pageUrl: append ? existing?.nextPageUrl : null,
+        source: sid, kind: k, page, pageUrl: append ? existing?.nextPageUrl : null, signal: controller.signal,
       });
-      if (!isTimelineSafetyGenerationCurrent(safetyGen)) return;
+      if (controller.signal.aborted || !isTimelineSafetyGenerationCurrent(safetyGen)) return;
       if (res.error) throw new Error(res.error);
       set((s) => {
         const prevItems = append && s.directoriesByKey[key]?.items ? s.directoriesByKey[key].items : [];
@@ -2216,7 +2228,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
         };
       });
     } catch (err: any) {
-      if (!isTimelineSafetyGenerationCurrent(safetyGen)) return;
+      if (controller.signal.aborted || !isTimelineSafetyGenerationCurrent(safetyGen)) return;
       set((s) => ({
         directoriesByKey: {
           ...s.directoriesByKey,
@@ -2231,6 +2243,8 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
           },
         },
       }));
+    } finally {
+      if (directoryControllers.get(key) === controller) directoryControllers.delete(key);
     }
   },
 
@@ -2240,9 +2254,14 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
       .filter((it) => !enrichedCatalogUrls.has(it.url) && !enrichingCatalogUrls.has(it.url))
       .slice(0, 8);
     if (pending.length === 0) return;
+    if (!enrichmentController || enrichmentController.signal.aborted) {
+      enrichmentController = new AbortController();
+    }
+    const signal = enrichmentController.signal;
     for (const it of pending) enrichingCatalogUrls.add(it.url);
     try {
-      const metadata = await enrichCatalogBatch(pending);
+      const metadata = await enrichCatalogBatch(pending, signal);
+      if (signal.aborted) return;
       for (const it of pending) {
         if (metadata && metadata[it.url]) {
           rememberEnrichedUrl(it.url);
@@ -2295,6 +2314,9 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     if (existing && !existing.isLoading && existing.sections.length > 0 && !existing.error) {
       return;
     }
+    forumBoardControllers.get(sid)?.abort();
+    const controller = new AbortController();
+    forumBoardControllers.set(sid, controller);
     set((s) => ({
       forumBoardsBySource: {
         ...s.forumBoardsBySource,
@@ -2302,8 +2324,8 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
       },
     }));
     try {
-      const res = await fetchForumBoards(sid);
-      if (!isTimelineSafetyGenerationCurrent(safetyGen)) return;
+      const res = await fetchForumBoards(sid, controller.signal);
+      if (controller.signal.aborted || !isTimelineSafetyGenerationCurrent(safetyGen)) return;
       set((s) => ({
         forumBoardsBySource: {
           ...s.forumBoardsBySource,
@@ -2311,7 +2333,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
         },
       }));
     } catch (err: any) {
-      if (!isTimelineSafetyGenerationCurrent(safetyGen)) return;
+      if (controller.signal.aborted || !isTimelineSafetyGenerationCurrent(safetyGen)) return;
       set((s) => ({
         forumBoardsBySource: {
           ...s.forumBoardsBySource,
@@ -2322,6 +2344,8 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
           },
         },
       }));
+    } finally {
+      if (forumBoardControllers.get(sid) === controller) forumBoardControllers.delete(sid);
     }
   },
 

@@ -736,7 +736,12 @@ const AlbumMediaCard: React.FC<{
       console.warn('Browser download dispatch error:', eBrowserDl);
     }
 
-    // 2. Also execute host background download for local library disk mirroring
+    // 2. Execute host background download only when running on the local PC host (avoid duplicate downloads on mobile/LAN/Android APK).
+    const isLocalHostClient = !isAndroidEmbeddedApp() && typeof window !== 'undefined' && ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
+    if (!isLocalHostClient) {
+      setDownloadStatus('completed');
+      return;
+    }
     try {
       const res = await backendApi.downloadToDisk(targetUrl || '', fname, true);
       if (res.success) {
@@ -2145,40 +2150,44 @@ export const AlbumDetailView: React.FC = () => {
           <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
             <ContentSafetyBadge entityType="albums" entityId={album.id} safetyMeta={album.contentSafety} />
             <ContentSafetyMenuItem entityType="albums" entityId={album.id} safetyMeta={album.contentSafety} variant="pill" />
-            {/* Botão Favoritar Álbum */}
-            <button
-              type="button"
-              onClick={() => toggleFavoriteAlbum(album.id)}
-              className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-all whitespace-nowrap cursor-pointer shadow-sm ${
-                album.isFavorite
-                  ? 'bg-rose-500/20 border-rose-500/50 text-rose-300 shadow-glow-brand'
-                  : 'bg-surface-elevated hover:bg-surface-hover border-border text-slate-300 hover:text-rose-400'
-              }`}
-              title={album.isFavorite ? (t.removeFavorite || (isEn ? 'Remove from Favorites' : 'Remover dos Favoritos')) : (t.addFavorite || (isEn ? 'Favorite this Album' : 'Favoritar este Álbum'))}
-            >
-              <Heart size={13} className={album.isFavorite ? 'fill-rose-400 text-rose-400' : 'text-slate-400'} />
-              <span>{album.isFavorite ? (isEn ? 'Favorite' : 'Favorito') : (t.addFavorite || (isEn ? 'Favorite Album' : 'Favoritar Álbum'))}</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleSyncMetadata}
-              disabled={isSyncingMetadata}
-              className="px-3 py-1.5 rounded-xl border border-cyan-500/40 bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 text-xs font-semibold flex items-center gap-1.5 transition-all whitespace-nowrap disabled:opacity-50 cursor-pointer shadow-sm"
-              title={isEn ? "Sync real file sizes and metadata" : "Sincronizar tamanhos e metadados reais dos arquivos"}
-            >
-              <Sparkles size={13} className={isSyncingMetadata ? 'animate-spin text-cyan-400' : 'text-cyan-400'} />
-              <span>{isSyncingMetadata ? (isEn ? 'Syncing...' : 'Sincronizando...') : (isEn ? 'Sync Metadata' : 'Sincronizar Metadados')}</span>
-            </button>
+            {album.sourceDomain !== 'offline' && (
+              <>
+                {/* Botão Favoritar Álbum */}
+                <button
+                  type="button"
+                  onClick={() => toggleFavoriteAlbum(album.id)}
+                  className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-all whitespace-nowrap cursor-pointer shadow-sm ${
+                    album.isFavorite
+                      ? 'bg-rose-500/20 border-rose-500/50 text-rose-300 shadow-glow-brand'
+                      : 'bg-surface-elevated hover:bg-surface-hover border-border text-slate-300 hover:text-rose-400'
+                  }`}
+                  title={album.isFavorite ? (t.removeFavorite || (isEn ? 'Remove from Favorites' : 'Remover dos Favoritos')) : (t.addFavorite || (isEn ? 'Favorite this Album' : 'Favoritar este Álbum'))}
+                >
+                  <Heart size={13} className={album.isFavorite ? 'fill-rose-400 text-rose-400' : 'text-slate-400'} />
+                  <span>{album.isFavorite ? (isEn ? 'Favorite' : 'Favorito') : (t.addFavorite || (isEn ? 'Favorite Album' : 'Favoritar Álbum'))}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSyncMetadata}
+                  disabled={isSyncingMetadata}
+                  className="px-3 py-1.5 rounded-xl border border-cyan-500/40 bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 text-xs font-semibold flex items-center gap-1.5 transition-all whitespace-nowrap disabled:opacity-50 cursor-pointer shadow-sm"
+                  title={isEn ? "Sync real file sizes and metadata" : "Sincronizar tamanhos e metadados reais dos arquivos"}
+                >
+                  <Sparkles size={13} className={isSyncingMetadata ? 'animate-spin text-cyan-400' : 'text-cyan-400'} />
+                  <span>{isSyncingMetadata ? (isEn ? 'Syncing...' : 'Sincronizando...') : (isEn ? 'Sync Metadata' : 'Sincronizar Metadados')}</span>
+                </button>
 
-            <button
-              onClick={() => setIsConfirmingDeleteAlbum(true)}
-              className="px-3 py-1.5 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer shadow-sm"
-              title={t.deleteAlbum || (isEn ? 'Delete this Album' : 'Excluir este Álbum')}
-            >
-              <Trash2 size={13} />
-              <span className="hidden sm:inline">{t.deleteAlbum || (isEn ? 'Delete Album' : 'Excluir Álbum')}</span>
-              <span className="sm:hidden">Excluir</span>
-            </button>
+                <button
+                  onClick={() => setIsConfirmingDeleteAlbum(true)}
+                  className="px-3 py-1.5 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer shadow-sm"
+                  title={t.deleteAlbum || (isEn ? 'Delete this Album' : 'Excluir este Álbum')}
+                >
+                  <Trash2 size={13} />
+                  <span className="hidden sm:inline">{t.deleteAlbum || (isEn ? 'Delete Album' : 'Excluir Álbum')}</span>
+                  <span className="sm:hidden">Excluir</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
 

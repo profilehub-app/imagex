@@ -176,6 +176,66 @@ async function writeAtomic(
   }
 }
 
+const PAUSED_OPFS_TASKS_KEY = 'imagex_paused_opfs_video_tasks_v1';
+
+interface PersistedPausedOpfsTask {
+  id: string;
+  video: VideoItem;
+  opfsFileName: string;
+  receivedBytes: number;
+  expectedTotalBytes: number;
+  mimeType: string;
+  etag: string | null;
+  lastModified: string | null;
+  savedAt: number;
+}
+
+function readPersistedPausedOpfsTasks(): Record<string, PersistedPausedOpfsTask> {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(PAUSED_OPFS_TASKS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function persistPausedOpfsTask(task: VideoSaveTask): void {
+  if (typeof localStorage === 'undefined') return;
+  if (task.storageBackend !== 'opfs' || !task.opfsFileName || task.receivedBytes <= 0) return;
+  try {
+    const all = readPersistedPausedOpfsTasks();
+    all[task.video.id] = {
+      id: task.video.id,
+      video: task.video,
+      opfsFileName: task.opfsFileName,
+      receivedBytes: task.receivedBytes,
+      expectedTotalBytes: task.expectedTotalBytes,
+      mimeType: task.mimeType,
+      etag: task.etag ?? null,
+      lastModified: task.lastModified ?? null,
+      savedAt: Date.now(),
+    };
+    localStorage.setItem(PAUSED_OPFS_TASKS_KEY, JSON.stringify(all));
+  } catch {
+    // Ignore storage quota errors for optional resume metadata.
+  }
+}
+
+function clearPersistedPausedOpfsTask(videoId: string): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const all = readPersistedPausedOpfsTasks();
+    if (!(videoId in all)) return;
+    delete all[videoId];
+    localStorage.setItem(PAUSED_OPFS_TASKS_KEY, JSON.stringify(all));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
 export async function sweepOrphanOpfsVideoFiles(): Promise<number> {
   try {
     const dir = (await getOpfsVideosDirHandle()) as (FileSystemDirectoryHandle & {
@@ -191,6 +251,10 @@ export async function sweepOrphanOpfsVideoFiles(): Promise<number> {
       if (t.opfsFileName && (t.running || t.status === 'paused' || t.status === 'running')) {
         keep.add(t.opfsFileName);
       }
+    }
+    const persisted = readPersistedPausedOpfsTasks();
+    for (const p of Object.values(persisted)) {
+      if (p?.opfsFileName) keep.add(p.opfsFileName);
     }
     let removed = 0;
     for await (const name of dir.keys()) {
@@ -744,6 +808,7 @@ function pushVideoTaskActivity(
 }
 
 async function resetPartialVideoState(task: VideoSaveTask): Promise<void> {
+  clearPersistedPausedOpfsTask(task.video.id);
   if (task.opfsFileName) {
     await deleteOpfsFileQuietly(task.opfsFileName);
     task.opfsFileName = undefined;
@@ -1129,6 +1194,7 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
           await resetPartialVideoState(task);
         }
         task.status = 'paused';
+        persistPausedOpfsTask(task);
         pushVideoTaskActivity(task, isEn ? 'Paused' : 'Pausado');
         emitBackgroundNotification({
           type: 'info',
@@ -1232,6 +1298,7 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
     task.expectedTotalBytes = totalBytes;
     task.lastPercent = 100;
     task.status = 'completed';
+    clearPersistedPausedOpfsTask(video.id);
     pushVideoTaskActivity(task, isEn ? 'Saved offline' : 'Salvo offline');
     emitBackgroundNotification({
       type: 'success',
@@ -1250,6 +1317,7 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
   } catch (err) {
     if (shouldPause()) {
       task.status = 'paused';
+      persistPausedOpfsTask(task);
       pushVideoTaskActivity(task, isEn ? 'Paused' : 'Pausado');
       emitBackgroundNotification({
         type: 'info',
@@ -1288,6 +1356,7 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
     } else if (shouldPreservePartial) {
       const msg = isEn ? 'Connection interrupted · tap Resume' : 'Conexão interrompida · toque em Retomar';
       task.status = 'paused';
+      persistPausedOpfsTask(task);
       pushVideoTaskActivity(task, msg, msg);
       emitBackgroundNotification({
         type: 'error',
@@ -1340,6 +1409,8 @@ export function saveVideoOffline(
     });
   }
 
+  const persisted = readPersistedPausedOpfsTasks()[video.id];
+  const hasPersistedOpfs = Boolean(persisted?.opfsFileName && persisted.receivedBytes > 0);
   const epoch = saveEpochs.get(video.id) ?? 0;
   const task: VideoSaveTask = {
     video,
@@ -1349,12 +1420,17 @@ export function saveVideoOffline(
     pausedByUser: false,
     cancelledByUser: false,
     controller: null,
-    storageBackend: null,
+    storageBackend: hasPersistedOpfs ? 'opfs' : null,
+    opfsFileName: hasPersistedOpfs ? persisted.opfsFileName : undefined,
     chunks: [],
-    receivedBytes: 0,
-    expectedTotalBytes: video.fileSizeBytes || 0,
-    mimeType: 'video/mp4',
-    lastPercent: 0,
+    receivedBytes: hasPersistedOpfs ? persisted.receivedBytes : 0,
+    expectedTotalBytes: (hasPersistedOpfs && persisted.expectedTotalBytes > 0) ? persisted.expectedTotalBytes : (video.fileSizeBytes || 0),
+    mimeType: (hasPersistedOpfs && persisted.mimeType) ? persisted.mimeType : 'video/mp4',
+    etag: hasPersistedOpfs ? persisted.etag : null,
+    lastModified: hasPersistedOpfs ? persisted.lastModified : null,
+    lastPercent: hasPersistedOpfs && persisted.expectedTotalBytes > 0
+      ? Math.min(99, Math.round((persisted.receivedBytes * 100) / persisted.expectedTotalBytes))
+      : 0,
     onProgress,
     waiters: [],
   };

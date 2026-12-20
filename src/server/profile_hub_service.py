@@ -1620,6 +1620,39 @@ async def stream_profile(request: ProfileScanRequest):
     )
 
 
+_PROFILE_HTTP_CLIENT: httpx.AsyncClient | None = None
+_PROFILE_HTTP_CLIENT_CLS: Any = None
+
+
+def _get_profile_http_client() -> httpx.AsyncClient:
+    global _PROFILE_HTTP_CLIENT, _PROFILE_HTTP_CLIENT_CLS
+    if (
+        _PROFILE_HTTP_CLIENT is None
+        or _PROFILE_HTTP_CLIENT.is_closed
+        or _PROFILE_HTTP_CLIENT_CLS is not httpx.AsyncClient
+    ):
+        _PROFILE_HTTP_CLIENT = httpx.AsyncClient(
+            limits=httpx.Limits(max_connections=40, max_keepalive_connections=16, keepalive_expiry=30.0),
+            timeout=httpx.Timeout(30.0, connect=10.0, read=25.0, write=15.0, pool=10.0),
+            follow_redirects=True,
+            headers=DEFAULT_HEADERS,
+        )
+        _PROFILE_HTTP_CLIENT_CLS = httpx.AsyncClient
+    return _PROFILE_HTTP_CLIENT
+
+
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
+async def _borrow_profile_client(timeout: float = 25.0, headers: dict[str, str] | None = None):
+    if isinstance(httpx.AsyncClient, type) and headers is None:
+        yield _get_profile_http_client()
+    else:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=headers or DEFAULT_HEADERS) as client:
+            yield client
+
+
 @router.post("/album-photos")
 async def get_album_photos(request: AlbumPhotosRequest):
     """Scrapes all high-resolution photos for a specific album/gallery URL."""
@@ -1633,7 +1666,7 @@ async def get_album_photos(request: AlbumPhotosRequest):
     if host_lower == "imgur.com" or host_lower.endswith(".imgur.com"):
         from .timeline_search_providers import fetch_imgur_album_photos
 
-        async with httpx.AsyncClient(timeout=20, follow_redirects=True, headers=DEFAULT_HEADERS) as client:
+        async with _borrow_profile_client(timeout=20.0) as client:
             imgur_res = await fetch_imgur_album_photos(client, gallery_url)
         if imgur_res:
             imgur_res["page"] = request.page
@@ -1714,7 +1747,7 @@ async def get_album_photos(request: AlbumPhotosRequest):
         batch_start, batch_end = album_batch_bounds(request.page)
         root_url = album_query_page_url(gallery_url, 1)
         try:
-            async with httpx.AsyncClient(timeout=30, follow_redirects=True, headers=DEFAULT_HEADERS) as client:
+            async with _borrow_profile_client(timeout=30.0) as client:
                 first = await _fetch_ph_or_default(client, root_url)
                 first.raise_for_status()
                 if not first.text or "leastFactor" in first.text:
@@ -1774,7 +1807,7 @@ async def get_album_photos(request: AlbumPhotosRequest):
         else:
             target_url = gallery_url
         try:
-            async with httpx.AsyncClient(timeout=25, follow_redirects=True, headers=DEFAULT_HEADERS) as client:
+            async with _borrow_profile_client(timeout=25.0) as client:
                 resp = await _fetch_ph_or_default(client, target_url)
                 resp.raise_for_status()
                 html = resp.text
@@ -1799,7 +1832,7 @@ async def get_album_photos(request: AlbumPhotosRequest):
     source_pages: dict[int, str] = {}
     boundary_known = False
     try:
-        async with httpx.AsyncClient(timeout=25, follow_redirects=True, headers=DEFAULT_HEADERS) as client:
+        async with _borrow_profile_client(timeout=25.0) as client:
             resp = await _fetch_ph_or_default(client, gallery_url)
             resp.raise_for_status()
             html = resp.text
@@ -1952,7 +1985,7 @@ async def get_playlist_videos(request: PlaylistVideosRequest):
         raise HTTPException(status_code=400, detail="A valid HTTP or HTTPS playlist URL is required")
 
     try:
-        async with httpx.AsyncClient(timeout=25, follow_redirects=True, headers=DEFAULT_HEADERS) as client:
+        async with _borrow_profile_client(timeout=25.0) as client:
             resp = await _fetch_ph_or_default(client, playlist_url)
             resp.raise_for_status()
             html = resp.text

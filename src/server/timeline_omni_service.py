@@ -179,6 +179,30 @@ def clear_timeline_omni_caches() -> None:
     clear_search_caches()
 
 
+_X_JSON_CLIENT: httpx.AsyncClient | None = None
+_X_JSON_CLIENT_CLS: Any = None
+
+
+def _get_x_json_client() -> httpx.AsyncClient:
+    global _X_JSON_CLIENT, _X_JSON_CLIENT_CLS
+    if (
+        _X_JSON_CLIENT is None
+        or _X_JSON_CLIENT.is_closed
+        or _X_JSON_CLIENT_CLS is not httpx.AsyncClient
+    ):
+        _X_JSON_CLIENT = httpx.AsyncClient(
+            limits=httpx.Limits(max_connections=32, max_keepalive_connections=16, keepalive_expiry=30.0),
+            timeout=httpx.Timeout(10.0, connect=6.0, read=10.0, write=10.0, pool=8.0),
+            follow_redirects=True,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Accept": "application/json",
+            },
+        )
+        _X_JSON_CLIENT_CLS = httpx.AsyncClient
+    return _X_JSON_CLIENT
+
+
 @router.get("/x-profile-info")
 async def get_x_profile_info(handle: str = Query(..., min_length=1)):
     clean = _clean_x_handle(handle)
@@ -191,12 +215,15 @@ async def get_x_profile_info(handle: str = Query(..., min_length=1)):
         verdict = safety.classify_creator({"handle": clean, "source": source_id, "url": f"{origin}/{clean}"})
         if verdict.is_nsfw:
             raise_safe_mode_blocked(verdict.reason)
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        "Accept": "application/json",
-    }
-    async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=headers) as client:
-        profile = await _fetch_x_user_info(client, clean)
+    if isinstance(httpx.AsyncClient, type):
+        profile = await _fetch_x_user_info(_get_x_json_client(), clean)
+    else:
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Accept": "application/json",
+        }
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=headers) as client:
+            profile = await _fetch_x_user_info(client, clean)
     if safety.is_enabled() and isinstance(profile, dict):
         verdict = safety.classify_creator({**profile, "source": source_id, "url": f"{origin}/{clean}"})
         if verdict.is_nsfw:
@@ -217,8 +244,17 @@ async def batch_enrich_x_items(req: XBatchEnrichRequest):
     tweets_out: dict[str, dict[str, Any]] = {}
     profiles_out: dict[str, dict[str, Any]] = {}
     sem = asyncio.Semaphore(8)
+    from contextlib import asynccontextmanager
 
-    async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=headers) as client:
+    @asynccontextmanager
+    async def _borrow_x_client():
+        if isinstance(httpx.AsyncClient, type):
+            yield _get_x_json_client()
+        else:
+            async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=headers) as temp_client:
+                yield temp_client
+
+    async with _borrow_x_client() as client:
         async def _enrich_tweet(item: XBatchEnrichItem):
             if safety.is_enabled() and item.handle:
                 ch = _clean_x_handle(item.handle)
