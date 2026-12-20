@@ -357,7 +357,6 @@ export const OverlayNotificationsShell: React.FC = () => {
               onClick={() => sendCommand({ type: 'mark-all-read' })}
               disabled={!hasUnreadNotifications}
               className="w-9 h-9 rounded-lg border border-transparent text-slate-300 hover:text-white hover:bg-white/10 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-slate-300"
-              title={t.markAllRead}
               aria-label={t.markAllRead}
             >
               <CheckCheck size={16} />
@@ -368,7 +367,6 @@ export const OverlayNotificationsShell: React.FC = () => {
               disabled={snapshot.notifications.length === 0}
               data-overlay-clear-all="true"
               className="w-9 h-9 rounded-lg border border-transparent text-slate-300 hover:text-rose-300 hover:bg-rose-500/15 hover:border-rose-500/30 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:border-transparent disabled:hover:text-slate-300"
-              title={clearAllLabel}
               aria-label={clearAllLabel}
             >
               <Trash2 size={16} />
@@ -377,8 +375,7 @@ export const OverlayNotificationsShell: React.FC = () => {
               type="button"
               onClick={() => requestClose('close')}
               className="w-9 h-9 rounded-lg border border-transparent text-slate-300 hover:text-white hover:bg-white/10 inline-flex items-center justify-center transition-colors cursor-pointer"
-              title={isEn ? 'Close overlay (Esc)' : 'Fechar overlay (Esc)'}
-              aria-label={isEn ? 'Close overlay' : 'Fechar overlay'}
+              aria-label={isEn ? 'Close overlay (Esc)' : 'Fechar overlay (Esc)'}
             >
               <X size={18} />
             </button>
@@ -572,7 +569,6 @@ export const OverlayNotificationsShell: React.FC = () => {
                   type="button"
                   onClick={() => sendCommand({ type: 'stop-music' })}
                   className="w-10 h-10 rounded-full inline-flex items-center justify-center text-slate-400 hover:text-rose-300 hover:bg-rose-500/15 active:scale-95 transition-all"
-                  title={isEn ? 'Stop music' : 'Parar música'}
                   aria-label={isEn ? 'Stop music' : 'Parar música'}
                 >
                   <X size={16} />
@@ -615,7 +611,6 @@ export const OverlayNotificationsShell: React.FC = () => {
                           data-overlay-dismiss-notification={notif.id}
                           onClick={() => sendCommand({ type: 'dismiss-notification', id: notif.id })}
                           className="w-7 h-7 -mr-1 rounded-lg border border-transparent inline-flex items-center justify-center text-slate-400 hover:text-rose-300 hover:bg-rose-500/15 hover:border-rose-500/30 transition-colors cursor-pointer shrink-0"
-                          title={dismissLabel}
                           aria-label={dismissLabel}
                         >
                           <X size={13} />
