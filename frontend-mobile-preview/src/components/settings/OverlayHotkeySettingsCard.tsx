@@ -236,21 +236,21 @@ export const OverlayHotkeySettingsCard: React.FC = () => {
   const handleTestOverlay = async () => {
     setFeedback(null);
     try {
-      const res = await desktopOverlayApi.toggle();
+      const res = await desktopOverlayApi.preview();
       if (!res.ok) {
         if (res.reason === 'disabled') {
           setFeedback({
             kind: 'conflict',
             text: isEn
-              ? 'Enable the in-game overlay switch first before using it inside a game.'
-              : 'Ative o overlay de jogos primeiro antes de usá-lo dentro de um jogo.',
+              ? 'Enable the in-game overlay switch first before testing it.'
+              : 'Ative o overlay de jogos primeiro antes de testá-lo.',
           });
-        } else if (res.reason === 'no_active_game') {
+        } else {
           setFeedback({
-            kind: 'conflict',
+            kind: 'error',
             text: isEn
-              ? 'No active game detected in the foreground. Open a game (Borderless Windowed or Fullscreen) and press your shortcut inside it.'
-              : 'Nenhum jogo ativo detectado em primeiro plano. Abra um jogo (Janela sem bordas ou Tela cheia) e pressione o atalho dentro dele.',
+              ? 'Could not open the overlay preview. Check overlay diagnostics and try again.'
+              : 'Não foi possível abrir o overlay agora. Verifique o diagnóstico do overlay e tente novamente.',
           });
         }
       }

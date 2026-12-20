@@ -527,6 +527,7 @@ def main():
                         on_top=False,
                         transparent=False,
                         background_color='#0b101d',
+                        min_size=(1, 1),
                         js_api=desktop_api,
                         hidden=True,
                     )
@@ -797,14 +798,17 @@ def main():
                 if visible_interactive:
                     # Keep WS_EX_LAYERED permanently so we control alpha via SetLayeredWindowAttributes
                     # without ever toggling native_form.Opacity (which wipes GWL_EXSTYLE back to 0x10000).
+                    # Never flip WS_EX_TOPMOST (0x8) via SetWindowLongPtrW; SetWindowPos(HWND_TOPMOST,
+                    # SWP_NOOWNERZORDER) owns Z-order transitions cleanly without colliding with the
+                    # thread's owned non-topmost Default IME window.
                     nxt = (
-                        cur | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE
+                        cur | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
                     ) & ~(WS_EX_APPWINDOW | WS_EX_TRANSPARENT)
                 else:
                     # Invisible click-through parked state (LWA_ALPHA=0 + WS_EX_TRANSPARENT).
                     nxt = (
                         cur | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT
-                    ) & ~(WS_EX_APPWINDOW | WS_EX_TOPMOST)
+                    ) & ~(WS_EX_APPWINDOW)
                 ctypes_mod.set_last_error(0)
                 w["set_wl"](ov_hwnd, GWL_EXSTYLE, nxt)
                 return int(w["get_wl"](ov_hwnd, GWL_EXSTYLE))
@@ -848,7 +852,8 @@ def main():
                     buf = ctypes_mod.create_unicode_buffer(64)
                     u32.GetClassNameW(prev, buf, 64)
                     vis = bool(u32.IsWindowVisible(prev))
-                    return f"{int(prev)}:{buf.value}(vis={vis})"
+                    tm = bool(int(w["get_wl"](prev, -20)) & 0x8)
+                    return f"{int(prev)}:{buf.value}(vis={vis},tm={tm})"
                 except Exception as exc:
                     return f"err={exc!r}"
 
@@ -982,6 +987,7 @@ def main():
                 SWP_NOMOVE = 0x0002
                 SWP_NOACTIVATE = 0x0010
                 SWP_FRAMECHANGED = 0x0020
+                SWP_NOOWNERZORDER = 0x0200
                 u32.SetWindowPos(
                     ov_hwnd,
                     HWND_NOTOPMOST,
@@ -989,7 +995,7 @@ def main():
                     0,
                     0,
                     0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOOWNERZORDER,
                 )
                 ctypes_mod.set_last_error(0)
                 swp_ok = bool(
@@ -1000,7 +1006,7 @@ def main():
                         int(park_y),
                         int(park_w),
                         int(park_h),
-                        SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                        SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOOWNERZORDER,
                     )
                 )
                 swp_err = int(ctypes_mod.get_last_error()) if not swp_ok else 0
@@ -1184,7 +1190,7 @@ def main():
                             0,
                             0,
                             0,
-                            0x0001 | 0x0002 | 0x0010 | 0x0020,
+                            0x0001 | 0x0002 | 0x0010 | 0x0020 | 0x0200,
                         )
                         u32.ShowWindow(ov_hwnd, 0)
                 except Exception as exc:
@@ -1285,6 +1291,7 @@ def main():
                     SWP_SHOWWINDOW = 0x0040
                     SWP_NOACTIVATE = 0x0010
                     SWP_FRAMECHANGED = 0x0020
+                    SWP_NOOWNERZORDER = 0x0200
                     ctypes_mod.set_last_error(0)
                     swp_ok = bool(
                         u32.SetWindowPos(
@@ -1294,7 +1301,7 @@ def main():
                             int(mon_top),
                             int(panel_w),
                             int(mon_height),
-                            SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                            SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOOWNERZORDER,
                         )
                     )
                     swp_err = int(ctypes_mod.get_last_error()) if not swp_ok else 0
@@ -1379,7 +1386,7 @@ def main():
                             0,
                             0,
                             0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOOWNERZORDER,
                         )
                     )
                     swp2_err = int(ctypes_mod.get_last_error()) if not swp2_ok else 0
@@ -1393,7 +1400,7 @@ def main():
                             0,
                             0,
                             0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOOWNERZORDER,
                         )
                         live_ex = int(w["get_wl"](ov_hwnd, -20))
                     # Final position sync for WebView2 after all Win32 style/size changes settle.
@@ -1480,13 +1487,18 @@ def main():
                 if hasattr(overlay_win.events, "closing"):
                     overlay_win.events.closing += _on_overlay_closing
 
-            def _show_overlay() -> bool:
+            def _show_overlay(*, require_game: bool = True) -> bool:
                 if overlay_win is None or not gui_ready.is_set():
                     _log_overlay_diag("show_abort", f"overlay_win={overlay_win is not None} gui_ready={gui_ready.is_set()}")
                     return False
-                # Strict defense-in-depth: never open overlay when disabled or outside an active game
-                if not overlay_service.get_config().get("enabled") or not overlay_service.is_game_active():
-                    _log_overlay_diag("show_blocked", "disabled_or_no_active_game")
+                # Strict defense-in-depth: never open overlay when disabled, and enforce active-game check
+                # for all hotkey / toggle triggers (bypassed only by explicit Settings preview button).
+                if not overlay_service.get_config().get("enabled"):
+                    _log_overlay_diag("show_blocked", "disabled")
+                    _force_hide_overlay_win32()
+                    return False
+                if require_game and not overlay_service.is_game_active():
+                    _log_overlay_diag("show_blocked", "no_active_game")
                     _force_hide_overlay_win32()
                     return False
                 # Wait briefly for WebView2 initial load on cold startup so we never show an empty slab
@@ -1555,16 +1567,20 @@ def main():
                         ).start()
 
                         # Auto-hide watcher: dismiss on Esc, click outside overlay (back in game), game exit, or Alt+Tab
-                        def _watch_active_game(watch_seq: int, game_hwnd, overlay_hwnd) -> None:
+                        def _watch_active_game(watch_seq: int, game_hwnd, overlay_hwnd, *, preview_mode: bool = False) -> None:
                             started_at = time.monotonic()
                             last_reassert_ts = 0.0
-                            prev_mouse_down = False
                             exit_reason = "loop_exit"
                             w = _get_overlay_win32()
                             u32 = w["u32"]
                             wintypes = w["wintypes"]
                             ctypes_mod = w["ctypes"]
-                            _log_overlay_diag("watcher_start", f"seq={watch_seq} game_hwnd={game_hwnd} overlay_hwnd={overlay_hwnd}")
+                            # Seed mouse state so a button held down while clicking "Test overlay" doesn't dismiss immediately.
+                            prev_mouse_down = bool((u32.GetAsyncKeyState(0x01) & 0x8000) or (u32.GetAsyncKeyState(0x02) & 0x8000))
+                            _log_overlay_diag(
+                                "watcher_start",
+                                f"seq={watch_seq} game_hwnd={game_hwnd} overlay_hwnd={overlay_hwnd} preview={preview_mode}",
+                            )
                             try:
                                 while True:
                                     with overlay_state["lock"]:
@@ -1577,13 +1593,14 @@ def main():
                                             _log_overlay_diag("watcher_hide", exit_reason)
                                             _hide_overlay(restore_focus=False)
                                             return
-                                        fg_now = u32.GetForegroundWindow()
-                                        if fg_now and fg_now != overlay_hwnd and fg_now != game_hwnd:
-                                            if not overlay_service.is_game_active():
-                                                exit_reason = f"alt_tab_non_game fg={fg_now}"
-                                                _log_overlay_diag("watcher_hide", exit_reason)
-                                                _hide_overlay(restore_focus=False)
-                                                return
+                                        if not preview_mode:
+                                            fg_now = u32.GetForegroundWindow()
+                                            if fg_now and fg_now != overlay_hwnd and fg_now != game_hwnd:
+                                                if not overlay_service.is_game_active():
+                                                    exit_reason = f"alt_tab_non_game fg={fg_now}"
+                                                    _log_overlay_diag("watcher_hide", exit_reason)
+                                                    _hide_overlay(restore_focus=False)
+                                                    return
                                         # Close on Escape even while game retains keyboard focus
                                         if time.monotonic() - started_at >= 0.25 and bool(u32.GetAsyncKeyState(0x1B) & 0x8000):
                                             exit_reason = "escape_key"
@@ -1614,9 +1631,10 @@ def main():
                                                         if not overlay_state["visible"] or overlay_state["seq"] != expected:
                                                             return
                                                     _detach_overlay_parking_owner(target_hwnd)
-                                                    new_ex = _set_overlay_ex_style(target_hwnd, visible_interactive=True)
+                                                    _set_overlay_ex_style(target_hwnd, visible_interactive=True)
                                                     _set_overlay_alpha(target_hwnd, 255)
                                                     HWND_TOPMOST = wintypes.HWND(-1)
+                                                    SWP_NOOWNERZORDER = 0x0200
                                                     SWP_ASYNCWINDOWPOS = 0x4000
                                                     u32.SetWindowPos(
                                                         target_hwnd,
@@ -1625,8 +1643,9 @@ def main():
                                                         0,
                                                         0,
                                                         0,
-                                                        0x0002 | 0x0001 | 0x0010 | 0x0020 | SWP_ASYNCWINDOWPOS,
+                                                        0x0002 | 0x0001 | 0x0010 | 0x0020 | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
                                                     )
+                                                    new_ex = int(w["get_wl"](target_hwnd, -20))
                                                     _log_overlay_diag(
                                                         "watcher_reassert_topmost",
                                                         f"hwnd={target_hwnd} prev_ex=0x{prev_ex:x} new_ex=0x{new_ex:x}",
@@ -1643,6 +1662,7 @@ def main():
                         threading.Thread(
                             target=_watch_active_game,
                             args=(my_seq, prev_hwnd, ov_hwnd),
+                            kwargs={"preview_mode": not require_game},
                             name="ImageXOverlayGameWatch",
                             daemon=True,
                         ).start()
@@ -1719,7 +1739,7 @@ def main():
                     return logical_vis
                 return True
 
-            def _toggle_overlay() -> bool:
+            def _toggle_overlay(*, require_game: bool = True) -> bool:
                 with overlay_state["lock"]:
                     logical_vis = bool(overlay_state["visible"])
                 actually_vis = _is_overlay_actually_visible()
@@ -1728,11 +1748,12 @@ def main():
                     with overlay_state["lock"]:
                         overlay_state["visible"] = False
                         overlay_state["prev_hwnd"] = None
-                    return _show_overlay()
-                return _hide_overlay(restore_focus=False) if actually_vis else _show_overlay()
+                    return _show_overlay(require_game=require_game)
+                return _hide_overlay(restore_focus=False) if actually_vis else _show_overlay(require_game=require_game)
 
             overlay_service.register_controller(
                 toggle_overlay=_toggle_overlay,
+                preview_overlay=lambda: _toggle_overlay(require_game=False),
                 hide_overlay=_hide_overlay,
                 is_overlay_visible=_is_overlay_actually_visible,
                 diag_logger=_log_overlay_diag,

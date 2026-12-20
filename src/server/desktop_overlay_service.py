@@ -681,6 +681,7 @@ class DesktopOverlayService:
         self._config = self._load_config()
 
         self._on_toggle: Callable[[], bool] | None = None
+        self._on_preview: Callable[[], bool] | None = None
         self._on_hide: Callable[[bool], bool] | None = None
         self._is_visible: Callable[[], bool] | None = None
         self._diag_logger: Callable[[str, str], None] | None = None
@@ -776,15 +777,41 @@ class DesktopOverlayService:
         self,
         *,
         toggle_overlay: Callable[[], bool] | None = None,
+        preview_overlay: Callable[[], bool] | None = None,
         hide_overlay: Callable[[bool], bool] | None = None,
         is_overlay_visible: Callable[[], bool] | None = None,
         diag_logger: Callable[[str, str], None] | None = None,
     ) -> None:
         with self._lock:
             self._on_toggle = toggle_overlay
+            self._on_preview = preview_overlay
             self._on_hide = hide_overlay
             self._is_visible = is_overlay_visible
             self._diag_logger = diag_logger
+
+    def preview_overlay_with_status(self) -> dict[str, Any]:
+        """Toggle an interactive overlay preview from Settings regardless of foreground game focus."""
+        with self._lock:
+            enabled = bool(self._config["enabled"])
+            preview_cb = self._on_preview
+            toggle_cb = self._on_toggle
+        if preview_cb is None and toggle_cb is None:
+            self._log_diag("preview_blocked", "controller_unavailable")
+            return {"ok": False, "reason": "controller_unavailable"}
+        if not enabled:
+            self._log_diag("preview_blocked", "disabled")
+            self.hide_overlay(restore_focus=False)
+            return {"ok": False, "reason": "disabled"}
+        if preview_cb is None:
+            return self.toggle_overlay_with_status(require_game=False)
+        try:
+            ok = bool(preview_cb())
+            if not ok:
+                self._log_diag("preview_failed", "callback_returned_false")
+            return {"ok": ok, "reason": None if ok else "toggle_failed"}
+        except Exception as exc:
+            self._log_diag("preview_exception", repr(exc))
+            return {"ok": False, "reason": "toggle_failed"}
 
     def toggle_overlay_with_status(self, *, require_game: bool = True) -> dict[str, Any]:
         with self._lock:

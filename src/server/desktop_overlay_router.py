@@ -66,6 +66,10 @@ def create_desktop_overlay_router(service: DesktopOverlayService | None = None) 
     async def toggle_overlay():
         return _svc().toggle_overlay_with_status(require_game=True)
 
+    @router.post("/preview")
+    async def preview_overlay():
+        return _svc().preview_overlay_with_status()
+
     @router.post("/hide")
     async def hide_overlay(req: DesktopOverlayHideRequest | None = None):
         reason = req.reason if req is not None else "close"

@@ -83,6 +83,11 @@ export const desktopOverlayApi = {
       method: 'POST',
     });
   },
+  preview(): Promise<{ ok: boolean; reason?: string | null }> {
+    return requestOverlayJson<{ ok: boolean; reason?: string | null }>('/api/desktop/overlay/preview', {
+      method: 'POST',
+    });
+  },
   async hide(reason: 'blur' | 'esc' | 'hotkey' | 'close' = 'close'): Promise<{ ok: boolean }> {
     try {
       const pyApi = (window as any).pywebview?.api;

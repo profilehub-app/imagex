@@ -278,12 +278,22 @@ def test_overlay_router_endpoints_and_active_game_guard(tmp_path: Path):
     assert no_game_toggle["reason"] == "no_active_game"
     assert state["toggled"] == 0
 
+    # Explicit Settings preview OUTSIDE a game MUST succeed and toggle overlay open/closed
+    preview_open = client.post("/api/desktop/overlay/preview").json()
+    assert preview_open["ok"] is True
+    assert state["visible"] is True
+    assert state["toggled"] == 1
+    preview_close = client.post("/api/desktop/overlay/preview").json()
+    assert preview_close["ok"] is True
+    assert state["visible"] is False
+    assert state["toggled"] == 2
+
     # Toggle INSIDE a game MUST succeed
     state["in_game"] = True
     in_game_toggle = client.post("/api/desktop/overlay/toggle").json()
     assert in_game_toggle["ok"] is True
     assert state["visible"] is True
-    assert state["toggled"] == 1
+    assert state["toggled"] == 3
 
     # Disabling overlay while visible MUST immediately call hide_overlay(restore_focus=False)
     disable_resp = client.put("/api/desktop/overlay/config", json={"enabled": False})
@@ -291,6 +301,11 @@ def test_overlay_router_endpoints_and_active_game_guard(tmp_path: Path):
     assert disable_resp.json()["enabled"] is False
     assert state["visible"] is False
     assert hide_calls[-1] is False
+
+    # Preview while disabled MUST fail
+    disabled_preview = client.post("/api/desktop/overlay/preview").json()
+    assert disabled_preview["ok"] is False
+    assert disabled_preview["reason"] == "disabled"
 
     # Capture mode
     assert client.post("/api/desktop/overlay/capture", json={"active": True}).json()["active"] is True
@@ -349,8 +364,16 @@ def test_main_overlay_host_invariants():
     overlay_create_block = source[source.index("overlay_win = webview.create_window("):overlay_start]
     assert "easy_drag=False" in overlay_create_block
     assert "draggable=False" in overlay_create_block
+    assert "min_size=(1, 1)" in overlay_create_block
     assert "native_form.Opacity =" not in overlay_code_only
     assert "native_form.ShowInTaskbar =" not in overlay_code_only
+    assert "WS_EX_TOPMOST |" not in overlay_code_only
+    assert "| WS_EX_TOPMOST" not in overlay_code_only
+    assert "| WS_EX_TOPMOST)" not in overlay_code_only
+    assert "SWP_NOOWNERZORDER = 0x0200" in overlay_code_only
+    assert overlay_code_only.count("SWP_NOOWNERZORDER") >= 6
+    assert "preview_overlay=" in source
+    assert "preview_mode" in overlay_block
     assert "SetLayeredWindowAttributes" in overlay_code_only
     assert "def _set_overlay_alpha(" in overlay_block
     assert "def _mask_overlay_early_ui()" in overlay_block
