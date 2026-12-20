@@ -135,8 +135,8 @@ assert.deepEqual(
   [56, 60, 72, 60, 56],
   'Drive Mode must preserve the five touch targets and its prominent Play button',
 );
-assert.match(transport, /largePlayButton \? 'w-16 h-16' : isSpoken \? 'w-11 h-11'/);
-assert.equal(transport.match(/onSkipOffset\((?:-15|30)\)[\s\S]*?className="w-11 h-11/g)?.length, 2);
+assert.match(transport, /largePlayButton \? 'w-16 h-16' : isSpoken \? 'music-transport-btn w-11 h-11'/);
+assert.equal(transport.match(/onSkipOffset\((?:-15|30)\)[\s\S]*?className="music-transport-btn w-11 h-11/g)?.length, 2);
 assert.ok(drive.includes('wakeLock'), 'Drive Mode must support optional Wake Lock');
 
 const contextPanel = read('frontend-mobile-preview/src/components/music/hub/parts/MusicContextPanel.tsx');
@@ -144,7 +144,7 @@ assert.ok(contextPanel.includes('aboutArtistCard') && contextPanel.includes('cre
 assert.ok(!/monthlyListeners|ouvintesMensais/i.test(contextPanel), 'ContextPanel must NEVER fabricate monthly listeners');
 
 const shell = read('frontend-mobile-preview/src/components/music/hub/MusicHubShell.tsx');
-assert.ok(shell.includes('shellWidth >= 1080 && shellWidth < 1260'), 'MusicHubShell must auto-compact Rail in 1080-1259px when ContextPanel opens');
+assert.ok(shell.includes('w >= 1080 && w < 1260') && shell.includes('autoCompactRail = contextOpen && isRailAutoCompactBand'), 'MusicHubShell must auto-compact Rail in 1080-1259px when ContextPanel opens');
 assert.ok(shell.includes('<MusicContextPanel'), 'MusicHubShell must render MusicContextPanel');
 
 const app = read('frontend-mobile-preview/src/App.tsx');

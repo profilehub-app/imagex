@@ -383,7 +383,7 @@ def test_fetch_innertube_charts_strict_audio_verification_preserves_rank_and_ord
         _make_chart_track_row("AtvDirect01", "Direct Hit", "Artist One", vtype="MUSIC_VIDEO_TYPE_ATV", explicit=True),
         # Rank 2: OMV with official ATV counterpart via `next` -> available=True, ref.id == AtvNext0002
         _make_chart_track_row("OmvNext0002", "Next Counterpart Hit", "Artist Two", vtype="MUSIC_VIDEO_TYPE_OMV"),
-        # Rank 3: OMV with no confirmed counterpart (search returns incompatible remix) -> unavailable, rank 3
+        # Rank 3: OMV with no confirmed counterpart (search returns incompatible remix) -> kept playable as music_video, rank 3
         _make_chart_track_row("OmvOnly0003", "Video Only Hit", "Artist Three", vtype="MUSIC_VIDEO_TYPE_OMV"),
         # Rank 4: vtype=None / uncertain version -> unavailable with chart_audio_version_unconfirmed, rank 4
         _make_chart_track_row("Uncertain04", "Uncertain Track", "Artist Four", id_source="playlistItemData", vtype=None),
@@ -429,29 +429,29 @@ def test_fetch_innertube_charts_strict_audio_verification_preserves_rank_and_ord
         low = query.casefold()
         if "video only hit" in low:
             # Incompatible remix/live result must be rejected by strict album_audio_matcher
-            return [
-                Song(
-                    ref=SongRef(provider="youtube_music", id="RemixBad003"),
-                    title="Video Only Hit (DJ Club Remix)",
-                    artists=[Credit(name="Artist Three")],
-                    duration_ms=201_000,
-                    available=True,
-                    can_stream=True,
-                    can_save_offline=True,
-                )
-            ]
+            bad = Song(
+                ref=SongRef(provider="youtube_music", id="RemixBad003"),
+                title="Video Only Hit (DJ Club Remix)",
+                artists=[Credit(name="Artist Three")],
+                duration_ms=201_000,
+                available=True,
+                can_stream=True,
+                can_save_offline=True,
+            )
+            bad._source_audio_type = "MUSIC_VIDEO_TYPE_ATV"
+            return [bad]
         if "strict search hit" in low:
-            return [
-                Song(
-                    ref=SongRef(provider="youtube_music", id="AtvSearch06"),
-                    title="Strict Search Hit",
-                    artists=[Credit(name="Artist Six")],
-                    duration_ms=200_000,
-                    available=True,
-                    can_stream=True,
-                    can_save_offline=True,
-                )
-            ]
+            matched = Song(
+                ref=SongRef(provider="youtube_music", id="AtvSearch06"),
+                title="Strict Search Hit",
+                artists=[Credit(name="Artist Six")],
+                duration_ms=200_000,
+                available=True,
+                can_stream=True,
+                can_save_offline=True,
+            )
+            matched._source_audio_type = "MUSIC_VIDEO_TYPE_ATV"
+            return [matched]
         return []
 
     monkeypatch.setattr(ytmusic_innertube, "_innertube_post", fake_post)
@@ -480,25 +480,28 @@ def test_fetch_innertube_charts_strict_audio_verification_preserves_rank_and_ord
     assert s1.explicit is True
     assert s1.unavailable_reason is None
 
-    # Rank 2: OMV -> ATV via `next` counterpart
+    # Rank 2: OMV -> ATV via `next` counterpart (paired for hybrid Music|Video switching)
     s2 = songs[1]
     assert s2.ref.id == "AtvNext0002"
+    assert s2.media_kind == "audio"
+    assert s2.video_id == "OmvNext0002"
     assert s2.available is True
     assert s2.can_stream is True
     assert s2.can_save_offline is True
     assert s2.can_export is False
 
-    # Rank 3: OMV without confirmed counterpart -> kept in rank 3, non-playable
+    # Rank 3: OMV without confirmed ATV counterpart (remix rejected) -> playable in Charts as music_video
     s3 = songs[2]
     assert s3.chart_rank == 3
-    assert s3.ref.id.startswith("unavail_chart_")
-    assert s3.ref.id != "OmvOnly0003"
-    assert s3.available is False
-    assert s3.can_stream is False
-    assert s3.can_save_offline is False
+    assert s3.ref.id == "OmvOnly0003"
+    assert s3.ref.id != "RemixBad003"
+    assert s3.media_kind == "music_video"
+    assert s3.video_id == "OmvOnly0003"
+    assert s3.available is True
+    assert s3.can_stream is True
+    assert s3.can_save_offline is True
     assert s3.can_export is False
-    assert s3.duration_ms is None
-    assert s3.unavailable_reason == "album_audio_unavailable_only_music_video"
+    assert s3.unavailable_reason is None
 
     # Rank 4: vtype=None / uncertain -> kept in rank 4, non-playable
     s4 = songs[3]
@@ -512,10 +515,12 @@ def test_fetch_innertube_charts_strict_audio_verification_preserves_rank_and_ord
     assert s4.duration_ms is None
     assert s4.unavailable_reason == "chart_audio_version_unconfirmed"
 
-    # Rank 6: OMV -> ATV via strict search fallback
+    # Rank 6: OMV -> ATV via strict search fallback (paired with original video_id)
     s6 = songs[4]
     assert s6.chart_rank == 6
     assert s6.ref.id == "AtvSearch06"
+    assert s6.media_kind == "audio"
+    assert s6.video_id == "OmvSearch06"
     assert s6.available is True
     assert s6.can_stream is True
     assert s6.can_save_offline is True
@@ -651,8 +656,11 @@ def test_fetch_innertube_charts_market_order_rank_and_locale_parity(
     assert [s.chart_rank for s in items_en if isinstance(s, Song)] == [1, 3, 6]
     assert items_pt[0].ref.id == "Track000001"
     assert items_pt[1].ref.id == "Track000003"
-    assert items_pt[2].ref.id.startswith("unavail_chart_")
-    assert isinstance(items_pt[2], Song) and items_pt[2].available is False
+    assert items_pt[2].ref.id == "Track000006"
+    assert isinstance(items_pt[2], Song)
+    assert items_pt[2].media_kind == "music_video"
+    assert items_pt[2].video_id == "Track000006"
+    assert items_pt[2].available is True
 
     assert meta_pt == ChartMeta(
         source_id="youtube_music_charts",

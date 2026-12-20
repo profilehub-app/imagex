@@ -28,7 +28,7 @@ assert.ok(plDialog.includes('canConfirmDelete'));
 // 4. TrackSwipeRow preserves touch-action: pan-y & < 24px iOS edge swipe-back guard
 const swipeRow = read('components/music/hub/parts/MusicTrackSwipeRow.tsx');
 assert.ok(swipeRow.includes("touchAction: 'pan-y'"));
-assert.ok(swipeRow.includes('t.clientX < 24'));
+assert.ok(swipeRow.includes('isEdgeBackZone(t.clientX)'));
 
 // 5. OfflineQueueDrawer supports navigator.wakeLock for batches > 5
 const drawer = read('components/music/MusicOfflineQueueDrawer.tsx');

@@ -85,7 +85,7 @@ for (const sym of [
 
 // 6. Lyrics view, Immersive Stage, .m4b imports & Search snippet contracts
 const lyricsViewSrc = readRepo('frontend-mobile-preview/src/components/music/player/MusicLyricsView.tsx');
-assert(lyricsViewSrc.includes('h-[100dvh]'), 'Immersive stage must use 100dvh');
+assert(lyricsViewSrc.includes('fixed inset-0 z-50'), 'Immersive stage must cover full viewport via fixed inset-0');
 assert(lyricsViewSrc.includes('getMusicAnalyserNode'), 'Immersive stage must wire optional AnalyserNode spectrum');
 assert(lyricsViewSrc.includes('resyncPill'), 'Lyrics view must show Sincronizar pill on manual scroll');
 

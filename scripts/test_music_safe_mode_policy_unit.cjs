@@ -132,11 +132,11 @@ test('3. MediaSession preserves MUSIC_MEDIA_SESSION_OWNER_ID and overwrites NSFW
   assert.ok(mediaSessionSrc.includes('applyOwnerState(ms, reg, remainingTop);'));
 });
 
-test('4. OfflineLocalShell decouples canReadMusic from NSFW authorized flag while preserving OfflinePhotoView guard', () => {
+test('4. OfflineLocalShell enforces authorized + canReadOfflineMusic for offline Music Hub while preserving OfflinePhotoView guard', () => {
   const offlineShellSrc = readSrc('components/layout/OfflineLocalShell.tsx');
 
   assert.ok(offlineShellSrc.includes("const canRead = state === 'offline' && authorized;"));
-  assert.ok(offlineShellSrc.includes("const canReadMusic = state === 'offline' && canReadOfflineMusic();"));
+  assert.ok(offlineShellSrc.includes("const canReadMusic = state === 'offline' && authorized && canReadOfflineMusic();"));
   assert.ok(offlineShellSrc.includes("canRead && route === 'gallery' && <OfflinePhotoView"));
 });
 

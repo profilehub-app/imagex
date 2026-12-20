@@ -26,6 +26,7 @@ test('renewal is shared by warmup and playback, and revoked after the last consu
   global.fetch = (_url, options) => new Promise(resolve => calls.push({ resolve, signal: options.signal }));
   try {
     const api = load('musicCatalogApi', {
+      './apiBase': { resolveApiUrl: (p) => p },
       './musicApi': { rememberMusicAccess() {} },
       './musicCatalogCache': { isMusicCatalogCacheSafeModeLocked: () => false },
     });
@@ -127,6 +128,7 @@ test('display reopens a complete collection without I/O, and respects refresh, m
   global.window = {};
   try {
     const api = load('musicCatalogApi', {
+      './apiBase': { resolveApiUrl: (p) => p },
       './musicApi': {},
       './musicCatalogCache': { isMusicCatalogCacheSafeModeLocked: () => false, setMusicCatalogCacheSafeModeLocked() {} },
     });
@@ -164,6 +166,7 @@ test('leaving during audio checks reuses only complete lists and resumes pending
   global.window = {};
   try {
     const api = load('musicCatalogApi', {
+      './apiBase': { resolveApiUrl: (p) => p },
       './musicApi': {},
       './musicCatalogCache': { isMusicCatalogCacheSafeModeLocked: () => false },
     });

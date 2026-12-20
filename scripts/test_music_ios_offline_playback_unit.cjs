@@ -51,38 +51,54 @@ test('mobile play control renders only the spinner while loading and restores th
   }
 });
 
-test('lease replacement re-arms a buffering deck and respects pause or a superseding source', async () => {
+test('lease replacement re-arms a buffering deck via bounded reconnect and respects pause, generation, offline, locked and remote', async () => {
   const ts = require('../frontend-mobile-preview/node_modules/typescript');
   const src = readSrc('components/music/player/MusicAudioEngine.tsx');
-  const code = ts.transpileModule(src.slice(src.indexOf('const handleDeckError = async'), src.indexOf('const renderDeck =')),
-    { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
-  for (const mode of ['buffering', 'pause', 'replaced', 'offline', 'locked', 'remote']) {
-    let url = '/expired', offline = false, locked = false;
+  const start = src.indexOf('executeRemoteReconnectRef.current = async');
+  const end = src.indexOf('  const preloadNextOnStandby =', start);
+  const code = ts.transpileModule(src.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
+  for (const mode of ['buffering', 'pause', 'replaced_gen', 'offline', 'locked', 'remote']) {
+    let offline = false, locked = false;
     const state = { generation: 7, playbackSource: 'remote_stream', status: 'buffering',
       currentEntry: { ref: { provider: 'youtube_music' }, catalogOccurrence: {} } };
-    const el = { getAttribute: () => url, currentTime: 31 };
+    const el = { ended: false, currentTime: 31, load() { calls.push('load'); } };
     const calls = [];
+    const executeRemoteReconnectRef = { current: null };
+    const pendingRecoverySeekRef = { current: null };
+    const isReconnectingReloadRef = { current: false };
     const env = {
-      activeDeckRef: { current: 'A' }, safeModeEnabled: false, getDeckEl: () => el, matchesOccurrence: () => true,
-      useMusicPlayerStore: { getState: () => state }, isDeckEventForActiveGeneration: () => true,
+      executeRemoteReconnectRef,
+      activeDeckRef: { current: 'A' }, getDeckEl: () => el, matchesOccurrence: () => true,
+      useMusicPlayerStore: { getState: () => state },
       localOnlyRef: { current: false }, useMusicPreferencesStore: { getState: () => ({ offlineModeManual: offline }) },
       useContentSafetyStore: { getState: () => ({}) }, selectIsMusicLockedForAudio: () => locked,
-      isHandingOffRef: {}, refreshedForGenRef: {}, playInFlightGenRef: {}, deckMediaRef: { current: {} },
+      getEffectiveTrackDurationSec: () => 200, isNearTrackEnd: () => false, completeTrackAtEof() {},
+      silentRefreshRemoteStream: async () => null, readyRemoteSource: () => null,
       verifiedStreamUrl: async () => {
         if (mode === 'pause') state.status = 'paused';
-        if (mode === 'replaced') url = '/other';
+        if (mode === 'replaced_gen') state.generation = 8;
         if (mode === 'remote') state.connectMode = 'remote_controlling';
         offline = mode === 'offline';
         locked = mode === 'locked';
         return '/renewed';
       },
-      clearWaitTimers() {}, setDeckSrc: (_, value) => calls.push(value.split('?')[0]),
-      bindDeckMedia() {}, requestSeek: value => calls.push(value), setStatus: value => calls.push(value),
+      appendCacheBustParam: (u) => `${u}?cb=1`, clearWaitTimers() {}, releaseActiveCacheUrl() {},
+      pendingRecoverySeekRef, isReconnectingReloadRef,
+      deckMediaRef: { current: {} }, playInFlightGenRef: { current: null },
+      setStatus: (value) => calls.push(value), setDeckSrc: (_, value) => calls.push(value.split('?')[0]),
+      bindDeckMedia() {}, claimAudioFocusForMusic() {}, ensureIosPlaybackAudioSession() {},
+      ensureAudioGraphIfNeeded: () => null, applyVolumeAndMaster() {},
+      startDeckPlayback() { calls.push('start'); }, armStallWatchdog() { calls.push('watchdog'); },
+      STALL_WATCHDOG_MS: 10000,
     };
-    const recover = new Function(...Object.keys(env), code + '\nreturn handleDeckError;')(...Object.values(env));
-    await recover('A');
-    assert.deepEqual(calls, mode === 'buffering' ? ['/renewed', 31, 'resolving'] :
-      mode === 'pause' ? ['/renewed', 31] : [], mode);
+    new Function(...Object.keys(env), code)(...Object.values(env));
+    await executeRemoteReconnectRef.current({ generation: 7, attempt: 1, reason: 'error' });
+    if (mode === 'buffering') {
+      assert.deepEqual(pendingRecoverySeekRef.current, { generation: 7, timeSec: 31 });
+      assert.deepEqual(calls, ['resolving', '/renewed', 'load', 'start', 'watchdog'], mode);
+    } else {
+      assert.deepEqual(calls, [], mode);
+    }
   }
 });
 
@@ -104,13 +120,16 @@ test('WebKit tap starts the bound element before yielding and respects offline, 
   const el = { getAttribute: () => url, play() { plays++; return new Promise(resolve => { complete = resolve; }); } };
   const env = {
     matchesOccurrence: identity.matchesOccurrence,
-    useEffect: fn => fn(), isIosWebKit: () => true, navigator: { userActivation: { isActive: true } },
+    useEffect: fn => fn(), useRef: (v) => ({ current: v }), isIosWebKit: () => true, navigator: { userActivation: { isActive: true } },
     useMusicPlayerStore: { subscribe(fn) { listener = fn; }, getState: () => state },
-    useMusicStore: { getState: () => ({ recordings: {}, offlineIndex: {} }) },
+    useMusicStore: { getState: () => ({ recordings: {}, offlineIndex: {}, podcastEpisodes: {} }) },
     useMusicPreferencesStore: { getState: () => ({ offlineModeManual: offline }) },
     useContentSafetyStore: { getState: noop }, selectIsMusicLockedForAudio: () => locked,
     getActiveEl: () => el, readyStreamUrl: () => '/verified', isDeckEventForActiveGeneration: () => false,
-    playInFlightGenRef: { current: null }, activeDeckRef: { current: 'A' }, localOnlyRef: { current: false },
+    playInFlightGenRef: { current: null }, isReconnectingReloadRef: { current: false },
+    activeDeckRef: { current: 'A' }, localOnlyRef: { current: false },
+    activeCacheUrlRef: { current: null }, getPlaybackCacheKey: () => null, musicPlaybackCache: { acquireUrl: () => null, releaseUrl: noop },
+    ensureIosPlaybackAudioSession: noop,
     setDeckSrc: (_, next) => { url = next; }, bindDeckMedia: noop, claimAudioFocusForMusic: noop,
     ensureAudioGraphIfNeeded: noop, applyVolumeAndMaster: noop, setStatus: value => statuses.push(value),
     volume: 1, muted: false, eqEnabled: false, eqBands: [], monoAudio: false, balance: 0,
@@ -154,7 +173,7 @@ test('native play retries a transient interruption once, respecting pause, sourc
       throw new DOMException('play', mode.startsWith('Not') ? mode : 'AbortError');
     }};
     const env = { useMusicPlayerStore: { getState: () => state }, playInFlightGenRef: { current: null },
-      getActiveEl: () => el, setStatus: value => statuses.push(value) };
+      isReconnectingReloadRef: { current: false }, getActiveEl: () => el, setStatus: value => statuses.push(value) };
     const start = new Function(...Object.keys(env), code + '\nreturn startDeckPlayback;')(...Object.values(env));
     start(el, state.generation);
     await new Promise(resolve => setImmediate(resolve));
@@ -167,7 +186,9 @@ test('a queued pause from the previous source cannot pause the current playing t
   const src = readSrc('components/music/player/MusicAudioEngine.tsx');
   const body = src.split('onPause={(e) => {')[1].split('onWaiting={() => {')[0].trim().slice(0, -2);
   const statuses = [];
-  const env = { deckId: 'A', activeDeckRef: { current: 'A' }, crossfadingEntryIdRef: {}, isHandingOffRef: {},
+  const env = { deckId: 'A', activeDeckRef: { current: 'A' }, lockscreenTimerRef: { current: null },
+    crossfadingEntryIdRef: {}, isHandingOffRef: {}, isReconnectingReloadRef: { current: false },
+    earlyEndedGenRef: { current: -1 }, playInFlightGenRef: { current: null }, reconnectControllerRef: { current: null }, isIosWebKit: () => false,
     useMusicPlayerStore: { getState: () => ({ status: 'playing', generation: 1 }) },
     isDeckEventForActiveGeneration: () => true, clearWaitTimers() {}, flushPendingListeningEvents() {},
     persistSessionSnapshot() {}, setStatus: status => statuses.push(status) };
@@ -306,7 +327,7 @@ test('2. App.tsx mounts MusicAudioEngine once in a stable root slot and OfflineL
   assert.ok(appSrc.includes('canReadOfflineMusic'), 'App.tsx must read canReadOfflineMusic()');
   assert.ok(appSrc.includes('musicAccessChanged'), 'App.tsx must subscribe to imagex:music-access-changed');
   assert.ok(
-    appSrc.includes("bootSurface === 'offline' && offlineMusicAllowed"),
+    appSrc.includes("bootSurface === 'offline' && offlineAuthorized && offlineMusicAllowed"),
     'App.tsx must preserve Safe Mode cold-boot gate on canMountAudioEngine',
   );
   assert.ok(
@@ -382,8 +403,8 @@ test('4. onPause guards ended/handoff and handles playing + buffering transition
   const pauseBlock = engineSrc.slice(pauseStart, pauseEnd);
 
   assert.ok(
-    pauseBlock.includes('if (e.currentTarget.ended || isHandingOffRef.current) return;'),
-    'onPause must ignore ended and handoff transitions',
+    pauseBlock.includes('if (e.currentTarget.ended || isHandingOffRef.current || isReconnectingReloadRef.current) return;'),
+    'onPause must ignore ended, handoff and reconnect-reload transitions',
   );
   assert.ok(
     pauseBlock.includes("if (curStatus === 'playing' || curStatus === 'buffering')"),
@@ -394,8 +415,8 @@ test('4. onPause guards ended/handoff and handles playing + buffering transition
 
 test('5. onEnded performs strict synchronous offline blob: handoff with ref resets and expectedGen', () => {
   const engineSrc = readSrc('components/music/player/MusicAudioEngine.tsx');
-  const endedStart = engineSrc.indexOf('onEnded={() => {');
-  const endedEnd = engineSrc.indexOf('onError={() =>', endedStart);
+  const endedStart = engineSrc.indexOf('const handleDeckEnded = (deckId: DeckId) => {');
+  const endedEnd = engineSrc.indexOf('const renderDeck =', endedStart);
   assert.ok(endedStart > 0 && endedEnd > endedStart);
   const endedBlock = engineSrc.slice(endedStart, endedEnd);
 
@@ -451,8 +472,17 @@ test('6. handleDeckError enforces spurious-src guard, offline remote block, 1-re
     'pendingRecoverySeekRef must be scoped by generation',
   );
   assert.ok(
-    errBlock.includes('!isOfflineContext &&') && errBlock.includes('silentRefreshRemoteStream'),
-    'silentRefreshRemoteStream must be blocked in offline/offline_blob contexts',
+    errBlock.includes('!isOfflineContext && !activeCacheUrlRef.current') && errBlock.includes('rc.scheduleRetry(snapGen, \'error\')'),
+    'handleDeckError must guard remote reconnect behind !isOfflineContext and !activeCacheUrlRef.current',
+  );
+  const reconnectStart = engineSrc.indexOf('executeRemoteReconnectRef.current = async');
+  const reconnectEnd = engineSrc.indexOf('const preloadNextOnStandby =', reconnectStart);
+  const reconnectBlock = engineSrc.slice(reconnectStart, reconnectEnd);
+  assert.ok(
+    reconnectBlock.includes("ps.playbackSource === 'offline_blob'") &&
+      reconnectBlock.includes('localOnlyRef.current') &&
+      reconnectBlock.includes('silentRefreshRemoteStream'),
+    'executeRemoteReconnectRef must block silentRefreshRemoteStream in offline/offline_blob contexts',
   );
 });
 
@@ -464,7 +494,7 @@ test('7. Windows minimized resilience: no rAF in standby preload/crossfade, inte
   assert.ok(engineSrc.includes('window.setInterval(step, CROSSFADE_TICK_MS)'), 'Crossfade must use setInterval');
   assert.ok(engineSrc.includes('window.clearInterval(crossfadeTimerRef.current)'), 'cancelCrossfade must use clearInterval');
 
-  const endedStart = engineSrc.indexOf('onEnded={() => {');
+  const endedStart = engineSrc.indexOf('const handleDeckEnded = (deckId: DeckId) => {');
   const endedEnd = engineSrc.indexOf('clearWaitTimers();', endedStart);
   const crossfadeEndedGuard = engineSrc.slice(endedStart, endedEnd);
   const idxCancel = crossfadeEndedGuard.indexOf('cancelCrossfade();');

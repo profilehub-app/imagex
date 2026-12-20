@@ -43,7 +43,10 @@ test('HTTP LAN without SubtleCrypto produces the same persistent occurrence IDs 
 
 test('catalog persistence rejects overflow including manual items without truncation', async () => {
   const completion = loadTsModule('frontend-mobile-preview/src/services/musicPlaylistCompletion.ts', {});
-  const api = loadTsModule('frontend-mobile-preview/src/services/musicApi.ts', { './musicPlaylistCompletion': completion });
+  const api = loadTsModule('frontend-mobile-preview/src/services/musicApi.ts', {
+    './apiBase': { isAndroidEmbeddedApp: () => false, resolveApiUrl: (p) => p },
+    './musicPlaylistCompletion': completion,
+  });
   const id = 'catalog-playlist:provider:test';
   const tracks = Array.from({ length: 2001 }, (_, i) => ({ recording: { recording_id: String(i) } }));
   const remote = { playlist_id: id, tracks };
@@ -590,6 +593,12 @@ test('4. Batch offline removal supports restricted batch-only and explicit remov
       './musicCoverBlobCache': { cacheRemoteCoverBlob: async () => {} },
       './musicOfflineDb': { getCoverBlob: async () => null },
       './musicSafetySession': { registerMusicSafetyCleanup: () => () => {} },
+      './backgroundActivityStore': {
+        emitBackgroundNotification: () => {},
+        getActivityLanguage: () => 'pt-BR',
+        removeBackgroundActivity: () => {},
+        upsertBackgroundActivity: () => {},
+      },
     });
 
     const songs = [
@@ -737,6 +746,7 @@ test('progressive player queue preserves removals and waits for more context bef
     '../services/musicOfflineDb': { clearLastPlayerSession: async () => {}, getLastPlayerSession: async () => null, saveLastPlayerSession: async () => {} },
     './useMusicPreferencesStore': { useMusicPreferencesStore: { getState: () => ({ openContextOnPlay: false, autoplayEnabled: true, isPrivateSessionActive: () => false }) } },
     '../services/musicPlaybackIdentity': { patchQueueEntryForOfflineReplacement: entry => entry },
+    '../services/musicPlaybackResilience': { MAX_RECONNECT_ATTEMPTS: 4 },
   });
   const entry = id => ({ entry_id: id, kind: 'song', recording_id: id, title: id });
   player.getState().playEntries([entry('a'), entry('b'), entry('c')]);
@@ -840,6 +850,7 @@ test('playlist reader extends the live player queue after screen closes and stop
     '../services/musicOfflineDb': { clearLastPlayerSession: async () => {}, getLastPlayerSession: async () => null, saveLastPlayerSession: async () => {} },
     './useMusicPreferencesStore': { useMusicPreferencesStore: { getState: () => ({ openContextOnPlay: false, autoplayEnabled: false, isPrivateSessionActive: () => false }) } },
     '../services/musicPlaybackIdentity': { patchQueueEntryForOfflineReplacement: entry => entry },
+    '../services/musicPlaybackResilience': { MAX_RECONNECT_ATTEMPTS: 4 },
   });
   const song = id => ({ entry_id: id, kind: 'song', recording_id: id, title: id });
   const item = (id, position) => ({ entry_id: id, position, song: song(id) });
@@ -923,6 +934,7 @@ test('album refresh sends a fresh request but keeps the canonical cache key', as
   };
   try {
     const api = loadTsModule('frontend-mobile-preview/src/services/musicCatalogApi.ts', {
+      './apiBase': { resolveApiUrl: (p) => p },
       './musicApi': { rememberMusicAccess: () => {}, detectSupportedAudioCodecs: () => [] },
       './musicCatalogCache': {
         clearMusicCatalogCache: async () => {}, deleteCatalogSnapshotsByPrefix: async () => {},
@@ -956,6 +968,7 @@ test('catalog never resumes a cached collection cursor or returns an old cursor 
   };
   try {
     const api = loadTsModule('frontend-mobile-preview/src/services/musicCatalogApi.ts', {
+      './apiBase': { resolveApiUrl: (p) => p },
       './musicApi': { rememberMusicAccess: () => {}, detectSupportedAudioCodecs: () => [] },
       './musicCatalogCache': {
         clearMusicCatalogCache: async () => {}, deleteCatalogSnapshotsByPrefix: async () => {},
@@ -998,6 +1011,7 @@ test('refresh with an incomplete collection evicts an older complete RAM snapsho
   };
   try {
     const api = loadTsModule('frontend-mobile-preview/src/services/musicCatalogApi.ts', {
+      './apiBase': { resolveApiUrl: (p) => p },
       './musicApi': { rememberMusicAccess: () => {}, detectSupportedAudioCodecs: () => [] },
       './musicCatalogCache': {
         clearMusicCatalogCache: async () => {}, deleteCatalogSnapshotsByPrefix: async () => {},
@@ -1025,6 +1039,12 @@ test('album pagination publishes pages and rejects a conflicting position', asyn
     '../store/useMusicStore': {}, '../store/useContentSafetyStore': {}, './musicActions': {},
     './musicApi': {}, './musicCoverBlobCache': {}, './musicOfflineDb': {},
     './musicSafetySession': { registerMusicSafetyCleanup: () => () => {} },
+    './backgroundActivityStore': {
+      emitBackgroundNotification: () => {},
+      getActivityLanguage: () => 'pt-BR',
+      removeBackgroundActivity: () => {},
+      upsertBackgroundActivity: () => {},
+    },
     './musicCatalogApi': { getCatalogAlbum: async (_provider, _id, options) => {
       calls.push(options);
       return { data: detail([row(1, conflict ? 'wrong' : 'one'), row(2, 'two')], null), partial: false, issues: [] };
@@ -1052,7 +1072,7 @@ test('album pagination publishes pages and rejects a conflicting position', asyn
   await assert.rejects(module.completeAlbum(detail([row(1, 'one')], 'next')), /album_manifest_changed/);
 });
 
-test('5. Vertical mouse-wheel scrolls the page on ALL Music Hub carousels and Home aligns Trending to chartsMarket', () => {
+test('5. Vertical mouse-wheel scrolls the page on ALL Music Hub carousels and Home aligns Trending to resolvedMarket', () => {
   const shelfSrc = fs.readFileSync(path.join(ROOT, 'frontend-mobile-preview/src/components/music/hub/parts/MusicShelf.tsx'), 'utf8');
   assert.ok(shelfSrc.includes('preserveVerticalWheel = true'), 'MusicShelf must default preserveVerticalWheel to true');
   assert.ok(shelfSrc.includes('MusicShelfArrows'), 'MusicShelf must keep desktop arrow buttons');
@@ -1064,8 +1084,9 @@ test('5. Vertical mouse-wheel scrolls the page on ALL Music Hub carousels and Ho
   assert.ok(recSrc.includes('data-preserve-vertical-wheel="true"'), 'MusicRecommendationShelf must preserve vertical wheel');
 
   const homeSrc = fs.readFileSync(path.join(ROOT, 'frontend-mobile-preview/src/components/music/hub/screens/MusicHome.tsx'), 'utf8');
-  assert.ok(homeSrc.includes("const chartsMarket = useMusicPreferencesStore((s) => s.chartsMarket || 'BR')"), 'MusicHome must read chartsMarket');
-  assert.ok(homeSrc.includes('market: chartsMarket'), 'MusicHome must pass chartsMarket to getCatalogHome');
+  assert.ok(homeSrc.includes('const regionProfile = useMusicRegionProfile(language, dt.trending.markets);'), 'MusicHome must derive market via useMusicRegionProfile');
+  assert.ok(homeSrc.includes('const resolvedMarket = regionProfile.market;'), 'MusicHome must read resolvedMarket from regionProfile');
+  assert.ok(homeSrc.includes('market: resolvedMarket'), 'MusicHome must pass resolvedMarket to getCatalogHome');
   assert.ok(homeSrc.includes('showRank={isTrendingShelf}'), 'MusicHome must show rank badges on Trending shelves');
   assert.ok(!homeSrc.includes("preserveVerticalWheel={shelf.id === 'local_continue_listening'}"), 'MusicHome must not restrict vertical wheel to one shelf');
 

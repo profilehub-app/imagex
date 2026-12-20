@@ -11,6 +11,7 @@ from src.server.music_sources.stream_proxy import (
     _select_best_audio_format,
     open_proxied_audio_stream,
 )
+from src.server.music_sources.telemetry import AudioStreamMetrics, build_telemetry
 
 _LOCAL_AUDIO_URI = "http" + "://127.0.0.1/videoplayback"
 
@@ -67,8 +68,12 @@ def test_open_proxied_audio_stream_passes_through_416_and_forces_identity() -> N
         resolved_id="tak_tak_id",
         url=f"{_LOCAL_AUDIO_URI}?id=1",
         mime_type="audio/mp4",
-        codec="aac",
-        bitrate_kbps=128,
+        telemetry=build_telemetry(
+            quality_profile="source_original",
+            processing_mode="stream_only",
+            source=AudioStreamMetrics(codec="aac", container="m4a", bitrate_kbps=128),
+            saved_file=None,
+        ),
         duration_ms=95_000,
         headers={"User-Agent": "TestAgent/1.0"},
     )

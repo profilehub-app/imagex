@@ -36,11 +36,11 @@ for (const s of screens) {
 assert.ok(navSrc.includes("params.set('p', route.provider)"), 'Must serialize provider as query param p');
 assert.ok(navSrc.includes('export function sanitizeColdMusicRoute'), 'Missing cold route sanitizer');
 
-// 2. Keep standalone launch and zoom with system-managed iOS status chrome
+// 2. Keep standalone launch, zoom, and translucent iOS status bar (commit 021bdd41)
 assert.ok(htmlSrc.includes('viewport-fit=cover'), 'index.html must use viewport-fit=cover');
 assert.ok(!htmlSrc.includes('user-scalable=no'), 'index.html must allow WCAG 200% zoom');
 assert.ok(htmlSrc.includes('name="apple-mobile-web-app-capable" content="yes"'), 'index.html must support standalone iOS launch');
-assert.ok(!htmlSrc.includes('apple-mobile-web-app-status-bar-style'), 'index.html must let iOS manage status bar appearance');
+assert.ok(htmlSrc.includes('name="apple-mobile-web-app-status-bar-style" content="black-translucent"'), 'index.html must use black-translucent status bar for standalone iOS');
 
 // 3. Sidebar moved music-lab into t.profileHub without LAB badge
 const profileHubIdx = sidebarSrc.indexOf('title: t.profileHub');
@@ -49,7 +49,7 @@ const musicLabIdx = sidebarSrc.indexOf("id: 'music-lab'");
 assert.ok(musicLabIdx > profileHubIdx && musicLabIdx < libraryIdx, 'music-lab must live inside Profile Hub section');
 assert.ok(!sidebarSrc.includes("badge: 'LAB'"), 'music-lab must not show LAB badge');
 assert.ok(sidebarSrc.includes('h-[100dvh]'), 'Desktop sidebar must use h-[100dvh]');
-assert.ok(sidebarSrc.includes('pt-[env(safe-area-inset-top)]'), 'Mobile sidebar drawer must apply safe-area padding');
+assert.ok(sidebarSrc.includes('pt-[var(--safe-top-compact,env(safe-area-inset-top,0px))]'), 'Mobile sidebar drawer must apply safe-area padding');
 
 // 4. MiniTaskDock uses --music-bottom-offset on all 3 blocks, NotificationToastStack uses safe-area-inset-top
 const offsetMatches = dockSrc.match(/--music-bottom-offset/g) || [];
