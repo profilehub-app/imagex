@@ -7,6 +7,7 @@
  */
 
 interface SyncAccessHandleLike {
+  getSize?: () => number | Promise<number>;
   truncate(newSize: number): void | Promise<void>;
   write(buffer: ArrayBufferView, options?: { at?: number }): number | Promise<number>;
   flush(): void | Promise<void>;
@@ -18,7 +19,7 @@ interface SyncWritableFileHandle extends FileSystemFileHandle {
 }
 
 type WorkerRequest =
-  | { type: 'open'; id: number; dirName: string; fileName: string }
+  | { type: 'open'; id: number; dirName: string; fileName: string; resumeAt?: number }
   | { type: 'chunk'; id: number; buffer: ArrayBuffer }
   | { type: 'close'; id: number }
   | { type: 'abort'; id: number };
@@ -89,13 +90,30 @@ scope.onmessage = (event: MessageEvent<WorkerRequest>) => {
             throw new Error('sync_access_handle_unavailable');
           }
           localHandle = await fileHandle.createSyncAccessHandle();
-          await localHandle.truncate(0);
+          const resumeAt =
+            typeof msg.resumeAt === 'number' && Number.isFinite(msg.resumeAt) && msg.resumeAt > 0
+              ? Math.floor(msg.resumeAt)
+              : 0;
+          if (resumeAt > 0) {
+            if (typeof localHandle.getSize === 'function') {
+              const currentSize = await localHandle.getSize();
+              if (currentSize < resumeAt) {
+                throw new Error('opfs_resume_size_mismatch');
+              }
+              if (currentSize > resumeAt) {
+                await localHandle.truncate(resumeAt);
+              }
+            }
+            offset = resumeAt;
+          } else {
+            await localHandle.truncate(0);
+            offset = 0;
+          }
           activeDir = dir;
           activeFileName = msg.fileName;
           activeHandle = localHandle;
           localHandle = null;
           createdFileName = null;
-          offset = 0;
         } catch (openErr) {
           if (localHandle) {
             try {
@@ -104,7 +122,7 @@ scope.onmessage = (event: MessageEvent<WorkerRequest>) => {
               // Ignore close error on open failure.
             }
           }
-          if (createdFileName) {
+          if (createdFileName && !(typeof msg.resumeAt === 'number' && msg.resumeAt > 0)) {
             try {
               await dir.removeEntry(createdFileName);
             } catch {

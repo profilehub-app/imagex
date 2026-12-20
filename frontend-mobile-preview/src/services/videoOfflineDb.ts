@@ -189,9 +189,21 @@ export async function getOfflineVideoBlobs(id: string): Promise<OfflineVideoBlob
 }
 
 export async function removeOfflineVideo(id: string): Promise<void> {
-  // Invalidate any in-flight save for this video so it cannot resurrect the record after deletion.
+  // Invalidate any in-flight or paused save for this video so it cannot resurrect the record after deletion.
   saveEpochs.set(id, (saveEpochs.get(id) ?? 0) + 1);
-  inFlightAbortControllers.get(id)?.abort();
+  const existingTask = videoTasks.get(id);
+  if (existingTask) {
+    existingTask.cancelledByUser = true;
+    existingTask.pausedByUser = false;
+    if (existingTask.running) {
+      existingTask.controller?.abort();
+    } else {
+      await deleteOpfsFileQuietly(existingTask.opfsFileName);
+      existingTask.chunks = [];
+      videoTasks.delete(id);
+      removeBackgroundActivity(videoActivityId(id));
+    }
+  }
 
   let opfsFileName: string | undefined;
   try {
@@ -212,36 +224,102 @@ export async function removeOfflineVideo(id: string): Promise<void> {
   emitChanged();
 }
 
-const inFlightSaves = new Map<string, Promise<void>>();
-const inFlightAbortControllers = new Map<string, AbortController>();
+interface VideoSaveTask {
+  video: VideoItem;
+  epoch: number;
+  running: boolean;
+  status: 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
+  pausedByUser: boolean;
+  cancelledByUser: boolean;
+  controller: AbortController | null;
+  storageBackend: 'opfs' | 'idb' | null;
+  opfsFileName?: string;
+  chunks: BlobPart[];
+  receivedBytes: number;
+  expectedTotalBytes: number;
+  mimeType: string;
+  etag?: string | null;
+  lastModified?: string | null;
+  lastPercent: number;
+  onProgress?: (percent: number) => void;
+  waiters: Array<{ resolve: () => void; reject: (err: unknown) => void }>;
+}
+
+const videoTasks = new Map<string, VideoSaveTask>();
 const saveEpochs = new Map<string, number>();
 const WORKER_ABORT_TIMEOUT_MS = 2500;
+
+function parseContentRangeHeader(header: string | null): { start: number; end: number; total: number | null } | null {
+  if (!header) return null;
+  const match = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(header.trim());
+  if (!match) return null;
+  const start = Number(match[1]);
+  const end = Number(match[2]);
+  const total = match[3] === '*' ? null : Number(match[3]);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
+  return { start, end, total: total !== null && Number.isFinite(total) ? total : null };
+}
+
+interface StreamResult {
+  received: number;
+  paused: boolean;
+}
 
 async function streamResponseToOpfs(
   response: Response,
   opfsDir: FileSystemDirectoryHandle,
   fileName: string,
   expectedTotal: number,
-  onProgress?: (percent: number) => void,
-  onBodyTouched?: () => void,
-  signal?: AbortSignal,
-): Promise<number> {
+  options: {
+    resumeAt: number;
+    shouldPause: () => boolean;
+    onBytes: (received: number) => void;
+    onProgress?: (percent: number) => void;
+    onBodyTouched?: () => void;
+    signal?: AbortSignal;
+  },
+): Promise<StreamResult> {
+  const { resumeAt, shouldPause, onBytes, onProgress, onBodyTouched, signal } = options;
   const fileHandle = await opfsDir.getFileHandle(fileName, { create: true });
-  const writable = await fileHandle.createWritable();
-  let received = 0;
-  let lastPct = -1;
+  const writable = await fileHandle.createWritable({ keepExistingData: resumeAt > 0 });
+  if (resumeAt > 0) {
+    if (typeof writable.seek === 'function') {
+      await writable.seek(resumeAt);
+    } else {
+      await writable.close().catch(() => undefined);
+      throw new Error('opfs_seek_unavailable');
+    }
+  }
+  let received = resumeAt;
+  let lastPct = expectedTotal > 0 ? Math.min(99, Math.round((received * 100) / expectedTotal)) : -1;
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  let paused = false;
   try {
     if (response.body && typeof response.body.getReader === 'function') {
       onBodyTouched?.();
       reader = response.body.getReader();
       while (true) {
+        if (shouldPause()) {
+          paused = true;
+          break;
+        }
         if (signal?.aborted) throw new DOMException('Save cancelled', 'AbortError');
-        const { done, value } = await reader.read();
-        if (done) break;
+        let readRes: ReadableStreamReadResult<Uint8Array>;
+        try {
+          readRes = await reader.read();
+        } catch (readErr) {
+          if (shouldPause()) {
+            paused = true;
+            break;
+          }
+          throw readErr;
+        }
+        if (readRes.done) break;
+        const value = readRes.value;
         if (value && value.byteLength > 0) {
           await writable.write(value as Uint8Array<ArrayBuffer>);
           received += value.byteLength;
+          onBytes(received);
           if (expectedTotal > 0 && onProgress) {
             const pct = Math.min(99, Math.round((received * 100) / expectedTotal));
             if (pct !== lastPct) {
@@ -256,15 +334,24 @@ async function streamResponseToOpfs(
       const blob = await response.blob();
       if (blob.size > 0) {
         await writable.write(blob);
-        received = blob.size;
+        received += blob.size;
+        onBytes(received);
       }
     }
-    if (received === 0) {
+    if (!paused && received === 0) {
       throw new Error('video_empty_response');
     }
     await writable.close();
-    return received;
+    return { received, paused };
   } catch (error) {
+    if (shouldPause()) {
+      try {
+        await writable.close();
+      } catch {
+        // Ignore close failure on pause.
+      }
+      return { received, paused: true };
+    }
     try {
       await writable.abort();
     } catch {
@@ -285,10 +372,16 @@ async function streamResponseToOpfsViaWorker(
   response: Response,
   fileName: string,
   expectedTotal: number,
-  onProgress?: (percent: number) => void,
-  onBodyTouched?: () => void,
-  signal?: AbortSignal,
-): Promise<number> {
+  options: {
+    resumeAt: number;
+    shouldPause: () => boolean;
+    onBytes: (received: number) => void;
+    onProgress?: (percent: number) => void;
+    onBodyTouched?: () => void;
+    signal?: AbortSignal;
+  },
+): Promise<StreamResult> {
+  const { resumeAt, shouldPause, onBytes, onProgress, onBodyTouched, signal } = options;
   if (typeof Worker === 'undefined') {
     throw new Error('worker_unavailable');
   }
@@ -379,21 +472,36 @@ async function streamResponseToOpfsViaWorker(
   let opened = false;
   let openAttempted = false;
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  let received = resumeAt;
+  let paused = false;
   try {
     // Open SyncAccessHandle BEFORE touching response.body so failures fall back cleanly to IndexedDB.
     openAttempted = true;
-    await send({ type: 'open', dirName: OPFS_VIDEOS_DIR, fileName });
+    await send({ type: 'open', dirName: OPFS_VIDEOS_DIR, fileName, resumeAt });
     opened = true;
 
-    let received = 0;
-    let lastPct = -1;
+    let lastPct = expectedTotal > 0 ? Math.min(99, Math.round((received * 100) / expectedTotal)) : -1;
     if (response.body && typeof response.body.getReader === 'function') {
       onBodyTouched?.();
       reader = response.body.getReader();
       while (true) {
+        if (shouldPause()) {
+          paused = true;
+          break;
+        }
         if (signal?.aborted) throw new DOMException('Save cancelled', 'AbortError');
-        const { done, value } = await reader.read();
-        if (done) break;
+        let readRes: ReadableStreamReadResult<Uint8Array>;
+        try {
+          readRes = await reader.read();
+        } catch (readErr) {
+          if (shouldPause()) {
+            paused = true;
+            break;
+          }
+          throw readErr;
+        }
+        if (readRes.done) break;
+        const value = readRes.value;
         if (value && value.byteLength > 0) {
           const chunkLen = value.byteLength;
           const exactBuffer =
@@ -402,6 +510,7 @@ async function streamResponseToOpfsViaWorker(
               : value.slice().buffer;
           const ack = await send({ type: 'chunk', buffer: exactBuffer }, [exactBuffer]);
           received = ack.received ?? (received + chunkLen);
+          onBytes(received);
           if (expectedTotal > 0 && onProgress) {
             const pct = Math.min(99, Math.round((received * 100) / expectedTotal));
             if (pct !== lastPct) {
@@ -417,17 +526,27 @@ async function streamResponseToOpfsViaWorker(
       if (blob.size > 0) {
         const buffer = await blob.arrayBuffer();
         const ack = await send({ type: 'chunk', buffer }, [buffer]);
-        received = ack.received ?? blob.size;
+        received = ack.received ?? (received + blob.size);
+        onBytes(received);
       }
     }
 
-    if (received === 0) {
+    if (!paused && received === 0) {
       throw new Error('video_empty_response');
     }
     const closed = await send({ type: 'close' });
     opened = false;
-    return closed.received ?? received;
+    return { received: closed.received ?? received, paused };
   } catch (err) {
+    if (shouldPause() && opened && !workerFailed && !terminated) {
+      try {
+        const closed = await send({ type: 'close' }, undefined, WORKER_ABORT_TIMEOUT_MS);
+        opened = false;
+        return { received: closed.received ?? received, paused: true };
+      } catch {
+        // Fall through to abort + cleanup if flush failed.
+      }
+    }
     if (opened && !workerFailed && !terminated) {
       try {
         await send({ type: 'abort' }, undefined, WORKER_ABORT_TIMEOUT_MS);
@@ -436,7 +555,7 @@ async function streamResponseToOpfsViaWorker(
       }
     }
     terminateWorker();
-    if (openAttempted) {
+    if (openAttempted && !shouldPause()) {
       await deleteOpfsFileQuietly(fileName);
     }
     throw err;
@@ -477,68 +596,147 @@ function videoActivityId(videoId: string): string {
   return `video-offline:${videoId}`;
 }
 
-export function cancelOfflineVideoSave(videoId: string): void {
-  saveEpochs.set(videoId, (saveEpochs.get(videoId) ?? 0) + 1);
-  inFlightAbortControllers.get(videoId)?.abort();
+function settleVideoWaiters(task: VideoSaveTask, error?: unknown): void {
+  if (task.waiters.length === 0) return;
+  const waiters = task.waiters.splice(0, task.waiters.length);
+  for (const w of waiters) {
+    if (error !== undefined) w.reject(error);
+    else w.resolve();
+  }
 }
 
-export function saveVideoOffline(
-  video: VideoItem,
-  onProgress?: (percent: number) => void,
-): Promise<void> {
-  const existing = inFlightSaves.get(video.id);
-  if (existing) return existing;
+function pushVideoTaskActivity(
+  task: VideoSaveTask,
+  subtitle?: string,
+  errorMessage?: string,
+): void {
+  const videoId = task.video.id;
+  upsertBackgroundActivity({
+    id: videoActivityId(videoId),
+    kind: 'video_offline',
+    title: task.video.title || task.video.filename || videoId,
+    subtitle,
+    status: task.status,
+    bytesLoaded: task.receivedBytes > 0 ? task.receivedBytes : undefined,
+    totalBytes: task.expectedTotalBytes > 0 ? task.expectedTotalBytes : undefined,
+    percent: task.lastPercent,
+    errorMessage,
+    isNsfw: Boolean(task.video.contentSafety?.isNsfw),
+    linkViewId: 'videos',
+    updatedAt: Date.now(),
+    onPause: task.status === 'running' ? () => pauseOfflineVideoSave(videoId) : undefined,
+    onResume: task.status === 'paused' ? () => resumeOfflineVideoSave(videoId) : undefined,
+    onCancel:
+      task.status === 'running' || task.status === 'paused'
+        ? () => cancelOfflineVideoSave(videoId)
+        : undefined,
+    onRetry:
+      task.status === 'failed' || task.status === 'cancelled'
+        ? () => {
+            void saveVideoOffline(task.video);
+          }
+        : undefined,
+    onDismiss:
+      task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled'
+        ? () => {
+            if (!task.running && task.status !== 'paused') {
+              videoTasks.delete(videoId);
+            }
+            removeBackgroundActivity(videoActivityId(videoId));
+          }
+        : undefined,
+  });
+}
 
+async function resetPartialVideoState(task: VideoSaveTask): Promise<void> {
+  if (task.opfsFileName) {
+    await deleteOpfsFileQuietly(task.opfsFileName);
+    task.opfsFileName = undefined;
+  }
+  task.chunks = [];
+  task.receivedBytes = 0;
+  task.lastPercent = 0;
+  task.storageBackend = null;
+  task.etag = null;
+  task.lastModified = null;
+}
+
+export function pauseOfflineVideoSave(videoId: string): void {
+  const task = videoTasks.get(videoId);
+  if (!task || !task.running) return;
+  task.pausedByUser = true;
+  task.status = 'paused';
+  task.controller?.abort();
   const isEn = getActivityLanguage() === 'en-US';
+  pushVideoTaskActivity(task, isEn ? 'Paused' : 'Pausado');
+}
+
+export function resumeOfflineVideoSave(videoId: string): void {
+  const task = videoTasks.get(videoId);
+  if (!task || task.running || task.status !== 'paused') return;
+  void runVideoTaskLoop(task);
+}
+
+export function cancelOfflineVideoSave(videoId: string): void {
+  saveEpochs.set(videoId, (saveEpochs.get(videoId) ?? 0) + 1);
+  const task = videoTasks.get(videoId);
+  if (!task) return;
+  task.cancelledByUser = true;
+  task.pausedByUser = false;
+  if (task.running) {
+    task.controller?.abort();
+    return;
+  }
+  task.status = 'cancelled';
+  const isEn = getActivityLanguage() === 'en-US';
+  void resetPartialVideoState(task).finally(() => {
+    pushVideoTaskActivity(task, isEn ? 'Cancelled' : 'Cancelado');
+    emitBackgroundNotification({
+      type: 'info',
+      title: isEn ? 'Video download canceled' : 'Download de vídeo cancelado',
+      message: task.video.title || task.video.filename || task.video.id,
+      isNsfw: Boolean(task.video.contentSafety?.isNsfw),
+      category: 'local',
+      silent: true,
+    });
+    settleVideoWaiters(task, new DOMException('Save cancelled', 'AbortError'));
+  });
+}
+
+async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
+  if (task.running) return;
+  const video = task.video;
+  const isEn = getActivityLanguage() === 'en-US';
+  task.running = true;
+  task.pausedByUser = false;
+  task.cancelledByUser = false;
+  task.status = 'running';
   const abortController = new AbortController();
-  const epoch = saveEpochs.get(video.id) ?? 0;
-  inFlightAbortControllers.set(video.id, abortController);
+  task.controller = abortController;
+  const epoch = task.epoch;
+
+  const isStaleOrCancelled = () =>
+    task.cancelledByUser || (saveEpochs.get(video.id) ?? 0) !== epoch;
+  const shouldPause = () => task.pausedByUser && !isStaleOrCancelled();
   const ensureNotCancelled = () => {
-    if (abortController.signal.aborted || (saveEpochs.get(video.id) ?? 0) !== epoch) {
+    if (isStaleOrCancelled() || (abortController.signal.aborted && !task.pausedByUser)) {
       throw new DOMException('Save cancelled', 'AbortError');
     }
   };
-  let lastPercent = 0;
-  let lastBytes = 0;
-  let knownTotalBytes = video.fileSizeBytes || 0;
-  const pushActivity = (
-    status: 'running' | 'completed' | 'failed' | 'cancelled',
-    percent: number | null,
-    subtitle?: string,
-    errorMessage?: string,
-  ) => {
-    upsertBackgroundActivity({
-      id: videoActivityId(video.id),
-      kind: 'video_offline',
-      title: video.title || video.filename || video.id,
-      subtitle,
-      status,
-      bytesLoaded: lastBytes > 0 ? lastBytes : undefined,
-      totalBytes: knownTotalBytes > 0 ? knownTotalBytes : undefined,
-      percent,
-      errorMessage,
-      isNsfw: Boolean(video.contentSafety?.isNsfw),
-      linkViewId: 'videos',
-      updatedAt: Date.now(),
-      onCancel: status === 'running' ? () => cancelOfflineVideoSave(video.id) : undefined,
-      onRetry: status === 'failed' || status === 'cancelled' ? () => { void saveVideoOffline(video); } : undefined,
-      onDismiss:
-        status === 'completed' || status === 'failed' || status === 'cancelled'
-          ? () => removeBackgroundActivity(videoActivityId(video.id))
-          : undefined,
-    });
+  const updateProgress = (pct: number) => {
+    task.lastPercent = pct;
+    pushVideoTaskActivity(task, isEn ? 'Saving video offline' : 'Salvando vídeo offline');
+    task.onProgress?.(pct);
   };
-  const wrappedProgress = (pct: number) => {
-    lastPercent = pct;
-    if (knownTotalBytes > 0) {
-      lastBytes = Math.round((knownTotalBytes * pct) / 100);
-    }
-    pushActivity('running', pct, isEn ? 'Saving video offline' : 'Salvando vídeo offline');
-    onProgress?.(pct);
-  };
-  pushActivity('running', 0, isEn ? 'Connecting...' : 'Conectando...');
 
-  const task = (async () => {
+  pushVideoTaskActivity(
+    task,
+    task.receivedBytes > 0
+      ? (isEn ? 'Resuming...' : 'Retomando...')
+      : (isEn ? 'Connecting...' : 'Conectando...'),
+  );
+
+  try {
     void navigator.storage?.persist?.().catch(() => false);
 
     let previousOpfsFileName: string | undefined;
@@ -557,127 +755,273 @@ export function saveVideoOffline(
       `/api/videos/${encodeURIComponent(video.id)}/stream`;
     const resolvedSource = resolveApiUrl(rawSource);
 
-    const response = await fetch(resolvedSource, { cache: 'no-store', signal: abortController.signal });
-    if (!response.ok) {
+    let resumeAt = task.receivedBytes > 0 ? task.receivedBytes : 0;
+    let skipDownload = false;
+
+    const requestHeaders: Record<string, string> = {};
+    if (resumeAt > 0) {
+      requestHeaders.Range = `bytes=${resumeAt}-`;
+      if (task.etag) {
+        requestHeaders['If-Range'] = task.etag;
+      } else if (task.lastModified) {
+        requestHeaders['If-Range'] = task.lastModified;
+      }
+    }
+
+    let response = await fetch(resolvedSource, {
+      cache: 'no-store',
+      headers: Object.keys(requestHeaders).length > 0 ? requestHeaders : undefined,
+      signal: abortController.signal,
+    });
+
+    if (resumeAt > 0 && response.status === 416) {
+      if (task.expectedTotalBytes > 0 && resumeAt >= task.expectedTotalBytes) {
+        skipDownload = true;
+      } else {
+        await resetPartialVideoState(task);
+        resumeAt = 0;
+        response = await fetch(resolvedSource, {
+          cache: 'no-store',
+          signal: abortController.signal,
+        });
+      }
+    }
+
+    if (!skipDownload && !response.ok) {
       throw new Error(`video_download_http_${response.status}`);
     }
 
-    const mimeType =
-      (response.headers.get('Content-Type') || 'video/mp4').split(';')[0].trim() || 'video/mp4';
-    const contentLengthHeader = response.headers.get('Content-Length');
-    const parsedLength = contentLengthHeader ? Number(contentLengthHeader) : NaN;
-    const expectedTotal =
-      Number.isFinite(parsedLength) && parsedLength > 0 ? parsedLength : (video.fileSizeBytes || 0);
-    knownTotalBytes = expectedTotal;
-    await checkAvailableStorage(expectedTotal);
+    if (!skipDownload) {
+      const mimeType =
+        (response.headers.get('Content-Type') || task.mimeType || 'video/mp4').split(';')[0].trim() ||
+        'video/mp4';
+      const contentRange = parseContentRangeHeader(response.headers.get('Content-Range'));
+      const contentLengthHeader = response.headers.get('Content-Length');
+      const parsedLength = contentLengthHeader ? Number(contentLengthHeader) : NaN;
 
-    let storageBackend: 'opfs' | 'idb' = 'idb';
-    let opfsFileName: string | undefined;
-    let totalBytes = 0;
-    let videoBlob: Blob | undefined;
-    let bodyTouched = false;
-
-    const opfsDir = await getOpfsVideosDirHandle();
-    if (opfsDir) {
-      const candidateFileName = safeOpfsFileName(video.id);
-      if (supportsMainThreadOpfsWrite()) {
-        try {
-          totalBytes = await streamResponseToOpfs(
-            response,
-            opfsDir,
-            candidateFileName,
-            expectedTotal,
-            wrappedProgress,
-            () => {
-              bodyTouched = true;
-            },
-            abortController.signal,
-          );
-          storageBackend = 'opfs';
-          opfsFileName = candidateFileName;
-        } catch (err) {
-          // Only fall back if response body was never touched/locked (e.g. createWritable threw before reading).
-          if (!bodyTouched && !response.bodyUsed && !response.body?.locked && !abortController.signal.aborted) {
-            storageBackend = 'idb';
+      if (resumeAt > 0) {
+        const rangeValid = response.status === 206 && contentRange !== null && contentRange.start === resumeAt;
+        if (!rangeValid) {
+          // Server ignored Range or returned a mismatched slice — safely restart from byte 0.
+          if (response.status === 200) {
+            await resetPartialVideoState(task);
+            resumeAt = 0;
           } else {
-            throw err;
-          }
-        }
-      } else if (typeof Worker !== 'undefined') {
-        try {
-          totalBytes = await streamResponseToOpfsViaWorker(
-            response,
-            candidateFileName,
-            expectedTotal,
-            wrappedProgress,
-            () => {
-              bodyTouched = true;
-            },
-            abortController.signal,
-          );
-          storageBackend = 'opfs';
-          opfsFileName = candidateFileName;
-        } catch (err) {
-          // Worker load/open failure leaves response.body unused & unlocked -> silent IndexedDB fallback.
-          if (!bodyTouched && !response.bodyUsed && !response.body?.locked && !abortController.signal.aborted) {
-            storageBackend = 'idb';
-          } else {
-            throw err;
+            await resetPartialVideoState(task);
+            resumeAt = 0;
+            response = await fetch(resolvedSource, {
+              cache: 'no-store',
+              signal: abortController.signal,
+            });
+            if (!response.ok) throw new Error(`video_download_http_${response.status}`);
           }
         }
       }
-    }
 
-    if (storageBackend === 'idb') {
-      ensureNotCancelled();
-      if (response.body && typeof response.body.getReader === 'function') {
-        const reader = response.body.getReader();
-        const chunks: BlobPart[] = [];
-        let received = 0;
-        let lastPct = -1;
-        try {
-          while (true) {
-            ensureNotCancelled();
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (value) {
-              chunks.push(value);
-              received += value.byteLength;
-              lastBytes = received;
-              if (expectedTotal > 0) {
-                const pct = Math.min(99, Math.round((received * 100) / expectedTotal));
-                if (pct !== lastPct) {
-                  lastPct = pct;
-                  wrappedProgress(pct);
+      task.mimeType = mimeType;
+      if (resumeAt === 0) {
+        task.etag = response.headers.get('ETag');
+        task.lastModified = response.headers.get('Last-Modified');
+        const total =
+          contentRange?.total ??
+          (Number.isFinite(parsedLength) && parsedLength > 0 ? parsedLength : (video.fileSizeBytes || 0));
+        task.expectedTotalBytes = total;
+        await checkAvailableStorage(total);
+      } else if (contentRange?.total && contentRange.total > 0) {
+        task.expectedTotalBytes = contentRange.total;
+      }
+
+      const expectedTotal = task.expectedTotalBytes;
+      let bodyTouched = false;
+      let paused = false;
+
+      if (task.storageBackend === null) {
+        const opfsDir = await getOpfsVideosDirHandle();
+        if (opfsDir) {
+          const candidateFileName = safeOpfsFileName(video.id);
+          if (supportsMainThreadOpfsWrite()) {
+            try {
+              const res = await streamResponseToOpfs(response, opfsDir, candidateFileName, expectedTotal, {
+                resumeAt: 0,
+                shouldPause,
+                onBytes: (b) => {
+                  task.receivedBytes = b;
+                },
+                onProgress: updateProgress,
+                onBodyTouched: () => {
+                  bodyTouched = true;
+                },
+                signal: abortController.signal,
+              });
+              task.storageBackend = 'opfs';
+              task.opfsFileName = candidateFileName;
+              task.receivedBytes = res.received;
+              paused = res.paused;
+            } catch (err) {
+              if (
+                !bodyTouched &&
+                !response.bodyUsed &&
+                !response.body?.locked &&
+                !abortController.signal.aborted
+              ) {
+                task.storageBackend = 'idb';
+              } else {
+                throw err;
+              }
+            }
+          } else if (typeof Worker !== 'undefined') {
+            try {
+              const res = await streamResponseToOpfsViaWorker(response, candidateFileName, expectedTotal, {
+                resumeAt: 0,
+                shouldPause,
+                onBytes: (b) => {
+                  task.receivedBytes = b;
+                },
+                onProgress: updateProgress,
+                onBodyTouched: () => {
+                  bodyTouched = true;
+                },
+                signal: abortController.signal,
+              });
+              task.storageBackend = 'opfs';
+              task.opfsFileName = candidateFileName;
+              task.receivedBytes = res.received;
+              paused = res.paused;
+            } catch (err) {
+              if (
+                !bodyTouched &&
+                !response.bodyUsed &&
+                !response.body?.locked &&
+                !abortController.signal.aborted
+              ) {
+                task.storageBackend = 'idb';
+              } else {
+                throw err;
+              }
+            }
+          } else {
+            task.storageBackend = 'idb';
+          }
+        } else {
+          task.storageBackend = 'idb';
+        }
+      } else if (task.storageBackend === 'opfs' && task.opfsFileName) {
+        const opfsDir = await getOpfsVideosDirHandle();
+        if (!opfsDir) {
+          throw new Error('opfs_unavailable_on_resume');
+        }
+        if (supportsMainThreadOpfsWrite()) {
+          const res = await streamResponseToOpfs(response, opfsDir, task.opfsFileName, expectedTotal, {
+            resumeAt,
+            shouldPause,
+            onBytes: (b) => {
+              task.receivedBytes = b;
+            },
+            onProgress: updateProgress,
+            onBodyTouched: () => {
+              bodyTouched = true;
+            },
+            signal: abortController.signal,
+          });
+          task.receivedBytes = res.received;
+          paused = res.paused;
+        } else if (typeof Worker !== 'undefined') {
+          const res = await streamResponseToOpfsViaWorker(response, task.opfsFileName, expectedTotal, {
+            resumeAt,
+            shouldPause,
+            onBytes: (b) => {
+              task.receivedBytes = b;
+            },
+            onProgress: updateProgress,
+            onBodyTouched: () => {
+              bodyTouched = true;
+            },
+            signal: abortController.signal,
+          });
+          task.receivedBytes = res.received;
+          paused = res.paused;
+        } else {
+          throw new Error('opfs_unavailable_on_resume');
+        }
+      }
+
+      if (task.storageBackend === 'idb') {
+        ensureNotCancelled();
+        if (shouldPause()) {
+          paused = true;
+        } else if (response.body && typeof response.body.getReader === 'function') {
+          const reader = response.body.getReader();
+          let lastPct = expectedTotal > 0 ? Math.min(99, Math.round((task.receivedBytes * 100) / expectedTotal)) : -1;
+          try {
+            while (true) {
+              if (shouldPause()) {
+                paused = true;
+                break;
+              }
+              ensureNotCancelled();
+              let readRes: ReadableStreamReadResult<Uint8Array>;
+              try {
+                readRes = await reader.read();
+              } catch (readErr) {
+                if (shouldPause()) {
+                  paused = true;
+                  break;
+                }
+                throw readErr;
+              }
+              if (readRes.done) break;
+              if (readRes.value && readRes.value.byteLength > 0) {
+                task.chunks.push(readRes.value as Uint8Array<ArrayBuffer>);
+                task.receivedBytes += readRes.value.byteLength;
+                if (expectedTotal > 0) {
+                  const pct = Math.min(99, Math.round((task.receivedBytes * 100) / expectedTotal));
+                  if (pct !== lastPct) {
+                    lastPct = pct;
+                    updateProgress(pct);
+                  }
                 }
               }
             }
+          } finally {
+            try {
+              reader.releaseLock();
+            } catch {
+              // Ignore already released lock.
+            }
           }
-        } finally {
-          try {
-            reader.releaseLock();
-          } catch {
-            // Ignore already released lock.
-          }
+          if (!paused && task.receivedBytes === 0) throw new Error('video_empty_response');
+        } else {
+          const blob = await response.blob();
+          if (!blob.size) throw new Error('video_empty_response');
+          task.chunks.push(blob);
+          task.receivedBytes += blob.size;
         }
-        if (received === 0) throw new Error('video_empty_response');
-        videoBlob = new Blob(chunks, { type: mimeType });
-        totalBytes = videoBlob.size;
-      } else {
-        videoBlob = await response.blob();
-        if (!videoBlob.size) throw new Error('video_empty_response');
-        totalBytes = videoBlob.size;
+      }
+
+      if (paused || shouldPause()) {
+        if (task.receivedBytes === 0) {
+          await resetPartialVideoState(task);
+        }
+        task.status = 'paused';
+        pushVideoTaskActivity(task, isEn ? 'Paused' : 'Pausado');
+        emitBackgroundNotification({
+          type: 'info',
+          title: isEn ? 'Video download paused' : 'Download de vídeo pausado',
+          message: video.title || video.filename || video.id,
+          isNsfw: Boolean(video.contentSafety?.isNsfw),
+          category: 'local',
+          silent: true,
+        });
+        return;
       }
     }
 
-    try {
-      ensureNotCancelled();
-    } catch (err) {
-      if (opfsFileName) {
-        await deleteOpfsFileQuietly(opfsFileName);
-      }
-      throw err;
-    }
+    ensureNotCancelled();
+    const storageBackend: 'opfs' | 'idb' = task.storageBackend === 'opfs' && task.opfsFileName ? 'opfs' : 'idb';
+    const opfsFileName = storageBackend === 'opfs' ? task.opfsFileName : undefined;
+    const videoBlob = storageBackend === 'idb' ? new Blob(task.chunks, { type: task.mimeType }) : undefined;
+    const totalBytes = storageBackend === 'idb' ? (videoBlob?.size || task.receivedBytes) : task.receivedBytes;
+    if (totalBytes <= 0) throw new Error('video_empty_response');
 
     // Best-effort thumbnail download so offline cards look identical to online cards.
     let thumbnailBlob: Blob | undefined;
@@ -698,14 +1042,7 @@ export function saveVideoOffline(
       }
     }
 
-    try {
-      ensureNotCancelled();
-    } catch (err) {
-      if (opfsFileName) {
-        await deleteOpfsFileQuietly(opfsFileName);
-      }
-      throw err;
-    }
+    ensureNotCancelled();
 
     const record: OfflineVideoRecord = {
       id: video.id,
@@ -723,7 +1060,7 @@ export function saveVideoOffline(
       durationSeconds: video.durationSeconds,
       savedAt: new Date().toISOString(),
       totalBytes,
-      mimeType,
+      mimeType: task.mimeType,
       hasThumbnail: Boolean(thumbnailBlob),
       storageBackend,
       opfsFileName,
@@ -756,9 +1093,12 @@ export function saveVideoOffline(
       await deleteOpfsFileQuietly(previousOpfsFileName);
     }
 
-    lastBytes = totalBytes;
-    knownTotalBytes = totalBytes;
-    pushActivity('completed', 100, isEn ? 'Saved offline' : 'Salvo offline');
+    task.chunks = [];
+    task.receivedBytes = totalBytes;
+    task.expectedTotalBytes = totalBytes;
+    task.lastPercent = 100;
+    task.status = 'completed';
+    pushVideoTaskActivity(task, isEn ? 'Saved offline' : 'Salvo offline');
     emitBackgroundNotification({
       type: 'success',
       title: isEn ? 'Video saved offline' : 'Vídeo salvo offline',
@@ -769,12 +1109,32 @@ export function saveVideoOffline(
       isNsfw: Boolean(video.contentSafety?.isNsfw),
       category: 'local',
     });
-    onProgress?.(100);
+    task.onProgress?.(100);
     emitChanged();
-  })().catch((err) => {
-    const aborted = (err as { name?: string })?.name === 'AbortError' || abortController.signal.aborted;
+    settleVideoWaiters(task);
+  } catch (err) {
+    if (shouldPause()) {
+      task.status = 'paused';
+      pushVideoTaskActivity(task, isEn ? 'Paused' : 'Pausado');
+      emitBackgroundNotification({
+        type: 'info',
+        title: isEn ? 'Video download paused' : 'Download de vídeo pausado',
+        message: video.title || video.filename || video.id,
+        isNsfw: Boolean(video.contentSafety?.isNsfw),
+        category: 'local',
+        silent: true,
+      });
+      return;
+    }
+    const aborted =
+      task.cancelledByUser ||
+      isStaleOrCancelled() ||
+      (err as { name?: string })?.name === 'AbortError' ||
+      abortController.signal.aborted;
+    await resetPartialVideoState(task);
     if (aborted) {
-      pushActivity('cancelled', lastPercent, isEn ? 'Cancelled' : 'Cancelado');
+      task.status = 'cancelled';
+      pushVideoTaskActivity(task, isEn ? 'Cancelled' : 'Cancelado');
       emitBackgroundNotification({
         type: 'info',
         title: isEn ? 'Video download canceled' : 'Download de vídeo cancelado',
@@ -788,7 +1148,8 @@ export function saveVideoOffline(
       const msg = isQuota
         ? (isEn ? 'Storage is full on this device.' : 'Espaço insuficiente neste aparelho.')
         : (isEn ? 'Could not save video offline.' : 'Não foi possível salvar o vídeo offline.');
-      pushActivity('failed', lastPercent, msg, msg);
+      task.status = 'failed';
+      pushVideoTaskActivity(task, msg, msg);
       emitBackgroundNotification({
         type: 'error',
         title: isEn ? 'Video offline save failed' : 'Falha ao salvar vídeo offline',
@@ -798,16 +1159,53 @@ export function saveVideoOffline(
         category: 'local',
       });
     }
-    throw err;
-  }).finally(() => {
-    if (inFlightAbortControllers.get(video.id) === abortController) {
-      inFlightAbortControllers.delete(video.id);
+    settleVideoWaiters(task, err);
+  } finally {
+    if (task.controller === abortController) {
+      task.controller = null;
     }
-    inFlightSaves.delete(video.id);
-  });
+    task.running = false;
+  }
+}
 
-  inFlightSaves.set(video.id, task);
-  return task;
+export function saveVideoOffline(
+  video: VideoItem,
+  onProgress?: (percent: number) => void,
+): Promise<void> {
+  const existing = videoTasks.get(video.id);
+  if (existing && (existing.running || existing.status === 'paused')) {
+    if (onProgress) existing.onProgress = onProgress;
+    return new Promise<void>((resolve, reject) => {
+      existing.waiters.push({ resolve, reject });
+      if (existing.status === 'paused' && !existing.running) {
+        void runVideoTaskLoop(existing);
+      }
+    });
+  }
+
+  const epoch = saveEpochs.get(video.id) ?? 0;
+  const task: VideoSaveTask = {
+    video,
+    epoch,
+    running: false,
+    status: 'running',
+    pausedByUser: false,
+    cancelledByUser: false,
+    controller: null,
+    storageBackend: null,
+    chunks: [],
+    receivedBytes: 0,
+    expectedTotalBytes: video.fileSizeBytes || 0,
+    mimeType: 'video/mp4',
+    lastPercent: 0,
+    onProgress,
+    waiters: [],
+  };
+  videoTasks.set(video.id, task);
+  return new Promise<void>((resolve, reject) => {
+    task.waiters.push({ resolve, reject });
+    void runVideoTaskLoop(task);
+  });
 }
 
 export async function hydrateOfflineVideosAsVideoItems(): Promise<{
