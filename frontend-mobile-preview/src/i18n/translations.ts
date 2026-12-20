@@ -1388,6 +1388,7 @@ const rawTranslations: Record<Language, any> = {
     notifications: {
       centerTitle: "Central de Notificações",
       markAllRead: "Marcar todas como lidas",
+      clearAll: "Limpar tudo",
       noNotifications: "Nenhuma notificação recente.",
       activityTitle: "Segundo plano",
       activityClearFinished: "Limpar concluídas",
@@ -3311,6 +3312,7 @@ const rawTranslations: Record<Language, any> = {
     notifications: {
       centerTitle: "Notification Center",
       markAllRead: "Mark all as read",
+      clearAll: "Clear all",
       noNotifications: "No recent notifications.",
       activityTitle: "Background activity",
       activityClearFinished: "Clear finished",

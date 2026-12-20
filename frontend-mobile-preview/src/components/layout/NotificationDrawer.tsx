@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo } from 'react';
-import { X, CheckCheck, Bell, AlertTriangle, Info, CheckCircle2, AlertCircle, FolderOpen, ExternalLink } from 'lucide-react';
+import { X, CheckCheck, Trash2, Bell, AlertTriangle, Info, CheckCircle2, AlertCircle, FolderOpen, ExternalLink } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { useMusicPlayerStore } from '../../store/useMusicPlayerStore';
 import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../store/useContentSafetyStore';
@@ -27,6 +27,7 @@ export interface NotificationDrawerPanelProps {
   settings: AppSettings;
   onClose: () => void;
   onMarkAllRead: () => void;
+  onClearAll?: () => void;
   onNavigate: (viewId: ViewId, albumId?: string) => void;
   onRevealPath?: (path: string) => void;
   onOpenSettingsSection?: (section: string) => void;
@@ -52,6 +53,7 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
   settings,
   onClose,
   onMarkAllRead,
+  onClearAll,
   onNavigate,
   onRevealPath = (path) => {
     void backendApi.revealInFolder(path);
@@ -95,6 +97,9 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
       !(safeModeEnabled && Boolean((job as { contentSafety?: { isNsfw?: boolean } }).contentSafety?.isNsfw)),
   );
   const hasAnyActivity = hasVisibleClientActivity || hasVisibleJobActivity;
+  const hasUnreadNotifications = visibleNotifications.some((n) => !n.isRead);
+  const clearAllLabel = (t as Record<string, string>).clearAll || (isEn ? 'Clear all' : 'Limpar tudo');
+  const dismissLabel = (t as Record<string, string>).dismiss || (isEn ? 'Dismiss' : 'Dispensar');
 
   useEffect(() => {
     if (!open) return;
@@ -117,23 +122,40 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
 
       {/* Drawer Content */}
       <div className={`relative w-full max-w-sm h-full bg-surface border-l border-border shadow-2xl flex flex-col z-10 pt-[var(--safe-top-compact,env(safe-area-inset-top,0px))] pb-[env(safe-area-inset-bottom,0px)] pr-[env(safe-area-inset-right,0px)] ${getDrawerAnimationClass(settings.drawerAnimation || 'slide', settings.disableAllAnimations)} ${getSpeedClass(settings.animationSpeed || 'normal')} ${getDistanceClass(settings.animationDistance || 'normal')}`}>
-        <div className="px-4 h-11 border-b border-border flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2">
-            <Bell size={18} className="text-brand-400" />
-            <h3 className="font-bold text-sm text-slate-100">{t.centerTitle}</h3>
+        <div className="px-4 h-12 border-b border-border flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Bell size={18} className="text-brand-400 shrink-0" />
+            <h3 className="font-bold text-sm text-slate-100 truncate">{t.centerTitle}</h3>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
             <button
+              type="button"
               onClick={onMarkAllRead}
-              className="min-w-[40px] min-h-[40px] p-2 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-surface-elevated text-xs flex items-center justify-center gap-1 transition-colors"
+              disabled={!hasUnreadNotifications}
+              className="w-10 h-10 rounded-lg border border-transparent text-slate-400 hover:text-slate-200 hover:bg-surface-elevated text-xs inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-slate-400"
               title={t.markAllRead}
+              aria-label={t.markAllRead}
             >
               <CheckCheck size={16} />
             </button>
+            {onClearAll && (
+              <button
+                type="button"
+                onClick={onClearAll}
+                disabled={visibleNotifications.length === 0}
+                data-testid="notification-drawer-clear-all"
+                className="w-10 h-10 rounded-lg border border-transparent text-slate-400 hover:text-rose-400 hover:bg-rose-500/15 hover:border-rose-500/30 text-xs inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:border-transparent disabled:hover:text-slate-400"
+                title={clearAllLabel}
+                aria-label={clearAllLabel}
+              >
+                <Trash2 size={16} />
+              </button>
+            )}
             <button
+              type="button"
               onClick={onClose}
-              aria-label="Close"
-              className="min-w-[40px] min-h-[40px] p-2 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-surface-elevated flex items-center justify-center transition-colors"
+              aria-label={isEn ? 'Close' : 'Fechar'}
+              className="w-10 h-10 rounded-lg border border-transparent text-slate-400 hover:text-slate-200 hover:bg-surface-elevated inline-flex items-center justify-center transition-colors cursor-pointer"
             >
               <X size={18} />
             </button>
@@ -159,43 +181,53 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
             visibleNotifications.map(notif => {
               const categoryLabel = getCategoryLabel(notif.category, t as Record<string, string>, isEn);
               const safeActionUrl = validatePublicHttpsUrl(notif.actionUrl);
+              const isInteractive = Boolean(
+                notif.settingsSection ||
+                  (notif.creatorUrl && notif.linkViewId === 'profile-hub') ||
+                  (notif.musicRoute && !effectiveMusicLocked) ||
+                  notif.linkViewId,
+              );
               return (
               <div
                 key={notif.id}
-                onClick={() => {
-                  if (notif.settingsSection) {
-                    onOpenSettingsSection?.(notif.settingsSection);
-                    onNavigate('settings');
-                    onClose();
-                    return;
-                  }
-                  if (notif.creatorUrl && notif.linkViewId === 'profile-hub') {
-                    onOpenCreatorUrl?.(notif.creatorUrl);
-                    onNavigate('profile-hub');
-                    onClose();
-                    return;
-                  }
-                  if (notif.musicRoute && !effectiveMusicLocked) {
-                    if (typeof window !== 'undefined' && notif.musicRoute.startsWith('#/music-lab')) {
-                      window.location.hash = notif.musicRoute;
-                    }
-                    onNavigate('music-lab');
-                    onClose();
-                    return;
-                  }
-                  if (notif.linkViewId) {
-                    onNavigate(notif.linkViewId, notif.linkAlbumId);
-                    onClose();
-                  }
-                }}
-                className={`p-3 rounded-xl border transition-all cursor-pointer ${
+                onClick={
+                  isInteractive
+                    ? () => {
+                        if (notif.settingsSection) {
+                          onOpenSettingsSection?.(notif.settingsSection);
+                          onNavigate('settings');
+                          onClose();
+                          return;
+                        }
+                        if (notif.creatorUrl && notif.linkViewId === 'profile-hub') {
+                          onOpenCreatorUrl?.(notif.creatorUrl);
+                          onNavigate('profile-hub');
+                          onClose();
+                          return;
+                        }
+                        if (notif.musicRoute && !effectiveMusicLocked) {
+                          if (typeof window !== 'undefined' && notif.musicRoute.startsWith('#/music-lab')) {
+                            window.location.hash = notif.musicRoute;
+                          }
+                          onNavigate('music-lab');
+                          onClose();
+                          return;
+                        }
+                        if (notif.linkViewId) {
+                          onNavigate(notif.linkViewId, notif.linkAlbumId);
+                          onClose();
+                        }
+                      }
+                    : undefined
+                }
+                className={`p-3 rounded-xl border transition-all ${isInteractive ? 'cursor-pointer' : ''} ${
                   notif.isRead
                     ? 'bg-surface-elevated/40 border-border text-slate-400'
                     : 'bg-surface-elevated border-brand-500/30 text-slate-200 shadow-sm'
                 }`}
               >
                 <div className="flex items-start gap-2.5">
-                  <div className="mt-0.5">
+                  <div className="mt-0.5 shrink-0">
                     {notif.type === 'success' && <CheckCircle2 size={16} className="text-emerald-400" />}
                     {notif.type === 'warning' && <AlertTriangle size={16} className="text-amber-400" />}
                     {notif.type === 'error' && <AlertCircle size={16} className="text-rose-400" />}
@@ -212,18 +244,20 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
                         )}
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
-                        <span className="text-[10px] font-mono text-slate-500">{notif.timestamp}</span>
-                        {notif.serverManaged && onDismissNotification && (
+                        <span className="text-[10px] font-mono leading-tight tabular-nums text-slate-500">{notif.timestamp}</span>
+                        {onDismissNotification && (
                           <button
                             type="button"
+                            data-testid={`dismiss-notification-${notif.id}`}
                             onClick={(e) => {
                               e.stopPropagation();
                               onDismissNotification(notif.id);
                             }}
-                            className={`p-0.5 rounded text-slate-500 hover:text-slate-200 hover:bg-surface transition-colors ${noAnim ? '' : `cute-press ${speedClass}`}`}
-                            aria-label={(t as Record<string, string>).dismiss || (isEn ? 'Dismiss' : 'Dispensar')}
+                            className={`w-7 h-7 -mr-1 rounded-lg border border-transparent inline-flex items-center justify-center text-slate-500 hover:text-rose-400 hover:bg-rose-500/15 hover:border-rose-500/30 transition-colors cursor-pointer shrink-0 ${noAnim ? '' : `cute-press ${speedClass}`}`}
+                            title={dismissLabel}
+                            aria-label={dismissLabel}
                           >
-                            <X size={11} />
+                            <X size={13} />
                           </button>
                         )}
                       </div>
@@ -286,6 +320,7 @@ export const NotificationDrawer: React.FC = () => {
     albums,
     markNotificationsAsRead,
     dismissServerNotification,
+    clearAllNotifications,
     setSettingsFocusSection,
     navigateToView,
     settings
@@ -304,6 +339,7 @@ export const NotificationDrawer: React.FC = () => {
       settings={settings}
       onClose={() => setNotificationDrawerOpen(false)}
       onMarkAllRead={markNotificationsAsRead}
+      onClearAll={() => void clearAllNotifications()}
       onNavigate={navigateToView}
       onOpenSettingsSection={(section) => setSettingsFocusSection(section)}
       onOpenCreatorUrl={(url) => useProfileHubStore.getState().requestProfileOpen(url)}

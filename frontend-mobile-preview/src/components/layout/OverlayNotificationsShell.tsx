@@ -12,6 +12,7 @@ import {
   Play,
   SkipBack,
   SkipForward,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -218,6 +219,9 @@ export const OverlayNotificationsShell: React.FC = () => {
 
   const isEn = snapshot.language === 'en-US';
   const t = translations[snapshot.language]?.notifications || translations['en-US'].notifications;
+  const clearAllLabel = (t as Record<string, string>).clearAll || (isEn ? 'Clear all' : 'Limpar tudo');
+  const dismissLabel = (t as Record<string, string>).dismiss || (isEn ? 'Dismiss' : 'Dispensar');
+  const hasUnreadNotifications = snapshot.notifications.some((n) => !n.isRead);
   const music = snapshot.music;
   const showMusicCard = Boolean(music.hasTrack && !snapshot.safeModeLocked);
   const safeDuration = music.durationSec && music.durationSec > 0 ? music.durationSec : 0;
@@ -347,11 +351,12 @@ export const OverlayNotificationsShell: React.FC = () => {
               OVERLAY
             </span>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => sendCommand({ type: 'mark-all-read' })}
-              className="w-9 h-9 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 flex items-center justify-center transition-colors"
+              disabled={!hasUnreadNotifications}
+              className="w-9 h-9 rounded-lg border border-transparent text-slate-300 hover:text-white hover:bg-white/10 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-slate-300"
               title={t.markAllRead}
               aria-label={t.markAllRead}
             >
@@ -359,8 +364,19 @@ export const OverlayNotificationsShell: React.FC = () => {
             </button>
             <button
               type="button"
+              onClick={() => sendCommand({ type: 'clear-all-notifications' })}
+              disabled={snapshot.notifications.length === 0}
+              data-overlay-clear-all="true"
+              className="w-9 h-9 rounded-lg border border-transparent text-slate-300 hover:text-rose-300 hover:bg-rose-500/15 hover:border-rose-500/30 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:border-transparent disabled:hover:text-slate-300"
+              title={clearAllLabel}
+              aria-label={clearAllLabel}
+            >
+              <Trash2 size={16} />
+            </button>
+            <button
+              type="button"
               onClick={() => requestClose('close')}
-              className="w-9 h-9 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 flex items-center justify-center transition-colors"
+              className="w-9 h-9 rounded-lg border border-transparent text-slate-300 hover:text-white hover:bg-white/10 inline-flex items-center justify-center transition-colors cursor-pointer"
               title={isEn ? 'Close overlay (Esc)' : 'Fechar overlay (Esc)'}
               aria-label={isEn ? 'Close overlay' : 'Fechar overlay'}
             >
@@ -593,17 +609,17 @@ export const OverlayNotificationsShell: React.FC = () => {
                     <div className="flex items-center justify-between gap-2">
                       <h4 className="text-xs font-semibold text-white truncate">{notif.title}</h4>
                       <div className="flex items-center gap-1 shrink-0">
-                        <span className="text-[10px] font-mono text-slate-400">{notif.timestamp}</span>
-                        {notif.serverManaged && (
-                          <button
-                            type="button"
-                            onClick={() => sendCommand({ type: 'dismiss-notification', id: notif.id })}
-                            className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-white/10"
-                            aria-label={isEn ? 'Dismiss' : 'Dispensar'}
-                          >
-                            <X size={11} />
-                          </button>
-                        )}
+                        <span className="text-[10px] font-mono leading-tight tabular-nums text-slate-400">{notif.timestamp}</span>
+                        <button
+                          type="button"
+                          data-overlay-dismiss-notification={notif.id}
+                          onClick={() => sendCommand({ type: 'dismiss-notification', id: notif.id })}
+                          className="w-7 h-7 -mr-1 rounded-lg border border-transparent inline-flex items-center justify-center text-slate-400 hover:text-rose-300 hover:bg-rose-500/15 hover:border-rose-500/30 transition-colors cursor-pointer shrink-0"
+                          title={dismissLabel}
+                          aria-label={dismissLabel}
+                        >
+                          <X size={13} />
+                        </button>
                       </div>
                     </div>
                     <p className="text-[11px] text-slate-200 mt-1 leading-relaxed">{notif.message}</p>

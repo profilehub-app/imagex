@@ -90,6 +90,11 @@ def create_notifications_router(
         updated = _svc().mark_all_read()
         return {"ok": True, "updated": updated}
 
+    @router.delete("/feed")
+    async def clear_notifications_feed():
+        removed = _svc().clear_feed()
+        return {"ok": True, "removed": removed}
+
     @router.delete("/feed/{notification_id}")
     async def delete_notification(notification_id: str):
         removed = _svc().dismiss_notification(notification_id)

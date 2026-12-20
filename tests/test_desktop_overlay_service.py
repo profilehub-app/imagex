@@ -325,8 +325,11 @@ def test_main_overlay_host_invariants():
     overlay_start = source.index("overlay_service = get_desktop_overlay_service()")
     overlay_end = source.index("overlay_service.register_controller(")
     overlay_block = source[overlay_start:overlay_end]
-    assert "ctypes.windll.user32" not in overlay_block
-    assert 'ctypes.WinDLL("user32"' in overlay_block
+    overlay_code_only = "\n".join(
+        line for line in overlay_block.splitlines() if not line.lstrip().startswith("#")
+    )
+    assert "ctypes.windll.user32" not in overlay_code_only
+    assert 'ctypes.WinDLL("user32"' in overlay_code_only
 
     # 3. Rank 1 WinForms WebView2 warm-up + invisible click-through parking invariants
     assert "def _warmup_overlay_once()" in overlay_block
@@ -334,3 +337,55 @@ def test_main_overlay_host_invariants():
     assert "WS_EX_TRANSPARENT = 0x00000020" in overlay_block
     assert "overlay_diagnostics.log" in overlay_block
     assert "x=-32000" not in source[source.index("overlay_win = None"):overlay_start]
+
+    # 4. Stability invariants: deferred native warmup, TopMost re-assertion, closing guard,
+    #    stale-visible resync, non-draggable right-docked window, and no focus-stealing overlay_win.show() fallback on win32
+    overlay_create_block = source[source.index("overlay_win = webview.create_window("):overlay_start]
+    assert "easy_drag=False" in overlay_create_block
+    assert "draggable=False" in overlay_create_block
+    assert "def _deferred_warmup()" in source
+    assert "native_form.TopMost = True" in overlay_block
+    assert "def _on_overlay_closing(" in overlay_block
+    assert "def _is_overlay_actually_visible()" in source
+    assert "toggle_resync_stale_visible" in source
+    assert "present_returned_no_hwnd" in overlay_block
+    assert "diag_logger=_log_overlay_diag" in source
+
+    # 5. desktop_overlay_service.py must use isolated WinDLL handles and ready gate before thread ID publish
+    svc_path = Path(__file__).resolve().parents[1] / "src" / "server" / "desktop_overlay_service.py"
+    svc_src = svc_path.read_text(encoding="utf-8")
+    assert "ctypes.windll.user32" not in svc_src
+    assert 'ctypes.WinDLL("user32"' in svc_src
+    assert "self._listener_ready.set()" in svc_src
+
+
+def test_custom_steam_library_and_diag_logger_on_blocked_toggle(tmp_path: Path):
+    assert classify_foreground_window_as_game(
+        class_name="SDL_app",
+        exe_path=r"E:\CustomLibrary\steamapps\common\Hades II\Ship\Hades2.exe",
+        pid=301,
+        own_pid=9999,
+        covers_monitor=False,
+        has_caption=True,
+    ) is True
+
+    diag_events: list[tuple[str, str]] = []
+    svc = DesktopOverlayService(
+        config_path=tmp_path / "overlay.json",
+        platform="win32",
+        hotkey_probe=lambda _m, _v: (True, 0),
+        game_detector=lambda: False,
+    )
+    svc.register_controller(
+        toggle_overlay=lambda: True,
+        hide_overlay=lambda _restore: True,
+        is_overlay_visible=lambda: False,
+        diag_logger=lambda event, detail: diag_events.append((event, detail)),
+    )
+
+    assert svc.toggle_overlay_with_status(require_game=True)["reason"] == "disabled"
+    svc.update_config({"enabled": True})
+    assert svc.toggle_overlay_with_status(require_game=True)["reason"] == "no_active_game"
+
+    assert ("toggle_blocked", "disabled") in diag_events
+    assert ("toggle_blocked", "no_active_game") in diag_events

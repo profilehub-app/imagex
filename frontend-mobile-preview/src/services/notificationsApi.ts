@@ -112,6 +112,12 @@ export const notificationsApi = {
     );
   },
 
+  clearAllNotifications(): Promise<{ ok: boolean; removed: number }> {
+    return requestJson<{ ok: boolean; removed: number }>('/api/notifications/feed', {
+      method: 'DELETE',
+    });
+  },
+
   async getVapidPublicKey(): Promise<string> {
     const res = await requestJson<{ publicKey: string }>('/api/notifications/vapid-public-key');
     return res.publicKey;

@@ -109,3 +109,31 @@ async def test_dispatch_to_channels_prunes_expired_subscriptions(tmp_path: Path)
     assert res["webPushPruned"] == 1
     remaining = svc.list_subscriptions()
     assert [s["deviceLabel"] for s in remaining] == ["New Android"]
+
+
+def test_clear_feed_respects_safe_mode_and_preserves_baselines(tmp_path: Path):
+    svc = NotificationsService(data_dir=tmp_path)
+    svc.update_poller_state(
+        seenAnnouncementIds=["ann-1"],
+        lastNotifiedAppVersion="v6.4.0",
+        creatorWatchBaselines={"https://creator.example": "post-1"},
+    )
+    svc.add_notification({"id": "n-sfw", "title": "SFW", "message": "ok", "category": "announcement", "isNsfw": False})
+    svc.add_notification({"id": "n-music", "title": "Music", "message": "track", "category": "music", "isNsfw": False})
+    svc.add_notification({"id": "n-nsfw", "title": "NSFW", "message": "hidden", "category": "creator", "isNsfw": True})
+
+    # When Safe Mode is locked, only visible non-NSFW, non-music items are cleared
+    removed_locked = svc.clear_feed(safe_mode_enabled=True)
+    assert removed_locked == 1
+    assert {item["id"] for item in svc.get_feed(safe_mode_enabled=False)} == {"n-music", "n-nsfw"}
+
+    # When Safe Mode is unlocked, all remaining items are cleared
+    removed_unlocked = svc.clear_feed(safe_mode_enabled=False)
+    assert removed_unlocked == 2
+    assert svc.get_feed(safe_mode_enabled=False) == []
+
+    # Poller baselines remain untouched so dismissed alerts never re-appear on next poll
+    poller_state = svc.get_poller_state()
+    assert poller_state["seenAnnouncementIds"] == ["ann-1"]
+    assert poller_state["lastNotifiedAppVersion"] == "v6.4.0"
+    assert poller_state["creatorWatchBaselines"] == {"https://creator.example": "post-1"}

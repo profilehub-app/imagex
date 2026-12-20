@@ -317,6 +317,7 @@ interface AppState {
   markNotificationsAsRead: () => void;
   syncServerNotifications: () => Promise<void>;
   dismissServerNotification: (id: string) => Promise<void>;
+  clearAllNotifications: () => Promise<void>;
   settingsFocusSection: string | null;
   setSettingsFocusSection: (section: string | null) => void;
 
@@ -523,7 +524,26 @@ export const mapServerJobToExtractionJob = (raw: any): ExtractionJob => {
 
 let isPollingJobs = false;
 const _seenServerNotifIds = new Set<string>();
+const _pendingDismissedServerNotifIds = new Set<string>();
+const _MAX_PENDING_DISMISSED_NOTIFS = 200;
 let _serverSyncBootstrapped = false;
+let _notifSyncEpoch = 0;
+
+function _rememberPendingDismissed(id: string): void {
+  if (!id) return;
+  if (_pendingDismissedServerNotifIds.size >= _MAX_PENDING_DISMISSED_NOTIFS && !_pendingDismissedServerNotifIds.has(id)) {
+    const oldest = _pendingDismissedServerNotifIds.values().next().value;
+    if (oldest !== undefined) _pendingDismissedServerNotifIds.delete(oldest);
+  }
+  _pendingDismissedServerNotifIds.add(id);
+}
+
+function _persistNotificationsLocal(items: NotificationItem[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem('imagex_notifications', JSON.stringify(items.filter(n => !n.isNsfw)));
+  } catch (_) {}
+}
 
 const activeSSESubscriptions = new Map<string, () => void>();
 
@@ -3106,13 +3126,10 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     markNotificationsAsRead: () => {
+      _notifSyncEpoch += 1;
       set(state => {
         const updated = state.notifications.map(n => ({ ...n, isRead: true }));
-        if (typeof window !== 'undefined') {
-          try {
-            localStorage.setItem('imagex_notifications', JSON.stringify(updated.filter(n => !n.isNsfw)));
-          } catch (_) {}
-        }
+        _persistNotificationsLocal(updated);
         return { notifications: updated };
       });
       void notificationsApi.markAllRead().catch(() => {});
@@ -3120,26 +3137,52 @@ export const useAppStore = create<AppState>((set, get) => {
 
     syncServerNotifications: async () => {
       const epochAtStart = getSafeModeEpoch();
+      const notifEpochAtStart = _notifSyncEpoch;
       try {
         const [feed, cfg] = await Promise.all([
           notificationsApi.getFeed(),
           notificationsApi.getConfig().catch(() => null),
         ]);
         if (epochAtStart !== getSafeModeEpoch()) return;
+        if (notifEpochAtStart !== _notifSyncEpoch) return;
 
         const activeLang = get().settings?.language;
         if (cfg && activeLang && cfg.language !== activeLang && (activeLang === 'pt-BR' || activeLang === 'en-US')) {
           void notificationsApi.updateConfig({ language: activeLang }).catch(() => {});
         }
 
+        // Retry deleting any previously dismissed server notifications that failed while offline
+        const feedIds = new Set(feed.map(item => item.id));
+        const stalePending: string[] = [];
+        for (const pendingId of Array.from(_pendingDismissedServerNotifIds)) {
+          if (!feedIds.has(pendingId)) {
+            _pendingDismissedServerNotifIds.delete(pendingId);
+          } else {
+            stalePending.push(pendingId);
+          }
+        }
+        for (const pendingId of stalePending) {
+          void notificationsApi
+            .dismissNotification(pendingId)
+            .then(() => {
+              _pendingDismissedServerNotifIds.delete(pendingId);
+            })
+            .catch(() => {});
+        }
+
         set(state => {
           const locked = isSafeModeLocked();
+          const musicLocked = selectIsMusicLockedBySafeMode(useContentSafetyStore.getState());
           const safeServerItems = feed
+            .filter(item => !_pendingDismissedServerNotifIds.has(item.id))
             .map(item => ({ ...item, serverManaged: true }))
-            .filter(item => !locked || isNotificationVisibleInSafeMode(item, state.albums));
+            .filter(item => !locked || isNotificationVisibleInSafeMode(item, state.albums, musicLocked));
           const serverIds = new Set(safeServerItems.map(item => item.id));
           const localOnly = state.notifications.filter(
-            n => !n.serverManaged && !serverIds.has(n.id) && (!locked || isNotificationVisibleInSafeMode(n, state.albums))
+            n =>
+              !n.serverManaged &&
+              !serverIds.has(n.id) &&
+              (!locked || isNotificationVisibleInSafeMode(n, state.albums, musicLocked))
           );
           const merged = [...safeServerItems, ...localOnly].slice(0, 60);
 
@@ -3166,11 +3209,7 @@ export const useAppStore = create<AppState>((set, get) => {
             }
           }
 
-          if (typeof window !== 'undefined') {
-            try {
-              localStorage.setItem('imagex_notifications', JSON.stringify(merged.filter(n => !n.isNsfw)));
-            } catch (_) {}
-          }
+          _persistNotificationsLocal(merged);
           return { notifications: merged, activeToasts: nextToasts };
         });
       } catch {
@@ -3179,16 +3218,65 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     dismissServerNotification: async (id) => {
+      const target = get().notifications.find(n => n.id === id);
+      const isServerManaged = Boolean(target?.serverManaged);
+      _notifSyncEpoch += 1;
+      if (isServerManaged) {
+        _rememberPendingDismissed(id);
+      }
       set(state => {
         const updated = state.notifications.filter(n => n.id !== id);
-        if (typeof window !== 'undefined') {
-          try {
-            localStorage.setItem('imagex_notifications', JSON.stringify(updated.filter(n => !n.isNsfw)));
-          } catch (_) {}
-        }
-        return { notifications: updated };
+        const nextToasts = state.activeToasts.filter(t => t.id !== id);
+        _persistNotificationsLocal(updated);
+        return { notifications: updated, activeToasts: nextToasts };
       });
-      void notificationsApi.dismissNotification(id).catch(() => {});
+      if (isServerManaged) {
+        try {
+          await notificationsApi.dismissNotification(id);
+          _pendingDismissedServerNotifIds.delete(id);
+        } catch {
+          // Kept in _pendingDismissedServerNotifIds so the next sync suppresses and retries DELETE.
+        }
+      }
+    },
+
+    clearAllNotifications: async () => {
+      const locked = isSafeModeLocked();
+      const musicLocked = selectIsMusicLockedBySafeMode(useContentSafetyStore.getState());
+      const current = get().notifications;
+      const toRemove = locked
+        ? current.filter(n => isNotificationVisibleInSafeMode(n, get().albums, musicLocked))
+        : current;
+      if (toRemove.length === 0 && get().activeToasts.length === 0) return;
+
+      const removeIds = new Set(toRemove.map(n => n.id));
+      const serverIdsToRemove = toRemove.filter(n => n.serverManaged).map(n => n.id);
+      _notifSyncEpoch += 1;
+      for (const sid of serverIdsToRemove) {
+        _rememberPendingDismissed(sid);
+      }
+
+      set(state => {
+        const remaining = locked
+          ? state.notifications.filter(n => !removeIds.has(n.id))
+          : [];
+        const nextToasts = locked
+          ? state.activeToasts.filter(t => !removeIds.has(t.id))
+          : [];
+        _persistNotificationsLocal(remaining);
+        return { notifications: remaining, activeToasts: nextToasts };
+      });
+
+      if (serverIdsToRemove.length > 0 || !locked) {
+        try {
+          await notificationsApi.clearAllNotifications();
+          for (const sid of serverIdsToRemove) {
+            _pendingDismissedServerNotifIds.delete(sid);
+          }
+        } catch {
+          // Pending server IDs stay suppressed and retry individually on the next sync.
+        }
+      }
     },
 
     updateSettings: (updates) => {

@@ -112,3 +112,11 @@ def test_feed_mark_read_dismiss_and_creator_mute(tmp_path: Path):
 
     assert client.delete(f"/api/notifications/feed/{item['id']}").status_code == 200
     assert client.get("/api/notifications/feed").json()["notifications"] == []
+
+    # Clear all endpoint empties multiple feed items at once
+    svc.add_notification({"id": "bulk-1", "title": "One", "message": "A", "category": "announcement"})
+    svc.add_notification({"id": "bulk-2", "title": "Two", "message": "B", "category": "local"})
+    clear_res = client.delete("/api/notifications/feed")
+    assert clear_res.status_code == 200
+    assert clear_res.json() == {"ok": True, "removed": 2}
+    assert client.get("/api/notifications/feed").json()["notifications"] == []

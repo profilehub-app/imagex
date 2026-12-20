@@ -264,12 +264,14 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
                 pass
 
 
-def _configure_win32_user32(user32: Any) -> None:
-    """Explicitly configure 64-bit-safe ctypes argtypes/restype on user32 functions."""
+def _create_win32_user32_kernel32():
+    """Create isolated 64-bit-safe WinDLL handles (never mutate global ctypes.windll.*)."""
     import ctypes
     from ctypes import wintypes
 
     LRESULT = ctypes.c_ssize_t
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
     user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
     user32.RegisterHotKey.restype = wintypes.BOOL
@@ -289,8 +291,25 @@ def _configure_win32_user32(user32: Any) -> None:
     user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
     user32.PostThreadMessageW.restype = wintypes.BOOL
 
+    user32.PeekMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT, wintypes.UINT]
+    user32.PeekMessageW.restype = wintypes.BOOL
+
+    user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+    user32.GetMessageW.restype = ctypes.c_int
+
+    user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    user32.TranslateMessage.restype = wintypes.BOOL
+
+    user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    user32.DispatchMessageW.restype = LRESULT
+
     user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
     user32.GetAsyncKeyState.restype = ctypes.c_short
+
+    kernel32.GetCurrentThreadId.argtypes = []
+    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+
+    return user32, kernel32
 
 
 _DESKTOP_AND_SHELL_CLASSES = {
@@ -385,6 +404,7 @@ _NON_GAME_EXE_TOKENS = (
 )
 
 _GAME_PATH_MARKERS = (
+    "\\steamapps\\common\\",
     "\\steam\\steamapps\\common\\",
     "\\steamlibrary\\steamapps\\common\\",
     "\\epic games\\",
@@ -482,22 +502,22 @@ def classify_foreground_window_as_game(
     return False
 
 
-def _win32_is_active_game_foreground() -> bool:
-    """Inspect the live Windows foreground window to verify the user is inside a game."""
+def _win32_diagnose_foreground_window() -> dict[str, Any]:
+    """Inspect the live Windows foreground window and return classification + diagnostic context."""
     if sys.platform != "win32":
-        return False
+        return {"isGame": False, "reason": "unsupported_platform"}
     try:
         import ctypes
         from ctypes import wintypes
 
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
         user32.GetForegroundWindow.argtypes = []
         user32.GetForegroundWindow.restype = wintypes.HWND
         hwnd = user32.GetForegroundWindow()
         if not hwnd:
-            return False
+            return {"isGame": False, "reason": "no_foreground_hwnd"}
 
         pid = wintypes.DWORD(0)
         user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
@@ -505,7 +525,7 @@ def _win32_is_active_game_foreground() -> bool:
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         fg_pid = int(pid.value)
         if fg_pid <= 0 or fg_pid == os.getpid():
-            return False
+            return {"isGame": False, "reason": "own_or_invalid_pid", "pid": fg_pid, "hwnd": int(hwnd)}
 
         cls_buf = ctypes.create_unicode_buffer(256)
         user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -515,12 +535,14 @@ def _win32_is_active_game_foreground() -> bool:
 
         # Query executable path safely (PROCESS_QUERY_LIMITED_INFORMATION = 0x1000)
         exe_path = ""
+        open_proc_ok = False
         kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         kernel32.OpenProcess.restype = wintypes.HANDLE
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
         kernel32.CloseHandle.restype = wintypes.BOOL
         h_proc = kernel32.OpenProcess(0x1000, False, fg_pid)
         if h_proc:
+            open_proc_ok = True
             try:
                 path_buf = ctypes.create_unicode_buffer(1024)
                 size = wintypes.DWORD(1024)
@@ -539,7 +561,7 @@ def _win32_is_active_game_foreground() -> bool:
         # Check Windows D3D fullscreen state (QUNS_RUNNING_D3D_FULL_SCREEN == 3)
         is_d3d_fullscreen = False
         try:
-            shell32 = ctypes.windll.shell32
+            shell32 = ctypes.WinDLL("shell32", use_last_error=True)
             qstate = ctypes.c_int(0)
             shell32.SHQueryUserNotificationState.argtypes = [ctypes.POINTER(ctypes.c_int)]
             shell32.SHQueryUserNotificationState.restype = ctypes.c_long
@@ -589,7 +611,7 @@ def _win32_is_active_game_foreground() -> bool:
         except Exception:
             pass
 
-        return classify_foreground_window_as_game(
+        is_game = classify_foreground_window_as_game(
             class_name=class_name,
             exe_path=exe_path,
             pid=fg_pid,
@@ -598,8 +620,25 @@ def _win32_is_active_game_foreground() -> bool:
             covers_monitor=covers_monitor,
             has_caption=has_caption,
         )
-    except Exception:
-        return False
+        exe_name = exe_path.replace("/", "\\").rsplit("\\", 1)[-1] if exe_path else ""
+        return {
+            "isGame": is_game,
+            "hwnd": int(hwnd),
+            "pid": fg_pid,
+            "className": class_name,
+            "exeName": exe_name,
+            "openProcOk": open_proc_ok,
+            "isD3dFullscreen": is_d3d_fullscreen,
+            "coversMonitor": covers_monitor,
+            "hasCaption": has_caption,
+        }
+    except Exception as exc:
+        return {"isGame": False, "reason": f"error:{exc!r}"}
+
+
+def _win32_is_active_game_foreground() -> bool:
+    """Inspect the live Windows foreground window to verify the user is inside a game."""
+    return bool(_win32_diagnose_foreground_window().get("isGame"))
 
 
 def _win32_probe_hotkey_available(mod_mask: int, vk: int) -> tuple[bool, int]:
@@ -610,15 +649,14 @@ def _win32_probe_hotkey_available(mod_mask: int, vk: int) -> tuple[bool, int]:
         try:
             import ctypes
 
-            user32 = ctypes.windll.user32
-            kernel32 = ctypes.windll.kernel32
-            _configure_win32_user32(user32)
+            user32, _kernel32 = _create_win32_user32_kernel32()
             probe_id = 0x51A7
+            ctypes.set_last_error(0)
             ok = bool(user32.RegisterHotKey(None, probe_id, mod_mask | MOD_NOREPEAT, vk))
             if ok:
                 user32.UnregisterHotKey(None, probe_id)
                 return True, 0
-            err = int(kernel32.GetLastError())
+            err = int(ctypes.get_last_error())
             return False, err
         except Exception:
             return True, 0
@@ -645,6 +683,8 @@ class DesktopOverlayService:
         self._on_toggle: Callable[[], bool] | None = None
         self._on_hide: Callable[[bool], bool] | None = None
         self._is_visible: Callable[[], bool] | None = None
+        self._diag_logger: Callable[[str, str], None] | None = None
+        self._uses_default_detector = game_detector is None
 
         self._registration_status: str = "disabled" if not self._config["enabled"] else "idle"
         self._conflict_reason: str | None = None
@@ -656,6 +696,7 @@ class DesktopOverlayService:
 
         self._listener_thread: threading.Thread | None = None
         self._listener_thread_id: int | None = None
+        self._listener_ready = threading.Event()
         self._dispatch_thread: threading.Thread | None = None
         self._dispatch_queue: queue.SimpleQueue[str | None] = queue.SimpleQueue()
         self._stop_event = threading.Event()
@@ -722,17 +763,28 @@ class DesktopOverlayService:
         except Exception:
             return False
 
+    def _log_diag(self, event: str, detail: str = "") -> None:
+        logger = self._diag_logger
+        if logger is None:
+            return
+        try:
+            logger(event, detail)
+        except Exception:
+            pass
+
     def register_controller(
         self,
         *,
         toggle_overlay: Callable[[], bool] | None = None,
         hide_overlay: Callable[[bool], bool] | None = None,
         is_overlay_visible: Callable[[], bool] | None = None,
+        diag_logger: Callable[[str, str], None] | None = None,
     ) -> None:
         with self._lock:
             self._on_toggle = toggle_overlay
             self._on_hide = hide_overlay
             self._is_visible = is_overlay_visible
+            self._diag_logger = diag_logger
 
     def toggle_overlay_with_status(self, *, require_game: bool = True) -> dict[str, Any]:
         with self._lock:
@@ -740,6 +792,7 @@ class DesktopOverlayService:
             cb = self._on_toggle
             vis_cb = self._is_visible
         if cb is None:
+            self._log_diag("toggle_blocked", "controller_unavailable")
             return {"ok": False, "reason": "controller_unavailable"}
         currently_visible = False
         if vis_cb is not None:
@@ -748,15 +801,26 @@ class DesktopOverlayService:
             except Exception:
                 currently_visible = False
         if not enabled:
+            self._log_diag("toggle_blocked", "disabled")
             # Always ensure any stray overlay window is hidden when feature is disabled
             self.hide_overlay(restore_focus=False)
             return {"ok": False, "reason": "disabled"}
-        if not currently_visible and require_game and not self.is_game_active():
-            return {"ok": False, "reason": "no_active_game"}
+        if not currently_visible and require_game:
+            if self._uses_default_detector:
+                diag = _win32_diagnose_foreground_window()
+                if not diag.get("isGame"):
+                    self._log_diag("toggle_blocked", f"no_active_game fg={diag}")
+                    return {"ok": False, "reason": "no_active_game"}
+            elif not self.is_game_active():
+                self._log_diag("toggle_blocked", "no_active_game")
+                return {"ok": False, "reason": "no_active_game"}
         try:
             ok = bool(cb())
+            if not ok:
+                self._log_diag("toggle_failed", f"currently_visible={currently_visible}")
             return {"ok": ok, "reason": None if ok else "toggle_failed"}
-        except Exception:
+        except Exception as exc:
+            self._log_diag("toggle_exception", repr(exc))
             return {"ok": False, "reason": "toggle_failed"}
 
     def toggle_overlay(self, *, require_game: bool = True) -> bool:
@@ -922,16 +986,18 @@ class DesktopOverlayService:
         return result
 
     def _post_reload(self) -> None:
-        if self._platform != "win32" or not self._listener_thread_id:
+        if self._platform != "win32" or not self._listener_ready.is_set() or not self._listener_thread_id:
             return
         try:
             import ctypes
 
-            user32 = ctypes.windll.user32
-            _configure_win32_user32(user32)
-            user32.PostThreadMessageW(self._listener_thread_id, WM_APP_RELOAD, 0, 0)
-        except Exception:
-            pass
+            user32, _kernel32 = _create_win32_user32_kernel32()
+            ctypes.set_last_error(0)
+            ok = bool(user32.PostThreadMessageW(self._listener_thread_id, WM_APP_RELOAD, 0, 0))
+            if not ok:
+                self._log_diag("hotkey_reload_post_failed", f"err={int(ctypes.get_last_error())}")
+        except Exception as exc:
+            self._log_diag("hotkey_reload_post_error", repr(exc))
 
     def _dispatch_worker(self) -> None:
         while not self._stop_event.is_set():
@@ -971,12 +1037,9 @@ class DesktopOverlayService:
     def stop_listener(self) -> None:
         self._stop_event.set()
         self._dispatch_queue.put(None)
-        if self._platform == "win32" and self._listener_thread_id:
+        if self._platform == "win32" and self._listener_ready.is_set() and self._listener_thread_id:
             try:
-                import ctypes
-
-                user32 = ctypes.windll.user32
-                _configure_win32_user32(user32)
+                user32, _kernel32 = _create_win32_user32_kernel32()
                 user32.PostThreadMessageW(self._listener_thread_id, WM_QUIT, 0, 0)
             except Exception:
                 pass
@@ -985,6 +1048,7 @@ class DesktopOverlayService:
             t.join(timeout=1.5)
         self._listener_thread = None
         self._listener_thread_id = None
+        self._listener_ready.clear()
         dt = self._dispatch_thread
         if dt is not None and dt.is_alive() and dt is not threading.current_thread():
             dt.join(timeout=1.0)
@@ -992,9 +1056,12 @@ class DesktopOverlayService:
 
     def _enqueue_toggle_debounced(self) -> None:
         if self.is_capture_mode_active():
+            self._log_diag("hotkey_ignored", "capture_mode")
             return
         now = time.monotonic()
-        if now - self._last_trigger_ts < 0.22:
+        elapsed = now - self._last_trigger_ts
+        if elapsed < 0.22:
+            self._log_diag("hotkey_ignored", f"debounced dt_ms={int(elapsed * 1000)}")
             return
         self._last_trigger_ts = now
         self._dispatch_queue.put_nowait("toggle")
@@ -1003,11 +1070,7 @@ class DesktopOverlayService:
         import ctypes
         from ctypes import wintypes
 
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
-        _configure_win32_user32(user32)
-
-        self._listener_thread_id = int(kernel32.GetCurrentThreadId())
+        user32, kernel32 = _create_win32_user32_kernel32()
         hotkey_id = 0x51A0
         hotkey_registered = False
         mouse_hook = None
@@ -1105,6 +1168,7 @@ class DesktopOverlayService:
                 return
 
             if parsed["bindingType"] == "keyboard":
+                ctypes.set_last_error(0)
                 ok = bool(user32.RegisterHotKey(None, hotkey_id, parsed["modMask"] | MOD_NOREPEAT, int(parsed["vk"])))
                 if ok:
                     hotkey_registered = True
@@ -1113,8 +1177,9 @@ class DesktopOverlayService:
                         self._conflict_reason = None
                         self._conflict_message_pt = None
                         self._conflict_message_en = None
+                    self._log_diag("hotkey_registered", f"binding={parsed['canonical']}")
                 else:
-                    err = int(kernel32.GetLastError())
+                    err = int(ctypes.get_last_error())
                     with self._lock:
                         self._registration_status = "conflict"
                         self._conflict_reason = f"win32_error_{err}"
@@ -1124,9 +1189,11 @@ class DesktopOverlayService:
                         self._conflict_message_en = (
                             f"{parsed['canonical']} is already in use by Windows or another app. Please choose another key."
                         )
+                    self._log_diag("hotkey_register_failed", f"binding={parsed['canonical']} err={err}")
             else:
                 active_mouse_spec = parsed
                 mouse_hook_proc_ref = HOOKPROC(_low_level_mouse_proc)
+                ctypes.set_last_error(0)
                 hook_handle = user32.SetWindowsHookExW(
                     WH_MOUSE_LL,
                     ctypes.cast(mouse_hook_proc_ref, ctypes.c_void_p),
@@ -1140,7 +1207,9 @@ class DesktopOverlayService:
                         self._conflict_reason = None
                         self._conflict_message_pt = None
                         self._conflict_message_en = None
+                    self._log_diag("mouse_hook_registered", f"binding={parsed['canonical']}")
                 else:
+                    err = int(ctypes.get_last_error())
                     active_mouse_spec = None
                     mouse_hook_proc_ref = None
                     with self._lock:
@@ -1148,9 +1217,13 @@ class DesktopOverlayService:
                         self._conflict_reason = "mouse_hook_failed"
                         self._conflict_message_pt = "Não foi possível registrar o botão do mouse no Windows. Tente um atalho de teclado."
                         self._conflict_message_en = "Could not register the mouse button hook on Windows. Try a keyboard shortcut."
+                    self._log_diag("mouse_hook_failed", f"binding={parsed['canonical']} err={err}")
 
         msg = wintypes.MSG()
+        # Force the Win32 message queue to exist BEFORE publishing thread ID to _post_reload/stop_listener.
         user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
+        self._listener_thread_id = int(kernel32.GetCurrentThreadId())
+        self._listener_ready.set()
         _apply_current_binding()
 
         try:
@@ -1165,6 +1238,7 @@ class DesktopOverlayService:
                 user32.TranslateMessage(ctypes.byref(msg))
                 user32.DispatchMessageW(ctypes.byref(msg))
         finally:
+            self._listener_ready.clear()
             _unregister_all()
 
 

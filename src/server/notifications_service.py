@@ -441,6 +441,28 @@ class NotificationsService:
                 self._save_state()
             return removed
 
+    def clear_feed(self, safe_mode_enabled: bool | None = None, *, category: str | None = None) -> int:
+        """Clear notifications from the feed while preserving Safe Mode-hidden items and poller baselines."""
+        with self._lock:
+            locked = self._is_safe_mode_locked(safe_mode_enabled)
+            music_locked = self._is_music_safe_mode_locked(safe_mode_enabled)
+            existing = self._state.get("feed") or []
+            kept: list[dict[str, Any]] = []
+            removed = 0
+            for item in existing:
+                hidden_by_safe_mode = (locked and item.get("isNsfw")) or (
+                    music_locked and item.get("category") == "music"
+                )
+                category_mismatch = bool(category and item.get("category") != category)
+                if hidden_by_safe_mode or category_mismatch:
+                    kept.append(item)
+                else:
+                    removed += 1
+            if removed:
+                self._state["feed"] = kept
+                self._save_state()
+            return removed
+
     def add_subscription(self, subscription: dict[str, Any], device_label: str = "") -> dict[str, Any]:
         endpoint = str(subscription.get("endpoint") or "").strip()
         parts = urlsplit(endpoint)

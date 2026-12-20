@@ -27,6 +27,7 @@ export const OverlaySyncHost: React.FC = () => {
   const albums = useAppStore((s) => s.albums);
   const markNotificationsAsRead = useAppStore((s) => s.markNotificationsAsRead);
   const dismissServerNotification = useAppStore((s) => s.dismissServerNotification);
+  const clearAllNotifications = useAppStore((s) => s.clearAllNotifications);
 
   const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
   const musicSafeLocked = useContentSafetyStore(selectIsMusicLockedBySafeMode);
@@ -170,6 +171,9 @@ export const OverlaySyncHost: React.FC = () => {
         case 'mark-all-read':
           markNotificationsAsRead();
           break;
+        case 'clear-all-notifications':
+          void clearAllNotifications();
+          break;
         case 'dismiss-notification':
           void dismissServerNotification(msg.id);
           break;
@@ -186,7 +190,7 @@ export const OverlaySyncHost: React.FC = () => {
       ch.close();
       channelRef.current = null;
     };
-  }, [dismissPlayer, dismissServerNotification, markNotificationsAsRead, postSnapshot]);
+  }, [clearAllNotifications, dismissPlayer, dismissServerNotification, markNotificationsAsRead, postSnapshot]);
 
   useEffect(() => {
     postSnapshot();

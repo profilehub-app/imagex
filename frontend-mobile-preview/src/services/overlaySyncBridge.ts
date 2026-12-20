@@ -30,6 +30,7 @@ export type OverlayCommandMessage =
   | { type: 'seek'; sec: number }
   | { type: 'stop-music' }
   | { type: 'mark-all-read' }
+  | { type: 'clear-all-notifications' }
   | { type: 'dismiss-notification'; id: string };
 
 export type OverlayBridgeMessage =
