@@ -601,6 +601,9 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
       cover_blob_key: off?.cover_blob_key ?? null,
       duration_ms: s.duration_ms,
       explicit: s.explicit,
+      media_kind: s.media_kind,
+      video_id: s.video_id ?? null,
+      video_duration_ms: s.video_duration_ms ?? null,
     });
   }, []);
 

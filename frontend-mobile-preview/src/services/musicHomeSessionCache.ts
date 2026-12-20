@@ -4,7 +4,7 @@
  */
 
 import type { Shelf } from '../types/musicCatalog';
-import type { R1Candidate } from './musicRecommendations';
+import type { R2Candidate } from './musicRecommendationEngineV2';
 import { registerMusicSafetyCleanup } from './musicSafetyCleanup';
 
 export const HOME_SWR_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -15,7 +15,7 @@ export interface HomeSessionSnapshot {
   remoteShelves: Shelf[];
   partialRemote: boolean;
   fetchedAt: number;
-  personalizedSongs: R1Candidate[];
+  personalizedSongs: R2Candidate[];
   personalizedKey: string;
   personalizedFetchedAt: number;
   podcastShelves: Shelf[];
@@ -24,8 +24,8 @@ export interface HomeSessionSnapshot {
 const homeCache = new Map<string, HomeSessionSnapshot>();
 const MAX_HOME_SESSION_ENTRIES = 6;
 
-export function homeSessionKey(locale: string, market: string): string {
-  return `${locale}|${market}`;
+export function homeSessionKey(locale: string, market: string, contextSuffix = ''): string {
+  return contextSuffix ? `${locale}|${market}|${contextSuffix}` : `${locale}|${market}`;
 }
 
 function getOrCreate(key: string): HomeSessionSnapshot {
@@ -96,7 +96,7 @@ export function writeHomePersonalizedCache(
   locale: string,
   market: string,
   personalizedKey: string,
-  personalizedSongs: R1Candidate[],
+  personalizedSongs: R2Candidate[],
   fetchedAt = Date.now(),
 ): void {
   const entry = getOrCreate(homeSessionKey(locale, market));

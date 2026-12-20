@@ -98,6 +98,9 @@ export interface MusicQueueEntry {
   duration_ms: number | null;
   explicit: boolean | null;
   added_by_name?: string | null;
+  media_kind?: 'audio' | 'music_video';
+  video_id?: string | null;
+  video_duration_ms?: number | null;
 }
 
 export type MusicTransportStatus =
@@ -182,6 +185,10 @@ export interface MusicPreferencesState {
   autoSyncImportedPlaylists: boolean;
   chartsMarket: string;
   chartsMarketMode: 'auto' | 'manual';
+  subRegionId: string | null;
+  subRegionMode: 'auto' | 'manual' | 'off';
+  /** Coarse local-only hint (`market` + optional `subRegionId`). Never stores lat/lon. */
+  localGeoHint: { market: string; subRegionId: string | null; detectedAt: number } | null;
 }
 
 export type MusicPlaylistEntryState = 'resolved' | 'pending_match' | 'unavailable';

@@ -42,7 +42,12 @@ import {
   setDesktopMusicLanAccess,
   updateLocalFolderApi,
 } from '../../../../services/musicApi';
-import { detectDefaultMusicMarket, resolveEffectiveMusicMarket } from '../../../../services/musicMarket';
+import { detectDefaultMusicMarket } from '../../../../services/musicMarket';
+import {
+  listSubRegionsForMarket,
+  requestLocalDeviceRegionHint,
+} from '../../../../services/musicRegionProfile';
+import { useMusicRegionProfile } from '../../../../hooks/useMusicRegionProfile';
 import { MusicEqualizer } from '../../player/MusicEqualizer';
 import { MusicStorageBar } from '../parts/MusicStorageBar';
 import { MusicNotificationSettings } from '../parts/MusicNotificationSettings';
@@ -62,6 +67,15 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
   const pr = t.preferences;
 
   const prefs = useMusicPreferencesStore();
+  const regionProfile = useMusicRegionProfile(language, t.discovery.trending.markets);
+  const subRegions = listSubRegionsForMarket(regionProfile.market);
+  const detectedMarket = detectDefaultMusicMarket({
+    appLocale: language,
+    localGeoHint: prefs.localGeoHint,
+  });
+
+  const [geoBusy, setGeoBusy] = useState(false);
+  const [geoMessage, setGeoMessage] = useState<string | null>(null);
 
   const [folders, setFolders] = useState<LocalMusicFolder[]>([]);
   const [newFolderPath, setNewFolderPath] = useState('');
@@ -165,6 +179,41 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
       // Ignore
     }
   };
+
+  const handleRefineRegionLocally = async () => {
+    if (geoBusy) return;
+    setGeoBusy(true);
+    setGeoMessage(null);
+    try {
+      const result = await requestLocalDeviceRegionHint();
+      if (result.ok) {
+        prefs.setLocalGeoHint(result.hint);
+        if (prefs.chartsMarketMode === 'manual' && prefs.chartsMarket !== result.hint.market) {
+          prefs.setChartsMarket('AUTO');
+        }
+        if (prefs.subRegionMode !== 'auto') {
+          prefs.setSubRegion('AUTO');
+        }
+      } else if (result.reason === 'unsupported') {
+        setGeoMessage(pr.regionRefineUnsupported);
+      } else if (result.reason === 'permission_denied') {
+        setGeoMessage(pr.regionRefineDenied);
+      } else {
+        setGeoMessage(pr.regionRefineFailed);
+      }
+    } finally {
+      setGeoBusy(false);
+    }
+  };
+
+  const regionSourceLabelMap = {
+    manual: pr.regionSourceManual,
+    local_geo: pr.regionSourceLocalGeo,
+    timezone: pr.regionSourceTimezone,
+    language: pr.regionSourceLanguage,
+    app_locale: pr.regionSourceAppLocale,
+    global_fallback: pr.regionSourceGlobal,
+  } as const;
 
   const sections = [
     ['pref-audio', pr.navAudio, Volume2],
@@ -453,17 +502,91 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
             </select>
           </div>
 
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">
-              {t.discovery.trending.regionLabel}
-            </span>
-            <MusicChartsRegionSelect
-              market={resolveEffectiveMusicMarket(prefs.chartsMarketMode, prefs.chartsMarket, { appLocale: language })}
-              marketMode={prefs.chartsMarketMode}
-              detectedMarket={detectDefaultMusicMarket({ appLocale: language })}
-              onChange={prefs.setChartsMarket}
-              strings={t.discovery.trending}
-            />
+          <div className="space-y-3 pt-1 border-t border-[var(--tl-border,rgba(148,163,184,0.14))]">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <div className="min-w-0">
+                <span className="block text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">
+                  {t.discovery.trending.regionLabel}
+                </span>
+                <span className="block text-xs text-[var(--tl-text-secondary,#94a3b8)]">
+                  {pr.regionSourceLabel.replace('{source}', regionSourceLabelMap[regionProfile.marketSource])}
+                </span>
+              </div>
+              <MusicChartsRegionSelect
+                market={regionProfile.market}
+                marketMode={prefs.chartsMarketMode}
+                detectedMarket={detectedMarket}
+                locale={language}
+                onChange={prefs.setChartsMarket}
+                strings={t.discovery.trending}
+              />
+            </div>
+
+            {subRegions.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <span className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">
+                  {pr.subRegionLabel}
+                </span>
+                <select
+                  aria-label={pr.subRegionLabel}
+                  value={
+                    prefs.subRegionMode === 'off'
+                      ? 'OFF'
+                      : prefs.subRegionMode === 'manual' && prefs.subRegionId
+                        ? prefs.subRegionId
+                        : 'AUTO'
+                  }
+                  onChange={(e) => prefs.setSubRegion(e.target.value)}
+                  className="h-9 px-3 rounded-xl text-xs font-semibold bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-[var(--tl-text-primary,#f1f5f9)]"
+                >
+                  <option value="AUTO">
+                    {regionProfile.subRegionLabel && regionProfile.subRegionSource !== 'manual'
+                      ? pr.subRegionAuto.replace('{region}', regionProfile.subRegionLabel)
+                      : pr.subRegionAutoNone}
+                  </option>
+                  <option value="OFF">{pr.subRegionOff}</option>
+                  {subRegions.map((sub) => (
+                    <option key={sub.id} value={sub.id}>
+                      {language === 'pt-BR' ? sub.labelPt : sub.labelEn}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {regionProfile.subRegionSource === 'timezone' && regionProfile.subRegionConfidence === 'low' && (
+              <p className="text-xs text-amber-300/90">{pr.regionConfidenceLow}</p>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={geoBusy}
+                onClick={() => void handleRefineRegionLocally()}
+                className="music-tier1 h-9 px-3.5 rounded-full text-xs font-semibold inline-flex items-center justify-center leading-tight border border-[var(--tl-border-strong,rgba(148,163,184,0.26))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] disabled:opacity-50"
+              >
+                {geoBusy ? pr.regionRefineBusy : pr.regionRefineBtn}
+              </button>
+              {prefs.localGeoHint && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    prefs.setLocalGeoHint(null);
+                    setGeoMessage(null);
+                  }}
+                  className="music-tier1 h-9 px-3.5 rounded-full text-xs font-semibold inline-flex items-center justify-center leading-tight border border-transparent text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
+                >
+                  {pr.regionRefineClear}
+                </button>
+              )}
+            </div>
+
+            {geoMessage && (
+              <p role="status" className="text-xs text-[var(--music-accent-strong)]">{geoMessage}</p>
+            )}
+            <p className="text-[11px] leading-relaxed text-[var(--tl-text-secondary,#94a3b8)]">
+              {pr.regionRefineHelp}
+            </p>
           </div>
         </section>
 

@@ -1,6 +1,7 @@
 import type { Ref } from '../types/musicCatalog';
 import type { MusicReleaseEdition, StoredCoverBlob } from '../types/musicLab';
 import { useMusicPreferencesStore } from '../store/useMusicPreferencesStore';
+import { resolveEffectiveMusicMarket } from './musicMarket';
 import { useMusicStore } from '../store/useMusicStore';
 import { getCoverUrl, isMusicAccessDenied, musicAccessChanged, rememberMusicAccess } from './musicApi';
 import { decodeCatalogErrorDetail, getCollectionManifest, MusicCatalogApiError, readCachedCatalogAlbum } from './musicCatalogApi';
@@ -259,12 +260,17 @@ async function recoverEditionCover(
   const { signal } = deadline;
   const mayPublish = () => !signal.aborted && permitsOnline(true) && generation === getMusicSafetyGeneration();
   const coverKey = `catalog-cover:${releaseId}`;
+  const prefs = useMusicPreferencesStore.getState();
+  const market = resolveEffectiveMusicMarket(prefs.chartsMarketMode, prefs.chartsMarket, {
+    appLocale: locale,
+    localGeoHint: prefs.localGeoHint ?? null,
+  });
   try {
     const cached = await findUsableEditionCover(exactEditionCoverCandidates(ref, useMusicStore.getState()), true, signal);
     if (cached || !mayPublish()) return cached;
     let cover = await readLibraryArtwork(releaseId, coverKey, signal);
     if (!cover && mayPublish() && ref.provider !== 'device') {
-      const previous = await readCachedCatalogAlbum(ref.provider, ref.id, locale);
+      const previous = await readCachedCatalogAlbum(ref.provider, ref.id, locale, market);
       if (mayPublish() && previous && sameCoverEdition(ref, previous.ref) && previous.art?.role === 'cover') {
         cover = await loadArtwork(previous.art.path, coverKey, signal).catch((error: unknown) => {
           if (error instanceof MusicCatalogApiError && [404, 410, 502].includes(error.status)) return null;
@@ -277,7 +283,7 @@ async function recoverEditionCover(
       // Capture the attempt even if demand disappears while the catalog request is in flight.
       remember(cooldown, releaseId, Date.now() + RETRY_MS);
       const result = await getCollectionManifest('album', ref.provider, ref.id, {
-        locale, market: locale === 'pt-BR' ? 'BR' : 'US', limit: 1, refresh: true, signal,
+        locale, market, limit: 1, refresh: true, signal,
       });
       const album = result.data.album;
       if (mayPublish() && result.freshness === 'fresh' && sameCoverEdition(ref, album.ref) && album.art?.role === 'cover') {

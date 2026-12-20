@@ -82,9 +82,10 @@ export const MusicCollection: React.FC<MusicCollectionProps> = ({
 
   const rawChartsMarket = useMusicPreferencesStore((s) => s.chartsMarket);
   const chartsMarketMode = useMusicPreferencesStore((s) => s.chartsMarketMode);
+  const localGeoHint = useMusicPreferencesStore((s) => s.localGeoHint);
   const setChartsMarket = useMusicPreferencesStore((s) => s.setChartsMarket);
-  const detectedMarket = detectDefaultMusicMarket({ appLocale: language });
-  const chartsMarket = resolveEffectiveMusicMarket(chartsMarketMode, rawChartsMarket, { appLocale: language });
+  const detectedMarket = detectDefaultMusicMarket({ appLocale: language, localGeoHint });
+  const chartsMarket = resolveEffectiveMusicMarket(chartsMarketMode, rawChartsMarket, { appLocale: language, localGeoHint });
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
   const offlineOnly = Boolean(isOfflineShell) || offlineModeManual;
 
@@ -277,6 +278,7 @@ export const MusicCollection: React.FC<MusicCollectionProps> = ({
               market={chartsMarket}
               marketMode={chartsMarketMode}
               detectedMarket={detectedMarket}
+              locale={language}
               onChange={setChartsMarket}
               strings={tt}
             />
@@ -338,6 +340,7 @@ export const MusicCollection: React.FC<MusicCollectionProps> = ({
                 item={item}
                 rank={isChartsCollection ? getChartRankForItem(item, idx) : undefined}
                 unavailableLabel={getUnavailableLabelForChartItem(item, tt)}
+                videoBadgeLabel={t.player.musicVideoBadge}
                 playLabel={dt.menu.playNow}
                 onOpen={handleOpen}
                 onPlay={(it) => {

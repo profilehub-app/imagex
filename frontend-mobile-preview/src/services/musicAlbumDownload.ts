@@ -937,9 +937,16 @@ export function replaceAlbumTrackOffline(
         const { MusicCollectionReader } = await import('./musicCollectionReader');
         const { useAppStore } = await import('../store/useAppStore');
         const locale = useAppStore.getState().settings.language;
+        const { useMusicPreferencesStore } = await import('../store/useMusicPreferencesStore');
+        const { resolveEffectiveMusicMarket } = await import('./musicMarket');
+        const prefs = useMusicPreferencesStore.getState();
+        const resolvedMarket = resolveEffectiveMusicMarket(prefs.chartsMarketMode, prefs.chartsMarket, {
+          appLocale: locale,
+          localGeoHint: prefs.localGeoHint ?? null,
+        });
         const reader = await MusicCollectionReader.open('album', {
           provider: 'youtube_music', id: normalizedAlbumId, locale,
-          market: locale === 'pt-BR' ? 'BR' : 'US', refresh: true,
+          market: resolvedMarket, refresh: true,
         }, params.signal ?? new AbortController().signal);
         const snapshot = await reader.awaitSettled().finally(() => reader.close());
         const fullAlbum = await completeAlbum(snapshot.detail, params.signal);

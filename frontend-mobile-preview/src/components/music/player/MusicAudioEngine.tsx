@@ -23,6 +23,7 @@ import { useMusicPlayerStore } from '../../../store/useMusicPlayerStore';
 import { useMusicStore } from '../../../store/useMusicStore';
 import { useAppStore } from '../../../store/useAppStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
+import { getEffectiveMusicMarket } from '../../../hooks/useMusicRegionProfile';
 import { selectIsMusicLockedForAudio, useContentSafetyStore } from '../../../store/useContentSafetyStore';
 import type { MusicQueueEntry } from '../../../types/musicHub';
 import { getAudioBlob, getCoverBlob } from '../../../services/musicOfflineDb';
@@ -466,7 +467,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     const snapEntryId = currentEntry.entry_id;
     const musicState = useMusicStore.getState();
     const resolvedLocale: 'pt-BR' | 'en-US' = language === 'en-US' ? 'en-US' : 'pt-BR';
-    const resolvedMarket = resolvedLocale === 'pt-BR' ? 'BR' : 'US';
+    const resolvedMarket = getEffectiveMusicMarket(resolvedLocale);
 
     void fetchAutoplayCandidates({
       currentEntry,

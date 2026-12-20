@@ -91,6 +91,9 @@ export interface Song extends Card<'song'> {
   can_export: boolean;
   unavailable_reason?: string | null;
   chart_rank?: number | null;
+  media_kind?: 'audio' | 'music_video';
+  video_id?: string | null;
+  video_duration_ms?: number | null;
 }
 
 export interface Album extends Card<'album'> {

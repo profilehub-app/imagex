@@ -152,6 +152,9 @@ class Song(_CatalogBaseModel):
     duration_ms: int | None = None
     explicit: bool | None = None
     chart_rank: PositiveInt | None = None
+    media_kind: Literal["audio", "music_video"] = "audio"
+    video_id: str | None = None
+    video_duration_ms: int | None = None
     available: bool = True
     unavailable_reason: str | None = None
     can_stream: bool = False
@@ -186,8 +189,15 @@ class Song(_CatalogBaseModel):
     @model_serializer(mode="wrap")
     def _serialize_song(self, handler: SerializerFunctionWrapHandler) -> Any:
         data = handler(self)
-        if isinstance(data, dict) and data.get("chart_rank") is None:
-            data.pop("chart_rank", None)
+        if isinstance(data, dict):
+            if data.get("chart_rank") is None:
+                data.pop("chart_rank", None)
+            if data.get("media_kind") == "audio":
+                data.pop("media_kind", None)
+            if data.get("video_id") is None:
+                data.pop("video_id", None)
+            if data.get("video_duration_ms") is None:
+                data.pop("video_duration_ms", None)
         return data
 
 

@@ -418,7 +418,9 @@ def _extract_credits_and_album_from_runs(
 
 def _build_client_payload(ctx: Ctx) -> dict[str, Any]:
     hl = "pt" if ctx.locale == "pt-BR" else "en"
-    gl = ctx.market if ctx.market != "ZZ" else ("BR" if ctx.locale == "pt-BR" else "US")
+    # InnerTube general endpoints require an ISO country code for `gl`; keep Global ('ZZ') neutral
+    # instead of biasing pt-BR users in other countries to Brazil.
+    gl = ctx.market if ctx.market != "ZZ" else "US"
     return {
         "client": {
             "clientName": "WEB_REMIX",
@@ -931,6 +933,16 @@ def _extract_chart_market_label(
     return "Global" if market == "ZZ" else market
 
 
+def _is_song_charts_shelf(title: str) -> bool:
+    low = (title or "").strip().casefold()
+    if "video" in low or "vídeo" in low:
+        return False
+    return (
+        ("song" in low or "música" in low or "musica" in low)
+        and ("chart" in low or "parada" in low or "top" in low or "principais" in low)
+    )
+
+
 def _is_video_charts_shelf(title: str) -> bool:
     low = (title or "").strip().casefold()
     return ("video" in low or "vídeo" in low) and ("chart" in low or "parada" in low)
@@ -963,7 +975,8 @@ def _extract_chart_playlist_candidate(raw: dict[str, Any]) -> tuple[str, str] | 
 
 
 def _select_official_chart_playlist(sections: list[dict[str, Any]]) -> tuple[str, str, ChartCadence] | None:
-    candidates: list[tuple[str, str]] = []
+    song_candidates: list[tuple[str, str]] = []
+    video_candidates: list[tuple[str, str]] = []
     for sec in sections:
         if not isinstance(sec, dict):
             continue
@@ -979,30 +992,41 @@ def _select_official_chart_playlist(sections: list[dict[str, Any]]) -> tuple[str
         else:
             continue
 
-        if not _is_video_charts_shelf(title) or not isinstance(raw_items, list):
+        if not isinstance(raw_items, list):
+            continue
+
+        target: list[tuple[str, str]] | None = None
+        if _is_song_charts_shelf(title):
+            target = song_candidates
+        elif _is_video_charts_shelf(title):
+            target = video_candidates
+        if target is None:
             continue
 
         for raw in raw_items:
             cand = _extract_chart_playlist_candidate(raw)
             if cand is not None:
-                candidates.append(cand)
+                target.append(cand)
 
+    # Audio-first: prefer official Top Songs charts (far higher ATV playable ratio)
+    # and only fall back to Video Charts when no song chart shelf is present.
+    candidates = song_candidates or video_candidates
     if not candidates:
         return None
 
-    # Priority 1: Trending 20 (intraday)
+    # Priority 1: Trending 20 / Top Songs (intraday/daily)
     for bid, title in candidates:
         low = title.casefold()
         if "OLAK5uy_" in bid or "trending" in low or "em alta" in low:
             return bid, title, "intraday"
 
-    # Priority 2: Daily Top Music Videos (daily)
+    # Priority 2: Daily Top Songs / Music Videos (daily)
     for bid, title in candidates:
         low = title.casefold()
         if "daily" in low or "último dia" in low or "ultimo dia" in low or "diári" in low or "diari" in low:
             return bid, title, "daily"
 
-    # Fallback within Video charts shelf: first official chart playlist
+    # Fallback within selected chart shelf: first official chart playlist
     bid, title = candidates[0]
     return bid, title, "daily"
 
@@ -1118,6 +1142,7 @@ def _classify_chart_rows(
     vtype_map: dict[str, str],
     counterpart_map: dict[str, _PlaylistCounterpartInfo],
     atv_meta_map: dict[str, _PlaylistCounterpartInfo],
+    atv_to_omv_map: dict[str, tuple[str, int | None]] | None = None,
 ) -> list[Song]:
     """Classify each chart row via classify_track_evidence while preserving original chart_rank."""
     songs: list[Song] = []
@@ -1199,10 +1224,15 @@ def _classify_chart_rows(
                 )
                 song_album = eff_album_ref or resolved_cp.album_ref
                 song_art = eff_art or resolved_cp.art
+                paired_video_id = row.vid if row.vid != resolved_id and _VIDEO_ID_RE.fullmatch(row.vid) else None
+                paired_video_dur = row.duration_ms if paired_video_id else None
             else:
                 song_duration_ms = eff_duration_ms
                 song_album = eff_album_ref
                 song_art = eff_art
+                rev_omv = atv_to_omv_map.get(resolved_id) if atv_to_omv_map else None
+                paired_video_id = rev_omv[0] if rev_omv and _VIDEO_ID_RE.fullmatch(rev_omv[0]) else None
+                paired_video_dur = rev_omv[1] if rev_omv and paired_video_id else None
 
             songs.append(
                 Song(
@@ -1214,6 +1244,43 @@ def _classify_chart_rows(
                     duration_ms=song_duration_ms,
                     explicit=row.explicit,
                     chart_rank=row.position,
+                    media_kind="audio",
+                    video_id=paired_video_id,
+                    video_duration_ms=paired_video_dur,
+                    available=True,
+                    can_stream=True,
+                    can_save_offline=True,
+                    can_export=False,
+                )
+            )
+            continue
+
+        # Charts-only P5: Official OMV-only tracks (with verified artist credit & 11-char ID)
+        # stay playable as `media_kind="music_video"` so users can watch or listen (and optionally
+        # save audio offline manually). Home recommendations filter these out to remain audio-first.
+        if (
+            eff_vtype == "MUSIC_VIDEO_TYPE_OMV"
+            and row.vid
+            and _VIDEO_ID_RE.fullmatch(row.vid)
+            and bool(eff_credits)
+        ):
+            if row.vid in seen_resolved_ids:
+                continue
+            seen_resolved_ids.add(row.vid)
+            seen_fallback_keys.add(row.vid)
+            songs.append(
+                Song(
+                    ref=SongRef(provider=PROVIDER_ID, id=row.vid),
+                    title=row.title,
+                    art=eff_art,
+                    artists=eff_credits,
+                    album=eff_album_ref,
+                    duration_ms=eff_duration_ms,
+                    explicit=row.explicit,
+                    chart_rank=row.position,
+                    media_kind="music_video",
+                    video_id=row.vid,
+                    video_duration_ms=eff_duration_ms,
                     available=True,
                     can_stream=True,
                     can_save_offline=True,
@@ -1306,6 +1373,7 @@ async def fetch_innertube_charts(
         vtype_map: dict[str, str] = {}
         counterpart_map: dict[str, _PlaylistCounterpartInfo] = {}
         atv_meta_map: dict[str, _PlaylistCounterpartInfo] = {}
+        atv_to_omv_map: dict[str, tuple[str, int | None]] = {}
 
         candidate_vids: list[str] = []
         candidate_vid_set: set[str] = set()
@@ -1350,6 +1418,7 @@ async def fetch_innertube_charts(
                             vtype_map=vtype_map,
                             counterpart_map=counterpart_map,
                             atv_meta_map=atv_meta_map,
+                            atv_to_omv_map=atv_to_omv_map,
                         )
                 except Exception:
                     pass
@@ -1439,6 +1508,7 @@ async def fetch_innertube_charts(
         vtype_map=vtype_map,
         counterpart_map=counterpart_map,
         atv_meta_map=atv_meta_map,
+        atv_to_omv_map=atv_to_omv_map,
     )
     if not songs:
         return [], None
@@ -2548,6 +2618,7 @@ def _index_playlist_next_rows(
     vtype_map: dict[str, str],
     counterpart_map: dict[str, _PlaylistCounterpartInfo],
     atv_meta_map: dict[str, _PlaylistCounterpartInfo],
+    atv_to_omv_map: dict[str, tuple[str, int | None]] | None = None,
 ) -> tuple[int, int]:
     vtype_hits = 0
     counterpart_hits = 0
@@ -2594,10 +2665,17 @@ def _index_playlist_next_rows(
         # Bidirectional pairing within the same wrapper
         if len(atv_infos) == 1 and len(parsed_entries) > 1:
             atv_info = next(iter(atv_infos.values()))
-            for other_vid, _, _ in parsed_entries:
+            for other_vid, other_vtype, other_info in parsed_entries:
                 if other_vid != atv_info.atv_vid and other_vid not in counterpart_map:
                     counterpart_map[other_vid] = atv_info
                     counterpart_hits += 1
+                if (
+                    atv_to_omv_map is not None
+                    and other_vid != atv_info.atv_vid
+                    and other_vtype == "MUSIC_VIDEO_TYPE_OMV"
+                    and atv_info.atv_vid not in atv_to_omv_map
+                ):
+                    atv_to_omv_map[atv_info.atv_vid] = (other_vid, other_info.duration_ms)
     return vtype_hits, counterpart_hits
 
 

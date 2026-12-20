@@ -30,6 +30,7 @@ import { collectionSelectionKey } from '../../../../services/musicQueueSelection
 import { useAppStore } from '../../../../store/useAppStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
+import { useEffectiveMusicMarket } from '../../../../hooks/useMusicRegionProfile';
 import { translations } from '../../../../i18n/translations';
 import { usePendingTrackPlay } from '../../../../hooks/usePendingTrackPlay';
 import { MusicCollectionReader } from '../../../../services/musicCollectionReader';
@@ -88,6 +89,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   onLanAuthRequired,
 }) => {
   const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
+  const market = useEffectiveMusicMarket(language);
   const queueSource = useMusicPlayerStore((s) => s.contextSource);
   const currentEntry = useMusicPlayerStore((s) => s.currentEntry);
   const playerStatus = useMusicPlayerStore((s) => s.status);
@@ -139,7 +141,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   const selectedEdition: Ref<'album'> = catalogId
     ? { provider: 'youtube_music', kind: 'album', id: catalogId }
     : { provider: scope === 'remote' ? provider : 'device', kind: 'album', id: albumId };
-  const routeKey = JSON.stringify([scope, provider, albumId, language, offlineOnly]);
+  const routeKey = JSON.stringify([scope, provider, albumId, language, market, offlineOnly]);
   const remoteDetail = !offlineOnly && remoteSnapshot?.key === routeKey ? remoteSnapshot.value : null;
   const detachedDetail = detachedSnapshot?.key === routeKey ? detachedSnapshot.value : null;
 
@@ -171,7 +173,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
     void (async () => {
       try {
         const reader = await MusicCollectionReader.open('album', {
-          provider: catalogId ? 'youtube_music' : provider, id: catalogId || albumId, locale: language, market: language === 'pt-BR' ? 'BR' : 'US',
+          provider: catalogId ? 'youtube_music' : provider, id: catalogId || albumId, locale: language, market,
           refresh: albumReload > 0, display: true,
         }, ctrl.signal);
         if (ctrl.signal.aborted) return;
@@ -202,7 +204,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
       }
     })();
     return () => { ctrl.abort(); readerRef.current = null; };
-  }, [provider, scope, albumId, language, offlineOnly, onLanAuthRequired, routeKey, albumReload]);
+  }, [provider, scope, albumId, language, market, offlineOnly, onLanAuthRequired, routeKey, albumReload]);
 
   const likedIds = useMemo(() => getLikedSongIds(likedTracks, recordings, entityAliases), [likedTracks, recordings, entityAliases]);
   const offlineIds = useMemo(() => getOfflineSongIds(offlineIndex, recordings, entityAliases), [offlineIndex, recordings, entityAliases]);
@@ -404,7 +406,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
     album_art: matchingDetailArt,
     selectionKey: collectionSelectionKey({
       kind: 'album', scope, provider, id: albumId, locale: language,
-      market: language === 'pt-BR' ? 'BR' : 'US', offlineOnly, filterText, onlyDownloaded,
+      market, offlineOnly, filterText, onlyDownloaded,
     }),
   };
   const releaseTrackIsCurrent = queueSource?.kind === playbackSource.kind

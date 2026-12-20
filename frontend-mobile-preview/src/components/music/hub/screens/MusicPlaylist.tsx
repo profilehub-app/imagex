@@ -33,6 +33,7 @@ import { useAppStore } from '../../../../store/useAppStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
 import { useMusicPlayerStore } from '../../../../store/useMusicPlayerStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
+import { useEffectiveMusicMarket } from '../../../../hooks/useMusicRegionProfile';
 import { translations } from '../../../../i18n/translations';
 import { usePendingTrackPlay } from '../../../../hooks/usePendingTrackPlay';
 import { MusicCollectionReader } from '../../../../services/musicCollectionReader';
@@ -200,7 +201,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
     };
   }, [localPlaylist?.playlist_id, linkedImport?.source_url, offlineOnly]);
 
-  const market = language === 'pt-BR' ? 'BR' : 'US';
+  const market = useEffectiveMusicMarket(language);
   const [remoteDetail, setRemoteDetail] = useState<PlaylistDetail | null>(null);
   const [remotePartial, setRemotePartial] = useState(false);
   const [remoteIssues, setRemoteIssues] = useState<Issue[]>([]);

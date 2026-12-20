@@ -23,6 +23,7 @@ import { useAppStore } from '../../../../store/useAppStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
 import { useMusicPlayerStore } from '../../../../store/useMusicPlayerStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
+import { useEffectiveMusicMarket } from '../../../../hooks/useMusicRegionProfile';
 import { translations } from '../../../../i18n/translations';
 import {
   getCatalogArtist,
@@ -168,6 +169,7 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
   onLanAuthRequired,
 }) => {
   const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
+  const market = useEffectiveMusicMarket(language);
   const disableAnimations = useAppStore((s) => s.settings.disableAllAnimations);
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
   const dt = t.discovery;
@@ -212,7 +214,6 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
 
     const ctrl = new AbortController();
     const isStale = () => ctrl.signal.aborted || requestSeqRef.current !== reqSeq;
-    const market = language === 'pt-BR' ? 'BR' : 'US';
     setLoading(true);
 
     void (async () => {
@@ -312,7 +313,7 @@ export const MusicArtist: React.FC<MusicArtistProps> = ({
     return () => {
       ctrl.abort();
     };
-  }, [provider, scope, artistId, language, offlineOnly]);
+  }, [provider, scope, artistId, language, market, offlineOnly]);
 
   const artistName = remoteDetail?.artist.title || artistId;
   const artistNameNorm = normalizeMatchText(artistName);

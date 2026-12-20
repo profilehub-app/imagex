@@ -18,6 +18,7 @@ import { useAppStore } from '../../../../store/useAppStore';
 import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../../../store/useContentSafetyStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
+import { useEffectiveMusicMarket } from '../../../../hooks/useMusicRegionProfile';
 import { translations } from '../../../../i18n/translations';
 import { composeMusicHome, selectMusicRediscovery, type HomeShortcutCard } from '../../../../services/musicHome';
 import {
@@ -35,8 +36,19 @@ import {
   buildTasteAffinity,
   normalizeRecommendationTrackKey,
   rankMusicRecommendations,
-  type R1Candidate,
 } from '../../../../services/musicRecommendations';
+import {
+  buildTasteProfileV2,
+  composeDynamicMixes,
+  composeTodaysHitsShelf,
+  extractTimeOfDayContext,
+  inferGenresFromText,
+  isPlayableAudioSong,
+  pickAntiBubbleExplorationGenre,
+  type R2Candidate,
+} from '../../../../services/musicRecommendationEngineV2';
+import { localDateKey, rotateShelfItemsDaily } from '../../../../services/musicMarket';
+import { useMusicRegionProfile } from '../../../../hooks/useMusicRegionProfile';
 import { prefetchSessionCoverUrls } from '../../../../services/musicCoverBlobCache';
 import {
   isHomePersonalizedFresh,
@@ -46,7 +58,6 @@ import {
   writeHomePodcastCache,
   writeHomeRemoteCache,
 } from '../../../../services/musicHomeSessionCache';
-import { resolveEffectiveMusicMarket, rotateShelfItemsDaily } from '../../../../services/musicMarket';
 import { MusicQuickAccessGrid } from '../parts/MusicQuickAccessGrid';
 import { MusicQuickPicksGrid } from '../parts/MusicQuickPicksGrid';
 import { MusicShelf } from '../parts/MusicShelf';
@@ -100,9 +111,10 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
   const presavedReleases = useMusicStore((s) => s.presavedReleases);
 
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
-  const rawChartsMarket = useMusicPreferencesStore((s) => s.chartsMarket);
-  const chartsMarketMode = useMusicPreferencesStore((s) => s.chartsMarketMode);
-  const resolvedMarket = resolveEffectiveMusicMarket(chartsMarketMode, rawChartsMarket, { appLocale: language });
+  const regionProfile = useMusicRegionProfile(language, dt.trending.markets);
+  const resolvedMarket = regionProfile.market;
+  const dateKey = localDateKey();
+  const timeContext = extractTimeOfDayContext();
   const explicitFilter = useMusicPreferencesStore((s) => s.explicitFilter);
   const onboardingGenres = useMusicPreferencesStore((s) => s.onboardingGenres);
   const onboardingDismissed = useMusicPreferencesStore((s) => s.onboardingDismissed);
@@ -113,7 +125,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
   const [contextChip, setContextChip] = useState<'all' | 'music' | 'podcasts'>('all');
   const [remoteShelves, setRemoteShelves] = useState<Shelf[]>(() => initialSessionSnap?.remoteShelves ?? []);
   const [podcastShelves, setPodcastShelves] = useState<Shelf[]>(() => initialSessionSnap?.podcastShelves ?? []);
-  const [personalizedSongs, setPersonalizedSongs] = useState<R1Candidate[]>(
+  const [personalizedSongs, setPersonalizedSongs] = useState<R2Candidate[]>(
     () => initialSessionSnap?.personalizedSongs ?? [],
   );
   const [partialRemote, setPartialRemote] = useState(() => initialSessionSnap?.partialRemote ?? false);
@@ -364,18 +376,45 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
       topArtists: rankedArtists,
     };
   }, [likedTracks, recordings, listeningHistory, listeningEvents, onboardingGenres]);
+  const tasteProfileV2 = useMemo(
+    () => buildTasteProfileV2(listeningEvents, Date.now(), onboardingGenres),
+    [listeningEvents, onboardingGenres],
+  );
+  const exploreGenre = useMemo(
+    () => pickAntiBubbleExplorationGenre(tasteProfileV2, language, dateKey, regionProfile.culturalHints),
+    [tasteProfileV2, language, dateKey, regionProfile.culturalHints],
+  );
   const seedGenres = onboardingGenres.slice(0, 2).join(' ');
+  const regionalQueryHint = useMemo(() => {
+    if (regionProfile.subRegionMode === 'off' || regionProfile.culturalHints.length === 0) return '';
+    return regionProfile.culturalHints[dateKey.charCodeAt(dateKey.length - 1) % regionProfile.culturalHints.length] || '';
+  }, [regionProfile.subRegionMode, regionProfile.culturalHints, dateKey]);
   const personalizedKey = useMemo(
     () =>
       [
         language,
         resolvedMarket,
+        regionProfile.subRegionId || '',
+        dateKey,
+        timeContext.bucket,
+        exploreGenre.slug,
         ...discoverySeeds.map((s) => s.id),
         seedArtist,
         ...topArtists.slice(0, 2),
         seedGenres,
       ].join('|'),
-    [language, resolvedMarket, discoverySeeds, seedArtist, topArtists, seedGenres],
+    [
+      language,
+      resolvedMarket,
+      regionProfile.subRegionId,
+      dateKey,
+      timeContext.bucket,
+      exploreGenre.slug,
+      discoverySeeds,
+      seedArtist,
+      topArtists,
+      seedGenres,
+    ],
   );
 
   useEffect(() => {
@@ -395,7 +434,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
     const ctrl = new AbortController();
     void (async () => {
       try {
-        const collected: R1Candidate[] = [];
+        const collected: R2Candidate[] = [];
         const seenCollected = new Set<string>();
         const isAlreadyKnown = (song: Song): boolean => {
           const rk = refKey(song.ref);
@@ -406,8 +445,18 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
             (Boolean(fp) && knownTrackFingerprints.has(fp))
           );
         };
-        const addSongs = (songs: Song[], seedLabel?: string) => {
+        const addSongs = (
+          songs: Song[],
+          opts: {
+            seedLabel?: string;
+            sourceBucket: R2Candidate['sourceBucket'];
+            genres?: string[];
+            marketHint?: string | null;
+          },
+        ) => {
           songs.forEach((song, index) => {
+            // Audio-first gate: never feed unavailable music-video entries into Home recommendations.
+            if (!isPlayableAudioSong(song)) return;
             const rk = refKey(song.ref);
             if (seenCollected.has(rk) || isAlreadyKnown(song)) return;
             seenCollected.add(rk);
@@ -417,54 +466,110 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
               kind: 'song',
               song,
               artistNames: song.artists.map((artist) => artist.name),
-              genres: [],
+              genres: opts.genres ?? inferGenresFromText(song.title),
               releaseId: song.album ? refKey(song.album) : null,
               explicit: song.explicit,
-              ...(seedLabel ? {
-                seedLabel,
-                seedProximityRank: index,
-                seedProximityTotal: songs.length,
-              } : {
-                editorialRankIndex: index,
-                editorialTotal: songs.length,
-                fromCatalogSearch: true,
-              }),
+              sourceBucket: opts.sourceBucket,
+              marketHint: opts.marketHint ?? null,
+              ...(opts.seedLabel
+                ? {
+                    seedLabel: opts.seedLabel,
+                    seedProximityRank: index,
+                    seedProximityTotal: songs.length,
+                  }
+                : {
+                    editorialRankIndex: index,
+                    editorialTotal: songs.length,
+                    fromCatalogSearch: opts.sourceBucket === 'genre_explore' || opts.sourceBucket === 'regional_scene',
+                  }),
             });
           });
         };
 
-        if (discoverySeeds.length > 0) {
-          const radioResults = await Promise.all(
-            discoverySeeds.map((seed) =>
-              getCatalogRadio('youtube_music', seed.id, {
-                locale: language,
-                market: resolvedMarket,
-                signal: ctrl.signal,
-              })
-                .then((radio) => ({ seed, items: radio?.data?.items || [] }))
-                .catch(() => null),
-            ),
+        // Rotate up to 2 radio seeds daily so the feed never locks onto the same seed song.
+        const rotatedSeeds = rotateShelfItemsDaily(discoverySeeds, `seeds:${resolvedMarket}`, dateKey).slice(0, 2);
+        const auxTasks: Array<Promise<void>> = [];
+
+        if (rotatedSeeds.length > 0) {
+          auxTasks.push(
+            Promise.all(
+              rotatedSeeds.map((seed) =>
+                getCatalogRadio('youtube_music', seed.id, {
+                  locale: language,
+                  market: resolvedMarket,
+                  signal: ctrl.signal,
+                })
+                  .then((radio) => ({ seed, items: radio?.data?.items || [] }))
+                  .catch(() => null),
+              ),
+            ).then((radioResults) => {
+              for (const entry of radioResults) {
+                if (!entry) continue;
+                const filtered = entry.items.filter(
+                  (song) => isSong(song) && isPlayableAudioSong(song) && song.ref.id !== entry.seed.id,
+                );
+                addSongs(filtered, {
+                  seedLabel: entry.seed.title || undefined,
+                  sourceBucket: 'radio_seed',
+                  genres: inferGenresFromText(entry.seed.title),
+                });
+              }
+            }),
           );
-          for (const entry of radioResults) {
-            if (!entry) continue;
-            const filtered = entry.items.filter(
-              (song) => isSong(song) && song.ref.id !== entry.seed.id,
-            );
-            addSongs(filtered, entry.seed.title || undefined);
-          }
         }
 
-        if (collected.length < 15) {
-          const queries = [...new Set([seedArtist, ...topArtists, seedGenres].filter(Boolean))].slice(0, 2);
-          const results = await Promise.all(queries.map(async (q) => {
-            const sr = await searchCatalogAggregated(q, 'songs', {
+        // Bounded anti-bubble discovery fetch: 1 daily unexplored/adjacent global genre query.
+        const bubbleQuery = language === 'pt-BR' ? exploreGenre.queryPt : exploreGenre.queryEn;
+        auxTasks.push(
+          searchCatalogAggregated(bubbleQuery, 'songs', {
+            locale: language,
+            market: resolvedMarket,
+            signal: ctrl.signal,
+          })
+            .then((sr) => {
+              const songs = (sr?.data?.items || []).filter((it): it is Song => isSong(it) && isPlayableAudioSong(it)).slice(0, 14);
+              addSongs(songs, {
+                sourceBucket: 'genre_explore',
+                genres: [exploreGenre.slug],
+              });
+            })
+            .catch(() => undefined),
+        );
+
+        // Optional soft regional scene fetch (never locks user taste; skipped when subRegionMode === 'off').
+        if (regionalQueryHint) {
+          auxTasks.push(
+            searchCatalogAggregated(regionalQueryHint, 'songs', {
               locale: language,
               market: resolvedMarket,
               signal: ctrl.signal,
-            }).catch(() => null);
-            return (sr?.data?.items || []).filter(isSong).slice(0, 12);
-          }));
-          for (const songs of results) addSongs(songs);
+            })
+              .then((sr) => {
+                const songs = (sr?.data?.items || []).filter((it): it is Song => isSong(it) && isPlayableAudioSong(it)).slice(0, 12);
+                addSongs(songs, {
+                  sourceBucket: 'regional_scene',
+                  genres: inferGenresFromText(regionalQueryHint),
+                  marketHint: resolvedMarket,
+                });
+              })
+              .catch(() => undefined),
+          );
+        }
+
+        await Promise.all(auxTasks);
+
+        if (collected.length < 15) {
+          const fallbackQuery = [seedArtist, ...topArtists, seedGenres].find(Boolean) || bubbleQuery;
+          const sr = await searchCatalogAggregated(fallbackQuery, 'songs', {
+            locale: language,
+            market: resolvedMarket,
+            signal: ctrl.signal,
+          }).catch(() => null);
+          const songs = (sr?.data?.items || []).filter((it): it is Song => isSong(it) && isPlayableAudioSong(it)).slice(0, 12);
+          addSongs(songs, {
+            sourceBucket: 'editorial',
+            genres: inferGenresFromText(fallbackQuery),
+          });
         }
 
         if (!ctrl.signal.aborted) {
@@ -482,6 +587,9 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
     seedArtist,
     topArtists,
     seedGenres,
+    exploreGenre,
+    regionalQueryHint,
+    dateKey,
     personalizedKey,
     language,
     resolvedMarket,
@@ -538,9 +646,11 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
                 isRedundantTrendingShelf(shelf) ||
                 shelf.items.some((item) => isSong(item) && typeof item.chart_rank === 'number' && item.chart_rank > 0);
               if (shelf.id.startsWith('local_') || isRankedCharts) return shelf;
+              // Audio-first on Home: keep editorial/recommendation shelves free of unavailable video-only rows.
+              const audioFirstItems = shelf.items.filter((item) => !isSong(item) || isPlayableAudioSong(item));
               return {
                 ...shelf,
-                items: rotateShelfItemsDaily(shelf.items, `${resolvedMarket}:${shelf.id}`),
+                items: rotateShelfItemsDaily(audioFirstItems, `${resolvedMarket}:${shelf.id}`),
               };
             }),
       }),
@@ -567,6 +677,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
     const seenIds = new Set<string>();
     const seenTitleArtist = new Set<string>();
     const pushIfNew = (item: Song) => {
+      if (!isPlayableAudioSong(item)) return;
       if (offlineOnly && !offlineIds.has(item.ref.id)) return;
       const key = `${item.title.toLowerCase().replace(/\s*\([^)]*\)\s*/g, '').trim()}::${(item.artists[0]?.name || '').toLowerCase().trim()}`;
       if (seenIds.has(item.ref.id) || seenTitleArtist.has(key)) return;
@@ -621,9 +732,122 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
     feedback: recommendationFeedback, offlineOnly, excludedRefs: explicitSongRefs,
   }), [listeningHistory, likedTracks, recordings, releases, offlineIndex, recommendationFeedback, offlineOnly, explicitSongRefs]);
 
+  const r2Pool = useMemo<R2Candidate[]>(() => {
+    const out: R2Candidate[] = [];
+    const seen = new Set<string>();
+    const push = (cand: R2Candidate) => {
+      if (!isPlayableAudioSong(cand.song) || seen.has(cand.refKey)) return;
+      seen.add(cand.refKey);
+      out.push(cand);
+    };
+    if (offlineOnly) {
+      for (const shelf of composed.shelves) {
+        for (const item of shelf.items) {
+          if (!isSong(item) || !offlineIds.has(item.ref.id)) continue;
+          push({
+            id: item.ref.id,
+            refKey: refKey(item.ref),
+            kind: 'song',
+            song: item,
+            artistNames: item.artists.map((artist) => artist.name),
+            genres: inferGenresFromText(item.title),
+            releaseId: item.album ? refKey(item.album) : null,
+            explicit: item.explicit,
+            fromLibrary: true,
+            sourceBucket: 'local_library',
+          });
+        }
+      }
+      return out;
+    }
+    for (const cand of personalizedSongs) push(cand);
+    for (const shelf of remoteShelves) {
+      const isChartShelf =
+        isRedundantTrendingShelf(shelf) ||
+        shelf.items.some((item) => isSong(item) && typeof item.chart_rank === 'number' && item.chart_rank > 0);
+      const isReleaseShelf = /release|lançament|new/i.test(`${shelf.id} ${shelf.title}`);
+      const shelfGenres = inferGenresFromText(shelf.title);
+      const songs = shelf.items.filter((item): item is Song => isSong(item) && isPlayableAudioSong(item));
+      songs.forEach((song, index) =>
+        push({
+          id: song.ref.id,
+          refKey: refKey(song.ref),
+          kind: 'song',
+          song,
+          artistNames: song.artists.map((artist) => artist.name),
+          genres: shelfGenres.length > 0 ? shelfGenres : inferGenresFromText(song.title),
+          releaseId: song.album ? refKey(song.album) : null,
+          explicit: song.explicit,
+          sourceBucket: isChartShelf ? 'charts_hits' : isReleaseShelf ? 'new_releases' : 'editorial',
+          chartRank: typeof song.chart_rank === 'number' ? song.chart_rank : null,
+          marketHint: isChartShelf ? resolvedMarket : null,
+          editorialRankIndex: index,
+          editorialTotal: songs.length,
+        }),
+      );
+    }
+    return out;
+  }, [offlineOnly, composed.shelves, offlineIds, personalizedSongs, remoteShelves, resolvedMarket]);
+
+  const recentHistoryIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const entry of listeningHistory.slice(0, 30)) {
+      if (entry.recording_id) ids.add(entry.recording_id);
+      if (entry.ref) {
+        ids.add(entry.ref.id);
+        ids.add(refKey(entry.ref));
+      }
+    }
+    return ids;
+  }, [listeningHistory]);
+
+  const todaysHits = useMemo(() => {
+    if (offlineOnly) return { songs: [] as Song[], scored: [], distinctGenres: 0, distinctArtists: 0 };
+    return composeTodaysHitsShelf({
+      candidates: r2Pool,
+      profile: tasteProfileV2,
+      region: regionProfile,
+      feedback: recommendationFeedback,
+      explicitFilter,
+      recentHistoryIds,
+      limit: 16,
+      dateKey,
+    });
+  }, [offlineOnly, r2Pool, tasteProfileV2, regionProfile, recommendationFeedback, explicitFilter, recentHistoryIds, dateKey]);
+
+  const dynamicMixes = useMemo(
+    () =>
+      composeDynamicMixes({
+        locale: language,
+        candidates: r2Pool,
+        profile: tasteProfileV2,
+        region: regionProfile,
+        feedback: recommendationFeedback,
+        explicitFilter,
+        knownTrackIds: offlineOnly ? new Set<string>() : knownTrackIds,
+        knownTrackFingerprints: offlineOnly ? new Set<string>() : knownTrackFingerprints,
+        recentHistoryIds,
+        offlineOnly,
+        dateKey,
+      }),
+    [
+      language,
+      r2Pool,
+      tasteProfileV2,
+      regionProfile,
+      recommendationFeedback,
+      explicitFilter,
+      offlineOnly,
+      knownTrackIds,
+      knownTrackFingerprints,
+      recentHistoryIds,
+      dateKey,
+    ],
+  );
+
   const r1Recommendations = useMemo(() => {
     if (offlineOnly) return [];
-    const candidates: R1Candidate[] = [];
+    const candidates: R2Candidate[] = [];
     const seenRefs = new Set<string>();
     const listenedIds = new Set<string>(knownTrackIds);
     const rankedFeedback = { ...recommendationFeedback };
@@ -636,7 +860,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
     }
     for (const alias of Object.values(entityAliases)) alternateRefs.set(alias.ref_key, alias.local_id);
 
-    const addCandidate = (candidate: R1Candidate) => {
+    const addCandidate = (candidate: R2Candidate) => {
       const { song } = candidate;
       const localId = song.ref.provider === 'device' ? song.ref.id : alternateRefs.get(candidate.refKey);
       const identity = localId ? refKey({ provider: 'device', kind: 'song', id: localId }) : candidate.refKey;
@@ -646,28 +870,13 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
         .sort((a, b) => b.updated_at - a.updated_at)[0];
       if (feedback) rankedFeedback[candidate.refKey] = feedback;
       if (localId && listenedIds.has(localId)) listenedIds.add(candidate.refKey);
-      if (seenRefs.has(identity) || explicitSongRefs.has(candidate.refKey) || !song.available || !song.can_stream) return;
+      if (seenRefs.has(identity) || explicitSongRefs.has(candidate.refKey) || !isPlayableAudioSong(song)) return;
       seenRefs.add(identity);
       candidates.push(candidate);
     };
 
-    // Online "Made For You" strictly excludes already-known local/listened/liked/playlist tracks.
-    for (const candidate of personalizedSongs) addCandidate(candidate);
-    for (const shelf of remoteShelves) {
-      const songs = shelf.items.filter(isSong);
-      songs.forEach((song, index) => addCandidate({
-        id: song.ref.id,
-        refKey: refKey(song.ref),
-        kind: 'song',
-        song,
-        artistNames: song.artists.map((artist) => artist.name),
-        genres: [],
-        releaseId: song.album ? refKey(song.album) : null,
-        explicit: song.explicit,
-        editorialRankIndex: index,
-        editorialTotal: songs.length,
-      }));
-    }
+    // Online "Made For You" strictly excludes already-known tracks AND unavailable music-video-only entries.
+    for (const candidate of r2Pool) addCandidate(candidate);
 
     return rankMusicRecommendations(candidates, {
       events: listeningEvents,
@@ -681,7 +890,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
       limit: 12,
     });
   }, [
-    recordings, entityAliases, offlineOnly, personalizedSongs, remoteShelves, listeningEvents,
+    recordings, entityAliases, offlineOnly, r2Pool, listeningEvents,
     recommendationFeedback, explicitFilter, explicitSongRefs, onboardingGenres,
     knownTrackIds, knownTrackFingerprints,
   ]);
@@ -1016,6 +1225,75 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
         </div>
       )}
 
+      {/* Today's Hits (Audio-first, multi-genre, MMR-diversified) */}
+      {todaysHits.songs.length >= 4 && contextChip !== 'podcasts' && (
+        <div className="relative z-10">
+          <MusicShelf
+            id="local_home_todays_hits"
+            title={t.recommendations.todaysHitsTitle}
+            eyebrow={t.recommendations.todaysHitsEyebrow}
+            items={todaysHits.songs}
+            hasMore={todaysHits.songs.length > 8}
+            showAllLabel={t.showAll}
+            playLabel={dt.menu.playNow}
+            radioBadgeLabel={dt.kindLabels.radio}
+            offlineIds={offlineIds}
+            kindLabelFor={kindLabelFor}
+            prioritizeCovers
+            onShowAll={() =>
+              onOpenHomeCollection({
+                id: 'local_home_todays_hits',
+                title: t.recommendations.todaysHitsTitle,
+                eyebrow: t.recommendations.todaysHitsEyebrow,
+                items: todaysHits.songs,
+              })
+            }
+            onOpenItem={handleOpenItem}
+            onPlayItem={(item) => {
+              if (isSong(item) && isPlayableAudioSong(item)) {
+                onPlaySong(item, todaysHits.songs);
+              }
+            }}
+          />
+        </div>
+      )}
+
+      {/* Dynamic Rotating Mixes (R2 — anti-bubble, time-of-day, regional, offline) */}
+      {dynamicMixes.length > 0 && contextChip !== 'podcasts' && (
+        <div className="relative z-10 space-y-6">
+          {dynamicMixes.map((mix) => (
+            <MusicShelf
+              key={mix.id}
+              id={mix.id}
+              title={mix.title}
+              eyebrow={mix.eyebrow}
+              items={mix.songs}
+              hasMore={mix.songs.length > 6}
+              showAllLabel={t.showAll}
+              playLabel={dt.menu.playNow}
+              radioBadgeLabel={dt.kindLabels.radio}
+              videoBadgeLabel={t.player.musicVideoBadge}
+              offlineIds={offlineIds}
+              kindLabelFor={kindLabelFor}
+              onShowAll={() =>
+                onOpenHomeCollection({
+                  id: mix.id,
+                  title: mix.title,
+                  eyebrow: mix.eyebrow,
+                  items: mix.songs,
+                })
+              }
+              onOpenItem={handleOpenItem}
+              onPlayItem={(item) => {
+                if (isSong(item) && isPlayableAudioSong(item)) {
+                  onPlaySong(item, mix.songs);
+                }
+              }}
+            />
+          ))}
+        </div>
+      )}
+
       {/* Throwback / Rediscover 3:4 Editorial Pick Cards */}
       {rediscoverySongs.length >= 4 && contextChip !== 'podcasts' && (
         <section className="relative z-10 space-y-3">
@@ -1090,6 +1368,7 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
               showAllLabel={t.showAll}
               playLabel={dt.menu.playNow}
               radioBadgeLabel={dt.kindLabels.radio}
+              videoBadgeLabel={t.player.musicVideoBadge}
               showRank={isTrendingShelf}
               rankFor={isTrendingShelf ? getChartRankForItem : undefined}
               unavailableLabelFor={(item) => getUnavailableLabelForChartItem(item, dt.trending)}

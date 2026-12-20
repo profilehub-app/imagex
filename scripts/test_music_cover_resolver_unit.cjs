@@ -350,6 +350,7 @@ async function testEditionRecovery() {
       useMusicPreferencesStore: { getState: () => ({ offlineModeManual: false }), subscribe: () => {} },
     },
     './musicApi': { getCoverUrl: (id) => id, isMusicAccessDenied: () => false, rememberMusicAccess: () => {} },
+    './musicMarket': { resolveEffectiveMusicMarket: () => 'BR' },
     './musicCatalogApi': {
       MusicCatalogApiError: CatalogError,
       decodeCatalogErrorDetail: (_, status) => String(status),

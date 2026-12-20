@@ -27,6 +27,7 @@ import {
 import { useAppStore } from '../../../../store/useAppStore';
 import { useMusicPlayerStore } from '../../../../store/useMusicPlayerStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
+import { useEffectiveMusicMarket } from '../../../../hooks/useMusicRegionProfile';
 import { useMusicStore } from '../../../../store/useMusicStore';
 import {
   refKey,
@@ -117,7 +118,7 @@ export const MusicSong: React.FC<MusicSongProps> = ({
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
   const dt = t.discovery;
   const sd = t.songDetail;
-  const market = language === 'pt-BR' ? 'BR' : 'US';
+  const market = useEffectiveMusicMarket(language);
   const { id, provider } = songRef;
 
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);

@@ -146,6 +146,11 @@ export function getStreamAudioUrl(itemId: string): string {
   return resolveApiUrl(`${API_BASE}/stream/${encodeURIComponent(itemId)}`);
 }
 
+export function getStreamVideoUrl(itemId: string, mode: 'visual' | 'muxed' = 'visual'): string {
+  const qs = mode === 'muxed' ? '?mode=muxed' : '';
+  return resolveApiUrl(`${API_BASE}/stream/${encodeURIComponent(itemId)}/video${qs}`);
+}
+
 export function getTrackAudioUrl(trackId: string, attachment = false): string {
   const suffix = attachment ? '?attachment=true' : '';
   return resolveApiUrl(`${API_BASE}/tracks/${encodeURIComponent(trackId)}/audio${suffix}`);

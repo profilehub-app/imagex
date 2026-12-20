@@ -64,9 +64,10 @@ export const MusicExplore: React.FC<MusicExploreProps> = ({
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
   const rawChartsMarket = useMusicPreferencesStore((s) => s.chartsMarket);
   const chartsMarketMode = useMusicPreferencesStore((s) => s.chartsMarketMode);
+  const localGeoHint = useMusicPreferencesStore((s) => s.localGeoHint);
   const setChartsMarket = useMusicPreferencesStore((s) => s.setChartsMarket);
-  const detectedMarket = detectDefaultMusicMarket({ appLocale: language });
-  const chartsMarket = resolveEffectiveMusicMarket(chartsMarketMode, rawChartsMarket, { appLocale: language });
+  const detectedMarket = detectDefaultMusicMarket({ appLocale: language, localGeoHint });
+  const chartsMarket = resolveEffectiveMusicMarket(chartsMarketMode, rawChartsMarket, { appLocale: language, localGeoHint });
   const offlineOnly = isOfflineShell || offlineModeManual;
 
   const [shelves, setShelves] = useState<Shelf[]>([]);
@@ -384,6 +385,7 @@ export const MusicExplore: React.FC<MusicExploreProps> = ({
           hasMore
           showAllLabel={t.showAll}
           playLabel={dt.menu.playNow}
+          videoBadgeLabel={t.player.musicVideoBadge}
           showRank
           rankFor={getChartRankForItem}
           unavailableLabelFor={(item) => getUnavailableLabelForChartItem(item, tt)}
@@ -392,6 +394,7 @@ export const MusicExplore: React.FC<MusicExploreProps> = ({
               market={chartsMarket}
               marketMode={chartsMarketMode}
               detectedMarket={detectedMarket}
+              locale={language}
               onChange={setChartsMarket}
               strings={tt}
             />
@@ -415,6 +418,7 @@ export const MusicExplore: React.FC<MusicExploreProps> = ({
               market={chartsMarket}
               marketMode={chartsMarketMode}
               detectedMarket={detectedMarket}
+              locale={language}
               onChange={setChartsMarket}
               strings={tt}
             />

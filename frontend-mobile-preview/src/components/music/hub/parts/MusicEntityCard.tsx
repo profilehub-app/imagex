@@ -8,7 +8,7 @@
  */
 
 import React from 'react';
-import { Radio, VolumeX, WifiOff } from 'lucide-react';
+import { Film, Radio, VolumeX, WifiOff } from 'lucide-react';
 import {
   isAlbum,
   isArtist,
@@ -31,6 +31,7 @@ export interface MusicEntityCardProps {
   unavailableLabel?: string | null;
   kindLabel?: string;
   radioBadgeLabel?: string;
+  videoBadgeLabel?: string;
   playLabel?: string;
   coverPriority?: 'high' | 'auto';
   onOpen: (item: Item) => void;
@@ -45,6 +46,7 @@ export const MusicEntityCard: React.FC<MusicEntityCardProps> = ({
   unavailableLabel = null,
   kindLabel,
   radioBadgeLabel = 'RADIO',
+  videoBadgeLabel = 'Music video',
   playLabel = 'Play',
   coverPriority = 'auto',
   onOpen,
@@ -79,6 +81,7 @@ export const MusicEntityCard: React.FC<MusicEntityCardProps> = ({
 
   const covers = item.art?.path ? [item.art.path] : [];
   const isUnavailableSong = isSong(item) && !item.available;
+  const isPlayableMusicVideo = isSong(item) && item.available && item.media_kind === 'music_video';
   const canPlayCard = Boolean(onPlay) && !isMood(item) && !isUnavailableSong;
   const showRankBadge = typeof rank === 'number' && Number.isFinite(rank) && rank > 0;
   const resolvedUnavailableLabel = isUnavailableSong ? unavailableLabel || null : null;
@@ -135,6 +138,14 @@ export const MusicEntityCard: React.FC<MusicEntityCardProps> = ({
             >
               <VolumeX size={10} aria-hidden="true" className="shrink-0 text-[var(--tl-text-secondary,#94a3b8)]" />
               <span className="truncate">{resolvedUnavailableLabel}</span>
+            </span>
+          )}
+          {!resolvedUnavailableLabel && isPlayableMusicVideo && (
+            <span
+              className="absolute bottom-2 left-2 z-10 inline-flex items-center gap-1 max-w-[calc(100%-4rem)] px-2 py-0.5 rounded-md text-[10px] font-semibold leading-tight tracking-tight bg-[var(--music-surface-glass,rgba(11,15,25,0.88))] text-[var(--tl-text-primary,#f1f5f9)] border border-[var(--tl-border-strong,rgba(148,163,184,0.32))] backdrop-blur-md shadow-sm pointer-events-none"
+            >
+              <Film size={10} aria-hidden="true" className="shrink-0 text-[var(--music-accent-strong)]" />
+              <span className="truncate">{videoBadgeLabel}</span>
             </span>
           )}
         </button>

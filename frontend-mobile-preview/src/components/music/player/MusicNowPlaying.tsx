@@ -32,10 +32,13 @@ import {
   Car,
   ChevronDown,
   Disc3,
+  Film,
   Gauge,
   Laptop2,
   ListPlus,
   Loader2,
+  Maximize2,
+  PictureInPicture2,
   SlidersHorizontal,
   Smartphone,
   Tablet,
@@ -48,9 +51,11 @@ import { useAppStore } from '../../../store/useAppStore';
 import { useMusicPlayerStore, withFreshEntryId } from '../../../store/useMusicPlayerStore';
 import { useMusicStore } from '../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
+import { useEffectiveMusicMarket } from '../../../hooks/useMusicRegionProfile';
 import { translations } from '../../../i18n/translations';
 import { useMusicPlayerCover } from '../../../hooks/useMusicEditionCover';
 import { getCatalogRadio } from '../../../services/musicCatalogApi';
+import { getStreamVideoUrl } from '../../../services/musicApi';
 import { MusicTransport } from './MusicTransport';
 import { MusicQueue } from './MusicQueue';
 import { MusicSleepTimerMenu } from './MusicSleepTimerMenu';
@@ -103,6 +108,10 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
   const remoteDeviceId = useMusicPlayerStore((s) => s.remoteDeviceId);
   const remoteDeviceName = useMusicPlayerStore((s) => s.remoteDeviceName);
   const setConnectState = useMusicPlayerStore((s) => s.setConnectState);
+  const playbackMode = useMusicPlayerStore((s) => s.playbackMode);
+  const videoError = useMusicPlayerStore((s) => s.videoError);
+  const setPlaybackMode = useMusicPlayerStore((s) => s.setPlaybackMode);
+  const setVideoError = useMusicPlayerStore((s) => s.setVideoError);
 
   const likedTracks = useMusicStore((s) => s.likedTracks);
   const recordings = useMusicStore((s) => s.recordings);
@@ -124,6 +133,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
   const scrimRef = useRef<HTMLDivElement | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const coverTrackRef = useRef<HTMLDivElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const yOffsetRef = useRef<number | null>(null);
   const pendingVelocityRef = useRef<number | undefined>(undefined);
   const mobileState2Ref = useRef(mobileState2);
@@ -134,12 +144,120 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
   openRef.current = open;
   const safeModeLocked = useContentSafetyStore((s) => selectIsMusicLockedForAudio(s, false));
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
+  const effectiveMarket = useEffectiveMusicMarket(language);
   const playEntries = useMusicPlayerStore((s) => s.playEntries);
   const addToUserQueue = useMusicPlayerStore((s) => s.addToUserQueue);
 
   const isRemote = connectMode === 'remote_controlling' && Boolean(remoteDeviceId);
   const hasTrack = Boolean(currentEntry || isRemote);
   const controlledDevice = isRemote ? getRemoteControlledDevice(connectUi, remoteDeviceId) : null;
+  const effectiveVideoId =
+    !isRemote && !offlineModeManual && currentEntry?.kind === 'song'
+      ? (currentEntry.video_id ||
+          (currentEntry.media_kind === 'music_video' &&
+          currentEntry.ref?.provider === 'youtube_music' &&
+          /^[A-Za-z0-9_-]{11}$/.test(currentEntry.ref.id)
+            ? currentEntry.ref.id
+            : null))
+      : null;
+  const hasVideo = Boolean(effectiveVideoId);
+  const showVideoStage = hasVideo && playbackMode === 'video' && open && !safeModeLocked;
+  const videoSrc = effectiveVideoId ? getStreamVideoUrl(effectiveVideoId, 'visual') : null;
+  const videoDurationDeltaSec =
+    hasVideo &&
+    typeof currentEntry?.video_duration_ms === 'number' &&
+    typeof currentEntry?.duration_ms === 'number'
+      ? Math.round(Math.abs(currentEntry.video_duration_ms - currentEntry.duration_ms) / 1000)
+      : 0;
+  const hasVideoDurationMismatch = videoDurationDeltaSec > 5;
+  const musicPlaybackRate = useMusicPreferencesStore((s) => s.musicPlaybackRate);
+
+  useEffect(() => {
+    if (!hasVideo && playbackMode === 'video') {
+      setPlaybackMode('music');
+    }
+  }, [hasVideo, playbackMode, setPlaybackMode]);
+
+  // Keep muted H.264 <video> synced to the continuous <audio> master (zero audio cut,
+  // preserves EQ/Loudness/Sleep Timer/iOS lockscreen). Pauses video immediately when hidden.
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid || !showVideoStage) return;
+
+    const shouldPlay = status === 'playing' && (typeof document === 'undefined' || document.visibilityState === 'visible');
+    const syncToAudio = (force = false) => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        if (!vid.paused) vid.pause();
+        return;
+      }
+      const targetSec = getPlaybackTimeSec();
+      if (
+        vid.readyState >= 1 &&
+        Number.isFinite(targetSec) &&
+        (force || Math.abs((vid.currentTime || 0) - targetSec) > 0.28)
+      ) {
+        try {
+          vid.currentTime = Math.max(0, Math.min(targetSec, Number.isFinite(vid.duration) ? vid.duration : targetSec));
+        } catch {
+          // Ignore seek errors before metadata finishes
+        }
+      }
+      if (vid.playbackRate !== musicPlaybackRate) {
+        vid.playbackRate = musicPlaybackRate;
+      }
+      if (shouldPlay && vid.paused) {
+        void vid.play().catch(() => undefined);
+      } else if (!shouldPlay && !vid.paused) {
+        vid.pause();
+      }
+    };
+
+    syncToAudio(true);
+    const unsub = subscribePlaybackTime(() => syncToAudio(false));
+    const onVisibility = () => syncToAudio(true);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      unsub();
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (!vid.paused) vid.pause();
+    };
+  }, [showVideoStage, status, videoSrc, musicPlaybackRate]);
+
+  const handleRequestPip = async () => {
+    const vid = videoRef.current as (HTMLVideoElement & {
+      webkitSetPresentationMode?: (mode: string) => void;
+    }) | null;
+    if (!vid) return;
+    try {
+      if (document.pictureInPictureElement === vid) {
+        await document.exitPictureInPicture();
+      } else if (document.pictureInPictureEnabled && vid.requestPictureInPicture) {
+        await vid.requestPictureInPicture();
+      } else if (vid.webkitSetPresentationMode) {
+        vid.webkitSetPresentationMode('picture-in-picture');
+      }
+    } catch {
+      // Browser declined PiP
+    }
+  };
+
+  const handleRequestFullscreen = async () => {
+    const vid = videoRef.current as (HTMLVideoElement & {
+      webkitEnterFullscreen?: () => void;
+    }) | null;
+    if (!vid) return;
+    try {
+      if (document.fullscreenElement === vid) {
+        await document.exitFullscreen();
+      } else if (vid.requestFullscreen) {
+        await vid.requestFullscreen();
+      } else if (vid.webkitEnterFullscreen) {
+        vid.webkitEnterFullscreen();
+      }
+    } catch {
+      // Browser declined fullscreen
+    }
+  };
 
   const radioSongId =
     !isRemote && currentEntry?.kind === 'song' && currentEntry.ref?.provider === 'youtube_music' && currentEntry.ref.id
@@ -161,7 +279,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
     setRelatedLoading(true);
     void getCatalogRadio('youtube_music', radioSongId, {
       locale: language,
-      market: language === 'pt-BR' ? 'BR' : 'US',
+      market: effectiveMarket,
       limit: 15,
       signal: ctrl.signal,
     })
@@ -175,7 +293,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
         if (!ctrl.signal.aborted) setRelatedLoading(false);
       });
     return () => ctrl.abort();
-  }, [open, isRemote, activeTab, radioSongId, language, offlineModeManual]);
+  }, [open, isRemote, activeTab, radioSongId, language, effectiveMarket, offlineModeManual]);
 
   useEffect(() => {
     if (!open) return;
@@ -735,6 +853,9 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
         art: s.art ?? null,
         duration_ms: s.duration_ms,
         explicit: s.explicit,
+        media_kind: s.media_kind,
+        video_id: s.video_id ?? null,
+        video_duration_ms: s.video_duration_ms ?? null,
       });
 
     return (
@@ -854,13 +975,48 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
             <ChevronDown size={22} />
           </button>
 
-          <div className="min-w-0 text-center flex-1">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--tl-text-secondary,#94a3b8)]">
-              {isRemote ? t.connect.title : pt.playingFrom}
-            </p>
-            <p className="text-xs font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate">
-              {isRemote ? remoteLabel : contextSource?.title || currentEntry?.album_title || t.appName}
-            </p>
+          <div className="min-w-0 text-center flex-1 flex flex-col items-center gap-1">
+            {hasVideo ? (
+              <div
+                role="group"
+                aria-label={pt.modeSwitchAria}
+                className="inline-flex h-9 p-0.5 rounded-full bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border-strong,rgba(148,163,184,0.24))]"
+              >
+                <button
+                  type="button"
+                  aria-pressed={playbackMode === 'music'}
+                  onClick={() => setPlaybackMode('music')}
+                  className={`h-full px-3.5 rounded-full text-xs font-semibold inline-flex items-center justify-center leading-tight whitespace-nowrap transition-colors ${
+                    playbackMode === 'music'
+                      ? 'bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]'
+                      : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
+                  }`}
+                >
+                  {pt.modeMusic}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={playbackMode === 'video'}
+                  onClick={() => setPlaybackMode('video')}
+                  className={`h-full px-3.5 rounded-full text-xs font-semibold inline-flex items-center justify-center leading-tight whitespace-nowrap transition-colors ${
+                    playbackMode === 'video'
+                      ? 'bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]'
+                      : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
+                  }`}
+                >
+                  {pt.modeVideo}
+                </button>
+              </div>
+            ) : (
+              <>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--tl-text-secondary,#94a3b8)]">
+                  {isRemote ? t.connect.title : pt.playingFrom}
+                </p>
+                <p className="text-xs font-bold text-[var(--tl-text-primary,#f1f5f9)] truncate max-w-full">
+                  {isRemote ? remoteLabel : contextSource?.title || currentEntry?.album_title || t.appName}
+                </p>
+              </>
+            )}
           </div>
 
           <button
@@ -923,30 +1079,90 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
               mobileState2 ? 'hidden sm:flex' : 'flex'
             } flex-col justify-between p-5 sm:p-6 overflow-y-auto`}
           >
-            <div ref={coverTrackRef} className="relative z-10 flex-1 flex items-center justify-center py-2 will-change-transform">
-              <div
-                className="w-[min(80vw,36dvh,340px)] sm:w-[min(100%,340px)] aspect-square rounded-2xl overflow-hidden bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border,rgba(148,163,184,0.18))] flex items-center justify-center transition-transform duration-300"
-                style={{
-                  transform: disableAnimations
-                    ? 'none'
-                    : isPlaying
-                      ? 'scale(1)'
-                      : 'scale(0.94)',
-                }}
-              >
-                {isRemote && !coverSrc ? (
-                  renderRemoteGlyph(controlledDevice?.kind, 72)
-                ) : (
-                  <MusicSafeImage
-                    src={coverSrc}
-                    alt={displayTitle}
-                    className="w-full h-full object-cover"
-                    fallback={(
-                      <Disc3 size={72} className="text-[var(--tl-text-secondary,#94a3b8)]" />
-                    )}
+            <div ref={coverTrackRef} className="relative z-10 flex-1 flex flex-col items-center justify-center gap-2 py-2 will-change-transform">
+              {showVideoStage && videoSrc ? (
+                <div className="media-stage-dark relative w-full max-w-[460px] aspect-video rounded-2xl overflow-hidden bg-black border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] shadow-xl transition-all duration-300">
+                  <video
+                    ref={videoRef}
+                    src={videoSrc}
+                    muted
+                    playsInline
+                    preload="metadata"
+                    data-imagex-music-audio="true"
+                    aria-label={pt.videoStageLabel}
+                    onError={() => {
+                      setVideoError(pt.videoUnavailableFallback);
+                      setPlaybackMode('music');
+                    }}
+                    className="w-full h-full object-contain bg-black"
                   />
-                )}
-              </div>
+                  <div className="pointer-events-none absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold text-white bg-black/65 border border-white/20 backdrop-blur-sm">
+                      <Film size={11} aria-hidden="true" />
+                      {pt.musicVideoBadge}
+                    </span>
+                  </div>
+                  <div className="absolute bottom-2.5 right-2.5 flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleRequestPip()}
+                      aria-label={pt.videoPip}
+                      title={pt.videoPip}
+                      className="h-8 px-2.5 rounded-lg inline-flex items-center gap-1 text-[11px] font-semibold text-white bg-black/70 hover:bg-black/85 border border-white/20 backdrop-blur-sm transition-colors"
+                    >
+                      <PictureInPicture2 size={13} aria-hidden="true" />
+                      <span className="hidden sm:inline">{pt.videoPip}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleRequestFullscreen()}
+                      aria-label={pt.videoFullscreen}
+                      title={pt.videoFullscreen}
+                      className="h-8 px-2.5 rounded-lg inline-flex items-center gap-1 text-[11px] font-semibold text-white bg-black/70 hover:bg-black/85 border border-white/20 backdrop-blur-sm transition-colors"
+                    >
+                      <Maximize2 size={13} aria-hidden="true" />
+                      <span className="hidden sm:inline">{pt.videoFullscreen}</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  className="w-[min(80vw,36dvh,340px)] sm:w-[min(100%,340px)] aspect-square rounded-2xl overflow-hidden bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border,rgba(148,163,184,0.18))] flex items-center justify-center transition-transform duration-300"
+                  style={{
+                    transform: disableAnimations
+                      ? 'none'
+                      : isPlaying
+                        ? 'scale(1)'
+                        : 'scale(0.94)',
+                  }}
+                >
+                  {isRemote && !coverSrc ? (
+                    renderRemoteGlyph(controlledDevice?.kind, 72)
+                  ) : (
+                    <MusicSafeImage
+                      src={coverSrc}
+                      alt={displayTitle}
+                      className="w-full h-full object-cover"
+                      fallback={(
+                        <Disc3 size={72} className="text-[var(--tl-text-secondary,#94a3b8)]" />
+                      )}
+                    />
+                  )}
+                </div>
+              )}
+
+              {showVideoStage && (
+                <p className="text-[11px] text-[var(--tl-text-secondary,#94a3b8)] text-center max-w-[460px]">
+                  {hasVideoDurationMismatch
+                    ? pt.videoMismatchNotice.replace('{delta}', String(videoDurationDeltaSec))
+                    : pt.videoAudioMasterHint}
+                </p>
+              )}
+              {videoError && !showVideoStage && (
+                <p role="status" className="text-xs text-amber-300/90 text-center max-w-[360px]">
+                  {videoError}
+                </p>
+              )}
             </div>
 
             <div className="relative z-10 space-y-4">

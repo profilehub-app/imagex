@@ -89,6 +89,8 @@ export interface MusicPlayerStore extends MusicPlayerStoreState {
   popoutOpen: boolean;
   contextPanelOpen: boolean;
   minimizedToNotificationCenter: boolean;
+  playbackMode: 'music' | 'video';
+  videoError: string | null;
 
   playEntries: (
     entries: MusicQueueEntry[],
@@ -143,6 +145,8 @@ export interface MusicPlayerStore extends MusicPlayerStoreState {
   setMinimizedToNotificationCenter: (minimized: boolean) => void;
   setConnectState: (mode: MusicConnectMode, deviceId?: string | null, deviceName?: string | null) => void;
   setActiveJamId: (jamId: string | null) => void;
+  setPlaybackMode: (mode: 'music' | 'video') => void;
+  setVideoError: (err: string | null) => void;
 
   persistSessionSnapshot: (positionSec: number) => Promise<void>;
   rehydrateLastSession: (safeModeLocked?: boolean) => Promise<boolean>;
@@ -162,6 +166,8 @@ const INITIAL_STATE: MusicPlayerStoreState & {
   popoutOpen: boolean;
   contextPanelOpen: boolean;
   minimizedToNotificationCenter: boolean;
+  playbackMode: 'music' | 'video';
+  videoError: string | null;
 } = {
   generation: 0,
   status: 'idle',
@@ -206,6 +212,8 @@ const INITIAL_STATE: MusicPlayerStoreState & {
   popoutOpen: false,
   contextPanelOpen: false,
   minimizedToNotificationCenter: false,
+  playbackMode: 'music',
+  videoError: null,
 };
 
 export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
@@ -246,6 +254,8 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
       connectMode: 'local',
       remoteDeviceId: null,
       remoteDeviceName: null,
+      playbackMode: current.video_id || current.media_kind === 'music_video' ? prev.playbackMode : 'music',
+      videoError: null,
     });
   },
 
@@ -752,6 +762,8 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
   setConnectState: (connectMode, remoteDeviceId = null, remoteDeviceName = null) =>
     set({ connectMode, remoteDeviceId, remoteDeviceName }),
   setActiveJamId: (activeJamId) => set({ activeJamId }),
+  setPlaybackMode: (playbackMode) => set({ playbackMode, videoError: null }),
+  setVideoError: (videoError) => set({ videoError }),
 
   persistSessionSnapshot: async (positionSec) => {
     if (useMusicPreferencesStore.getState().isPrivateSessionActive()) return;

@@ -53,6 +53,9 @@ export const DEFAULT_MUSIC_PREFERENCES: MusicPreferencesState = {
   autoSyncImportedPlaylists: true,
   chartsMarket: detectDefaultMusicMarket(),
   chartsMarketMode: 'auto',
+  subRegionId: null,
+  subRegionMode: 'auto',
+  localGeoHint: null,
 };
 
 const safeLocalStorage: StateStorage = {
@@ -118,6 +121,8 @@ export interface MusicPreferencesStore extends MusicPreferencesState {
   setAutoSyncImportedPlaylists: (enabled: boolean) => void;
   setChartsMarket: (market: string) => void;
   setChartsMarketMode: (mode: 'auto' | 'manual') => void;
+  setSubRegion: (value: string) => void;
+  setLocalGeoHint: (hint: { market: string; subRegionId: string | null; detectedAt: number } | null) => void;
 }
 
 function clamp(n: number, lo: number, hi: number): number {
@@ -245,24 +250,70 @@ export const useMusicPreferencesStore = create<MusicPreferencesStore>()(
       setChartsMarket: (market) => {
         const cleaned = (market || '').trim().toUpperCase();
         if (cleaned === 'AUTO') {
-          set({ chartsMarketMode: 'auto', chartsMarket: detectDefaultMusicMarket() });
+          const hint = get().localGeoHint;
+          set({
+            chartsMarketMode: 'auto',
+            chartsMarket: detectDefaultMusicMarket({ localGeoHint: hint }),
+            subRegionMode: 'auto',
+            subRegionId: null,
+          });
           return;
         }
-        set({ chartsMarketMode: 'manual', chartsMarket: normalizeChartsMarket(cleaned) });
+        const nextMarket = normalizeChartsMarket(cleaned);
+        const prevMarket = get().chartsMarket;
+        set({
+          chartsMarketMode: 'manual',
+          chartsMarket: nextMarket,
+          ...(nextMarket !== prevMarket ? { subRegionMode: 'auto' as const, subRegionId: null } : {}),
+        });
       },
       setChartsMarketMode: (mode) =>
         set((s) => ({
           chartsMarketMode: mode,
           chartsMarket:
             mode === 'auto'
-              ? detectDefaultMusicMarket()
+              ? detectDefaultMusicMarket({ localGeoHint: s.localGeoHint })
               : normalizeChartsMarket(s.chartsMarket),
         })),
+      setSubRegion: (value) => {
+        const cleaned = (value || '').trim().toUpperCase();
+        if (cleaned === 'AUTO') {
+          set({ subRegionMode: 'auto', subRegionId: null });
+          return;
+        }
+        if (cleaned === 'OFF') {
+          set({ subRegionMode: 'off', subRegionId: null });
+          return;
+        }
+        set({ subRegionMode: 'manual', subRegionId: cleaned });
+      },
+      setLocalGeoHint: (hint) => {
+        if (!hint) {
+          set((s) => ({
+            localGeoHint: null,
+            ...(s.chartsMarketMode === 'auto' ? { chartsMarket: detectDefaultMusicMarket() } : {}),
+          }));
+          return;
+        }
+        const safeMarket = (hint.market || '').trim().toUpperCase();
+        if (!/^[A-Z]{2}$/.test(safeMarket)) return;
+        const safeHint = {
+          market: safeMarket,
+          subRegionId: hint.subRegionId ? hint.subRegionId.trim().toUpperCase() : null,
+          detectedAt: typeof hint.detectedAt === 'number' && Number.isFinite(hint.detectedAt) ? hint.detectedAt : Date.now(),
+        };
+        set((s) => ({
+          localGeoHint: safeHint,
+          ...(s.chartsMarketMode === 'auto'
+            ? { chartsMarket: detectDefaultMusicMarket({ localGeoHint: safeHint }) }
+            : {}),
+        }));
+      },
     }),
     {
       name: MUSIC_PREFERENCES_STORAGE_KEY,
       storage: createJSONStorage(() => safeLocalStorage),
-      version: 2,
+      version: 3,
       migrate: (persistedState: unknown, version: number) => {
         const state = (persistedState && typeof persistedState === 'object'
           ? { ...(persistedState as Record<string, unknown>) }
@@ -277,6 +328,11 @@ export const useMusicPreferencesStore = create<MusicPreferencesStore>()(
             state.chartsMarketMode = 'auto';
             state.chartsMarket = detectDefaultMusicMarket();
           }
+        }
+        if (version < 3) {
+          state.subRegionId = null;
+          state.subRegionMode = 'auto';
+          state.localGeoHint = null;
         }
         return state as MusicPreferencesState;
       },
@@ -309,8 +365,13 @@ export const useMusicPreferencesStore = create<MusicPreferencesStore>()(
         onboardingGenres: state.onboardingGenres,
         onboardingDismissed: state.onboardingDismissed,
         autoSyncImportedPlaylists: state.autoSyncImportedPlaylists,
-        chartsMarket: resolveEffectiveMusicMarket(state.chartsMarketMode, state.chartsMarket),
+        chartsMarket: resolveEffectiveMusicMarket(state.chartsMarketMode, state.chartsMarket, {
+          localGeoHint: state.localGeoHint ?? null,
+        }),
         chartsMarketMode: state.chartsMarketMode === 'manual' ? 'manual' : 'auto',
+        subRegionId: state.subRegionId ?? null,
+        subRegionMode: state.subRegionMode === 'manual' || state.subRegionMode === 'off' ? state.subRegionMode : 'auto',
+        localGeoHint: state.localGeoHint ?? null,
       }),
     },
   ),

@@ -27,6 +27,7 @@ import type { MusicRouteState } from '../../../../types/musicHub';
 import { useAppStore } from '../../../../store/useAppStore';
 import { useMusicStore } from '../../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
+import { useEffectiveMusicMarket } from '../../../../hooks/useMusicRegionProfile';
 import { translations } from '../../../../i18n/translations';
 import { MusicCatalogApiError, searchCatalogAggregated } from '../../../../services/musicCatalogApi';
 import {
@@ -69,6 +70,7 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
   onLanAuthRequired,
 }) => {
   const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
+  const market = useEffectiveMusicMarket(language);
   const disableAnimations = useAppStore((s) => s.settings.disableAllAnimations);
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
   const dt = t.discovery;
@@ -309,7 +311,7 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
       try {
         const res = await searchCatalogAggregated(q, activeFilter, {
           locale: language,
-          market: language === 'pt-BR' ? 'BR' : 'US',
+          market,
           limit: 20,
           signal: ctrl.signal,
         });
@@ -437,7 +439,7 @@ export const MusicSearch: React.FC<MusicSearchProps> = ({
     try {
       const res = await searchCatalogAggregated(q, activeFilter, {
         locale: language,
-        market: language === 'pt-BR' ? 'BR' : 'US',
+        market,
         cursor: nextCursor,
       });
       setResults((prev) => [...prev, ...(res.data.items || [])]);

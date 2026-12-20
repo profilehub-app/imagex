@@ -19,24 +19,16 @@ import {
   readCatalogCollectionSnapshot,
 } from '../../../../services/musicCatalogApi';
 import { isMusicCatalogCacheSafeModeLocked } from '../../../../services/musicCatalogCache';
+import {
+  SUPPORTED_MUSIC_MARKETS,
+  formatMusicMarketLabel,
+  listSortedMusicMarkets,
+} from '../../../../services/musicMarket';
 
 export const CHARTS_TTL_MS = 15 * 60 * 1000; // 15 minutes
 const CHARTS_VISIBILITY_POLL_MS = 60 * 1000; // 60 seconds
 
-export const SUPPORTED_CHARTS_MARKETS = [
-  'BR',
-  'ZZ',
-  'US',
-  'PT',
-  'AR',
-  'MX',
-  'GB',
-  'JP',
-  'KR',
-  'ES',
-  'FR',
-  'DE',
-] as const;
+export const SUPPORTED_CHARTS_MARKETS = SUPPORTED_MUSIC_MARKETS;
 
 export type SupportedChartsMarket = (typeof SUPPORTED_CHARTS_MARKETS)[number];
 
@@ -396,6 +388,7 @@ export interface MusicChartsRegionSelectProps {
   market: string;
   marketMode?: 'auto' | 'manual';
   detectedMarket?: string;
+  locale?: 'pt-BR' | 'en-US';
   onChange: (market: string) => void;
   strings: TrendingStrings;
 }
@@ -404,17 +397,16 @@ export const MusicChartsRegionSelect: React.FC<MusicChartsRegionSelectProps> = (
   market,
   marketMode = 'manual',
   detectedMarket,
+  locale = 'pt-BR',
   onChange,
   strings,
 }) => {
-  const options: string[] = [...SUPPORTED_CHARTS_MARKETS];
-  if (market && !options.includes(market)) {
-    options.unshift(market);
-  }
+  const options = listSortedMusicMarkets(locale, strings.markets, market);
   const activeAutoRegion = detectedMarket || market;
   const selectValue = marketMode === 'auto' && strings.regionAuto ? 'AUTO' : market;
+  const labelFor = (code: string) => formatMusicMarketLabel(code, locale, strings.markets);
   const autoLabel = strings.regionAuto
-    ? strings.regionAuto.replace('{region}', strings.markets[activeAutoRegion] || activeAutoRegion)
+    ? strings.regionAuto.replace('{region}', labelFor(activeAutoRegion))
     : null;
 
   return (
@@ -445,7 +437,7 @@ export const MusicChartsRegionSelect: React.FC<MusicChartsRegionSelectProps> = (
             value={code}
             className="bg-[var(--tl-surface,#0f172a)] text-[var(--tl-text-primary,#f1f5f9)]"
           >
-            {strings.markets[code] || code}
+            {labelFor(code)}
           </option>
         ))}
       </select>

@@ -684,6 +684,7 @@ export async function readCachedCatalogAlbum(
   provider: string,
   albumId: string,
   locale: 'pt-BR' | 'en-US',
+  market?: string,
 ): Promise<Album | null> {
   if (isMusicCatalogCacheSafeModeLocked()) return null;
   const base = `album|/${encodeURIComponent(provider)}/albums/${encodeURIComponent(albumId)}`;
@@ -692,7 +693,8 @@ export async function readCachedCatalogAlbum(
     const album = (cached.value as Result<AlbumDetail>).data.album;
     if (album.art?.role === 'cover') return album;
   }
-  const key = `${base}${buildQuery({ locale, market: locale === 'pt-BR' ? 'BR' : 'US', limit: 50 })}`;
+  const effectiveMarket = market && /^[A-Z]{2}$/.test(market) ? market : locale === 'pt-BR' ? 'BR' : 'US';
+  const key = `${base}${buildQuery({ locale, market: effectiveMarket, limit: 50 })}`;
   const snapshot = await readCatalogSnapshot<Result<AlbumDetail>>(key);
   return snapshot?.data.album.art?.role === 'cover' ? snapshot.data.album : null;
 }

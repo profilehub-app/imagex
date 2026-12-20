@@ -21,6 +21,7 @@ export interface MusicShelfProps {
   preserveVerticalWheel?: boolean;
   playLabel?: string;
   radioBadgeLabel?: string;
+  videoBadgeLabel?: string;
   isRadioShelf?: boolean;
   showRank?: boolean;
   rankFor?: (item: Item, index: number) => number | null;
@@ -45,6 +46,7 @@ export const MusicShelf: React.FC<MusicShelfProps> = ({
   preserveVerticalWheel = true,
   playLabel = 'Play',
   radioBadgeLabel = 'RADIO',
+  videoBadgeLabel,
   isRadioShelf = false,
   showRank = false,
   rankFor,
@@ -113,6 +115,7 @@ export const MusicShelf: React.FC<MusicShelfProps> = ({
               rank={showRank ? (rankFor ? rankFor(item, idx) : idx + 1) : undefined}
               unavailableLabel={unavailableLabelFor?.(item)}
               kindLabel={kindLabelFor?.(item)}
+              videoBadgeLabel={videoBadgeLabel}
               radioBadgeLabel={radioBadgeLabel}
               playLabel={playLabel}
               coverPriority={prioritizeCovers && idx < 6 ? 'high' : 'auto'}

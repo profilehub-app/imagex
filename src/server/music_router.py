@@ -78,6 +78,7 @@ from .music_sources.stream_proxy import (
     StreamUnavailableError,
     open_proxied_audio_stream,
     resolve_public_youtube_audio_stream,
+    resolve_public_youtube_video_stream,
 )
 from .music_sources.tagger import detect_audio_format, embed_tags_and_cover
 from .music_sources.telemetry import QualityProfile
@@ -1084,10 +1085,64 @@ def create_music_router(
             raise HTTPException(exc.status_code, exc.detail, headers=_HEADERS) from None
         return await _serve_audio(request, audio.id, approved=audio)
 
+    @router.api_route("/stream/{item_id}/video", methods=["GET", "HEAD"])
+    async def stream_video(item_id: str, request: Request, mode: Literal["visual", "muxed"] = "visual"):
+        """Zero-disk Range-aware MP4 H.264 stream proxy for tracks with a confirmed music video."""
+        guard(request)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{11}", item_id):
+            raise HTTPException(422, "invalid_stream_id", headers=_HEADERS)
+        video_only = mode != "muxed"
+        scope = _owner_scope_for_request(request, request.query_params.get("device", ""))
+        key = (catalog_engine.cache.safety_generation, scope, item_id, video_only)
+        force_refresh = request.query_params.get("refresh") == "1"
+
+        async def resolve_video(rejected: ResolvedAudioStream | None):
+            nonlocal force_refresh
+            lock = video_locks.setdefault(key, asyncio.Lock())
+            async with lock:
+                cached = video_stream_cache.get(key)
+                if not force_refresh and cached and cached[0] > time.monotonic() and cached[1] is not rejected:
+                    return cached[1]
+                force_refresh = False
+                video_stream_cache.pop(key, None)
+                async with extraction_slots:
+                    guard(request)
+                    stream = await run_in_threadpool(
+                        resolve_public_youtube_video_stream,
+                        item_id,
+                        video_only=video_only,
+                    )
+                guard(request)
+                video_stream_cache[key] = (time.monotonic() + 1800, stream)
+                while len(video_stream_cache) > 32:
+                    video_stream_cache.popitem(last=False)
+                return stream
+
+        try:
+            status_code, resp_headers, iterator, resolved = await open_proxied_audio_stream(
+                resolve_video,
+                range_header=request.headers.get("range"),
+                method=request.method,
+                client_factory=stream_client_factory,
+            )
+        except StreamUnavailableError as exc:
+            raise HTTPException(502, str(exc), headers=_HEADERS) from None
+
+        guard(request)
+        resp_headers["X-ImageX-Media-Kind"] = "music_video"
+        resp_headers["X-ImageX-Video-Mode"] = "visual" if video_only else "muxed"
+        if resolved.height:
+            resp_headers["X-ImageX-Video-Height"] = str(resolved.height)
+        if request.method == "HEAD" or iterator is None:
+            return Response(status_code=status_code, headers=resp_headers)
+        return StreamingResponse(iterator, status_code=status_code, headers=resp_headers)
+
     # Browsers probe a file with multiple Range requests. Keep the descriptor and
     # its two-byte probe only in RAM. Recheck access and recording on every request.
     stream_cache = OrderedDict()
     stream_locks = WeakValueDictionary()
+    video_stream_cache = OrderedDict()
+    video_locks = WeakValueDictionary()
     extraction_slots = asyncio.Semaphore(3)
 
     async def _serve_audio(request: Request, item_id: str, approved=None):

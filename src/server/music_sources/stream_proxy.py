@@ -36,6 +36,8 @@ class ResolvedAudioStream:
     telemetry: AudioTelemetry
     resolved_id: str | None = None
     duration_ms: int | None = None
+    has_audio: bool = True
+    height: int | None = None
 
 
 def validate_stream_url(url: str) -> str:
@@ -110,6 +112,128 @@ def _select_best_audio_format(formats: list[dict], prefer_aac: bool = False) -> 
         return (pref, abr, size, fmt_id)
 
     return max(audio_only, key=rank)
+
+
+def _select_best_video_format(formats: list[dict], *, video_only: bool = True) -> dict | None:
+    """Strictly prefer MP4 H.264 (avc1/h264) for native Safari iOS & Windows WebView2 playback.
+
+    When `video_only=True` (ATV+OMV visual layer over the continuous `<audio>` master), picks up to
+    720p H.264 MP4 video-only and falls back to muxed H.264+AAC MP4.
+    When `video_only=False`, strictly picks muxed MP4 H.264+AAC.
+    """
+    def _is_mp4_h264(fmt: dict) -> bool:
+        if not isinstance(fmt, dict) or not fmt.get("url"):
+            return False
+        ext = str(fmt.get("ext") or "").strip().lower().lstrip(".")
+        vcodec = str(fmt.get("vcodec") or "").strip().lower()
+        return ext == "mp4" and (vcodec.startswith("avc1") or vcodec == "h264")
+
+    def _has_aac(fmt: dict) -> bool:
+        acodec = _normalize_codec(fmt.get("acodec"))
+        return acodec == "aac"
+
+    def _height(fmt: dict) -> int:
+        raw = fmt.get("height")
+        return int(raw) if isinstance(raw, (int, float)) and raw > 0 else 0
+
+    def _rank(fmt: dict) -> tuple[int, int, float, str]:
+        h = _height(fmt)
+        # Prefer crisp <=720p to keep streaming snappy and mobile data bounded
+        in_cap = 1 if (0 < h <= 720) else 0
+        eff_h = h if h <= 720 else 720 - (h - 720)
+        tbr = float(fmt.get("vbr") or fmt.get("tbr") or 0.0)
+        return (in_cap, eff_h, tbr, str(fmt.get("format_id") or ""))
+
+    video_only_cands = [
+        f for f in formats
+        if _is_mp4_h264(f) and f.get("acodec") in (None, "none")
+    ]
+    muxed_cands = [
+        f for f in formats
+        if _is_mp4_h264(f) and _has_aac(f)
+    ]
+
+    if video_only:
+        pool = video_only_cands or muxed_cands
+    else:
+        pool = muxed_cands
+    if not pool:
+        return None
+    return max(pool, key=_rank)
+
+
+def resolve_public_youtube_video_stream(video_id: str, *, video_only: bool = True) -> ResolvedAudioStream:
+    """Resolve a public YouTube MP4 H.264 stream strictly in memory (zero disk writes)."""
+    import yt_dlp
+
+    try:
+        with yt_dlp.YoutubeDL({
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "cachedir": False,
+            "socket_timeout": 8,
+            "extractor_retries": 0,
+            "skip_download": True,
+        }) as ydl:
+            info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+    except Exception:
+        raise StreamUnavailableError("stream_video_unavailable") from None
+
+    if not isinstance(info, dict):
+        raise StreamUnavailableError("stream_video_unavailable")
+
+    if info.get("id") != video_id:
+        raise StreamUnavailableError("stream_identity_mismatch")
+
+    best = _select_best_video_format(info.get("formats") or [], video_only=video_only)
+    if not best or not isinstance(best.get("url"), str):
+        raise StreamUnavailableError("stream_video_unavailable")
+
+    stream_url = validate_stream_url(best["url"])
+    acodec = _normalize_codec(best.get("acodec"))
+    has_audio = acodec is not None
+    raw_tbr = best.get("vbr") or best.get("tbr")
+    bitrate_kbps = int(round(float(raw_tbr))) if isinstance(raw_tbr, (int, float)) and raw_tbr > 0 else None
+    raw_size = best.get("filesize") or best.get("filesize_approx")
+    size_bytes = int(raw_size) if isinstance(raw_size, (int, float)) and raw_size > 0 else None
+    raw_h = best.get("height")
+    height = int(raw_h) if isinstance(raw_h, (int, float)) and raw_h > 0 else None
+
+    source_metrics = AudioStreamMetrics(
+        codec=acodec or "h264",
+        container="mp4",
+        bitrate_kbps=bitrate_kbps,
+        bitrate_mode="unknown",
+        sample_rate_hz=None,
+        channels=None,
+        size_bytes=size_bytes,
+        is_lossless=False,
+    )
+    telemetry = build_telemetry(
+        quality_profile="source_original",
+        processing_mode="stream_only",
+        source=source_metrics,
+        saved_file=None,
+    )
+    http_headers = {}
+    if isinstance(best.get("http_headers"), dict):
+        ua = best["http_headers"].get("User-Agent")
+        if isinstance(ua, str) and ua.strip():
+            http_headers["User-Agent"] = ua.strip()[:300]
+    http_headers.setdefault("User-Agent", _DEFAULT_USER_AGENT)
+
+    return ResolvedAudioStream(
+        url=stream_url,
+        mime_type="video/mp4",
+        headers=http_headers,
+        telemetry=telemetry,
+        resolved_id=video_id,
+        duration_ms=round(info["duration"] * 1000) if isinstance(info.get("duration"), (int, float))
+        and 0 < info["duration"] < 1e8 else None,
+        has_audio=has_audio,
+        height=height,
+    )
 
 
 def resolve_public_youtube_audio_stream(video_id: str, *, prefer_aac: bool = False) -> ResolvedAudioStream:
