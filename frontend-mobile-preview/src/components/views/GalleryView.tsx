@@ -209,7 +209,7 @@ export const GalleryView: React.FC = () => {
   }, []);
 
   const hideNsfwOffline = useContentSafetyStore(
-    s => s.connection === 'denied' || s.enabled || (!s.hydrated && !s.offlineAuthorized),
+    s => s.connection === 'denied' || s.enabled,
   );
   const visibleOfflineAlbums = useMemo(
     () => (hideNsfwOffline ? offlineAlbums.filter(a => !a.contentSafety?.isNsfw) : offlineAlbums),

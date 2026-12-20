@@ -213,8 +213,8 @@ export function selectIsMusicLockedForAudio(
 ): boolean {
   if (!state.hydrated) {
     if (state.connection === 'denied') return true;
-    // Allow embedded Android APK to play offline IndexedDB music only if not previously locked by Safe Mode.
-    if (isAndroidEmbeddedApp() && !isOfflineAuthorizationExplicitlyDenied()) return false;
+    // Allow embedded Android APK and iOS Standalone PWA to play offline IndexedDB music only if not explicitly denied by Safe Mode.
+    if ((isAndroidEmbeddedApp() || isIosStandalonePwa()) && !isOfflineAuthorizationExplicitlyDenied()) return false;
     return Boolean(
       state.enabled && (!localOnly || !canReadOfflineMusic() || state.offlineAuthorized !== true),
     );
@@ -331,20 +331,20 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
               (error instanceof ContentSafetyApiError &&
                 (error.status >= 500 || error.status === 408)) ||
               (error instanceof Error && /Invalid content safety status/i.test(error.message)));
-          if (!unavailable) {
-            rememberOfflineAuthorization(false);
-          }
+          // Only persist explicit denial on real 401/403 responses so transient proxy/404 errors
+          // never permanently poison future offline boots in localStorage.
           if (isExplicitDenied) {
+            rememberOfflineAuthorization(false);
             rememberMusicAccess(403);
             runMusicSafetyTeardown();
             void runSafeModeTeardown({ skipBackendResync: true });
           }
           const keepOpenOffline =
             unavailable &&
-            ((isAndroidEmbeddedApp() && !isOfflineAuthorizationExplicitlyDenied()) ||
-              (isIosStandalonePwa() && get().offlineAuthorized));
-          // Fail closed when status endpoint is unreachable at startup or on refresh
-          // (Android APK respects explicit prior denial; iOS Standalone PWA requires offlineAuthorized).
+            (isAndroidEmbeddedApp() || isIosStandalonePwa()) &&
+            !isOfflineAuthorizationExplicitlyDenied();
+          // Fail closed when status endpoint is unreachable unless running in Android APK
+          // or iOS Standalone PWA without an explicit prior Safe Mode lock/denial.
           (globalThis as any).__imagexSafeModeLocked = !keepOpenOffline;
           setSafeModeCatalogLocked(!keepOpenOffline);
           set({

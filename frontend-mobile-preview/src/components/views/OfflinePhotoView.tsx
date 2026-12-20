@@ -342,7 +342,7 @@ export function OfflinePhotoView({ initialId, onBack }: { initialId?: string | n
     s => s.connection === 'denied' || (s.enabled && !s.offlineAuthorized) || (s.hydrated && s.enabled),
   );
   const hideNsfw = useContentSafetyStore(
-    s => s.connection === 'denied' || s.enabled || (!s.hydrated && !s.offlineAuthorized),
+    s => s.connection === 'denied' || s.enabled,
   );
   const [albums, setAlbums] = useState<OfflinePhotoAlbum[] | null>(null);
   const [error, setError] = useState(false);

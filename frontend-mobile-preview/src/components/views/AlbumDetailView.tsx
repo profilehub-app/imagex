@@ -1587,7 +1587,7 @@ export const AlbumDetailView: React.FC = () => {
 
   const safetyHydrated = useContentSafetyStore(s => s.hydrated);
   const hideNsfwOffline = useContentSafetyStore(
-    s => s.connection === 'denied' || s.enabled || (!s.hydrated && !s.offlineAuthorized),
+    s => s.connection === 'denied' || s.enabled,
   );
   const canSyncRemote = safetyHydrated && !(isAndroidEmbeddedApp() && !isServerConfigured());
   const serverAlbum = activeAlbumId ? albums.find(a => a.id === activeAlbumId) : albums[0];

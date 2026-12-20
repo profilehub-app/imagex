@@ -186,11 +186,15 @@ const MainApp: React.FC = () => {
   const bootSurface = safetyHydrated
     ? 'app'
     : resolveBootSurface(safetyConnection, isOnline, safetyTimeoutElapsed);
-  // Gate full offline shell strictly on bootSurface === 'offline' so online boots never flash unlocked UI while checking.
+  // Use the exact same full offline shell policy on Android APK and iOS Standalone PWA:
+  // allow normal offline UI whenever Safe Mode was not explicitly denied, including during
+  // checking-local (Wi-Fi ON + PC/Tailscale OFF) so the legacy OfflineLocalShell never flashes.
+  const canUseUnifiedOfflinePlatform =
+    isAndroidEmbeddedApp() || isIosStandalonePwa();
   const allowUnifiedOfflineShell =
-    bootSurface === 'offline' &&
-    ((isAndroidEmbeddedApp() && !isOfflineAuthorizationExplicitlyDenied()) ||
-      (isIosStandalonePwa() && offlineAuthorized));
+    (bootSurface === 'offline' || bootSurface === 'checking-local') &&
+    canUseUnifiedOfflinePlatform &&
+    !isOfflineAuthorizationExplicitlyDenied();
   const canMountAudioEngine =
     safetyHydrated ||
     allowUnifiedOfflineShell ||
