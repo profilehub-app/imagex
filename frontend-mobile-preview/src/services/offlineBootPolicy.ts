@@ -12,8 +12,16 @@ export function isOfflineAuthorizationExplicitlyDenied(): boolean {
   try { return localStorage.getItem(accessKey) === 'denied'; } catch { return false; }
 }
 
+export function isOfflineSafeModeLocked(): boolean {
+  try { return localStorage.getItem(accessKey) === 'safe-locked'; } catch { return false; }
+}
+
 export function rememberOfflineAuthorization(allowed: boolean): void {
   try { localStorage.setItem(accessKey, allowed ? 'allowed' : 'denied'); } catch { /* Storage unavailable. */ }
+}
+
+export function rememberOfflineSafeModeLocked(): void {
+  try { localStorage.setItem(accessKey, 'safe-locked'); } catch { /* Storage unavailable. */ }
 }
 
 export function resolveBootSurface(connection: SafetyConnection, online: boolean, graceElapsed: boolean) {

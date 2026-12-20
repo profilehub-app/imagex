@@ -251,8 +251,14 @@ function setGlobal(name, value) {
     const safety = load('frontend-mobile-preview/src/store/useContentSafetyStore.ts');
 
     assert.equal(policy.isOfflineAuthorizationExplicitlyDenied(), false);
+    assert.equal(policy.isOfflineSafeModeLocked(), false);
+    policy.rememberOfflineSafeModeLocked();
+    assert.equal(policy.isOfflineSafeModeLocked(), true);
+    assert.equal(policy.isOfflineAuthorizationExplicitlyDenied(), false);
+    assert.equal(policy.readOfflineAuthorization(), false);
     policy.rememberOfflineAuthorization(false);
     assert.equal(policy.isOfflineAuthorizationExplicitlyDenied(), true);
+    assert.equal(policy.isOfflineSafeModeLocked(), false);
 
     // Even if music access flag is stale 'allowed', Safe Mode enabled + !offlineAuthorized MUST lock music.
     storeMap.set('imagex_offline_music_access_v1', 'allowed');

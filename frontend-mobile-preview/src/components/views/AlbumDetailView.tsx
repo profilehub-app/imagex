@@ -33,6 +33,7 @@ import {
   CheckCircle2,
   AlertCircle,
   HardDriveDownload,
+  MoreHorizontal,
 } from 'lucide-react';
 import { useAppStore, triggerJobsPollingLoop } from '../../store/useAppStore';
 import { useShallow } from 'zustand/react/shallow';
@@ -1742,6 +1743,61 @@ export const AlbumDetailView: React.FC = () => {
   const [isConfirmingDeleteAlbum, setIsConfirmingDeleteAlbum] = useState(false);
   const [isRefreshingStreams, setIsRefreshingStreams] = useState(false);
   const [isSyncingMetadata, setIsSyncingMetadata] = useState(false);
+  const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
+  const actionsMenuRef = useRef<HTMLDivElement | null>(null);
+  const actionsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const actionsMenuPanelRef = useRef<HTMLDivElement | null>(null);
+  const openedMenuByKeyboardRef = useRef(false);
+
+  useEffect(() => {
+    if (!actionsMenuOpen) return;
+    if (openedMenuByKeyboardRef.current) {
+      openedMenuByKeyboardRef.current = false;
+      requestAnimationFrame(() => {
+        const first = actionsMenuPanelRef.current?.querySelector<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)');
+        first?.focus();
+      });
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      if (actionsMenuRef.current && !actionsMenuRef.current.contains(event.target as Node)) {
+        setActionsMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setActionsMenuOpen(false);
+        actionsTriggerRef.current?.focus();
+        return;
+      }
+      if (event.key === 'Tab') {
+        setActionsMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [actionsMenuOpen]);
+
+  const handleActionsMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const items = Array.from(
+      actionsMenuPanelRef.current?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)') || [],
+    );
+    if (!items.length) return;
+    event.preventDefault();
+    const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement);
+    const nextIndex =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+        ? items.length - 1
+        : (currentIndex + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
+    items[nextIndex]?.focus();
+  };
   const [syncBanner, setSyncBanner] = useState<{
     type: 'success' | 'warning' | 'error';
     title: string;
@@ -2092,13 +2148,13 @@ export const AlbumDetailView: React.FC = () => {
 
   return (
     <div className="p-3 sm:p-6 imagex-desktop-shell-container max-w-7xl mx-auto space-y-4 sm:space-y-6 min-w-0 max-w-full">
-      {/* Hero Header Card - Responsive Multi-Tier Layout */}
-      <div className="p-4 sm:p-6 rounded-3xl glass-panel-elevated border border-border space-y-4 min-w-0 max-w-full overflow-hidden">
-        {/* Tier 1: Breadcrumbs Navigation + Quick Utility Actions */}
-        <div className="flex flex-wrap items-center justify-between gap-3 min-w-0">
-          {/* Breadcrumbs Navigation with Folder Redirect & Videos Button */}
+      {/* Hero Header Card - Clean Progressive Disclosure Layout */}
+      <div className="p-4 sm:p-6 rounded-3xl glass-panel-elevated border border-border space-y-3.5 min-w-0 max-w-full">
+        {/* Tier 1: Breadcrumbs Navigation + Safety Badge */}
+        <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
           <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-400 min-w-0">
             <button
+              type="button"
               onClick={() => {
                 setActiveAlbumFolder(null);
                 navigateToView('gallery');
@@ -2108,16 +2164,17 @@ export const AlbumDetailView: React.FC = () => {
             >
               <span>{t.backToGallery || (isEn ? 'Album Library' : 'Galeria de Álbuns')}</span>
             </button>
-            <span className="text-slate-600">/</span>
+            <span className="text-slate-600" aria-hidden="true">/</span>
             <button
+              type="button"
               onClick={() => {
                 setActiveAlbumFolder(album.folder || 'Geral');
                 navigateToView('gallery');
               }}
-              className="px-2.5 py-0.5 rounded-lg bg-surface-elevated hover:bg-violet-950/60 border border-violet-500/40 text-violet-300 hover:text-white transition-all flex items-center gap-1.5 cursor-pointer shadow-sm"
+              className="h-7 px-2.5 rounded-lg bg-surface-elevated hover:bg-violet-950/60 border border-violet-500/40 text-violet-300 hover:text-white transition-colors inline-flex items-center justify-center gap-1.5 leading-tight cursor-pointer shadow-sm"
               title={isEn ? `View all albums in folder "${album.folder || 'General'}"` : `Ver todos os álbuns da pasta "${album.folder || 'Geral'}"`}
             >
-              <Folder size={12} className="text-violet-400" />
+              <Folder size={12} className="text-violet-400 shrink-0" aria-hidden="true" />
               <span>{(t.folderPrefix || 'Pasta: ') + (album.folder || 'Geral')}</span>
             </button>
 
@@ -2132,216 +2189,304 @@ export const AlbumDetailView: React.FC = () => {
 
               return (
                 <button
+                  type="button"
                   onClick={() => {
                     setActiveVideoFolder(matchedFolder?.name || album.folder || null);
                     navigateToView('videos');
                   }}
-                  className="px-2.5 py-0.5 rounded-lg bg-violet-600/20 hover:bg-violet-600/40 border border-violet-500/40 text-violet-300 hover:text-white transition-all flex items-center gap-1.5 cursor-pointer ml-1"
+                  className="h-7 px-2.5 rounded-lg bg-violet-600/20 hover:bg-violet-600/40 border border-violet-500/40 text-violet-300 hover:text-white transition-colors inline-flex items-center justify-center gap-1.5 leading-tight cursor-pointer"
                   title={isEn ? `Open ${count} videos of folder "${matchedFolder?.name || album.folder}" in Video Gallery` : `Abrir os ${count} vídeos da pasta "${matchedFolder?.name || album.folder}" na Galeria de Vídeos`}
                 >
-                  <Film size={12} className="text-violet-400" />
+                  <Film size={12} className="text-violet-400 shrink-0" aria-hidden="true" />
                   <span>{(t.viewVideosInFolder || (isEn ? 'View Videos ({count})' : 'Ver Vídeos ({count})')).replace('{count}', String(count))}</span>
                 </button>
               );
             })()}
           </div>
 
-          {/* Quick Utility Actions: Favoritar Álbum, Sincronizar Metadados, Segurança & Excluir Álbum */}
-          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+          <div className="flex items-center gap-2 shrink-0">
             <ContentSafetyBadge entityType="albums" entityId={album.id} safetyMeta={album.contentSafety} />
-            <ContentSafetyMenuItem entityType="albums" entityId={album.id} safetyMeta={album.contentSafety} variant="pill" />
-            {album.sourceDomain !== 'offline' && (
-              <>
-                {/* Botão Favoritar Álbum */}
-                <button
-                  type="button"
-                  onClick={() => toggleFavoriteAlbum(album.id)}
-                  className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-all whitespace-nowrap cursor-pointer shadow-sm ${
-                    album.isFavorite
-                      ? 'bg-rose-500/20 border-rose-500/50 text-rose-300 shadow-glow-brand'
-                      : 'bg-surface-elevated hover:bg-surface-hover border-border text-slate-300 hover:text-rose-400'
-                  }`}
-                  title={album.isFavorite ? (t.removeFavorite || (isEn ? 'Remove from Favorites' : 'Remover dos Favoritos')) : (t.addFavorite || (isEn ? 'Favorite this Album' : 'Favoritar este Álbum'))}
-                >
-                  <Heart size={13} className={album.isFavorite ? 'fill-rose-400 text-rose-400' : 'text-slate-400'} />
-                  <span>{album.isFavorite ? (isEn ? 'Favorite' : 'Favorito') : (t.addFavorite || (isEn ? 'Favorite Album' : 'Favoritar Álbum'))}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSyncMetadata}
-                  disabled={isSyncingMetadata}
-                  className="px-3 py-1.5 rounded-xl border border-cyan-500/40 bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 text-xs font-semibold flex items-center gap-1.5 transition-all whitespace-nowrap disabled:opacity-50 cursor-pointer shadow-sm"
-                  title={isEn ? "Sync real file sizes and metadata" : "Sincronizar tamanhos e metadados reais dos arquivos"}
-                >
-                  <Sparkles size={13} className={isSyncingMetadata ? 'animate-spin text-cyan-400' : 'text-cyan-400'} />
-                  <span>{isSyncingMetadata ? (isEn ? 'Syncing...' : 'Sincronizando...') : (isEn ? 'Sync Metadata' : 'Sincronizar Metadados')}</span>
-                </button>
-
-                <button
-                  onClick={() => setIsConfirmingDeleteAlbum(true)}
-                  className="px-3 py-1.5 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer shadow-sm"
-                  title={t.deleteAlbum || (isEn ? 'Delete this Album' : 'Excluir este Álbum')}
-                >
-                  <Trash2 size={13} />
-                  <span className="hidden sm:inline">{t.deleteAlbum || (isEn ? 'Delete Album' : 'Excluir Álbum')}</span>
-                  <span className="sm:hidden">Excluir</span>
-                </button>
-              </>
-            )}
           </div>
         </div>
 
-        {/* Tier 2: Full-Width Title and Source Link (Never squished) */}
-        <div className="space-y-1.5 min-w-0 max-w-full">
+        {/* Tier 2: Full-Width Title, Source Link, and Minimal Metadata */}
+        <div className="space-y-2 min-w-0 max-w-full">
           {isEditingTitle ? (
             <div className="flex items-center gap-2 min-w-0 max-w-full">
               <input
                 type="text"
                 value={editedTitle}
                 onChange={e => setEditedTitle(e.target.value)}
-                className="text-base sm:text-xl font-extrabold bg-surface-elevated px-3 py-1.5 rounded-xl border border-brand-500 text-slate-100 outline-none w-full min-w-0"
+                className="h-9 text-base sm:text-xl font-extrabold bg-surface-elevated px-3 rounded-xl border border-brand-500 text-slate-100 outline-none w-full min-w-0"
               />
               <button
+                type="button"
                 onClick={handleSaveTitle}
-                className="px-3.5 py-1.5 rounded-xl bg-brand-600 text-white text-xs font-bold shrink-0 cursor-pointer"
+                className="h-9 px-3.5 rounded-xl border border-transparent bg-brand-600 hover:bg-brand-500 text-white text-xs font-bold leading-tight inline-flex items-center justify-center shrink-0 cursor-pointer"
               >
                 {isEn ? 'Save' : 'Salvar'}
               </button>
             </div>
           ) : (
-            <div className="flex items-center gap-2 min-w-0 max-w-full">
+            <div className="flex items-start gap-2 min-w-0 max-w-full">
               <h1 className="text-lg sm:text-2xl font-extrabold text-slate-100 tracking-tight break-words line-clamp-2 min-w-0 flex-1 leading-snug" title={album.title}>
                 {album.title}
               </h1>
               <button
+                type="button"
                 onClick={() => {
                   setEditedTitle(album.title);
                   setIsEditingTitle(true);
                 }}
-                className="p-1.5 text-slate-400 hover:text-slate-200 shrink-0 rounded-lg hover:bg-surface-elevated transition-colors cursor-pointer"
+                className="h-9 w-9 text-slate-400 hover:text-slate-100 shrink-0 rounded-xl border border-transparent hover:border-border hover:bg-surface-elevated inline-flex items-center justify-center transition-colors cursor-pointer"
                 title={t.editTitle || (isEn ? 'Edit Title' : 'Editar Título')}
+                aria-label={t.editTitle || (isEn ? 'Edit Title' : 'Editar Título')}
               >
-                <Edit2 size={15} />
+                <Edit2 size={15} aria-hidden="true" />
               </button>
             </div>
           )}
 
-          <p className="text-xs text-slate-400 flex items-center gap-1.5 truncate min-w-0 max-w-full">
-            <span className="shrink-0">{t.source}</span>
-            <a
-              href={album.sourceUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="text-brand-400 hover:underline flex items-center gap-1 truncate min-w-0"
-            >
-              <span className="truncate">{album.sourceDomain}</span> <ExternalLink size={11} className="shrink-0" />
-            </a>
-          </p>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 min-w-0">
+            <p className="text-xs text-slate-400 flex items-center gap-1.5 truncate min-w-0 max-w-full">
+              <span className="shrink-0">{t.source}</span>
+              <a
+                href={album.sourceUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="text-brand-400 hover:underline flex items-center gap-1 truncate min-w-0"
+              >
+                <span className="truncate">{album.sourceDomain}</span>
+                <ExternalLink size={11} className="shrink-0" aria-hidden="true" />
+              </a>
+            </p>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span className="h-6 px-2.5 rounded-full bg-surface-elevated text-slate-300 border border-border text-[11px] font-medium inline-flex items-center leading-tight">
+                {(album.images || []).length} {t.photosLabel || (isEn ? 'Photos' : 'Fotos')}
+              </span>
+              {album.totalSizeBytes > 0 && (
+                <span className="h-6 px-2.5 rounded-full bg-surface-elevated text-slate-300 border border-border text-[11px] font-medium inline-flex items-center leading-tight">
+                  {formatFileSize(album.totalSizeBytes)}
+                </span>
+              )}
+            </div>
+          </div>
         </div>
 
-        {/* Tier 3: Metadata Badges on Left, Primary Actions on Right */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-border/60 min-w-0">
-          {/* Metadata Badges with wrap protection */}
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 shrink-0">
-              {t.allOriginalsResolved || '100% ORIGINAIS RESOLVIDOS'}
-            </span>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-surface-elevated text-slate-400 border border-border shrink-0">
-              {(album.images || []).length} {t.photosLabel || 'Fotos'}
-            </span>
-            {album.totalSizeBytes > 0 && (
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-surface-elevated text-cyan-400 border border-border shrink-0">
-                {formatFileSize(album.totalSizeBytes)}
+        {/* Tier 3: Single-Row Action Bar (1 Primary + 2 Secondary + Overflow Menu, exact h-9 parity) */}
+        <div
+          role="toolbar"
+          aria-label={isEn ? 'Album actions' : 'Ações do álbum'}
+          className="flex items-center gap-2 pt-3 border-t border-border/60 min-w-0"
+        >
+          {/* 1. Primary Action */}
+          <button
+            type="button"
+            onClick={() => openExportModal(album)}
+            className="h-9 px-3.5 flex-1 sm:flex-none min-w-0 rounded-xl border border-transparent bg-brand-600 hover:bg-brand-500 text-white text-xs font-bold leading-tight inline-flex items-center justify-center gap-1.5 shadow-glow-brand transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Download size={14} className="shrink-0" aria-hidden="true" />
+            <span className="truncate">{t.downloadZip}</span>
+          </button>
+
+          {/* 2. Secondary Actions */}
+          {isCurrentAlbumSavedOffline ? (
+            <button
+              type="button"
+              data-testid="offline-saved-badge"
+              onClick={() => setConfirmRemoveOffline(true)}
+              title={localT.remove}
+              aria-label={`${localT.savedShort || localT.saved} — ${localT.remove}`}
+              className="h-9 px-3 shrink-0 rounded-xl border border-emerald-500/35 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-semibold leading-tight inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer shadow-sm"
+            >
+              <CheckCircle2 size={14} className="shrink-0" aria-hidden="true" />
+              <span>{localT.savedShort || 'Offline'}</span>
+            </button>
+          ) : canSaveCurrentAlbumOffline ? (
+            <button
+              type="button"
+              data-testid="offline-save-album-btn"
+              aria-label={localT.save}
+              title={localT.save}
+              disabled={offlineSaveState.busy}
+              onClick={(e) => {
+                launchFlyToBell(e.currentTarget, 'photo_album');
+                void (offlineSaveState.paused ? offlineSaveState.resumeSave() : offlineSaveState.startSave());
+              }}
+              className="h-9 px-3 shrink-0 rounded-xl border border-border bg-surface-elevated hover:bg-surface-hover hover:border-brand-500/40 text-slate-200 text-xs font-semibold leading-tight inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
+            >
+              {offlineSaveState.busy ? (
+                <Loader2 size={14} className="shrink-0 text-brand-400 motion-safe:animate-spin" aria-hidden="true" />
+              ) : offlineSaveState.paused ? (
+                <Play size={14} className="shrink-0 text-amber-400" aria-hidden="true" />
+              ) : (
+                <HardDriveDownload size={14} className="shrink-0 text-brand-400" aria-hidden="true" />
+              )}
+              <span className="hidden sm:inline">
+                {offlineSaveState.busy && offlineSaveState.progress && offlineSaveState.progress.total > 0
+                  ? `${offlineSaveState.progress.percent}%`
+                  : offlineSaveState.paused
+                  ? (translations[settings.language]?.notifications?.activityResume || 'Resume')
+                  : (localT.saveShort || localT.save)}
               </span>
-            )}
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-brand-500/20 text-brand-300 border border-brand-500/30 shrink-0">
-              {album.aiModel}
-            </span>
-          </div>
+              <span className="sm:hidden">
+                {offlineSaveState.busy && offlineSaveState.progress && offlineSaveState.progress.total > 0
+                  ? `${offlineSaveState.progress.percent}%`
+                  : offlineSaveState.paused
+                  ? (translations[settings.language]?.notifications?.activityResume || 'Resume')
+                  : 'Offline'}
+              </span>
+            </button>
+          ) : null}
 
-          {/* Primary Action Buttons (exact h-9 height parity per AGENTS.md) */}
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {album.sourceDomain !== 'offline' && (
             <button
               type="button"
-              onClick={() => setSlideshowOpen(true)}
-              className="h-9 px-3 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-200 text-xs font-semibold leading-tight inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer shadow-sm"
+              onClick={() => toggleFavoriteAlbum(album.id)}
+              aria-pressed={Boolean(album.isFavorite)}
+              aria-label={album.isFavorite ? (t.removeFavorite || (isEn ? 'Remove from Favorites' : 'Remover dos Favoritos')) : (t.addFavorite || (isEn ? 'Favorite this Album' : 'Favoritar este Álbum'))}
+              title={album.isFavorite ? (t.removeFavorite || (isEn ? 'Remove from Favorites' : 'Remover dos Favoritos')) : (t.addFavorite || (isEn ? 'Favorite this Album' : 'Favoritar este Álbum'))}
+              className={`h-9 w-9 shrink-0 rounded-xl border text-xs font-semibold inline-flex items-center justify-center transition-colors cursor-pointer shadow-sm ${
+                album.isFavorite
+                  ? 'bg-rose-500/20 border-rose-500/50 text-rose-300'
+                  : 'bg-surface-elevated hover:bg-surface-hover border-border text-slate-300 hover:text-rose-400'
+              }`}
             >
-              <Play size={13} className="shrink-0" aria-hidden="true" />
-              <span>{t.slideshow}</span>
+              <Heart size={15} className={album.isFavorite ? 'fill-rose-400 text-rose-400' : ''} aria-hidden="true" />
             </button>
+          )}
 
+          {/* 3. Overflow Menu (•••) */}
+          <div ref={actionsMenuRef} className="relative shrink-0 sm:ml-auto">
             <button
+              ref={actionsTriggerRef}
               type="button"
-              onClick={() => setContactSheetOpen(true)}
-              className="h-9 px-3 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border text-slate-200 text-xs font-semibold leading-tight inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer shadow-sm"
+              aria-haspopup="menu"
+              aria-expanded={actionsMenuOpen}
+              aria-label={isEn ? 'More album actions' : 'Mais ações do álbum'}
+              title={isEn ? 'More actions' : 'Mais ações'}
+              onClick={() => setActionsMenuOpen(prev => !prev)}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
+                  if (!actionsMenuOpen) {
+                    e.preventDefault();
+                    openedMenuByKeyboardRef.current = true;
+                    setActionsMenuOpen(true);
+                  } else if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    const first = actionsMenuPanelRef.current?.querySelector<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)');
+                    first?.focus();
+                  }
+                }
+              }}
+              className={`h-9 w-9 rounded-xl border inline-flex items-center justify-center transition-colors cursor-pointer shadow-sm ${
+                actionsMenuOpen
+                  ? 'bg-surface-hover border-brand-500/50 text-slate-100'
+                  : 'bg-surface-elevated hover:bg-surface-hover border-border text-slate-300 hover:text-slate-100'
+              }`}
             >
-              <LayoutGrid size={13} className="shrink-0" aria-hidden="true" />
-              <span>{t.contactSheet}</span>
+              <MoreHorizontal size={16} aria-hidden="true" />
             </button>
 
-            {isCurrentAlbumSavedOffline ? (
-              <button
-                type="button"
-                data-testid="offline-saved-badge"
-                onClick={() => setConfirmRemoveOffline(true)}
-                title={localT.remove}
-                aria-label={`${localT.savedShort || localT.saved} — ${localT.remove}`}
-                className="h-9 px-3 rounded-xl border border-emerald-500/35 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-semibold leading-tight inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer shadow-sm"
+            {actionsMenuOpen && (
+              <div
+                ref={actionsMenuPanelRef}
+                role="menu"
+                aria-label={isEn ? 'More album actions' : 'Mais ações do álbum'}
+                onKeyDown={handleActionsMenuKeyDown}
+                className="absolute right-0 top-[calc(100%+6px)] z-40 w-60 max-w-[calc(100vw-2rem)] rounded-2xl border border-border bg-surface-elevated p-1.5 shadow-2xl space-y-0.5"
               >
-                <CheckCircle2 size={14} className="shrink-0" aria-hidden="true" />
-                <span>{localT.savedShort || 'Offline'}</span>
-              </button>
-            ) : canSaveCurrentAlbumOffline ? (
-              <button
-                type="button"
-                data-testid="offline-save-album-btn"
-                aria-label={localT.save}
-                title={localT.save}
-                disabled={offlineSaveState.busy}
-                onClick={(e) => {
-                  launchFlyToBell(e.currentTarget, 'photo_album');
-                  void (offlineSaveState.paused ? offlineSaveState.resumeSave() : offlineSaveState.startSave());
-                }}
-                className="h-9 px-3 rounded-xl border border-border bg-surface-elevated hover:bg-surface-hover hover:border-brand-500/40 text-slate-200 text-xs font-semibold leading-tight inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
-              >
-                {offlineSaveState.busy ? (
-                  <Loader2 size={14} className="shrink-0 text-brand-400 motion-safe:animate-spin" aria-hidden="true" />
-                ) : offlineSaveState.paused ? (
-                  <Play size={14} className="shrink-0 text-amber-400" aria-hidden="true" />
-                ) : (
-                  <HardDriveDownload size={14} className="shrink-0 text-brand-400" aria-hidden="true" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setActionsMenuOpen(false);
+                    setSlideshowOpen(true);
+                  }}
+                  className="w-full h-9 px-3 rounded-xl text-left text-xs font-medium text-slate-200 hover:bg-surface-hover flex items-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  <Play size={14} className="text-slate-400 shrink-0 translate-x-[1px]" aria-hidden="true" />
+                  <span className="truncate">{t.slideshow}</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setActionsMenuOpen(false);
+                    setContactSheetOpen(true);
+                  }}
+                  className="w-full h-9 px-3 rounded-xl text-left text-xs font-medium text-slate-200 hover:bg-surface-hover flex items-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  <LayoutGrid size={14} className="text-slate-400 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{t.contactSheet}</span>
+                </button>
+
+                {album.sourceDomain !== 'offline' && (
+                  <>
+                    <hr aria-hidden="true" className="my-1 border-border/70" />
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={isSyncingMetadata}
+                      onClick={() => {
+                        setActionsMenuOpen(false);
+                        void handleSyncMetadata();
+                      }}
+                      className="w-full h-9 px-3 rounded-xl text-left text-xs font-medium text-slate-200 hover:bg-surface-hover flex items-center gap-2.5 transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw size={14} className={`text-slate-400 shrink-0 ${isSyncingMetadata ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />
+                      <span className="truncate">
+                        {isSyncingMetadata
+                          ? (isEn ? 'Syncing...' : 'Sincronizando...')
+                          : (isEn ? 'Sync Metadata' : 'Sincronizar Metadados')}
+                      </span>
+                    </button>
+
+                    {hasVideos && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={isRefreshingStreams}
+                        onClick={() => {
+                          setActionsMenuOpen(false);
+                          void handleRefreshStreams();
+                        }}
+                        className="w-full h-9 px-3 rounded-xl text-left text-xs font-medium text-slate-200 hover:bg-surface-hover flex items-center gap-2.5 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw size={14} className={`text-slate-400 shrink-0 ${isRefreshingStreams ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />
+                        <span className="truncate">
+                          {isRefreshingStreams
+                            ? (isEn ? 'Refreshing streams...' : 'Renovando streams...')
+                            : (isEn ? 'Refresh video streams' : 'Renovar streams')}
+                        </span>
+                      </button>
+                    )}
+
+                    <ContentSafetyMenuItem
+                      entityType="albums"
+                      entityId={album.id}
+                      safetyMeta={album.contentSafety}
+                    />
+
+                    <hr aria-hidden="true" className="my-1 border-border/70" />
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setActionsMenuOpen(false);
+                        setIsConfirmingDeleteAlbum(true);
+                      }}
+                      className="w-full h-9 px-3 rounded-xl text-left text-xs font-medium text-rose-400 hover:bg-rose-500/15 flex items-center gap-2.5 transition-colors cursor-pointer"
+                    >
+                      <Trash2 size={14} className="shrink-0" aria-hidden="true" />
+                      <span className="truncate">{t.deleteAlbum || (isEn ? 'Delete Album' : 'Excluir Álbum')}</span>
+                    </button>
+                  </>
                 )}
-                <span>
-                  {offlineSaveState.busy && offlineSaveState.progress && offlineSaveState.progress.total > 0
-                    ? `${offlineSaveState.progress.percent}%`
-                    : offlineSaveState.paused
-                    ? (translations[settings.language]?.notifications?.activityResume || 'Resume')
-                    : (localT.saveShort || localT.save)}
-                </span>
-              </button>
-            ) : null}
-
-            <button
-              type="button"
-              onClick={() => openExportModal(album)}
-              className="h-9 px-3.5 rounded-xl border border-transparent bg-brand-600 hover:bg-brand-500 text-white text-xs font-bold leading-tight inline-flex items-center justify-center gap-1.5 shadow-glow-brand transition-colors whitespace-nowrap cursor-pointer"
-            >
-              <Download size={14} className="shrink-0" aria-hidden="true" />
-              <span>{t.downloadZip}</span>
-            </button>
-
-            {hasVideos && (
-              <button
-                type="button"
-                onClick={handleRefreshStreams}
-                disabled={isRefreshingStreams}
-                className="h-9 px-3 rounded-xl bg-violet-600/20 hover:bg-violet-600/30 border border-violet-500/40 text-violet-300 text-xs font-semibold leading-tight inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-50 cursor-pointer shadow-sm"
-                title={isEn ? 'Renew video stream links' : 'Renovar links de stream dos vídeos'}
-              >
-                <RefreshCw size={13} className={`shrink-0 ${isRefreshingStreams ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />
-                <span className="hidden sm:inline">{isRefreshingStreams ? 'Renovando...' : 'Renovar Streams'}</span>
-                <span className="sm:hidden">Renovar</span>
-              </button>
+              </div>
             )}
           </div>
         </div>

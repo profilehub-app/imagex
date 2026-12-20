@@ -10242,6 +10242,8 @@ def list_albums(
         safety_rev = safety.get_revision()
 
         with connector_config_paths_for_scan():
+            if hasattr(safety, "learn_domains_from_explicit_items"):
+                safety.learn_domains_from_explicit_items(_cached_album_summaries)
             nsfw_creators = _load_nsfw_creator_folder_set(safety)
             nsfw_album_folders = safety.find_nsfw_dedicated_folders(
                 _cached_album_summaries,
@@ -10538,61 +10540,135 @@ def get_offline_photo_album(session_id: str):
 
 @app.get("/api/albums/{session_id}/offline/{photo_id}")
 async def get_offline_photo_album_image(session_id: str, photo_id: str, revision: str, request: Request):
+    import hashlib
+
     manifest, sources = _offline_photo_manifest(session_id)
     if revision != manifest["revision"]:
         raise HTTPException(409, "offline_photo_manifest_changed")
+    safety = get_content_safety_service()
+    safe_enabled = bool(safety.is_enabled())
+    classify_url = getattr(safety, "classify_url", None)
+    generic_err_sigs = (
+        b"hotlink", b"hot-link", b"hotlinking",
+        b"access denied", b"forbidden", b"unauthorized",
+        b"embed image", b"direct linking", b"bandwidth limit",
+        b"not allowed",
+    )
+
+    def _is_usable_image(status_code: int, content_type: str, body: bytes):
+        ok, detected_mime = is_valid_image_response(
+            status_code,
+            content_type,
+            body if status_code == 200 else b"",
+        )
+        if not ok:
+            return False, detected_mime
+        if len(body) < 25000 and any(sig in body[:8192].lower() for sig in generic_err_sigs):
+            return False, detected_mime
+        return True, detected_mime
+
+    async def _fetch_following_safe_redirects(client: httpx.AsyncClient, start_url: str, req_headers: dict):
+        current_url = start_url
+        current_headers = dict(req_headers)
+        for _ in range(6):
+            res = await client.get(current_url, headers=current_headers, follow_redirects=False)
+            if res.status_code not in (301, 302, 303, 307, 308):
+                return res
+            location = (res.headers.get("Location") or res.headers.get("location") or "").strip()
+            if not location:
+                return res
+            next_url = urllib.parse.urljoin(current_url, location)
+            if not next_url.startswith(("http://", "https://")):
+                raise HTTPException(502, "offline_photo_original_unavailable")
+            if safe_enabled and callable(classify_url) and classify_url(next_url, allow_safe_asset_rescue=True).is_nsfw:
+                raise_safe_mode_blocked("album_nsfw")
+            if urllib.parse.urlsplit(next_url).netloc.lower() != urllib.parse.urlsplit(current_url).netloc.lower():
+                current_headers.pop("Origin", None)
+            current_url = next_url
+        raise HTTPException(502, "offline_photo_original_unavailable")
+
     for photo, (url, referer) in zip(manifest["photos"], sources):
         if photo["id"] == photo_id:
             if url.startswith("local://albums/"):
                 response = await proxy_image(request, url=url, referer=referer, w=None)
             else:
-                # Read the exact original through the existing image transport and
-                # treat a redirect or provider refusal as an incomplete download.
-                headers = resolve_anti_hotlink_headers(url, referer=referer)
-                client = get_image_proxy_client()
-                try:
-                    result = await client.get(url, headers=headers, follow_redirects=False)
-                except httpx.RequestError as exc:
-                    raise HTTPException(502, "offline_photo_origin_unreachable") from exc
-                valid, media_type = is_valid_image_response(
-                    result.status_code,
-                    result.headers.get("Content-Type", ""),
-                    result.content if result.status_code == 200 else b"",
-                )
-                if result.status_code in (401, 403) or (result.status_code == 200 and not valid):
+                response = None
+                # 1. Reuse the exact full-resolution original already cached by proxy_image.
+                url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
+                cache_bin = os.path.join(_IMAGE_CACHE_DIR, f"{url_hash}.bin")
+                cache_meta = os.path.join(_IMAGE_CACHE_DIR, f"{url_hash}.meta.json")
+                if os.path.exists(cache_bin) and os.path.exists(cache_meta):
+                    try:
+                        with open(cache_meta, "r", encoding="utf-8") as mf:
+                            meta = json.load(mf)
+                        with open(cache_bin, "rb") as bf:
+                            cached_bytes = bf.read()
+                        cached_valid, cached_mime = _is_usable_image(
+                            200,
+                            str(meta.get("media_type") or ""),
+                            cached_bytes,
+                        )
+                        if cached_valid:
+                            response = Response(cached_bytes, media_type=cached_mime or "application/octet-stream")
+                    except Exception:
+                        response = None
+
+                # 2. Fetch remotely with safe redirect following, anti-hotlink fallbacks, and transient retry.
+                if response is None:
+                    headers = resolve_anti_hotlink_headers(url, referer=referer)
+                    client = get_image_proxy_client()
                     parsed_m = urllib.parse.urlparse(url)
                     media_apex = get_apex_domain(parsed_m.netloc)
                     media_origin = f"{parsed_m.scheme}://{media_apex}"
-                    fallbacks = [
+                    header_attempts = [headers]
+                    for alt_hdrs in (
                         {"Referer": f"{media_origin}/", "Origin": media_origin, "Sec-Fetch-Site": "same-origin"},
                         {"Sec-Fetch-Site": "none"},
                         {"Referer": f"{parsed_m.scheme}://{parsed_m.netloc}/", "Origin": f"{parsed_m.scheme}://{parsed_m.netloc}"},
-                    ]
-                    for alt_hdrs in fallbacks:
+                    ):
                         retry_hdrs = dict(headers)
                         if "Referer" not in alt_hdrs and "Referer" in retry_hdrs:
                             del retry_hdrs["Referer"]
                             retry_hdrs.pop("Origin", None)
                         retry_hdrs.update(alt_hdrs)
+                        header_attempts.append(retry_hdrs)
+
+                    result = None
+                    valid = False
+                    media_type = ""
+                    last_exc = None
+                    for idx, attempt_hdrs in enumerate(header_attempts):
                         try:
-                            retry_res = await client.get(url, headers=retry_hdrs, follow_redirects=False)
-                        except httpx.RequestError:
+                            candidate = await _fetch_following_safe_redirects(client, url, attempt_hdrs)
+                        except httpx.RequestError as exc:
+                            last_exc = exc
+                            if idx == 0:
+                                await asyncio.sleep(0.35)
                             continue
-                        retry_valid, retry_mime = is_valid_image_response(
-                            retry_res.status_code,
-                            retry_res.headers.get("Content-Type", ""),
-                            retry_res.content if retry_res.status_code == 200 else b"",
+                        cand_valid, cand_mime = _is_usable_image(
+                            candidate.status_code,
+                            candidate.headers.get("Content-Type", ""),
+                            candidate.content if candidate.status_code == 200 else b"",
                         )
-                        if retry_res.status_code == 200 and retry_valid:
-                            result = retry_res
-                            valid = True
-                            media_type = retry_mime
+                        result = candidate
+                        valid = cand_valid
+                        media_type = cand_mime
+                        if candidate.status_code == 200 and cand_valid:
                             break
-                if result.status_code != 200:
-                    raise HTTPException(result.status_code if result.status_code in (401, 403, 404) else 502, "offline_photo_original_unavailable")
-                if not valid:
-                    raise HTTPException(502, "offline_photo_original_invalid")
-                response = Response(result.content, media_type=media_type or "application/octet-stream")
+                        if candidate.status_code == 404:
+                            break
+                        if candidate.status_code not in (401, 403, 429, 500, 502, 503, 504) and not (candidate.status_code == 200 and not cand_valid):
+                            break
+                        if candidate.status_code in (429, 500, 502, 503, 504):
+                            await asyncio.sleep(0.35)
+
+                    if result is None:
+                        raise HTTPException(502, "offline_photo_origin_unreachable") from last_exc
+                    if result.status_code != 200:
+                        raise HTTPException(result.status_code if result.status_code in (401, 403, 404) else 502, "offline_photo_original_unavailable")
+                    if not valid:
+                        raise HTTPException(502, "offline_photo_original_invalid")
+                    response = Response(result.content, media_type=media_type or "application/octet-stream")
             if response.status_code == 200:
                 # Recheck after remote I/O and disable even the regular image HTTP cache.
                 fresh, _ = _offline_photo_manifest(session_id)

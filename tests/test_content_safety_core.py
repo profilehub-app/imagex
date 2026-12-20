@@ -262,6 +262,8 @@ def test_heuristics_multilingual_camelcase_and_filename():
         {"title": "Garganta Profunda Sem Censura"},
         {"title": "Suruba e boquete explícito"},
         {"title": "Creampie Compilation 4K"},
+        {"title": "Angel Wicky - Punished With a Huge Cock For Her Crimes"},
+        {"title": "Sophie Reade cheats on husband with BBC & gets Pissed on"},
     ]
     for kwargs in explicit_samples:
         is_nsfw, _ = score_metadata_heuristics(**kwargs)
@@ -287,3 +289,36 @@ def test_heuristics_benign_zero_false_positives():
     for kwargs in benign_samples:
         is_nsfw, _ = score_metadata_heuristics(**kwargs)
         assert is_nsfw is False, f"Unexpected false positive for {kwargs}"
+
+
+def test_learn_domains_from_explicit_items_protects_mixed_hosts(tmp_path):
+    svc = ContentSafetyService(state_path=tmp_path / "content_safety.json")
+    items = [
+        {
+            "id": "sib_1",
+            "title": "Model Solo 2 x104 3000px",
+            "source_page": "https://adult-forum.example/threads/111-solo",
+        },
+        {
+            "id": "sib_2",
+            "title": "Model Punished With a Huge Cock",
+            "source_page": "https://adult-forum.example/threads/222-explicit",
+        },
+        {
+            "id": "mix_1",
+            "title": "Clip cheats on husband with BBC & gets Pissed on",
+            "source_page": "https://yandex.com/video/preview/123",
+        },
+        {
+            "id": "mix_2",
+            "title": "Creampie post",
+            "source_page": "https://www.instagram.com/p/abc/",
+        },
+    ]
+    learned = svc.learn_domains_from_explicit_items(items)
+    assert learned == ["adult-forum.example"]
+    # Sibling album on the non-mixed adult forum is now classified NSFW automatically.
+    assert svc.classify_album(items[0]).is_nsfw is True
+    # Mixed search/social platforms MUST NEVER be learned site-wide.
+    assert svc.classify_url("https://yandex.com/search?text=cats").is_nsfw is False
+    assert svc.classify_url("https://www.instagram.com/nasa/").is_nsfw is False

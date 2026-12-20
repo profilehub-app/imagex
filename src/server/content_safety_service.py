@@ -687,6 +687,33 @@ class ContentSafetyService:
     def _is_mixed_host_or_source(self, host: str, source_id: str = "") -> bool:
         h = _clean_host(host)
         if h:
+            # Well-known multi-purpose social/search/media platforms must never be learned NSFW site-wide.
+            mixed_defaults = (
+                "instagram.com",
+                "yandex.com",
+                "yandex.ru",
+                "google.com",
+                "bing.com",
+                "duckduckgo.com",
+                "youtube.com",
+                "youtu.be",
+                "tiktok.com",
+                "reddit.com",
+                "facebook.com",
+                "threads.net",
+                "bsky.app",
+                "twitter.com",
+                "x.com",
+                "pinterest.com",
+                "imgur.com",
+                "flickr.com",
+                "tumblr.com",
+                "wikipedia.org",
+                "wikimedia.org",
+                "github.com",
+            )
+            if any(h == d or h.endswith("." + d) for d in mixed_defaults):
+                return True
             # Built-in integrations may carry different classifications per item.
             from .integrated_sources_service import get_builtin_source_for_url
 
@@ -1135,6 +1162,49 @@ class ContentSafetyService:
                 if v.is_nsfw:
                     flagged.add(norm_folder)
         return frozenset(flagged)
+
+    def learn_domains_from_explicit_items(self, items: list[dict[str, Any]]) -> list[str]:
+        """Auto-learn non-mixed hosts that contain explicitly NSFW items (respecting 'sfw' overrides)."""
+        learned_hosts: list[str] = []
+        learned_set: set[str] = set()
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            src_url = str(
+                item.get("source_page")
+                or item.get("forum_thread_url")
+                or item.get("external_album_url")
+                or item.get("sourceUrl")
+                or ""
+            ).strip()
+            if not src_url.startswith(("http://", "https://")):
+                continue
+            host = _clean_host(src_url)
+            if not host or host in learned_set or self._is_mixed_host_or_source(host):
+                continue
+            if any(self._get_override("domains", cand) == "sfw" for cand in _domain_candidates(host)):
+                continue
+            raw_title = str(item.get("title") or "").strip()
+            orig_title = str(item.get("original_title") or "").strip()
+            title = f"{raw_title} {orig_title}".strip() if orig_title and orig_title != raw_title else (raw_title or orig_title)
+            tags = item.get("tags") if isinstance(item.get("tags"), list) else []
+            meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+            flagged, flag_reason = inspect_platform_item_flags(meta) if meta else (False, "safe")
+            if flagged:
+                self.record_learned_domain(host, verdict="nsfw", reason=f"library_{flag_reason}")
+                learned_set.add(host)
+                learned_hosts.append(host)
+                continue
+            hit, h_reason = score_metadata_heuristics(
+                url=src_url,
+                title=title,
+                tags=[str(t) for t in tags],
+            )
+            if hit and h_reason == "heuristic_explicit":
+                self.record_learned_domain(host, verdict="nsfw", reason="library_explicit_item")
+                learned_set.add(host)
+                learned_hosts.append(host)
+        return learned_hosts
 
     def classify_album(
         self,

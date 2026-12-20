@@ -92,3 +92,105 @@ def test_upload_retains_each_proxy_wrapped_original(tmp_path, monkeypatch):
     path = albums / uploaded["session_id"]
     assert [image["position"] for image in uploaded["album"]["images"]] == [1, 2, 3]
     assert [(path / f"img_{index + 1}.png").read_bytes() for index in range(3)] == [value[1][1] for value in files]
+
+
+def test_offline_remote_reuses_cache_follows_safe_redirects_and_retries_502(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    import httpx
+
+    album_id = "offline-remote-fixture"
+    img_cached_url = "https://cdn.example.com/cached.png"
+    img_redirect_url = "https://host.example.com/redirect.png"
+    img_final_url = "https://cdn.example.com/final.png"
+    img_flaky_url = "https://cdn.example.com/flaky.png"
+
+    def make_png(color):
+        out = BytesIO()
+        Image.new("RGB", (120, 120), color).save(out, "PNG")
+        return out.getvalue()
+
+    cached_bytes = make_png("purple")
+    final_bytes = make_png("orange")
+    flaky_bytes = make_png("teal")
+
+    cache_dir = tmp_path / "img_cache"
+    cache_dir.mkdir()
+    cached_hash = hashlib.sha256(img_cached_url.encode("utf-8")).hexdigest()
+    (cache_dir / f"{cached_hash}.bin").write_bytes(cached_bytes)
+    (cache_dir / f"{cached_hash}.meta.json").write_text(
+        json.dumps({"media_type": "image/png"}), encoding="utf-8"
+    )
+
+    items = [
+        AlbumImage(id="p0", position=0, original_url=img_cached_url, thumbnail_url=img_cached_url, title="Cached"),
+        AlbumImage(id="p1", position=1, original_url=img_redirect_url, thumbnail_url=img_redirect_url, title="Redirect"),
+        AlbumImage(id="p2", position=2, original_url=img_flaky_url, thumbnail_url=img_flaky_url, title="Flaky"),
+    ]
+    album = Album(
+        album_id=album_id,
+        title="Remote offline fixture",
+        original_title="Remote offline fixture",
+        source_page="https://example.com/thread",
+        cover_image_url=img_cached_url,
+        images=items,
+    )
+
+    safe_mode_enabled = False
+    nsfw_targets = set()
+    safety = SimpleNamespace(
+        is_enabled=lambda: safe_mode_enabled,
+        classify_album=lambda *_args, **_kwargs: SimpleNamespace(is_nsfw=False),
+        classify_url=lambda u, **_kwargs: SimpleNamespace(is_nsfw=(u in nsfw_targets)),
+    )
+
+    calls = []
+    flaky_attempts = {"count": 0}
+
+    class FakeClient:
+        async def get(self, url, headers=None, follow_redirects=False):
+            calls.append((url, follow_redirects))
+            if url == img_cached_url:
+                raise AssertionError("Cached original should be served from _IMAGE_CACHE_DIR without remote fetch")
+            if url == img_redirect_url:
+                return httpx.Response(302, headers={"Location": img_final_url})
+            if url == img_final_url:
+                return httpx.Response(200, content=final_bytes, headers={"Content-Type": "image/png"})
+            if url == img_flaky_url:
+                flaky_attempts["count"] += 1
+                if flaky_attempts["count"] == 1:
+                    return httpx.Response(502, content=b"bad gateway", headers={"Content-Type": "text/plain"})
+                return httpx.Response(200, content=flaky_bytes, headers={"Content-Type": "image/png"})
+            return httpx.Response(404)
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(server, "_IMAGE_CACHE_DIR", str(cache_dir))
+    monkeypatch.setattr(server, "_completed_albums", {album_id: album})
+    monkeypatch.setattr(server, "_load_nsfw_creator_folder_set", lambda _: frozenset())
+    monkeypatch.setattr(server, "get_content_safety_service", lambda: safety)
+    monkeypatch.setattr(server, "get_image_proxy_client", lambda: FakeClient())
+    monkeypatch.setattr(server.asyncio, "sleep", no_sleep)
+
+    client = TestClient(server.app)
+    endpoint = f"/api/albums/{album_id}/offline"
+    manifest = client.get(endpoint).json()
+    rev = manifest["revision"]
+
+    r0 = client.get(f"{endpoint}/{manifest['photos'][0]['id']}?revision={rev}")
+    assert r0.status_code == 200 and r0.content == cached_bytes
+    assert r0.headers["cache-control"] == "private, no-store"
+
+    r1 = client.get(f"{endpoint}/{manifest['photos'][1]['id']}?revision={rev}")
+    assert r1.status_code == 200 and r1.content == final_bytes
+
+    r2 = client.get(f"{endpoint}/{manifest['photos'][2]['id']}?revision={rev}")
+    assert r2.status_code == 200 and r2.content == flaky_bytes
+    assert flaky_attempts["count"] == 2
+
+    # Redirect hop to an NSFW target MUST be blocked when Safe Mode is ON.
+    safe_mode_enabled = True
+    nsfw_targets.add(img_final_url)
+    r_blocked = client.get(f"{endpoint}/{manifest['photos'][1]['id']}?revision={rev}")
+    assert r_blocked.status_code == 403

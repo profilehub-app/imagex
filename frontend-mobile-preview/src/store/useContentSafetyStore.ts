@@ -8,8 +8,10 @@ import { useAppStore } from './useAppStore';
 import { translations } from '../i18n/translations';
 import {
   isOfflineAuthorizationExplicitlyDenied,
+  isOfflineSafeModeLocked,
   readOfflineAuthorization,
   rememberOfflineAuthorization,
+  rememberOfflineSafeModeLocked,
   type SafetyConnection,
 } from '../services/offlineBootPolicy';
 import { isAndroidEmbeddedApp, isIosStandalonePwa, isServerConfigured, isServerNotConfiguredError } from '../services/apiBase';
@@ -213,8 +215,11 @@ export function selectIsMusicLockedForAudio(
 ): boolean {
   if (!state.hydrated) {
     if (state.connection === 'denied') return true;
-    // Allow embedded Android APK and iOS Standalone PWA to play offline IndexedDB music only if not explicitly denied by Safe Mode.
-    if ((isAndroidEmbeddedApp() || isIosStandalonePwa()) && !isOfflineAuthorizationExplicitlyDenied()) return false;
+    // Allow embedded Android APK and iOS Standalone PWA to play offline IndexedDB music
+    // unless access was explicitly denied (401/403) or Safe Mode disallows Music Hub.
+    if ((isAndroidEmbeddedApp() || isIosStandalonePwa()) && !isOfflineAuthorizationExplicitlyDenied()) {
+      return isOfflineSafeModeLocked() && state.policies?.allowMusicHubInSafeMode === false;
+    }
     return Boolean(
       state.enabled && (!localOnly || !canReadOfflineMusic() || state.offlineAuthorized !== true),
     );
@@ -235,7 +240,14 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
     clearSafetyRetryTimer();
     const enabled = Boolean(payload.enabled);
     const authorizeOffline = !enabled && !payload.startLockedOnBoot;
-    rememberOfflineAuthorization(authorizeOffline);
+    // Safe Mode enabled (or startLockedOnBoot) is a 200 OK policy state, NOT a 401/403
+    // access denial. Store 'safe-locked' so offline boots still hide NSFW while opening
+    // the full ImageX shell instead of the blocked error screen.
+    if (authorizeOffline) {
+      rememberOfflineAuthorization(true);
+    } else {
+      rememberOfflineSafeModeLocked();
+    }
     (globalThis as any).__imagexSafeModeLocked = enabled;
     setSafeModeCatalogLocked(enabled);
     set({
@@ -284,7 +296,10 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
       if (get().hydrated && !force) return;
       if (inFlightHydration) return inFlightHydration;
       if (isAndroidEmbeddedApp() && !isServerConfigured()) {
-        const keepOpen = get().connection !== 'denied' && !isOfflineAuthorizationExplicitlyDenied();
+        const keepOpen =
+          get().connection !== 'denied' &&
+          !isOfflineAuthorizationExplicitlyDenied() &&
+          !isOfflineSafeModeLocked();
         (globalThis as any).__imagexSafeModeLocked = !keepOpen;
         setSafeModeCatalogLocked(!keepOpen);
         set({
@@ -329,7 +344,7 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
               controller.signal.aborted ||
               (typeof error === 'object' && error !== null && (error as { name?: string }).name === 'AbortError') ||
               (error instanceof ContentSafetyApiError &&
-                (error.status >= 500 || error.status === 408)) ||
+                (error.status >= 500 || error.status === 408 || error.status === 404 || error.status === 429)) ||
               (error instanceof Error && /Invalid content safety status/i.test(error.message)));
           // Only persist explicit denial on real 401/403 responses so transient proxy/404 errors
           // never permanently poison future offline boots in localStorage.
@@ -342,9 +357,10 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
           const keepOpenOffline =
             unavailable &&
             (isAndroidEmbeddedApp() || isIosStandalonePwa()) &&
-            !isOfflineAuthorizationExplicitlyDenied();
-          // Fail closed when status endpoint is unreachable unless running in Android APK
-          // or iOS Standalone PWA without an explicit prior Safe Mode lock/denial.
+            !isOfflineAuthorizationExplicitlyDenied() &&
+            !isOfflineSafeModeLocked();
+          // Fail closed for NSFW when status endpoint is unreachable or Safe Mode was locked;
+          // allow full offline shell (SFW + Music) when not explicitly denied by 401/403.
           (globalThis as any).__imagexSafeModeLocked = !keepOpenOffline;
           setSafeModeCatalogLocked(!keepOpenOffline);
           set({
@@ -410,7 +426,7 @@ export const useContentSafetyStore = create<ContentSafetyStoreState>((set, get) 
               ? { ...current.policies, allowMusicHubInSafeMode: evt.allowMusicHubInSafeMode }
               : current.policies;
           if (typeof evt.enabled === 'boolean') {
-            if (evt.enabled) rememberOfflineAuthorization(false);
+            if (evt.enabled) rememberOfflineSafeModeLocked();
             (globalThis as any).__imagexSafeModeLocked = evt.enabled;
             setSafeModeCatalogLocked(evt.enabled);
           }

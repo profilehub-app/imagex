@@ -370,20 +370,50 @@ async function verifyDecodedImage(photo: PhotoBytes, signal?: AbortSignal): Prom
   }
 }
 
-async function fetchOriginal(path: string, signal?: AbortSignal): Promise<PhotoBytes> {
+const TRANSIENT_OFFLINE_HTTP_STATUSES = new Set([429, 502, 503, 504]);
+const OFFLINE_FETCH_RETRY_DELAYS_MS = [400, 1000];
+
+async function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
   throwIfAborted(signal);
-  let response: Response;
-  try {
-    response = await fetch(resolveApiUrl(path), {
-      cache: 'no-store',
-      credentials: requestCredentials(),
-      redirect: 'follow',
-      signal,
-    });
-  } catch (err) {
-    if ((err as { name?: string })?.name === 'AbortError') throw err;
-    throw new OfflinePhotoSaveError('network_error');
+  await new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new DOMException('Offline save aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function fetchOriginal(path: string, signal?: AbortSignal): Promise<PhotoBytes> {
+  let response: Response | null = null;
+  for (let attempt = 0; attempt <= OFFLINE_FETCH_RETRY_DELAYS_MS.length; attempt += 1) {
+    throwIfAborted(signal);
+    try {
+      response = await fetch(resolveApiUrl(path), {
+        cache: 'no-store',
+        credentials: requestCredentials(),
+        redirect: 'follow',
+        signal,
+      });
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') throw err;
+      if (attempt < OFFLINE_FETCH_RETRY_DELAYS_MS.length) {
+        await waitWithAbort(OFFLINE_FETCH_RETRY_DELAYS_MS[attempt], signal);
+        continue;
+      }
+      throw new OfflinePhotoSaveError('network_error');
+    }
+    if (TRANSIENT_OFFLINE_HTTP_STATUSES.has(response.status) && attempt < OFFLINE_FETCH_RETRY_DELAYS_MS.length) {
+      await waitWithAbort(OFFLINE_FETCH_RETRY_DELAYS_MS[attempt], signal);
+      continue;
+    }
+    break;
   }
+  if (!response) throw new OfflinePhotoSaveError('network_error');
   const type = (response.headers.get('Content-Type')?.split(';')[0] || '').trim().toLowerCase();
   if (response.status !== 200) {
     const detail = await readErrorDetail(response);
@@ -589,6 +619,8 @@ function getPhotoCopy() {
         saveError: 'Could not save the complete album. Check the originals and try again.',
         safeModeBlocked: 'Blocked by Safe Mode. Disable Safe Mode to save this album offline.',
         networkError: 'Lost connection to the server while downloading.',
+        originUnreachable: 'The original image host did not respond.',
+        originInvalid: 'The original image host returned an invalid or blocked file.',
         notPhoto: 'Only albums with static photos can be saved offline.',
         unavailable: 'One or more originals in this album are unavailable from the source.',
         changed: 'The album changed while downloading. Please try again.',
@@ -611,6 +643,8 @@ function getPhotoCopy() {
         saveError: 'Não foi possível salvar o álbum completo. Verifique os originais e tente novamente.',
         safeModeBlocked: 'Bloqueado pelo Modo Seguro. Desative o Modo Seguro para salvar este álbum offline.',
         networkError: 'Sem conexão com o servidor durante o download.',
+        originUnreachable: 'O servidor de origem das imagens não respondeu.',
+        originInvalid: 'O servidor de origem retornou um arquivo inválido ou bloqueado.',
         notPhoto: 'Apenas álbuns compostos exclusivamente por fotos estáticas podem ser salvos offline.',
         unavailable: 'Um ou mais originais deste álbum estão indisponíveis na origem.',
         changed: 'O álbum foi alterado durante o download. Tente novamente.',
@@ -634,6 +668,15 @@ function describePhotoError(error: unknown): { code?: string; status?: number; m
       return { code: error.code, status: error.status, message: `${c.saveError} ${c.decode}` };
     }
     const suffix = error.status ? ` (HTTP ${error.status})` : '';
+    if (error.detail === 'offline_photo_origin_unreachable') {
+      return { code: error.code, status: error.status, message: `${c.saveError} ${c.originUnreachable}${suffix}` };
+    }
+    if (error.detail === 'offline_photo_original_invalid') {
+      return { code: error.code, status: error.status, message: `${c.saveError} ${c.originInvalid}${suffix}` };
+    }
+    if (error.detail === 'offline_photo_original_unavailable') {
+      return { code: error.code, status: error.status, message: `${c.saveError} ${c.unavailable}${suffix}` };
+    }
     return { code: error.code, status: error.status, message: `${c.saveError}${suffix}` };
   }
   return { message: c.saveError };
