@@ -338,3 +338,68 @@ async def test_album_folder_rename_updates_updated_at(tmp_path, monkeypatch):
     assert data["created_at"] == initial_created, "created_at must remain immutable on folder rename"
     assert data["updated_at"] != initial_updated, "updated_at must update on folder rename"
 
+
+def test_load_albums_skips_resanitize_for_valid_empty_tags_but_heals_missing_tags(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "ALBUMS_DIR", str(tmp_path))
+    monkeypatch.setattr(server, "_completed_albums", {})
+    monkeypatch.setattr(server, "_disk_album_mtimes", {})
+
+    sanitized_ids: list[str] = []
+    orig_sanitize = server.sanitize_album_images
+
+    def _tracking_sanitize(album: Album) -> Album:
+        sanitized_ids.append(album.album_id)
+        return orig_sanitize(album)
+
+    monkeypatch.setattr(server, "sanitize_album_images", _tracking_sanitize)
+
+    valid_empty = {
+        "album_id": "valid_static_1",
+        "title": "Valid Static Album",
+        "original_title": "Valid Static Album",
+        "source_page": "https://example.com/static/1",
+        "cover_image_url": "https://example.com/static1.jpg",
+        "tags": [],
+        "created_at": "2026-08-01 10:00:00 UTC",
+        "updated_at": "2026-08-01 10:00:00 UTC",
+        "images": [
+            {
+                "id": "s_1",
+                "position": 1,
+                "original_url": "https://example.com/static1.jpg",
+                "thumbnail_url": "https://example.com/static1.jpg",
+            }
+        ],
+        "metadata": {},
+    }
+    missing_tags = {
+        "album_id": "missing_tags_1",
+        "title": "Missing Tags Album",
+        "original_title": "Missing Tags Album",
+        "source_page": "https://example.com/missing/1",
+        "cover_image_url": "https://example.com/anim1.gif",
+        "created_at": "2026-08-01 10:00:00 UTC",
+        "updated_at": "2026-08-01 10:00:00 UTC",
+        "images": [
+            {
+                "id": "g_1",
+                "position": 1,
+                "original_url": "https://example.com/anim1.gif",
+                "thumbnail_url": "https://example.com/anim1.gif",
+                "media_type": "gif",
+                "is_animated": True,
+                "format": "gif",
+            }
+        ],
+        "metadata": {},
+    }
+    (tmp_path / "valid_static_1.json").write_text(json.dumps(valid_empty), encoding="utf-8")
+    (tmp_path / "missing_tags_1.json").write_text(json.dumps(missing_tags), encoding="utf-8")
+
+    server._load_albums_from_disk()
+
+    assert "valid_static_1" not in sanitized_ids
+    assert "missing_tags_1" in sanitized_ids
+    assert server._completed_albums["missing_tags_1"].tags == ["gif", "animado"]
+
+

@@ -286,8 +286,10 @@ def main():
             notif_lang = str(get_notifications_service().get_config(safe_mode_enabled=False).get("language") or "en-US")
             is_pt = notif_lang.lower().startswith("pt")
 
-            def _report_startup_failure(exc: Exception) -> None:
+            def _report_startup_failure(exc: Exception, *, detail: str | None = None) -> None:
                 msg = f"ImageX desktop startup failed: {exc}"
+                if detail:
+                    msg = f"{msg}\n{detail}"
                 print(msg, file=sys.stderr)
                 _log_startup_error(msg, background=background)
                 if sys.platform == "win32" and not background:
@@ -573,6 +575,7 @@ def main():
                 on_quit=lambda: _quit_desktop_app(),
                 open_label="Abrir ImageX" if is_pt else "Open ImageX",
                 quit_label="Encerrar ImageX" if is_pt else "Quit ImageX",
+                add_icon_retries=60 if background else 30,
             )
 
             def _hide_desktop_to_tray():
@@ -1658,13 +1661,25 @@ def main():
             win.events.closing += _on_window_closing
 
             try:
-                try:
-                    desktop_server.start()
-                except RuntimeError as exc:
-                    _report_startup_failure(exc)
-                    return
                 if sys.platform == "win32":
                     tray_manager.start()
+                server_start_t = time.monotonic()
+                try:
+                    desktop_server.start(timeout=(90.0 if background else 30.0))
+                except RuntimeError as exc:
+                    if force_quit["value"]:
+                        return
+                    _report_startup_failure(exc, detail=desktop_server.startup_traceback)
+                    return
+                if force_quit["value"]:
+                    return
+                if background:
+                    _log_startup_error(
+                        f"ImageX background startup ready on port {desktop_server.port} "
+                        f"in {time.monotonic() - server_start_t:.1f}s",
+                        background=True,
+                    )
+                if sys.platform == "win32":
                     overlay_service.start_listener()
                 options = {"icon": icon_path} if icon_path else {}
                 if sys.platform == "win32":

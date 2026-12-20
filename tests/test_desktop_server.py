@@ -149,3 +149,93 @@ def test_log_startup_error_writes_and_caps_desktop_startup_log(tmp_path: Path, m
     content = log_path.read_text(encoding="utf-8")
     assert "after truncation" in content
     assert log_path.stat().st_size < main_mod._STARTUP_LOG_MAX_BYTES
+
+
+def test_desktop_server_start_distinguishes_timeout_and_exception():
+    # 1. Timeout while lifespan is still running.
+    unblock = Event()
+
+    @asynccontextmanager
+    async def slow_lifespan(_app):
+        unblock.wait(timeout=5)
+        yield
+
+    slow_server = DesktopServer.reserve(FastAPI(lifespan=slow_lifespan), "127.0.0.1", 0)
+    try:
+        with pytest.raises(RuntimeError, match="Desktop server did not start on port .*timed out"):
+            slow_server.start(timeout=0.2)
+        assert slow_server.startup_traceback is None
+    finally:
+        unblock.set()
+        slow_server.close()
+
+    # 2. Exception raised directly inside _server.run() is captured with traceback.
+    exc_server = DesktopServer.reserve(FastAPI(), "127.0.0.1", 0)
+
+    def _boom(**_kwargs):
+        raise ValueError("uvicorn boom")
+
+    exc_server._server.run = _boom
+    try:
+        with pytest.raises(RuntimeError, match=r"Desktop server did not start on port .*ValueError: uvicorn boom") as exc_info:
+            exc_server.start(timeout=2)
+        assert isinstance(exc_info.value.__cause__, ValueError)
+        assert exc_server.startup_traceback is not None
+        assert "uvicorn boom" in exc_server.startup_traceback
+    finally:
+        exc_server.close()
+
+
+def test_reserve_reports_non_desktop_http_holder(tmp_path):
+    server_app = FastAPI()
+    controller = DesktopBackgroundService(tmp_path)
+    server_app.include_router(create_desktop_background_router(controller))
+    holder = DesktopServer.reserve(server_app, "127.0.0.1", 0)
+    holder.start()
+    try:
+        with pytest.raises(TimeoutError, match="without desktopHostActive=true"):
+            DesktopServer.reserve(FastAPI(), "127.0.0.1", holder.port, background=True, timeout=0.3)
+    finally:
+        holder.close()
+
+
+async def test_on_app_startup_runs_os_reconcile_in_background_with_snapshot(monkeypatch):
+    from src.server import server as server_mod
+
+    started = Event()
+    release = Event()
+    captured: dict[str, object] = {}
+    sample_albums = [{"session_id": "alb-1"}]
+    sample_videos = [{"id": "vid-1"}]
+
+    monkeypatch.setattr(server_mod, "_install_windows_proactor_disconnect_guard", lambda _loop=None: None)
+    monkeypatch.setattr(server_mod.browser_runtime, "prepare", lambda: {"phase": "unmanaged"})
+    monkeypatch.setattr(server_mod, "_load_albums_from_disk", lambda: None)
+    monkeypatch.setattr(server_mod, "_load_jobs_from_disk", lambda clear_zombies=False: None)
+    monkeypatch.setattr(server_mod, "_ensure_content_safety_hooks_registered", lambda: None)
+    monkeypatch.setattr(server_mod, "_rebuild_safe_asset_allowlist", lambda: (sample_albums, sample_videos))
+    monkeypatch.setattr(server_mod.video_service, "auto_heal_all_thumbnails", lambda background=True: None)
+
+    async def _noop_palettes():
+        return None
+
+    monkeypatch.setattr(server_mod, "auto_migrate_palettes_in_background", _noop_palettes)
+    monkeypatch.setattr(server_mod, "_notifications_scheduler", None)
+    monkeypatch.setenv("IMAGEX_SKIP_STARTUP_MAINTENANCE", "0")
+
+    def _blocking_reconcile(*, albums=None, videos=None):
+        captured["albums"] = albums
+        captured["videos"] = videos
+        started.set()
+        release.wait(timeout=5)
+
+    monkeypatch.setattr(server_mod, "_reconcile_safety_os_files", _blocking_reconcile)
+
+    try:
+        # Must return even while _reconcile_safety_os_files is blocked.
+        await server_mod.on_app_startup()
+        assert started.wait(timeout=2)
+        assert captured["albums"] is sample_albums
+        assert captured["videos"] is sample_videos
+    finally:
+        release.set()

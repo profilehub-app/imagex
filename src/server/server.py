@@ -253,17 +253,50 @@ def _install_windows_proactor_disconnect_guard(loop: Optional[asyncio.AbstractEv
 
 @app.on_event("startup")
 async def on_app_startup():
+    t_start = time.monotonic()
     _install_windows_proactor_disconnect_guard(asyncio.get_running_loop())
     browser_runtime.prepare()
     # Load existing albums, jobs and start thumbnail healing at server startup
     _load_albums_from_disk()
+    t_albums = time.monotonic()
     _load_jobs_from_disk(clear_zombies=True)
+    t_jobs = time.monotonic()
     _ensure_content_safety_hooks_registered()
-    _rebuild_safe_asset_allowlist()
-    _reconcile_safety_os_files()
+    allowlist_snapshot = _rebuild_safe_asset_allowlist()
+    t_allowlist = time.monotonic()
     from src.core.startup_policy import startup_maintenance_enabled
     if not startup_maintenance_enabled():
+        logger.info(
+            "[Startup] Critical path ready in %.2fs (albums=%.2fs, jobs=%.2fs, allowlist=%.2fs, maintenance=skipped)",
+            t_allowlist - t_start,
+            t_albums - t_start,
+            t_jobs - t_albums,
+            t_allowlist - t_jobs,
+        )
         return
+    logger.info(
+        "[Startup] Critical path ready in %.2fs (albums=%.2fs, jobs=%.2fs, allowlist=%.2fs); "
+        "scheduling OS safety reconcile in background",
+        t_allowlist - t_start,
+        t_albums - t_start,
+        t_jobs - t_albums,
+        t_allowlist - t_jobs,
+    )
+    albums_snap, videos_snap = allowlist_snapshot if allowlist_snapshot else (None, None)
+
+    def _run_startup_os_reconcile() -> None:
+        t_rec = time.monotonic()
+        try:
+            _reconcile_safety_os_files(albums=albums_snap, videos=videos_snap)
+            logger.info("[Startup] Background OS safety reconcile finished in %.2fs", time.monotonic() - t_rec)
+        except Exception as e_rec:
+            logger.warning(f"Could not reconcile safety OS files on startup: {e_rec}")
+
+    threading.Thread(
+        target=_run_startup_os_reconcile,
+        name="imagex-safety-os-reconcile",
+        daemon=True,
+    ).start()
     try:
         video_service.auto_heal_all_thumbnails(background=True)
     except Exception as e_th:
@@ -1305,9 +1338,10 @@ def _load_albums_from_disk():
                             alb_instance.metadata["folder"] = "Geral"
                         needs_disk_persist = True
 
-                    # Only run deep per-image URL sanitize and cover check if tags or cover are missing
-                    # Every saved album has already been sanitized by _save_album_to_disk
-                    if needs_disk_persist or not getattr(alb_instance, "cover_image_url", None) or not getattr(alb_instance, "tags", None):
+                    # Only run deep per-image URL sanitize and cover check if the tags field or cover is missing.
+                    # Empty tags=[] is valid for non-GIF-only albums; _save_album_to_disk already sanitized them.
+                    tags_missing = "tags" not in data or data.get("tags") is None
+                    if needs_disk_persist or not getattr(alb_instance, "cover_image_url", None) or tags_missing:
                         sanitize_album_images(alb_instance)
                         if set(alb_instance.tags or []) != set(data.get("tags") or []):
                             needs_disk_persist = True
@@ -15334,30 +15368,36 @@ def _raw_albums_dicts() -> list[dict[str, Any]]:
     return out
 
 
-def _rebuild_safe_asset_allowlist() -> None:
+def _rebuild_safe_asset_allowlist() -> tuple[Optional[list[dict[str, Any]]], Optional[list[dict[str, Any]]]]:
     try:
         svc = get_content_safety_service()
         from . import profile_hub_library, profile_favorites_service
         from .connector_registry import connector_config_paths_for_scan
+        is_test = bool(os.environ.get("IMAGEX_TEST_MODE"))
         albums = _raw_albums_dicts()
-        videos = video_service.list_all_videos(include_hidden=True) if not os.environ.get("IMAGEX_TEST_MODE") else list(video_service._load_metadata().values())
-        state = profile_hub_library.get_library_state(include_hidden=True) if not os.environ.get("IMAGEX_TEST_MODE") else {"playlists": []}
-        favs = profile_favorites_service.load_favorite_profiles(include_hidden=True) if not os.environ.get("IMAGEX_TEST_MODE") else []
+        videos = video_service.list_all_videos(include_hidden=True) if not is_test else list(video_service._load_metadata().values())
+        state = profile_hub_library.get_library_state(include_hidden=True) if not is_test else {"playlists": []}
+        favs = profile_favorites_service.load_favorite_profiles(include_hidden=True) if not is_test else []
         with connector_config_paths_for_scan():
             svc.rebuild_safe_asset_allowlist(albums, videos, state.get("playlists") or [], favs)
+        return albums, (None if is_test else videos)
     except Exception:
-        pass
+        return None, None
 
 
-def _reconcile_safety_os_files() -> None:
+def _reconcile_safety_os_files(
+    *,
+    albums: Optional[list[dict[str, Any]]] = None,
+    videos: Optional[list[dict[str, Any]]] = None,
+) -> None:
     if os.environ.get("IMAGEX_TEST_MODE") and os.environ.get("IMAGEX_TEST_OS_RECONCILE") != "1":
         return
     try:
         svc = get_content_safety_service()
         from . import profile_favorites_service
         from ..core import runtime_paths
-        albums = _raw_albums_dicts()
-        videos = video_service.list_all_videos(include_hidden=True)
+        albums_data = albums if albums is not None else _raw_albums_dicts()
+        videos_data = videos if videos is not None else video_service.list_all_videos(include_hidden=True)
         trash_items = trash_service.list_all_items(include_hidden=True)
         favs = profile_favorites_service.load_favorite_profiles(include_hidden=True)
         creator_map = _load_creator_folder_map()
@@ -15365,8 +15405,8 @@ def _reconcile_safety_os_files() -> None:
             svc,
             data_dir=Path(DATA_DIR),
             config_dir=runtime_paths.get_app_base_dir() / "config",
-            albums=albums,
-            videos=videos,
+            albums=albums_data,
+            videos=videos_data,
             trash_items=trash_items,
             favorite_profiles=favs,
             creator_folder_map=creator_map,
