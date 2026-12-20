@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Bell } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { useMusicPlayerStore } from '../../store/useMusicPlayerStore';
 import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../store/useContentSafetyStore';
 import { useBackgroundActivities } from '../../hooks/useBackgroundActivities';
+import { BELL_IMPACT_EVENT } from '../../services/flyToBell';
 
 export interface NotificationBellButtonProps {
   onClick: () => void;
@@ -68,6 +69,32 @@ export const NotificationBellButton: React.FC<NotificationBellButtonProps> = ({
       status === 'buffering' ||
       status === 'resolving');
 
+  const [impactSeq, setImpactSeq] = useState(0);
+  const [impacting, setImpacting] = useState(false);
+  const impactTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleImpact = () => {
+      if (impactTimerRef.current !== null) {
+        window.clearTimeout(impactTimerRef.current);
+      }
+      setImpactSeq((seq) => seq + 1);
+      setImpacting(true);
+      impactTimerRef.current = window.setTimeout(() => {
+        setImpacting(false);
+        impactTimerRef.current = null;
+      }, 540);
+    };
+    window.addEventListener(BELL_IMPACT_EVENT, handleImpact);
+    return () => {
+      window.removeEventListener(BELL_IMPACT_EVENT, handleImpact);
+      if (impactTimerRef.current !== null) {
+        window.clearTimeout(impactTimerRef.current);
+      }
+    };
+  }, []);
+
   const ringClass = isActivelyPlaying
     ? 'notif-bell-playing-ring'
     : hasMinimizedMusic
@@ -80,16 +107,32 @@ export const NotificationBellButton: React.FC<NotificationBellButtonProps> = ({
       onClick={onClick}
       title={title}
       aria-label={ariaLabel || title}
+      data-notification-bell="true"
+      data-impacting={impacting ? 'true' : undefined}
       data-music-minimized={hasMinimizedMusic ? 'true' : undefined}
       data-music-playing={isActivelyPlaying ? 'true' : undefined}
       className={`${className} ${ringClass}`.trim()}
     >
-      <Bell size={iconSize} className={iconClassName} aria-hidden="true" />
+      {impacting && (
+        <span
+          key={`ring-${impactSeq}`}
+          className="notif-bell-impact-ring"
+          aria-hidden="true"
+        />
+      )}
+      <span
+        key={impacting ? `icon-${impactSeq}` : 'icon-idle'}
+        className={`inline-flex items-center justify-center ${impacting ? 'notif-bell-impact-icon' : ''}`}
+        aria-hidden="true"
+      >
+        <Bell size={iconSize} className={iconClassName} aria-hidden="true" />
+      </span>
       {activeBackgroundCount > 0 ? (
         <span
+          key={impacting ? `badge-${impactSeq}` : 'badge-idle'}
           data-testid="notif-bell-active-count"
           aria-hidden="true"
-          className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-brand-500 text-white text-[9px] font-bold leading-none inline-flex items-center justify-center ring-2 ring-surface tabular-nums"
+          className={`absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-brand-500 text-white text-[9px] font-bold leading-none inline-flex items-center justify-center ring-2 ring-surface tabular-nums ${impacting ? 'notif-bell-badge-pop' : ''}`}
         >
           {activeBackgroundCount > 9 ? '9+' : activeBackgroundCount}
         </span>

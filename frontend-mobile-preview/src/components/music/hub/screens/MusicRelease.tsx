@@ -12,7 +12,7 @@ import { captureDiagnosticError, recordDiagnosticAction } from '../../../../serv
 import { MusicActionButton, MusicDownloadButton, MusicPlayButton } from '../parts/MusicActionButton';
 import { MusicActionMenu, MusicActionMenuItem } from '../parts/MusicActionMenu';
 import { useMusicPlayerStore } from '../../../../store/useMusicPlayerStore';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Download,
@@ -57,6 +57,7 @@ import {
   useAlbumDownload,
 } from '../../../../services/musicAlbumDownload';
 import { playMusicUiSound } from '../parts/musicLivingMotion';
+import { launchFlyToBell } from '../../../../services/flyToBell';
 import { getLikedSongIds, getOfflineSongIds } from '../../../../services/musicActions';
 
 export interface MusicReleaseProps {
@@ -130,6 +131,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   const [removingMode, setRemovingMode] = useState<'batch' | 'all' | null>(null);
   const removingDownloads = removingMode !== null;
   const [removeFeedback, setRemoveFeedback] = useState<string | null>(null);
+  const downloadBtnRef = useRef<HTMLSpanElement | null>(null);
   const [saveError, setSaveError] = useState(false);
   const [savingMetadata, setSavingMetadata] = useState(false);
   const [optimisticSaved, setOptimisticSaved] = useState<boolean | null>(null);
@@ -444,6 +446,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   };
   const download = () => {
     setRemoveFeedback(null);
+    launchFlyToBell(downloadBtnRef.current, 'music_collection');
     void startAlbumDownload(detail, quality);
   };
   const handleConfirmRemoveDownloads = async (confirmedAllRecordingIds?: readonly string[]) => {
@@ -653,7 +656,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
                       ? retryLabel
                       : dl.action;
                 return (
-                  <span className="music-slot-wrap">
+                  <span ref={downloadBtnRef} className="music-slot-wrap">
                     <MusicDownloadButton
                       state={dlState}
                       progress={dlProgress}

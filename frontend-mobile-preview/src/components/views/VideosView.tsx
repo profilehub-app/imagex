@@ -59,6 +59,7 @@ import {
   removeOfflineVideo,
   saveVideoOffline,
 } from '../../services/videoOfflineDb';
+import { launchFlyToBell } from '../../services/flyToBell';
 import { isAndroidEmbeddedApp, isServerConfigured, resolveApiUrl } from '../../services/apiBase';
 
 const getVideoResolutionLabel = (video?: Partial<VideoItem>, title?: string, filename?: string) => {
@@ -224,18 +225,8 @@ export const VideosView: React.FC = () => {
       await saveVideoOffline(video, (pct) => {
         setSavingOfflineProgress(prev => ({ ...prev, [video.id]: pct }));
       });
-      addNotification({
-        type: 'success',
-        title: tAndroid.offlineBadge || 'Offline',
-        message: tAndroid.videoSavedOffline,
-      });
-    } catch (err) {
-      const isQuota = err instanceof DOMException && err.name === 'QuotaExceededError';
-      addNotification({
-        type: 'error',
-        title: tAndroid.offlineBadge || 'Offline',
-        message: isQuota ? tAndroid.videoOfflineQuotaError : tAndroid.videoSaveOfflineError,
-      });
+    } catch {
+      // Completion, error, and live retry notifications are emitted by videoOfflineDb.ts.
     } finally {
       setSavingOfflineProgress(prev => {
         const next = { ...prev };
@@ -243,7 +234,7 @@ export const VideosView: React.FC = () => {
         return next;
       });
     }
-  }, [addNotification, tAndroid]);
+  }, []);
 
   const handleRemoveVideoOffline = useCallback(async (videoId: string) => {
     try {
@@ -2045,7 +2036,8 @@ export const VideosView: React.FC = () => {
                           type="button"
                           role="menuitem"
                           disabled={isSaving}
-                          onClick={() => {
+                          onClick={(e) => {
+                            launchFlyToBell(e.currentTarget.getBoundingClientRect(), 'video_offline');
                             void handleSaveVideoOffline(video);
                             closeVideoActionMenu();
                           }}

@@ -43,6 +43,7 @@ import { getAlbumMediaSummary, getMediaCategory, getMediaExtension, isVideoMedia
 import { FolderSelectModal } from '../common/FolderSelectModal';
 import { SavedRedirectBadge } from '../common/SavedRedirectBadge';
 import { OfflinePhotoProgressPanel, useOfflinePhotoSave } from './OfflinePhotoView';
+import { launchFlyToBell } from '../../services/flyToBell';
 import { AppDialog } from '../common/AppDialog';
 import {
   OFFLINE_PHOTOS_CHANGED_EVENT,
@@ -2270,7 +2271,10 @@ export const AlbumDetailView: React.FC = () => {
                 aria-label={localT.save}
                 title={localT.save}
                 disabled={offlineSaveState.busy}
-                onClick={() => void (offlineSaveState.paused ? offlineSaveState.resumeSave() : offlineSaveState.startSave())}
+                onClick={(e) => {
+                  launchFlyToBell(e.currentTarget, 'photo_album');
+                  void (offlineSaveState.paused ? offlineSaveState.resumeSave() : offlineSaveState.startSave());
+                }}
                 className="h-9 px-3 rounded-xl border border-border bg-surface-elevated hover:bg-surface-hover hover:border-brand-500/40 text-slate-200 text-xs font-semibold leading-tight inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 {offlineSaveState.busy ? (

@@ -175,7 +175,19 @@ function syncMusicActivity(id: string, batch: Batch, currentSongTitle?: string):
             if (active.has(id)) {
               cancelAlbumDownload(id);
             } else {
-              syncMusicActivity(id, { ...batch, active: false });
+              const cancelledBatch = { ...batch, active: false };
+              syncMusicActivity(id, cancelledBatch);
+              const isEnCancel = getActivityLanguage() === 'en-US';
+              const savedCnt = Object.values(cancelledBatch.states || {}).filter((s) => s === 'saved').length;
+              emitBackgroundNotification({
+                type: 'info',
+                title: isEnCancel ? 'Music download canceled' : 'Download de música cancelado',
+                message: `"${title}" (${savedCnt}/${total})`,
+                linkViewId: 'music-lab',
+                musicRoute: meta?.musicRoute,
+                category: 'music',
+                silent: true,
+              });
             }
           }
         : undefined,
@@ -803,6 +815,16 @@ async function startCollectionDownload(
           musicRoute: m?.musicRoute,
           category: 'music',
         });
+      } else if (controller.signal.aborted && !batch.error) {
+        emitBackgroundNotification({
+          type: 'info',
+          title: isEn ? 'Music download canceled' : 'Download de música cancelado',
+          message: `"${title}" (${savedCount}/${totalCount})`,
+          linkViewId: 'music-lab',
+          musicRoute: m?.musicRoute,
+          category: 'music',
+          silent: true,
+        });
       } else if (batch.error) {
         emitBackgroundNotification({
           type: 'error',
@@ -830,6 +852,18 @@ async function startCollectionDownload(
       error: 'busy',
       errorDismissed: false,
       errorRevision: (prev?.errorRevision ?? 0) + 1,
+    });
+    const m = collectionMeta.get(id);
+    const isEnBusy = getActivityLanguage() === 'en-US';
+    emitBackgroundNotification({
+      type: 'warning',
+      title: isEnBusy ? 'Another download is in progress' : 'Outro download está em andamento',
+      message: isEnBusy
+        ? `Wait for the current music download to finish before saving "${m?.title || id}".`
+        : `Aguarde o download de música atual terminar antes de salvar "${m?.title || id}".`,
+      linkViewId: 'music-lab',
+      musicRoute: m?.musicRoute,
+      category: 'music',
     });
   };
   if (navigator.locks) {

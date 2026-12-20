@@ -62,6 +62,7 @@ import {
 } from '../../../../services/musicAlbumDownload';
 import { musicPlaylistSync, type PlaylistSyncUiState } from '../../../../services/musicPlaylistSync';
 import { playMusicUiSound } from '../parts/musicLivingMotion';
+import { launchFlyToBell } from '../../../../services/flyToBell';
 import { MusicActionButton, MusicLikeButton, MusicPlayButton, MusicDownloadButton } from '../parts/MusicActionButton';
 import { MusicActionMenu, MusicActionMenuItem } from '../parts/MusicActionMenu';
 import { MusicBottomSheet } from '../parts/MusicBottomSheet';
@@ -230,6 +231,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
   const [removingMode, setRemovingMode] = useState<'batch' | 'all' | null>(null);
   const removingDownloads = removingMode !== null;
   const [removeFeedback, setRemoveFeedback] = useState<string | null>(null);
+  const downloadBtnRef = useRef<HTMLSpanElement | null>(null);
 
   useEffect(() => {
     setRemoveFeedback(null);
@@ -602,6 +604,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
   const downloadRemaining = () => {
     if (!localPlaylist) return;
     setRemoveFeedback(null);
+    launchFlyToBell(downloadBtnRef.current, 'music_collection');
     void startPlaylistDownload(
       localPlaylist.playlist_id,
       baseRows.map((row) => row.song),
@@ -1142,7 +1145,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                       ? retryLabel
                       : dl.action;
                 return (
-                  <span className="music-slot-wrap">
+                  <span ref={downloadBtnRef} className="music-slot-wrap">
                     <MusicDownloadButton
                       state={dlState}
                       progress={dlProgress}

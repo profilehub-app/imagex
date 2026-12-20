@@ -7,8 +7,25 @@
  *   and a broken install is rejected rather than replacing the active Service Worker.
  */
 
-const APP_SHELL_CACHE = 'imagex-app-shell-v41';
+const APP_SHELL_CACHE = 'imagex-app-shell-v42';
 const AUXILIARY_PRECACHE = ['/manifest.webmanifest', '/icon-192.png'];
+const SHELL_CACHE_PROGRESS_TYPE = 'IMAGEX_SHELL_CACHE_PROGRESS';
+
+async function broadcastShellProgress(payload) {
+  if (!self.clients || typeof self.clients.matchAll !== 'function') return;
+  try {
+    const clientsList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of clientsList) {
+      try {
+        client.postMessage({ type: SHELL_CACHE_PROGRESS_TYPE, ...payload });
+      } catch {
+        // Ignore closed or unreachable clients.
+      }
+    }
+  } catch {
+    // Progress messaging must never abort atomic cache installation.
+  }
+}
 
 function shouldBypassCache(request, url) {
   if (!request || request.method !== 'GET') return true;
@@ -63,21 +80,44 @@ async function refreshShellFromNetwork(cache) {
   const assetPaths = extractShellAssetUrls(htmlText);
   if (!assetPaths.some(path => /\.js(?:\?|$)/.test(path))) throw new Error('shell_script_missing');
 
-  // Fetch and validate EVERY referenced /assets/* file BEFORE writing /index.html to cache
-  const fetchedAssets = await Promise.all(
-    assetPaths.map(async (assetPath) => {
-      const existing = await cache.match(assetPath);
-      if (existing) {
-        return { assetPath, response: null };
-      }
-      const assetRes = await fetchWithTimeout(new Request(assetPath), 5000);
-      const contentType = assetRes?.headers?.get('Content-Type') || '';
-      if (!assetRes || !assetRes.ok || contentType.includes('text/html')) {
-        throw new Error(`shell_asset_failed:${assetPath}:${assetRes ? assetRes.status : 'error'}`);
-      }
-      return { assetPath, response: assetRes };
-    }),
+  // Check which assets actually need downloading so already-cached launches emit zero noise
+  const presence = await Promise.all(
+    assetPaths.map(async (assetPath) => ({
+      assetPath,
+      existing: await cache.match(assetPath),
+    })),
   );
+  const totalAssets = assetPaths.length;
+  let loadedAssets = presence.filter((entry) => Boolean(entry.existing)).length;
+  const missingEntries = presence.filter((entry) => !entry.existing);
+  const shouldReport = missingEntries.length > 0;
+  if (shouldReport) {
+    void broadcastShellProgress({ phase: 'caching', loaded: loadedAssets, total: totalAssets });
+  }
+
+  // Fetch and validate EVERY referenced /assets/* file BEFORE writing /index.html to cache
+  let fetchedAssets;
+  try {
+    fetchedAssets = await Promise.all(
+      missingEntries.map(async ({ assetPath }) => {
+        const assetRes = await fetchWithTimeout(new Request(assetPath), 5000);
+        const contentType = assetRes?.headers?.get('Content-Type') || '';
+        if (!assetRes || !assetRes.ok || contentType.includes('text/html')) {
+          throw new Error(`shell_asset_failed:${assetPath}:${assetRes ? assetRes.status : 'error'}`);
+        }
+        loadedAssets += 1;
+        if (shouldReport) {
+          void broadcastShellProgress({ phase: 'caching', loaded: loadedAssets, total: totalAssets });
+        }
+        return { assetPath, response: assetRes };
+      }),
+    );
+  } catch (err) {
+    if (shouldReport) {
+      void broadcastShellProgress({ phase: 'error', loaded: loadedAssets, total: totalAssets });
+    }
+    throw err;
+  }
 
   for (const item of fetchedAssets) {
     if (item.response) {
@@ -87,6 +127,9 @@ async function refreshShellFromNetwork(cache) {
 
   await cache.put('/index.html', networkRes.clone());
   await cache.put('/', networkRes.clone());
+  if (shouldReport) {
+    void broadcastShellProgress({ phase: 'ready', loaded: totalAssets, total: totalAssets });
+  }
   return networkRes;
 }
 

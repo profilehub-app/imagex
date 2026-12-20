@@ -55,7 +55,7 @@ interface MusicSongProps {
   onBack: () => void;
   onPlaySong: (song: Song, queue?: Song[], source?: MusicQueueContextSource) => void;
   onToggleLikeSong: (song: Song) => void;
-  onSaveSongOffline: (song: Song) => void;
+  onSaveSongOffline: (song: Song, origin?: Element | DOMRect | null) => void;
   onOpenLyrics?: () => void;
   onOpenSongMenu: (song: Song) => void;
   onAtmosphericColor: (hex: string | null) => void;
@@ -824,8 +824,8 @@ export const MusicSong: React.FC<MusicSongProps> = ({
                     disabled={(!song.can_save_offline && !isDownloaded) || offlineOnly}
                     aria-label={dlLabel}
                     title={dlLabel}
-                    onClick={() => {
-                      if (!isDownloaded && !isDownloading) onSaveSongOffline(song);
+                    onClick={(e) => {
+                      if (!isDownloaded && !isDownloading) onSaveSongOffline(song, e.currentTarget);
                     }}
                     className="w-11 h-11 disabled:opacity-45"
                   />

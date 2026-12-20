@@ -20,6 +20,7 @@ import { TopTabBar } from './components/layout/TopTabBar';
 import { MiniTaskDock } from './components/layout/MiniTaskDock';
 import { NotificationDrawer } from './components/layout/NotificationDrawer';
 import { NotificationToastStack } from './components/layout/NotificationToastStack';
+import { AppShellCacheToast } from './components/common/AppShellCacheToast';
 import { AiChatDrawer } from './components/layout/AiChatDrawer';
 
 import { CommandPalette } from './components/common/CommandPalette';
@@ -844,6 +845,7 @@ const AppShell: React.FC<AppShellProps> = ({
       <CloseBehaviorModal />
       <AiChatDrawer />
       <AddToPlaylistModal />
+      <AppShellCacheToast />
     </div>
   );
 };

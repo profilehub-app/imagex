@@ -21,6 +21,7 @@ import {
 import { formatFileSize } from '../../utils/formatters';
 import { AppDialog } from '../common/AppDialog';
 import { MusicCoverMosaic } from '../music/hub/parts/MusicCoverMosaic';
+import { launchFlyToBell } from '../../services/flyToBell';
 
 const action = 'h-10 rounded-xl px-3 inline-flex items-center justify-center gap-2 border border-border bg-surface-elevated hover:bg-surface-hover text-sm leading-tight';
 
@@ -310,7 +311,10 @@ export function OfflinePhotoSave({
         title={t.save}
         className={`${action} cursor-pointer disabled:opacity-60`}
         disabled={state.busy}
-        onClick={() => void (state.paused ? state.resumeSave() : state.startSave())}
+        onClick={(e) => {
+          launchFlyToBell(e.currentTarget, 'photo_album');
+          void (state.paused ? state.resumeSave() : state.startSave());
+        }}
       >
         {state.busy ? (
           <Loader2 size={15} className="motion-safe:animate-spin" aria-hidden="true" />

@@ -4836,8 +4836,94 @@ html[data-keyboard-open='true'] .tl-mobile-bottom-nav {
 .notif-card-wave-bar:nth-child(4) { height: 13px; animation-duration: 0.82s; animation-delay: -0.48s; }
 .notif-card-wave-bar:nth-child(5) { height: 8px; animation-duration: 0.96s; animation-delay: -0.26s; }
 
+@keyframes notifBellImpactSwing {
+  0% {
+    transform: rotate(0deg) scale(1);
+  }
+  14% {
+    transform: rotate(-19deg) scale(1.16);
+  }
+  30% {
+    transform: rotate(15deg) scale(1.12);
+  }
+  48% {
+    transform: rotate(-10deg) scale(1.06);
+  }
+  66% {
+    transform: rotate(6deg) scale(1.02);
+  }
+  82% {
+    transform: rotate(-2.5deg) scale(1);
+  }
+  100% {
+    transform: rotate(0deg) scale(1);
+  }
+}
+
+@keyframes notifBellImpactRing {
+  0% {
+    transform: scale(0.86);
+    opacity: 0.78;
+  }
+  100% {
+    transform: scale(1.68);
+    opacity: 0;
+  }
+}
+
+@keyframes notifBellBadgePop {
+  0% {
+    transform: scale(1);
+  }
+  32% {
+    transform: scale(1.38);
+  }
+  64% {
+    transform: scale(0.92);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.notif-bell-impact-icon {
+  transform-origin: center 14%;
+  will-change: transform;
+}
+
+.notif-bell-impact-ring {
+  position: absolute;
+  inset: -2px;
+  border-radius: 9999px;
+  border: 2px solid color-mix(in srgb, var(--tl-accent, #38bdf8) 85%, white 10%);
+  pointer-events: none;
+  will-change: transform, opacity;
+  opacity: 0;
+}
+
+.notif-bell-badge-pop {
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .notif-bell-impact-icon {
+    animation: notifBellImpactSwing 0.52s cubic-bezier(0.22, 1, 0.36, 1) 1 both;
+  }
+
+  .notif-bell-impact-ring {
+    animation: notifBellImpactRing 0.48s cubic-bezier(0.22, 1, 0.36, 1) 1 both;
+  }
+
+  .notif-bell-badge-pop {
+    animation: notifBellBadgePop 0.42s cubic-bezier(0.34, 1.56, 0.64, 1) 1 both;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .notif-bell-playing-ring,
+  .notif-bell-impact-icon,
+  .notif-bell-impact-ring,
+  .notif-bell-badge-pop,
   .notif-eq-bar,
   .notif-card-wave-bar {
     animation: none !important;
@@ -4845,8 +4931,14 @@ html[data-keyboard-open='true'] .tl-mobile-bottom-nav {
 }
 
 [data-disable-animations='true'] .notif-bell-playing-ring,
+[data-disable-animations='true'] .notif-bell-impact-icon,
+[data-disable-animations='true'] .notif-bell-impact-ring,
+[data-disable-animations='true'] .notif-bell-badge-pop,
 [data-disable-animations='true'] .notif-eq-bar,
-[data-disable-animations='true'] .notif-card-wave-bar {
+[data-disable-animations='true'] .notif-card-wave-bar,
+html[data-music-motion='off'] .notif-bell-impact-icon,
+html[data-music-motion='off'] .notif-bell-impact-ring,
+html[data-music-motion='off'] .notif-bell-badge-pop {
   animation: none !important;
 }
 

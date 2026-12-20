@@ -35,6 +35,13 @@ import { artworkFromStoredCover, editionReleaseId, localCoverReadUrl, shareableS
 import { selectPlayableQueue } from '../../../services/musicQueueSelection';
 import { registerMusicSafetyCleanup } from '../../../services/musicSafetySession';
 import {
+  emitBackgroundNotification,
+  getActivityLanguage,
+  removeBackgroundActivity,
+  upsertBackgroundActivity,
+} from '../../../services/backgroundActivityStore';
+import { launchFlyToBell } from '../../../services/flyToBell';
+import {
   exportDiscoveredSongToFile,
   findLocalRecordingIdForSong,
   saveDiscoveredSongOffline,
@@ -658,7 +665,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   );
 
   const handleSaveSongOffline = useCallback(
-    async (song: Song, releaseId?: string | null, playConfirmation = true) => {
+    async (song: Song, releaseId?: string | null, playConfirmation = true, origin?: Element | DOMRect | null) => {
       const recId = findLocalRecordingIdForSong(song, recordings, entityAliases) || `rec:${song.ref.provider}:${song.ref.id}`;
       const existingRec = recordings[recId] || recordings[song.ref.id];
       const remoteExtId = existingRec?.source_ref?.external_id ?? null;
@@ -675,6 +682,23 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         song.ref.provider === 'device' && !existingRec?.track_id && hasValidRemoteSource && remoteExtId
           ? { ...song, ref: { provider: 'youtube_music', kind: 'song', id: remoteExtId } }
           : song;
+      const activityId = `music-track:${recId}`;
+      const isEnAct = getActivityLanguage() === 'en-US';
+      const musicRoute = `#/music-lab?screen=song&p=${encodeURIComponent(song.ref.provider)}&id=${encodeURIComponent(song.ref.id)}`;
+      if (origin !== undefined) {
+        launchFlyToBell(origin, 'music_collection');
+      }
+      upsertBackgroundActivity({
+        id: activityId,
+        kind: 'music_collection',
+        title: song.title,
+        subtitle: isEnAct ? 'Saving track offline...' : 'Salvando faixa offline...',
+        status: 'running',
+        percent: null,
+        linkViewId: 'music-lab',
+        musicRoute,
+        updatedAt: Date.now(),
+      });
       setOfflineJobState(recId, 'downloading', {
         releaseId: releaseId ?? song.album?.id ?? null,
         qualityProfile: preferredQuality,
@@ -692,12 +716,57 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
           onPersisting: () => setOfflineJobState(recId, 'persisting_client'),
         });
         await recordEntityAlias(alias).catch(() => undefined);
+        upsertBackgroundActivity({
+          id: activityId,
+          kind: 'music_collection',
+          title: song.title,
+          subtitle: isEnAct ? 'Available offline' : 'Disponível offline',
+          status: 'completed',
+          percent: 100,
+          linkViewId: 'music-lab',
+          musicRoute,
+          updatedAt: Date.now(),
+          onDismiss: () => removeBackgroundActivity(activityId),
+        });
+        emitBackgroundNotification({
+          type: 'success',
+          title: isEnAct ? 'Track saved offline' : 'Faixa salva offline',
+          message: isEnAct
+            ? `"${song.title}" is ready offline.`
+            : `"${song.title}" está disponível offline.`,
+          linkViewId: 'music-lab',
+          musicRoute,
+          category: 'music',
+        });
         if (playConfirmation) playMusicUiSound('save', true);
         return true;
       } catch (err) {
+        const errMsg = err instanceof Error ? err.message : 'offline_failed';
         setOfflineJobState(recId, 'error', {
-          errorCode: err instanceof Error ? err.message : 'offline_failed',
+          errorCode: errMsg,
           retryable: true,
+        });
+        upsertBackgroundActivity({
+          id: activityId,
+          kind: 'music_collection',
+          title: song.title,
+          subtitle: isEnAct ? 'Download failed' : 'Falha no download',
+          status: 'failed',
+          percent: 0,
+          errorMessage: errMsg,
+          linkViewId: 'music-lab',
+          musicRoute,
+          updatedAt: Date.now(),
+          onRetry: () => { void handleSaveSongOffline(song, releaseId, playConfirmation, null); },
+          onDismiss: () => removeBackgroundActivity(activityId),
+        });
+        emitBackgroundNotification({
+          type: 'error',
+          title: isEnAct ? 'Track offline save failed' : 'Falha ao salvar faixa offline',
+          message: `"${song.title}"`,
+          linkViewId: 'music-lab',
+          musicRoute,
+          category: 'music',
         });
         return false;
       }
@@ -904,7 +973,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
             onBack={handleBack}
             onPlaySong={(s, q, source) => void handlePlaySong(s, q, source)}
             onToggleLikeSong={(s) => void handleToggleLikeSong(s)}
-            onSaveSongOffline={(s) => void handleSaveSongOffline(s)}
+            onSaveSongOffline={(s, origin) => void handleSaveSongOffline(s, undefined, true, origin)}
             onOpenLyrics={() => setImmersiveLyricsOpen(true)}
             onOpenSongMenu={openSongMenu}
             onAtmosphericColor={setAtmosphericHex}
@@ -1275,7 +1344,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
             });
           }
         }}
-        onSaveOffline={(s) => void handleSaveSongOffline(s)}
+        onSaveOffline={(s) => void handleSaveSongOffline(s, undefined, true, null)}
         onReplaceOffline={
           menuSongRecId ? (s) => void handleReplaceOfflineSong(s) : undefined
         }

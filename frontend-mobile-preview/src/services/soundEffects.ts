@@ -340,6 +340,17 @@ export const soundEffects = {
     } catch (_) {}
   },
 
+  // Soft velvety bell "tink" when an offline save arrives at the Notification Center bell
+  bellImpact(enabled = true) {
+    if (!enabled) return;
+    try {
+      const ctx = getAudioContext();
+      if (!ctx) return;
+      scheduleWarmTone(ctx, { freq: 1174.66, type: 'triangle', duration: 0.14, volume: 0.036, cutoff: 2600, endCutoff: 1200, attack: 0.005 });
+      scheduleWarmTone(ctx, { freq: 1760.0, type: 'sine', delay: 0.018, duration: 0.21, volume: 0.024, cutoff: 2800, endCutoff: 1350, attack: 0.006 });
+    } catch (_) {}
+  },
+
   // Unified notification sound dispatcher with burst throttling
   notify(type: 'success' | 'warning' | 'info' | 'error', enabled = true) {
     if (!enabled) return;

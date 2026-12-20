@@ -759,6 +759,16 @@ export function saveVideoOffline(
     lastBytes = totalBytes;
     knownTotalBytes = totalBytes;
     pushActivity('completed', 100, isEn ? 'Saved offline' : 'Salvo offline');
+    emitBackgroundNotification({
+      type: 'success',
+      title: isEn ? 'Video saved offline' : 'Vídeo salvo offline',
+      message: isEn
+        ? `"${video.title || video.filename || video.id}" is ready offline.`
+        : `"${video.title || video.filename || video.id}" está disponível offline.`,
+      linkViewId: 'videos',
+      isNsfw: Boolean(video.contentSafety?.isNsfw),
+      category: 'local',
+    });
     onProgress?.(100);
     emitChanged();
   })().catch((err) => {
@@ -779,6 +789,14 @@ export function saveVideoOffline(
         ? (isEn ? 'Storage is full on this device.' : 'Espaço insuficiente neste aparelho.')
         : (isEn ? 'Could not save video offline.' : 'Não foi possível salvar o vídeo offline.');
       pushActivity('failed', lastPercent, msg, msg);
+      emitBackgroundNotification({
+        type: 'error',
+        title: isEn ? 'Video offline save failed' : 'Falha ao salvar vídeo offline',
+        message: msg,
+        linkViewId: 'videos',
+        isNsfw: Boolean(video.contentSafety?.isNsfw),
+        category: 'local',
+      });
     }
     throw err;
   }).finally(() => {
