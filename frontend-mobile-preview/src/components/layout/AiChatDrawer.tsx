@@ -171,7 +171,7 @@ export const AiChatDrawer: React.FC = () => {
             className={`relative h-full bg-surface border-l border-border shadow-2xl flex flex-col z-10 transition-all duration-300 ease-in-out ${getWidthClass()} ${getDrawerAnimationClass(settings.drawerAnimation || 'slide', settings.disableAllAnimations)} ${getSpeedClass(settings.animationSpeed || 'normal')} ${getDistanceClass(settings.animationDistance || 'normal')}`}
           >
             {/* Chat Header */}
-            <div className="p-4 border-b border-border space-y-3 bg-surface-elevated/80 backdrop-blur-md">
+            <div className="pt-[max(0.75rem,calc(6px+var(--safe-top-compact,env(safe-area-inset-top,0px))))] pb-3 pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] border-b border-border space-y-3 bg-surface-elevated/80 backdrop-blur-md shrink-0">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <IconBadge icon={<Bot size={18} />} variant="neon" size="md" />
@@ -229,15 +229,19 @@ export const AiChatDrawer: React.FC = () => {
                   </div>
 
                   <button
+                    type="button"
                     onClick={handleOpenSettings}
                     title={t.aiSettingsTooltip}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-surface transition-colors"
+                    aria-label={t.aiSettingsTooltip}
+                    className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg border border-transparent inline-flex items-center justify-center text-slate-400 hover:text-slate-200 hover:bg-surface transition-colors"
                   >
                     <SettingsIcon size={16} />
                   </button>
                   <button
+                    type="button"
                     onClick={() => setAiChatOpen(false)}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-surface transition-colors"
+                    aria-label={isEn ? 'Close' : 'Fechar'}
+                    className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg border border-transparent inline-flex items-center justify-center text-slate-400 hover:text-slate-200 hover:bg-surface transition-colors"
                   >
                     <X size={18} />
                   </button>
@@ -245,14 +249,14 @@ export const AiChatDrawer: React.FC = () => {
               </div>
 
               {/* Dual-Engine Switcher Segmented Tabs */}
-              <div className="grid grid-cols-2 p-1 rounded-xl bg-surface border border-border text-xs font-semibold">
+              <div className="grid grid-cols-2 p-1 rounded-xl bg-surface border border-border text-xs font-semibold gap-1">
                 <button
                   type="button"
                   onClick={() => setAiChatProvider('gemini')}
-                  className={`flex items-center justify-center gap-1.5 py-1.5 rounded-lg transition-all ${
+                  className={`h-9 inline-flex items-center justify-center gap-1.5 rounded-lg border leading-tight transition-all ${
                     activeProvider === 'gemini'
-                      ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30 shadow-sm font-bold'
-                      : 'text-slate-400 hover:text-slate-200 hover:bg-surface-elevated/40'
+                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/30 shadow-sm font-bold'
+                      : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-surface-elevated/40'
                   }`}
                 >
                   <Cloud size={14} className={activeProvider === 'gemini' ? 'text-amber-400' : ''} />
@@ -268,10 +272,10 @@ export const AiChatDrawer: React.FC = () => {
                     setAiChatProvider('ollama');
                     if (!ollamaStatus) checkOllamaHealth();
                   }}
-                  className={`flex items-center justify-center gap-1.5 py-1.5 rounded-lg transition-all ${
+                  className={`h-9 inline-flex items-center justify-center gap-1.5 rounded-lg border leading-tight transition-all ${
                     activeProvider === 'ollama'
-                      ? 'bg-brand-500/20 text-brand-300 border border-brand-500/30 shadow-sm font-bold'
-                      : 'text-slate-400 hover:text-slate-200 hover:bg-surface-elevated/40'
+                      ? 'bg-brand-500/20 text-brand-300 border-brand-500/30 shadow-sm font-bold'
+                      : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-surface-elevated/40'
                   }`}
                 >
                   <Terminal size={14} className={activeProvider === 'ollama' ? 'text-brand-400' : ''} />
@@ -287,7 +291,7 @@ export const AiChatDrawer: React.FC = () => {
             </div>
 
             {/* Messages Stream */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+            <div className="flex-1 min-h-0 overflow-y-auto touch-scroll py-4 pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] space-y-4 text-xs">
               {aiChatMessages.map(msg => {
                 const isUser = msg.sender === 'user';
                 const isOllamaError = msg.errorType === 'ollama_offline' || (msg.errorType?.includes('ollama') && msg.canFallback);
@@ -620,7 +624,7 @@ export const AiChatDrawer: React.FC = () => {
             </div>
 
             {/* Quick Suggestion Prompt Chips */}
-            <div className="p-3 border-t border-border bg-surface-elevated/40 space-y-1.5">
+            <div className="py-3 pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))] border-t border-border bg-surface-elevated/40 space-y-1.5 shrink-0">
               <div className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider flex items-center justify-between">
                 <span>{t.quickSuggestions}</span>
                 {activeProvider === 'ollama' && isCheckingOllama && (
@@ -634,17 +638,17 @@ export const AiChatDrawer: React.FC = () => {
                   <button
                     key={idx}
                     onClick={() => handleSend(p)}
-                    className="px-2.5 py-1 rounded-xl bg-surface-elevated hover:bg-brand-500/20 hover:border-brand-500/40 border border-border text-slate-300 hover:text-brand-300 text-[11px] transition-all text-left truncate max-w-full flex items-center gap-1.5"
+                    className="px-2.5 py-1.5 rounded-xl bg-surface-elevated hover:bg-brand-500/20 hover:border-brand-500/40 border border-border text-slate-300 hover:text-brand-300 text-[11px] leading-tight transition-all text-left max-w-full inline-flex items-center gap-1.5 min-w-0"
                   >
                     <MessageSquare size={12} className="text-brand-400 shrink-0" />
-                    <span>{p}</span>
+                    <span className="min-w-0 truncate">{p}</span>
                   </button>
                 ))}
               </div>
             </div>
 
             {/* Input Bar */}
-            <div className="p-3 border-t border-border bg-surface flex items-center gap-2">
+            <div className="pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))] border-t border-border bg-surface flex items-center gap-2 shrink-0">
               <input
                 type="text"
                 value={inputText}
@@ -657,12 +661,14 @@ export const AiChatDrawer: React.FC = () => {
                     ? (isEn ? 'Ask Gemini Cloud Co-Pilot for any action or command...' : 'Peça qualquer ação ou comando ao Co-Pilot Gemini Cloud...')
                     : (isEn ? 'Chat with Local Ollama Co-Pilot...' : 'Fale com o Co-Pilot Ollama Local...')
                 }
-                className="flex-1 px-3.5 py-2 rounded-xl bg-surface-elevated border border-border text-slate-100 placeholder-slate-500 text-xs outline-none focus:border-brand-500"
+                className="flex-1 min-w-0 h-11 px-3.5 rounded-xl bg-surface-elevated border border-border text-slate-100 placeholder-slate-500 text-xs outline-none focus:border-brand-500"
               />
               <button
+                type="button"
                 onClick={() => handleSend()}
                 disabled={!inputText.trim()}
-                className="p-2.5 rounded-xl bg-brand-600 hover:bg-brand-500 text-white disabled:opacity-40 transition-colors shadow-glow-brand"
+                aria-label={isEn ? 'Send message' : 'Enviar mensagem'}
+                className="w-11 h-11 shrink-0 inline-flex items-center justify-center rounded-xl bg-brand-600 hover:bg-brand-500 text-white disabled:opacity-40 transition-colors shadow-glow-brand"
               >
                 <Send size={15} />
               </button>
@@ -674,7 +680,7 @@ export const AiChatDrawer: React.FC = () => {
       {/* High-Resolution Lightbox Modal */}
       {lightboxMedia && (
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-fade-in"
+          className="fixed inset-0 z-[60] flex items-center justify-center pt-[max(1rem,var(--safe-top-compact,env(safe-area-inset-top,0px)))] pb-[max(1rem,env(safe-area-inset-bottom,0px))] pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] bg-black/85 backdrop-blur-md animate-fade-in"
           onClick={() => setLightboxMedia(null)}
         >
           <div

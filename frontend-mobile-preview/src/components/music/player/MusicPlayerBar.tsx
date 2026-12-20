@@ -553,7 +553,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
         className={`music-player music-passive-banner ${dockPosition} z-30 pointer-events-none`}
         style={{ bottom: dockBottom }}
       >
-        <div className="pointer-events-auto max-w-xl mx-auto pl-3.5 pr-1.5 py-1.5 rounded-2xl bg-[var(--tl-surface-elevated,#151e30)]/95 border border-[var(--tl-accent-border,rgba(56,189,248,0.4))] shadow-2xl flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="music-pull-banner-glass pointer-events-auto max-w-xl mx-auto pl-3.5 pr-1.5 py-1.5 rounded-2xl border border-[var(--tl-accent-border,rgba(56,189,248,0.4))] flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="font-bold text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-2 min-w-0 truncate">
             <Laptop2 size={15} className="text-[var(--music-accent-strong)] shrink-0" />
             <span className="truncate">{t.connect.pullBannerPrefix.replace('{device}', activeRemoteDevice.label)}</span>
@@ -771,7 +771,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
 
       {/* Pull Banner when another LAN device is playing while local is paused */}
       {showPullBanner && activeRemoteDevice && (
-        <div className="pointer-events-auto mx-2 sm:mx-4 mb-1.5 pl-3 pr-1.5 py-1.5 rounded-xl bg-[var(--tl-surface-elevated,#151e30)]/95 border border-[var(--tl-accent-border,rgba(56,189,248,0.4))] flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="music-pull-banner-glass pointer-events-auto mx-2 sm:mx-4 mb-1.5 pl-3 pr-1.5 py-1.5 rounded-2xl border border-[var(--tl-accent-border,rgba(56,189,248,0.4))] flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="font-bold text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center gap-2 min-w-0 truncate">
             <Laptop2 size={14} className="text-[var(--music-accent-strong)] shrink-0" />
             <span className="truncate">{t.connect.pullBannerPrefix.replace('{device}', activeRemoteDevice.label)}</span>
@@ -780,14 +780,14 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
             <button
               type="button"
               onClick={() => void musicConnectClient.sendRemoteCommand(activeRemoteDevice.device_id, 'pull_request')}
-              className="min-h-[44px] sm:min-h-[28px] px-3 py-1 rounded-full bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tl-accent,#38bdf8)]"
+              className="min-h-[44px] sm:min-h-[32px] px-3 py-1 rounded-full bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tl-accent,#38bdf8)]"
             >
               {t.connect.listenHereBtn}
             </button>
             <button
               type="button"
               onClick={() => setConnectState('remote_controlling', activeRemoteDevice.device_id, activeRemoteDevice.label)}
-              className="min-h-[44px] sm:min-h-[28px] px-3 py-1 rounded-full border border-white/20 text-[var(--tl-text-primary,#f1f5f9)] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tl-accent,#38bdf8)]"
+              className="min-h-[44px] sm:min-h-[32px] px-3 py-1 rounded-full border border-[var(--tl-border-strong,rgba(148,163,184,0.3))] text-[var(--tl-text-primary,#f1f5f9)] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tl-accent,#38bdf8)]"
             >
               {t.connect.controlRemoteBtn}
             </button>
