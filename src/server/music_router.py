@@ -1035,7 +1035,7 @@ def create_music_router(
         code = str(exc)
         if code == "stream_rate_limited":
             return HTTPException(429, code, headers={**_HEADERS, "Retry-After": "10"})
-        if code == "stream_bot_check":
+        if code in ("stream_bot_check", "stream_network_offline"):
             return HTTPException(503, code, headers={**_HEADERS, "Retry-After": "10"})
         return HTTPException(502, code, headers=_HEADERS)
 
@@ -1045,8 +1045,28 @@ def create_music_router(
     stream_locks = WeakValueDictionary()
     video_stream_cache = OrderedDict()
     video_locks = WeakValueDictionary()
+    neg_stream_cache: OrderedDict[tuple, tuple[float, str]] = OrderedDict()
     extraction_slots = asyncio.Semaphore(3)
     active_extraction_tasks: set[asyncio.Task] = set()
+
+    def _get_negative_stream_error(key: tuple) -> str | None:
+        hit = neg_stream_cache.get(key)
+        if not hit:
+            return None
+        if hit[0] <= time.monotonic():
+            neg_stream_cache.pop(key, None)
+            return None
+        neg_stream_cache.move_to_end(key)
+        return hit[1]
+
+    def _record_negative_stream_error(key: tuple, code: str) -> None:
+        ttl = 4.0 if code == "stream_network_offline" else 8.0 if code in ("stream_rate_limited", "stream_bot_check") else 0.0
+        if ttl <= 0:
+            return
+        neg_stream_cache[key] = (time.monotonic() + ttl, code)
+        neg_stream_cache.move_to_end(key)
+        while len(neg_stream_cache) > 64:
+            neg_stream_cache.popitem(last=False)
 
     async def _run_extracted(fn, *args, **kwargs):
         """Run blocking yt-dlp extraction while keeping the semaphore slot held until the thread exits."""
@@ -1084,10 +1104,18 @@ def create_music_router(
                     stream_cache.move_to_end(key)
                     resolved = cached[1]
                 else:
+                    neg = _get_negative_stream_error(key)
+                    if neg:
+                        raise StreamUnavailableError(neg)
                     guard(request)
                     resolver = stream_resolver or resolve_public_youtube_audio_stream
-                    resolved = await _run_extracted(resolver, item_id)
+                    try:
+                        resolved = await _run_extracted(resolver, item_id)
+                    except StreamUnavailableError as exc:
+                        _record_negative_stream_error(key, str(exc))
+                        raise
                     guard(request)
+                    neg_stream_cache.pop(key, None)
                     stream_cache[key] = (time.monotonic() + 1800, resolved, None)
                     while len(stream_cache) > 64:
                         stream_cache.popitem(last=False)
@@ -1169,13 +1197,21 @@ def create_music_router(
                     return cached[1]
                 force_refresh = False
                 video_stream_cache.pop(key, None)
+                neg = _get_negative_stream_error(key)
+                if neg:
+                    raise StreamUnavailableError(neg)
                 guard(request)
-                stream = await _run_extracted(
-                    resolve_public_youtube_video_stream,
-                    item_id,
-                    video_only=video_only,
-                )
+                try:
+                    stream = await _run_extracted(
+                        resolve_public_youtube_video_stream,
+                        item_id,
+                        video_only=video_only,
+                    )
+                except StreamUnavailableError as exc:
+                    _record_negative_stream_error(key, str(exc))
+                    raise
                 guard(request)
+                neg_stream_cache.pop(key, None)
                 video_stream_cache[key] = (time.monotonic() + 1800, stream)
                 while len(video_stream_cache) > 32:
                     video_stream_cache.popitem(last=False)
@@ -1228,12 +1264,20 @@ def create_music_router(
                     return checked(cached[1])
                 force_refresh = False
                 stream_cache.pop(key, None)
+                neg = _get_negative_stream_error(key)
+                if neg:
+                    raise StreamUnavailableError(neg)
                 guard(request)
-                if stream_resolver:
-                    stream = await _run_extracted(stream_resolver, item_id)
-                else:
-                    stream = await _run_extracted(resolve_public_youtube_audio_stream, item_id, prefer_aac=True)
+                try:
+                    if stream_resolver:
+                        stream = await _run_extracted(stream_resolver, item_id)
+                    else:
+                        stream = await _run_extracted(resolve_public_youtube_audio_stream, item_id, prefer_aac=True)
+                except StreamUnavailableError as exc:
+                    _record_negative_stream_error(key, str(exc))
+                    raise
                 guard(request)
+                neg_stream_cache.pop(key, None)
                 # YouTube googlevideo URLs remain valid for hours, and open_proxied_audio_stream
                 # already refreshes on 403/410. Keeping the cache TTL at 30 minutes prevents
                 # mid-song re-extraction on tracks longer than 90s (which breaks AVFoundation EOF).

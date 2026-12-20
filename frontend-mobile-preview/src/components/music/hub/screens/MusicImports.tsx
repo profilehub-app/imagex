@@ -30,6 +30,7 @@ import { fetchTrackChaptersApi } from '../../../../services/musicLyricsService';
 import { MusicImportWizard } from '../parts/MusicImportWizard';
 import { MusicImportReport } from '../parts/MusicImportReport';
 import { MusicMatchReview } from '../parts/MusicMatchReview';
+import { findLocalRecordingIdForSong } from '../../../../services/musicActions';
 
 export interface MusicImportsProps {
   initialUrl?: string;
@@ -50,6 +51,8 @@ export const MusicImports: React.FC<MusicImportsProps> = ({
   const importLinks = useMusicStore((s) => s.importLinks);
   const playlists = useMusicStore((s) => s.playlists);
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
+  const recordings = useMusicStore((s) => s.recordings);
+  const entityAliases = useMusicStore((s) => s.entityAliases);
   const createPlaylist = useMusicStore((s) => s.createPlaylist);
   const upsertRecordingLocal = useMusicStore((s) => s.upsertRecordingLocal);
   const addToPlaylist = useMusicStore((s) => s.addToPlaylist);
@@ -377,9 +380,15 @@ export const MusicImports: React.FC<MusicImportsProps> = ({
   };
 
   const savedOnDeviceCount = activeJob
-    ? activeJob.items.filter(
-        (e) => e.selected_ref && Boolean(offlineIndex[e.selected_ref.id]),
-      ).length
+    ? activeJob.items.filter((e) => {
+        if (!e.selected_ref || e.selected_ref.kind !== 'song') return false;
+        const recId = findLocalRecordingIdForSong(
+          { ref: { provider: e.selected_ref.provider, kind: 'song', id: e.selected_ref.id } },
+          recordings,
+          entityAliases,
+        );
+        return Boolean(recId && offlineIndex[recId]);
+      }).length
     : 0;
 
   return (

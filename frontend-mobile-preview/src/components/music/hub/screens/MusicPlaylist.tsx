@@ -34,6 +34,7 @@ import { useMusicStore } from '../../../../store/useMusicStore';
 import { useMusicPlayerStore } from '../../../../store/useMusicPlayerStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
 import { useEffectiveMusicMarket } from '../../../../hooks/useMusicRegionProfile';
+import { useBrowserOnline } from '../../../../hooks/useBrowserOnline';
 import { translations } from '../../../../i18n/translations';
 import { usePendingTrackPlay } from '../../../../hooks/usePendingTrackPlay';
 import { MusicCollectionReader } from '../../../../services/musicCollectionReader';
@@ -48,6 +49,7 @@ import {
   resolveRecordingCoverCandidates,
 } from '../../../../services/musicCoverArt';
 import { getLikedSongIds, getOfflineSongIds } from '../../../../services/musicActions';
+import { shouldUseDeviceRefForOfflineSong } from '../../../../services/musicPlaybackIdentity';
 import { startProgressivePlaylistPlayback } from '../../../../services/musicProgressivePlaylistPlayback';
 import {
   cancelAlbumDownload,
@@ -173,7 +175,8 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
   const density = useMusicPreferencesStore((s) => s.tracklistDensity);
   const quality = useMusicPreferencesStore((s) => s.preferredQuality);
   const batch = useAlbumDownload(playlistId);
-  const offlineOnly = isOfflineShell || offlineModeManual;
+  const isBrowserOnline = useBrowserOnline();
+  const offlineOnly = isOfflineShell || offlineModeManual || !isBrowserOnline;
 
   const localPlaylist = useMemo(
     () => playlists.find((p) => p.playlist_id === playlistId) || null,
@@ -463,12 +466,19 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
           rec?.source_ref && ['youtube', 'youtube_music'].includes(rec.source_ref.provider) && rec.source_ref.external_id
             ? rec.source_ref.external_id
             : null;
-        const hasPlayableSource = Boolean(!blocked && (ent.catalogOccurrence || (rec && (off || rec.track_id || ytId))));
+        const isLegacyOfflineOnly = Boolean(isPersonal && off?.blob_key && !off.audio_source);
+        const effectiveOccurrence = isLegacyOfflineOnly ? undefined : ent.catalogOccurrence;
+        const useDeviceRef =
+          !effectiveOccurrence &&
+          (!ytId || isLegacyOfflineOnly || shouldUseDeviceRefForOfflineSong(rec, off, false));
+        const hasPlayableSource = Boolean(!blocked && (effectiveOccurrence || (rec && (off || rec.track_id || ytId))));
         const song: Song = {
-          ref: ent.catalogOccurrence ? { provider: ent.catalogOccurrence.audio.provider, kind: 'song', id: ent.catalogOccurrence.audio.id } : ytId
-            ? { provider: 'youtube_music', kind: 'song', id: ytId }
-            : { provider: 'device', kind: 'song', id: ent.recording_id },
-          catalogOccurrence: ent.catalogOccurrence,
+          ref: effectiveOccurrence
+            ? { provider: effectiveOccurrence.audio.provider, kind: 'song', id: effectiveOccurrence.audio.id }
+            : useDeviceRef
+              ? { provider: 'device', kind: 'song', id: ent.recording_id }
+              : { provider: 'youtube_music', kind: 'song', id: ytId! },
+          catalogOccurrence: effectiveOccurrence,
           artOwner: ent.artOwner,
           title: rec?.title || ent.recording_id,
           art: blocked ? null : cover,
@@ -477,15 +487,15 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
             artist: null,
           })),
           featuring: (rec?.featuring_artists || []).map((name) => ({ name, artist: null })),
-          version_tag: ent.catalogOccurrence ? ent.catalogOccurrence.audio.version : rec?.version_tag ?? null,
-          album: ent.catalogOccurrence
-            ? ent.catalogOccurrence.audio.edition_id
-              ? { provider: ent.catalogOccurrence.audio.provider, kind: 'album', id: ent.catalogOccurrence.audio.edition_id }
+          version_tag: effectiveOccurrence ? effectiveOccurrence.audio.version : rec?.version_tag ?? null,
+          album: effectiveOccurrence
+            ? effectiveOccurrence.audio.edition_id
+              ? { provider: effectiveOccurrence.audio.provider, kind: 'album', id: effectiveOccurrence.audio.edition_id }
               : null
             : ent.artOwner?.edition_id && ent.artOwner.edition_id === ent.release_id
               ? { provider: ent.artOwner.provider, kind: 'album', id: ent.release_id }
               : rel ? { provider: 'device', kind: 'album', id: rel.release_id } : null,
-          duration_ms: ent.catalogOccurrence?.audio.duration_ms ?? (blocked ? null : rec?.duration_ms ?? null),
+          duration_ms: effectiveOccurrence?.audio.duration_ms ?? (blocked ? null : rec?.duration_ms ?? null),
           explicit: null,
           available: hasPlayableSource,
           can_stream: hasPlayableSource,
@@ -588,6 +598,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
   const remaining = baseRows.map(row => row.song).filter(song => canDownloadAlbumSong(song) && !offlineIds.has(song.ref.id));
   const completed = baseRows.filter(row => offlineIds.has(row.song.ref.id)).length;
   const isDownloading = Boolean(batch?.active);
+  const allDownloaded = baseRows.length > 0 && completed === baseRows.length;
   const isFullyDownloaded = baseRows.length > 0 && remaining.length === 0 && completed > 0;
   const activeFailedTracks = getActiveFailedTracks(batch, baseRows.map(row => row.song), offlineIds);
   const hasActiveError = hasActiveBatchError(batch, isFullyDownloaded, activeFailedTracks);
@@ -1140,7 +1151,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                 const dlLabel = isDownloading
                   ? dl.cancel
                   : isFullyDownloaded
-                    ? `${dl.playlistComplete} · ${dl.removePlaylistAction}`
+                    ? `${allDownloaded ? dl.playlistComplete : dl.partial} · ${dl.removePlaylistAction}`
                     : hasActiveError
                       ? retryLabel
                       : dl.action;
@@ -1469,9 +1480,19 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
               </span>
               <button
                 type="button"
-                disabled={!row.song.available && row.song.unavailable_reason !== 'audio_pending'}
+                disabled={
+                  (!row.song.available && row.song.unavailable_reason !== 'audio_pending') ||
+                  (offlineOnly && !offlineIds.has(row.song.ref.id))
+                }
+                aria-disabled={
+                  (!row.song.available && row.song.unavailable_reason !== 'audio_pending') ||
+                  (offlineOnly && !offlineIds.has(row.song.ref.id)) ||
+                  undefined
+                }
                 onClick={() => playPlaylistRow(row)}
-                className="relative z-10 flex-1 min-w-0 flex items-center gap-3 text-left disabled:opacity-50"
+                className={`relative z-10 flex-1 min-w-0 flex items-center gap-3 text-left disabled:cursor-not-allowed ${
+                  offlineOnly && !offlineIds.has(row.song.ref.id) ? 'opacity-45' : ''
+                }`}
               >
                 <MusicTrackCover
                   song={row.song}
@@ -1481,8 +1502,13 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                   iconSize={15}
                 />
                 <div className="min-w-0 flex-1">
-                  <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
-                    {row.song.version_tag ? `${row.song.title} (${row.song.version_tag})` : row.song.title}
+                  <p className="flex items-center gap-1.5 text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] min-w-0">
+                    <span className="truncate">
+                      {row.song.version_tag ? `${row.song.title} (${row.song.version_tag})` : row.song.title}
+                    </span>
+                    {offlineIds.has(row.song.ref.id) && (
+                      <WifiOff size={12} className="shrink-0 text-emerald-400" aria-hidden="true" />
+                    )}
                   </p>
                   <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)] truncate">
                     {row.song.artists.map((a) => a.name).join(', ')}
@@ -1632,6 +1658,17 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
         </div>
       )}
 
+      {isPersonal && offlineOnly && (
+        <section className="px-3 pt-4 pb-2 space-y-1">
+          <h2 className="text-base font-bold text-[var(--tl-text-primary,#f1f5f9)]">
+            {dt.recommendedTitle}
+          </h2>
+          <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)]">
+            {dt.recommendedOfflineHint}
+          </p>
+        </section>
+      )}
+
       <MusicBottomSheet
         open={Boolean(pendingRemoval && pendingRemoval.playlistId === localPlaylist?.playlist_id)}
         onClose={() => setPendingRemoval(null)}
@@ -1697,6 +1734,17 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
         onClose={() => setShareOpen(false)}
       />
 
+
+      {isPersonal && offlineOnly && (
+        <section className="px-3 pt-4 pb-2 space-y-1">
+          <h2 className="text-base font-bold text-[var(--tl-text-primary,#f1f5f9)]">
+            {dt.recommendedTitle}
+          </h2>
+          <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)]">
+            {dt.recommendedOfflineHint}
+          </p>
+        </section>
+      )}
 
       <MusicBottomSheet
         open={Boolean(confirmRemoveDownloadsOpen && localPlaylist)}

@@ -19,6 +19,7 @@ import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../../.
 import { useMusicStore } from '../../../../store/useMusicStore';
 import { useMusicPreferencesStore } from '../../../../store/useMusicPreferencesStore';
 import { useEffectiveMusicMarket } from '../../../../hooks/useMusicRegionProfile';
+import { useBrowserOnline } from '../../../../hooks/useBrowserOnline';
 import { translations } from '../../../../i18n/translations';
 import { composeMusicHome, selectMusicRediscovery, type HomeShortcutCard } from '../../../../services/musicHome';
 import {
@@ -159,7 +160,8 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
   }, []);
 
   const safeModeLocked = useContentSafetyStore(selectIsMusicLockedBySafeMode);
-  const offlineOnly = isOfflineShell || offlineModeManual;
+  const isBrowserOnline = useBrowserOnline();
+  const offlineOnly = isOfflineShell || offlineModeManual || !isBrowserOnline;
 
   const prefetchShelfCovers = useCallback((shelves: readonly Shelf[]) => {
     const urls: Array<string | null | undefined> = [];
@@ -214,8 +216,16 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
         if (ctrl.signal.aborted) return;
         const items = res.data.items || [];
         const isPartial = res.issues.some((issue) => issue.section === 'editorial_remote' && issue.retryable);
-        setRemoteShelves(items);
         setPartialRemote(isPartial);
+        if (isPartial && res.freshness === 'stale' && items.length === 0) {
+          return;
+        }
+        if (isPartial) {
+          setRemoteShelves((prev) => (prev.length > 0 && items.length < prev.length ? prev : items));
+          if (items.length > 0) prefetchShelfCovers(items);
+          return;
+        }
+        setRemoteShelves(items);
         writeHomeRemoteCache(language, resolvedMarket, items, isPartial);
         prefetchShelfCovers(items);
       } catch (err) {

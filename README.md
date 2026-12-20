@@ -18,7 +18,7 @@
 
 **v6.3.0 (Music Hub instant covers, zero-reload navigation & pure discovery):** [Português / English release notes](docs/release-notes-v6.3.0.md).
 
-**v6.2.4 (Music Hub downloads, Timeline and remote access):** [Português / English release notes](docs/release-notes-v6.2.4.md).
+**v6.2.4 (Music Hub offline library, Timeline and remote access):** [Português / English release notes](docs/release-notes-v6.2.4.md).
 
 **v6.2.0 (Timeline update):** [Português / English release notes](docs/release-notes-v6.2.0.md).
 
@@ -30,7 +30,7 @@
 | :--- | :--- |
 | **✨ Timeline Overhaul & Private `For You`** | Sleek MusicHub-style Desktop Rail & unified pill Top Bar, private SQLite `For You` ranking trained strictly on your PC, BM25 federated search, Fresh-First skeleton loading with `scrollTop = 0` pinning, separated Source Feed Filters vs. Explore Portals, and smooth mobile touch swipes & pull-to-refresh. |
 | **🎛️ Híbrida Viva Motion & Cross-View Safe Mode** | Tactile 3D action controls with stationary hitboxes, dual-layer SVG cross-morphs, contagious reaction waves, selective *Harpa Doce* audio (auto-muted when media plays), plus instant RAM-level Safe Mode across every view with live restore and zero restart required. |
-| **🎵 Music Hub (Complete Suite)** | Live YouTube Music & RSS Podcast discovery, full Spotify (`>100` tracks) & YouTube playlist import, smart background sync, **Dual-Deck** crossfade/gapless/LUFS/EQ engine, synced `.lrc` lyrics stage, `.m4b` audiobooks, **IMAGEX Connect** LAN handoff, Jam sessions & offline PC/iPhone persistence. |
+| **🎵 Music Hub (Complete Suite)** | Live audio & RSS Podcast discovery, full public & local playlist import (`>100` tracks), smart background sync, **Dual-Deck** crossfade/gapless/LUFS/EQ engine, synced `.lrc` lyrics stage, `.m4b` audiobooks, **IMAGEX Connect** LAN handoff, Jam sessions & offline PC/iPhone persistence. |
 | **🪟 Native Windows Desktop App** | Official per-user **Inno Setup 6 installer** (`IMAGEX-Setup-<version>.exe`, no Admin prompt), fast `onedir` startup, user data preserved in `%LocalAppData%\IMAGEX`, `AppUserModelID` taskbar/mixer identity, `imagex://` URL protocol, System Tray mode, Windows media controls (SMTC), and silent auto-updates. |
 | **🔒 Privacy-First & 100% Local** | Everything stays on your machine — no account, no cloud profiling, zero tracking cookies. Optional anonymous install/update/daily count uses only a random local UUID with IP stripping (toggle anytime in **Settings**). |
 
@@ -111,7 +111,7 @@ Every release binary is compiled publicly in **[GitHub Actions](https://github.c
 
 ## What's new in v6.0.0
 
-- **Complete Music Hub (Phases 1–14):** Live YouTube Music & RSS Podcast discovery, full Spotify (`>100` tracks) & local playlist import, background delta auto-sync, Dual-Deck audio engine (crossfade, gapless, LUFS, EQ), synced lyrics, IMAGEX Connect LAN remote/handoff, collaborative playlists & Jam sessions, and offline iPhone persistence.
+- **Complete Music Hub (Phases 1–14):** Live audio & RSS Podcast discovery, full public & local playlist import (`>100` tracks), background delta auto-sync, Dual-Deck audio engine (crossfade, gapless, LUFS, EQ), synced lyrics, IMAGEX Connect LAN remote/handoff, collaborative playlists & Jam sessions, and offline iPhone persistence.
 - **Native Windows Installer & Desktop Identity:** Switched from ephemeral single-file unpacking to `onedir` + `IMAGEX-Setup-6.0.1.exe`, separated binaries from `%LocalAppData%\IMAGEX` user data, added `AppUserModelID`, PE version metadata, `imagex://` protocol launch, and silent installer auto-updates.
 - **Timeline & iOS Polish:** Full iOS notch/home-indicator safe areas, preserved originals for offline gallery uploads, and direct profile/link source integration.
 - **Anonymous Usage Count (Privacy-First):** Optional anonymous install/update/daily count via PostHog (`app_installed`, `app_updated`, `app_active`) with zero personal data or IP storage.
@@ -357,10 +357,10 @@ To compile the frontend with Vite and package everything into `dist/IMAGEX.exe`:
 
 ### 📂 Directory & Media Structure 📁
 
-All downloaded media and metadata are dynamically persisted in the project root:
+All local library media and metadata are dynamically persisted in the project root:
 
-* 📁 `data/albums/` — Downloaded high-resolution galleries and images.
-* 📁 `data/videos/` — Video media captured by the extractor.
+* 📁 `data/albums/` — Local high-resolution galleries and images.
+* 📁 `data/videos/` — Local video library files.
 * 📁 `data/trash/` — Recycled and discarded media items.
 
 <br>
@@ -475,11 +475,19 @@ Para compilar o frontend com Vite e empacotar tudo no `dist/IMAGEX.exe`:
 
 ### 📂 Estrutura de Pastas e Mídias 📁
 
-Todas as mídias e dados baixados são persistidos dinamicamente na raiz:
+Todas as mídias e metadados locais são persistidos dinamicamente na raiz:
 
-* 📁 `data/albums/` — Galerias e imagens baixadas em alta resolução.
-* 📁 `data/videos/` — Vídeos capturados pelo extrator.
+* 📁 `data/albums/` — Galerias e imagens locais em alta resolução.
+* 📁 `data/videos/` — Biblioteca local de vídeos.
 * 📁 `data/trash/` — Lixeira e mídias descartadas.
+
+---
+
+### 🛡️ Responsible Use & Disclaimer / Uso Responsável
+
+**[EN]** IMAGEX is an independent, local-first media organizer, feed reader, and offline player. It is not affiliated with, endorsed by, or sponsored by any third-party streaming platform, social network, or content provider. IMAGEX hosts no copyrighted media, starts with an empty user timeline, and does not circumvent DRM. Users are solely responsible for ensuring they have the legal right, license, or permission to access, organize, or store any media or public feeds they choose to connect, and for complying with applicable copyright laws and third-party Terms of Service.
+
+**[PT-BR]** O IMAGEX é um organizador de mídia local-first, leitor de feeds e player offline independente, sem afiliação, endosso ou patrocínio de qualquer plataforma de streaming, rede social ou provedor de terceiros. O aplicativo não hospeda conteúdo protegido por direitos autorais, inicia com a timeline do usuário vazia e não contorna DRM. O usuário é o único responsável por garantir que possui direito, licença ou autorização para acessar, organizar ou armazenar mídias e feeds públicos, bem como por cumprir as leis de direitos autorais e os Termos de Serviço aplicáveis.
 
 ---
 

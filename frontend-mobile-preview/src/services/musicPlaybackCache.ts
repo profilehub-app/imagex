@@ -406,6 +406,9 @@ export class MusicPrefetchCoordinator {
   ): Promise<boolean> {
     const key = getPlaybackCacheKey(entry);
     if (!key) return Promise.resolve(false);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false && !this.cache.has(key)) {
+      return Promise.resolve(false);
+    }
     if (this.cache.has(key)) {
       this.failedAttempts.delete(key);
       try {

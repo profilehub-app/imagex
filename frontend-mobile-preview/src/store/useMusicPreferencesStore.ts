@@ -51,6 +51,7 @@ export const DEFAULT_MUSIC_PREFERENCES: MusicPreferencesState = {
   onboardingGenres: [],
   onboardingDismissed: false,
   autoSyncImportedPlaylists: true,
+  autoDownloadSavedPlaylists: false,
   chartsMarket: detectDefaultMusicMarket(),
   chartsMarketMode: 'auto',
   subRegionId: null,
@@ -119,6 +120,7 @@ export interface MusicPreferencesStore extends MusicPreferencesState {
   setOnboardingGenres: (genres: string[]) => void;
   dismissOnboarding: () => void;
   setAutoSyncImportedPlaylists: (enabled: boolean) => void;
+  setAutoDownloadSavedPlaylists: (enabled: boolean) => void;
   setChartsMarket: (market: string) => void;
   setChartsMarketMode: (mode: 'auto' | 'manual') => void;
   setSubRegion: (value: string) => void;
@@ -247,6 +249,7 @@ export const useMusicPreferencesStore = create<MusicPreferencesStore>()(
       setOnboardingGenres: (genres) => set({ onboardingGenres: genres.slice(0, 12) }),
       dismissOnboarding: () => set({ onboardingDismissed: true }),
       setAutoSyncImportedPlaylists: (autoSyncImportedPlaylists) => set({ autoSyncImportedPlaylists }),
+      setAutoDownloadSavedPlaylists: (autoDownloadSavedPlaylists) => set({ autoDownloadSavedPlaylists }),
       setChartsMarket: (market) => {
         const cleaned = (market || '').trim().toUpperCase();
         if (cleaned === 'AUTO') {
@@ -365,6 +368,7 @@ export const useMusicPreferencesStore = create<MusicPreferencesStore>()(
         onboardingGenres: state.onboardingGenres,
         onboardingDismissed: state.onboardingDismissed,
         autoSyncImportedPlaylists: state.autoSyncImportedPlaylists,
+        autoDownloadSavedPlaylists: state.autoDownloadSavedPlaylists,
         chartsMarket: resolveEffectiveMusicMarket(state.chartsMarketMode, state.chartsMarket, {
           localGeoHint: state.localGeoHint ?? null,
         }),

@@ -8,6 +8,7 @@
 
 import { computeSha256Hex } from './musicSha256';
 export { computeSha256Hex } from './musicSha256';
+import { normalizeMusicProvider } from './musicPlaybackIdentity';
 import { refKey, type MediaAccess, type Song } from '../types/musicCatalog';
 import type { EntityAliasRecord } from '../types/musicHub';
 import type {
@@ -198,9 +199,28 @@ export async function saveDiscoveredSongOffline(
   const recordingId = opts.existingRecordingId || `rec:${song.ref.provider}:${song.ref.id}`;
   const blobKey = `blob:${digest}`;
 
+  const normalizedProvider = normalizeMusicProvider(song.ref.provider) ?? song.ref.provider;
+  const existingSourceProvider = normalizeMusicProvider(existing?.source_ref?.provider);
+  const existingHasDifferentSource = Boolean(
+    existing?.source_ref?.external_id &&
+      (existing.source_ref.external_id !== song.ref.id ||
+        (existingSourceProvider && existingSourceProvider !== normalizedProvider)),
+  );
   const coverUrl = existing?.cover_url || song.art?.path || null;
   const recording: MusicRecording = existing
-    ? (existing.cover_url || !coverUrl ? existing : { ...existing, cover_url: coverUrl })
+    ? {
+        ...existing,
+        ...(existing.cover_url || !coverUrl ? {} : { cover_url: coverUrl }),
+        ...(localTrackId || existingHasDifferentSource || existing.source_ref?.external_id
+          ? {}
+          : {
+              source_ref: {
+                provider: normalizedProvider,
+                external_id: song.ref.id,
+                source_url: existing.source_ref?.source_url ?? null,
+              },
+            }),
+      }
     : {
         recording_id: recordingId,
         track_id: null,
@@ -213,7 +233,7 @@ export async function saveDiscoveredSongOffline(
         recording_year: null,
         isrc: null,
         source_ref: {
-          provider: song.ref.provider,
+          provider: normalizedProvider,
           external_id: song.ref.id,
           source_url: null,
         },
@@ -239,7 +259,7 @@ export async function saveDiscoveredSongOffline(
     saved_at: Date.now(),
     byte_size: audioBlobData.size,
     integrity_sha256: digest,
-    audio_source: localTrackId ? null : { provider: song.ref.provider, id: song.ref.id,
+    audio_source: localTrackId ? null : { provider: normalizedProvider, id: song.ref.id,
       ...(song.catalogOccurrence ? { edition_id: song.catalogOccurrence.audio.edition_id,
         version: song.catalogOccurrence.audio.version } : {}) },
   };

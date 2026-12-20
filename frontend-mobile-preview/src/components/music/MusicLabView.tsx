@@ -322,6 +322,7 @@ export const MusicLabView: React.FC<MusicLabViewProps> = ({ onOpenMobileMenu, of
         saved_at: Date.now(),
         byte_size: blob.size,
         integrity_sha256: saved.source_id,
+        audio_source: null,
       },
       {
         blob_key: `audio:${saved.id}`,

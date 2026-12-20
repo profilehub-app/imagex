@@ -40,10 +40,12 @@ const wrongOffline = { recording_id: 'rec:one', release_id: 'edition-two', cover
 assert.ok(!coverArt.resolveReleaseCoverCandidates(targetRelease, { offlineIndex: [wrongOffline] }).includes('idb-cover:wrong-cover'));
 assert.ok(!coverArt.resolveRecordingCoverCandidates(identityRecording, { release: targetRelease, offline: wrongOffline }).includes('idb-cover:wrong-cover'));
 
+const playbackIdentity = loadTsModule('frontend-mobile-preview/src/services/musicPlaybackIdentity.ts', {});
 const musicHome = loadTsModule('frontend-mobile-preview/src/services/musicHome.ts', {
   '../types/musicCatalog': { refKey: (ref) => `${ref.provider}:${ref.kind}:${ref.id}` },
   './musicApi': { getCoverUrl: (coverId) => `/api/music/metadata/covers/${coverId}` },
   './musicCoverArt': coverArt,
+  './musicPlaybackIdentity': playbackIdentity,
 });
 
 // Old history rows stored a raw browse id. Reopening must preserve the exact edition

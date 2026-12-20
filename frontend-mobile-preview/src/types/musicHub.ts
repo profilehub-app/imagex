@@ -183,6 +183,7 @@ export interface MusicPreferencesState {
   onboardingGenres: string[];
   onboardingDismissed: boolean;
   autoSyncImportedPlaylists: boolean;
+  autoDownloadSavedPlaylists: boolean;
   chartsMarket: string;
   chartsMarketMode: 'auto' | 'manual';
   subRegionId: string | null;

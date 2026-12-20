@@ -45,14 +45,15 @@ import {
   pickArtworkFromCandidates,
   resolvePlaylistCoverDisplay,
   resolveRecordingCoverCandidates,
-  toIdbCoverUri,
 } from '../../../../services/musicCoverArt';
+import { shouldUseDeviceRefForOfflineSong } from '../../../../services/musicPlaybackIdentity';
 import { useMusicCoverNetworkAllowed } from '../../../../hooks/useMusicEditionCover';
 import { addPodcastFeed, MusicCatalogApiError } from '../../../../services/musicCatalogApi';
 import { MusicCoverMosaic } from '../parts/MusicCoverMosaic';
 import { MusicScreenState } from '../parts/MusicScreenState';
 import { MusicPlaylistDialog } from '../parts/MusicPlaylistDialog';
 import { MusicPlaylistFolderDialog } from '../parts/MusicPlaylistFolderDialog';
+import { MusicBottomSheet } from '../parts/MusicBottomSheet';
 import { MusicBatchActionBar } from '../parts/MusicBatchActionBar';
 import { MusicTrackSwipeRow } from '../parts/MusicTrackSwipeRow';
 
@@ -109,6 +110,7 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
   const upsertPodcastEpisodesLocal = useMusicStore((s) => s.upsertPodcastEpisodesLocal);
   const togglePodcastSubscription = useMusicStore((s) => s.togglePodcastSubscription);
   const audiobooks = useMusicStore((s) => s.audiobooks);
+  const collaborationMeta = useMusicStore((s) => s.collaborationMeta);
 
   const viewMode = useMusicPreferencesStore((s) => s.libraryViewMode);
   const setViewMode = useMusicPreferencesStore((s) => s.setLibraryViewMode);
@@ -126,6 +128,7 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
   const [rssBusy, setRssBusy] = useState(false);
   const [rssError, setRssError] = useState<string | null>(null);
   const [episodesChip, setEpisodesChip] = useState<'new' | 'in_progress' | 'saved'>('new');
+  const [confirmRemoveOffline, setConfirmRemoveOffline] = useState<{ recordingId: string; title: string } | null>(null);
 
   const q = query.trim().toLowerCase();
   const importedPlaylistIds = useMemo(
@@ -139,23 +142,22 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
     if (!rec) return null;
     const off = offlineIndex[recId];
     const rel = findReleaseForRecording(recId, releases, off);
-    const art = pickArtworkFromCandidates(
-      resolveRecordingCoverCandidates(rec, {
-        release: rel,
-        offline: off,
-        savedAlbums,
-        listeningHistory,
-      }),
-      rel?.cover_art ?? undefined,
-    );
+    const artCandidates = resolveRecordingCoverCandidates(rec, {
+      release: rel,
+      offline: off,
+      savedAlbums,
+      listeningHistory,
+    });
+    const art = pickArtworkFromCandidates(artCandidates, rel?.cover_art ?? undefined);
     const ytId =
       rec.source_ref && ['youtube', 'youtube_music'].includes(rec.source_ref.provider) && rec.source_ref.external_id
         ? rec.source_ref.external_id
         : null;
+    const useDeviceRef = !ytId || shouldUseDeviceRefForOfflineSong(rec, off, false);
     return {
-      ref: ytId
-        ? { provider: 'youtube_music', kind: 'song', id: ytId }
-        : { provider: 'device', kind: 'song', id: rec.recording_id },
+      ref: useDeviceRef
+        ? { provider: 'device', kind: 'song', id: rec.recording_id }
+        : { provider: 'youtube_music', kind: 'song', id: ytId },
       title: rec.title,
       art,
       artists: (rec.track_artists.length ? rec.track_artists : ['Unknown Artist']).map((name) => ({
@@ -191,18 +193,39 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
   const offlineSongs = useMemo(() => {
     return Object.values(offlineIndex)
       .sort((a, b) => b.saved_at - a.saved_at)
-      .map((o) => ({ off: o, song: makeSong(o.recording_id) }))
-      .filter((x): x is { off: (typeof offlineIndex)[string]; song: Song } => {
+      .map((o) => {
+        const song = makeSong(o.recording_id);
+        const rec = recordings[o.recording_id];
+        const rel = findReleaseForRecording(o.recording_id, releases, o);
+        const rawCandidates = rec
+          ? resolveRecordingCoverCandidates(rec, {
+              release: rel,
+              offline: o,
+              savedAlbums,
+              listeningHistory,
+            })
+          : [];
+        const idbFirst = rawCandidates.filter((u) => u.startsWith('idb-cover:'));
+        const rest = rawCandidates.filter((u) => !u.startsWith('idb-cover:'));
+        const coverUrls = orderEditionCoverUrls([...idbFirst, ...rest], allowCoverNetwork);
+        return { off: o, song, coverUrls };
+      })
+      .filter((x): x is { off: (typeof offlineIndex)[string]; song: Song; coverUrls: string[] } => {
         if (!x.song) return false;
         if (!q) return true;
         return `${x.song.title} ${x.song.artists.map((a) => a.name).join(' ')}`.toLowerCase().includes(q);
       });
-  }, [offlineIndex, recordings, releases, savedAlbums, listeningHistory, q]);
+  }, [offlineIndex, recordings, releases, savedAlbums, listeningHistory, allowCoverNetwork, q]);
 
   const filteredPlaylists = useMemo(() => {
     return playlists.filter((pl) => {
       if (activeOrigin === 'imported' && !importedPlaylistIds.has(pl.playlist_id)) return false;
       if (activeOrigin === 'created' && importedPlaylistIds.has(pl.playlist_id)) return false;
+      if (activeOrigin === 'collab') {
+        const meta = collaborationMeta[pl.playlist_id];
+        const isCollab = Boolean(meta?.enabled);
+        if (!isCollab) return false;
+      }
       if (activeOrigin === 'offline') {
         const hasAnyOff = pl.entries.some((e) => Boolean(offlineIndex[e.recording_id]));
         if (!hasAnyOff) return false;
@@ -210,7 +233,7 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
       if (!q) return true;
       return pl.name.toLowerCase().includes(q) || pl.description.toLowerCase().includes(q);
     });
-  }, [playlists, activeOrigin, importedPlaylistIds, offlineIndex, q]);
+  }, [playlists, activeOrigin, importedPlaylistIds, collaborationMeta, offlineIndex, q]);
 
   const allAlbums = useMemo(() => {
     const out: Array<{ id: string; title: string; artist: string; coverUrls: string[]; scope: 'device' | 'remote'; provider?: string }> = [];
@@ -416,10 +439,10 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
               key={tab}
               type="button"
               onClick={() => onNavigate({ ...route, screen: 'library', tab }, { replace: true })}
-              className={`music-tier1 h-10 px-4 rounded-full text-xs font-bold whitespace-nowrap border border-transparent inline-flex items-center justify-center leading-tight ${
+              className={`music-tier1 h-10 px-4 rounded-full text-xs font-bold whitespace-nowrap border inline-flex items-center justify-center leading-tight ${
                 active
-                  ? 'bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]'
-                  : 'bg-[var(--tl-surface-elevated,rgba(30,41,59,0.7))] text-[var(--tl-text-primary,#f1f5f9)] border border-[var(--tl-border,rgba(148,163,184,0.16))]'
+                  ? 'border-transparent bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]'
+                  : 'bg-[var(--tl-surface-elevated,rgba(30,41,59,0.7))] text-[var(--tl-text-primary,#f1f5f9)] border-[var(--tl-border,rgba(148,163,184,0.16))]'
               }`}
             >
               {lt.tabs[tab]}
@@ -429,8 +452,8 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
       </div>
 
       {/* Instant RAM Search + Origin Sub-Chips */}
-      <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-        <div className="flex items-center gap-2 h-10 px-3 rounded-xl bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border-strong,rgba(148,163,184,0.2))] sm:w-64">
+      <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 min-w-0">
+        <div className="flex items-center gap-2 h-10 px-3 rounded-xl bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border-strong,rgba(148,163,184,0.2))] sm:w-64 shrink-0">
           <Search size={14} className="text-[var(--tl-text-secondary,#94a3b8)] shrink-0" />
           <input
             type="search"
@@ -441,22 +464,24 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
           />
         </div>
 
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-          {origins.map((orig) => (
-            <button
-              key={orig}
-              type="button"
-              onClick={() => onNavigate({ ...route, screen: 'library', tab: activeTab, origin: orig }, { replace: true })}
-              className={`music-tier1 h-10 px-3 rounded-full text-[11px] inline-flex items-center justify-center leading-tight font-semibold whitespace-nowrap border ${
-                activeOrigin === orig
-                  ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.18))] text-[var(--music-accent-strong)] border-[var(--tl-accent-border,rgba(56,189,248,0.45))]'
-                  : 'border-[var(--tl-border,rgba(148,163,184,0.16))] text-[var(--tl-text-secondary,#94a3b8)]'
-              }`}
-            >
-              {lt.origins[orig]}
-            </button>
-          ))}
-        </div>
+        {(activeTab === 'playlists' || activeTab === 'liked') && (
+          <div className="flex flex-1 min-w-0 items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {(activeTab === 'liked' ? (['all', 'offline'] as LibraryOrigin[]) : origins).map((orig) => (
+              <button
+                key={orig}
+                type="button"
+                onClick={() => onNavigate({ ...route, screen: 'library', tab: activeTab, origin: orig }, { replace: true })}
+                className={`music-tier1 h-10 px-3 rounded-full text-[11px] inline-flex items-center justify-center leading-tight font-semibold whitespace-nowrap border shrink-0 ${
+                  activeOrigin === orig
+                    ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.18))] text-[var(--music-accent-strong)] border-[var(--tl-accent-border,rgba(56,189,248,0.45))]'
+                    : 'border-[var(--tl-border,rgba(148,163,184,0.16))] text-[var(--tl-text-secondary,#94a3b8)]'
+                }`}
+              >
+                {lt.origins[orig]}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* TAB: LIKED */}
@@ -905,44 +930,107 @@ export const MusicLibrary: React.FC<MusicLibraryProps> = ({
       {/* TAB: OFFLINE */}
       {activeTab === 'offline' && (
         offlineSongs.length === 0 ? (
-          <MusicScreenState variant="empty" title={lt.tabs.offline} description={t.states.emptyDesc} />
+          <MusicScreenState variant="empty" title={lt.offlineEmptyTitle} description={lt.offlineEmptyDesc} />
         ) : (
           <div className="space-y-1.5">
-            {offlineSongs.map(({ off, song }) => (
-              <div
-                key={off.recording_id}
-                className="flex items-center gap-3 p-2.5 rounded-xl bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.14))]"
-              >
-                <button
-                  type="button"
-                  onClick={() => onPlaySong(song, offlineSongs.map((x) => x.song))}
-                  className="flex-1 min-w-0 flex items-center gap-3 text-left"
+            {offlineSongs.map(({ off, song, coverUrls }) => {
+              const displayTitle = song.version_tag ? `${song.title} (${song.version_tag})` : song.title;
+              return (
+                <div
+                  key={off.recording_id}
+                  className="flex items-center gap-3 p-2.5 rounded-xl bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] border border-[var(--tl-border,rgba(148,163,184,0.14))]"
                 >
-                  <div className="w-11 h-11 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-300 shrink-0">
-                    <WifiOff size={18} />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] truncate">
-                      {song.version_tag ? `${song.title} (${song.version_tag})` : song.title}
-                    </p>
-                    <p className="text-xs font-mono text-[var(--tl-text-secondary,#94a3b8)] truncate">
-                      {song.artists.map((a) => a.name).join(', ')} · {(off.byte_size / (1024 * 1024)).toFixed(1)} MB
-                    </p>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void removeOffline(off.recording_id)}
-                  aria-label={dt.menu.removeOffline}
-                  className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center text-rose-400 hover:bg-rose-500/10"
-                >
-                  <Trash2 size={15} />
-                </button>
-              </div>
-            ))}
+                  <button
+                    type="button"
+                    onClick={() => onPlaySong(song, offlineSongs.map((x) => x.song))}
+                    className="flex-1 min-w-0 flex items-center gap-3 text-left"
+                  >
+                    <MusicCoverMosaic
+                      covers={coverUrls}
+                      alt={displayTitle}
+                      sizeClass="w-11 h-11"
+                      roundedClass="rounded-lg"
+                      iconSize={18}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="flex items-center gap-1.5 text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)] min-w-0">
+                        <span className="truncate">{displayTitle}</span>
+                        <WifiOff size={12} className="shrink-0 text-emerald-400" aria-hidden="true" />
+                      </p>
+                      <p className="text-xs font-mono text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                        {song.artists.map((a) => a.name).join(', ')} · {(off.byte_size / (1024 * 1024)).toFixed(1)} MB
+                      </p>
+                    </div>
+                  </button>
+                  <MusicActionMenu
+                    label={t.moreOptions}
+                    closeLabel={t.close}
+                    dragHandleLabel={t.sheet.dragHandle}
+                    className="w-10 h-10 shrink-0"
+                  >
+                    {(close) => (
+                      <>
+                        <MusicActionMenuItem onClick={() => { close(); onPlaySong(song, offlineSongs.map((x) => x.song)); }}>
+                          <ListMusic size={15} /> {dt.menu.playNow}
+                        </MusicActionMenuItem>
+                        <MusicActionMenuItem onClick={() => { close(); onOpenAddToPlaylist([off.recording_id]); }}>
+                          <Plus size={15} /> {dt.menu.addToPlaylist}
+                        </MusicActionMenuItem>
+                        <div className="my-1 border-t border-[var(--tl-border,rgba(148,163,184,0.16))]" />
+                        <MusicActionMenuItem
+                          className="text-rose-400 hover:bg-rose-500/10"
+                          onClick={() => {
+                            close();
+                            setConfirmRemoveOffline({ recordingId: off.recording_id, title: displayTitle });
+                          }}
+                        >
+                          <Trash2 size={15} /> {dt.menu.removeOffline}
+                        </MusicActionMenuItem>
+                      </>
+                    )}
+                  </MusicActionMenu>
+                </div>
+              );
+            })}
           </div>
         )
       )}
+
+      <MusicBottomSheet
+        open={Boolean(confirmRemoveOffline)}
+        title={lt.removeOfflineConfirmTitle}
+        closeLabel={t.close}
+        dragHandleLabel={t.sheet.dragHandle}
+        onClose={() => setConfirmRemoveOffline(null)}
+      >
+        {confirmRemoveOffline && (
+          <div className="space-y-4">
+            <p className="text-sm text-[var(--tl-text-secondary,#cbd5e1)]">
+              {lt.removeOfflineConfirmDesc.replace('{title}', confirmRemoveOffline.title)}
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmRemoveOffline(null)}
+                className="music-tier1 h-10 px-4 rounded-full border border-[var(--tl-border-strong,rgba(148,163,184,0.24))] text-xs font-bold inline-flex items-center justify-center leading-tight"
+              >
+                {dt.cancel}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = confirmRemoveOffline;
+                  setConfirmRemoveOffline(null);
+                  void removeOffline(target.recordingId);
+                }}
+                className="music-tier1 h-10 px-4 rounded-full border border-transparent bg-rose-500 text-white text-xs font-bold inline-flex items-center justify-center leading-tight"
+              >
+                {dt.menu.removeOffline}
+              </button>
+            </div>
+          </div>
+        )}
+      </MusicBottomSheet>
 
       {/* Batch Action Bar */}
       <MusicBatchActionBar

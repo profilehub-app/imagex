@@ -222,6 +222,51 @@ function txDone(tx: IDBTransaction): Promise<void> {
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
+export function resetMusicOfflineDbConnection(): void {
+  const pending = dbPromise;
+  dbPromise = null;
+  if (pending) {
+    void pending
+      .then((db) => {
+        try {
+          db.close();
+        } catch {
+          /* Connection may already be closed. */
+        }
+      })
+      .catch(() => undefined);
+  }
+}
+
+function isArrayBufferLike(value: unknown): value is ArrayBuffer {
+  return (
+    value instanceof ArrayBuffer ||
+    Object.prototype.toString.call(value) === '[object ArrayBuffer]'
+  );
+}
+
+function sniffAudioMimeFromBuffer(buf: ArrayBuffer | null | undefined, fallback: string): string {
+  if (!buf || buf.byteLength < 12) return fallback;
+  const view = new Uint8Array(buf, 0, Math.min(12, buf.byteLength));
+  // ISO BMFF / MP4 / M4A container signature ('ftyp' at bytes 4..7)
+  if (view[4] === 0x66 && view[5] === 0x74 && view[6] === 0x79 && view[7] === 0x70) {
+    return 'audio/mp4';
+  }
+  // WebM / Matroska EBML header (1A 45 DF A3)
+  if (view[0] === 0x1a && view[1] === 0x45 && view[2] === 0xdf && view[3] === 0xa3) {
+    return 'audio/webm';
+  }
+  // OggS
+  if (view[0] === 0x4f && view[1] === 0x67 && view[2] === 0x67 && view[3] === 0x53) {
+    return 'audio/ogg';
+  }
+  // fLaC
+  if (view[0] === 0x66 && view[1] === 0x4c && view[2] === 0x61 && view[3] === 0x43) {
+    return 'audio/flac';
+  }
+  return fallback;
+}
+
 export function openMusicOfflineDb(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
   if (typeof indexedDB === 'undefined') {
@@ -351,7 +396,25 @@ export function openMusicOfflineDb(): Promise<IDBDatabase> {
       }
     };
 
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      db.onversionchange = () => {
+        try {
+          db.close();
+        } catch {
+          /* Ignore close errors during version upgrade. */
+        }
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    request.onblocked = () => {
+      dbPromise = null;
+      reject(new Error('indexeddb_open_blocked'));
+    };
     request.onerror = () => {
       dbPromise = null;
       reject(request.error || new Error('indexeddb_open_failed'));
@@ -793,8 +856,9 @@ export interface SyncDbEntityInput {
 
 /**
  * Apply synced library entities to IndexedDB while STRICTLY isolating offline stores:
- * NEVER touches `offline_index`, `audio_blobs`, or `cover_blobs`, and ALWAYS preserves
- * any existing local `cover_blob_key` on playlists, saved albums, and pinned items.
+ * NEVER mutates `offline_index`, `audio_blobs`, or `cover_blobs` (reads `offline_index`
+ * solely to prevent tombstones from deleting metadata of locally downloaded tracks),
+ * and ALWAYS preserves any existing local `cover_blob_key`.
  */
 export async function applySyncedEntitiesDb(
   entities: readonly SyncDbEntityInput[],
@@ -810,6 +874,7 @@ export async function applySyncedEntitiesDb(
       STORE_NAMES.saved_artists,
       STORE_NAMES.playlist_folders,
       STORE_NAMES.pinned_items,
+      STORE_NAMES.offline_index,
     ],
     'readwrite',
   );
@@ -821,6 +886,7 @@ export async function applySyncedEntitiesDb(
   const artStore = tx.objectStore(STORE_NAMES.saved_artists);
   const fldStore = tx.objectStore(STORE_NAMES.playlist_folders);
   const pinStore = tx.objectStore(STORE_NAMES.pinned_items);
+  const offStore = tx.objectStore(STORE_NAMES.offline_index);
 
   for (const ent of entities) {
     if (!ent || !ent.entity_id) continue;
@@ -828,7 +894,10 @@ export async function applySyncedEntitiesDb(
     switch (ent.entity_type) {
       case 'recording': {
         if (ent.deleted) {
-          recStore.delete(id);
+          const localOffline = (await reqToPromise(offStore.get(id))) as OfflineIndexRecord | undefined;
+          if (!localOffline) {
+            recStore.delete(id);
+          }
         } else if (ent.payload) {
           const existing = (await reqToPromise(recStore.get(id))) as MusicRecording | undefined;
           const merged: MusicRecording = {
@@ -1575,7 +1644,20 @@ export async function saveOfflineTrack(
   try {
     tx.objectStore(STORE_NAMES.audio_blobs).put(rawAudio);
     if (rawCover) tx.objectStore(STORE_NAMES.cover_blobs).put(rawCover);
-    if (recording) tx.objectStore(STORE_NAMES.recordings).put(recording);
+    if (recording) {
+      const recStore = tx.objectStore(STORE_NAMES.recordings);
+      const existingRec = (await reqToPromise(recStore.get(recording.recording_id))) as MusicRecording | undefined;
+      const mergedRec: MusicRecording = existingRec
+        ? {
+            ...existingRec,
+            ...recording,
+            recording_id: recording.recording_id,
+            cover_url: recording.cover_url ?? existingRec.cover_url ?? null,
+            source_ref: recording.source_ref ?? existingRec.source_ref ?? null,
+          }
+        : recording;
+      recStore.put(mergedRec);
+    }
     tx.objectStore(STORE_NAMES.offline_index).put(indexRecord);
   } catch (error) {
     tx.abort();
@@ -1597,24 +1679,48 @@ export async function listOfflineIndex(): Promise<OfflineIndexRecord[]> {
 }
 
 export async function getAudioBlob(blobKey: string): Promise<StoredAudioBlob | undefined> {
-  const db = await openMusicOfflineDb();
-  const tx = db.transaction(STORE_NAMES.audio_blobs, 'readonly');
-  const raw: RawStoredAudioRecord | undefined = await reqToPromise(
-    tx.objectStore(STORE_NAMES.audio_blobs).get(blobKey),
-  );
+  let db = await openMusicOfflineDb();
+  let raw: RawStoredAudioRecord | undefined;
+  try {
+    const tx = db.transaction(STORE_NAMES.audio_blobs, 'readonly');
+    raw = await reqToPromise(tx.objectStore(STORE_NAMES.audio_blobs).get(blobKey));
+  } catch (err) {
+    if (err && typeof err === 'object' && (err as { name?: string }).name === 'InvalidStateError') {
+      resetMusicOfflineDbConnection();
+      db = await openMusicOfflineDb();
+      const retryTx = db.transaction(STORE_NAMES.audio_blobs, 'readonly');
+      raw = await reqToPromise(retryTx.objectStore(STORE_NAMES.audio_blobs).get(blobKey));
+    } else {
+      throw err;
+    }
+  }
   if (!raw) return undefined;
+  const rawData: unknown = raw.data;
+  const rawBuffer: ArrayBuffer | undefined = isArrayBufferLike(rawData)
+    ? rawData
+    : ArrayBuffer.isView(rawData)
+      ? rawData.buffer.slice(rawData.byteOffset, rawData.byteOffset + rawData.byteLength) as ArrayBuffer
+      : undefined;
+  const resolvedMime =
+    raw.mime_type ||
+    sniffAudioMimeFromBuffer(
+      rawBuffer instanceof ArrayBuffer ? rawBuffer : null,
+      'audio/mpeg',
+    );
   const blob =
     raw.blob instanceof Blob
-      ? raw.blob
-      : raw.data instanceof ArrayBuffer
-        ? new Blob([raw.data], { type: raw.mime_type || 'audio/mpeg' })
+      ? raw.blob.size > 0
+        ? raw.blob
+        : undefined
+      : rawBuffer && rawBuffer.byteLength > 0
+        ? new Blob([rawBuffer], { type: resolvedMime })
         : undefined;
   if (!blob) return undefined;
   return {
     blob_key: raw.blob_key,
     blob,
-    mime_type: raw.mime_type,
-    byte_size: raw.byte_size,
+    mime_type: blob.type || resolvedMime,
+    byte_size: raw.byte_size || blob.size,
     sha256: raw.sha256,
   };
 }
@@ -1826,8 +1932,24 @@ export async function replaceOfflineTrackAudio(
 
     blobStore.put(rawAudio);
 
+    const sanitizedAudioSource = input.indexRecord.audio_source
+      ? {
+          provider:
+            input.indexRecord.audio_source.provider === 'youtube'
+              ? 'youtube_music'
+              : input.indexRecord.audio_source.provider,
+          id: input.indexRecord.audio_source.id,
+          ...(input.indexRecord.audio_source.edition_id !== undefined
+            ? { edition_id: input.indexRecord.audio_source.edition_id }
+            : {}),
+          ...(input.indexRecord.audio_source.version !== undefined
+            ? { version: input.indexRecord.audio_source.version }
+            : {}),
+        }
+      : input.indexRecord.audio_source;
     const nextOfflineRecord: OfflineIndexRecord = {
       ...input.indexRecord,
+      ...(sanitizedAudioSource !== undefined ? { audio_source: sanitizedAudioSource } : {}),
       recording_id: recordingId,
       release_id: effectiveReleaseId,
       blob_key: audioBlob.blob_key,
@@ -1875,6 +1997,70 @@ export async function replaceOfflineTrackAudio(
     await committed.catch(() => undefined);
     throw error;
   }
+}
+
+/**
+ * Non-destructive orphan GC: removes `offline_index` records whose `blob_key` is
+ * missing from `audio_blobs`, and removes `cover_blobs` entries no longer referenced
+ * by any offline index, playlist, saved album, release, pinned item, or podcast show.
+ */
+export async function cleanupOrphanedOfflineAssets(): Promise<{
+  removedIndex: number;
+  removedCovers: number;
+}> {
+  const db = await openMusicOfflineDb();
+  const tx = db.transaction(
+    [
+      STORE_NAMES.offline_index,
+      STORE_NAMES.audio_blobs,
+      STORE_NAMES.cover_blobs,
+      STORE_NAMES.user_playlists,
+      STORE_NAMES.saved_albums,
+      STORE_NAMES.pinned_items,
+      STORE_NAMES.podcast_shows,
+    ],
+    'readwrite',
+  );
+  const idxStore = tx.objectStore(STORE_NAMES.offline_index);
+  const blobStore = tx.objectStore(STORE_NAMES.audio_blobs);
+  const coverStore = tx.objectStore(STORE_NAMES.cover_blobs);
+  const [indexRecords, blobKeys, coverKeys, playlists, savedAlbums, pinnedItems] = await Promise.all([
+    reqToPromise<OfflineIndexRecord[]>(idxStore.getAll()),
+    reqToPromise(blobStore.getAllKeys()),
+    reqToPromise(coverStore.getAllKeys()),
+    reqToPromise<MusicUserPlaylist[]>(tx.objectStore(STORE_NAMES.user_playlists).getAll()),
+    reqToPromise<SavedAlbumRecord[]>(tx.objectStore(STORE_NAMES.saved_albums).getAll()),
+    reqToPromise<PinnedItemRecord[]>(tx.objectStore(STORE_NAMES.pinned_items).getAll()),
+  ]);
+  const validBlobs = new Set(blobKeys);
+  const referencedCovers = new Set<string>();
+  let removedIndex = 0;
+  for (const rec of indexRecords) {
+    if (!validBlobs.has(rec.blob_key)) {
+      idxStore.delete(rec.recording_id);
+      removedIndex += 1;
+    } else if (rec.cover_blob_key) {
+      referencedCovers.add(rec.cover_blob_key);
+    }
+  }
+  for (const pl of playlists) {
+    if (pl.cover_blob_key) referencedCovers.add(pl.cover_blob_key);
+  }
+  for (const sa of savedAlbums) {
+    if (sa.cover_blob_key) referencedCovers.add(sa.cover_blob_key);
+  }
+  for (const pin of pinnedItems) {
+    if (pin.cover_blob_key) referencedCovers.add(pin.cover_blob_key);
+  }
+  let removedCovers = 0;
+  for (const key of coverKeys) {
+    if (typeof key === 'string' && !key.startsWith('track-cover:') && !referencedCovers.has(key)) {
+      coverStore.delete(key);
+      removedCovers += 1;
+    }
+  }
+  await txDone(tx);
+  return { removedIndex, removedCovers };
 }
 
 export async function removeOfflineTrack(recordingId: string): Promise<void> {

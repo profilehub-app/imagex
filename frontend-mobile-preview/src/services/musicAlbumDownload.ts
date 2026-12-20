@@ -1115,9 +1115,16 @@ export function replaceAlbumTrackOffline(
         saved_at: Date.now(),
         byte_size: audioBlobData.size,
         integrity_sha256: digest,
-        audio_source: { provider: 'youtube_music', id: newExternalId,
-          edition_id: matchedSong?.catalogOccurrence?.audio.edition_id,
-          version: matchedSong?.catalogOccurrence?.audio.version },
+        audio_source: {
+          provider: 'youtube_music',
+          id: newExternalId,
+          ...(matchedSong?.catalogOccurrence
+            ? {
+                edition_id: matchedSong.catalogOccurrence.audio.edition_id,
+                version: matchedSong.catalogOccurrence.audio.version,
+              }
+            : {}),
+        },
       };
       const alias: EntityAliasRecord = {
         ref_key: `youtube_music:song:${newExternalId}`,

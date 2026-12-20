@@ -14,6 +14,7 @@ import '../music-hub.css';
 import { useAppStore } from '../../../store/useAppStore';
 import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from '../../../store/useContentSafetyStore';
 import { useMusicStore } from '../../../store/useMusicStore';
+import { useBrowserOnline } from '../../../hooks/useBrowserOnline';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
 import { useMusicPlayerStore, withFreshEntryId } from '../../../store/useMusicPlayerStore';
 import { translations } from '../../../i18n/translations';
@@ -128,6 +129,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const language = useAppStore((s) => s.settings.language);
   const theme = useAppStore((s) => s.settings.theme);
   const safeModeLocked = useContentSafetyStore(selectIsMusicLockedBySafeMode);
+  const isBrowserOnline = useBrowserOnline();
 
   const currentRecordingId = useMusicStore((s) => s.currentRecordingId);
   const recordings = useMusicStore((s) => s.recordings);
@@ -159,6 +161,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const lt = t.library;
 
   const isOfflineShell = offlineShell || !onOpenMobileMenu;
+  const showOfflineStrip = isOfflineShell || offlineModeManual || !isBrowserOnline;
   const shellRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const homeKeepAliveRef = useRef<HTMLDivElement | null>(null);
@@ -438,7 +441,10 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     const recordingId = findLocalRecordingIdForSong(song, library.recordings, library.entityAliases);
     const verifiedLocalAlbum = album?.provider === 'device'
       && library.releases[album.id]?.tracks.some((track) => track.recording_id === recordingId);
-    const offlineOnly = isOfflineShell || useMusicPreferencesStore.getState().offlineModeManual;
+    const offlineOnly =
+      isOfflineShell ||
+      useMusicPreferencesStore.getState().offlineModeManual ||
+      (typeof navigator !== 'undefined' && navigator.onLine === false);
     const availableAlbum = album?.provider === 'device'
       ? verifiedLocalAlbum
       : album && (!offlineOnly || library.releases[albumDownloadId(album)] || library.releases[album.id]);
@@ -1512,6 +1518,23 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         target={shareTarget}
         onClose={() => setShareTarget(null)}
       />
+
+      {/* Subtle blended bottom offline strip (Spotify-inspired) */}
+      {showOfflineStrip && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="music-offline-strip"
+          className="fixed inset-x-0 bottom-0 z-40 pointer-events-none flex items-center justify-center pb-[max(2px,env(safe-area-inset-bottom,0px))] pt-0.5"
+          style={{
+            background: 'color-mix(in srgb, var(--tl-bg, #0b0f19) 78%, transparent)',
+          }}
+        >
+          <span className="text-[11px] font-medium tracking-wide text-[var(--tl-text-secondary,#94a3b8)]/90 leading-tight">
+            {t.player.offlineStatusStrip}
+          </span>
+        </div>
+      )}
     </div>
   );
 };

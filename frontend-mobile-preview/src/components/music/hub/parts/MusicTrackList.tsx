@@ -368,7 +368,7 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
               onClick={() => onPlayRow(row, rows)}
               className="relative z-10 flex-1 min-w-0 text-left disabled:cursor-not-allowed"
             >
-              <div className={!playable ? 'opacity-55' : undefined}>
+              <div className={!playable ? 'opacity-45' : undefined}>
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span
                     className={`text-sm font-semibold ${
@@ -383,9 +383,7 @@ export const MusicTrackList: React.FC<MusicTrackListProps> = ({
                     </span>
                   )}
                   {isOff ? (
-                    <WifiOff size={12} className="shrink-0 text-emerald-400" />
-                  ) : offlineOnlyMode ? (
-                    <CloudOff size={12} className="shrink-0 text-slate-400" />
+                    <WifiOff size={12} className="shrink-0 text-emerald-400" aria-hidden="true" />
                   ) : null}
                 </div>
                 {!(density === 'compact' && !isMobileViewport) && artistsText && (

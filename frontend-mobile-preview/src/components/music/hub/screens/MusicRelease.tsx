@@ -37,7 +37,9 @@ import { MusicCollectionReader } from '../../../../services/musicCollectionReade
 import { startProgressivePlaylistPlayback } from '../../../../services/musicProgressivePlaylistPlayback';
 import { MusicCatalogApiError } from '../../../../services/musicCatalogApi';
 import { artworkFromStoredCover, editionReleaseId, sameCoverEdition } from '../../../../services/musicCoverArt';
+import { classifyOfflineRecord } from '../../../../services/musicPlaybackIdentity';
 import { useMusicEditionCover } from '../../../../hooks/useMusicEditionCover';
+import { useBrowserOnline } from '../../../../hooks/useBrowserOnline';
 import { MusicHero } from '../parts/MusicHero';
 import { MusicTrackList, type TrackListRow } from '../parts/MusicTrackList';
 import { MusicScreenState } from '../parts/MusicScreenState';
@@ -116,7 +118,8 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   const density = useMusicPreferencesStore((s) => s.tracklistDensity);
   const quality = useMusicPreferencesStore((s) => s.preferredQuality);
   const setDensity = useMusicPreferencesStore((s) => s.setTracklistDensity);
-  const offlineOnly = isOfflineShell || offlineModeManual;
+  const isBrowserOnline = useBrowserOnline();
+  const offlineOnly = isOfflineShell || offlineModeManual || !isBrowserOnline;
 
   const [remoteSnapshot, setRemoteDetail] = useState<{ key: string; value: AlbumDetail } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -230,9 +233,10 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
     const tracks = localRelease.tracks.map((rt) => {
       const rec = rt.recording || recordings[rt.recording_id];
       const offline = offlineIndex[rt.recording_id];
-      const saved = offline?.audio_source;
-      const hasOfflineCopy = Boolean(offline && (!catalogId || (saved?.provider === 'youtube_music' &&
-        saved.edition_id === catalogId && saved.version === rec?.version_tag && saved.id === rec?.source_ref?.external_id)));
+      const eligibility = classifyOfflineRecord(rec, offline, { catalogId });
+      const hasOfflineCopy = catalogId
+        ? eligibility === 'verified_edition_offline'
+        : eligibility !== 'not_offline';
       const hasLocalTrack = Boolean(rec?.track_id && !catalogId);
       const hasValidRemoteRef = Boolean(
         rec?.source_ref?.external_id &&
@@ -313,7 +317,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
   const visibleRows = useMemo(() => {
     const q = filterText.trim().toLowerCase();
     return allRows.filter((row) => {
-      if (onlyDownloaded && !offlineIds.has(row.song.ref.id)) return false;
+      if (onlyDownloaded && !offlineIds.has(row.song.ref.id) && !offlineIndex[songRecordingId(row.song)]) return false;
       if (!q) return true;
       const hay = `${row.song.title} ${row.song.version_tag || ''} ${row.song.artists.map((a) => a.name).join(' ')}`.toLowerCase();
       return hay.includes(q);
@@ -386,9 +390,10 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
     sharedRelease,
   );
   const isSaved = optimisticSaved !== null ? optimisticSaved : persistedSaved;
-  const savedCount = allRows.filter(({ song }) => Boolean(offlineIndex[songRecordingId(song)])).length;
+  const savedCount = allRows.filter(({ song }) => offlineIds.has(song.ref.id) || Boolean(offlineIndex[songRecordingId(song)])).length;
   const totalCount = Math.max(allRows.length, detail.album.track_count ?? 0);
   const isDownloading = Boolean(batch?.active);
+  const allSaved = totalCount > 0 && savedCount === totalCount;
   const isFullyDownloaded = allRows.length > 0 && downloadCandidates.length === 0 && savedCount > 0;
   const activeFailedTracks = getActiveFailedTracks(batch, allRows.map((r) => r.song), offlineIds);
   const hasActiveError = hasActiveBatchError(batch, isFullyDownloaded, activeFailedTracks);
@@ -651,7 +656,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
                 const dlLabel = isDownloading
                   ? dl.cancel
                   : isFullyDownloaded
-                    ? `${dl.complete} · ${dl.removeAlbumAction}`
+                    ? `${allSaved ? dl.complete : dl.partial} · ${dl.removeAlbumAction}`
                     : hasActiveError
                       ? retryLabel
                       : dl.action;
@@ -897,6 +902,27 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
         onToggleLike={onToggleLikeSong}
         onOpenMenu={onOpenSongMenu}
       />
+
+      {offlineOnly && savedCount === 0 && !albumPagesLoading && (
+        <div className="px-4 py-8 text-center flex flex-col items-center gap-3">
+          <WifiOff size={32} className="text-[var(--tl-text-secondary,#94a3b8)]" aria-hidden="true" />
+          <div className="space-y-1 max-w-sm">
+            <p className="text-base font-bold text-[var(--tl-text-primary,#f1f5f9)]">
+              {t.library.offlineEmptyTitle}
+            </p>
+            <p className="text-xs text-[var(--tl-text-secondary,#94a3b8)]">
+              {t.library.offlineEmptyDesc}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate({ screen: 'preferences' })}
+            className="music-tier1 min-h-[44px] px-5 rounded-full bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] text-sm font-bold inline-flex items-center justify-center leading-tight"
+          >
+            {dt.manageAutoDownloads}
+          </button>
+        </div>
+      )}
 
       {albumPagesLoading && <p role="status" className="text-center text-xs text-[var(--tl-text-secondary)]">{t.loading}</p>}
       {albumPagesError && (

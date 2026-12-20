@@ -664,7 +664,8 @@ export class MusicConnectClient {
         this.sseAbort = null;
         this.emit({ connected: false });
         const isVisible = typeof document === 'undefined' || !document.hidden;
-        if (this.running && isVisible) {
+        const isBrowserOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+        if (this.running && isVisible && isBrowserOnline) {
           if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
           this.reconnectTimer = window.setTimeout(() => {
             this.reconnectTimer = null;

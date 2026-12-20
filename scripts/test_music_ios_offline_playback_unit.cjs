@@ -83,6 +83,10 @@ test('lease replacement re-arms a buffering deck via bounded reconnect and respe
         return '/renewed';
       },
       appendCacheBustParam: (u) => `${u}?cb=1`, clearWaitTimers() {}, releaseActiveCacheUrl() {},
+      activeCacheUrlRef: { current: null },
+      isBrowserNetworkOffline: () => false,
+      window: { setTimeout: () => 0, clearTimeout() {} },
+      AbortController,
       pendingRecoverySeekRef, isReconnectingReloadRef,
       lastNetworkProgressAtRef: { current: { gen: -1, at: 0 } },
       deckMediaRef: { current: {} }, playInFlightGenRef: { current: null },
@@ -121,6 +125,7 @@ test('WebKit tap starts the bound element before yielding and respects offline, 
   const el = { getAttribute: () => url, play() { plays++; return new Promise(resolve => { complete = resolve; }); } };
   const env = {
     matchesOccurrence: identity.matchesOccurrence,
+    hasMatchingOfflineCopy: identity.hasMatchingOfflineCopy,
     useEffect: fn => fn(), useRef: (v) => ({ current: v }), isIosWebKit: () => true, navigator: { userActivation: { isActive: true } },
     useMusicPlayerStore: { subscribe(fn) { listener = fn; }, getState: () => state },
     useMusicStore: { getState: () => ({ recordings: {}, offlineIndex: {}, podcastEpisodes: {} }) },

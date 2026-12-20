@@ -394,6 +394,26 @@ export const MusicPreferences: React.FC<MusicPreferencesProps> = ({
             />
           </label>
 
+          {/* Auto-download saved playlists / albums */}
+          <label className="flex items-start justify-between gap-3 cursor-pointer pt-1">
+            <div>
+              <span className="block text-sm font-semibold text-[var(--tl-text-primary,#f1f5f9)]">
+                {language === 'pt-BR'
+                  ? 'Downloads automáticos de playlists salvas'
+                  : 'Auto-download saved playlists'}
+              </span>
+              <span className="block text-xs text-[var(--tl-text-secondary,#94a3b8)]">
+                {language === 'pt-BR'
+                  ? 'Baixa automaticamente faixas novas de playlists e álbuns salvos quando houver conexão.'
+                  : 'Automatically downloads new tracks in saved playlists and albums when online.'}
+              </span>
+            </div>
+            <MusicToggleSwitch
+              checked={prefs.autoDownloadSavedPlaylists === true}
+              onChange={(checked) => prefs.setAutoDownloadSavedPlaylists(checked)}
+            />
+          </label>
+
           {/* Local Folders list connected to /api/music/local-folders */}
           <form onSubmit={(e) => void handleAddFolder(e)} className="flex flex-col sm:flex-row gap-2">
             <input

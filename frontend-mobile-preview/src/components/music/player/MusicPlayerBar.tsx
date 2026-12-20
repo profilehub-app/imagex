@@ -52,6 +52,7 @@ import { useMusicPlayerStore } from '../../../store/useMusicPlayerStore';
 import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
 import { useMusicStore } from '../../../store/useMusicStore';
 import { translations } from '../../../i18n/translations';
+import { hasMatchingOfflineCopy } from '../../../services/musicPlaybackIdentity';
 import { navigateMusicRoute } from '../../../services/musicNavigation';
 import { MusicTelemetryBadge } from '../MusicTelemetryBadge';
 import { MusicCoverMosaic } from '../hub/parts/MusicCoverMosaic';
@@ -125,7 +126,24 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   const likedTracks = useMusicStore((s) => s.likedTracks);
   const recordings = useMusicStore((s) => s.recordings);
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
+  const podcastEpisodes = useMusicStore((s) => s.podcastEpisodes);
   const toggleLike = useMusicStore((s) => s.toggleLike);
+
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine !== false,
+  );
+  const [dismissedBannerKey, setDismissedBannerKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   const [currentTimeSec, setCurrentTimeSec] = useState(() => getPlaybackTimeSec());
   const [bufferedSec, setBufferedSec] = useState(() => getPlaybackBufferedSec());
@@ -611,7 +629,11 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   const isSpoken = !isRemote && Boolean(currentEntry && (currentEntry.kind === 'episode' || currentEntry.kind === 'chapter'));
   const recId = !isRemote ? currentEntry?.recording_id : null;
   const isLiked = Boolean(recId && likedTracks[recId]);
-  const hasOfflineCopy = Boolean(recId && offlineIndex[recId]);
+  const hasOfflineCopy =
+    !isRemote &&
+    playbackSource !== 'offline_blob' &&
+    hasMatchingOfflineCopy(currentEntry, { recordings, offlineIndex, podcastEpisodes });
+  const isEffectiveOffline = localOnly || offlineModeManual || !isOnline;
 
   const effectiveDurationSec = isRemote ? (controlledDevice?.duration_sec ?? null) : durationSec;
   const effectiveTimeSec = isRemote
@@ -836,55 +858,100 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
         </div>
       )}
 
-      {/* Non-blocking Stall & Auto-Reconnect Banner (Plan 3 §4.2) */}
-      {!isRemote && currentEntry && (stalledSince || reconnectExhausted || (status === 'error' && errorCode === 'stream_playback_error')) && (() => {
-        const isFatal = reconnectExhausted || status === 'error';
-        const tintHex = isFatal ? '#f43f5e' : '#f59e0b';
-        return (
-          <div
-            style={{
-              backgroundColor: `color-mix(in srgb, var(--tl-surface-elevated, #111827) 88%, ${tintHex} 12%)`,
-              borderColor: `color-mix(in srgb, ${tintHex} 45%, var(--tl-border, rgba(148,163,184,0.25)))`,
-              color: 'var(--tl-text-primary, #f1f5f9)',
-            }}
-            className="pointer-events-auto mx-2 sm:mx-4 mb-1.5 px-3 py-2 rounded-xl border backdrop-blur-xl shadow-lg flex flex-wrap items-center justify-between gap-2 text-xs"
-          >
-            <span className="inline-flex items-center gap-1.5 font-semibold leading-tight">
-              <AlertTriangle size={14} style={{ color: `color-mix(in srgb, ${tintHex} 78%, var(--tl-text-primary, #f1f5f9))` }} className="shrink-0" />
-              {isFatal
+      {/* Non-blocking Offline / Stall & Auto-Reconnect Banner (Plan 3 §4.2) */}
+      {!isRemote && currentEntry && (() => {
+        const isOfflineNoCopyError = errorCode === 'offline_unavailable';
+        const isLocalBlobError = errorCode === 'offline_blob_error';
+        const isNetworkOfflineError = errorCode === 'stream_network_offline';
+        const isStallOrStreamError = Boolean(
+          stalledSince ||
+            reconnectExhausted ||
+            (status === 'error' && errorCode === 'stream_playback_error'),
+        );
+        const shouldShow =
+          isOfflineNoCopyError || isLocalBlobError || isNetworkOfflineError || isStallOrStreamError;
+        if (!shouldShow) return null;
+
+        const bannerKey = `${currentEntry.entry_id}:${errorCode ?? (isEffectiveOffline ? 'offline_stall' : 'stall')}:${reconnectExhausted ? 'x' : 'a'}`;
+        if (dismissedBannerKey === bannerKey) return null;
+
+        const showCalmOffline =
+          isOfflineNoCopyError ||
+          isNetworkOfflineError ||
+          (isEffectiveOffline && !isLocalBlobError && playbackSource !== 'offline_blob');
+        const isFatal =
+          isLocalBlobError ||
+          isNetworkOfflineError ||
+          reconnectExhausted ||
+          (status === 'error' && !isOfflineNoCopyError);
+        const tintHex = showCalmOffline
+          ? '#64748b'
+          : isFatal
+            ? '#f43f5e'
+            : '#f59e0b';
+        const messageText = isLocalBlobError
+          ? pt.offlineBannerLocalError
+          : isOfflineNoCopyError
+            ? pt.offlineBannerNoCopy
+            : showCalmOffline
+              ? pt.offlineBannerServerUnreachable
+              : isFatal
                 ? pt.stalledBannerExhausted
                 : reconnectAttempt > 0
                   ? pt.stalledBannerAttempt
                       .replace('{attempt}', String(reconnectAttempt))
                       .replace('{max}', String(reconnectMaxAttempts))
-                  : pt.stalledBanner}
+                  : pt.stalledBanner;
+        return (
+          <div
+            role={showCalmOffline ? 'status' : 'alert'}
+            style={{
+              backgroundColor: `color-mix(in srgb, var(--tl-surface-elevated, #111827) 90%, ${tintHex} 10%)`,
+              borderColor: `color-mix(in srgb, ${tintHex} 42%, var(--tl-border, rgba(148,163,184,0.25)))`,
+              color: 'var(--tl-text-primary, #f1f5f9)',
+            }}
+            className="pointer-events-auto mx-2 sm:mx-4 mb-1.5 px-3 py-2 rounded-xl border backdrop-blur-xl shadow-lg flex flex-wrap items-center justify-between gap-2 text-xs"
+          >
+            <span className="inline-flex items-center gap-1.5 font-semibold leading-tight min-w-0">
+              {showCalmOffline ? (
+                <WifiOff size={14} className="text-[var(--tl-text-secondary,#94a3b8)] shrink-0" aria-hidden="true" />
+              ) : (
+                <AlertTriangle size={14} style={{ color: `color-mix(in srgb, ${tintHex} 78%, var(--tl-text-primary, #f1f5f9))` }} className="shrink-0" aria-hidden="true" />
+              )}
+              <span className="truncate sm:whitespace-normal">{messageText}</span>
             </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  requestManualRetry();
-                }}
-                style={{
-                  backgroundColor: `color-mix(in srgb, ${tintHex} 22%, var(--tl-surface, #0f172a))`,
-                  borderColor: `color-mix(in srgb, ${tintHex} 40%, transparent)`,
-                }}
-                className="h-7 px-2.5 rounded-full border font-bold inline-flex items-center justify-center leading-tight transition-colors hover:brightness-110"
-              >
-                {t.retry}
-              </button>
+            <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+              {!isOfflineNoCopyError && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDismissedBannerKey(null);
+                    requestManualRetry();
+                  }}
+                  style={{
+                    backgroundColor: `color-mix(in srgb, ${tintHex} 22%, var(--tl-surface, #0f172a))`,
+                    borderColor: `color-mix(in srgb, ${tintHex} 40%, transparent)`,
+                  }}
+                  className="music-tier1 min-h-[44px] sm:min-h-[28px] px-3 rounded-full border font-bold inline-flex items-center justify-center leading-tight transition-colors hover:brightness-110"
+                >
+                  {t.retry}
+                </button>
+              )}
               {hasOfflineCopy && (
                 <button
                   type="button"
                   onClick={() => {
                     setStalledSince(null);
-                    useMusicPlayerStore.getState().playEntries([currentEntry], 0);
+                    setDismissedBannerKey(null);
+                    if (typeof window !== 'undefined') {
+                      window.dispatchEvent(new CustomEvent('imagex:music-reload-offline'));
+                    }
                   }}
                   style={{
                     backgroundColor: 'color-mix(in srgb, #10b981 22%, var(--tl-surface, #0f172a))',
                     borderColor: 'color-mix(in srgb, #10b981 42%, transparent)',
                   }}
-                  className="h-7 px-2.5 rounded-full border font-bold inline-flex items-center justify-center leading-tight transition-colors hover:brightness-110"
+                  className="music-tier1 min-h-[44px] sm:min-h-[28px] px-3 rounded-full border font-bold inline-flex items-center justify-center leading-tight transition-colors hover:brightness-110"
                 >
                   {pt.playOfflineCopy}
                 </button>
@@ -893,16 +960,26 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
                 type="button"
                 onClick={() => {
                   setStalledSince(null);
+                  setDismissedBannerKey(null);
                   nextTrack(false);
                 }}
                 style={{
                   backgroundColor: 'var(--tl-surface-hover, rgba(148,163,184,0.16))',
                   borderColor: 'var(--tl-border, rgba(148,163,184,0.28))',
                 }}
-                className="h-7 px-2.5 rounded-full border font-bold inline-flex items-center justify-center gap-1 leading-tight transition-colors hover:brightness-110"
+                className="music-tier1 min-h-[44px] sm:min-h-[28px] px-3 rounded-full border font-bold inline-flex items-center justify-center gap-1 leading-tight transition-colors hover:brightness-110"
               >
-                <SkipForward size={12} />
+                <SkipForward size={12} aria-hidden="true" />
                 {pt.skipTrack}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissedBannerKey(bannerKey)}
+                aria-label={pt.dismissBanner}
+                title={pt.dismissBanner}
+                className="music-tier1 min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[28px] rounded-full border border-transparent inline-flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-white/10"
+              >
+                <X size={14} aria-hidden="true" />
               </button>
             </div>
           </div>

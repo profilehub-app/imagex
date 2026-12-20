@@ -254,9 +254,24 @@ async function catalogGet<T>(
       const homeHasEditorialFailure =
         op === 'home' &&
         Boolean(data.issues?.some((issue) => issue.retryable && issue.section === 'editorial_remote'));
+      if (homeHasEditorialFailure) {
+        sessionRamCache.delete(cacheKey);
+        if (!hasCursor && opts?.allowPersistentSnapshot !== false) {
+          const snap = await readCatalogSnapshot<Result<T>>(cacheKey);
+          if (opts?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+          if (snap && Array.isArray((snap.data as { items?: unknown[] } | undefined)?.items) && ((snap.data as { items: unknown[] }).items.length > 0)) {
+            return {
+              ...stripSnapshotCollectionCursor(op, snap),
+              freshness: 'stale' as const,
+              partial: true,
+              issues: data.issues,
+            };
+          }
+        }
+        return data;
+      }
       if (
         skipCacheForArtist ||
-        homeHasEditorialFailure ||
         data.issues?.some((issue) => issue.retryable && (op === 'search' || op === 'playlist'))
       ) {
         sessionRamCache.delete(cacheKey);
@@ -273,9 +288,10 @@ async function catalogGet<T>(
       }
       return data;
     } catch (err) {
-      // Fall back to transient IDB snapshot on network failures or transient 503/504 upstream errors (never 401/403/404/410/422)
+      // Fall back to transient IDB snapshot on network failures or transient 502/503/504 upstream errors (never 401/403/404/410/422)
       const isFallbackEligible =
         !(err instanceof MusicCatalogApiError) ||
+        err.status === 502 ||
         err.status === 503 ||
         err.status === 504;
       if (

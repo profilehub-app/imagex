@@ -77,13 +77,24 @@ def has_fragmented_dash_moov(prefix: bytes) -> bool | None:
     pos = ftyp_size
     while pos + 8 <= n:
         size, btype = struct.unpack_from(">I4s", prefix, pos)
-        if size < 8:
+        header_len = 8
+        if size == 1:
+            if pos + 16 > n:
+                return None
+            size = struct.unpack_from(">Q", prefix, pos + 8)[0]
+            header_len = 16
+            if size < 16:
+                return False
+        elif size == 0:
+            # Box extends to EOF; we cannot determine moov end from a prefix alone
+            return None if btype == b"moov" else False
+        elif size < 8:
             return False
         if btype == b"moov":
             moov_end = pos + size
             if moov_end > n:
                 return None
-            moov_p = pos + 8
+            moov_p = pos + header_len
             if _find_child(prefix, moov_p, moov_end, b"mvex") is None:
                 return False
             traks = [b for b in _iter_boxes(prefix, moov_p, moov_end) if b[0] == b"trak"]
@@ -96,7 +107,18 @@ def has_fragmented_dash_moov(prefix: bytes) -> bool | None:
             hdlr = _find_child(prefix, mdia[1], mdia[2], b"hdlr")
             if hdlr is None or hdlr[2] - hdlr[1] < 12:
                 return False
-            return prefix[hdlr[1] + 8 : hdlr[1] + 12] == b"soun"
+            if prefix[hdlr[1] + 8 : hdlr[1] + 12] != b"soun":
+                return False
+            minf = _find_child(prefix, mdia[1], mdia[2], b"minf")
+            if minf is not None:
+                stbl = _find_child(prefix, minf[1], minf[2], b"stbl")
+                if stbl is not None:
+                    stts = _find_child(prefix, stbl[1], stbl[2], b"stts")
+                    if stts is not None and stts[2] - stts[1] >= 8:
+                        entry_count = struct.unpack_from(">I", prefix, stts[1] + 4)[0]
+                        if entry_count != 0:
+                            return False
+            return True
         if btype in (b"moof", b"mdat", b"sidx"):
             # Encountered media data before moov
             return False
@@ -315,12 +337,13 @@ def remux_dash_mp4_to_progressive_m4a(data: bytes) -> bytes | None:
     rel = 0
     chunk_idx = 0
     sample_idx = 0
+    sample_desc_idx = trex_sample_desc_idx if trex_sample_desc_idx and trex_sample_desc_idx > 0 else 1
     while sample_idx < total_samples:
         count = min(_SAMPLES_PER_CHUNK, total_samples - sample_idx)
         chunk_idx += 1
         chunk_offsets_rel.append(rel)
         if not stsc_runs or stsc_runs[-1][1] != count:
-            stsc_runs.append((chunk_idx, count, 1))
+            stsc_runs.append((chunk_idx, count, sample_desc_idx))
         rel += sum(sample_sizes[sample_idx : sample_idx + count])
         sample_idx += count
 

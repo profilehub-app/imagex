@@ -262,6 +262,11 @@ function loadStoreWithSync({ syncMod, storage = createFakeStorage() }) {
       if (spec.endsWith('musicCoverArt')) return { findReleaseForRecording: () => null, pickArtworkFromCandidates: () => null, resolveRecordingCoverCandidates: () => [] };
       if (spec.endsWith('musicListeningEvents')) return { recordMusicListeningEvent: async () => {} };
       if (spec.endsWith('musicReleaseMerge')) return { mergeReleaseEdition: (_a, b) => b, recoverReleaseTracksFromOffline: () => [] };
+      if (spec.endsWith('musicPlaybackIdentity')) return {
+        hasMatchingOfflineCopy: () => false,
+        normalizeMusicProvider: (p) => (p === 'youtube' ? 'youtube_music' : (p || null)),
+        shouldUseDeviceRefForOfflineSong: () => false,
+      };
       if (spec.endsWith('useMusicPreferencesStore')) {
         return {
           useMusicPreferencesStore: {

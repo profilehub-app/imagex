@@ -257,7 +257,7 @@ export interface BoundedReconnectController {
   readonly exhausted: boolean;
   readonly pendingOrInFlight: boolean;
   reset: (generation: number) => void;
-  cancel: () => void;
+  cancel: (clearState?: boolean) => void;
   markRecovered: (generation: number) => void;
   scheduleRetry: (
     generation: number,
@@ -318,10 +318,15 @@ export function createBoundedReconnectController(
       emitState();
     },
 
-    cancel() {
+    cancel(clearState = false) {
       token += 1;
       cancelTimerOnly();
       inFlight = false;
+      if (clearState && (attempt !== 0 || exhausted)) {
+        attempt = 0;
+        exhausted = false;
+        emitState();
+      }
     },
 
     markRecovered(generation: number) {

@@ -31,7 +31,43 @@ import { extractIdbCoverKey } from '../../../services/musicCoverArt';
 import { getCoverBlobRevision, subscribeCoverBlobCache } from '../../../services/musicCoverBlobCache';
 import { useMusicPlayerCover } from '../../../hooks/useMusicEditionCover';
 import { getStreamAudioUrl } from '../../../services/musicApi';
-import { matchesOccurrence, offlineAudioMatchesQueueSource, recordingMatchesQueueSource } from '../../../services/musicPlaybackIdentity';
+import {
+  hasMatchingOfflineCopy,
+  matchesOccurrence,
+  offlineAudioMatchesQueueSource,
+  recordingMatchesQueueSource,
+  resolveMatchingOfflineBlobKey,
+} from '../../../services/musicPlaybackIdentity';
+
+function isBrowserNetworkOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+async function probeStreamOfflineStatus(url: string, signal?: AbortSignal): Promise<string | null> {
+  if (!url.startsWith('/api/music/')) return null;
+  const ctrl = new AbortController();
+  const timeout = window.setTimeout(() => ctrl.abort(), 2500);
+  const onAbort = () => ctrl.abort();
+  signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    const res = await fetch(url, {
+      method: 'HEAD',
+      cache: 'no-store',
+      credentials: 'same-origin',
+      signal: ctrl.signal,
+    });
+    if (res.status === 429) return 'stream_rate_limited';
+    if (res.status === 503) {
+      return 'stream_network_offline';
+    }
+    return null;
+  } catch {
+    return isBrowserNetworkOffline() ? 'stream_network_offline' : null;
+  } finally {
+    window.clearTimeout(timeout);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
 import { getEpisodeStreamUrl, readyStreamUrl, verifiedStreamUrl, warmVerifiedStream } from '../../../services/musicCatalogApi';
 import { registerMusicSafetyCleanup } from '../../../services/musicSafetySession';
 import {
@@ -313,6 +349,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
   const offlineAudioRevisionByRecording = useMusicStore((s) => s.offlineAudioRevisionByRecording);
   const recordListeningCheckpoint = useMusicStore((s) => s.recordListeningCheckpoint);
+  const hydrateOfflineLibrary = useMusicStore((s) => s.hydrateOfflineLibrary);
 
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
   const autoplayEnabled = useMusicPreferencesStore((s) => s.autoplayEnabled);
@@ -339,6 +376,10 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
 
   const [deckASrc, setDeckASrc] = useState<string | null>(null);
   const [deckBSrc, setDeckBSrc] = useState<string | null>(null);
+  const deckASrcRef = useRef<string | null>(null);
+  const deckBSrcRef = useRef<string | null>(null);
+  deckASrcRef.current = deckASrc;
+  deckBSrcRef.current = deckBSrc;
   const [loadedDeckGen, setLoadedDeckGen] = useState<number>(-1);
   const loadedDeckGenRef = useRef<number>(-1);
   const deckMediaRef = useRef<Record<DeckId, { gen: number; src: string | null }>>({
@@ -440,7 +481,13 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   const upcomingCacheKey = getPlaybackCacheKey(upcomingEntryForPrefetch);
   const currentCacheKey = getPlaybackCacheKey(currentEntry);
   useEffect(() => {
-    if (safeModeEnabled || localOnly || offlineModeManual || connectMode === 'remote_controlling') {
+    if (
+      safeModeEnabled ||
+      localOnly ||
+      offlineModeManual ||
+      isBrowserNetworkOffline() ||
+      connectMode === 'remote_controlling'
+    ) {
       musicPrefetchCoordinator.cancel();
     } else {
       if (
@@ -731,7 +778,10 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           if (!latest.stalledSince) {
             setStalledSince(Date.now());
           }
-          setStatus('error', 'stream_playback_error');
+          setStatus(
+            'error',
+            isBrowserNetworkOffline() ? 'stream_network_offline' : 'stream_playback_error',
+          );
         },
       });
     }
@@ -754,6 +804,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     const standbyEl = getDeckEl(standbyId);
     if (standbyEl) {
       standbyEl.pause();
+      standbyEl.preload = 'metadata';
     }
     setDeckSrc(standbyId, null);
     if (prev?.isPlaybackCacheUrl) {
@@ -788,17 +839,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   }
 
   const isEntryStoredOffline = (entry: MusicQueueEntry): boolean => {
-    const recId = entry.recording_id;
-    const musicState = useMusicStore.getState();
-    const rec = recId ? musicState.recordings[recId] : undefined;
-    const candidateOffline = recId ? musicState.offlineIndex[recId] : undefined;
-    const offEntry = recordingMatchesQueueSource(entry, rec) && offlineAudioMatchesQueueSource(entry, candidateOffline)
-      ? candidateOffline : undefined;
-    const epRec =
-      entry.kind === 'episode' && entry.ref?.id
-        ? musicState.podcastEpisodes[entry.ref.id]
-        : undefined;
-    return Boolean(offEntry?.blob_key || epRec?.offline_blob_key);
+    return hasMatchingOfflineCopy(entry, useMusicStore.getState());
   };
 
   const resolveRemoteUrlForPrefetch = async (
@@ -842,7 +883,8 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     if (
       safeModeEnabled ||
       localOnlyRef.current ||
-      useMusicPreferencesStore.getState().offlineModeManual
+      useMusicPreferencesStore.getState().offlineModeManual ||
+      isBrowserNetworkOffline()
     ) {
       return;
     }
@@ -949,9 +991,12 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         ? useMusicStore.getState().podcastEpisodes[entry.ref.id]
         : undefined;
 
-    const blobKey = offEntry?.blob_key || epRec?.offline_blob_key || null;
+    const blobKey = resolveMatchingOfflineBlobKey(entry, musicState);
     if (blobKey) {
-      const stored = await getAudioBlob(blobKey).catch(() => undefined);
+      const stored = await getAudioBlob(blobKey).catch((err) => {
+        console.warn('[IMAGEX Music] Failed to read offline audio blob', { blobKey, err });
+        return undefined;
+      });
       if (stored?.blob) {
         const normalizedBlob = await patchFragmentedMp4BlobIfNeeded(stored.blob);
         return {
@@ -961,10 +1006,6 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           playbackSource: 'offline_blob',
         };
       }
-    }
-
-    if (localOnlyRef.current || useMusicPreferencesStore.getState().offlineModeManual) {
-      return null;
     }
 
     if (entry.catalogOccurrence && !matchesOccurrence(entry)) throw new Error('catalog_recording_changed');
@@ -981,6 +1022,14 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           playbackSource: 'remote_stream',
         };
       }
+    }
+
+    if (
+      localOnlyRef.current ||
+      useMusicPreferencesStore.getState().offlineModeManual ||
+      isBrowserNetworkOffline()
+    ) {
+      return null;
     }
 
     const url = readyRemoteSource(entry) ?? (entry.catalogOccurrence
@@ -1040,6 +1089,32 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     }
 
     const normalizedBlob = await patchFragmentedMp4BlobIfNeeded(stored.blob);
+    const postPlayer = useMusicPlayerStore.getState();
+    const postNext = getUpcomingQueueEntry({
+      currentEntry: postPlayer.currentEntry,
+      userQueue: postPlayer.userQueue,
+      contextQueue: postPlayer.contextQueue,
+      autoplayQueue: postPlayer.autoplayQueue,
+      sessionHistory: postPlayer.sessionHistory,
+      repeat: postPlayer.repeat,
+      sleepTimerMode: postPlayer.sleepTimerMode,
+      autoplayEnabled: useMusicPreferencesStore.getState().autoplayEnabled,
+    });
+    const postLocked = selectIsMusicLockedForAudio(useContentSafetyStore.getState(), localOnlyRef.current);
+    const postRev = recId
+      ? (useMusicStore.getState().offlineAudioRevisionByRecording[recId] ?? 0)
+      : 0;
+    if (
+      postLocked ||
+      preloadingNextEntryIdRef.current !== expectedEntryId ||
+      postNext?.entry_id !== expectedEntryId ||
+      postRev !== expectedRev
+    ) {
+      if (preloadingNextEntryIdRef.current === expectedEntryId) {
+        preloadingNextEntryIdRef.current = null;
+      }
+      return;
+    }
     const url = URL.createObjectURL(normalizedBlob);
     const prev = preloadedNextOfflineRef.current;
     preloadedNextOfflineRef.current = {
@@ -1054,12 +1129,16 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     }
   };
 
-  // 1. Rehydrate last_player_session ONCE on boot (ALWAYS paused, never under Safe Mode)
+  // 1. Hydrate offline library + rehydrate last_player_session ONCE on boot (ALWAYS paused, never under Safe Mode)
   useEffect(() => {
     if (!safeModeEnabled) {
-      void rehydrateLastSession(false);
+      void hydrateOfflineLibrary()
+        .catch(() => undefined)
+        .finally(() => {
+          void rehydrateLastSession(false);
+        });
     }
-  }, [safeModeEnabled, rehydrateLastSession]);
+  }, [safeModeEnabled, hydrateOfflineLibrary, rehydrateLastSession]);
 
   // 1b. Flush deferred listening events and auto-recover stalled remote playback on visibility/online
   useEffect(() => {
@@ -1087,6 +1166,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         isOfflineOrLocked:
           localOnlyRef.current ||
           useMusicPreferencesStore.getState().offlineModeManual ||
+          isBrowserNetworkOffline() ||
           locked,
         isRemoteControlling: ps.connectMode === 'remote_controlling',
         status: ps.status,
@@ -1169,17 +1249,45 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       }
     };
     const handleOnline = () => {
+      const ps = useMusicPlayerStore.getState();
+      const activeEl = getActiveEl();
+      if (ps.currentEntry && ps.errorCode === 'offline_unavailable' && !activeEl?.getAttribute('src')) {
+        setOnlineRecoveryNonce((n) => n + 1);
+        return;
+      }
       triggerResumeRecovery('online');
+    };
+    const handleOffline = () => {
+      musicPrefetchCoordinator.cancel();
+      const ps = useMusicPlayerStore.getState();
+      if (ps.playbackSource === 'offline_blob' || activeCacheUrlRef.current) return;
+      clearWaitTimers(false);
+      reconnectControllerRef.current?.cancel(true);
+      if (ps.currentEntry && (ps.status === 'resolving' || ps.status === 'buffering' || ps.status === 'error')) {
+        setStatus('paused', 'offline_unavailable');
+      }
+    };
+    const handleReloadOffline = () => {
+      const ps = useMusicPlayerStore.getState();
+      if (!ps.currentEntry || safeModeEnabledRef.current) return;
+      clearWaitTimers(false);
+      reconnectControllerRef.current?.cancel(true);
+      localBlobRecoveryGenRef.current = -1;
+      setOnlineRecoveryNonce((n) => n + 1);
     };
     const handlePageHide = () => {
       flushPendingListeningEvents();
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('imagex:music-reload-offline', handleReloadOffline);
     window.addEventListener('pagehide', handlePageHide);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('imagex:music-reload-offline', handleReloadOffline);
       window.removeEventListener('pagehide', handlePageHide);
     };
   }, []);
@@ -1191,6 +1299,12 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     if (!ps.currentEntry || safeModeEnabled || ps.connectMode === 'remote_controlling') return;
     if (ps.playbackSource === 'offline_blob' || activeCacheUrlRef.current) {
       const el = getActiveEl();
+      if (ps.playbackSource === 'offline_blob' && el?.error) {
+        clearWaitTimers(false);
+        localBlobRecoveryGenRef.current = -1;
+        setOnlineRecoveryNonce((n) => n + 1);
+        return;
+      }
       if (el) startDeckPlayback(el, ps.generation);
       return;
     }
@@ -1435,7 +1549,15 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         }
         if (errName !== 'NotAllowedError') {
           // Media errors are handled by onError, including one lease refresh.
-          if (!el.error && el.paused) setStatus('error', 'stream_playback_error');
+          if (!el.error && el.paused) {
+            const offlineErr =
+              latest.playbackSource === 'offline_blob'
+                ? 'offline_blob_error'
+                : (typeof navigator !== 'undefined' && navigator.onLine === false)
+                  ? 'stream_network_offline'
+                  : 'stream_playback_error';
+            setStatus('error', offlineErr);
+          }
           return;
         }
         setStatus('paused', null);
@@ -1463,8 +1585,8 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         const library = useMusicStore.getState();
         if (next.generation === prev.generation || localOnlyRef.current ||
             useMusicPreferencesStore.getState().offlineModeManual ||
-            (entry.recording_id && library.offlineIndex[entry.recording_id]) ||
-            (entry.kind === 'episode' && entry.ref && library.podcastEpisodes[entry.ref.id]?.offline_blob_key)) return;
+            (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+            hasMatchingOfflineCopy(entry, library)) return;
         if (entry.catalogOccurrence && !matchesOccurrence(entry)) return;
         const cacheKey = getPlaybackCacheKey(entry);
         const cacheHit = cacheKey ? musicPlaybackCache.acquireUrl(cacheKey) : null;
@@ -1550,7 +1672,8 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           getDeckEl(activeId)?.getAttribute('src') ??
           (activeId === 'A' ? deckASrc : deckBSrc);
         bindDeckMedia(activeId, activeUrl, generation);
-        const offEntry = currentEntry.recording_id
+        const offEntry = currentEntry.recording_id &&
+          offlineAudioMatchesQueueSource(currentEntry, useMusicStore.getState().offlineIndex[currentEntry.recording_id])
           ? useMusicStore.getState().offlineIndex[currentEntry.recording_id]
           : undefined;
         setPlaybackMeta({
@@ -1598,7 +1721,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         if (!cancelled && useMusicPlayerStore.getState().generation === generation) {
           clearDeckMedia(activeDeckRef.current);
           setDeckSrc(activeDeckRef.current, null);
-          setStatus('error', 'stream_playback_error');
+          setStatus('error', isBrowserNetworkOffline() ? 'stream_network_offline' : 'stream_playback_error');
         }
         if (prevObjUrl) URL.revokeObjectURL(prevObjUrl);
         if (prevCacheUrl) musicPlaybackCache.releaseUrl(prevCacheUrl);
@@ -1646,7 +1769,12 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       if (prevObjUrl) URL.revokeObjectURL(prevObjUrl);
       if (prevCacheUrl) musicPlaybackCache.releaseUrl(prevCacheUrl);
       const curState = useMusicPlayerStore.getState();
-      if (curState.errorCode === 'offline_unavailable') {
+      if (
+        curState.errorCode === 'offline_unavailable' ||
+        curState.errorCode === 'offline_blob_error' ||
+        curState.errorCode === 'stream_playback_error' ||
+        curState.errorCode === 'stream_network_offline'
+      ) {
         setStatus(curState.status, null);
       }
 
@@ -1847,23 +1975,31 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     const ps = useMusicPlayerStore.getState();
     if (!localOnly && !offlineModeManual) {
       const activeId = activeDeckRef.current;
-      const activeSrc = activeId === 'A' ? deckASrc : deckBSrc;
+      const activeSrc = activeId === 'A' ? deckASrcRef.current : deckBSrcRef.current;
       if (ps.currentEntry && ps.errorCode === 'offline_unavailable' && !activeSrc) {
         setOnlineRecoveryNonce((n) => n + 1);
       }
       return;
     }
+    clearWaitTimers(false);
+    reconnectControllerRef.current?.cancel(true);
     if (!ps.currentEntry || ps.playbackSource !== 'remote_stream') return;
+    if (activeCacheUrlRef.current) return;
 
     cancelCrossfade();
     clearStandby();
     const activeId = activeDeckRef.current;
     clearDeckMedia(activeId);
+    releaseActiveCacheUrl();
     const activeEl = getDeckEl(activeId);
     if (activeEl) {
       activeEl.pause();
     }
     setDeckSrc(activeId, null);
+    if (hasMatchingOfflineCopy(ps.currentEntry, useMusicStore.getState())) {
+      setOnlineRecoveryNonce((n) => n + 1);
+      return;
+    }
     offlineSkipCountRef.current += 1;
     const maxSkips = Math.min(12, ps.userQueue.length + ps.contextQueue.length + 1);
     const next = offlineSkipCountRef.current <= maxSkips ? nextTrack(false) : null;
@@ -2145,6 +2281,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         activeCacheUrlRef.current ||
         localOnlyRef.current ||
         useMusicPreferencesStore.getState().offlineModeManual ||
+        (typeof navigator !== 'undefined' && navigator.onLine === false) ||
         selectIsMusicLockedForAudio(useContentSafetyStore.getState(), localOnlyRef.current) ||
         latest.connectMode === 'remote_controlling'
       ) {
@@ -2189,8 +2326,10 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       ps.connectMode === 'remote_controlling' ||
       ps.progressiveContext?.waiting ||
       ps.playbackSource === 'offline_blob' ||
+      activeCacheUrlRef.current ||
       localOnlyRef.current ||
       useMusicPreferencesStore.getState().offlineModeManual ||
+      isBrowserNetworkOffline() ||
       selectIsMusicLockedForAudio(useContentSafetyStore.getState(), localOnlyRef.current)
     ) {
       return true;
@@ -2206,20 +2345,40 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     const savedTime =
       effectiveDur > 2 ? Math.min(rawSavedTime, Math.max(0, effectiveDur - 1.5)) : rawSavedTime;
 
+    const abortCtrl = new AbortController();
+    const abortTimeout = window.setTimeout(() => abortCtrl.abort(), 10_000);
     let freshPath: string | null = null;
-    if (entry.catalogOccurrence) {
-      if (!matchesOccurrence(entry)) return false;
-      freshPath = await verifiedStreamUrl(entry.catalogOccurrence, true).catch(() => null);
-    } else if (entry.ref && entry.ref.provider !== 'device') {
-      const refreshed = await silentRefreshRemoteStream(
-        entry,
-        snapGen,
-        () => useMusicPlayerStore.getState().generation,
-        0,
-      );
-      freshPath = refreshed?.stream_path ?? readyRemoteSource(entry);
-    } else {
-      freshPath = readyRemoteSource(entry);
+    try {
+      if (entry.catalogOccurrence) {
+        if (!matchesOccurrence(entry)) return false;
+        freshPath = await verifiedStreamUrl(entry.catalogOccurrence, true, abortCtrl.signal).catch(() => null);
+      } else if (entry.ref && entry.ref.provider !== 'device') {
+        const refreshed = await silentRefreshRemoteStream(
+          entry,
+          snapGen,
+          () => useMusicPlayerStore.getState().generation,
+          0,
+        );
+        if (refreshed?.stream_path) {
+          freshPath = refreshed.stream_path;
+        } else {
+          const fallbackCandidate = readyRemoteSource(entry);
+          if (fallbackCandidate) {
+            const probedErr = await probeStreamOfflineStatus(fallbackCandidate, abortCtrl.signal);
+            if (probedErr === 'stream_network_offline' || probedErr === 'stream_rate_limited') {
+              clearWaitTimers(false);
+              reconnectControllerRef.current?.cancel(true);
+              setStatus('error', probedErr);
+              return true;
+            }
+            freshPath = fallbackCandidate;
+          }
+        }
+      } else {
+        freshPath = readyRemoteSource(entry);
+      }
+    } finally {
+      window.clearTimeout(abortTimeout);
     }
 
     if (!freshPath) return false;
@@ -2233,8 +2392,10 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       latest.connectMode === 'remote_controlling' ||
       latest.progressiveContext?.waiting ||
       latest.playbackSource === 'offline_blob' ||
+      activeCacheUrlRef.current ||
       localOnlyRef.current ||
       useMusicPreferencesStore.getState().offlineModeManual ||
+      isBrowserNetworkOffline() ||
       selectIsMusicLockedForAudio(useContentSafetyStore.getState(), localOnlyRef.current)
     ) {
       return true;
@@ -2341,6 +2502,16 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     const promotedEl = getDeckEl(newDeckId);
     publishPlaybackBuffered(promotedEl ? readBufferedEndSec(promotedEl) : 0);
 
+    const promotedSource = standby?.playbackSource ?? (standby?.isObjectUrl ? 'offline_blob' : 'remote_stream');
+    const promotedOffEntry = nextEntry.recording_id &&
+      offlineAudioMatchesQueueSource(nextEntry, useMusicStore.getState().offlineIndex[nextEntry.recording_id])
+      ? useMusicStore.getState().offlineIndex[nextEntry.recording_id]
+      : undefined;
+    setPlaybackMeta({
+      playbackSource: promotedSource,
+      activeTelemetry: promotedSource === 'offline_blob' ? (promotedOffEntry?.telemetry ?? null) : null,
+    });
+
     const graph = graphRef.current;
     if (graph?.isInitialized()) {
       graph.setDeckGains(newDeckId === 'A' ? 1 : 0, newDeckId === 'B' ? 1 : 0, 0);
@@ -2431,6 +2602,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     const isOfflineContext =
       localOnlyRef.current ||
       useMusicPreferencesStore.getState().offlineModeManual ||
+      isBrowserNetworkOffline() ||
       activeSource === 'offline_blob';
 
     // Local offline_blob recovery: at most 1 attempt per generation to recreate blob: URL from IDB
@@ -2459,6 +2631,8 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
             activeObjectUrlRef.current = newUrl;
             pendingRecoverySeekRef.current =
               savedTime > 1 ? { generation: snapGen, timeSec: savedTime } : null;
+            isReconnectingReloadRef.current = true;
+            playInFlightGenRef.current = snapGen;
             deckMediaRef.current[deckId] = { gen: -1, src: null };
             setDeckSrc(deckId, newUrl);
             bindDeckMedia(deckId, newUrl, snapGen);
@@ -2471,9 +2645,9 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
               !safeModeEnabledRef.current &&
               useMusicPlayerStore.getState().connectMode !== 'remote_controlling'
             ) {
-              playInFlightGenRef.current = snapGen;
               latestEl.play()
                 .then(() => {
+                  isReconnectingReloadRef.current = false;
                   if (playInFlightGenRef.current === snapGen) {
                     playInFlightGenRef.current = null;
                   }
@@ -2487,6 +2661,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
                   }
                 })
                 .catch((err) => {
+                  isReconnectingReloadRef.current = false;
                   if (playInFlightGenRef.current === snapGen) {
                     playInFlightGenRef.current = null;
                   }
@@ -2494,7 +2669,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
                     err && typeof err === 'object' ? (err as { name?: string }).name : undefined;
                   if (errName === 'AbortError') return;
                   if (useMusicPlayerStore.getState().generation === snapGen) {
-                    setStatus('paused', null);
+                    setStatus('error', 'offline_blob_error');
                   }
                 });
             }
@@ -2503,7 +2678,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         }
       }
       if (useMusicPlayerStore.getState().generation === snapGen) {
-        setStatus('error', 'stream_playback_error');
+        setStatus('error', 'offline_blob_error');
       }
       return;
     }
@@ -2519,6 +2694,17 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         setStatus('error', 'stream_playback_error');
         return;
       }
+      const probedSrc = el.getAttribute('src') || '';
+      if (probedSrc.startsWith('/api/music/')) {
+        const probedErr = await probeStreamOfflineStatus(probedSrc);
+        if (useMusicPlayerStore.getState().generation !== snapGen) return;
+        if (probedErr === 'stream_network_offline' || probedErr === 'stream_rate_limited') {
+          clearWaitTimers(false);
+          reconnectControllerRef.current?.cancel(true);
+          setStatus('error', probedErr);
+          return;
+        }
+      }
       if (!ps.stalledSince) {
         setStalledSince(Date.now());
       }
@@ -2529,7 +2715,10 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       }
     }
     if (useMusicPlayerStore.getState().generation === snapGen) {
-      setStatus('error', 'stream_playback_error');
+      setStatus(
+        'error',
+        isOfflineContext ? 'stream_network_offline' : 'stream_playback_error',
+      );
     }
   };
 
@@ -2600,7 +2789,11 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       nextEntry &&
       recordingMatchesQueueSource(nextEntry, nextEntry.recording_id ? useMusicStore.getState().recordings[nextEntry.recording_id] : undefined) &&
       offlineAudioMatchesQueueSource(nextEntry, nextEntry.recording_id ? useMusicStore.getState().offlineIndex[nextEntry.recording_id] : undefined) &&
-      preloadedNextOfflineRef.current?.entryId === nextEntry.entry_id
+      preloadedNextOfflineRef.current?.entryId === nextEntry.entry_id &&
+      preloadedNextOfflineRef.current?.offlineRev ===
+        (nextEntry.recording_id
+          ? (useMusicStore.getState().offlineAudioRevisionByRecording[nextEntry.recording_id] ?? 0)
+          : 0)
     ) {
       const preloaded = preloadedNextOfflineRef.current;
       preloadedNextOfflineRef.current = null;
@@ -2706,8 +2899,6 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     if (
       upcomingForCacheHandoff &&
       upcomingCacheKeyForHandoff &&
-      !localOnlyRef.current &&
-      !offlineModeManual &&
       !safeModeEnabled &&
       musicPlaybackCache.has(upcomingCacheKeyForHandoff)
     ) {
@@ -3205,11 +3396,11 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
 
         // T-15s Pre-Resolution of Next Track (§4.2) — skipped in offline localOnly mode
         if (
-          !localOnlyRef.current && !offlineModeManual && !safeModeEnabled &&
+          !localOnlyRef.current && !offlineModeManual && !isBrowserNetworkOffline() && !safeModeEnabled &&
           repeat !== 'one' && sleepTimerMode !== 'end_of_item' && connectMode !== 'remote_controlling' &&
           nextEntry &&
           (!nextEntry.catalogOccurrence || matchesOccurrence(nextEntry)) &&
-          !(nextEntry.recording_id && offlineIndex[nextEntry.recording_id]) &&
+          !hasMatchingOfflineCopy(nextEntry, useMusicStore.getState()) &&
           remainingSec <= PRE_RESOLVE_LEAD_SECONDS &&
           preResolvedNextIdRef.current !== nextEntry.entry_id
         ) {

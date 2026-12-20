@@ -96,6 +96,11 @@ import {
 import { recordMusicListeningEvent } from '../services/musicListeningEvents';
 import { musicLibrarySync, type SyncEntityRecord } from '../services/musicLibrarySync';
 import { mergeReleaseEdition, recoverReleaseTracksFromOffline } from '../services/musicReleaseMerge';
+import {
+  hasMatchingOfflineCopy,
+  normalizeMusicProvider,
+  shouldUseDeviceRefForOfflineSong,
+} from '../services/musicPlaybackIdentity';
 import { useMusicPreferencesStore } from './useMusicPreferencesStore';
 import { useMusicPlayerStore, withFreshEntryId } from './useMusicPlayerStore';
 import type {
@@ -381,7 +386,7 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
         listReleases(),
         listLikedTracks(),
         listUserPlaylists(),
-        listOfflineIndex(),
+        listOfflineIndex().catch(() => [] as OfflineIndexRecord[]),
         requestPersistentStorageAndEstimate(),
         listListeningHistory().catch(() => [] as ListeningHistoryRecord[]),
         listSavedAlbums().catch(() => [] as SavedAlbumRecord[]),
@@ -975,11 +980,17 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
       const knownReleaseId = rel?.release_id ?? explicitReleaseId;
       const albumRef = knownReleaseId ? editionRefFromReleaseId(knownReleaseId) : off ? editionRefFromOfflineCover(off) : null;
       const resolvedArt = pickArtworkFromCandidates(!releaseId && rec?.cover_url ? [rec.cover_url] : []);
+      const sourceProvider = normalizeMusicProvider(rec?.source_ref?.provider);
+      const ytId =
+        sourceProvider === 'youtube_music' && rec?.source_ref?.external_id
+          ? rec.source_ref.external_id
+          : null;
+      const useDeviceRef = !ytId || shouldUseDeviceRefForOfflineSong(rec, off, false);
       return withFreshEntryId({
         kind: 'song',
-        ref: rec?.source_ref?.provider === 'youtube' && rec.source_ref.external_id
-          ? { provider: 'youtube_music', kind: 'song', id: rec.source_ref.external_id }
-          : { provider: 'device', kind: 'song', id },
+        ref: useDeviceRef
+          ? { provider: 'device', kind: 'song', id }
+          : { provider: 'youtube_music', kind: 'song', id: ytId },
         recording_id: id,
         release_id: releaseId,
         album_ref: albumRef,
@@ -997,8 +1008,13 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     };
 
     const entries = ids.map(toEntry);
-    const isOffline = Boolean(s.offlineIndex[recordingId]);
-    const effectiveTelemetry = isOffline ? s.offlineIndex[recordingId].telemetry : telemetry;
+    const activeEntry = entries[startIdx] ?? entries[0];
+    const isOffline = hasMatchingOfflineCopy(activeEntry, {
+      recordings: s.recordings,
+      offlineIndex: s.offlineIndex,
+      podcastEpisodes: s.podcastEpisodes,
+    });
+    const effectiveTelemetry = isOffline ? (s.offlineIndex[recordingId]?.telemetry ?? null) : telemetry;
 
     useMusicPlayerStore.getState().playEntries(entries, startIdx);
     useMusicPlayerStore.getState().setPlaybackMeta({

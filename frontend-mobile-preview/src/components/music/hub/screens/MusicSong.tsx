@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { translations } from '../../../../i18n/translations';
 import { findLocalRecordingIdForSong, getOfflineSongIds } from '../../../../services/musicActions';
+import { shouldUseDeviceRefForOfflineSong } from '../../../../services/musicPlaybackIdentity';
 import { getCoverUrl } from '../../../../services/musicApi';
 import {
   getCatalogArtist,
@@ -222,8 +223,11 @@ export const MusicSong: React.FC<MusicSongProps> = ({
   const deviceSong = useMemo<Song | undefined>(() => {
     if (!localRecording) return undefined;
     const playable = Boolean(downloaded || localRecording.track_id || localRecording.source_ref?.external_id);
+    const useDeviceRef = shouldUseDeviceRefForOfflineSong(localRecording, downloaded, false);
     return {
-      ref: { provider, kind: 'song', id },
+      ref: useDeviceRef
+        ? { provider: 'device', kind: 'song', id: localRecordingId }
+        : { provider, kind: 'song', id },
       title: localRecording.title,
       art: localRecording.cover_url
         ? { path: localRecording.cover_url, role: 'cover', width: 544, height: 544 }
@@ -239,7 +243,7 @@ export const MusicSong: React.FC<MusicSongProps> = ({
       can_save_offline: playable && !downloaded,
       can_export: Boolean(localRecording.track_id),
     };
-  }, [downloaded, id, localRecording, provider]);
+  }, [downloaded, id, localRecording, localRecordingId, provider]);
 
   const song = safeModeLocked ? undefined : mergeSongs(initialSong, catalogSong, deviceSong);
 
@@ -582,10 +586,15 @@ export const MusicSong: React.FC<MusicSongProps> = ({
     );
   }
 
+  const isDownloaded = Boolean(
+    (resolvedRecordingId && offlineIndex[resolvedRecordingId]) ||
+      offlineIndex[localRecordingId] ||
+      offlineIds.has(song.ref.id),
+  );
   const isPlaying = isCurrent && status === 'playing';
   const canPlay =
     song.available &&
-    (offlineOnly ? Boolean(resolvedRecordingId && offlineIndex[resolvedRecordingId]) : song.can_stream);
+    (offlineOnly ? isDownloaded : song.can_stream);
   const handlePlay = () => {
     if (isCurrent && (status === 'playing' || status === 'paused')) setPlaying(!isPlaying);
     else if (effectiveRecommended.length > 0) {
@@ -607,11 +616,6 @@ export const MusicSong: React.FC<MusicSongProps> = ({
     likedIds.has(song.ref.id) ||
       (resolvedRecordingId && likedTracks[resolvedRecordingId]) ||
       likedTracks[localRecordingId],
-  );
-  const isDownloaded = Boolean(
-    (resolvedRecordingId && offlineIndex[resolvedRecordingId]) ||
-      offlineIndex[localRecordingId] ||
-      offlineIds.has(song.ref.id),
   );
   const offlineJobState = offlineJobs[trackRecKey]?.state;
   const isDownloading =
@@ -768,7 +772,7 @@ export const MusicSong: React.FC<MusicSongProps> = ({
               {albumYear && <span>· {albumYear}</span>}
               {duration && <span className="font-mono tabular-nums">{albumTitle || albumYear ? `· ${duration}` : duration}</span>}
               {isDownloaded && (
-                <span className="inline-flex items-center gap-1 text-[var(--music-accent-strong,#38bdf8)] font-medium">
+                <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
                   · <WifiOff size={12} aria-hidden="true" /> {sd.savedOffline}
                 </span>
               )}

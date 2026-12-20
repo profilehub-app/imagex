@@ -38,6 +38,15 @@ new Function('exports', 'require', coverArtCompiled)(coverArtModule.exports, (id
   throw new Error(`Unexpected dependency ${id}`);
 });
 
+const identitySrc = fs.readFileSync(path.join(root, 'frontend-mobile-preview/src/services/musicPlaybackIdentity.ts'), 'utf8');
+const identityCompiled = ts.transpileModule(identitySrc, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText;
+const identityModule = { exports: {} };
+new Function('exports', 'require', identityCompiled)(identityModule.exports, () => {
+  throw new Error('Unexpected dependency in musicPlaybackIdentity');
+});
+
 const homeSrc = fs.readFileSync(path.join(root, 'frontend-mobile-preview/src/services/musicHome.ts'), 'utf8');
 const homeCompiled = ts.transpileModule(homeSrc, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
@@ -47,6 +56,7 @@ new Function('exports', 'require', homeCompiled)(homeModule.exports, (id) => {
   if (id === '../types/musicCatalog') return { refKey: (ref) => `${ref.provider}:${ref.kind}:${ref.id}` };
   if (id === './musicApi') return { getCoverUrl: (coverId) => `/api/music/metadata/covers/${coverId}` };
   if (id === './musicCoverArt') return coverArtModule.exports;
+  if (id === './musicPlaybackIdentity') return identityModule.exports;
   throw new Error(`Unexpected dependency ${id}`);
 });
 const { localSongFromRecording, selectMusicRediscovery } = homeModule.exports;

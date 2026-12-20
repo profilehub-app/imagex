@@ -20,6 +20,7 @@ import {
   Plus,
   Search,
   Settings,
+  WifiOff,
 } from 'lucide-react';
 import type { MusicRouteState } from '../../../types/musicHub';
 import { useAppStore } from '../../../store/useAppStore';
@@ -92,6 +93,8 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
   const listeningHistory = useMusicStore((s) => s.listeningHistory);
   const podcastSubsCount = useMusicStore((s) => Object.keys(s.podcastSubscriptions).length);
   const podcastEpisodesCount = useMusicStore((s) => Object.keys(s.podcastEpisodes).length);
+  const podcastShows = useMusicStore((s) => s.podcastShows);
+  const podcastSubscriptions = useMusicStore((s) => s.podcastSubscriptions);
 
   const [filter, setFilter] = useState<RailFilter>('all');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -116,7 +119,7 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
     const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(syncChipsOverflow);
     ro?.observe(el);
     return () => ro?.disconnect();
-  }, [isCompact, syncChipsOverflow]);
+  }, [isCompact, syncChipsOverflow, language]);
 
   useEffect(() => {
     const onFocusRail = () => {
@@ -136,9 +139,20 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
   const q = searchTerm.trim().toLowerCase();
 
   const filteredPlaylists = useMemo(() => {
-    if (filter !== 'all' && filter !== 'playlists') return [];
-    return q ? playlists.filter((p) => p.name.toLowerCase().includes(q)) : playlists;
-  }, [playlists, filter, q]);
+    if (filter !== 'all' && filter !== 'playlists' && filter !== 'offline') return [];
+    const base =
+      filter === 'offline'
+        ? playlists.filter((p) => p.entries.some((e) => Boolean(offlineIndex[e.recording_id])))
+        : playlists;
+    return q ? base.filter((p) => p.name.toLowerCase().includes(q)) : base;
+  }, [playlists, filter, offlineIndex, q]);
+
+  const filteredPodcastShows = useMemo(() => {
+    if (filter !== 'podcasts') return [];
+    const subscribed = Object.values(podcastShows).filter((s) => Boolean(podcastSubscriptions[s.podcast_id]));
+    const base = subscribed.length > 0 ? subscribed : Object.values(podcastShows);
+    return q ? base.filter((s) => s.title.toLowerCase().includes(q)) : base;
+  }, [podcastShows, podcastSubscriptions, filter, q]);
 
   const filteredReleases = useMemo(() => {
     if (filter !== 'all' && filter !== 'albums') return [];
@@ -198,8 +212,8 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
               <button
                 type="button"
                 onClick={() => chipsScrollRef.current?.scrollBy({ left: -120, behavior: 'smooth' })}
-                aria-label="Scroll filters left"
-                className="w-7 h-7 rounded-full shrink-0 bg-[var(--tl-surface-elevated,#151e30)] border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] flex items-center justify-center transition-colors cursor-pointer"
+                aria-label={t.rail.scrollFiltersLeft}
+                className="music-tier1 w-[34px] h-[34px] rounded-full shrink-0 bg-[var(--tl-surface-elevated,#151e30)] border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center justify-center leading-tight cursor-pointer"
               >
                 <ChevronLeft size={14} />
               </button>
@@ -257,8 +271,8 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
               <button
                 type="button"
                 onClick={() => chipsScrollRef.current?.scrollBy({ left: 120, behavior: 'smooth' })}
-                aria-label="Scroll filters right"
-                className="w-7 h-7 rounded-full shrink-0 bg-[var(--tl-surface-elevated,#151e30)] border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] flex items-center justify-center transition-colors cursor-pointer"
+                aria-label={t.rail.scrollFiltersRight}
+                className="music-tier1 w-[34px] h-[34px] rounded-full shrink-0 bg-[var(--tl-surface-elevated,#151e30)] border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] inline-flex items-center justify-center leading-tight cursor-pointer"
               >
                 <ChevronRight size={14} />
               </button>
@@ -375,7 +389,7 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
             }`}
           >
             <div className="w-12 h-12 rounded-lg shrink-0 bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-300">
-              <Disc3 size={20} />
+              <WifiOff size={20} aria-hidden="true" />
             </div>
             {!isCompact && (
               <div className="min-w-0 flex-1">
@@ -448,6 +462,38 @@ export const MusicLibraryRail: React.FC<MusicLibraryRailProps> = ({
         ))}
 
         {/* User Playlists */}
+        {filteredPodcastShows.map((show) => (
+          <button
+            key={show.podcast_id}
+            type="button"
+            onClick={() => onNavigate({ screen: 'podcast', provider: show.provider, id: show.podcast_id })}
+            title={show.title}
+            className={`flex items-center rounded-xl transition-colors text-left ${
+              isCompact ? 'w-14 h-14 p-0 justify-center shrink-0' : 'w-full gap-3 p-2'
+            } ${
+              route.screen === 'podcast' && route.id === show.podcast_id
+                ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.16))]'
+                : 'hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]'
+            }`}
+          >
+            <div className="w-12 h-12 rounded-lg shrink-0 bg-[var(--tl-surface-elevated,#1e293b)] flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)]">
+              <Mic2 size={19} aria-hidden="true" />
+            </div>
+            {!isCompact && (
+              <div className="min-w-0 flex-1">
+                <p className="text-[15px] font-semibold leading-snug text-[var(--tl-text-primary,#f1f5f9)] truncate">
+                  {show.title}
+                </p>
+                {show.publisher && (
+                  <p className="text-[13px] leading-snug text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                    {show.publisher}
+                  </p>
+                )}
+              </div>
+            )}
+          </button>
+        ))}
+
         {filteredPlaylists.map((pl) => {
           const plCoverDisplay = resolvePlaylistCoverDisplay(pl, {
             recordings,

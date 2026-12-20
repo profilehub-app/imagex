@@ -254,6 +254,12 @@ def _install_windows_proactor_disconnect_guard(loop: Optional[asyncio.AbstractEv
 @app.on_event("startup")
 async def on_app_startup():
     t_start = time.monotonic()
+    try:
+        from src.core.runtime_paths import get_app_base_dir
+        from src.core.session_log import install_session_log_handler
+        install_session_log_handler(get_app_base_dir() / "data")
+    except Exception:
+        pass
     _install_windows_proactor_disconnect_guard(asyncio.get_running_loop())
     browser_runtime.prepare()
     # Load existing albums, jobs and start thumbnail healing at server startup
@@ -319,6 +325,11 @@ async def on_app_shutdown():
     try:
         if _notifications_scheduler is not None:
             await _notifications_scheduler.stop()
+    except Exception:
+        pass
+    try:
+        from src.core.session_log import shutdown_session_log_handler
+        shutdown_session_log_handler()
     except Exception:
         pass
 
@@ -16922,7 +16933,13 @@ class DynamicUIStaticFiles(StaticFiles):
         if preferred != self.directory:
             self.directory = preferred
             self.all_directories = self.get_directories(preferred, self.packages)
-        return await super().get_response(path, scope)
+        response = await super().get_response(path, scope)
+        norm = (path or "").strip("/").lower()
+        if norm in ("", "index.html", "sw.js", "manifest.json", "manifest.webmanifest"):
+            response.headers["Cache-Control"] = "no-cache"
+        elif norm.startswith("assets/"):
+            response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+        return response
 
 
 ui_dir = _resolve_ui_directory()

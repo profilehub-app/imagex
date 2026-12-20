@@ -72,8 +72,8 @@ def _is_marked_non_remuxable(url: str) -> bool:
     return True
 
 
-def _mark_non_remuxable(url: str) -> None:
-    _NON_REMUXABLE_URLS[url] = time.monotonic() + 1800.0
+def _mark_non_remuxable(url: str, ttl_seconds: float = 1800.0) -> None:
+    _NON_REMUXABLE_URLS[url] = time.monotonic() + ttl_seconds
     _NON_REMUXABLE_URLS.move_to_end(url)
     while len(_NON_REMUXABLE_URLS) > 64:
         _NON_REMUXABLE_URLS.popitem(last=False)
@@ -164,24 +164,28 @@ def _serve_memory_m4a(
     return 206, base_headers, _range_iter()
 
 
+_REMUX_WALL_CLOCK_TIMEOUT_S = 15.0
+_REMUX_ERROR_COOLDOWN_S = 45.0
+
+
 async def _ensure_remuxed_m4a(
     client_factory: Callable[[], httpx.AsyncClient] | None,
     url: str,
     base_headers: dict[str, str],
     total_size: int,
-) -> bytes | None:
+) -> tuple[bytes | None, bytes | None]:
     import asyncio
     global _REMUX_LOCKS
     if _REMUX_LOCKS is None:
         _REMUX_LOCKS = weakref.WeakValueDictionary()
 
     if total_size < _MIN_REMUX_TOTAL_BYTES or total_size > MAX_REMUX_BYTES:
-        return None
+        return None, None
     cached = _REMUXED_M4A_CACHE.get(url)
     if cached is not None:
-        return cached
+        return cached, None
     if _is_marked_non_remuxable(url):
-        return None
+        return None, None
 
     lock = _REMUX_LOCKS.get(url)
     if lock is None:
@@ -191,56 +195,74 @@ async def _ensure_remuxed_m4a(
     async with lock:
         cached = _REMUXED_M4A_CACHE.get(url)
         if cached is not None:
-            return cached
+            return cached, None
         if _is_marked_non_remuxable(url):
-            return None
+            return None, None
 
         owns_client = client_factory is not None
         client = client_factory() if client_factory else _get_pooled_stream_client()
+        deadline = time.monotonic() + _REMUX_WALL_CLOCK_TIMEOUT_S
+        prefix = b""
         try:
-            prefix = b""
             verdict: bool | None = None
             for end_byte in (_INITIAL_MP4_PRIME_BYTES - 1, _MAX_MP4_HEADER_PROBE_BYTES - 1):
+                if time.monotonic() >= deadline:
+                    _mark_non_remuxable(url, _REMUX_ERROR_COOLDOWN_S)
+                    return None, (prefix or None)
                 bounded_end = min(end_byte, total_size - 1)
                 prefix = await _read_bounded_prefix(client, url, base_headers, bounded_end)
                 if not prefix:
-                    return None
+                    _mark_non_remuxable(url, _REMUX_ERROR_COOLDOWN_S)
+                    return None, None
                 verdict = has_fragmented_dash_moov(prefix)
                 if verdict is not None or bounded_end >= total_size - 1:
                     break
             if verdict is not True:
                 _mark_non_remuxable(url)
-                return None
+                return None, (prefix or None)
 
             raw = bytearray(prefix)
             if len(raw) < total_size:
-                rem_resp = await _send_with_validated_redirects(
-                    client,
-                    "GET",
-                    url,
-                    {**base_headers, "Range": f"bytes={len(raw)}-{total_size - 1}"},
+                remaining_s = deadline - time.monotonic()
+                if remaining_s <= 0:
+                    _mark_non_remuxable(url, _REMUX_ERROR_COOLDOWN_S)
+                    return None, (prefix or None)
+                rem_resp = await asyncio.wait_for(
+                    _send_with_validated_redirects(
+                        client,
+                        "GET",
+                        url,
+                        {**base_headers, "Range": f"bytes={len(raw)}-{total_size - 1}"},
+                    ),
+                    timeout=remaining_s,
                 )
                 try:
                     if rem_resp.status_code != 206:
-                        return None
+                        _mark_non_remuxable(url, _REMUX_ERROR_COOLDOWN_S)
+                        return None, (prefix or None)
                     async for chunk in rem_resp.aiter_bytes():
+                        if time.monotonic() >= deadline:
+                            _mark_non_remuxable(url, _REMUX_ERROR_COOLDOWN_S)
+                            return None, (prefix or None)
                         if chunk:
                             raw.extend(chunk)
                             if len(raw) > MAX_REMUX_BYTES:
                                 _mark_non_remuxable(url)
-                                return None
+                                return None, (prefix or None)
                 finally:
                     await rem_resp.aclose()
             if len(raw) != total_size:
-                return None
+                _mark_non_remuxable(url, _REMUX_ERROR_COOLDOWN_S)
+                return None, (prefix or None)
             remuxed = await asyncio.to_thread(remux_dash_mp4_to_progressive_m4a, bytes(raw))
             if remuxed is None:
                 _mark_non_remuxable(url)
-                return None
+                return None, (prefix or None)
             _REMUXED_M4A_CACHE.put(url, remuxed)
-            return remuxed
-        except (StreamUnavailableError, httpx.HTTPError):
-            return None
+            return remuxed, None
+        except (StreamUnavailableError, httpx.HTTPError, asyncio.TimeoutError):
+            _mark_non_remuxable(url, _REMUX_ERROR_COOLDOWN_S)
+            return None, (prefix or None)
         finally:
             if owns_client:
                 await client.aclose()
@@ -421,6 +443,15 @@ _RATE_LIMIT_ERROR_RE = re.compile(
 )
 
 
+_NETWORK_OFFLINE_ERROR_RE = re.compile(
+    r"gaierror|getaddrinfo|temporary failure in name resolution|name or service not known|"
+    r"failed to resolve|network is unreachable|no route to host|connection refused|"
+    r"connect timeout|timed out|urlopen error|winerror 10051|winerror 10060|"
+    r"winerror 10061|winerror 11001|errno 101|errno 110|errno 111|errno 11001",
+    re.IGNORECASE,
+)
+
+
 def _classify_ytdlp_error(exc: Exception, default_code: str) -> str:
     msg = str(exc)
     low = msg.lower()
@@ -428,6 +459,8 @@ def _classify_ytdlp_error(exc: Exception, default_code: str) -> str:
         return "stream_rate_limited"
     if "sign in to confirm" in low or "login_required" in low or "not a bot" in low:
         return "stream_bot_check"
+    if _NETWORK_OFFLINE_ERROR_RE.search(msg):
+        return "stream_network_offline"
     return default_code
 
 
@@ -467,7 +500,7 @@ def _extract_youtube_info_in_memory(
             if err != error_code:
                 classified_error = err
             last_error = err
-            if err == "stream_rate_limited":
+            if err in ("stream_rate_limited", "stream_network_offline"):
                 break
             continue
 
@@ -995,6 +1028,12 @@ async def open_proxied_audio_stream(
             if owns_client:
                 await client.aclose()
             raise
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            if owns_client:
+                await client.aclose()
+            if _NETWORK_OFFLINE_ERROR_RE.search(str(exc)):
+                raise StreamUnavailableError("stream_network_offline") from None
+            raise StreamUnavailableError("stream_network_offline") from None
         except httpx.HTTPError:
             if owns_client:
                 await client.aclose()
@@ -1075,6 +1114,25 @@ async def open_proxied_audio_stream(
             )
         )
         candidate_total = total_size if total_size is not None else (cl_val if out_status == 200 else None)
+        reused_prefix: bytes | None = None
+        if method == "HEAD":
+            if (
+                _should_remux_dash_m4a()
+                and is_mp4_mime
+                and (cached_m4a := _REMUXED_M4A_CACHE.get(safe_url)) is not None
+            ):
+                await response.aclose()
+                if owns_client:
+                    await client.aclose()
+                mem_status, mem_headers, mem_iter = _serve_memory_m4a(
+                    cached_m4a, "audio/mp4", clean_range, method
+                )
+                return mem_status, mem_headers, mem_iter, resolved
+            await response.aclose()
+            if owns_client:
+                await client.aclose()
+            return out_status, out_headers, None, resolved
+
         if (
             _should_remux_dash_m4a()
             and is_mp4_mime
@@ -1082,7 +1140,7 @@ async def open_proxied_audio_stream(
             and _MIN_REMUX_TOTAL_BYTES <= candidate_total <= MAX_REMUX_BYTES
         ):
             try:
-                remuxed = await _ensure_remuxed_m4a(
+                remuxed, reused_prefix = await _ensure_remuxed_m4a(
                     client_factory, safe_url, base_headers, candidate_total
                 )
             except BaseException:
@@ -1098,12 +1156,6 @@ async def open_proxied_audio_stream(
                     remuxed, "audio/mp4", clean_range, method
                 )
                 return mem_status, mem_headers, mem_iter, resolved
-
-        if method == "HEAD":
-            await response.aclose()
-            if owns_client:
-                await client.aclose()
-            return out_status, out_headers, None, resolved
 
         is_mp4_to_check = _should_patch_dash_moov() and is_mp4_mime and (cl_val is None or cl_val > 8)
         start_byte = _parse_content_range_start(out_headers, out_status) if is_mp4_to_check else 0
@@ -1121,9 +1173,15 @@ async def open_proxied_audio_stream(
                     or (0 < start_byte < _MAX_MP4_HEADER_PROBE_BYTES)
                 )
             ):
-                primed_prefix = await _prime_patched_mp4_prefix(
-                    client_factory, safe_url, base_headers, total_size=total_size
-                )
+                if reused_prefix:
+                    patched_reused = bytearray(reused_prefix)
+                    if _inspect_and_patch_dash_moov(patched_reused) == 1:
+                        primed_prefix = bytes(patched_reused)
+                        _cache_patched_prefix(safe_url, primed_prefix)
+                if primed_prefix is None:
+                    primed_prefix = await _prime_patched_mp4_prefix(
+                        client_factory, safe_url, base_headers, total_size=total_size
+                    )
         except BaseException:
             await response.aclose()
             if owns_client:

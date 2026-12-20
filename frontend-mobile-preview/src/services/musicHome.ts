@@ -19,6 +19,7 @@ import type {
   OfflineIndexRecord,
 } from '../types/musicLab';
 import { getCoverUrl } from './musicApi';
+import { normalizeMusicProvider, shouldUseDeviceRefForOfflineSong } from './musicPlaybackIdentity';
 import {
   editionRefFromReleaseId,
   findUnambiguousCoverRelease,
@@ -182,14 +183,16 @@ export function localSongFromRecording(
     }),
     rel?.cover_art ?? undefined,
   );
+  const sourceProvider = normalizeMusicProvider(rec.source_ref?.provider);
   const ytId =
-    rec.source_ref?.provider === 'youtube' && rec.source_ref.external_id
+    sourceProvider === 'youtube_music' && rec.source_ref?.external_id
       ? rec.source_ref.external_id
       : null;
+  const useDeviceRef = !ytId || shouldUseDeviceRefForOfflineSong(rec, offline, false);
   return {
-    ref: ytId
-      ? { provider: 'youtube_music', kind: 'song', id: ytId }
-      : { provider: 'device', kind: 'song', id: rec.recording_id },
+    ref: useDeviceRef
+      ? { provider: 'device', kind: 'song', id: rec.recording_id }
+      : { provider: 'youtube_music', kind: 'song', id: ytId },
     title: rec.title,
     art: coverArt,
     artists: rec.track_artists.map((name) => ({

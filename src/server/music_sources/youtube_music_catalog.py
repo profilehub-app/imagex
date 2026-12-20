@@ -457,6 +457,8 @@ class YoutubeMusicCatalogProvider:
                         lambda u=current_url: validate_editorial_art_url(u, dns_valid_until=self._art_dns_valid_until)
                     )
                 except ValueError as exc:
+                    if "art_dns_failed" in str(exc):
+                        raise CatalogProviderUnavailableError("catalog_provider_unavailable") from exc
                     raise CatalogUpstreamInvalidError("catalog_upstream_invalid") from exc
                 try:
                     async with client.stream("GET", safe_url, headers={"Accept": "image/*"}) as resp:
