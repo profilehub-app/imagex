@@ -263,7 +263,6 @@ def main():
 
         # Se pediu --server ou --no-window, roda diretamente no main thread com resiliência
         if args.server or getattr(args, 'no_window', False):
-            import time
             while True:
                 try:
                     uvicorn.run(app, host=args.host, port=args.port, loop="asyncio")

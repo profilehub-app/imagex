@@ -239,3 +239,25 @@ async def test_on_app_startup_runs_os_reconcile_in_background_with_snapshot(monk
         assert captured["videos"] is sample_videos
     finally:
         release.set()
+
+
+def test_main_has_no_local_import_shadowing_module_time():
+    import ast
+    from pathlib import Path
+
+    source = Path(main_mod.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    main_fn = next(
+        node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main"
+    )
+    local_imports = []
+    for node in ast.walk(main_fn):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                name = alias.asname or alias.name.split(".")[0]
+                if name == "time":
+                    local_imports.append((node.lineno, name))
+        elif isinstance(node, ast.ImportFrom) and node.module == "time":
+            local_imports.append((node.lineno, node.module))
+    assert local_imports == []
+
