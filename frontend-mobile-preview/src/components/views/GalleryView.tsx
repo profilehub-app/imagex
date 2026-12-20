@@ -42,7 +42,6 @@ import { getAlbumMediaSummary, hasAlbumVideoTransport, matchesAlbumMediaFilter }
 import { ColorFilterPopover } from '../common/ColorFilterPopover';
 import { ModalPortal } from '../common/ModalPortal';
 import { StableVirtualTable, VirtualCollection } from '../common/VirtualCollection';
-import { OfflinePhotoView } from './OfflinePhotoView';
 import { PullToRefreshPill, usePullToRefresh } from '../common/usePullToRefresh';
 import { GalleryFolderMegaMenu } from './GalleryFolderMegaMenu';
 import { OfflineSavedBadge } from '../common/OfflineSavedBadge';
@@ -56,8 +55,8 @@ import type { Album as GalleryAlbum } from '../../types';
 import { formatFolderDisplayName, syncDeletedFolderInCategories, syncRenamedFolderInCategories } from '../../services/galleryFolderCategories';
 
 export const GalleryView: React.FC = () => {
-  // Always render the exact same GalleryView UX online and offline (never redirect automatically to a bare list).
-  const [showOfflinePhotos, setShowOfflinePhotos] = useState(false);
+  // Always render the exact same GalleryView UX online and offline (never redirect to a separate offline page).
+  const [offlineOnly, setOfflineOnly] = useState(false);
   const [offlineAlbumIds, setOfflineAlbumIds] = useState<Set<string>>(() => new Set());
   const [offlineAlbums, setOfflineAlbums] = useState<GalleryAlbum[]>([]);
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
@@ -215,7 +214,8 @@ export const GalleryView: React.FC = () => {
     () => (hideNsfwOffline ? offlineAlbums.filter(a => !a.contentSafety?.isNsfw) : offlineAlbums),
     [hideNsfwOffline, offlineAlbums],
   );
-  const displayAlbums = albums.length > 0 ? albums : visibleOfflineAlbums;
+  const isShowingOfflineList = offlineOnly || albums.length === 0;
+  const displayAlbums = isShowingOfflineList ? visibleOfflineAlbums : albums;
 
   // Scroll to highlighted item if coming from redirect badge
   useEffect(() => {
@@ -480,7 +480,7 @@ export const GalleryView: React.FC = () => {
 
   const galleryPtrRef = React.useRef<HTMLDivElement>(null);
   const galleryPtr = usePullToRefresh({
-    enabled: !showOfflinePhotos && canSyncRemote,
+    enabled: canSyncRemote,
     boundaryRef: galleryPtrRef,
     getScrollContainer: () => galleryPtrRef.current?.closest('main') as HTMLElement | null,
     onRefresh: async () => {
@@ -489,8 +489,6 @@ export const GalleryView: React.FC = () => {
     },
     labels: galleryPtrLabels,
   });
-
-  if (showOfflinePhotos) return <OfflinePhotoView onBack={() => setShowOfflinePhotos(false)} />;
 
   const subtitleText =
     filtered.length === displayAlbums.length
@@ -531,16 +529,21 @@ export const GalleryView: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
-            {/* Offline Saved Albums Pill */}
+            {/* Offline Saved Albums Toggle Pill (filters the same GalleryView in-place) */}
             <button
               type="button"
-              onClick={() => setShowOfflinePhotos(true)}
+              aria-pressed={offlineOnly}
+              data-testid="gallery-offline-filter-btn"
+              onClick={() => setOfflineOnly(v => !v)}
               title={translations[settings.language]?.localLibrary?.photos || (isEn ? 'Albums saved offline' : 'Álbuns salvos offline')}
-              className="inline-flex items-center gap-1.5 px-3 xl:px-3.5 py-2 rounded-full bg-stitch-success-container/70 border border-stitch-success/40 text-stitch-on-success-container hover:bg-stitch-success-container font-label text-stitch-label-md shrink-0 transition-colors cursor-pointer"
+              className={`inline-flex items-center gap-1.5 px-3 xl:px-3.5 py-2 rounded-full border font-label text-stitch-label-md shrink-0 transition-colors cursor-pointer ${
+                offlineOnly
+                  ? 'bg-emerald-600 text-white border-emerald-400/70 shadow-sm'
+                  : 'bg-stitch-success-container/70 border-stitch-success/40 text-stitch-on-success-container hover:bg-stitch-success-container'
+              }`}
             >
-              <WifiOff size={15} className="text-stitch-success" />
-              <span className="hidden xl:inline">{translations[settings.language]?.localLibrary?.photos || (isEn ? 'Albums saved offline' : 'Álbuns salvos offline')}</span>
-              <span className="xl:hidden">Offline</span>
+              <WifiOff size={15} className={offlineOnly ? 'text-white' : 'text-stitch-success'} aria-hidden="true" />
+              <span>Offline ({visibleOfflineAlbums.length})</span>
             </button>
 
             {/* Slider Global Pill */}
@@ -660,11 +663,17 @@ export const GalleryView: React.FC = () => {
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
             <button
               type="button"
-              onClick={() => setShowOfflinePhotos(true)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-stitch-success-container/70 border border-stitch-success/40 text-stitch-on-success-container font-label text-stitch-label-sm shrink-0 cursor-pointer"
+              aria-pressed={offlineOnly}
+              data-testid="gallery-offline-filter-btn-mobile"
+              onClick={() => setOfflineOnly(v => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border font-label text-stitch-label-sm shrink-0 cursor-pointer transition-colors ${
+                offlineOnly
+                  ? 'bg-emerald-600 text-white border-emerald-400/70'
+                  : 'bg-stitch-success-container/70 border-stitch-success/40 text-stitch-on-success-container'
+              }`}
             >
-              <WifiOff size={13} className="text-stitch-success" />
-              <span>{translations[settings.language]?.localLibrary?.photos || (isEn ? 'Albums saved offline' : 'Álbuns salvos offline')}</span>
+              <WifiOff size={13} className={offlineOnly ? 'text-white' : 'text-stitch-success'} aria-hidden="true" />
+              <span>Offline ({visibleOfflineAlbums.length})</span>
             </button>
 
             <button
@@ -1595,7 +1604,7 @@ export const GalleryView: React.FC = () => {
                     </span>
 
                     {/* Top-Right Amber Mono Badge (Duplicate / GIFs / PC) */}
-                    {(isDuplicateAlbum || (mediaSummary.hasGifs && mediaSummary.photoCount > 0) || album.sourceOrigin === 'local') && (
+                    {(isDuplicateAlbum || (mediaSummary.hasGifs && mediaSummary.photoCount > 0) || (album.sourceOrigin === 'local' && album.sourceDomain !== 'offline')) && (
                       <div className="absolute top-2.5 right-2.5 flex items-center gap-1 z-10">
                         {isDuplicateAlbum && (
                           <span data-stitch-badge="true" className="px-2 py-0.5 rounded-[8px] bg-stitch-tertiary-container text-stitch-on-tertiary-container font-stitch-mono text-stitch-mono-xs">
@@ -1607,7 +1616,7 @@ export const GalleryView: React.FC = () => {
                             {mediaSummary.gifCount} GIFs
                           </span>
                         )}
-                        {!isDuplicateAlbum && !(mediaSummary.hasGifs && mediaSummary.photoCount > 0) && album.sourceOrigin === 'local' && (
+                        {!isDuplicateAlbum && !(mediaSummary.hasGifs && mediaSummary.photoCount > 0) && album.sourceOrigin === 'local' && album.sourceDomain !== 'offline' && (
                           <span data-stitch-badge="true" className="px-2 py-0.5 rounded-[8px] bg-stitch-tertiary-container text-stitch-on-tertiary-container font-stitch-mono text-stitch-mono-xs">
                             PC
                           </span>

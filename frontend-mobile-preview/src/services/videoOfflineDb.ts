@@ -32,6 +32,7 @@ export interface OfflineVideoRecord {
   /** 'opfs' streams directly to Origin Private File System (zero full-video RAM buffer); 'idb' stores Blob in IndexedDB. */
   storageBackend?: 'opfs' | 'idb';
   opfsFileName?: string;
+  isNsfw?: boolean;
 }
 
 interface OfflineVideoBlobs {
@@ -1064,6 +1065,7 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
       hasThumbnail: Boolean(thumbnailBlob),
       storageBackend,
       opfsFileName,
+      isNsfw: Boolean(video.contentSafety?.isNsfw),
     };
 
     try {
@@ -1257,6 +1259,12 @@ export async function hydrateOfflineVideosAsVideoItems(): Promise<{
       height: record.height || 0,
       fps: record.fps || 0,
       durationSeconds: record.durationSeconds || 0,
+      contentSafety: {
+        isNsfw: Boolean(record.isNsfw),
+        override: 'auto',
+        reason: 'offline_record',
+        source: 'offline_record',
+      },
     });
   }
 

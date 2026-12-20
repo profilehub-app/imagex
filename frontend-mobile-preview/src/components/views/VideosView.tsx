@@ -36,7 +36,8 @@ import {
   ChevronRight,
   LayoutGrid,
   AlertTriangle,
-  AlertCircle
+  AlertCircle,
+  WifiOff,
 } from 'lucide-react';
 import { useAppStore, getCanonicalMediaFingerprint } from '../../store/useAppStore';
 import { useContentSafetyStore } from '../../store/useContentSafetyStore';
@@ -217,7 +218,16 @@ export const VideosView: React.FC = () => {
     };
   }, []);
 
-  const displayVideos = videos.length > 0 ? videos : offlineVideos;
+  const hideNsfwOffline = useContentSafetyStore(
+    s => s.connection === 'denied' || s.enabled,
+  );
+  const visibleOfflineVideos = useMemo(
+    () => (hideNsfwOffline ? offlineVideos.filter(v => !v.contentSafety?.isNsfw) : offlineVideos),
+    [hideNsfwOffline, offlineVideos],
+  );
+  const [videoOriginFilter, setVideoOriginFilter] = useState<'all' | 'pc' | 'web' | 'hf' | 'offline' | 'broken'>('all');
+  const isShowingOfflineVideos = videoOriginFilter === 'offline' || videos.length === 0;
+  const displayVideos = isShowingOfflineVideos ? visibleOfflineVideos : videos;
 
   const handleSaveVideoOffline = useCallback(async (video: VideoItem) => {
     setSavingOfflineProgress(prev => ({ ...prev, [video.id]: 0 }));
@@ -432,7 +442,6 @@ export const VideosView: React.FC = () => {
   const [thumbRefreshKey, setThumbRefreshKey] = useState<number>(0);
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [playingVideoIds, setPlayingVideoIds] = useState<string[]>([]);
-  const [videoOriginFilter, setVideoOriginFilter] = useState<'all' | 'pc' | 'web' | 'hf' | 'broken'>('all');
   const [deletedNoticeVideo, setDeletedNoticeVideo] = useState<VideoItem | null>(null);
 
   const toggleInlinePlay = (id: string) => {
@@ -519,8 +528,8 @@ export const VideosView: React.FC = () => {
       if (activeNorm !== vNorm) return false;
     }
 
-    // Filter by Origin (PC local vs Web vs Hugging Face vs Broken/Deleted)
-    if (videoOriginFilter !== 'all') {
+    // Filter by Origin (PC local vs Web vs Hugging Face vs Offline vs Broken/Deleted)
+    if (videoOriginFilter !== 'all' && videoOriginFilter !== 'offline') {
       if (videoOriginFilter === 'hf') {
         if (!isVideoHuggingFace(v)) return false;
       } else if (videoOriginFilter === 'broken') {
@@ -1368,10 +1377,10 @@ export const VideosView: React.FC = () => {
           <button
             type="button"
             onClick={() => setVideoOriginFilter('all')}
-            className={`px-3 py-1.5 rounded-lg font-semibold transition-all ${
+            className={`px-3 py-1.5 rounded-lg border font-semibold transition-all ${
               videoOriginFilter === 'all'
-                ? 'bg-brand-600 text-white shadow-sm'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'bg-brand-600 text-white border-brand-500/60 shadow-sm'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
             {t.originAll} ({displayVideos.length})
@@ -1379,10 +1388,10 @@ export const VideosView: React.FC = () => {
           <button
             type="button"
             onClick={() => setVideoOriginFilter('pc')}
-            className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition-all ${
+            className={`px-3 py-1.5 rounded-lg border font-semibold flex items-center gap-1.5 transition-all ${
               videoOriginFilter === 'pc'
-                ? 'bg-amber-600 text-white shadow-sm'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'bg-amber-600 text-white border-amber-400/60 shadow-sm'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
             title={t.importedFromPcTooltip || "Videos imported from your computer"}
           >
@@ -1392,10 +1401,10 @@ export const VideosView: React.FC = () => {
           <button
             type="button"
             onClick={() => setVideoOriginFilter('web')}
-            className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition-all ${
+            className={`px-3 py-1.5 rounded-lg border font-semibold flex items-center gap-1.5 transition-all ${
               videoOriginFilter === 'web'
-                ? 'bg-sky-600 text-white shadow-sm'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'bg-sky-600 text-white border-sky-400/60 shadow-sm'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
             title={t.webScrapedTooltip || "Videos extracted from Web / Scraper or Streaming"}
           >
@@ -1405,24 +1414,39 @@ export const VideosView: React.FC = () => {
           <button
             type="button"
             onClick={() => setVideoOriginFilter('hf')}
-            className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition-all ${
+            className={`px-3 py-1.5 rounded-lg border font-semibold flex items-center gap-1.5 transition-all ${
               videoOriginFilter === 'hf'
-                ? 'bg-purple-600 text-white shadow-sm ring-1 ring-purple-400/40'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'bg-purple-600 text-white border-purple-400/60 shadow-sm'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
             title={t.originHfTooltip || (isEn ? "Videos stored in Hugging Face Hub dataset" : "Vídeos armazenados no dataset do Hugging Face Hub")}
           >
             <Globe size={13} className={videoOriginFilter === 'hf' ? 'text-white' : 'text-purple-400'} />
             <span>{t.originHf || (isEn ? "Hugging Face" : "Nuvem Hugging Face")} ({displayVideos.filter(v => isVideoHuggingFace(v)).length})</span>
           </button>
+          <button
+            type="button"
+            aria-pressed={videoOriginFilter === 'offline'}
+            data-testid="videos-offline-filter-btn"
+            onClick={() => setVideoOriginFilter(videoOriginFilter === 'offline' ? 'all' : 'offline')}
+            className={`px-3 py-1.5 rounded-lg border font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
+              videoOriginFilter === 'offline'
+                ? 'bg-emerald-600 text-white border-emerald-400/70 shadow-sm'
+                : 'border-transparent text-emerald-400 hover:text-emerald-300'
+            }`}
+            title={isEn ? "Videos saved on this device for offline playback" : "Vídeos salvos neste aparelho para reproduzir sem conexão"}
+          >
+            <WifiOff size={13} className={videoOriginFilter === 'offline' ? 'text-white' : 'text-emerald-400'} aria-hidden="true" />
+            <span>{isEn ? "Offline" : "Offline"} ({visibleOfflineVideos.length})</span>
+          </button>
           {brokenVideosCount > 0 && (
             <button
               type="button"
               onClick={() => setVideoOriginFilter('broken')}
-              className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition-all ${
+              className={`px-3 py-1.5 rounded-lg border font-semibold flex items-center gap-1.5 transition-all ${
                 videoOriginFilter === 'broken'
-                  ? 'bg-rose-600 text-white shadow-sm ring-1 ring-rose-400/40'
-                  : 'text-rose-400 hover:text-rose-300'
+                  ? 'bg-rose-600 text-white border-rose-400/60 shadow-sm'
+                  : 'border-transparent text-rose-400 hover:text-rose-300'
               }`}
               title={isEn ? "Videos deleted on source or with expired streams" : "Vídeos excluídos na origem ou com streams expirados"}
             >
@@ -1456,14 +1480,18 @@ export const VideosView: React.FC = () => {
           <h3 className="text-base font-bold text-slate-200">
             {videoOriginFilter === 'hf'
               ? (t.noHfVideosFound || (isEn ? "No videos on Hugging Face" : "Nenhum vídeo no Hugging Face"))
-              : (t.noVideosFound || "No videos found")}
+              : videoOriginFilter === 'offline'
+                ? (isEn ? "No videos saved offline" : "Nenhum vídeo salvo offline")
+                : (t.noVideosFound || "No videos found")}
           </h3>
           <p className="text-xs text-slate-400 max-w-sm">
             {videoFilterFavoritesOnly
               ? (t.noFavVideosDesc || (isEn ? 'You have not favorited any videos yet. Click the star on any video to add it here.' : 'Você ainda não favoritou nenhum vídeo. Clique na estrela de qualquer vídeo para adicioná-lo aqui.'))
               : videoOriginFilter === 'hf'
                 ? (t.noHfVideosDesc || (isEn ? 'No videos have been uploaded to your Hugging Face dataset yet. You can backup local videos using the video options menu or sync your cloud dataset in Settings.' : 'Nenhum vídeo foi enviado para o repositório do Hugging Face ainda. Você pode fazer backup de vídeos locais pelo menu de opções do vídeo ou sincronizar seu repositório nas Configurações.'))
-                : (t.noVideosDesc || (isEn ? 'Import videos from your computer or add via direct URL to start your gallery.' : 'Importe vídeos do seu computador ou adicione por URL direta para começar sua galeria.'))}
+                : videoOriginFilter === 'offline'
+                  ? (isEn ? 'Use the video options menu (•••) → Save offline to keep videos on this device.' : 'Use o menu de opções do vídeo (•••) → Salvar offline para manter vídeos neste aparelho.')
+                  : (t.noVideosDesc || (isEn ? 'Import videos from your computer or add via direct URL to start your gallery.' : 'Importe vídeos do seu computador ou adicione por URL direta para começar sua galeria.'))}
           </p>
           {videoOriginFilter === 'hf' ? (
             <div className="flex items-center gap-2 mt-2">

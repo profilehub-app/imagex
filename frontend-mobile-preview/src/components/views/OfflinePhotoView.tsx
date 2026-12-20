@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertCircle, Camera, CheckCircle2, HardDriveDownload, Loader2, Pause, Play, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import { AlertCircle, Camera, CheckCircle2, HardDriveDownload, Loader2, Pause, Play, RefreshCw, X } from 'lucide-react';
 import { translations } from '../../i18n/translations';
 import { useAppStore } from '../../store/useAppStore';
 import { useContentSafetyStore } from '../../store/useContentSafetyStore';
@@ -356,8 +356,6 @@ export function OfflinePhotoView({ initialId, onBack }: { initialId?: string | n
   const [imageError, setImageError] = useState(false);
   const [removing, setRemoving] = useState(false);
   const visibleAlbums = albums?.filter(item => !(hideNsfw && item.isNsfw)) ?? null;
-  const hiddenBySafeModeCount =
-    hideNsfw && albums ? albums.length - (visibleAlbums?.length ?? 0) : 0;
   const album = visibleAlbums?.find(item => item.id === albumId);
 
   useEffect(() => {
@@ -423,35 +421,17 @@ export function OfflinePhotoView({ initialId, onBack }: { initialId?: string | n
         <button type="button" className={action} onClick={() => setRemoving(false)}>{t.close}</button>
         <button type="button" className={`${action} ml-2 text-rose-300`} onClick={() => void remove()}>{t.remove}</button>
       </AppDialog>}
-    </> : <>
-      {hiddenBySafeModeCount > 0 && (
-        <div
-          role="status"
-          data-testid="offline-photos-safe-mode-banner"
-          className="flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-[var(--text-primary,#f1f5f9)]"
-        >
-          <ShieldCheck size={16} className="text-emerald-500 shrink-0 mt-0.5" aria-hidden="true" />
-          <span className="leading-relaxed">
-            {(t.safeModeHidden || '{count} album(s) hidden while Safe Mode is enabled.').replace('{count}', String(hiddenBySafeModeCount))}
+    </> : visibleAlbums && visibleAlbums.length === 0 ? <p>{t.emptyPhotos}</p> : <ul className="space-y-2">
+      {(visibleAlbums || []).map(item => <li key={item.id}>
+        <button type="button" onClick={() => setAlbumId(item.id)} className="w-full min-w-0 flex items-center gap-3 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border p-2 text-left">
+          <PhotoCover album={item} />
+          <span className="min-w-0">
+            <strong className="block truncate">{item.title}</strong>
+            <span className="text-sm text-slate-300">{t.photoCount.replace('{count}', item.photos.length)}</span>
           </span>
-        </div>
-      )}
-      {visibleAlbums && visibleAlbums.length === 0 ? (
-        hiddenBySafeModeCount === 0 ? <p>{t.emptyPhotos}</p> : null
-      ) : (
-        <ul className="space-y-2">
-          {(visibleAlbums || []).map(item => <li key={item.id}>
-            <button type="button" onClick={() => setAlbumId(item.id)} className="w-full min-w-0 flex items-center gap-3 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border p-2 text-left">
-              <PhotoCover album={item} />
-              <span className="min-w-0">
-                <strong className="block truncate">{item.title}</strong>
-                <span className="text-sm text-slate-300">{t.photoCount.replace('{count}', item.photos.length)}</span>
-              </span>
-            </button>
-          </li>)}
-        </ul>
-      )}
-    </>}
+        </button>
+      </li>)}
+    </ul>}
     {!locked && photo && <AppDialog titleId="offline-photo-title" onClose={() => { setPhoto(null); setImageError(false); }}
       className="m-0 h-[100dvh] w-[100dvw] max-h-none max-w-none bg-black text-white backdrop:bg-black">
       <div className="h-full flex flex-col pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]">
