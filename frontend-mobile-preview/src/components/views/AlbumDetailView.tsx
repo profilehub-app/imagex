@@ -212,11 +212,21 @@ const InlineStreamPlayer: React.FC<{
   }, [url, referer, activeStreamOverride]);
 
   useEffect(() => {
+    // Reset stale quality overrides when the player switches URLs without remounting.
+    setQualities([]);
+    setSelectedQuality('auto');
+    setActiveStreamOverride(null);
+    setQualityHandoff(null);
+  }, [url]);
+
+  useEffect(() => {
+    const controller = new AbortController();
     let cancelled = false;
     const fetchQualities = async () => {
       try {
         const resp = await fetch(
-          `/api/video-stream-qualities?url=${encodeURIComponent(url)}&referer=${encodeURIComponent(referer || '')}`
+          `/api/video-stream-qualities?url=${encodeURIComponent(url)}&referer=${encodeURIComponent(referer || '')}`,
+          { signal: controller.signal }
         );
         if (!resp.ok || cancelled) return;
         const data = await resp.json();
@@ -230,6 +240,7 @@ const InlineStreamPlayer: React.FC<{
     fetchQualities();
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [url, referer]);
 

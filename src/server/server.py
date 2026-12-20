@@ -1957,10 +1957,27 @@ def _assert_reveal_path_safe(abs_target: str) -> None:
         raise_safe_mode_blocked("reveal_cache_blocked")
 
 
+def _etag_matches(if_none_match: Optional[str], etag: str) -> bool:
+    if not if_none_match or not etag:
+        return False
+    target = etag.strip()
+    if target.startswith("W/"):
+        target = target[2:].strip()
+    for part in if_none_match.split(","):
+        token = part.strip()
+        if token == "*":
+            return True
+        if token.startswith("W/"):
+            token = token[2:].strip()
+        if token == target:
+            return True
+    return False
+
+
 def _build_thumb_response(tbytes: bytes, url_hash: str, target_w: int, if_none_match: Optional[str], cache_status: str) -> Response:
     etag = f'"{url_hash}_w{target_w}"'
-    if if_none_match == etag:
-        return Response(status_code=304, headers={"Cache-Control": "private, no-cache"})
+    if _etag_matches(if_none_match, etag):
+        return Response(status_code=304, headers={"Cache-Control": "private, no-cache", "ETag": etag})
     return Response(
         content=tbytes,
         media_type="image/webp",
@@ -1974,8 +1991,8 @@ def _build_thumb_response(tbytes: bytes, url_hash: str, target_w: int, if_none_m
 
 def _build_orig_response(raw_bytes: bytes, url_hash: str, media_type: str, if_none_match: Optional[str], cache_status: str, etag_val: Optional[str] = None) -> Response:
     etag = etag_val or f'"{url_hash}"'
-    if if_none_match == etag:
-        return Response(status_code=304, headers={"Cache-Control": "private, no-cache"})
+    if _etag_matches(if_none_match, etag):
+        return Response(status_code=304, headers={"Cache-Control": "private, no-cache", "ETag": etag})
     return Response(
         content=raw_bytes,
         media_type=media_type,
@@ -2341,16 +2358,19 @@ async def download_single_image(
     headers = resolve_anti_hotlink_headers(url, referer=referer)
 
     try:
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
-            res = await client.get(url, headers=headers)
-            if res.status_code == 200:
-                media_type = res.headers.get("content-type", "image/jpeg")
-                return Response(
-                    content=res.content,
-                    media_type=media_type,
-                    headers={"Content-Disposition": f'attachment; filename="{clean_fname}"'}
-                )
-            raise HTTPException(status_code=res.status_code, detail="Failed to fetch image from host")
+        client = get_image_proxy_client()
+        res = await client.get(url, headers=headers)
+        if res.status_code == 200:
+            raw_ct = res.headers.get("content-type", "image/jpeg")
+            valid, detected_mime = is_valid_image_response(res.status_code, raw_ct, res.content)
+            if not valid:
+                raise HTTPException(status_code=502, detail="Upstream response is not a valid image")
+            return Response(
+                content=res.content,
+                media_type=detected_mime or raw_ct,
+                headers={"Content-Disposition": f'attachment; filename="{clean_fname}"'}
+            )
+        raise HTTPException(status_code=res.status_code, detail="Failed to fetch image from host")
     except HTTPException:
         raise
     except Exception as e:
@@ -2650,7 +2670,11 @@ async def download_to_disk_endpoint(req: DownloadToDiskRequest):
 
     # 4. Caso Geral: Mídia remota (fetch e gravação com streaming e extensão garantida)
     headers = resolve_anti_hotlink_headers(actual_url, referer=actual_referer)
-    client = get_image_proxy_client()
+    is_video_download = any(
+        (req.filename or "").lower().endswith(ext) or actual_url.lower().split("?")[0].endswith(ext)
+        for ext in (".mp4", ".webm", ".mov", ".m4v", ".mkv")
+    )
+    client = get_video_proxy_client() if is_video_download else get_image_proxy_client()
 
     try:
         async with client.stream("GET", actual_url, headers=headers) as resp:
@@ -4221,6 +4245,10 @@ async def proxy_video_stream(
                 hit_headers["content-range"] = cached_entry.content_range
             if cached_entry.accept_ranges:
                 hit_headers["accept-ranges"] = cached_entry.accept_ranges
+            if getattr(cached_entry, "etag", None):
+                hit_headers["etag"] = cached_entry.etag
+            if getattr(cached_entry, "last_modified", None):
+                hit_headers["last-modified"] = cached_entry.last_modified
             hit_headers["X-ImageX-Video-Cache"] = "HIT"
             return Response(
                 content=cached_entry.body_bytes,
@@ -4768,11 +4796,13 @@ async def proxy_video_stream(
                             accept_ranges=None,
                             body_bytes=final_bytes,
                             final_url=hls_base_url,
+                            etag=res_headers.get("etag"),
+                            last_modified=res_headers.get("last-modified"),
                         )
-                    except SafeModeBlockedError:
-                        raise
-                    except Exception:
-                        pass
+                    except Exception as _cache_err:
+                        _safe_err_cls = globals().get("SafeModeBlockedError")
+                        if (_safe_err_cls and isinstance(_cache_err, _safe_err_cls)) or type(_cache_err).__name__ == "SafeModeBlockedError":
+                            raise
                 return Response(content=final_bytes, status_code=200, headers=res_headers)
             # Non-#EXTM3U response already read & closed: scrub stale 206 headers from initial probe.
             res_headers.pop("content-range", None)
@@ -4829,6 +4859,8 @@ async def proxy_video_stream(
                             accept_ranges=res_headers.get("accept-ranges"),
                             body_bytes=bytes(cache_buf),
                             final_url=_upstream_final_url or url,
+                            etag=res_headers.get("etag"),
+                            last_modified=res_headers.get("last-modified"),
                         )
                     except Exception:
                         pass

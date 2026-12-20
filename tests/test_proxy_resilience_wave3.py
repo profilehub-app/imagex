@@ -142,3 +142,35 @@ def test_cloud_basic_auth_exempts_x_video_stream() -> None:
 
     src = Path("src/server/server.py").read_text(encoding="utf-8")
     assert '"/api/profile-hub/timeline/x-video-stream"' in src
+
+
+def test_etag_matches_weak_lists_and_wildcard() -> None:
+    assert server._etag_matches('"abc"', '"abc"') is True
+    assert server._etag_matches('W/"abc"', '"abc"') is True
+    assert server._etag_matches('"x", W/"abc", "y"', '"abc"') is True
+    assert server._etag_matches('*', '"abc"') is True
+    assert server._etag_matches('"other"', '"abc"') is False
+    assert server._etag_matches(None, '"abc"') is False
+
+
+def test_video_session_cache_persists_etag_and_last_modified() -> None:
+    from src.server.video_session_cache import VideoSessionCache
+
+    cache = VideoSessionCache()
+    stored = cache.put(
+        "https://cdn.example.com/clip.mp4",
+        "bytes=0-3",
+        status_code=206,
+        content_type="video/mp4",
+        content_range="bytes 0-3/16",
+        accept_ranges="bytes",
+        body_bytes=b"ABCD",
+        final_url="https://cdn.example.com/clip.mp4",
+        etag='"vid-v1"',
+        last_modified="Sat, 09 May 2026 21:19:49 GMT",
+    )
+    assert stored is True
+    entry = cache.get("https://cdn.example.com/clip.mp4", "bytes=0-3")
+    assert entry is not None
+    assert entry.etag == '"vid-v1"'
+    assert entry.last_modified == "Sat, 09 May 2026 21:19:49 GMT"

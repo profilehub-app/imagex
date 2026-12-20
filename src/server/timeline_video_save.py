@@ -81,7 +81,7 @@ async def resolve_progressive_video(video_id, page_url, get_headers, load_cookie
     raw_headers = get_headers(page_url, page_url)
     cookies = raw_headers.get('Cookie') or raw_headers.get('cookie')
     headers = {key: value for key, value in raw_headers.items()
-               if key.lower() not in ('cookie', 'sec-fetch-dest', 'sec-fetch-mode')}
+               if key.lower() not in ('cookie', 'sec-fetch-dest', 'sec-fetch-mode', 'sec-fetch-site', 'origin')}
     headers['Accept'] = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
     options = {'quiet': True, 'no_warnings': True, 'skip_download': True, 'socket_timeout': 6.0,
                'retries': 3, 'extractor_retries': 3, 'http_headers': headers}

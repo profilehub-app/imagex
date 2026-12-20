@@ -176,6 +176,39 @@ async function writeAtomic(
   }
 }
 
+export async function sweepOrphanOpfsVideoFiles(): Promise<number> {
+  try {
+    const dir = (await getOpfsVideosDirHandle()) as (FileSystemDirectoryHandle & {
+      keys?: () => AsyncIterableIterator<string>;
+    }) | null;
+    if (!dir || typeof dir.keys !== 'function') return 0;
+    const records = await listOfflineVideos();
+    const keep = new Set<string>();
+    for (const r of records) {
+      if (r.opfsFileName) keep.add(r.opfsFileName);
+    }
+    for (const t of videoTasks.values()) {
+      if (t.opfsFileName && (t.running || t.status === 'paused' || t.status === 'running')) {
+        keep.add(t.opfsFileName);
+      }
+    }
+    let removed = 0;
+    for await (const name of dir.keys()) {
+      if (keep.has(name)) continue;
+      if (!name.startsWith('vid_')) continue;
+      try {
+        await dir.removeEntry(name);
+        removed += 1;
+      } catch {
+        // Ignore in-use handles in other tabs.
+      }
+    }
+    return removed;
+  } catch {
+    return 0;
+  }
+}
+
 export async function listOfflineVideos(): Promise<OfflineVideoRecord[]> {
   return readStore('videos', (store) => store.getAll());
 }
@@ -1131,7 +1164,10 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
           }
         }
       } catch {
-        // Video still saves cleanly without a thumbnail.
+        // Video still saves cleanly without a thumbnail unless the user explicitly paused/cancelled.
+        if (shouldPause() || isStaleOrCancelled()) {
+          throw new DOMException('Paused or cancelled during thumbnail fetch', 'AbortError');
+        }
       }
     }
 
@@ -1210,6 +1246,7 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
     task.onProgress?.(100);
     emitChanged();
     settleVideoWaiters(task);
+    void sweepOrphanOpfsVideoFiles();
   } catch (err) {
     if (shouldPause()) {
       task.status = 'paused';

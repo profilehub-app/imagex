@@ -1039,14 +1039,37 @@ def create_music_router(
             return HTTPException(503, code, headers={**_HEADERS, "Retry-After": "10"})
         return HTTPException(502, code, headers=_HEADERS)
 
+    # Browsers probe a file with multiple Range requests. Keep the descriptor and
+    # its two-byte probe only in RAM. Recheck access and recording on every request.
+    stream_cache = OrderedDict()
+    stream_locks = WeakValueDictionary()
+    video_stream_cache = OrderedDict()
+    video_locks = WeakValueDictionary()
+    extraction_slots = asyncio.Semaphore(3)
+
     @router.get("/stream/{item_id}/telemetry")
     async def stream_telemetry(item_id: str, request: Request):
         guard(request)
         if not re.fullmatch(r"[A-Za-z0-9_-]{11}", item_id):
             raise HTTPException(422, "invalid_stream_id")
-        resolver = stream_resolver or resolve_public_youtube_audio_stream
+        scope = _owner_scope_for_request(request, request.query_params.get("device", ""))
+        key = (catalog_engine.cache.safety_generation, scope, item_id)
+        lock = stream_locks.setdefault(key, asyncio.Lock())
         try:
-            resolved = await run_in_threadpool(resolver, item_id)
+            async with lock:
+                cached = stream_cache.get(key)
+                if cached and cached[0] > time.monotonic():
+                    stream_cache.move_to_end(key)
+                    resolved = cached[1]
+                else:
+                    async with extraction_slots:
+                        guard(request)
+                        resolver = stream_resolver or resolve_public_youtube_audio_stream
+                        resolved = await run_in_threadpool(resolver, item_id)
+                    guard(request)
+                    stream_cache[key] = (time.monotonic() + 1800, resolved)
+                    while len(stream_cache) > 64:
+                        stream_cache.popitem(last=False)
         except StreamUnavailableError as exc:
             raise _stream_http_error(exc) from None
         guard(request)
@@ -1162,14 +1185,6 @@ def create_music_router(
         if request.method == "HEAD" or iterator is None:
             return Response(status_code=status_code, headers=resp_headers)
         return StreamingResponse(iterator, status_code=status_code, headers=resp_headers)
-
-    # Browsers probe a file with multiple Range requests. Keep the descriptor and
-    # its two-byte probe only in RAM. Recheck access and recording on every request.
-    stream_cache = OrderedDict()
-    stream_locks = WeakValueDictionary()
-    video_stream_cache = OrderedDict()
-    video_locks = WeakValueDictionary()
-    extraction_slots = asyncio.Semaphore(3)
 
     async def _serve_audio(request: Request, item_id: str, approved=None):
         scope = _owner_scope_for_request(request, request.query_params.get("device", ""))

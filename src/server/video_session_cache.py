@@ -27,6 +27,8 @@ class VideoCacheEntry:
     accept_ranges: Optional[str]
     body_bytes: bytes
     final_url: Optional[str] = None
+    etag: Optional[str] = None
+    last_modified: Optional[str] = None
     created_at: float = field(default_factory=time.monotonic)
 
 
@@ -110,6 +112,8 @@ class VideoSessionCache:
         accept_ranges: Optional[str],
         body_bytes: bytes,
         final_url: Optional[str] = None,
+        etag: Optional[str] = None,
+        last_modified: Optional[str] = None,
     ) -> bool:
         """Store a completed video chunk/manifest in RAM if within size bounds and allowed."""
         if not media_url or not isinstance(media_url, str):
@@ -137,6 +141,8 @@ class VideoSessionCache:
             accept_ranges=str(accept_ranges) if accept_ranges else None,
             body_bytes=payload,
             final_url=str(final_url) if final_url else None,
+            etag=str(etag) if etag else None,
+            last_modified=str(last_modified) if last_modified else None,
             created_at=time.monotonic(),
         )
 

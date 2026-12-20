@@ -1997,6 +1997,8 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
           },
         },
       }));
+    } finally {
+      if (browseControllers.get(sid) === controller) browseControllers.delete(sid);
     }
   },
 
@@ -2080,6 +2082,8 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
           },
         };
       });
+    } finally {
+      if (browseLoadMoreControllers.get(sid) === controller) browseLoadMoreControllers.delete(sid);
     }
   },
 

@@ -1656,7 +1656,7 @@ export const VideosView: React.FC = () => {
                         ? video.thumbnailUrl.startsWith('blob:')
                           ? video.thumbnailUrl
                           : `${video.thumbnailUrl}${video.thumbnailUrl.includes('?') ? '&' : '?'}_k=${thumbRefreshKey}&v=${encodeURIComponent(video.createdAt || 'now')}`
-                        : ''}
+                        : undefined}
                       alt={video.title}
                       loading="lazy"
                       className="w-full h-full object-cover group-hover/thumb:scale-105 transition-transform duration-500"

@@ -926,6 +926,15 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
     return () => window.clearTimeout(timer);
   }, [suspended, isPlaying, isVideoReady, playbackError, selectedQuality, markPlaybackFailed]);
 
+  // Mid-stream stall watchdog: recover gracefully if buffering hangs while actively playing.
+  useEffect(() => {
+    if (suspended || !isPlaying || !isVideoReady || !isBuffering || playbackError) return;
+    const timer = window.setTimeout(() => {
+      renewalHandlerRef.current({ stage: 'playback', code: 'startup_timeout' });
+    }, 15000);
+    return () => window.clearTimeout(timer);
+  }, [suspended, isPlaying, isVideoReady, isBuffering, playbackError]);
+
   // Configurações essenciais para iOS Safari e Android inline playback
   useEffect(() => {
     const v = videoRef.current;
@@ -958,6 +967,13 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
         loadedSrcRef.current = activeStreamUrl;
         loadedMasterHlsRef.current = undefined;
       }
+    } else if (!isPlaying && !watchPresentation && !hlsRef.current && v.getAttribute('src') && v.readyState === 0) {
+      // Release idle hover-preloaded source once cursor leaves and card never started playing.
+      v.preload = 'none';
+      v.removeAttribute('src');
+      v.load();
+      loadedSrcRef.current = '';
+      loadedMasterHlsRef.current = undefined;
     }
   }, [suspended, post.type, post.videoUrl, activeStreamUrl, canonicalReferer, isPlaying, playbackError, isNextInQueue, isCardHovered, masterHlsUrl]);
 

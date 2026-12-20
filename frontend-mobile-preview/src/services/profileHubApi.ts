@@ -122,7 +122,10 @@ export async function loadProfileMetadata(
         }
       }
     } catch {
-      if (!signal.aborted) onBatch(batch.filter(item => !received.has(item.url)).map(item => ({ ...item, metadataStatus: 'error' })));
+      if (!signal.aborted) {
+        onBatch(batch.filter(item => !received.has(item.url)).map(item => ({ ...item, metadataStatus: 'error' })));
+        continue;
+      }
       return;
     }
   }
@@ -321,6 +324,7 @@ export interface PhotoResolveResult {
   elapsed_seconds: number;
 }
 
+const MAX_PHOTO_RESOLVE_CACHE = 500;
 const photoResolveCache = new Map<string, PhotoResolveResult>();
 
 export async function resolvePhotoOriginal(
@@ -330,7 +334,10 @@ export async function resolvePhotoOriginal(
 ): Promise<PhotoResolveResult> {
   const cacheKey = `${payload.pageUrl || ''}::${payload.thumbnailUrl}`;
   if (photoResolveCache.has(cacheKey)) {
-    return photoResolveCache.get(cacheKey)!;
+    const hit = photoResolveCache.get(cacheKey)!;
+    photoResolveCache.delete(cacheKey);
+    photoResolveCache.set(cacheKey, hit);
+    return hit;
   }
 
   try {
@@ -363,6 +370,10 @@ export async function resolvePhotoOriginal(
 
     const data: PhotoResolveResult = await response.json();
     if (data.success && data.is_resolved) {
+      if (photoResolveCache.size >= MAX_PHOTO_RESOLVE_CACHE) {
+        const oldestKey = photoResolveCache.keys().next().value;
+        if (oldestKey !== undefined) photoResolveCache.delete(oldestKey);
+      }
       photoResolveCache.set(cacheKey, data);
     }
     return data;

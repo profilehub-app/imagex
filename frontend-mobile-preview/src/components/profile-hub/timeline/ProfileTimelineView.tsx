@@ -509,6 +509,18 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
       if (!signal?.aborted) setIsRefreshingTimeline(false);
     }
   }, [refreshTimeline]);
+
+  useEffect(() => {
+    const handleOnline = () => {
+      if (!activeRef.current || isRefreshingFeedRef.current) return;
+      if (Date.now() - (lastRefreshAtRef.current || 0) < 30_000) return;
+      void refreshFeed(refreshControllerRef.current?.signal, { force: false });
+    };
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [refreshFeed]);
   const feedScrollRef = useRef(0);
   const [watchSession, setWatchSession] = useState<TimelineWatchSession | null>(null);
   const watchRef = useRef<TimelineWatchSession | null>(null);
