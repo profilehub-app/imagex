@@ -286,7 +286,7 @@ export async function loadOfflinePhotoAlbumAsAlbum(id: string): Promise<{
 }
 
 const SUPPORTED_OFFLINE_IMAGE_MIME = /^image\/(jpe?g|png|webp|avif|bmp|tiff|gif|heic)$/i;
-const OFFLINE_DOWNLOAD_CONCURRENCY = 3;
+const OFFLINE_DOWNLOAD_CONCURRENCY = 2;
 
 function requestCredentials(): RequestCredentials {
   return isAndroidEmbeddedApp() ? 'include' : 'same-origin';

@@ -10447,7 +10447,7 @@ async def get_album(session_id: str):
 
     safety = get_content_safety_service()
     if safety.is_enabled():
-        _assert_album_safe_or_block(session_id)
+        await asyncio.to_thread(_assert_album_safe_or_block, session_id)
     summary = AgentDebugger.get_ui_summary(album)
     summary["session_id"] = session_id
     summary["original_title"] = album.original_title
@@ -10460,67 +10460,83 @@ def _offline_photo_manifest(session_id: str):
     # user's album offline and stamp `isNsfw` into the manifest (and revision) so
     # clients hide/lock NSFW offline copies whenever Safe Mode is active or cold-locked.
     import hashlib
+    from . import connector_registry
     from .content_safety_service import is_generic_folder
 
-    album = _assert_album_safe_or_block(session_id)
+    album = _resolve_album_obj_or_404(session_id)
     safety = get_content_safety_service()
     safe_enabled = bool(safety.is_enabled())
     album_is_nsfw = False
-    try:
-        alb_dict = _album_to_safety_dict(album, session_id)
-        nsfw_creators = _load_nsfw_creator_folder_set(safety)
-        album_is_nsfw = bool(
-            safety.classify_album(alb_dict, nsfw_creator_folders=nsfw_creators).is_nsfw
-        )
-        folder = str(alb_dict.get("folder") or "").strip()
-        if not album_is_nsfw and folder and not is_generic_folder(folder) and hasattr(safety, "classify_album_folder"):
-            same_folder = [
-                _album_to_safety_dict(a, k)
-                for k, a in _completed_albums.items()
-                if str(getattr(a, "folder", None) or (a.metadata.get("folder") if isinstance(a.metadata, dict) else None) or "Geral").strip().casefold() == folder.casefold()
-            ]
+    with connector_registry.use_connector_bundle():
+        try:
+            alb_dict = _album_to_safety_dict(album, session_id)
+            nsfw_creators = _load_nsfw_creator_folder_set(safety)
             album_is_nsfw = bool(
-                safety.classify_album_folder(folder, same_folder, nsfw_creator_folders=nsfw_creators).is_nsfw
+                safety.classify_album(alb_dict, nsfw_creator_folders=nsfw_creators).is_nsfw
             )
-    except Exception:
-        album_is_nsfw = safe_enabled
+            folder = str(alb_dict.get("folder") or "").strip()
+            if not album_is_nsfw and folder and not is_generic_folder(folder) and hasattr(safety, "classify_album_folder"):
+                same_folder = [
+                    _album_to_safety_dict(a, k)
+                    for k, a in _completed_albums.items()
+                    if str(getattr(a, "folder", None) or (a.metadata.get("folder") if isinstance(a.metadata, dict) else None) or "Geral").strip().casefold() == folder.casefold()
+                ]
+                album_is_nsfw = bool(
+                    safety.classify_album_folder(folder, same_folder, nsfw_creator_folders=nsfw_creators).is_nsfw
+                )
+        except Exception:
+            album_is_nsfw = safe_enabled
+        if safe_enabled and album_is_nsfw:
+            raise_safe_mode_blocked("album_nsfw")
 
-    if not album.images or any(img.media_type != "image" or img.is_animated or img.video_stream_url for img in album.images):
-        raise HTTPException(422, "offline_photo_album_required")
-    classify_url = getattr(safety, "classify_url", None)
-    sources = []
-    photos = []
-    cover_index = 0
-    for index, image in enumerate(album.images):
-        original = image.original_url or ""
-        if original.startswith("/api/proxy-image?"):
-            wrapped = urllib.parse.parse_qs(urllib.parse.urlsplit(original).query).get("url", [])
-            if len(wrapped) == 1 and wrapped[0].startswith("local://albums/"):
-                original = wrapped[0]
-        if image.validation_status != "PASS" or not original.startswith(("local://albums/", "https://", "http://")):
-            raise HTTPException(422, "offline_photo_original_unavailable")
-        if original.startswith("local://albums/"):
-            relative = original.removeprefix("local://albums/")
-            parts = relative.split("/")
-            if parts[0] != session_id or len(parts) < 2 or any(part in ("", ".", "..") or "\\" in part or ":" in part for part in parts):
-                raise HTTPException(404, "offline_photo_not_found")
-            target = (Path(ALBUMS_DIR) / relative).resolve()
-            if not target.is_relative_to(Path(ALBUMS_DIR).resolve() / session_id) or not target.is_file():
-                raise HTTPException(404, "offline_photo_not_found")
-        elif callable(classify_url) and classify_url(original, allow_safe_asset_rescue=True).is_nsfw:
-            if safe_enabled:
-                raise_safe_mode_blocked("album_nsfw")
-            album_is_nsfw = True
-        referer = image.source_page or album.source_page
-        if callable(classify_url) and referer.startswith(("https://", "http://")) and classify_url(referer, allow_safe_asset_rescue=True).is_nsfw:
-            if safe_enabled:
-                raise_safe_mode_blocked("album_nsfw")
-            album_is_nsfw = True
-        if album.cover_image_url in (original, image.original_url, image.thumbnail_url):
-            cover_index = index
-        photo_id = hashlib.sha256(f"{session_id}:{index}:{image.id}:{original}".encode()).hexdigest()
-        sources.append((original, referer))
-        photos.append({"id": photo_id, "title": image.title or ""})
+        if not album.images or any(img.media_type != "image" or img.is_animated or img.video_stream_url for img in album.images):
+            raise HTTPException(422, "offline_photo_album_required")
+        classify_url = getattr(safety, "classify_url", None)
+        url_nsfw_cache: dict[str, bool] = {}
+
+        def _is_url_nsfw(target_url: str) -> bool:
+            if not callable(classify_url):
+                return False
+            cached = url_nsfw_cache.get(target_url)
+            if cached is None:
+                cached = bool(classify_url(target_url, allow_safe_asset_rescue=True).is_nsfw)
+                url_nsfw_cache[target_url] = cached
+            return cached
+
+        sources = []
+        photos = []
+        cover_index = 0
+        albums_root_resolved = Path(ALBUMS_DIR).resolve()
+        for index, image in enumerate(album.images):
+            original = image.original_url or ""
+            if original.startswith("/api/proxy-image?"):
+                wrapped = urllib.parse.parse_qs(urllib.parse.urlsplit(original).query).get("url", [])
+                if len(wrapped) == 1 and wrapped[0].startswith("local://albums/"):
+                    original = wrapped[0]
+            if image.validation_status != "PASS" or not original.startswith(("local://albums/", "https://", "http://")):
+                raise HTTPException(422, "offline_photo_original_unavailable")
+            if original.startswith("local://albums/"):
+                relative = original.removeprefix("local://albums/")
+                parts = relative.split("/")
+                if parts[0] != session_id or len(parts) < 2 or any(part in ("", ".", "..") or "\\" in part or ":" in part for part in parts):
+                    raise HTTPException(404, "offline_photo_not_found")
+                target = (Path(ALBUMS_DIR) / relative).resolve()
+                if not target.is_relative_to(albums_root_resolved / session_id) or not target.is_file():
+                    raise HTTPException(404, "offline_photo_not_found")
+            elif _is_url_nsfw(original):
+                if safe_enabled:
+                    raise_safe_mode_blocked("album_nsfw")
+                album_is_nsfw = True
+            referer = image.source_page or album.source_page
+            if referer.startswith(("https://", "http://")) and _is_url_nsfw(referer):
+                if safe_enabled:
+                    raise_safe_mode_blocked("album_nsfw")
+                album_is_nsfw = True
+            if album.cover_image_url in (original, image.original_url, image.thumbnail_url):
+                cover_index = index
+            photo_id = hashlib.sha256(f"{session_id}:{index}:{image.id}:{original}".encode()).hexdigest()
+            sources.append((original, referer))
+            photos.append({"id": photo_id, "title": image.title or ""})
     manifest = {
         "id": session_id,
         "title": album.title,
@@ -10542,7 +10558,8 @@ def get_offline_photo_album(session_id: str):
 async def get_offline_photo_album_image(session_id: str, photo_id: str, revision: str, request: Request):
     import hashlib
 
-    manifest, sources = _offline_photo_manifest(session_id)
+    signal_user_interaction(2.0)
+    manifest, sources = await asyncio.to_thread(_offline_photo_manifest, session_id)
     if revision != manifest["revision"]:
         raise HTTPException(409, "offline_photo_manifest_changed")
     safety = get_content_safety_service()
@@ -10594,24 +10611,28 @@ async def get_offline_photo_album_image(session_id: str, photo_id: str, revision
             else:
                 response = None
                 # 1. Reuse the exact full-resolution original already cached by proxy_image.
-                url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
-                cache_bin = os.path.join(_IMAGE_CACHE_DIR, f"{url_hash}.bin")
-                cache_meta = os.path.join(_IMAGE_CACHE_DIR, f"{url_hash}.meta.json")
-                if os.path.exists(cache_bin) and os.path.exists(cache_meta):
-                    try:
-                        with open(cache_meta, "r", encoding="utf-8") as mf:
-                            meta = json.load(mf)
-                        with open(cache_bin, "rb") as bf:
-                            cached_bytes = bf.read()
-                        cached_valid, cached_mime = _is_usable_image(
-                            200,
-                            str(meta.get("media_type") or ""),
-                            cached_bytes,
-                        )
-                        if cached_valid:
-                            response = Response(cached_bytes, media_type=cached_mime or "application/octet-stream")
-                    except Exception:
-                        response = None
+                def _read_cached_original(target_url: str) -> Optional[Response]:
+                    url_hash = hashlib.sha256(target_url.encode("utf-8")).hexdigest()
+                    cache_bin = os.path.join(_IMAGE_CACHE_DIR, f"{url_hash}.bin")
+                    cache_meta = os.path.join(_IMAGE_CACHE_DIR, f"{url_hash}.meta.json")
+                    if os.path.exists(cache_bin) and os.path.exists(cache_meta):
+                        try:
+                            with open(cache_meta, "r", encoding="utf-8") as mf:
+                                meta = json.load(mf)
+                            with open(cache_bin, "rb") as bf:
+                                cached_bytes = bf.read()
+                            cached_valid, cached_mime = _is_usable_image(
+                                200,
+                                str(meta.get("media_type") or ""),
+                                cached_bytes,
+                            )
+                            if cached_valid:
+                                return Response(cached_bytes, media_type=cached_mime or "application/octet-stream")
+                        except Exception:
+                            return None
+                    return None
+
+                response = await asyncio.to_thread(_read_cached_original, url)
 
                 # 2. Fetch remotely with safe redirect following, anti-hotlink fallbacks, and transient retry.
                 if response is None:
@@ -10671,7 +10692,7 @@ async def get_offline_photo_album_image(session_id: str, photo_id: str, revision
                     response = Response(result.content, media_type=media_type or "application/octet-stream")
             if response.status_code == 200:
                 # Recheck after remote I/O and disable even the regular image HTTP cache.
-                fresh, _ = _offline_photo_manifest(session_id)
+                fresh, _ = await asyncio.to_thread(_offline_photo_manifest, session_id)
                 if fresh["revision"] != revision:
                     raise HTTPException(409, "offline_photo_manifest_changed")
                 response.headers["Cache-Control"] = "private, no-store"
@@ -11008,7 +11029,7 @@ async def sync_album_metadata_endpoint(session_id: str):
 
     safety = get_content_safety_service()
     if safety.is_enabled():
-        _assert_album_safe_or_block(session_id)
+        await asyncio.to_thread(_assert_album_safe_or_block, session_id)
     summary = AgentDebugger.get_ui_summary(album)
     summary["session_id"] = session_id
     summary["total_size_bytes"] = tot_bytes
@@ -11076,6 +11097,12 @@ async def prewarm_album_thumbnails(session_id: str, background_tasks: Background
             if os.path.exists(cache_thumb):
                 continue  # Miniatura já gerada e persistida em disco
 
+            def _write_prewarm_file(path_stem: str, payload: bytes) -> None:
+                temp_path = f"{path_stem}.tmp"
+                with open(temp_path, "wb") as handle:
+                    handle.write(payload)
+                os.replace(temp_path, f"{path_stem}")
+
             # Conexão suave de 1 download por vez
             try:
                 if time.time() >= _PREWARM_PAUSE_UNTIL:
@@ -11083,16 +11110,11 @@ async def prewarm_album_thumbnails(session_id: str, background_tasks: Background
                     res = await client.get(thumb_url, headers=headers)
                     if res.status_code == 200 and is_valid_image_response(res.status_code, res.headers.get("content-type", ""), res.content)[0]:
                         raw = res.content
-                        temp_bin = os.path.join(_IMAGE_CACHE_DIR, f"{url_hash}.tmp")
-                        with open(temp_bin, "wb") as bf:
-                            bf.write(raw)
-                        os.replace(temp_bin, os.path.join(_IMAGE_CACHE_DIR, f"{url_hash}.bin"))
+                        raw_target = os.path.join(_IMAGE_CACHE_DIR, f"{url_hash}.bin")
+                        await asyncio.to_thread(_write_prewarm_file, raw_target, raw)
                         t_bytes = await asyncio.to_thread(_generate_thumbnail_webp_sync, raw, 360)
                         if t_bytes:
-                            temp_thumb = os.path.join(_IMAGE_CACHE_DIR, f"{url_hash}_w360.tmp")
-                            with open(temp_thumb, "wb") as tbf:
-                                tbf.write(t_bytes)
-                            os.replace(temp_thumb, cache_thumb)
+                            await asyncio.to_thread(_write_prewarm_file, cache_thumb, t_bytes)
                 await asyncio.sleep(0.1)  # Intervalo suave entre downloads para não saturar banda
             except Exception:
                 pass
@@ -15326,6 +15348,7 @@ if os.getenv("IMAGEX_MUSIC_LAB") == "1":
         downloaded_video=_music_downloaded_video,
         youtube_audio=download_public_youtube_audio,
         youtube_preview_public=public_playlist_preview,
+        on_stream_activity=lambda: signal_user_interaction(3.0),
         desktop_host=True,
     ))
 from .social_timeline import SocialTimeline, social_timeline_router

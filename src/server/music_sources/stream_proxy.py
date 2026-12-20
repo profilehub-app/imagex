@@ -7,6 +7,7 @@ in memory if an ephemeral upstream URL expires (403/410).
 """
 from __future__ import annotations
 
+import asyncio
 from collections import OrderedDict
 from dataclasses import dataclass
 import ipaddress
@@ -61,6 +62,21 @@ _MIN_REMUX_TOTAL_BYTES = 4096
 _MEM_STREAM_CHUNK_BYTES = 65536
 
 
+def has_remuxed_m4a_cached(url: str) -> bool:
+    """Return True when the full progressive M4A buffer for `url` is already cached in RAM."""
+    if not _should_remux_dash_m4a() or not url:
+        return False
+    return _REMUXED_M4A_CACHE.get(url) is not None
+
+
+def evict_remuxed_m4a_cache(url: str) -> None:
+    """Evict a cached progressive M4A buffer (e.g. on an explicit manual hard refresh)."""
+    if not url:
+        return
+    _REMUXED_M4A_CACHE.pop(url)
+    _NON_REMUXABLE_URLS.pop(url, None)
+
+
 def _is_marked_non_remuxable(url: str) -> bool:
     exp = _NON_REMUXABLE_URLS.get(url)
     if exp is None:
@@ -102,7 +118,9 @@ def _serve_memory_m4a(
         base_headers["Content-Length"] = str(total)
 
         async def _full_iter() -> AsyncIterator[bytes]:
-            for pos in range(0, total, _MEM_STREAM_CHUNK_BYTES):
+            for idx, pos in enumerate(range(0, total, _MEM_STREAM_CHUNK_BYTES)):
+                if idx > 0 and idx % 4 == 0:
+                    await asyncio.sleep(0)
                 yield data[pos : pos + _MEM_STREAM_CHUNK_BYTES]
 
         return 200, base_headers, _full_iter()
@@ -128,7 +146,9 @@ def _serve_memory_m4a(
             base_headers["Content-Length"] = str(total)
 
             async def _fallback_iter() -> AsyncIterator[bytes]:
-                for pos in range(0, total, _MEM_STREAM_CHUNK_BYTES):
+                for idx, pos in enumerate(range(0, total, _MEM_STREAM_CHUNK_BYTES)):
+                    if idx > 0 and idx % 4 == 0:
+                        await asyncio.sleep(0)
                     yield data[pos : pos + _MEM_STREAM_CHUNK_BYTES]
 
             return 200, base_headers, _fallback_iter()
@@ -158,7 +178,9 @@ def _serve_memory_m4a(
     slice_end = end + 1
 
     async def _range_iter() -> AsyncIterator[bytes]:
-        for pos in range(slice_start, slice_end, _MEM_STREAM_CHUNK_BYTES):
+        for idx, pos in enumerate(range(slice_start, slice_end, _MEM_STREAM_CHUNK_BYTES)):
+            if idx > 0 and idx % 4 == 0:
+                await asyncio.sleep(0)
             yield data[pos : min(slice_end, pos + _MEM_STREAM_CHUNK_BYTES)]
 
     return 206, base_headers, _range_iter()
@@ -1023,7 +1045,15 @@ async def open_proxied_audio_stream(
                     if probe_total > 0 and suffix_len > 0:
                         start = max(0, probe_total - suffix_len)
                         req_headers["Range"] = f"bytes={start}-{probe_total - 1}"
-            response = await _send_with_validated_redirects(client, method, safe_url, req_headers)
+            for connect_attempt in range(2):
+                try:
+                    response = await _send_with_validated_redirects(client, method, safe_url, req_headers)
+                    break
+                except httpx.ConnectTimeout:
+                    if connect_attempt == 0:
+                        await asyncio.sleep(0.25)
+                        continue
+                    raise
         except StreamUnavailableError:
             if owns_client:
                 await client.aclose()

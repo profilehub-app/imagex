@@ -1070,7 +1070,7 @@ class ContentSafetyService:
         keys: set[str] = set()
         if not favorite_profiles:
             return frozenset()
-        with connector_registry.connector_config_paths_for_scan():
+        with connector_registry.use_connector_bundle():
             for prof in favorite_profiles:
                 if not isinstance(prof, dict):
                     continue
@@ -1503,7 +1503,7 @@ class ContentSafetyService:
 
         matching = [a for a in (albums or []) if _normalize_folder_key(str(a.get("folder") or "Geral")) == norm_target]
         if matching:
-            with connector_registry.connector_config_paths_for_scan():
+            with connector_registry.use_connector_bundle():
                 verdicts = [self.classify_album(a, nsfw_creator_folders=nsfw_creator_folders) for a in matching]
                 if not is_generic_folder(clean_name) and any(v.is_nsfw for v in verdicts):
                     dedicated = frozenset({norm_target})
@@ -1550,7 +1550,7 @@ class ContentSafetyService:
 
         matching = [v for v in (videos or []) if _normalize_folder_key(str(v.get("folder") or "Extraídos")) == norm_target]
         if matching:
-            with connector_registry.connector_config_paths_for_scan():
+            with connector_registry.use_connector_bundle():
                 verdicts = [
                     self.classify_video(
                         v,

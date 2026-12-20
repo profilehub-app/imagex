@@ -2408,7 +2408,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     // (stream_proxy already refreshes 403/410 in memory); only force yt-dlp re-extraction on
     // subsequent attempts or explicit manual retries to avoid worsening YouTube 429 rate limits.
     const forceRefresh = reason === 'manual' || attempt >= 2;
-    const refreshedUrl = appendCacheBustParam(freshPath, attempt, Date.now(), forceRefresh);
+    const refreshedUrl = appendCacheBustParam(freshPath, attempt, Date.now(), forceRefresh, reason === 'manual');
     clearWaitTimers(reason !== 'manual');
     releaseActiveCacheUrl();
     if (savedTime > 1) {

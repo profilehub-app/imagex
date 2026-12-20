@@ -154,6 +154,7 @@ export function appendCacheBustParam(
   attempt: number,
   nowMs = Date.now(),
   forceRefresh = true,
+  hardRefresh = false,
 ): string {
   const [baseAndQuery, hash = ''] = url.split('#', 2);
   const [pathPart, queryPart = ''] = baseAndQuery.split('?', 2);
@@ -162,6 +163,14 @@ export function appendCacheBustParam(
   params.set('_r', `${nowMs}_${attempt}`);
   if (forceRefresh) {
     params.set('refresh', '1');
+    if (hardRefresh) {
+      params.set('hard', '1');
+    } else {
+      params.delete('hard');
+    }
+  } else {
+    params.delete('refresh');
+    params.delete('hard');
   }
   const qs = params.toString();
   return `${pathPart}${qs ? `?${qs}` : ''}${hash ? `#${hash}` : ''}`;

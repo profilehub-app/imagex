@@ -76,6 +76,8 @@ from .music_sources.podcast_rss import PodcastRssCatalogProvider
 from .music_sources.stream_proxy import (
     ResolvedAudioStream,
     StreamUnavailableError,
+    evict_remuxed_m4a_cache,
+    has_remuxed_m4a_cached,
     open_proxied_audio_stream,
     resolve_public_youtube_audio_stream,
     resolve_public_youtube_video_stream,
@@ -355,6 +357,7 @@ def create_music_router(
     stream_resolver: Callable[[str], ResolvedAudioStream] | None = None,
     stream_client_factory: Callable[[], httpx.AsyncClient] | None = None,
     catalog_registry: MusicCatalogRegistry | None = None,
+    on_stream_activity: Callable[[], None] | None = None,
     desktop_host: bool = False,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/music", include_in_schema=False)
@@ -1045,9 +1048,21 @@ def create_music_router(
     stream_locks = WeakValueDictionary()
     video_stream_cache = OrderedDict()
     video_locks = WeakValueDictionary()
+    applied_refresh_tokens: OrderedDict[tuple, str] = OrderedDict()
     neg_stream_cache: OrderedDict[tuple, tuple[float, str]] = OrderedDict()
     extraction_slots = asyncio.Semaphore(3)
     active_extraction_tasks: set[asyncio.Task] = set()
+
+    class _ClientDisconnectedError(Exception):
+        """Internal sentinel raised when the HTTP client closed before streaming began."""
+
+    def _record_applied_refresh_token(key: tuple, token: str) -> None:
+        if not token:
+            return
+        applied_refresh_tokens[key] = token
+        applied_refresh_tokens.move_to_end(key)
+        while len(applied_refresh_tokens) > 64:
+            applied_refresh_tokens.popitem(last=False)
 
     def _get_negative_stream_error(key: tuple) -> str | None:
         hit = neg_stream_cache.get(key)
@@ -1185,14 +1200,25 @@ def create_music_router(
         video_only = mode != "muxed"
         scope = _owner_scope_for_request(request, request.query_params.get("device", ""))
         key = (catalog_engine.cache.safety_generation, scope, item_id, video_only)
-        force_refresh = request.query_params.get("refresh") == "1"
+        requested_refresh = request.query_params.get("refresh") == "1"
+        refresh_token = (request.query_params.get("_r") or "").strip()
+        force_refresh = requested_refresh
 
         async def resolve_video(rejected: ResolvedAudioStream | None):
             nonlocal force_refresh
             lock = video_locks.setdefault(key, asyncio.Lock())
             async with lock:
+                if await request.is_disconnected():
+                    raise _ClientDisconnectedError()
                 cached = video_stream_cache.get(key)
-                if not force_refresh and cached and cached[0] > time.monotonic() and cached[1] is not rejected:
+                effective_force_refresh = force_refresh
+                if (
+                    effective_force_refresh
+                    and refresh_token
+                    and applied_refresh_tokens.get(key) == refresh_token
+                ):
+                    effective_force_refresh = False
+                if not effective_force_refresh and cached and cached[0] > time.monotonic() and cached[1] is not rejected:
                     video_stream_cache.move_to_end(key)
                     return cached[1]
                 force_refresh = False
@@ -1215,9 +1241,13 @@ def create_music_router(
                 video_stream_cache[key] = (time.monotonic() + 1800, stream)
                 while len(video_stream_cache) > 32:
                     video_stream_cache.popitem(last=False)
+                if requested_refresh and refresh_token:
+                    _record_applied_refresh_token(key, refresh_token)
                 return stream
 
         try:
+            if await request.is_disconnected():
+                return Response(status_code=499, headers=_HEADERS)
             status_code, resp_headers, iterator, resolved = await open_proxied_audio_stream(
                 resolve_video,
                 range_header=request.headers.get("range"),
@@ -1225,11 +1255,17 @@ def create_music_router(
                 method=request.method,
                 client_factory=stream_client_factory,
             )
+        except _ClientDisconnectedError:
+            return Response(status_code=499, headers=_HEADERS)
         except StreamUnavailableError as exc:
             raise _stream_http_error(exc) from None
 
         try:
             guard(request)
+            if await request.is_disconnected():
+                if iterator is not None:
+                    await iterator.aclose()
+                return Response(status_code=499, headers=_HEADERS)
         except BaseException:
             if iterator is not None:
                 await iterator.aclose()
@@ -1245,6 +1281,11 @@ def create_music_router(
     stream_diag_logger = logging.getLogger("imagex.music.stream")
 
     async def _serve_audio(request: Request, item_id: str, approved=None):
+        if on_stream_activity is not None:
+            try:
+                on_stream_activity()
+            except Exception:
+                pass
         t0 = time.monotonic()
         diag_id = "catalog" if approved is not None else item_id
         req_range = request.headers.get("range")
@@ -1252,16 +1293,39 @@ def create_music_router(
         req_ua = (request.headers.get("user-agent") or "")[:64]
         scope = _owner_scope_for_request(request, request.query_params.get("device", ""))
         key = (catalog_engine.cache.safety_generation, scope, item_id)
-        force_refresh = request.query_params.get("refresh") == "1"
+        requested_refresh = request.query_params.get("refresh") == "1"
+        refresh_token = (request.query_params.get("_r") or "").strip()
+        hard_refresh = request.query_params.get("hard") == "1"
+        force_refresh = requested_refresh
 
         async def resolve(rejected: ResolvedAudioStream | None):
             nonlocal force_refresh
             lock = stream_locks.setdefault(key, asyncio.Lock())
             async with lock:
+                if await request.is_disconnected():
+                    raise _ClientDisconnectedError()
                 cached = stream_cache.get(key)
-                if not force_refresh and cached and cached[0] > time.monotonic() and cached[1] is not rejected:
+                effective_force_refresh = force_refresh
+                if (
+                    effective_force_refresh
+                    and refresh_token
+                    and applied_refresh_tokens.get(key) == refresh_token
+                ):
+                    effective_force_refresh = False
+                if (
+                    effective_force_refresh
+                    and not hard_refresh
+                    and rejected is None
+                    and cached
+                    and cached[0] > time.monotonic()
+                    and has_remuxed_m4a_cached(cached[1].url)
+                ):
+                    effective_force_refresh = False
+                if not effective_force_refresh and cached and cached[0] > time.monotonic() and cached[1] is not rejected:
                     stream_cache.move_to_end(key)
                     return checked(cached[1])
+                if hard_refresh and cached:
+                    evict_remuxed_m4a_cache(cached[1].url)
                 force_refresh = False
                 stream_cache.pop(key, None)
                 neg = _get_negative_stream_error(key)
@@ -1284,6 +1348,8 @@ def create_music_router(
                 stream_cache[key] = (time.monotonic() + 1800, checked(stream), None)
                 while len(stream_cache) > 64:
                     stream_cache.popitem(last=False)
+                if requested_refresh and refresh_token:
+                    _record_applied_refresh_token(key, refresh_token)
                 return stream
 
         def checked(stream):
@@ -1303,6 +1369,8 @@ def create_music_router(
             and not request.headers.get("if-range")
         )
         try:
+            if await request.is_disconnected():
+                return Response(status_code=499, headers=_HEADERS)
             cached = stream_cache.get(key)
             if probe and not force_refresh and cached and cached[0] > time.monotonic() and cached[2]:
                 stream_cache.move_to_end(key)
@@ -1320,6 +1388,8 @@ def create_music_router(
                 method=request.method,
                 client_factory=stream_client_factory,
             )
+        except _ClientDisconnectedError:
+            return Response(status_code=499, headers=_HEADERS)
         except StreamUnavailableError as exc:
             stream_diag_logger.warning(
                 "audio_stream id=%s src=error method=%s range=%r err=%s ttfb_ms=%.1f ua=%r",
@@ -1329,6 +1399,10 @@ def create_music_router(
 
         try:
             guard(request)
+            if await request.is_disconnected():
+                if iterator is not None:
+                    await iterator.aclose()
+                return Response(status_code=499, headers=_HEADERS)
         except BaseException:
             if iterator is not None:
                 await iterator.aclose()
