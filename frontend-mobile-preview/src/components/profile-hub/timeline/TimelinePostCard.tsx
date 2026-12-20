@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo, useId, useLayoutEffect } from 'react';
 import Hls from 'hls.js';
 import { resolveApiUrl } from '../../../services/apiBase';
+import { detectIsIosWebKit } from '../../video-player/engine/videoPlayerCore';
 import {
   Heart,
   MessageSquare,
@@ -615,7 +616,9 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
 
   const fetchFreshQualities = useCallback(
     (force = false): Promise<FreshTimelineStreams | null> => {
-      if (qualitiesRequestRef.current?.generation === playbackGenerationRef.current) return qualitiesRequestRef.current.promise;
+      if (!force && qualitiesRequestRef.current?.generation === playbackGenerationRef.current) {
+        return qualitiesRequestRef.current.promise;
+      }
       qualitiesRequestRef.current?.controller.abort();
       qualitiesRequestRef.current = null;
       if (qualitiesFetchedRef.current && !force) return Promise.resolve(null);
@@ -623,13 +626,24 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
       if (!targetUrl) return Promise.resolve(null);
       const controller = new AbortController();
       const requestGeneration = playbackGenerationRef.current;
-      const promise = (async (): Promise<FreshTimelineStreams | null> => { try {
-        const res = await fetch(
-          `/api/video-stream-qualities?url=${encodeURIComponent(targetUrl)}&referer=${encodeURIComponent(
-            canonicalReferer || ''
-          )}${force ? `&_t=${Date.now()}` : ''}`, { signal: controller.signal }
-        );
-        if (!res.ok) {
+      const promise = (async (): Promise<FreshTimelineStreams | null> => {
+        const timeoutId = typeof globalThis.setTimeout === 'function'
+          ? globalThis.setTimeout(() => controller.abort(), 15000)
+          : null;
+        try {
+          const res = await fetch(
+            `/api/video-stream-qualities?url=${encodeURIComponent(targetUrl)}&referer=${encodeURIComponent(
+              canonicalReferer || ''
+            )}${force ? `&_t=${Date.now()}` : ''}`, { signal: controller.signal }
+          );
+          if (timeoutId !== null && typeof globalThis.clearTimeout === 'function') {
+            globalThis.clearTimeout(timeoutId);
+          }
+          const headerDiag = (res.headers?.get?.('x-imagex-diagnostic') || '').trim().toLowerCase();
+          if (res.status === 410 || headerDiag === 'source_unavailable') {
+            return { qualities: [], diagnostic: { stage: 'resolution', code: 'source_unavailable', httpStatus: res.status } };
+          }
+          if (!res.ok) {
           if (res.status === 403 && (res.headers?.get?.('content-type') || '').includes('text/plain')) {
             const bodyText = await res.text().catch(() => '');
             if (bodyText.toLowerCase().includes('cloudflare')) {
@@ -675,6 +689,9 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
       } catch {
         return controller.signal.aborted ? null : { qualities: [], diagnostic: { stage: 'resolution', code: 'network_error' } };
       } finally {
+        if (timeoutId !== null && typeof globalThis.clearTimeout === 'function') {
+          globalThis.clearTimeout(timeoutId);
+        }
         if (qualitiesRequestRef.current?.controller === controller) qualitiesRequestRef.current = null;
       } })();
       qualitiesRequestRef.current = { controller, generation: requestGeneration, promise };
@@ -801,12 +818,18 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
       };
       video.addEventListener('loadedmetadata', restorePosition, { once: true });
       pendingMetadataCleanupRef.current = () => video.removeEventListener('loadedmetadata', restorePosition);
-      if (useHls && Hls.isSupported()) {
+      const isIos = detectIsIosWebKit();
+      const preferNativeHls = useHls && isIos && Boolean(video.canPlayType?.('application/vnd.apple.mpegurl'));
+      if (useHls && !preferNativeHls && Hls.isSupported()) {
         loadedSrcRef.current = targetHlsSrc;
         const hls = new Hls({
           enableWorker: true,
           lowLatencyMode: false,
           startLevel: -1,
+          manifestLoadingTimeOut: 12000,
+          levelLoadingTimeOut: 12000,
+          fragLoadingTimeOut: 20000,
+          backBufferLength: isIos ? 60 : 180,
         });
         hlsRef.current = hls;
         hls.loadSource(targetHlsSrc);
@@ -942,7 +965,9 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
     if (suspended) {
       const video = videoRef.current;
       if (video) {
-        pendingResumeTimeRef.current = video.currentTime;
+        if (Number.isFinite(video.currentTime) && video.currentTime > 0) {
+          pendingResumeTimeRef.current = video.currentTime;
+        }
         video.pause(); video.preload = 'none'; video.removeAttribute('src'); video.load();
       }
       hlsRef.current?.destroy(); hlsRef.current = null;
@@ -2123,8 +2148,8 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
               poster={post.thumbnail || undefined}
               onTimeUpdate={handleTimeUpdate}
               onLoadedMetadata={event => {rememberDecodedDimensions(event.currentTarget); handleTimeUpdate();}}
-              onLoadedData={() => {if (watchPresentation) {setIsVideoReady(true); setIsBuffering(false); handleTimeUpdate();}}}
-              onSeeked={() => {if (watchPresentation) {setIsVideoReady(true); setIsBuffering(false); handleTimeUpdate();}}}
+              onLoadedData={() => {setIsVideoReady(true); setIsBuffering(false); handleTimeUpdate();}}
+              onSeeked={() => {setIsVideoReady(true); setIsBuffering(false); handleTimeUpdate();}}
               onPlaying={event => {
                 rememberDecodedDimensions(event.currentTarget);
                 playbackDiagnosticRef.current = null;

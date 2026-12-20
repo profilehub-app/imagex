@@ -444,6 +444,9 @@ export function bindVideoElementEvents<T extends VideoElementStatePatch>(
         ? video.duration
         : stateMirrorRef.current.duration;
     const becameReady = cur > 0.05 && !stateMirrorRef.current.isVideoReady;
+    const clearStaleSpinner =
+      stateMirrorRef.current.isBuffering &&
+      (video.readyState >= 3 || cur > stateMirrorRef.current.currentTime + 0.05);
     const nextBuf = computeBufferedPercent(video, dur);
     const nextRanges = computeSessionBufferedRanges(video, dur, resolveSessionBufferKey());
 
@@ -452,6 +455,7 @@ export function bindVideoElementEvents<T extends VideoElementStatePatch>(
       currentTime: cur,
       ...(dur > 0 && dur !== prev.duration ? { duration: dur } : {}),
       ...(becameReady ? { isVideoReady: true, isBuffering: false } : {}),
+      ...(clearStaleSpinner ? { isBuffering: false } : {}),
       ...(nextBuf !== prev.bufferedPercent ? { bufferedPercent: nextBuf } : {}),
       ...(!areBufferedRangesEqual(nextRanges, prev.bufferedRanges)
         ? { bufferedRanges: nextRanges }
@@ -1235,7 +1239,8 @@ function createAttachSessionRuntime(
   options: RunStreamAttachOptions,
   video: AttachableVideoElement,
   sessionState: SharedAttachSessionState,
-  generation: number
+  generation: number,
+  activeFailureHandlerRef: { current: ((failedUrl?: string, error?: unknown) => Promise<void>) | null }
 ): AttachSessionRuntime {
   const {
     generationRef,
@@ -1372,7 +1377,12 @@ function createAttachSessionRuntime(
         startupTimeoutRef.current = null;
         if (!mountedRef.current || generationRef.current !== activeGeneration) return;
         if (!playbackIntentRef.current.isPlaying) return;
-        markPlaybackFailed('startup_timeout');
+        const failureHandler = activeFailureHandlerRef.current;
+        if (failureHandler) {
+          void failureHandler(loadedSrcRef.current || undefined, 'startup_timeout');
+        } else {
+          markPlaybackFailed('startup_timeout');
+        }
       }, startupTimeoutMs);
     }
 
@@ -2103,7 +2113,7 @@ function attachHlsTransport(
     capLevelToPlayerSize: true,
     maxBufferLength: 45,
     maxMaxBufferLength: 60,
-    backBufferLength: Infinity,
+    backBufferLength: detectIsIosWebKit() ? 60 : 180,
     abrEwmaDefaultEstimate: 2_000_000,
     manifestLoadingTimeOut: 10_000,
     levelLoadingTimeOut: 10_000,
@@ -2233,7 +2243,7 @@ async function attachNativeTransport(
     if (ignoringMediaEventsRef) ignoringMediaEventsRef.current = false;
   }
 
-  if (video.readyState >= 1) {
+  if (srcUnchanged && video.readyState >= 1) {
     restorePosition(false);
   }
   if (video.readyState >= 2) {
@@ -2332,8 +2342,18 @@ export async function runStreamAttachWithGeneration(
   }
 
   const generation = ++generationRef.current;
-  const runtime = createAttachSessionRuntime(options, video, sessionState, generation);
+  const activeFailureHandlerRef: { current: ((failedUrl?: string, error?: unknown) => Promise<void>) | null } = {
+    current: null,
+  };
+  const runtime = createAttachSessionRuntime(
+    options,
+    video,
+    sessionState,
+    generation,
+    activeFailureHandlerRef
+  );
   const handleFailure = createFailureHandler(runtime, runStreamAttachWithGeneration);
+  activeFailureHandlerRef.current = handleFailure;
   onFailureHandlerReady?.(generation, handleFailure);
 
   video.muted = playbackIntentRef.current.isMuted;

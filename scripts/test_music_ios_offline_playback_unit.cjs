@@ -423,8 +423,8 @@ test('5. onEnded performs strict synchronous offline blob: handoff with ref rese
   const idxHandingOff = endedBlock.indexOf('isHandingOffRef.current = true;');
   const idxResetTime = endedBlock.indexOf('publishPlaybackTime(0);');
   const idxSetSrc = endedBlock.indexOf('setDeckElementSrc(activeEl, preloaded.url);');
-  const idxHandedOffId = endedBlock.indexOf('handedOffEntryIdRef.current = nextEntry.entry_id;');
-  const idxNextTrack = endedBlock.indexOf('nextTrack(true);');
+  const idxNextTrack = endedBlock.indexOf('const advanced = nextTrack(true);');
+  const idxHandedOffId = endedBlock.indexOf('handedOffEntryIdRef.current = advanced?.entry_id ?? nextEntry.entry_id;');
   const idxExpectedGen = endedBlock.indexOf('const expectedGen = useMusicPlayerStore.getState().generation;');
   const idxPlayInFlight = endedBlock.indexOf('playInFlightGenRef.current = expectedGen;');
   const idxPlayCall = endedBlock.indexOf('activeEl.play()');
@@ -441,9 +441,9 @@ test('5. onEnded performs strict synchronous offline blob: handoff with ref rese
   assert.ok(endedBlock.includes('completedEntryRef.current = null;'));
   assert.ok(endedBlock.includes('refreshedForGenRef.current = -1;'));
   assert.ok(endedBlock.includes('preResolvedNextIdRef.current = null;'));
-  assert.ok(idxSetSrc < idxHandedOffId, 'handedOffEntryIdRef must be set after src swap');
-  assert.ok(idxHandedOffId < idxNextTrack, 'handedOffEntryIdRef must be set before nextTrack(true)');
-  assert.ok(idxNextTrack < idxExpectedGen, 'expectedGen must be read right after nextTrack(true)');
+  assert.ok(idxSetSrc < idxNextTrack, 'nextTrack(true) must run after src swap');
+  assert.ok(idxNextTrack < idxHandedOffId, 'handedOffEntryIdRef must use advanced?.entry_id from nextTrack(true)');
+  assert.ok(idxHandedOffId < idxExpectedGen, 'expectedGen must be read right after setting handedOffEntryIdRef');
   assert.ok(idxExpectedGen < idxPlayInFlight && idxPlayInFlight < idxPlayCall, 'playInFlightGenRef must be set before activeEl.play()');
 
   // onLoadedMetadata must read resumePositionSec from getState(), not closure
@@ -452,7 +452,22 @@ test('5. onEnded performs strict synchronous offline blob: handoff with ref rese
   const metaBlock = engineSrc.slice(metaStart, metaEnd);
   assert.ok(metaBlock.includes('const ps = useMusicPlayerStore.getState();'));
   assert.ok(metaBlock.includes('ps.resumePositionSec'));
-  assert.ok(metaBlock.includes('recoverySeek.generation === ps.generation'));
+  assert.ok(metaBlock.includes('tryApplyPendingSeek(el, ps.generation)'));
+  assert.ok(metaBlock.includes('useMusicPlayerStore.setState({ resumePositionSec: 0 })'));
+
+  const helperStart = engineSrc.indexOf('const tryApplyPendingSeek =');
+  const helperEnd = engineSrc.indexOf('const renderDeck =', helperStart);
+  const helperBlock = engineSrc.slice(helperStart, helperEnd);
+  assert.ok(helperBlock.includes('canSeekElementTo(el, recoverySeek.timeSec, isIosWebKit())'));
+  assert.ok(helperBlock.includes('recoverySeek.generation !== gen'));
+  assert.ok(helperBlock.includes('canSeekElementTo(el, recoverySeek.timeSec, isIosWebKit())'));
+
+  // CoreMedia sliding-window buffering guard: onStalled and stall watchdog must ignore healthy advancing streams
+  const stalledStart = engineSrc.indexOf('onStalled={(e) => {');
+  const stalledEnd = engineSrc.indexOf('onPause={(e) => {', stalledStart);
+  const stalledBlock = engineSrc.slice(stalledStart, stalledEnd);
+  assert.ok(stalledBlock.includes('readBufferedAheadSec(el) >= 3'));
+  assert.ok(engineSrc.includes('readBufferedAheadSec(activeEl) >= 3'));
 });
 
 test('6. handleDeckError enforces spurious-src guard, offline remote block, 1-retry limit and generation-scoped seek', () => {

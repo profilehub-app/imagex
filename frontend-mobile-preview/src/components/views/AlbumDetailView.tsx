@@ -85,7 +85,14 @@ export const getProxiedStreamUrl = (rawUrl?: string, referer?: string): string =
       break;
     }
   }
-  if (cleanUrl.startsWith('/api/')) return cleanUrl;
+  if (
+    cleanUrl.startsWith('/api/')
+    || cleanUrl.includes('/api/videos/')
+    || cleanUrl.includes('/api/trash/videos/')
+    || cleanUrl.includes('/api/profile-hub/timeline/x-video-stream')
+  ) {
+    return cleanUrl.startsWith('/api/') ? resolveApiUrl(cleanUrl) : cleanUrl;
+  }
 
   const isRestricted = wasAlreadyProxied || cleanUrl.startsWith('http');
   if (isRestricted) {
@@ -694,7 +701,7 @@ const AlbumMediaCard: React.FC<{
           const u = new URL(targetUrl, window.location.origin);
           u.searchParams.set('download', 'true');
           u.searchParams.set('filename', fname);
-          browserDlUrl = `${u.pathname}${u.search}`;
+          browserDlUrl = resolveApiUrl(`${u.pathname}${u.search}`);
         } else if (targetUrl) {
           const ref = (img as any).sourcePage || album.sourceUrl || '';
           const refParam = ref ? `&referer=${encodeURIComponent(ref)}` : '';
@@ -703,7 +710,7 @@ const AlbumMediaCard: React.FC<{
       } else if (targetUrl) {
         const ref = (img as any).sourcePage || album.sourceUrl || '';
         const refParam = ref ? `&referer=${encodeURIComponent(ref)}` : '';
-        browserDlUrl = `/api/download-image?url=${encodeURIComponent(targetUrl)}&filename=${encodeURIComponent(fname)}${refParam}`;
+        browserDlUrl = resolveApiUrl(`/api/download-image?url=${encodeURIComponent(targetUrl)}&filename=${encodeURIComponent(fname)}${refParam}`);
       }
 
       if (browserDlUrl) {
@@ -1731,7 +1738,7 @@ export const AlbumDetailView: React.FC = () => {
   // Pré-aquecimento preemptivo em background das miniaturas ao abrir o álbum
   useEffect(() => {
     if (!canSyncRemote || !album?.id || album.id === offlineFallbackAlbum?.id) return;
-    fetch(`/api/albums/${album.id}/prewarm`, { method: 'POST' }).catch(() => {});
+    fetch(`/api/albums/${encodeURIComponent(album.id)}/prewarm`, { method: 'POST' }).catch(() => {});
   }, [canSyncRemote, album?.id, offlineFallbackAlbum?.id]);
   const [folderModalState, setFolderModalState] = useState<{
     isOpen: boolean;
@@ -1831,7 +1838,7 @@ export const AlbumDetailView: React.FC = () => {
             const u = new URL(targetUrl, window.location.origin);
             u.searchParams.set('download', 'true');
             u.searchParams.set('filename', fname);
-            bUrl = `${u.pathname}${u.search}`;
+            bUrl = resolveApiUrl(`${u.pathname}${u.search}`);
           } else if (targetUrl) {
             const ref = (img as any).sourcePage || album.sourceUrl || '';
             const refParam = ref ? `&referer=${encodeURIComponent(ref)}` : '';
@@ -1840,7 +1847,7 @@ export const AlbumDetailView: React.FC = () => {
         } else if (targetUrl) {
           const ref = (img as any).sourcePage || album.sourceUrl || '';
           const refParam = ref ? `&referer=${encodeURIComponent(ref)}` : '';
-          bUrl = `/api/download-image?url=${encodeURIComponent(targetUrl)}&filename=${encodeURIComponent(fname)}${refParam}`;
+          bUrl = resolveApiUrl(`/api/download-image?url=${encodeURIComponent(targetUrl)}&filename=${encodeURIComponent(fname)}${refParam}`);
         }
         if (bUrl) {
           const link = document.createElement('a');

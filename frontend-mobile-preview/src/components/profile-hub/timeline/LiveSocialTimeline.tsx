@@ -165,8 +165,6 @@ export function useTimelineX(target: XTarget, active: boolean) {
 
         if (unenrichedTweets.length === 0 && handlesToEnrich.size === 0) return;
 
-        for (const t of unenrichedTweets) enrichedIdsRef.current.add(t.id);
-
         const resp = await fetch('/api/profile-hub/timeline/x-batch-enrich', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -179,6 +177,8 @@ export function useTimelineX(target: XTarget, active: boolean) {
         if (!resp.ok || signal.aborted) return;
         const data = await resp.json();
         if (!data?.ok || signal.aborted) return;
+
+        for (const t of unenrichedTweets.slice(0, 20)) enrichedIdsRef.current.add(t.id);
 
         const tweetsMap: Record<string, any> = data.tweets || {};
         const profilesMap: Record<string, any> = data.profiles || {};

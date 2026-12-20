@@ -480,6 +480,8 @@ export async function discoverProfileAlbums(
   });
   if (!response.ok || !response.body) throw new Error(`Album discovery failed (HTTP ${response.status})`);
   const reader = response.body.getReader();
+  const onAbort = () => { void reader.cancel().catch(() => {}); };
+  signal?.addEventListener('abort', onAbort, { once: true });
   const decoder = new TextDecoder();
   let buffer = '';
   let completed = false;
@@ -511,6 +513,7 @@ export async function discoverProfileAlbums(
       if (done) break;
     }
   } finally {
+    signal?.removeEventListener('abort', onAbort);
     reader.releaseLock();
   }
   if (!completed) throw new Error('Album discovery ended before completion');

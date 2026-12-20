@@ -149,6 +149,39 @@ function publishPlaybackBuffered(sec: number): void {
   }
 }
 
+function readBufferedAheadSec(el: HTMLAudioElement): number {
+  const cur = Number.isFinite(el.currentTime) ? el.currentTime : 0;
+  try {
+    for (let i = 0; i < el.buffered.length; i += 1) {
+      const start = el.buffered.start(i);
+      const end = el.buffered.end(i);
+      if (Number.isFinite(start) && Number.isFinite(end) && start <= cur + 0.5 && end >= cur) {
+        return Math.max(0, end - cur);
+      }
+    }
+  } catch {
+    // Ignore detached/out-of-range TimeRanges errors
+  }
+  return 0;
+}
+
+function canSeekElementTo(el: HTMLAudioElement, targetSec: number, isIos: boolean): boolean {
+  if (!Number.isFinite(targetSec) || targetSec <= 0) return false;
+  if (!isIos) return el.readyState >= 1;
+  try {
+    for (let i = 0; i < el.seekable.length; i += 1) {
+      const start = el.seekable.start(i);
+      const end = el.seekable.end(i);
+      if (Number.isFinite(start) && Number.isFinite(end) && targetSec >= start - 0.1 && targetSec <= end + 0.5) {
+        return true;
+      }
+    }
+  } catch {
+    // Ignore detached/out-of-range TimeRanges errors
+  }
+  return false;
+}
+
 function readBufferedEndSec(el: HTMLAudioElement): number {
   if (!el.buffered || el.buffered.length === 0) return 0;
   const cur = Number.isFinite(el.currentTime) ? el.currentTime : 0;
@@ -348,6 +381,9 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   const executeRemoteReconnectRef = useRef<
     (ctx: { generation: number; attempt: number; maxAttempts: number; reason: ReconnectReason }) => Promise<boolean>
   >(async () => false);
+  const completeTrackAtEofRef = useRef<(deckId: DeckId, expectedGen: number) => void>(() => undefined);
+  const continuousPlaySecRef = useRef<{ gen: number; sec: number }>({ gen: -1, sec: 0 });
+  const lastRepeatOneResetAtRef = useRef<number>(0);
   const promotedEntryIdRef = useRef<string | null>(null);
   const crossfadeTimerRef = useRef<number | null>(null);
   const crossfadingEntryIdRef = useRef<string | null>(null);
@@ -544,6 +580,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   const completedEntryRef = useRef<string | null>(null);
   const bufferingTimerRef = useRef<number | null>(null);
   const stallTimerRef = useRef<number | null>(null);
+  const watchdogSnapshotRef = useRef<{ gen: number; currentTime: number } | null>(null);
   const offlineSkipCountRef = useRef<number>(0);
   const lastObservedOfflineRevRef = useRef<{ entryId: string | null; rev: number }>({
     entryId: null,
@@ -1024,7 +1061,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       ) {
         const dur = getEffectiveTrackDurationSec(activeEl, ps);
         if (activeEl.ended || isNearTrackEnd(activeEl.currentTime, dur, 1.0)) {
-          completeTrackAtEof(activeDeckRef.current, ps.generation);
+          completeTrackAtEofRef.current(activeDeckRef.current, ps.generation);
           return;
         }
       }
@@ -1412,13 +1449,20 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
             useMusicPreferencesStore.getState().offlineModeManual ||
             (entry.recording_id && library.offlineIndex[entry.recording_id]) ||
             (entry.kind === 'episode' && entry.ref && library.podcastEpisodes[entry.ref.id]?.offline_blob_key)) return;
+        if (entry.catalogOccurrence && !matchesOccurrence(entry)) return;
         const cacheKey = getPlaybackCacheKey(entry);
         const cacheHit = cacheKey ? musicPlaybackCache.acquireUrl(cacheKey) : null;
         const url = cacheHit?.url ?? readyRemoteSource(entry);
         if (!url) return;
         const prevCacheUrl = activeCacheUrlRef.current;
         activeCacheUrlRef.current = cacheHit ? cacheHit.url : null;
-        if (el.getAttribute('src') === url) el.currentTime = 0;
+        if (el.getAttribute('src') === url) {
+          try {
+            el.currentTime = 0;
+          } catch {
+            // Ignore InvalidStateError before metadata is ready
+          }
+        }
         setDeckSrc(deck, url);
         bindDeckMedia(deck, url, next.generation);
         if (prevCacheUrl) {
@@ -1869,12 +1913,26 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   // 8. Apply explicit seek requests
   useEffect(() => {
     if (seekRequestSec === null) return;
+    pendingRecoverySeekRef.current = null;
+    if (useMusicPlayerStore.getState().resumePositionSec > 0) {
+      useMusicPlayerStore.setState({ resumePositionSec: 0 });
+    }
     const el = getActiveEl();
     if (el) {
       try {
         el.currentTime = seekRequestSec;
         publishPlaybackTime(seekRequestSec);
         lastTimeTickRef.current = seekRequestSec;
+        if (watchdogSnapshotRef.current) {
+          watchdogSnapshotRef.current = {
+            gen: watchdogSnapshotRef.current.gen,
+            currentTime: seekRequestSec,
+          };
+        }
+        continuousPlaySecRef.current = {
+          gen: useMusicPlayerStore.getState().generation,
+          sec: 0,
+        };
       } catch {
         // Element not ready yet
       }
@@ -1944,6 +2002,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       window.clearTimeout(stallTimerRef.current);
       stallTimerRef.current = null;
     }
+    watchdogSnapshotRef.current = null;
     if (eofGraceTimerRef.current !== null) {
       window.clearTimeout(eofGraceTimerRef.current);
       eofGraceTimerRef.current = null;
@@ -1961,6 +2020,9 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     clearWaitTimers();
     reconnectControllerRef.current?.cancel();
     if (ps.repeat === 'one' && ps.sleepTimerMode !== 'end_of_item') {
+      const now = Date.now();
+      if (now - lastRepeatOneResetAtRef.current < 400) return;
+      lastRepeatOneResetAtRef.current = now;
       audibleSecondsRef.current = 0;
       lastTimeTickRef.current = 0;
       completedEntryRef.current = null;
@@ -1979,6 +2041,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     }
     handleDeckEnded(deckId);
   };
+  completeTrackAtEofRef.current = completeTrackAtEof;
 
   const scheduleEofCompletion = (deckId: DeckId, expectedGen: number, delayMs = 350) => {
     if (eofGraceTimerRef.current !== null || earlyEndedGenRef.current === expectedGen) return;
@@ -2008,8 +2071,15 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       window.clearTimeout(stallTimerRef.current);
       stallTimerRef.current = null;
     }
+    const snapEl = getDeckEl(activeDeckRef.current);
+    watchdogSnapshotRef.current = {
+      gen: waitGen,
+      currentTime: snapEl && Number.isFinite(snapEl.currentTime) ? snapEl.currentTime : 0,
+    };
     stallTimerRef.current = window.setTimeout(() => {
       stallTimerRef.current = null;
+      const snap = watchdogSnapshotRef.current;
+      watchdogSnapshotRef.current = null;
       const latest = useMusicPlayerStore.getState();
       if (
         latest.generation !== waitGen ||
@@ -2025,6 +2095,21 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       // advance cleanly instead of hanging in 'buffering' or reconnecting to EOF.
       if (activeEl && (activeEl.ended || isNearTrackEnd(activeEl.currentTime, dur, 1.25))) {
         completeTrackAtEof(activeId, waitGen);
+        return;
+      }
+      // iOS CoreMedia fires `stalled` when its sliding-window buffer pauses downloads even
+      // while audio is playing cleanly. Never tear down a healthy advancing stream.
+      if (
+        activeEl &&
+        !activeEl.paused &&
+        activeEl.readyState >= 3 &&
+        ((snap && snap.gen === waitGen && activeEl.currentTime > snap.currentTime + 0.25) ||
+          readBufferedAheadSec(activeEl) >= 3)
+      ) {
+        if (latest.status === 'buffering') {
+          setStatus('playing', null);
+        }
+        setStalledSince(null);
         return;
       }
       if (
@@ -2114,7 +2199,11 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     const activeEl = getDeckEl(activeDeckRef.current);
     if (!activeEl) return false;
 
-    const refreshedUrl = appendCacheBustParam(freshPath, attempt, Date.now(), true);
+    // Reuse the server's 30-min cached stream URL on the first automatic reconnect attempt
+    // (stream_proxy already refreshes 403/410 in memory); only force yt-dlp re-extraction on
+    // subsequent attempts or explicit manual retries to avoid worsening YouTube 429 rate limits.
+    const forceRefresh = reason === 'manual' || attempt >= 2;
+    const refreshedUrl = appendCacheBustParam(freshPath, attempt, Date.now(), forceRefresh);
     clearWaitTimers(reason !== 'manual');
     releaseActiveCacheUrl();
     if (savedTime > 1) {
@@ -2203,7 +2292,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     if (oldCacheUrl) musicPlaybackCache.releaseUrl(oldCacheUrl);
 
     activeDeckRef.current = newDeckId;
-    promotedEntryIdRef.current = nextEntry.entry_id;
+    clearWaitTimers();
     const promotedEl = getDeckEl(newDeckId);
     publishPlaybackBuffered(promotedEl ? readBufferedEndSec(promotedEl) : 0);
 
@@ -2214,7 +2303,8 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       applyVolumeAndMaster();
     }
 
-    nextTrack(true);
+    const advanced = nextTrack(true);
+    promotedEntryIdRef.current = advanced?.entry_id ?? nextEntry.entry_id;
     const expectedGen = useMusicPlayerStore.getState().generation;
     bindDeckMedia(newDeckId, promotedUrl, expectedGen);
   };
@@ -2333,7 +2423,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
             const latestEl = getDeckEl(deckId);
             if (
               latestEl &&
-              !safeModeEnabled &&
+              !safeModeEnabledRef.current &&
               useMusicPlayerStore.getState().connectMode !== 'remote_controlling'
             ) {
               playInFlightGenRef.current = snapGen;
@@ -2374,6 +2464,11 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     }
 
     // Bounded auto-reconnect with exponential backoff on remote stream error (Plan 3 §4.2)
+    if (!isOfflineContext && activeCacheUrlRef.current) {
+      const cacheKey = getPlaybackCacheKey(entry);
+      if (cacheKey) musicPlaybackCache.delete(cacheKey);
+      releaseActiveCacheUrl();
+    }
     if (!isOfflineContext && !activeCacheUrlRef.current) {
       if (entry.catalogOccurrence && !matchesOccurrence(entry)) {
         setStatus('error', 'stream_playback_error');
@@ -2428,32 +2523,35 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       autoplayEnabled: useMusicPreferencesStore.getState().autoplayEnabled,
     });
     if (crossfadingEntryIdRef.current) {
-      if (nextEntry && standbyStateRef.current?.entryId === crossfadingEntryIdRef.current) {
-        cancelCrossfade();
+      const crossfadeId = crossfadingEntryIdRef.current;
+      cancelCrossfade();
+      if (nextEntry && standbyStateRef.current?.entryId === crossfadeId) {
         promoteStandbyToActive(nextEntry);
+        return;
       }
-      return;
     }
     clearWaitTimers();
-    if (currentEntry && currentEntry.kind === 'song' && completedEntryRef.current !== currentEntry.entry_id) {
-      completedEntryRef.current = currentEntry.entry_id;
+    const curEntry = ps.currentEntry;
+    if (curEntry && curEntry.kind === 'song' && completedEntryRef.current !== curEntry.entry_id) {
+      completedEntryRef.current = curEntry.entry_id;
       enqueueOrRecordListeningEvent({
-        entry: currentEntry,
-        localEntityId: currentEntry.recording_id || currentEntry.ref?.id || currentEntry.entry_id,
-        artistNames: currentEntry.artist_display ? currentEntry.artist_display.split(/,\s*/) : [],
+        entry: curEntry,
+        localEntityId: curEntry.recording_id || curEntry.ref?.id || curEntry.entry_id,
+        artistNames: curEntry.artist_display ? curEntry.artist_display.split(/,\s*/) : [],
         kind: 'complete_listen',
         playedMs: Math.round(audibleSecondsRef.current * 1000),
-        durationMs: currentEntry.duration_ms,
+        durationMs: curEntry.duration_ms,
       });
     }
     if (!isDocumentHidden()) {
       flushPendingListeningEvents();
     }
 
+    const prefsNow = useMusicPreferencesStore.getState();
     // Synchronous single-deck offline blob: handoff on the already-unlocked active <audio> element
     if (
-      repeat !== 'one' &&
-      sleepTimerMode !== 'end_of_item' &&
+      ps.repeat !== 'one' &&
+      ps.sleepTimerMode !== 'end_of_item' &&
       nextEntry &&
       recordingMatchesQueueSource(nextEntry, nextEntry.recording_id ? useMusicStore.getState().recordings[nextEntry.recording_id] : undefined) &&
       offlineAudioMatchesQueueSource(nextEntry, nextEntry.recording_id ? useMusicStore.getState().offlineIndex[nextEntry.recording_id] : undefined) &&
@@ -2484,8 +2582,8 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         setDeckElementSrc(activeEl, preloaded.url);
         activeEl.playbackRate =
           nextEntry.kind === 'episode' || nextEntry.kind === 'chapter'
-            ? (spokenSpeedByEntity[nextEntry.ref?.id || nextEntry.entry_id] ?? 1)
-            : musicPlaybackRate;
+            ? (prefsNow.spokenSpeedByEntity[nextEntry.ref?.id || nextEntry.entry_id] ?? 1)
+            : prefsNow.musicPlaybackRate;
         if ('preservesPitch' in activeEl) {
           (activeEl as HTMLAudioElement & { preservesPitch: boolean }).preservesPitch = true;
         }
@@ -2507,9 +2605,8 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           durationSec: nextEntry.duration_ms ? nextEntry.duration_ms / 1000 : null,
         });
         handedOffPlaybackSourceRef.current = 'offline_blob';
-        handedOffEntryIdRef.current = nextEntry.entry_id;
-
-        nextTrack(true);
+        const advanced = nextTrack(true);
+        handedOffEntryIdRef.current = advanced?.entry_id ?? nextEntry.entry_id;
         const expectedGen = useMusicPlayerStore.getState().generation;
         bindDeckMedia(activeId, preloaded.url, expectedGen);
         playInFlightGenRef.current = expectedGen;
@@ -2519,8 +2616,8 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           .then(() => {
             if (playInFlightGenRef.current === expectedGen) {
               playInFlightGenRef.current = null;
+              isHandingOffRef.current = false;
             }
-            isHandingOffRef.current = false;
             const latest = useMusicPlayerStore.getState();
             if (latest.generation === expectedGen) {
               if (latest.status === 'paused' || latest.status === 'idle' || latest.status === 'ended') {
@@ -2533,8 +2630,8 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           .catch((err) => {
             if (playInFlightGenRef.current === expectedGen) {
               playInFlightGenRef.current = null;
+              isHandingOffRef.current = false;
             }
-            isHandingOffRef.current = false;
             const errName = err && typeof err === 'object' ? (err as { name?: string }).name : undefined;
             if (errName === 'AbortError') return;
             if (useMusicPlayerStore.getState().generation === expectedGen) {
@@ -2609,9 +2706,8 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           durationSec: upcomingForCacheHandoff.duration_ms ? upcomingForCacheHandoff.duration_ms / 1000 : null,
         });
         handedOffPlaybackSourceRef.current = 'remote_stream';
-        handedOffEntryIdRef.current = upcomingForCacheHandoff.entry_id;
-
-        nextTrack(true);
+        const advanced = nextTrack(true);
+        handedOffEntryIdRef.current = advanced?.entry_id ?? upcomingForCacheHandoff.entry_id;
         const expectedGen = useMusicPlayerStore.getState().generation;
         bindDeckMedia(activeId, hit.url, expectedGen);
         playInFlightGenRef.current = expectedGen;
@@ -2621,8 +2717,8 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           .then(() => {
             if (playInFlightGenRef.current === expectedGen) {
               playInFlightGenRef.current = null;
+              isHandingOffRef.current = false;
             }
-            isHandingOffRef.current = false;
             const latest = useMusicPlayerStore.getState();
             if (latest.generation === expectedGen) {
               if (latest.status === 'paused' || latest.status === 'idle' || latest.status === 'ended') {
@@ -2635,8 +2731,8 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           .catch((err) => {
             if (playInFlightGenRef.current === expectedGen) {
               playInFlightGenRef.current = null;
+              isHandingOffRef.current = false;
             }
-            isHandingOffRef.current = false;
             const errName = err && typeof err === 'object' ? (err as { name?: string }).name : undefined;
             if (errName === 'AbortError') return;
             if (useMusicPlayerStore.getState().generation === expectedGen) {
@@ -2677,6 +2773,28 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     nextTrack(true);
   };
 
+  const tryApplyPendingSeek = (el: HTMLAudioElement, gen: number): boolean => {
+    const recoverySeek = pendingRecoverySeekRef.current;
+    if (!recoverySeek) return false;
+    if (recoverySeek.generation !== gen || recoverySeek.timeSec <= 0) {
+      pendingRecoverySeekRef.current = null;
+      return false;
+    }
+    if (!canSeekElementTo(el, recoverySeek.timeSec, isIosWebKit())) {
+      // Wait for iOS CoreMedia to expose `seekable` ranges (onLoadedData/onCanPlay/onDurationChange).
+      return false;
+    }
+    try {
+      el.currentTime = recoverySeek.timeSec;
+      pendingRecoverySeekRef.current = null;
+      publishPlaybackTime(recoverySeek.timeSec);
+      lastTimeTickRef.current = recoverySeek.timeSec;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const renderDeck = (deckId: DeckId, src: string | null) => (
     <audio
       key={deckId}
@@ -2687,6 +2805,13 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       crossOrigin="anonymous"
       preload={deckId === activeDeckRef.current && playbackSource === 'offline_blob' ? 'auto' : 'metadata'}
       className="hidden"
+      onLoadedData={(e) => {
+        if (deckId !== activeDeckRef.current) return;
+        const el = e.currentTarget;
+        const ps = useMusicPlayerStore.getState();
+        if (!isDeckEventForActiveGeneration(deckId, el, ps.generation)) return;
+        tryApplyPendingSeek(el, ps.generation);
+      }}
       onCanPlay={(e) => {
         const el = e.currentTarget;
         if (deckId !== activeDeckRef.current) {
@@ -2697,6 +2822,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         }
         const ps = useMusicPlayerStore.getState();
         if (!isDeckEventForActiveGeneration(deckId, el, ps.generation)) return;
+        tryApplyPendingSeek(el, ps.generation);
         if (
           (ps.status === 'resolving' || ps.status === 'playing') &&
           el.paused &&
@@ -2713,24 +2839,17 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         const ps = useMusicPlayerStore.getState();
         if (!isDeckEventForActiveGeneration(deckId, el, ps.generation)) return;
         syncDeckDurationMeta(el, ps);
-        const recoverySeek = pendingRecoverySeekRef.current;
-        if (recoverySeek) {
-          pendingRecoverySeekRef.current = null;
-          if (recoverySeek.generation === ps.generation && recoverySeek.timeSec > 0) {
-            try {
-              el.currentTime = recoverySeek.timeSec;
-              publishPlaybackTime(recoverySeek.timeSec);
-              lastTimeTickRef.current = recoverySeek.timeSec;
-            } catch {
-              // Ignore seek error if media not seekable
-            }
-            return;
-          }
+        if (pendingRecoverySeekRef.current) {
+          tryApplyPendingSeek(el, ps.generation);
+          return;
         }
         const latestResumePos = ps.resumePositionSec;
         if (latestResumePos > 0 && el.currentTime < 1) {
-          el.currentTime = latestResumePos;
-          publishPlaybackTime(latestResumePos);
+          // Promote once to pendingRecoverySeekRef and clear store resumePositionSec so future
+          // reloads or seeks to 0:00 never snap back, while iOS retries until `seekable` is ready.
+          pendingRecoverySeekRef.current = { generation: ps.generation, timeSec: latestResumePos };
+          useMusicPlayerStore.setState({ resumePositionSec: 0 });
+          tryApplyPendingSeek(el, ps.generation);
         }
       }}
       onDurationChange={(e) => {
@@ -2739,6 +2858,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         const ps = useMusicPlayerStore.getState();
         if (!isDeckEventForActiveGeneration(deckId, el, ps.generation)) return;
         syncDeckDurationMeta(el, ps);
+        tryApplyPendingSeek(el, ps.generation);
       }}
       onPlaying={() => {
         if (deckId !== activeDeckRef.current) return;
@@ -2755,7 +2875,6 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           playInFlightGenRef.current = null;
         }
         clearWaitTimers();
-        getReconnectController().markRecovered(ps.generation);
         setStatus('playing', null);
         ensureIosPlaybackAudioSession();
         if (lockscreenTimerRef.current !== null) {
@@ -2826,6 +2945,11 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           return;
         }
         if (ps.playbackSource === 'offline_blob' || activeCacheUrlRef.current) return;
+        // CoreMedia fires `stalled` when its sliding-window buffer pauses network reads even
+        // while audio plays smoothly; ignore when actively playing with >= 3s buffered ahead.
+        if (!el.paused && el.readyState >= 3 && readBufferedAheadSec(el) >= 3) {
+          return;
+        }
         if (stallTimerRef.current === null) {
           armStallWatchdog(ps.generation, Math.min(STALL_WATCHDOG_MS, 5_000));
         }
@@ -2979,6 +3103,22 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         const dt = cur - lastTimeTickRef.current;
         if (dt > 0 && dt < 2.5 && !el.paused) {
           audibleSecondsRef.current += dt;
+          if (continuousPlaySecRef.current.gen !== ps.generation) {
+            continuousPlaySecRef.current = { gen: ps.generation, sec: 0 };
+          }
+          continuousPlaySecRef.current.sec += dt;
+          if (
+            el.readyState >= 3 &&
+            (bufferingTimerRef.current !== null || stallTimerRef.current !== null || ps.status === 'buffering' || ps.stalledSince)
+          ) {
+            clearWaitTimers();
+            if (ps.status === 'buffering') {
+              setStatus('playing', null);
+            }
+          }
+          if (continuousPlaySecRef.current.sec >= 2.5 && getReconnectController().attempt > 0) {
+            getReconnectController().markRecovered(ps.generation);
+          }
         }
         lastTimeTickRef.current = cur;
 

@@ -914,12 +914,22 @@ export function useUniversalVideoEngine(
               : await (async () => {
                 if (typeof fetch !== 'function') return null;
                 const cacheBust = force ? `&nocache=1&_t=${Date.now()}` : '';
-                const res = await fetch(
-                  `/api/video-stream-qualities?url=${encodeURIComponent(
-                    targetUrl
-                  )}&referer=${encodeURIComponent(canonicalReferer || '')}${cacheBust}`,
-                  { signal: controller.signal }
-                );
+                const timeoutId = typeof globalThis.setTimeout === 'function'
+                  ? globalThis.setTimeout(() => controller.abort(), 15000)
+                  : null;
+                let res: Response;
+                try {
+                  res = await fetch(
+                    `/api/video-stream-qualities?url=${encodeURIComponent(
+                      targetUrl
+                    )}&referer=${encodeURIComponent(canonicalReferer || '')}${cacheBust}`,
+                    { signal: controller.signal }
+                  );
+                } finally {
+                  if (timeoutId !== null && typeof globalThis.clearTimeout === 'function') {
+                    globalThis.clearTimeout(timeoutId);
+                  }
+                }
                 const headerDiag = (res.headers?.get?.('x-imagex-diagnostic') || '').trim().toLowerCase();
                 if (res.status === 410 || headerDiag === 'source_unavailable') {
                   return {

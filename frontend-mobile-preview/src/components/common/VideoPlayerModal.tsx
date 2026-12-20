@@ -25,6 +25,7 @@ import {
 } from '../../services/motionConfig';
 import { exitAllFullscreen } from '../../services/desktopService';
 import { backendApi } from '../../services/realApi';
+import { resolveApiUrl } from '../../services/apiBase';
 import {
   UniversalVideoPlayer,
   UniversalVideoPlayerHandle,
@@ -173,7 +174,14 @@ export const VideoPlayerModal: React.FC = () => {
       if (m) raw = decodeURIComponent(m[1]);
       else break;
     }
-    if (raw.startsWith('/api/')) return raw;
+    if (
+      raw.startsWith('/api/')
+      || raw.includes('/api/videos/')
+      || raw.includes('/api/trash/videos/')
+      || raw.includes('/api/profile-hub/timeline/x-video-stream')
+    ) {
+      return raw.startsWith('/api/') ? resolveApiUrl(raw) : raw;
+    }
 
     const isRestrictedCdn = wasAlreadyProxied || raw.startsWith('http');
     if (useProxy || isRestrictedCdn) {
@@ -185,7 +193,7 @@ export const VideoPlayerModal: React.FC = () => {
       }
       const ref = extractedReferer || defaultRef;
       const refParam = ref ? `&referer=${encodeURIComponent(ref)}` : '';
-      return `/api/proxy-video-stream?url=${encodeURIComponent(raw)}${refParam}`;
+      return resolveApiUrl(`/api/proxy-video-stream?url=${encodeURIComponent(raw)}${refParam}`);
     }
     return raw;
   }, [activePlayingVideo, customStreamUrl, useProxy]);
@@ -196,6 +204,9 @@ export const VideoPlayerModal: React.FC = () => {
     const cleanFname = fname.endsWith('.mp4') ? fname : `${fname}.mp4`;
 
     const candidate = customStreamUrl || activePlayingVideo.downloadUrl || activePlayingVideo.streamUrl || '';
+    if (candidate.startsWith('blob:')) {
+      return candidate;
+    }
 
     if (candidate.includes('/api/proxy-video-stream')) {
       try {
@@ -204,15 +215,15 @@ export const VideoPlayerModal: React.FC = () => {
         if (!urlObj.searchParams.has('filename')) {
           urlObj.searchParams.set('filename', cleanFname);
         }
-        return `${urlObj.pathname}${urlObj.search}`;
+        return resolveApiUrl(`${urlObj.pathname}${urlObj.search}`);
       } catch {
         const sep = candidate.includes('?') ? '&' : '?';
-        return `${candidate}${sep}download=true&filename=${encodeURIComponent(cleanFname)}`;
+        return resolveApiUrl(`${candidate}${sep}download=true&filename=${encodeURIComponent(cleanFname)}`);
       }
     }
 
-    if (candidate.startsWith('/api/videos/')) {
-      return candidate;
+    if (candidate.startsWith('/api/videos/') || candidate.includes('/api/videos/')) {
+      return candidate.startsWith('/api/') ? resolveApiUrl(candidate) : candidate;
     }
 
     if (candidate.startsWith('http')) {
@@ -224,10 +235,10 @@ export const VideoPlayerModal: React.FC = () => {
       }
       const ref = activePlayingVideo.sourceUrl || defaultRef;
       const refParam = ref ? `&referer=${encodeURIComponent(ref)}` : '';
-      return `/api/proxy-video-stream?url=${encodeURIComponent(candidate)}${refParam}&download=true&filename=${encodeURIComponent(cleanFname)}`;
+      return resolveApiUrl(`/api/proxy-video-stream?url=${encodeURIComponent(candidate)}${refParam}&download=true&filename=${encodeURIComponent(cleanFname)}`);
     }
 
-    return activePlayingVideo.downloadUrl || `/api/videos/${activePlayingVideo.id}/download`;
+    return resolveApiUrl(activePlayingVideo.downloadUrl || `/api/videos/${activePlayingVideo.id}/download`);
   }, [activePlayingVideo, customStreamUrl]);
 
   const handleDownloadVideo = async () => {
@@ -265,8 +276,9 @@ export const VideoPlayerModal: React.FC = () => {
         const link = document.createElement('a');
         link.href = targetUrl;
         link.download = cleanFname;
-        link.target = '_blank';
+        document.body.appendChild(link);
         link.click();
+        document.body.removeChild(link);
         setDownloadState('completed');
         addNotification({
           type: 'info',
@@ -360,7 +372,7 @@ export const VideoPlayerModal: React.FC = () => {
             }
             const finalRef = vRef || defaultRef;
             const refParam = finalRef ? `&referer=${encodeURIComponent(finalRef)}` : '';
-            renewedUrl = `/api/proxy-video-stream?url=${encodeURIComponent(targetRaw)}${refParam}`;
+            renewedUrl = resolveApiUrl(`/api/proxy-video-stream?url=${encodeURIComponent(targetRaw)}${refParam}`);
 
             setActivePlayingVideo({
               ...activePlayingVideo,
@@ -373,11 +385,23 @@ export const VideoPlayerModal: React.FC = () => {
 
       if (!renewedUrl && activePlayingVideo.id) {
         try {
-          const resp = await fetch('/api/videos/renew-streams', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ video_ids: [activePlayingVideo.id] }),
-          });
+          const renewCtrl = new AbortController();
+          const renewTimer = typeof globalThis.setTimeout === 'function'
+            ? globalThis.setTimeout(() => renewCtrl.abort(), 15000)
+            : null;
+          let resp: Response;
+          try {
+            resp = await fetch('/api/videos/renew-streams', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ video_ids: [activePlayingVideo.id] }),
+              signal: renewCtrl.signal,
+            });
+          } finally {
+            if (renewTimer !== null && typeof globalThis.clearTimeout === 'function') {
+              globalThis.clearTimeout(renewTimer);
+            }
+          }
           if (resp.ok) {
             const data = await resp.json();
             const refreshedDetails = data?.details?.refreshed;

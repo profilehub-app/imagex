@@ -439,10 +439,13 @@ export class MusicPrefetchCoordinator {
           return false;
         }
 
+        // Request Range: bytes=0- so upstream CDNs (e.g. YouTube googlevideo) serve at full
+        // throughput instead of throttling un-ranged GETs to ~32 KB/s on older backend builds.
         const res = await this.fetchFn(url, {
           method: 'GET',
           credentials: 'same-origin',
           cache: 'no-store',
+          headers: { Range: 'bytes=0-' },
           signal,
         });
         if (signal.aborted) {
@@ -455,8 +458,38 @@ export class MusicPrefetchCoordinator {
           return false;
         }
 
+        // Never cache a truncated/oversized slice as a full track when upstream returns 206.
+        let expectedTotalFromRange = NaN;
+        if (res.status === 206) {
+          const cr = res.headers?.get?.('content-range')?.trim() ?? '';
+          const match = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(cr);
+          if (match) {
+            const start = Number(match[1]);
+            const end = Number(match[2]);
+            const total = Number(match[3]);
+            if (Number.isFinite(total) && total > this.cache.maxSingleEntryBytes) {
+              void res.body?.cancel?.().catch(() => undefined);
+              this.oversizedKeys.add(key);
+              this.failedAttempts.delete(key);
+              return false;
+            }
+            if (start !== 0 || !Number.isFinite(total) || total <= 0 || end + 1 !== total) {
+              void res.body?.cancel?.().catch(() => undefined);
+              this.recordFailure(key);
+              return false;
+            }
+            expectedTotalFromRange = total;
+          } else {
+            void res.body?.cancel?.().catch(() => undefined);
+            this.recordFailure(key);
+            return false;
+          }
+        }
+
         const clHeader = res.headers?.get?.('content-length');
-        const contentLength = clHeader ? Number(clHeader) : NaN;
+        const parsedCl = clHeader && clHeader.trim() !== '' ? Number(clHeader) : NaN;
+        const contentLength =
+          Number.isFinite(parsedCl) && parsedCl > 0 ? parsedCl : expectedTotalFromRange;
         if (Number.isFinite(contentLength) && contentLength > this.cache.maxSingleEntryBytes) {
           void res.body?.cancel?.().catch(() => undefined);
           this.oversizedKeys.add(key);
@@ -465,13 +498,7 @@ export class MusicPrefetchCoordinator {
         }
 
         let rawBlob: Blob;
-        if (
-          onProgress &&
-          res.body &&
-          typeof res.body.getReader === 'function' &&
-          Number.isFinite(contentLength) &&
-          contentLength > 0
-        ) {
+        if (res.body && typeof res.body.getReader === 'function') {
           const reader = res.body.getReader();
           const chunks: Uint8Array[] = [];
           let received = 0;
@@ -492,13 +519,15 @@ export class MusicPrefetchCoordinator {
                 return false;
               }
               chunks.push(value);
-              const ratio = Math.min(0.99, received / contentLength);
-              if (ratio - lastReportedRatio >= 0.015) {
-                lastReportedRatio = ratio;
-                try {
-                  onProgress(ratio);
-                } catch {
-                  // Ignore progress callback errors
+              if (onProgress && Number.isFinite(contentLength) && contentLength > 0) {
+                const ratio = Math.min(0.99, received / contentLength);
+                if (ratio - lastReportedRatio >= 0.015) {
+                  lastReportedRatio = ratio;
+                  try {
+                    onProgress(ratio);
+                  } catch {
+                    // Ignore progress callback errors
+                  }
                 }
               }
             }
@@ -517,6 +546,10 @@ export class MusicPrefetchCoordinator {
         if (rawBlob.size > this.cache.maxSingleEntryBytes) {
           this.oversizedKeys.add(key);
           this.failedAttempts.delete(key);
+          return false;
+        }
+        if (Number.isFinite(contentLength) && contentLength > 0 && rawBlob.size !== contentLength) {
+          this.recordFailure(key);
           return false;
         }
 

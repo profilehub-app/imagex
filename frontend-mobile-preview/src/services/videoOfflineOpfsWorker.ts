@@ -170,7 +170,8 @@ scope.onmessage = (event: MessageEvent<WorkerRequest>) => {
       }
     } catch (err) {
       await closeQuietly();
-      if (msg.type !== 'open') {
+      // Preserve partial OPFS bytes on chunk/close error so Pause/transient drops can resume cleanly.
+      if (msg.type === 'abort') {
         await removeQuietly();
       }
       scope.postMessage({

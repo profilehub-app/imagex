@@ -757,6 +757,9 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     if (parentSignal?.aborted || (state.isDiscoveringCreator[creatorId] && !options?.force)) {
       return;
     }
+    if (options?.force) {
+      creatorCatalogControllers.get(creatorId)?.abort();
+    }
     const creator = state.creators.find((c) => c.id === creatorId) || state.creatorProfiles[creatorId];
     if (!creator || !creator.profileUrl || !creator.profileUrl.startsWith('http')) {
       set((s) => ({
@@ -821,8 +824,19 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
               }
             }
           } catch {
-            // Keep cached X profile metadata intact
+            // Keep cached X profile metadata intact and avoid marking a failed refresh as freshly checked.
+            if (!parentSignal?.aborted && isTimelineSafetyGenerationCurrent(safetyGen)) {
+              set((s) => ({
+                creatorRefreshErrors: { ...s.creatorRefreshErrors, [creatorId]: true },
+              }));
+            }
+            return;
           }
+          if (parentSignal?.aborted || !isTimelineSafetyGenerationCurrent(safetyGen)) return;
+          set((s) => ({
+            creatorRefreshErrors: { ...s.creatorRefreshErrors, [creatorId]: true },
+          }));
+          return;
         }
       }
       set((s) => ({
@@ -1103,8 +1117,10 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
         }
         return {
         creatorRefreshErrors: { ...s.creatorRefreshErrors, [creatorId]: Boolean(finalScan.discovery_errors?.length) },
-        creatorRefreshedAt: (s.creators.find(c=>c.id===creatorId) || s.creatorProfiles[creatorId])?.profileUrl === creator.profileUrl
-          ? { ...s.creatorRefreshedAt, [creatorId]: Date.now() } : s.creatorRefreshedAt,
+        creatorRefreshedAt:
+          !finalScan.discovery_errors?.length && (s.creators.find(c=>c.id===creatorId) || s.creatorProfiles[creatorId])?.profileUrl === creator.profileUrl
+            ? { ...s.creatorRefreshedAt, [creatorId]: Date.now() }
+            : s.creatorRefreshedAt,
         isDiscoveringCreator: { ...s.isDiscoveringCreator, [creatorId]: false },
         discoveredCreatorIds: { ...s.discoveredCreatorIds, [creatorId]: true },
       };
@@ -1127,10 +1143,15 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
 
   suspendRequests: () => {
     for (const controller of creatorCatalogControllers.values()) controller.abort();
+    creatorCatalogControllers.clear();
     for (const controller of browseControllers.values()) controller.abort();
+    browseControllers.clear();
     for (const controller of browseLoadMoreControllers.values()) controller.abort();
+    browseLoadMoreControllers.clear();
     threadViewController?.abort();
+    threadViewController = undefined;
     profileLoadMoreController?.abort();
+    profileLoadMoreController = undefined;
     lightboxAlbumController?.abort();
     lightboxAlbumController = undefined;
     lightboxRequestVersion++;
@@ -1447,6 +1468,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
   },
 
   openLightbox: (images, index = 0, title = '', albumUrl, items, expectedPhotoCount) => {
+    const safetyGen = getTimelineSafetyGeneration();
     lightboxAlbumController?.abort();
     lightboxAlbumController = undefined;
     const requestVersion = ++lightboxRequestVersion;
@@ -1540,7 +1562,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
       lightboxAlbumController = controller;
       void fetchAlbumPhotos(albumUrl, controller.signal, 1)
         .then((res) => {
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || !isTimelineSafetyGenerationCurrent(safetyGen)) return;
           if (!res.photos || res.photos.length === 0) {
             if (!ownsLightbox()) return;
             set((s) => ({
@@ -1665,11 +1687,16 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     }
     const nextPage = (lb.albumPage || 1) + 1;
     const nextPageUrl = lb.albumNextPageUrl || null;
+    const requestVersion = lightboxRequestVersion;
+    const safetyGen = getTimelineSafetyGeneration();
+    const controller = new AbortController();
+    lightboxAlbumController = controller;
     set((s) => ({
       lightbox: { ...s.lightbox, isLoadingMoreAlbumPages: true },
     }));
     try {
-      const res = await fetchAlbumPhotos(albumUrl, undefined, nextPage, { pageUrl: nextPageUrl });
+      const res = await fetchAlbumPhotos(albumUrl, controller.signal, nextPage, { pageUrl: nextPageUrl });
+      if (controller.signal.aborted || requestVersion !== lightboxRequestVersion || !isTimelineSafetyGenerationCurrent(safetyGen)) return;
       const incomingItems: TimelinePhotoItem[] = (res.photos || []).map((p) => {
         const rawUrl = p.originalUrl || p.thumbnailUrl;
         const upUrl = upgradePhotoUrlFast(rawUrl);
@@ -1733,6 +1760,8 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
       set((s) => ({
         lightbox: { ...s.lightbox, isLoadingMoreAlbumPages: false },
       }));
+    } finally {
+      if (lightboxAlbumController === controller) lightboxAlbumController = undefined;
     }
   },
 
@@ -1998,7 +2027,7 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
         cursor: expectedCursor,
         signal: controller.signal,
       });
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || !isTimelineSafetyGenerationCurrent(safetyGen)) return;
       set((s) => {
         const cur = s.browseFeedsBySource[sid];
         if (

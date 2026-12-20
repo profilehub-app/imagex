@@ -56,7 +56,7 @@ interface PhotoBytes {
   type: string;
 }
 
-export type OfflinePhotoAlbum = PhotoManifest & { cover: PhotoBytes };
+export type OfflinePhotoAlbum = PhotoManifest & { cover: PhotoBytes; totalBytes?: number };
 
 export interface OfflinePhotoAlbumSummary {
   id: string;
@@ -92,14 +92,14 @@ async function read<T>(store: string, query: (store: IDBObjectStore) => IDBReque
   }
 }
 
-async function write(update: (albums: IDBObjectStore, originals: IDBObjectStore) => void): Promise<void> {
+async function write(update: (albums: IDBObjectStore, originals: IDBObjectStore, tx: IDBTransaction) => void): Promise<void> {
   const db = await openDb();
   try {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(['albums', 'originals'], 'readwrite');
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(tx.error ?? new Error('photo_transaction_aborted'));
-      try { update(tx.objectStore('albums'), tx.objectStore('originals')); }
+      try { update(tx.objectStore('albums'), tx.objectStore('originals'), tx); }
       catch (error) { tx.abort(); reject(error); }
     });
   } finally {
@@ -170,7 +170,7 @@ export function listOfflinePhotoAlbumsAsAlbums(): Promise<{
         rawCoverImage: coverUrl,
         imageCount: item.photos.length,
         resolvedOriginalCount: item.photos.length,
-        totalSizeBytes: item.cover.bytes.byteLength,
+        totalSizeBytes: item.totalBytes || item.cover.bytes.byteLength,
         createdAt: '',
         updatedAt: '',
         isFavorite: false,
@@ -321,9 +321,22 @@ async function verifyDecodedImage(photo: PhotoBytes, signal?: AbortSignal): Prom
     const image = new Image();
     image.src = url;
     try {
-      await image.decode();
+      throwIfAborted(signal);
+      if (signal) {
+        await Promise.race([
+          image.decode(),
+          new Promise<never>((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+          }),
+        ]);
+      } else {
+        await image.decode();
+      }
       if (image.naturalWidth > 0 && image.naturalHeight > 0) return;
-    } catch {
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError' || signal?.aborted) {
+        throw err;
+      }
       // Fallback for iOS Safari / WebView where decode() can reject valid progressive/detached images.
     }
     throwIfAborted(signal);
@@ -541,6 +554,7 @@ interface InternalPhotoTask extends OfflinePhotoTaskSnapshot {
   controller: AbortController | null;
   pausedByUser: boolean;
   cancelledByUser: boolean;
+  pendingResume?: boolean;
   running: boolean;
   updatedAt: number;
 }
@@ -886,8 +900,13 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
     if (completeImages.length !== total || completeImages.some((img) => !img)) {
       throw new OfflinePhotoSaveError('photo_incomplete');
     }
-    await write((albums, originals) => {
-      albums.put({ ...manifest, isNsfw: Boolean(manifest.isNsfw), cover: completeImages[manifest.coverIndex] });
+    const totalBytes = completeImages.reduce((sum, img) => sum + (img?.bytes?.byteLength || 0), 0);
+    await write((albums, originals, tx) => {
+      if (task.cancelledByUser || task.pausedByUser || controller.signal.aborted) {
+        tx.abort();
+        return;
+      }
+      albums.put({ ...manifest, isNsfw: Boolean(manifest.isNsfw), cover: completeImages[manifest.coverIndex], totalBytes });
       originals.put(completeImages, task.id);
     });
     if (typeof window !== 'undefined') {
@@ -933,12 +952,24 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
       return;
     }
     const info = describePhotoError(err);
-    task.status = 'failed';
+    const isPermanentFailure =
+      info.status === 401 ||
+      info.status === 403 ||
+      info.status === 404 ||
+      info.status === 410 ||
+      info.code === 'manifest_changed' ||
+      info.code === 'quota_exceeded' ||
+      info.code === 'safe_mode_blocked';
     task.errorCode = info.code;
     task.errorStatus = info.status;
     task.errorMessage = info.message;
-    task.images = [];
-    task.manifest = undefined;
+    if (!isPermanentFailure && task.manifest && task.images.some(Boolean)) {
+      task.status = 'paused';
+    } else {
+      task.status = 'failed';
+      task.images = [];
+      task.manifest = undefined;
+    }
     publishPhotoTask(task);
 
     const c = getPhotoCopy();
@@ -954,6 +985,10 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
   } finally {
     if (task.controller === controller) task.controller = null;
     task.running = false;
+    if (task.pendingResume && !task.cancelledByUser && task.status === 'paused') {
+      task.pendingResume = false;
+      void runPhotoTaskLoop(task);
+    }
   }
 }
 
@@ -1001,7 +1036,15 @@ export function pauseOfflinePhotoSave(id: string): void {
 
 export function resumeOfflinePhotoSave(id: string): void {
   const task = photoTasks.get(id);
-  if (!task || task.running || task.status !== 'paused') return;
+  if (!task) return;
+  if (task.running) {
+    if (task.pausedByUser && !task.cancelledByUser) {
+      task.pendingResume = true;
+    }
+    return;
+  }
+  if (task.status !== 'paused') return;
+  task.pendingResume = false;
   void runPhotoTaskLoop(task);
 }
 

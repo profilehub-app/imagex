@@ -7,7 +7,7 @@
  *   and a broken install is rejected rather than replacing the active Service Worker.
  */
 
-const APP_SHELL_CACHE = 'imagex-app-shell-v44';
+const APP_SHELL_CACHE = 'imagex-app-shell-v46';
 const AUXILIARY_PRECACHE = ['/manifest.webmanifest', '/icon-192.png'];
 const SHELL_CACHE_PROGRESS_TYPE = 'IMAGEX_SHELL_CACHE_PROGRESS';
 
@@ -102,11 +102,11 @@ async function refreshShellFromNetwork(cache) {
       missingEntries.map(async ({ assetPath }) => {
         const assetRes = await fetchWithTimeout(new Request(assetPath), 5000);
         const contentType = assetRes?.headers?.get('Content-Type') || '';
-        if (!assetRes || !assetRes.ok || contentType.includes('text/html')) {
+        if (!assetRes || assetRes.status !== 200 || contentType.includes('text/html')) {
           throw new Error(`shell_asset_failed:${assetPath}:${assetRes ? assetRes.status : 'error'}`);
         }
         loadedAssets += 1;
-        if (shouldReport) {
+        if (shouldReport && loadedAssets < totalAssets) {
           void broadcastShellProgress({ phase: 'caching', loaded: loadedAssets, total: totalAssets });
         }
         return { assetPath, response: assetRes };
@@ -119,14 +119,20 @@ async function refreshShellFromNetwork(cache) {
     throw err;
   }
 
-  for (const item of fetchedAssets) {
-    if (item.response) {
-      await cache.put(item.assetPath, item.response.clone());
+  try {
+    for (const item of fetchedAssets) {
+      if (item.response) {
+        await cache.put(item.assetPath, item.response.clone());
+      }
     }
+    await cache.put('/index.html', networkRes.clone());
+    await cache.put('/', networkRes.clone());
+  } catch (err) {
+    if (shouldReport) {
+      void broadcastShellProgress({ phase: 'error', loaded: loadedAssets, total: totalAssets });
+    }
+    throw err;
   }
-
-  await cache.put('/index.html', networkRes.clone());
-  await cache.put('/', networkRes.clone());
   if (shouldReport) {
     void broadcastShellProgress({ phase: 'ready', loaded: totalAssets, total: totalAssets });
   }
@@ -185,18 +191,24 @@ self.addEventListener('fetch', (event) => {
   if (request.mode === 'navigate') {
     event.respondWith(
       caches.open(APP_SHELL_CACHE).then(async (cache) => {
+        const refreshPromise = refreshShellFromNetwork(cache);
+        let navTimerId;
         try {
           const fresh = await Promise.race([
-            refreshShellFromNetwork(cache),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('nav_timeout')), 1500)),
+            refreshPromise,
+            new Promise((_, reject) => {
+              navTimerId = setTimeout(() => reject(new Error('nav_timeout')), 1500);
+            }),
           ]);
+          clearTimeout(navTimerId);
           if (fresh) return fresh;
         } catch {
+          clearTimeout(navTimerId);
           // Offline or slow local server -> fall back immediately to cached App Shell
         }
         const cached = (await cache.match('/index.html')) || (await cache.match('/'));
         if (cached) {
-          event.waitUntil(refreshShellFromNetwork(cache).catch(() => undefined));
+          event.waitUntil(refreshPromise.catch(() => undefined));
           return cached;
         }
         return fetch(request);
@@ -209,12 +221,20 @@ self.addEventListener('fetch', (event) => {
   if (isStaticShellAsset(url)) {
     event.respondWith(
       caches.open(APP_SHELL_CACHE).then(async (cache) => {
+        const isSafeAssetResp = (res) => {
+          if (!res || res.status !== 200) return false;
+          if (url.pathname.startsWith('/assets/')) {
+            const ct = (res.headers && res.headers.get('Content-Type')) || '';
+            if (ct.includes('text/html')) return false;
+          }
+          return true;
+        };
         const cached = await cache.match(request);
         if (cached) {
           event.waitUntil(
             fetchWithTimeout(request, 3500)
               .then((res) => {
-                if (res && res.ok) return cache.put(request, res.clone());
+                if (isSafeAssetResp(res)) return cache.put(request, res.clone());
                 return undefined;
               })
               .catch(() => undefined),
@@ -222,7 +242,7 @@ self.addEventListener('fetch', (event) => {
           return cached;
         }
         const res = await fetch(request);
-        if (res && res.ok) {
+        if (isSafeAssetResp(res)) {
           cache.put(request, res.clone()).catch(() => undefined);
         }
         return res;

@@ -11,6 +11,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 import ipaddress
 import re
+import shutil
 import struct
 from typing import AsyncIterator, Awaitable, Callable
 from urllib.parse import urljoin, urlsplit
@@ -101,15 +102,16 @@ def _select_best_audio_format(formats: list[dict], prefer_aac: bool = False) -> 
     if not audio_only:
         return None
 
-    def rank(fmt: dict) -> tuple[int, float, int, str]:
+    def rank(fmt: dict) -> tuple[int, float, int, int, str]:
         codec = _normalize_codec(fmt.get("acodec")) or ""
         pref = 1 if (prefer_aac and codec == "aac") else (1 if (not prefer_aac and codec in {"aac", "opus"}) else 0)
         abr = float(fmt.get("abr") or fmt.get("tbr") or 0.0)
         # Deterministic tie-breakers so repeated extractions pick the exact same itag/filesize
         # instead of oscillating between AAC variants (e.g. 140 vs 140-drc) mid-playback.
-        size = int(fmt.get("filesize") or fmt.get("filesize_approx") or 0)
         fmt_id = str(fmt.get("format_id") or "")
-        return (pref, abr, size, fmt_id)
+        non_drc = 0 if "-drc" in fmt_id.lower() else 1
+        size = int(fmt.get("filesize") or fmt.get("filesize_approx") or 0)
+        return (pref, abr, non_drc, size, fmt_id)
 
     return max(audio_only, key=rank)
 
@@ -162,33 +164,95 @@ def _select_best_video_format(formats: list[dict], *, video_only: bool = True) -
     return max(pool, key=_rank)
 
 
-def resolve_public_youtube_video_stream(video_id: str, *, video_only: bool = True) -> ResolvedAudioStream:
-    """Resolve a public YouTube MP4 H.264 stream strictly in memory (zero disk writes)."""
+def _detect_ytdlp_js_runtimes() -> dict[str, dict] | None:
+    """Return an installed JS runtime config for yt-dlp (deno preferred, node fallback)."""
+    if shutil.which("deno"):
+        return {"deno": {}}
+    if shutil.which("node"):
+        return {"node": {}}
+    return None
+
+
+_RATE_LIMIT_ERROR_RE = re.compile(
+    r"\bhttp error 429\b|\bstatus(?: code)?\s*429\b|too many requests|rate[- ]?limit",
+    re.IGNORECASE,
+)
+
+
+def _classify_ytdlp_error(exc: Exception, default_code: str) -> str:
+    msg = str(exc)
+    low = msg.lower()
+    if _RATE_LIMIT_ERROR_RE.search(msg):
+        return "stream_rate_limited"
+    if "sign in to confirm" in low or "login_required" in low or "not a bot" in low:
+        return "stream_bot_check"
+    return default_code
+
+
+def _extract_youtube_info_in_memory(
+    video_id: str,
+    *,
+    format_selector: Callable[[list[dict]], dict | None],
+    error_code: str,
+) -> tuple[dict, dict]:
+    """Extract YouTube info & chosen format in memory, with JS runtime detection and ios_music fallback."""
     import yt_dlp
 
-    try:
-        with yt_dlp.YoutubeDL({
-            "quiet": True,
-            "no_warnings": True,
-            "noplaylist": True,
-            "cachedir": False,
-            "socket_timeout": 8,
-            "extractor_retries": 0,
-            "skip_download": True,
-        }) as ydl:
-            info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
-    except Exception:
-        raise StreamUnavailableError("stream_video_unavailable") from None
+    base_opts: dict = {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "cachedir": False,
+        "socket_timeout": 8,
+        "extractor_retries": 0,
+        "skip_download": True,
+    }
+    js_runtimes = _detect_ytdlp_js_runtimes()
+    default_opts = {**base_opts, "js_runtimes": js_runtimes} if js_runtimes else dict(base_opts)
+    fallback_opts = {
+        **default_opts,
+        "extractor_args": {"youtube": {"player_client": ["ios_music"]}},
+    }
 
-    if not isinstance(info, dict):
-        raise StreamUnavailableError("stream_video_unavailable")
+    last_error = error_code
+    classified_error: str | None = None
+    for opts in (default_opts, fallback_opts):
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+        except Exception as exc:
+            err = _classify_ytdlp_error(exc, error_code)
+            if err != error_code:
+                classified_error = err
+            last_error = err
+            if err == "stream_rate_limited":
+                break
+            continue
 
-    if info.get("id") != video_id:
-        raise StreamUnavailableError("stream_identity_mismatch")
+        if not isinstance(info, dict):
+            last_error = error_code
+            continue
 
-    best = _select_best_video_format(info.get("formats") or [], video_only=video_only)
-    if not best or not isinstance(best.get("url"), str):
-        raise StreamUnavailableError("stream_video_unavailable")
+        # yt-dlp may follow redirects or resolve a different entry. Never label
+        # that stream as the requested item without checking its resolved identity.
+        if info.get("id") != video_id:
+            raise StreamUnavailableError("stream_identity_mismatch")
+
+        best = format_selector(info.get("formats") or [])
+        if best and isinstance(best.get("url"), str):
+            return info, best
+        last_error = error_code
+
+    raise StreamUnavailableError(classified_error or last_error)
+
+
+def resolve_public_youtube_video_stream(video_id: str, *, video_only: bool = True) -> ResolvedAudioStream:
+    """Resolve a public YouTube MP4 H.264 stream strictly in memory (zero disk writes)."""
+    info, best = _extract_youtube_info_in_memory(
+        video_id,
+        format_selector=lambda fmts: _select_best_video_format(fmts, video_only=video_only),
+        error_code="stream_video_unavailable",
+    )
 
     stream_url = validate_stream_url(best["url"])
     acodec = _normalize_codec(best.get("acodec"))
@@ -238,33 +302,11 @@ def resolve_public_youtube_video_stream(video_id: str, *, video_only: bool = Tru
 
 def resolve_public_youtube_audio_stream(video_id: str, *, prefer_aac: bool = False) -> ResolvedAudioStream:
     """Resolve a public YouTube audio stream strictly in memory (zero disk writes)."""
-    import yt_dlp
-
-    try:
-        with yt_dlp.YoutubeDL({
-            "quiet": True,
-            "no_warnings": True,
-            "noplaylist": True,
-            "cachedir": False,
-            "socket_timeout": 8,
-            "extractor_retries": 0,
-            "skip_download": True,
-        }) as ydl:
-            info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
-    except Exception:
-        raise StreamUnavailableError("stream_audio_unavailable") from None
-
-    if not isinstance(info, dict):
-        raise StreamUnavailableError("stream_audio_unavailable")
-
-    # yt-dlp may follow redirects or resolve a different entry. Never label
-    # that stream as the requested item without checking its resolved identity.
-    if info.get("id") != video_id:
-        raise StreamUnavailableError("stream_identity_mismatch")
-
-    best = _select_best_audio_format(info.get("formats") or [], prefer_aac=prefer_aac)
-    if not best or not isinstance(best.get("url"), str):
-        raise StreamUnavailableError("stream_audio_unavailable")
+    info, best = _extract_youtube_info_in_memory(
+        video_id,
+        format_selector=lambda fmts: _select_best_audio_format(fmts, prefer_aac=prefer_aac),
+        error_code="stream_audio_unavailable",
+    )
 
     stream_url = validate_stream_url(best["url"])
     codec = _normalize_codec(best.get("acodec"))
@@ -313,7 +355,12 @@ def resolve_public_youtube_audio_stream(video_id: str, *, prefer_aac: bool = Fal
 
 
 _MAX_MP4_HEADER_PROBE_BYTES = 65_536
+_INITIAL_MP4_PRIME_BYTES = 4_096
+_MIN_MP4_PRIME_TOTAL_BYTES = 1_024
 _CONTENT_RANGE_START_RE = re.compile(r"^bytes\s+(\d+)-", re.IGNORECASE)
+_CONTENT_RANGE_FULL_RE = re.compile(r"^bytes\s+(\d+)-(\d+)/(\d+)$", re.IGNORECASE)
+_CONTENT_RANGE_TOTAL_RE = re.compile(r"/(\d+)$")
+_SUFFIX_RANGE_RE = re.compile(r"^bytes\s*=\s*-(\d+)$", re.IGNORECASE)
 _PATCHED_MP4_PREFIX_CACHE: OrderedDict[str, bytes] = OrderedDict()
 
 
@@ -425,14 +472,119 @@ def _cache_patched_prefix(url: str, prefix: bytes) -> None:
         _PATCHED_MP4_PREFIX_CACHE.popitem(last=False)
 
 
+def _parse_content_range_total(headers: dict[str, str]) -> int | None:
+    cr = (headers.get("Content-Range") or headers.get("content-range") or "").strip()
+    m = _CONTENT_RANGE_TOTAL_RE.search(cr)
+    return int(m.group(1)) if m else None
+
+
+async def _read_bounded_prefix(
+    client: httpx.AsyncClient,
+    url: str,
+    base_headers: dict[str, str],
+    end_inclusive: int,
+) -> bytes | None:
+    req_hdrs = {**base_headers, "Range": f"bytes=0-{end_inclusive}"}
+    resp = await _send_with_validated_redirects(client, "GET", url, req_hdrs)
+    try:
+        if resp.status_code not in (200, 206):
+            return None
+        buf = bytearray()
+        async for chunk in resp.aiter_bytes():
+            if not chunk:
+                continue
+            buf.extend(chunk)
+            if len(buf) > _MAX_MP4_HEADER_PROBE_BYTES:
+                break
+        return bytes(buf[:_MAX_MP4_HEADER_PROBE_BYTES])
+    finally:
+        await resp.aclose()
+
+
+async def _prime_patched_mp4_prefix(
+    client_factory: Callable[[], httpx.AsyncClient] | None,
+    url: str,
+    base_headers: dict[str, str],
+    total_size: int | None = None,
+) -> bytes | None:
+    """Fetch and inspect up to 64 KB starting at byte 0 so partial/evicted moov reads stay patched."""
+    import asyncio
+    global _PRIME_PREFIX_LOCKS
+    if _PRIME_PREFIX_LOCKS is None:
+        from weakref import WeakValueDictionary
+        _PRIME_PREFIX_LOCKS = WeakValueDictionary()
+
+    lock = _PRIME_PREFIX_LOCKS.get(url)
+    if lock is None:
+        lock = asyncio.Lock()
+        _PRIME_PREFIX_LOCKS[url] = lock
+
+    async with lock:
+        if url in _PATCHED_MP4_PREFIX_CACHE:
+            _PATCHED_MP4_PREFIX_CACHE.move_to_end(url)
+            return _PATCHED_MP4_PREFIX_CACHE[url]
+
+        prime_client = client_factory() if client_factory else httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=8.0, read=12.0, write=8.0, pool=8.0),
+            follow_redirects=False,
+            trust_env=False,
+        )
+        try:
+            for end_byte in (_INITIAL_MP4_PRIME_BYTES - 1, _MAX_MP4_HEADER_PROBE_BYTES - 1):
+                try:
+                    raw = await _read_bounded_prefix(prime_client, url, base_headers, end_byte)
+                except (StreamUnavailableError, httpx.HTTPError):
+                    return None
+                if not raw:
+                    return None
+                buf = bytearray(raw)
+                result = _inspect_and_patch_dash_moov(buf)
+                if result is None:
+                    # Only retry with 64 KB window if there may actually be more bytes upstream.
+                    if end_byte < _MAX_MP4_HEADER_PROBE_BYTES - 1 and (total_size is None or len(buf) < total_size):
+                        continue
+                    # Do not cache b"" on truncated reads where moov was incomplete.
+                    return None
+                if result > 0:
+                    prefix = bytes(buf[:result])
+                    _cache_patched_prefix(url, prefix)
+                    return prefix
+                _cache_patched_prefix(url, b"")
+                return b""
+            return None
+        finally:
+            await prime_client.aclose()
+
+
+_PRIME_PREFIX_LOCKS = None
+
+
 async def _normalize_dash_mp4_stream(
     raw_iter: AsyncIterator[bytes],
     *,
     cache_key: str,
     start_byte: int,
+    primed_prefix: bytes | None = None,
 ) -> AsyncIterator[bytes]:
     try:
         if start_byte == 0:
+            cached_prefix = primed_prefix if primed_prefix is not None else _PATCHED_MP4_PREFIX_CACHE.get(cache_key)
+            if cached_prefix is not None:
+                pos = 0
+                async for chunk in raw_iter:
+                    if not chunk:
+                        continue
+                    if cached_prefix and pos < len(cached_prefix):
+                        overlap_end = min(len(cached_prefix), pos + len(chunk))
+                        overlap_len = overlap_end - pos
+                        patched_chunk = bytearray(chunk)
+                        patched_chunk[:overlap_len] = cached_prefix[pos:overlap_end]
+                        pos += len(chunk)
+                        yield bytes(patched_chunk)
+                    else:
+                        pos += len(chunk)
+                        yield chunk
+                return
             header_buf = bytearray()
             resolved_header = False
             async for chunk in raw_iter:
@@ -446,6 +598,8 @@ async def _normalize_dash_mp4_stream(
                     resolved_header = True
                     if result and result > 0:
                         _cache_patched_prefix(cache_key, bytes(header_buf[:result]))
+                    elif result == 0:
+                        _cache_patched_prefix(cache_key, b"")
                     yield bytes(header_buf)
                     header_buf.clear()
                 else:
@@ -456,12 +610,12 @@ async def _normalize_dash_mp4_stream(
                     _cache_patched_prefix(cache_key, bytes(header_buf[:result]))
                 yield bytes(header_buf)
         else:
-            cached_prefix = _PATCHED_MP4_PREFIX_CACHE.get(cache_key)
+            cached_prefix = primed_prefix if primed_prefix is not None else _PATCHED_MP4_PREFIX_CACHE.get(cache_key)
             pos = start_byte
             async for chunk in raw_iter:
                 if not chunk:
                     continue
-                if cached_prefix is not None and pos < len(cached_prefix):
+                if cached_prefix and pos < len(cached_prefix):
                     overlap_end = min(len(cached_prefix), pos + len(chunk))
                     overlap_len = overlap_end - pos
                     patched_chunk = bytearray(chunk)
@@ -502,6 +656,7 @@ async def open_proxied_audio_stream(
     resolver: Callable[[ResolvedAudioStream | None], Awaitable[ResolvedAudioStream]],
     *,
     range_header: str | None = None,
+    if_range_header: str | None = None,
     method: str = "GET",
     client_factory: Callable[[], httpx.AsyncClient] | None = None,
 ) -> tuple[int, dict[str, str], AsyncIterator[bytes] | None, ResolvedAudioStream]:
@@ -511,11 +666,22 @@ async def open_proxied_audio_stream(
     for attempt in range(2):
         resolved = await resolver(resolved)
         safe_url = validate_stream_url(resolved.url)
-        req_headers = dict(resolved.headers)
+        base_headers = dict(resolved.headers)
         # Force identity encoding so upstream Content-Length always matches streamed byte count.
-        req_headers["Accept-Encoding"] = "identity"
-        if range_header:
-            req_headers["Range"] = range_header
+        base_headers["Accept-Encoding"] = "identity"
+        req_headers = dict(base_headers)
+        clean_range = (range_header or "").strip() or None
+        clean_if_range = (if_range_header or "").strip() or None
+        if clean_if_range and clean_range:
+            req_headers["If-Range"] = clean_if_range
+        # Always send Range upstream on GET requests: YouTube googlevideo throttles un-ranged
+        # GETs to ~32 KB/s (stalling at 480 KB), while Range: bytes=0- streams at ~9-13 MB/s.
+        synthetic_full_range = not clean_range and method != "HEAD"
+        suffix_match = _SUFFIX_RANGE_RE.match(clean_range) if clean_range else None
+        if clean_range:
+            req_headers["Range"] = clean_range
+        elif synthetic_full_range:
+            req_headers["Range"] = "bytes=0-"
 
         client = client_factory() if client_factory else httpx.AsyncClient(
             timeout=httpx.Timeout(connect=8.0, read=60.0, write=8.0, pool=8.0),
@@ -523,6 +689,58 @@ async def open_proxied_audio_stream(
             trust_env=False,
         )
         try:
+            # Translate suffix ranges (e.g. bytes=-1024) into explicit byte ranges:
+            # googlevideo rejects suffix ranges with 416 and no Content-Range header.
+            if suffix_match:
+                suffix_len = int(suffix_match.group(1))
+                probe_resp = await _send_with_validated_redirects(
+                    client, "GET", safe_url, {**base_headers, "Range": "bytes=0-1"}
+                )
+                probe_status = probe_resp.status_code
+                probe_hdrs = dict(probe_resp.headers)
+                await probe_resp.aclose()
+                if probe_status in (403, 410):
+                    await client.aclose()
+                    if attempt == 0:
+                        last_error = "stream_url_expired"
+                        continue
+                    raise StreamUnavailableError(f"stream_upstream_status_{probe_status}")
+                if probe_status not in (200, 206):
+                    await client.aclose()
+                    if probe_status == 416:
+                        out_probe_416: dict[str, str] = {
+                            "Accept-Ranges": probe_hdrs.get("accept-ranges", "bytes"),
+                            "Cache-Control": "no-store",
+                            "X-Content-Type-Options": "nosniff",
+                            "X-ImageX-Processing-Mode": "stream_only",
+                        }
+                        for p416 in ("content-range", "etag", "last-modified"):
+                            if val := probe_hdrs.get(p416):
+                                out_probe_416["ETag" if p416 == "etag" else p416.title()] = val
+                        return 416, out_probe_416, None, resolved
+                    raise StreamUnavailableError(f"stream_upstream_status_{probe_status}")
+                probe_total = _parse_content_range_total(probe_hdrs)
+                if probe_total is None and probe_status == 200:
+                    raw_probe_cl = probe_hdrs.get("content-length")
+                    if raw_probe_cl and raw_probe_cl.isdigit():
+                        probe_total = int(raw_probe_cl)
+                if probe_total is not None:
+                    if (probe_total == 0 or suffix_len == 0) and not clean_if_range:
+                        out_empty_416: dict[str, str] = {
+                            "Accept-Ranges": probe_hdrs.get("accept-ranges", "bytes"),
+                            "Content-Range": f"bytes */{probe_total}",
+                            "Cache-Control": "no-store",
+                            "X-Content-Type-Options": "nosniff",
+                            "X-ImageX-Processing-Mode": "stream_only",
+                        }
+                        for p416 in ("etag", "last-modified"):
+                            if val := probe_hdrs.get(p416):
+                                out_empty_416["ETag" if p416 == "etag" else p416.title()] = val
+                        await client.aclose()
+                        return 416, out_empty_416, None, resolved
+                    if probe_total > 0 and suffix_len > 0:
+                        start = max(0, probe_total - suffix_len)
+                        req_headers["Range"] = f"bytes={start}-{probe_total - 1}"
             response = await _send_with_validated_redirects(client, method, safe_url, req_headers)
         except StreamUnavailableError:
             await client.aclose()
@@ -533,6 +751,9 @@ async def open_proxied_audio_stream(
             if attempt == 0:
                 continue
             raise StreamUnavailableError(last_error) from None
+        except BaseException:
+            await client.aclose()
+            raise
 
         if response.status_code in (403, 410) and attempt == 0:
             await response.aclose()
@@ -549,8 +770,9 @@ async def open_proxied_audio_stream(
                 "X-Content-Type-Options": "nosniff",
                 "X-ImageX-Processing-Mode": "stream_only",
             }
-            if cr := response.headers.get("content-range"):
-                out_416["Content-Range"] = cr
+            for passthrough_416 in ("content-range", "etag", "last-modified"):
+                if val := response.headers.get(passthrough_416):
+                    out_416["ETag" if passthrough_416 == "etag" else passthrough_416.title()] = val
             await response.aclose()
             await client.aclose()
             return 416, out_416, None, resolved
@@ -567,14 +789,60 @@ async def open_proxied_audio_stream(
             "X-Content-Type-Options": "nosniff",
             "X-ImageX-Processing-Mode": "stream_only",
         }
-        for passthrough in ("content-length", "content-range"):
+        for passthrough in ("content-length", "content-range", "etag", "last-modified"):
             if val := response.headers.get(passthrough):
-                out_headers[passthrough.title()] = val
+                out_headers["ETag" if passthrough == "etag" else passthrough.title()] = val
+
+        out_status = response.status_code
+        total_size = _parse_content_range_total(out_headers)
+        if synthetic_full_range and out_status == 206:
+            cr_val = (out_headers.get("Content-Range") or "").strip()
+            m_full = _CONTENT_RANGE_FULL_RE.match(cr_val)
+            if m_full:
+                cr_start, cr_end, cr_total = int(m_full.group(1)), int(m_full.group(2)), int(m_full.group(3))
+                if cr_start == 0 and cr_end + 1 == cr_total:
+                    out_status = 200
+                    out_headers.pop("Content-Range", None)
+                    out_headers["Content-Length"] = str(cr_total)
 
         if method == "HEAD":
             await response.aclose()
             await client.aclose()
-            return response.status_code, out_headers, None, resolved
+            return out_status, out_headers, None, resolved
+
+        ctype = (out_headers.get("Content-Type") or "").lower()
+        resolved_mime = (resolved.mime_type or "").lower()
+        raw_cl = out_headers.get("Content-Length")
+        cl_val = int(raw_cl) if raw_cl and raw_cl.isdigit() else None
+        is_mp4_to_check = (
+            ctype.startswith(("audio/mp4", "video/mp4", "audio/x-m4a"))
+            or (
+                ctype in ("", "application/octet-stream")
+                and resolved_mime.startswith(("audio/mp4", "video/mp4", "audio/x-m4a"))
+            )
+        ) and (cl_val is None or cl_val > 8)
+        start_byte = _parse_content_range_start(out_headers, out_status) if is_mp4_to_check else 0
+        primed_prefix: bytes | None = None
+        # Prime patched moov prefix for tiny head probes (e.g. bytes=0-63) or mid-moov cache misses
+        # so CoreMedia never observes inconsistent/unpatched mvhd/tkhd/mdhd durations.
+        try:
+            if (
+                is_mp4_to_check
+                and out_status == 206
+                and (total_size is None or total_size >= _MIN_MP4_PRIME_TOTAL_BYTES)
+                and safe_url not in _PATCHED_MP4_PREFIX_CACHE
+                and (
+                    (start_byte == 0 and cl_val is not None and cl_val < _MAX_MP4_HEADER_PROBE_BYTES)
+                    or (0 < start_byte < _MAX_MP4_HEADER_PROBE_BYTES)
+                )
+            ):
+                primed_prefix = await _prime_patched_mp4_prefix(
+                    client_factory, safe_url, base_headers, total_size=total_size
+                )
+        except BaseException:
+            await response.aclose()
+            await client.aclose()
+            raise
 
         async def _chunk_iterator() -> AsyncIterator[bytes]:
             try:
@@ -586,17 +854,14 @@ async def open_proxied_audio_stream(
                 await client.aclose()
 
         iterator: AsyncIterator[bytes] = _chunk_iterator()
-        ctype = (out_headers.get("Content-Type") or "").lower()
-        raw_cl = out_headers.get("Content-Length")
-        cl_val = int(raw_cl) if raw_cl and raw_cl.isdigit() else None
-        if ctype.startswith(("audio/mp4", "video/mp4")) and (cl_val is None or cl_val > 8):
-            start_byte = _parse_content_range_start(out_headers, response.status_code)
+        if is_mp4_to_check:
             iterator = _normalize_dash_mp4_stream(
                 iterator,
                 cache_key=safe_url,
                 start_byte=start_byte,
+                primed_prefix=primed_prefix,
             )
 
-        return response.status_code, out_headers, iterator, resolved
+        return out_status, out_headers, iterator, resolved
 
     raise StreamUnavailableError(last_error)

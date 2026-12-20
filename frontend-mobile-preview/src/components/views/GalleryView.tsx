@@ -180,14 +180,16 @@ export const GalleryView: React.FC = () => {
   // Track offline-saved album IDs and hydrate offline album cards for seamless offline browsing.
   useEffect(() => {
     let active = true;
+    let reqSeq = 0;
     let revoke: (() => void) | null = null;
     const refreshOffline = async () => {
+      const mySeq = ++reqSeq;
       try {
         const ids = await listOfflinePhotoAlbumIds();
-        if (!active) return;
+        if (!active || mySeq !== reqSeq) return;
         setOfflineAlbumIds(ids);
         const hydrated = await listOfflinePhotoAlbumsAsAlbums();
-        if (!active) {
+        if (!active || mySeq !== reqSeq) {
           hydrated.revokeAll();
           return;
         }
@@ -749,7 +751,7 @@ export const GalleryView: React.FC = () => {
               <div className="flex items-center gap-1.5 flex-wrap">
                 <button
                   type="button"
-                  onClick={() => openExportModal(albums.find(a => a.id === selectedAlbumIds[0]) || albums[0])}
+                  onClick={() => openExportModal(displayAlbums.find(a => a.id === selectedAlbumIds[0]) || displayAlbums[0])}
                   className="px-3 py-1.5 rounded-[12px] bg-stitch-primary text-stitch-on-primary font-label text-stitch-label-sm flex items-center gap-1.5 cursor-pointer"
                 >
                   <Download size={13} />
@@ -898,7 +900,7 @@ export const GalleryView: React.FC = () => {
               frosted={frosted}
               activeColor={galleryColorFilter}
               onSelectColor={setGalleryColorFilter}
-              items={albums}
+              items={displayAlbums}
               language={settings.language}
               totalMatchedCount={galleryColorFilter ? filtered.length : undefined}
               singularLabel={isEn ? 'album' : 'álbum'}
@@ -1187,7 +1189,7 @@ export const GalleryView: React.FC = () => {
                   frosted={frosted}
                   activeColor={galleryColorFilter}
                   onSelectColor={setGalleryColorFilter}
-                  items={albums}
+                  items={displayAlbums}
                   language={settings.language}
                 />
 

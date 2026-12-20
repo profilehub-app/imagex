@@ -365,7 +365,7 @@ function setGlobal(name, value) {
 
   try {
     const load = createLoader({
-      './apiBase': { resolveApiUrl: (p) => p },
+      './apiBase': { resolveApiUrl: (p) => p, isAndroidEmbeddedApp: () => false },
     });
     const db = load('frontend-mobile-preview/src/services/videoOfflineDb.ts');
     await assert.rejects(

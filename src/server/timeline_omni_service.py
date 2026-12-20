@@ -12,7 +12,7 @@ from urllib.parse import quote, quote_plus, unquote, urlsplit
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from ..core.network_profiles import resolve_anti_hotlink_headers
@@ -942,61 +942,124 @@ async def youtube_recommendations(seed: str = Query("")):
 
 
 _ALLOWED_X_VIDEO_HOSTS = frozenset({"video.twimg.com", "pbs.twimg.com", "ton.twimg.com"})
+_X_VIDEO_CLIENT: httpx.AsyncClient | None = None
+_X_VIDEO_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 
-@router.get("/x-video-stream")
+def _get_x_video_client() -> httpx.AsyncClient:
+    global _X_VIDEO_CLIENT
+    if _X_VIDEO_CLIENT is None or _X_VIDEO_CLIENT.is_closed:
+        _X_VIDEO_CLIENT = httpx.AsyncClient(
+            limits=httpx.Limits(max_connections=40, max_keepalive_connections=16, keepalive_expiry=10.0),
+            timeout=httpx.Timeout(30.0, connect=10.0, read=25.0, write=15.0, pool=10.0),
+            follow_redirects=False,
+        )
+    return _X_VIDEO_CLIENT
+
+
+@router.api_route("/x-video-stream", methods=["GET", "HEAD", "OPTIONS"])
 async def stream_x_video(request: Request, url: str = Query(..., min_length=10)):
-    """Stream X video.twimg.com MP4s with full HTTP Range support and X Referer."""
-    parsed = urlsplit(url.strip())
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme != "https" or host not in _ALLOWED_X_VIDEO_HOSTS or parsed.username or parsed.password:
-        raise HTTPException(status_code=400, detail="Unsupported X video host")
+    """Stream X video.twimg.com MP4s with full HTTP Range, HEAD, If-Range, and validated redirects."""
+    if request.method == "OPTIONS":
+        return Response(status_code=204)
+
+    def _validate_x_url(raw: str) -> str:
+        cleaned = raw.strip()
+        parsed = urlsplit(cleaned)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme != "https" or host not in _ALLOWED_X_VIDEO_HOSTS or parsed.username or parsed.password:
+            raise HTTPException(status_code=400, detail="Unsupported X video host")
+        if safety.is_enabled():
+            safety.assert_source_allowed(source_id)
+            safety.assert_url_allowed(cleaned, source_id=source_id, allow_safe_asset_rescue=True)
+        return cleaned
+
     safety = get_content_safety_service()
     source_id, _origin = _live_source()
-    if safety.is_enabled():
-        safety.assert_source_allowed(source_id)
-        safety.assert_url_allowed(url.strip(), source_id=source_id, allow_safe_asset_rescue=True)
+    current_url = _validate_x_url(url)
 
     upstream_headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         "Referer": "https://x.com/",
         "Origin": "https://x.com",
+        "Accept-Encoding": "identity",
     }
     req_range = request.headers.get("range")
+    req_if_range = (request.headers.get("if-range") or "").strip()
     if req_range:
         upstream_headers["Range"] = req_range
+        if req_if_range:
+            upstream_headers["If-Range"] = req_if_range
 
-    client = httpx.AsyncClient(timeout=20.0, follow_redirects=True)
+    client = _get_x_video_client()
+    resp: httpx.Response | None = None
     try:
-        req = client.build_request("GET", url.strip(), headers=upstream_headers)
-        resp = await client.send(req, stream=True)
+        from urllib.parse import urljoin
+        for _ in range(5):
+            req = client.build_request(request.method, current_url, headers=upstream_headers)
+            resp = await client.send(req, stream=True)
+            if resp.status_code not in _X_VIDEO_REDIRECT_STATUSES:
+                break
+            location = resp.headers.get("location")
+            await resp.aclose()
+            resp = None
+            if not location:
+                raise HTTPException(status_code=502, detail="Redirect missing location")
+            current_url = _validate_x_url(urljoin(current_url, location.strip()))
+        if resp is None:
+            raise HTTPException(status_code=502, detail="Too many redirects")
+    except HTTPException:
+        if resp is not None:
+            await resp.aclose()
+        raise
     except Exception as exc:
-        await client.aclose()
+        if resp is not None:
+            await resp.aclose()
         raise HTTPException(status_code=502, detail="Could not stream X video") from exc
+
+    if resp.status_code == 416:
+        out_416: dict[str, str] = {"Cache-Control": "private, no-cache"}
+        for h_key in ("content-range", "accept-ranges", "etag", "last-modified"):
+            if h_key in resp.headers:
+                out_416["ETag" if h_key == "etag" else h_key.title()] = resp.headers[h_key]
+        await resp.aclose()
+        return Response(status_code=416, headers=out_416)
 
     if resp.status_code >= 400:
         status = resp.status_code
         await resp.aclose()
-        await client.aclose()
         raise HTTPException(status_code=status, detail="X video unavailable")
 
     out_headers: dict[str, str] = {
-        "Accept-Ranges": resp.headers.get("accept-ranges", "bytes"),
         "Cache-Control": "private, no-cache",
     }
-    for h_key in ("content-length", "content-range"):
+    if ar := resp.headers.get("accept-ranges"):
+        out_headers["Accept-Ranges"] = ar
+    elif resp.status_code == 206 and str(resp.headers.get("content-range", "")).lower().startswith("bytes "):
+        out_headers["Accept-Ranges"] = "bytes"
+    up_ce = (resp.headers.get("content-encoding") or "").strip().lower()
+    for h_key in ("content-length", "content-range", "etag", "last-modified"):
+        if h_key == "content-length" and up_ce and up_ce != "identity":
+            continue
         if h_key in resp.headers:
-            out_headers[h_key.title()] = resp.headers[h_key]
+            out_headers["ETag" if h_key == "etag" else h_key.title()] = resp.headers[h_key]
 
     media_type = resp.headers.get("content-type") or "video/mp4"
+    if request.method == "HEAD":
+        await resp.aclose()
+        return Response(status_code=resp.status_code, media_type=media_type, headers=out_headers)
 
     async def _body_iter():
         try:
             async for chunk in resp.aiter_bytes(chunk_size=65536):
                 yield chunk
+        except (asyncio.CancelledError, httpx.StreamError, ConnectionResetError, BrokenPipeError):
+            pass
         finally:
-            await resp.aclose()
-            await client.aclose()
+            try:
+                await resp.aclose()
+            except Exception:
+                pass
 
     return StreamingResponse(
         _body_iter(),

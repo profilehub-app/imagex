@@ -753,7 +753,11 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
                 onClick={() => {
                   void musicConnectClient.sendRemoteCommand(remoteDeviceId, 'pull_request');
                 }}
-                className="min-h-[36px] sm:min-h-[28px] px-3 py-1 rounded-full bg-black/15 hover:bg-black/25 text-xs sm:text-[11px] font-extrabold transition-colors"
+                style={{
+                  backgroundColor: 'color-mix(in srgb, var(--tl-accent-contrast, #0b0f19) 16%, transparent)',
+                  color: 'var(--tl-accent-contrast, #0b0f19)',
+                }}
+                className="min-h-[36px] sm:min-h-[28px] px-3 py-1 rounded-full hover:opacity-90 text-xs sm:text-[11px] font-extrabold transition-opacity"
               >
                 {t.connect.listenHereBtn}
               </button>
@@ -761,7 +765,11 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
             <button
               type="button"
               onClick={() => setConnectState('local', null, null)}
-              className="min-h-[36px] sm:min-h-[28px] px-3 py-1 rounded-full border border-black/25 hover:bg-black/10 text-xs sm:text-[11px] font-bold transition-colors"
+              style={{
+                borderColor: 'color-mix(in srgb, var(--tl-accent-contrast, #0b0f19) 32%, transparent)',
+                color: 'var(--tl-accent-contrast, #0b0f19)',
+              }}
+              className="min-h-[36px] sm:min-h-[28px] px-3 py-1 rounded-full border hover:opacity-90 text-xs sm:text-[11px] font-bold transition-opacity"
             >
               {disconnectLabel}
             </button>
@@ -806,7 +814,14 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
 
       {/* Autoplay-blocked Incoming Handoff Banner (`awaiting_gesture`, U8) */}
       {connectUi.awaitingGesture && (
-        <div className="pointer-events-auto mx-2 sm:mx-4 mb-1.5 px-3 py-2 rounded-xl bg-sky-500/20 border border-sky-400/40 flex items-center justify-between gap-2 text-xs text-sky-100">
+        <div
+          style={{
+            backgroundColor: 'color-mix(in srgb, var(--tl-surface-elevated, #111827) 90%, var(--tl-accent, #38bdf8) 10%)',
+            borderColor: 'var(--tl-accent-border, rgba(56,189,248,0.45))',
+            color: 'var(--tl-text-primary, #f1f5f9)',
+          }}
+          className="pointer-events-auto mx-2 sm:mx-4 mb-1.5 px-3 py-2 rounded-xl border backdrop-blur-xl shadow-lg flex items-center justify-between gap-2 text-xs"
+        >
           <span className="font-semibold">{t.connect.awaitingGestureMsg}</span>
           <button
             type="button"
@@ -814,7 +829,7 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
               musicConnectClient.clearAwaitingGesture();
               setPlaying(true);
             }}
-            className="px-3 py-1 rounded-full bg-sky-400 text-slate-950 font-extrabold shrink-0"
+            className="h-7 px-3 rounded-full bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] font-extrabold inline-flex items-center justify-center shrink-0"
           >
             {pt.play}
           </button>
@@ -822,64 +837,77 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
       )}
 
       {/* Non-blocking Stall & Auto-Reconnect Banner (Plan 3 §4.2) */}
-      {!isRemote && currentEntry && (stalledSince || reconnectExhausted || (status === 'error' && errorCode === 'stream_playback_error')) && (
-        <div
-          className={`pointer-events-auto mx-2 sm:mx-4 mb-1.5 px-3 py-2 rounded-xl backdrop-blur-md flex flex-wrap items-center justify-between gap-2 text-xs ${
-            reconnectExhausted || status === 'error'
-              ? 'bg-rose-500/15 border border-rose-400/40 text-rose-100'
-              : 'bg-amber-500/15 border border-amber-400/40 text-amber-100'
-          }`}
-        >
-          <span className="inline-flex items-center gap-1.5 font-semibold">
-            <AlertTriangle size={14} className={reconnectExhausted || status === 'error' ? 'text-rose-300' : 'text-amber-300'} />
-            {reconnectExhausted || status === 'error'
-              ? pt.stalledBannerExhausted
-              : reconnectAttempt > 0
-                ? pt.stalledBannerAttempt
-                    .replace('{attempt}', String(reconnectAttempt))
-                    .replace('{max}', String(reconnectMaxAttempts))
-                : pt.stalledBanner}
-          </span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                requestManualRetry();
-              }}
-              className={`px-2.5 py-1 rounded-full font-bold ${
-                reconnectExhausted || status === 'error'
-                  ? 'bg-rose-400/20 hover:bg-rose-400/30'
-                  : 'bg-amber-400/20 hover:bg-amber-400/30'
-              }`}
-            >
-              {t.retry}
-            </button>
-            {hasOfflineCopy && (
+      {!isRemote && currentEntry && (stalledSince || reconnectExhausted || (status === 'error' && errorCode === 'stream_playback_error')) && (() => {
+        const isFatal = reconnectExhausted || status === 'error';
+        const tintHex = isFatal ? '#f43f5e' : '#f59e0b';
+        return (
+          <div
+            style={{
+              backgroundColor: `color-mix(in srgb, var(--tl-surface-elevated, #111827) 88%, ${tintHex} 12%)`,
+              borderColor: `color-mix(in srgb, ${tintHex} 45%, var(--tl-border, rgba(148,163,184,0.25)))`,
+              color: 'var(--tl-text-primary, #f1f5f9)',
+            }}
+            className="pointer-events-auto mx-2 sm:mx-4 mb-1.5 px-3 py-2 rounded-xl border backdrop-blur-xl shadow-lg flex flex-wrap items-center justify-between gap-2 text-xs"
+          >
+            <span className="inline-flex items-center gap-1.5 font-semibold leading-tight">
+              <AlertTriangle size={14} style={{ color: `color-mix(in srgb, ${tintHex} 78%, var(--tl-text-primary, #f1f5f9))` }} className="shrink-0" />
+              {isFatal
+                ? pt.stalledBannerExhausted
+                : reconnectAttempt > 0
+                  ? pt.stalledBannerAttempt
+                      .replace('{attempt}', String(reconnectAttempt))
+                      .replace('{max}', String(reconnectMaxAttempts))
+                  : pt.stalledBanner}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  requestManualRetry();
+                }}
+                style={{
+                  backgroundColor: `color-mix(in srgb, ${tintHex} 22%, var(--tl-surface, #0f172a))`,
+                  borderColor: `color-mix(in srgb, ${tintHex} 40%, transparent)`,
+                }}
+                className="h-7 px-2.5 rounded-full border font-bold inline-flex items-center justify-center leading-tight transition-colors hover:brightness-110"
+              >
+                {t.retry}
+              </button>
+              {hasOfflineCopy && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStalledSince(null);
+                    useMusicPlayerStore.getState().playEntries([currentEntry], 0);
+                  }}
+                  style={{
+                    backgroundColor: 'color-mix(in srgb, #10b981 22%, var(--tl-surface, #0f172a))',
+                    borderColor: 'color-mix(in srgb, #10b981 42%, transparent)',
+                  }}
+                  className="h-7 px-2.5 rounded-full border font-bold inline-flex items-center justify-center leading-tight transition-colors hover:brightness-110"
+                >
+                  {pt.playOfflineCopy}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
                   setStalledSince(null);
-                  useMusicPlayerStore.getState().playEntries([currentEntry], 0);
+                  nextTrack(false);
                 }}
-                className="px-2.5 py-1 rounded-full bg-emerald-500/25 font-bold text-emerald-200"
+                style={{
+                  backgroundColor: 'var(--tl-surface-hover, rgba(148,163,184,0.16))',
+                  borderColor: 'var(--tl-border, rgba(148,163,184,0.28))',
+                }}
+                className="h-7 px-2.5 rounded-full border font-bold inline-flex items-center justify-center gap-1 leading-tight transition-colors hover:brightness-110"
               >
-                {pt.playOfflineCopy}
+                <SkipForward size={12} />
+                {pt.skipTrack}
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                setStalledSince(null);
-                nextTrack(false);
-              }}
-              className="px-2.5 py-1 rounded-full bg-white/10 font-bold inline-flex items-center gap-1"
-            >
-              <SkipForward size={12} />
-              {pt.skipTrack}
-            </button>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Telemetry Popover */}
       {!isRemote && showTelemetry && activeTelemetry && (
@@ -892,8 +920,11 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
       <div
         ref={mobileCardRef}
         data-music-wave-host="player-mobile"
-        className="music-player-mobile-card relative overflow-x-clip pointer-events-auto sm:hidden mx-2 mb-1.5 h-[60px] rounded-2xl bg-[var(--tl-surface-elevated,#151e30)]/95 backdrop-blur-xl border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] shadow-card-elevated flex flex-col justify-between"
-        style={{ touchAction: 'none' }}
+        className="music-player-mobile-card relative overflow-x-clip pointer-events-auto sm:hidden mx-2 mb-1.5 h-[60px] rounded-2xl backdrop-blur-xl border border-[var(--tl-border-strong,rgba(148,163,184,0.25))] shadow-card-elevated flex flex-col justify-between"
+        style={{
+          touchAction: 'none',
+          backgroundColor: 'color-mix(in srgb, var(--tl-surface-elevated, #151e30) 95%, transparent)',
+        }}
       >
         <div ref={mobileCardInnerRef} className="relative z-10 flex-1 px-2 flex items-center gap-2 min-w-0 will-change-transform">
           <button
@@ -976,7 +1007,10 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
       <div className="music-dock-cq hidden sm:block w-[calc(100%-1rem)] md:w-[calc(100%-var(--app-desktop-shell-gutter,16px)*2)] max-w-[var(--app-desktop-shell-max-width,1810px)] mx-auto mb-2">
         <div
           data-music-wave-host="player-desktop"
-          className="music-dock-bar relative pointer-events-auto rounded-2xl bg-[var(--tl-surface-elevated,#111827)]/95 backdrop-blur-2xl border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] shadow-[0_14px_38px_rgba(0,0,0,0.55)]"
+          className="music-dock-bar relative pointer-events-auto rounded-2xl backdrop-blur-2xl border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] shadow-[0_14px_38px_rgba(0,0,0,0.55)]"
+          style={{
+            backgroundColor: 'color-mix(in srgb, var(--tl-surface-elevated, #111827) 95%, transparent)',
+          }}
         >
           {/* Left: Cover + Title/Artist + adjacent Like heart */}
           <div className="music-dock-left relative z-10">

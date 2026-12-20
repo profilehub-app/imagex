@@ -29,6 +29,7 @@ import threading
 import logging
 import asyncio
 import io
+import mimetypes
 import zipfile
 try:
     from PIL import Image
@@ -208,6 +209,17 @@ def _install_windows_proactor_disconnect_guard(loop: Optional[asyncio.AbstractEv
                                 self._sock = None
                             except Exception:
                                 pass
+                        server_ref = getattr(self, "_server", None)
+                        if server_ref is not None and hasattr(server_ref, "_detach"):
+                            try:
+                                server_ref._detach()
+                            except Exception:
+                                pass
+                        for attr, val in (("_server", None), ("_protocol", None), ("_loop", None), ("_closed", True)):
+                            try:
+                                setattr(self, attr, val)
+                            except Exception:
+                                pass
                         return None
                     raise
 
@@ -285,7 +297,20 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["Content-Range", "Accept-Ranges", "Content-Length", "X-ImageX-Version", "X-ImageX-Bundle-Sha256"],
+    expose_headers=[
+        "Content-Range",
+        "Accept-Ranges",
+        "Content-Length",
+        "ETag",
+        "Last-Modified",
+        "Retry-After",
+        "X-ImageX-Version",
+        "X-ImageX-Bundle-Sha256",
+        "X-ImageX-Audio-Id",
+        "X-ImageX-Audio-Duration-Ms",
+        "X-ImageX-Audio-SHA256",
+        "X-ImageX-Playback-Source",
+    ],
 )
 
 
@@ -390,7 +415,7 @@ if AUTH_PASSWORD:
         path = request.url.path
         if (
             (path.startswith(("/api/videos/", "/api/trash/videos/")) and any(p in path for p in ["/stream", "/thumbnail", "/download"]))
-            or path.startswith(("/api/proxy-video-stream", "/api/proxy-image"))
+            or path.startswith(("/api/proxy-video-stream", "/api/proxy-image", "/api/profile-hub/timeline/x-video-stream"))
         ):
             return await call_next(request)
 
@@ -1678,7 +1703,7 @@ def get_video_proxy_client() -> httpx.AsyncClient:
             max_keepalive_connections=40,
             keepalive_expiry=5.0,
         )
-        timeout = httpx.Timeout(30.0, connect=10.0, read=None)
+        timeout = httpx.Timeout(30.0, connect=10.0, read=30.0, write=15.0, pool=10.0)
         _VIDEO_PROXY_CLIENT = httpx.AsyncClient(
             limits=limits,
             timeout=timeout,
@@ -2109,7 +2134,7 @@ async def proxy_image(
                 return _build_orig_response(raw_bytes, url_hash, meta.get("media_type", "image/jpeg"), if_none_match, "HIT-COALESCED", meta.get("etag"))
             except Exception:
                 pass
-        break
+        continue
 
     # 3. Este corrotina é o único baixador designado deste URL
     in_flight_event = asyncio.Event()
@@ -2210,8 +2235,10 @@ async def proxy_image(
                         bf.write(raw_bytes)
                     os.replace(temp_bin, cache_bin)
 
-                    with open(cache_meta, "w", encoding="utf-8") as mf:
+                    temp_meta = os.path.join(_IMAGE_CACHE_DIR, f"{url_hash}.meta.tmp")
+                    with open(temp_meta, "w", encoding="utf-8") as mf:
                         json.dump({"media_type": media_type, "etag": etag, "created_at": time.time()}, mf)
+                    os.replace(temp_meta, cache_meta)
                 except Exception as ce:
                     logger.warning(f"[ProxyImage Cache] Erro ao gravar cache para {url_hash}: {ce}")
 
@@ -2220,8 +2247,10 @@ async def proxy_image(
                 thumb_bytes = await asyncio.to_thread(_generate_thumbnail_webp_sync, raw_bytes, target_w)
                 if thumb_bytes:
                     try:
-                        with open(cache_thumb_bin, "wb") as tbf:
+                        temp_thumb = f"{cache_thumb_bin}.tmp"
+                        with open(temp_thumb, "wb") as tbf:
                             tbf.write(thumb_bytes)
+                        os.replace(temp_thumb, cache_thumb_bin)
                     except Exception:
                         pass
                     return _build_thumb_response(thumb_bytes, url_hash, target_w, if_none_match, "MISS-THUMB")
@@ -2656,12 +2685,22 @@ async def download_to_disk_endpoint(req: DownloadToDiskRequest):
                 async for chunk in chunk_iter:
                     f_out.write(chunk)
 
-            # Também salva no cache local para acelerar visualizações futuras
+            # Também salva no cache local apenas quando for imagem completa (200) para evitar poluir cache de imagens com vídeos/parciais
             try:
-                if not os.path.exists(cache_bin) and os.path.getsize(target_path) < 50 * 1024 * 1024:
-                    shutil.copy2(target_path, cache_bin)
-                    with open(cache_meta, "w", encoding="utf-8") as mf:
-                        json.dump({"media_type": content_type, "etag": f'"{url_hash}"', "created_at": time.time()}, mf)
+                ct_low = (content_type or "").split(";")[0].strip().lower()
+                if (
+                    resp.status_code == 200
+                    and ct_low.startswith("image/")
+                    and not os.path.exists(cache_bin)
+                    and os.path.getsize(target_path) < 50 * 1024 * 1024
+                ):
+                    temp_bin = f"{cache_bin}.tmp"
+                    shutil.copy2(target_path, temp_bin)
+                    os.replace(temp_bin, cache_bin)
+                    temp_meta = f"{cache_meta}.tmp"
+                    with open(temp_meta, "w", encoding="utf-8") as mf:
+                        json.dump({"media_type": ct_low, "etag": f'"{url_hash}"', "created_at": time.time()}, mf)
+                    os.replace(temp_meta, cache_meta)
             except Exception:
                 pass
 
@@ -2823,10 +2862,19 @@ def _serve_local_video_file_with_range(
     HTTP 206 Partial Content (Range) e Content-Disposition attachment para download.
     """
     total_size = os.path.getsize(file_path)
+    guessed_mime, _ = mimetypes.guess_type(file_path)
     res_headers = dict(cors_headers)
-    res_headers["content-type"] = "video/mp4"
+    res_headers["content-type"] = guessed_mime if (guessed_mime and guessed_mime.startswith(("video/", "audio/"))) else "video/mp4"
     res_headers["accept-ranges"] = "bytes"
     res_headers["cache-control"] = "private, no-cache"
+    try:
+        st = os.stat(file_path)
+        etag = f'"{st.st_size:x}-{int(st.st_mtime_ns):x}"'
+        res_headers["etag"] = etag
+        from email.utils import formatdate
+        res_headers["last-modified"] = formatdate(st.st_mtime, usegmt=True)
+    except OSError:
+        etag = ""
 
     if download:
         raw_fname = filename or os.path.basename(file_path) or "video.mp4"
@@ -2838,7 +2886,31 @@ def _serve_local_video_file_with_range(
         res_headers["content-disposition"] = f'attachment; filename="{clean_fname}"'
 
     range_header = request.headers.get("range")
+    if_range_header = (request.headers.get("if-range") or "").strip()
+    if if_range_header and range_header:
+        lm_val = res_headers.get("last-modified", "")
+        if if_range_header != etag and (not lm_val or if_range_header != lm_val):
+            range_header = None
     if request.method == "HEAD":
+        if range_header and range_header.strip().lower().startswith("bytes="):
+            try:
+                range_spec = range_header.strip()[6:].split(",")[0].strip()
+                start_str, end_str = range_spec.split("-", 1)
+                if start_str == "":
+                    start = max(0, total_size - int(end_str))
+                    end = total_size - 1
+                else:
+                    start = int(start_str)
+                    end = int(end_str) if end_str.strip() else total_size - 1
+                if start >= total_size or start < 0 or end < start:
+                    res_headers["content-range"] = f"bytes */{total_size}"
+                    return Response(status_code=416, headers=res_headers)
+                end = min(end, total_size - 1)
+                res_headers["content-range"] = f"bytes {start}-{end}/{total_size}"
+                res_headers["content-length"] = str(end - start + 1)
+                return Response(status_code=206, headers=res_headers)
+            except Exception:
+                pass
         res_headers["content-length"] = str(total_size)
         return Response(status_code=200, headers=res_headers)
 
@@ -4041,7 +4113,7 @@ async def proxy_video_stream(
     original_request_url = url
     used_renewed_cache_key = None
     renewed_cache = globals().get("_renewed_stream_cache")
-    if isinstance(renewed_cache, dict) and not _is_hls_url(url) and not download:
+    if isinstance(renewed_cache, dict) and not _is_hls_url(url) and not download and not nocache and not _t:
         cache_key = (int(safety.is_enabled()), safety.get_revision(), original_request_url, height)
         cached_entry = renewed_cache.get(cache_key)
         if cached_entry is not None:
@@ -4117,9 +4189,14 @@ async def proxy_video_stream(
 
     upstream_headers = _get_video_download_headers(url, referer)
     upstream_headers["Accept"] = "*/*"
+    # Request identity encoding so upstream Content-Length always matches streamed byte count.
+    upstream_headers["Accept-Encoding"] = "identity"
     range_header = request.headers.get("range")
+    if_range_header = (request.headers.get("if-range") or "").strip()
     if range_header and not _is_hls_url(url):
         upstream_headers["Range"] = range_header
+        if if_range_header:
+            upstream_headers["If-Range"] = if_range_header
 
     from src.server.video_session_cache import (
         get_cached_video_chunk,
@@ -4158,7 +4235,7 @@ async def proxy_video_stream(
         client = _pool_fn()
         _owns_client = False
     else:
-        client = httpx.AsyncClient(verify=False, timeout=httpx.Timeout(30.0, connect=10.0, read=None), follow_redirects=True)
+        client = httpx.AsyncClient(verify=False, timeout=httpx.Timeout(30.0, connect=10.0, read=30.0, write=15.0, pool=10.0), follow_redirects=True)
         _owns_client = True
     upstream_resp = None
     try:
@@ -4176,10 +4253,12 @@ async def proxy_video_stream(
                 httpx.ConnectTimeout,
                 httpx.ConnectError,
                 httpx.ReadTimeout,
+                httpx.PoolTimeout,
                 httpx.RemoteProtocolError,
                 httpx.ReadError,
                 httpcore.ConnectTimeout,
                 httpcore.ConnectError,
+                httpcore.PoolTimeout,
                 httpcore.RemoteProtocolError,
                 httpcore.ReadError,
             ) as net_err:
@@ -4280,7 +4359,7 @@ async def proxy_video_stream(
             or is_redirected_video
             or is_placeholder_video
             or upstream_resp.status_code in (401, 403, 404, 410, 470, 472, 500, 502, 503, 504)
-            or (400 <= upstream_resp.status_code < 500 and upstream_resp.status_code != 416)
+            or (400 <= upstream_resp.status_code < 500 and upstream_resp.status_code not in (416, 429))
         ):
             logger.info(f"Stream returned HTTP {upstream_resp.status_code} (ct={upstream_ct}). Attempting automatic re-resolution...")
             await upstream_resp.aclose()
@@ -4375,7 +4454,7 @@ async def proxy_video_stream(
                     url = fresh_url
                     upstream_headers = _get_video_download_headers(url, target_page)
                     upstream_headers["Accept"] = "*/*"
-                    if range_header and not _is_hls_url(url):
+                    if range_header and not _is_hls_url(url) and not if_range_header and fresh_url == old_url:
                         upstream_headers["Range"] = range_header
                     if is_head and not _is_hls_url(url) and "Range" not in upstream_headers:
                         upstream_headers["Range"] = "bytes=0-0"
@@ -4409,9 +4488,9 @@ async def proxy_video_stream(
                             target_page,
                         )
 
-                    # Persist renewed stream URL in Video Gallery metadata if matching entry exists
+                    # Persist renewed stream URL in Video Gallery metadata off the event loop
                     try:
-                        v_meta = video_service._load_metadata()
+                        v_meta = await asyncio.to_thread(video_service._load_metadata)
                         meta_updated = False
                         target_page_norm = target_page.rstrip("/") if target_page else ""
                         for _vid, ventry in v_meta.items():
@@ -4436,7 +4515,7 @@ async def proxy_video_stream(
                                 ventry["stream_error"] = None
                                 meta_updated = True
                         if meta_updated:
-                            video_service._save_metadata(v_meta)
+                            await asyncio.to_thread(video_service._save_metadata, v_meta)
                     except Exception:
                         pass
 
@@ -4483,7 +4562,7 @@ async def proxy_video_stream(
                                         img.file_size = f_sz
                                     if dur > 0:
                                         img.duration_seconds = dur
-                            _save_album_to_disk(found_album_id, alb)
+                            await asyncio.to_thread(_save_album_to_disk, found_album_id, alb)
                 else:
                     if _owns_client:
                         await client.aclose()
@@ -4494,10 +4573,14 @@ async def proxy_video_stream(
                 raise HTTPException(status_code=502, detail="Upstream returned HTML page instead of video media", headers=cors_headers)
 
         res_headers = dict(cors_headers)
-        for h in ("content-type", "content-length", "content-range", "accept-ranges"):
+        for h in ("content-type", "content-length", "content-range", "accept-ranges", "etag", "last-modified", "retry-after"):
             val = upstream_resp.headers.get(h)
             if val:
                 res_headers[h] = val
+        up_ce = (upstream_resp.headers.get("content-encoding") or "").strip().lower()
+        if up_ce and up_ce != "identity":
+            # httpx decompresses bodies transparently, so compressed upstream Content-Length is invalid.
+            res_headers.pop("content-length", None)
         if (
             upstream_resp.status_code == 206
             and str(res_headers.get("content-range", "")).lower().startswith("bytes ")
@@ -4510,6 +4593,7 @@ async def proxy_video_stream(
             if _owns_client:
                 await client.aclose()
             res_headers.pop("content-length", None)
+            res_headers.pop("content-type", None)
             return Response(status_code=416, headers=res_headers)
 
         if upstream_resp.status_code >= 400:
@@ -4518,6 +4602,8 @@ async def proxy_video_stream(
                 await client.aclose()
             res_headers.pop("content-length", None)
             res_headers.pop("content-type", None)
+            res_headers.pop("content-range", None)
+            res_headers.pop("accept-ranges", None)
             raise HTTPException(status_code=upstream_resp.status_code, detail=f"Upstream CDN error: {upstream_resp.status_code}", headers=res_headers)
 
         url_path_low = urllib.parse.urlparse(url).path.lower()
@@ -4581,6 +4667,8 @@ async def proxy_video_stream(
                 total_len = cr.split("/")[-1].strip()
                 if total_len.isdigit():
                     res_headers["content-length"] = total_len
+                else:
+                    res_headers.pop("content-length", None)
             if not range_header and status_code == 206:
                 status_code = 200
                 res_headers.pop("content-range", None)
@@ -4639,11 +4727,24 @@ async def proxy_video_stream(
                     res_headers.pop("content-type", None)
                     raise HTTPException(status_code=err_status, detail=f"Upstream CDN error: {err_status}", headers=res_headers)
 
-            raw_body = await upstream_resp.aread()
+            _MAX_HLS_MANIFEST_BYTES = 4 * 1024 * 1024
+            _hls_buf = bytearray()
+            _hls_overflow = False
+            async for _hchunk in upstream_resp.aiter_bytes(chunk_size=65536):
+                if not _hchunk:
+                    continue
+                if len(_hls_buf) + len(_hchunk) > _MAX_HLS_MANIFEST_BYTES:
+                    _hls_overflow = True
+                    break
+                _hls_buf.extend(_hchunk)
+            raw_body = bytes(_hls_buf)
             hls_status = upstream_resp.status_code
+            hls_retry_ct = upstream_resp.headers.get("content-type")
             await upstream_resp.aclose()
             if _owns_client:
                 await client.aclose()
+            if _hls_overflow:
+                raise HTTPException(status_code=502, detail="HLS manifest exceeded safety limit", headers=cors_headers)
             text = raw_body.decode("utf-8", errors="replace")
             if "#EXTM3U" in text:
                 hls_base_url = _upstream_final_url or url
@@ -4673,7 +4774,11 @@ async def proxy_video_stream(
                     except Exception:
                         pass
                 return Response(content=final_bytes, status_code=200, headers=res_headers)
-            # Non-#EXTM3U response already read & closed: return directly instead of iterating a closed stream.
+            # Non-#EXTM3U response already read & closed: scrub stale 206 headers from initial probe.
+            res_headers.pop("content-range", None)
+            res_headers.pop("accept-ranges", None)
+            if hls_retry_ct:
+                res_headers["content-type"] = hls_retry_ct
             res_headers["content-length"] = str(len(raw_body))
             return Response(content=raw_body, status_code=hls_status, headers=res_headers)
 
@@ -4723,6 +4828,7 @@ async def proxy_video_stream(
                             content_range=res_headers.get("content-range"),
                             accept_ranges=res_headers.get("accept-ranges"),
                             body_bytes=bytes(cache_buf),
+                            final_url=_upstream_final_url or url,
                         )
                     except Exception:
                         pass
@@ -8217,6 +8323,7 @@ async def extract_yandex_preview_video(url: str) -> dict:
                     "quiet": True,
                     "no_warnings": True,
                     "skip_download": True,
+                    "socket_timeout": 10.0,
                     "http_headers": {
                         "User-Agent": headers["User-Agent"],
                         "Referer": target_for_ytdlp
@@ -8793,6 +8900,7 @@ async def _run_agent_task(session_id: str, req: AnalyzeRequest, semaphore: Optio
                     "quiet": True,
                     "no_warnings": True,
                     "skip_download": True,
+                    "socket_timeout": 10.0,
                     "http_headers": {
                         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
                         **clean_anti_hdrs
@@ -10799,7 +10907,7 @@ async def prewarm_album_thumbnails(session_id: str, background_tasks: Background
                 if time.time() >= _PREWARM_PAUSE_UNTIL:
                     headers = resolve_anti_hotlink_headers(thumb_url, referer=getattr(img, "source_page", None) or album.source_page)
                     res = await client.get(thumb_url, headers=headers)
-                    if res.status_code == 200:
+                    if res.status_code == 200 and is_valid_image_response(res.status_code, res.headers.get("content-type", ""), res.content)[0]:
                         raw = res.content
                         temp_bin = os.path.join(_IMAGE_CACHE_DIR, f"{url_hash}.tmp")
                         with open(temp_bin, "wb") as bf:
@@ -14263,25 +14371,38 @@ async def stream_video(video_id: str, request: Request):
 
         from src.server.video_service import cloud_storage as _cs
         hf_token = _cs.token or os.getenv("HF_TOKEN", "")
-        proxy_headers = {"User-Agent": "Mozilla/5.0"}
+        proxy_headers = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "identity"}
         if hf_token:
             proxy_headers["Authorization"] = f"Bearer {hf_token}"
 
         range_header = request.headers.get("range")
+        if_range_header = (request.headers.get("if-range") or "").strip()
         if range_header:
             proxy_headers["Range"] = range_header
+            if if_range_header:
+                proxy_headers["If-Range"] = if_range_header
 
         filename = video.get("filename", "video.mp4")
         mime_type, _ = mimetypes.guess_type(filename)
         if not mime_type:
             mime_type = "video/mp4"
 
+        client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0, read=30.0, write=15.0, pool=10.0), follow_redirects=True)
         try:
-            client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, read=None), follow_redirects=True)
             hf_req = client.build_request("GET", cloud_url, headers=proxy_headers)
             hf_resp = await client.send(hf_req, stream=True)
         except Exception as e:
+            await client.aclose()
             raise HTTPException(status_code=502, detail=f"Remote storage connection error: {str(e)}")
+
+        if hf_resp.status_code == 416:
+            err_hdrs = {}
+            for hk in ("content-range", "accept-ranges", "etag", "last-modified"):
+                if hk in hf_resp.headers:
+                    err_hdrs[hk.title() if hk != "etag" else "ETag"] = hf_resp.headers[hk]
+            await hf_resp.aclose()
+            await client.aclose()
+            return Response(status_code=416, headers=err_hdrs)
 
         if hf_resp.status_code not in (200, 206):
             try:
@@ -14292,14 +14413,16 @@ async def stream_video(video_id: str, request: Request):
             raise HTTPException(status_code=hf_resp.status_code, detail="Error loading video from remote storage")
 
         resp_headers = {
-            "Accept-Ranges": "bytes",
             "Content-Type": hf_resp.headers.get("content-type", mime_type),
             "Cache-Control": "private, no-cache",
         }
-        if "content-length" in hf_resp.headers:
-            resp_headers["Content-Length"] = hf_resp.headers["content-length"]
-        if "content-range" in hf_resp.headers:
-            resp_headers["Content-Range"] = hf_resp.headers["content-range"]
+        if ar := hf_resp.headers.get("accept-ranges"):
+            resp_headers["Accept-Ranges"] = ar
+        elif hf_resp.status_code == 206 and str(hf_resp.headers.get("content-range", "")).lower().startswith("bytes "):
+            resp_headers["Accept-Ranges"] = "bytes"
+        for hk in ("content-length", "content-range", "etag", "last-modified"):
+            if hk in hf_resp.headers:
+                resp_headers[hk.title() if hk != "etag" else "ETag"] = hf_resp.headers[hk]
 
         async def _stream_hf_generator():
             try:
@@ -14451,84 +14574,152 @@ async def download_video(video_id: str):
                 from .resilient_downloader import download_video_resilient
                 cache_dir = os.path.join(DATA_DIR, "cache", "muxed_videos")
                 os.makedirs(cache_dir, exist_ok=True)
-                url_hash = hashlib.md5(f"{clean_v_url}_{filename}".encode("utf-8")).hexdigest()
-                cached_dl_path = os.path.join(cache_dir, f"dl_{url_hash}_{filename}")
+                safe_dl_name = _sanitize_filename(os.path.basename(filename or "video.mp4"))[:80] or "video.mp4"
+                url_hash = hashlib.md5(f"{clean_v_url}_{safe_dl_name}".encode("utf-8")).hexdigest()
+                cached_dl_path = os.path.join(cache_dir, f"dl_{url_hash}_{safe_dl_name}")
                 if not os.path.exists(cached_dl_path) or os.path.getsize(cached_dl_path) == 0:
                     await download_video_resilient(
                         url=target_referer or clean_v_url,
                         target_path=cached_dl_path,
-                        clean_title=filename,
+                        clean_title=safe_dl_name,
                         referer=target_referer or clean_v_url,
                     )
                 if os.path.exists(cached_dl_path) and os.path.getsize(cached_dl_path) > 1000:
-                    return FileResponse(cached_dl_path, media_type="video/mp4", filename=filename)
+                    return FileResponse(cached_dl_path, media_type="video/mp4", filename=safe_dl_name)
 
+            safe_dl_name = _sanitize_filename(os.path.basename(filename or "video.mp4"))[:80] or "video.mp4"
             dl_headers = _get_video_download_headers(raw_stream, target_referer)
-            client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, read=None), follow_redirects=True)
-            web_req = client.build_request("GET", clean_v_url, headers=dl_headers)
-            web_resp = await client.send(web_req, stream=True)
+            dl_headers["Accept-Encoding"] = "identity"
+            req_range = request.headers.get("range")
+            req_if_range = (request.headers.get("if-range") or "").strip()
+            if req_range:
+                dl_headers["Range"] = req_range
+                if req_if_range:
+                    dl_headers["If-Range"] = req_if_range
+            client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0, read=30.0, write=15.0, pool=10.0), follow_redirects=True)
+            try:
+                web_req = client.build_request("GET", clean_v_url, headers=dl_headers)
+                web_resp = await client.send(web_req, stream=True)
+            except Exception as e_web:
+                await client.aclose()
+                raise HTTPException(status_code=502, detail=f"Download upstream connection error: {e_web}")
+
+            if web_resp.status_code == 416:
+                err_hdrs = {}
+                for hk in ("content-range", "accept-ranges", "etag", "last-modified"):
+                    if hk in web_resp.headers:
+                        err_hdrs[hk.title() if hk != "etag" else "ETag"] = web_resp.headers[hk]
+                await web_resp.aclose()
+                await client.aclose()
+                return Response(status_code=416, headers=err_hdrs)
+
+            if web_resp.status_code not in (200, 206):
+                st_web = web_resp.status_code
+                await web_resp.aclose()
+                await client.aclose()
+                raise HTTPException(status_code=st_web, detail=f"Upstream download error: {st_web}")
 
             async def _proxy_web_download():
                 try:
                     async for chunk in web_resp.aiter_bytes(chunk_size=256 * 1024):
                         yield chunk
                 finally:
-                    await web_resp.aclose()
-                    await client.aclose()
+                    try:
+                        await web_resp.aclose()
+                    except Exception:
+                        pass
+                    try:
+                        await client.aclose()
+                    except Exception:
+                        pass
 
             resp_headers = {
-                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Content-Disposition": f'attachment; filename="{safe_dl_name}"',
                 "Content-Type": web_resp.headers.get("content-type", mime_type),
             }
-            if "content-length" in web_resp.headers:
-                resp_headers["Content-Length"] = web_resp.headers["content-length"]
+            for hk in ("content-length", "content-range", "accept-ranges", "etag", "last-modified"):
+                if hk in web_resp.headers:
+                    resp_headers[hk.title() if hk != "etag" else "ETag"] = web_resp.headers[hk]
 
             return StreamingResponse(
                 _proxy_web_download(),
-                status_code=200,
+                status_code=web_resp.status_code,
                 headers=resp_headers
             )
 
         from src.server.video_service import cloud_storage as _cs
         hf_token = _cs.token or os.getenv("HF_TOKEN", "")
-        proxy_headers = {"User-Agent": "Mozilla/5.0"}
+        proxy_headers = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "identity"}
         if hf_token:
             proxy_headers["Authorization"] = f"Bearer {hf_token}"
+        req_range = request.headers.get("range")
+        req_if_range = (request.headers.get("if-range") or "").strip()
+        if req_range:
+            proxy_headers["Range"] = req_range
+            if req_if_range:
+                proxy_headers["If-Range"] = req_if_range
 
-        filename = video.get("filename", "video.mp4")
+        filename = _sanitize_filename(os.path.basename(video.get("filename", "video.mp4")))[:80] or "video.mp4"
         mime_type, _ = mimetypes.guess_type(filename)
         if not mime_type:
             mime_type = "video/mp4"
 
-        client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, read=None), follow_redirects=True)
-        hf_req = client.build_request("GET", cloud_url, headers=proxy_headers)
-        hf_resp = await client.send(hf_req, stream=True)
+        client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0, read=30.0, write=15.0, pool=10.0), follow_redirects=True)
+        try:
+            hf_req = client.build_request("GET", cloud_url, headers=proxy_headers)
+            hf_resp = await client.send(hf_req, stream=True)
+        except Exception as e_hf:
+            await client.aclose()
+            raise HTTPException(status_code=502, detail=f"Remote storage download error: {e_hf}")
+
+        if hf_resp.status_code == 416:
+            err_hdrs = {}
+            for hk in ("content-range", "accept-ranges", "etag", "last-modified"):
+                if hk in hf_resp.headers:
+                    err_hdrs[hk.title() if hk != "etag" else "ETag"] = hf_resp.headers[hk]
+            await hf_resp.aclose()
+            await client.aclose()
+            return Response(status_code=416, headers=err_hdrs)
+
+        if hf_resp.status_code not in (200, 206):
+            st_hf = hf_resp.status_code
+            await hf_resp.aclose()
+            await client.aclose()
+            raise HTTPException(status_code=st_hf, detail=f"Remote storage download error: {st_hf}")
 
         async def _proxy_download():
             try:
                 async for chunk in hf_resp.aiter_bytes(chunk_size=256 * 1024):
                     yield chunk
             finally:
-                await hf_resp.aclose()
-                await client.aclose()
+                try:
+                    await hf_resp.aclose()
+                except Exception:
+                    pass
+                try:
+                    await client.aclose()
+                except Exception:
+                    pass
 
         resp_headers = {
             "Content-Disposition": f'attachment; filename="{filename}"',
             "Content-Type": hf_resp.headers.get("content-type", mime_type),
         }
-        if "content-length" in hf_resp.headers:
-            resp_headers["Content-Length"] = hf_resp.headers["content-length"]
+        for hk in ("content-length", "content-range", "accept-ranges", "etag", "last-modified"):
+            if hk in hf_resp.headers:
+                resp_headers[hk.title() if hk != "etag" else "ETag"] = hf_resp.headers[hk]
 
         return StreamingResponse(
             _proxy_download(),
-            status_code=200,
+            status_code=hf_resp.status_code,
             headers=resp_headers
         )
 
+    local_mime, _ = mimetypes.guess_type(video["full_path"])
     return FileResponse(
         video["full_path"],
-        media_type="application/octet-stream",
-        filename=video["filename"]
+        media_type=local_mime if (local_mime and local_mime.startswith(("video/", "audio/"))) else "video/mp4",
+        filename=_sanitize_filename(os.path.basename(video["filename"])) or "video.mp4",
     )
 
 

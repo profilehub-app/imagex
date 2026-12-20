@@ -3749,7 +3749,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
                   if (isVisualBrowseSource && visualScopeMode === 'discover') {
                     void loadBrowseFeed(source, catalogMode, currentBrowseSubfilter, true);
                   } else {
-                    void refreshFeed(refreshControllerRef.current?.signal);
+                    void refreshFeed(refreshControllerRef.current?.signal, { force: true, flushImmediately: true });
                   }
                 }}
                 disabled={isLoading || isRefreshingTimeline || isRefreshingScope}>

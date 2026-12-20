@@ -1031,6 +1031,14 @@ def create_music_router(
 
     # ---- Stage S3: Zero-Disk Streaming & Isolated Export ----
 
+    def _stream_http_error(exc: StreamUnavailableError) -> HTTPException:
+        code = str(exc)
+        if code == "stream_rate_limited":
+            return HTTPException(429, code, headers={**_HEADERS, "Retry-After": "10"})
+        if code == "stream_bot_check":
+            return HTTPException(503, code, headers={**_HEADERS, "Retry-After": "10"})
+        return HTTPException(502, code, headers=_HEADERS)
+
     @router.get("/stream/{item_id}/telemetry")
     async def stream_telemetry(item_id: str, request: Request):
         guard(request)
@@ -1040,7 +1048,7 @@ def create_music_router(
         try:
             resolved = await run_in_threadpool(resolver, item_id)
         except StreamUnavailableError as exc:
-            raise HTTPException(502, str(exc), headers=_HEADERS) from None
+            raise _stream_http_error(exc) from None
         guard(request)
         return JSONResponse(resolved.telemetry.model_dump(), headers=_HEADERS)
 
@@ -1050,19 +1058,30 @@ def create_music_router(
         guard(request)
         # Offline priority: if item_id is an existing 32-hex local track ID, serve directly from local blob
         if re.fullmatch(r"[a-f0-9]{32}", item_id):
-            track = library().find_track(item_id)
-            if track and track["source"] == "local":
-                digest = track["source_id"]
-                blob = data / "blobs" / digest
-                if re.fullmatch(r"[a-f0-9]{64}", digest) and not blob.is_symlink() and blob.is_file():
-                    with blob.open("rb") as f:
-                        mime = _detect_blob_mime(f.read(16))
-                    guard(request)
-                    return FileResponse(
-                        blob,
-                        media_type=mime,
-                        headers={**_HEADERS, "X-ImageX-Playback-Source": "local_offline"},
-                    )
+            def _lookup_local_offline() -> tuple[Path, str, str] | None:
+                track = library().find_track(item_id)
+                if track and track["source"] == "local":
+                    digest = track["source_id"]
+                    blob = data / "blobs" / digest
+                    if re.fullmatch(r"[a-f0-9]{64}", digest) and not blob.is_symlink() and blob.is_file():
+                        with blob.open("rb") as f:
+                            mime = _detect_blob_mime(f.read(16))
+                        return blob, mime, digest
+                return None
+
+            local_hit = await run_in_threadpool(_lookup_local_offline)
+            if local_hit is not None:
+                blob, mime, digest = local_hit
+                guard(request)
+                return FileResponse(
+                    blob,
+                    media_type=mime,
+                    headers={
+                        **_HEADERS,
+                        "X-ImageX-Playback-Source": "local_offline",
+                        "X-ImageX-Audio-SHA256": digest,
+                    },
+                )
             raise HTTPException(404, "track_not_found")
 
         if not re.fullmatch(r"[A-Za-z0-9_-]{11}", item_id):
@@ -1102,6 +1121,7 @@ def create_music_router(
             async with lock:
                 cached = video_stream_cache.get(key)
                 if not force_refresh and cached and cached[0] > time.monotonic() and cached[1] is not rejected:
+                    video_stream_cache.move_to_end(key)
                     return cached[1]
                 force_refresh = False
                 video_stream_cache.pop(key, None)
@@ -1122,13 +1142,19 @@ def create_music_router(
             status_code, resp_headers, iterator, resolved = await open_proxied_audio_stream(
                 resolve_video,
                 range_header=request.headers.get("range"),
+                if_range_header=request.headers.get("if-range"),
                 method=request.method,
                 client_factory=stream_client_factory,
             )
         except StreamUnavailableError as exc:
-            raise HTTPException(502, str(exc), headers=_HEADERS) from None
+            raise _stream_http_error(exc) from None
 
-        guard(request)
+        try:
+            guard(request)
+        except BaseException:
+            if iterator is not None:
+                await iterator.aclose()
+            raise
         resp_headers["X-ImageX-Media-Kind"] = "music_video"
         resp_headers["X-ImageX-Video-Mode"] = "visual" if video_only else "muxed"
         if resolved.height:
@@ -1156,6 +1182,7 @@ def create_music_router(
             async with lock:
                 cached = stream_cache.get(key)
                 if not force_refresh and cached and cached[0] > time.monotonic() and cached[1] is not rejected:
+                    stream_cache.move_to_end(key)
                     return checked(cached[1])
                 force_refresh = False
                 stream_cache.pop(key, None)
@@ -1184,23 +1211,35 @@ def create_music_router(
                     raise StreamUnavailableError("stream_duration_mismatch")
             return stream
 
-        probe = approved and request.method == "GET" and request.headers.get("range") == "bytes=0-1"
+        probe = (
+            approved
+            and request.method == "GET"
+            and request.headers.get("range") == "bytes=0-1"
+            and not request.headers.get("if-range")
+        )
         try:
             cached = stream_cache.get(key)
             if probe and not force_refresh and cached and cached[0] > time.monotonic() and cached[2]:
+                stream_cache.move_to_end(key)
                 checked(cached[1])
                 payload, headers = cached[2]
                 return Response(content=payload, status_code=206, headers=headers)
             status_code, resp_headers, iterator, resolved = await open_proxied_audio_stream(
                 resolve,
                 range_header=request.headers.get("range"),
+                if_range_header=request.headers.get("if-range"),
                 method=request.method,
                 client_factory=stream_client_factory,
             )
         except StreamUnavailableError as exc:
-            raise HTTPException(502, str(exc), headers=_HEADERS) from None
+            raise _stream_http_error(exc) from None
 
-        guard(request)
+        try:
+            guard(request)
+        except BaseException:
+            if iterator is not None:
+                await iterator.aclose()
+            raise
         if request.method == "HEAD" or iterator is None:
             return Response(status_code=status_code, headers=resp_headers)
         if (probe and status_code == 206 and resp_headers.get("Content-Length") == "2" and

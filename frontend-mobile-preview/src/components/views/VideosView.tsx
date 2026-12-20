@@ -191,14 +191,16 @@ export const VideosView: React.FC = () => {
 
   useEffect(() => {
     let active = true;
+    let reqSeq = 0;
     let revoke: (() => void) | null = null;
     const refreshOffline = async () => {
+      const mySeq = ++reqSeq;
       try {
         const ids = await listOfflineVideoIds();
-        if (!active) return;
+        if (!active || mySeq !== reqSeq) return;
         setOfflineVideoIds(ids);
         const hydrated = await hydrateOfflineVideosAsVideoItems();
-        if (!active) {
+        if (!active || mySeq !== reqSeq) {
           hydrated.revokeAll();
           return;
         }
@@ -954,7 +956,7 @@ export const VideosView: React.FC = () => {
                 {selectedVideoIds.length === 1 ? t.selectedVideoSingle : t.selectedVideosCount.replace('{count}', String(selectedVideoIds.length))}
               </p>
               <p className="text-[10px] text-slate-400">
-                {t.onDisk.replace('{size}', formatFileSize(videos.filter(v => selectedVideoIds.includes(v.id)).reduce((acc, v) => acc + v.fileSizeBytes, 0)))}
+                {t.onDisk.replace('{size}', formatFileSize(displayVideos.filter(v => selectedVideoIds.includes(v.id)).reduce((acc, v) => acc + v.fileSizeBytes, 0)))}
               </p>
             </div>
           </div>
@@ -1574,9 +1576,12 @@ export const VideosView: React.FC = () => {
                       } catch {
                         defaultRef = '';
                       }
-                      const effectiveStream = (!rawStream.startsWith('blob:') && !rawStream.startsWith('/api/') && rawStream.startsWith('http'))
+                      const isOwnApiStream = rawStream.startsWith('/api/') || rawStream.includes('/api/videos/') || rawStream.includes('/api/proxy-video-stream') || rawStream.includes('/api/trash/videos/') || rawStream.includes('/api/profile-hub/timeline/x-video-stream');
+                      const effectiveStream = (!rawStream.startsWith('blob:') && !isOwnApiStream && rawStream.startsWith('http'))
                         ? resolveApiUrl(`/api/proxy-video-stream?url=${encodeURIComponent(rawStream)}&referer=${encodeURIComponent(video.sourceUrl || defaultRef)}`)
-                        : rawStream;
+                        : rawStream.startsWith('/api/')
+                          ? resolveApiUrl(rawStream)
+                          : rawStream;
                       const inlinePoster = video.thumbnailUrl
                         ? video.thumbnailUrl.startsWith('blob:')
                           ? video.thumbnailUrl
@@ -2223,9 +2228,11 @@ export const VideosView: React.FC = () => {
                       } catch {
                         defaultDlRef = '';
                       }
-                      const effectiveDl = (!(video.downloadUrl || '').startsWith('/api/proxy-video-stream') && rawDl.startsWith('http'))
-                        ? `/api/proxy-video-stream?url=${encodeURIComponent(rawDl)}&referer=${encodeURIComponent(video.sourceUrl || defaultDlRef)}&download=true&filename=${encodeURIComponent(video.filename)}`
-                        : (video.downloadUrl || `/api/videos/${video.id}/download`);
+                      const isAlreadyProxiedDl = (video.downloadUrl || '').includes('/api/proxy-video-stream');
+                      const isOwnApiDl = rawDl.startsWith('/api/') || rawDl.includes('/api/videos/') || rawDl.includes('/api/trash/videos/');
+                      const effectiveDl = (!isAlreadyProxiedDl && !isOwnApiDl && rawDl.startsWith('http'))
+                        ? resolveApiUrl(`/api/proxy-video-stream?url=${encodeURIComponent(rawDl)}&referer=${encodeURIComponent(video.sourceUrl || defaultDlRef)}&download=true&filename=${encodeURIComponent(video.filename)}`)
+                        : resolveApiUrl(video.downloadUrl || `/api/videos/${video.id}/download`);
                       return (
                         <button
                           type="button"
@@ -2240,7 +2247,9 @@ export const VideosView: React.FC = () => {
 
                               // 1. Immediately trigger native browser file download
                               try {
-                                const bUrl = effectiveDl.startsWith('/') ? effectiveDl : `/api/videos/${video.id}/download`;
+                                const bUrl = (effectiveDl.startsWith('/') || effectiveDl.startsWith('http'))
+                                  ? resolveApiUrl(effectiveDl)
+                                  : resolveApiUrl(`/api/videos/${video.id}/download`);
                                 const link = document.createElement('a');
                                 link.href = bUrl;
                                 link.setAttribute('download', video.filename);

@@ -712,7 +712,7 @@ html[data-ambient-mesh="on"] .music-player {
   background: transparent !important;
 }
 
-html[data-ambient-mesh="on"] .music-player > div:not(.music-dock-cq),
+html[data-ambient-mesh="on"] .music-player > .music-player-mobile-card,
 html[data-ambient-mesh="on"] .music-player > .music-dock-cq > .music-dock-bar {
   background-color: var(--fg-chrome-bg) !important;
   background-image: var(--fg-glass-sheen) !important;

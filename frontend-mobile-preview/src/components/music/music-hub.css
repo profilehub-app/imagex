@@ -1010,6 +1010,14 @@ html[data-keyboard-open='true'] .music-hub-mobile-nav {
   --music-relief-wall: rgba(76, 5, 25, 0.85);
 }
 
+.theme-clean-light .music-btn-shell.is-liked-active {
+  background: rgba(225, 29, 72, 0.12);
+  border-color: rgba(190, 18, 60, 0.55);
+  color: #be123c;
+  --music-relief-rim: rgba(159, 18, 57, 0.35);
+  --music-relief-wall: rgba(255, 228, 230, 0.92);
+}
+
 .music-btn-shell.is-saved-active {
   background: color-mix(in srgb, var(--tl-accent, #38bdf8) 20%, rgba(15, 23, 42, 0.72));
   border-color: color-mix(in srgb, var(--tl-accent, #38bdf8) 76%, #ffffff 24%);

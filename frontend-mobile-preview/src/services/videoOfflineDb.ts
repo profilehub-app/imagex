@@ -1,5 +1,5 @@
 import type { VideoItem } from '../types';
-import { resolveApiUrl } from './apiBase';
+import { isAndroidEmbeddedApp, resolveApiUrl } from './apiBase';
 import {
   emitBackgroundNotification,
   getActivityLanguage,
@@ -155,7 +155,7 @@ async function readStore<T>(
 }
 
 async function writeAtomic(
-  update: (videos: IDBObjectStore, blobs: IDBObjectStore) => void,
+  update: (videos: IDBObjectStore, blobs: IDBObjectStore, tx: IDBTransaction) => void,
 ): Promise<void> {
   const db = await openDb();
   try {
@@ -165,7 +165,7 @@ async function writeAtomic(
       tx.onabort = () => reject(tx.error ?? new Error('video_transaction_aborted'));
       tx.onerror = () => reject(tx.error ?? new Error('video_transaction_error'));
       try {
-        update(tx.objectStore('videos'), tx.objectStore('blobs'));
+        update(tx.objectStore('videos'), tx.objectStore('blobs'), tx);
       } catch (error) {
         tx.abort();
         reject(error);
@@ -232,6 +232,7 @@ interface VideoSaveTask {
   status: 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
   pausedByUser: boolean;
   cancelledByUser: boolean;
+  pendingResume?: boolean;
   controller: AbortController | null;
   storageBackend: 'opfs' | 'idb' | null;
   opfsFileName?: string;
@@ -266,6 +267,47 @@ interface StreamResult {
   paused: boolean;
 }
 
+function videoRequestCredentials(): RequestCredentials {
+  return isAndroidEmbeddedApp() ? 'include' : 'same-origin';
+}
+
+function normalizeVideoMimeType(rawHeader: string | null | undefined, video: VideoItem, fallback = 'video/mp4'): string {
+  const cleaned = (rawHeader || '').split(';')[0].trim().toLowerCase();
+  if (cleaned && cleaned !== 'application/octet-stream' && cleaned.startsWith('video/')) {
+    return cleaned;
+  }
+  const fmt = `${video.format || ''} ${video.filename || ''}`.toLowerCase();
+  if (fmt.includes('webm')) return 'video/webm';
+  if (fmt.includes('mov')) return 'video/quicktime';
+  if (fmt.includes('mkv')) return 'video/x-matroska';
+  return fallback && fallback !== 'application/octet-stream' ? fallback : 'video/mp4';
+}
+
+function parseContentRangeTotalStar(header: string | null): number | null {
+  if (!header) return null;
+  const m = /^bytes\s+\*\/(\d+)$/i.exec(header.trim());
+  return m ? Number(m[1]) : null;
+}
+
+const STREAM_CHUNK_TIMEOUT_MS = 30_000;
+
+async function readChunkWithTimeout(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  timeoutMs = STREAM_CHUNK_TIMEOUT_MS,
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      reader.read(),
+      new Promise<ReadableStreamReadResult<Uint8Array>>((_, reject) => {
+        timerId = setTimeout(() => reject(new Error('video_stream_timeout')), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
+  }
+}
+
 async function streamResponseToOpfs(
   response: Response,
   opfsDir: FileSystemDirectoryHandle,
@@ -284,6 +326,19 @@ async function streamResponseToOpfs(
   const fileHandle = await opfsDir.getFileHandle(fileName, { create: true });
   const writable = await fileHandle.createWritable({ keepExistingData: resumeAt > 0 });
   if (resumeAt > 0) {
+    const existingFile = await fileHandle.getFile();
+    if (existingFile.size < resumeAt) {
+      await writable.close().catch(() => undefined);
+      throw new Error('opfs_resume_size_mismatch');
+    }
+    if (existingFile.size > resumeAt) {
+      if (typeof writable.truncate === 'function') {
+        await writable.truncate(resumeAt);
+      } else {
+        await writable.close().catch(() => undefined);
+        throw new Error('opfs_truncate_unavailable');
+      }
+    }
     if (typeof writable.seek === 'function') {
       await writable.seek(resumeAt);
     } else {
@@ -307,10 +362,11 @@ async function streamResponseToOpfs(
         if (signal?.aborted) throw new DOMException('Save cancelled', 'AbortError');
         let readRes: ReadableStreamReadResult<Uint8Array>;
         try {
-          readRes = await reader.read();
+          readRes = await readChunkWithTimeout(reader);
         } catch (readErr) {
           if (shouldPause()) {
             paused = true;
+            await reader.cancel().catch(() => undefined);
             break;
           }
           throw readErr;
@@ -425,11 +481,15 @@ async function streamResponseToOpfsViaWorker(
   };
   worker.onerror = (event) => {
     workerFailed = true;
-    rejectAll(new Error(event?.message || 'opfs_worker_load_failed'));
+    const err = new Error(event?.message || 'opfs_worker_load_failed') as Error & { opfsWorkerFailed?: boolean };
+    err.opfsWorkerFailed = true;
+    rejectAll(err);
   };
   worker.onmessageerror = () => {
     workerFailed = true;
-    rejectAll(new Error('opfs_worker_message_error'));
+    const err = new Error('opfs_worker_message_error') as Error & { opfsWorkerFailed?: boolean };
+    err.opfsWorkerFailed = true;
+    rejectAll(err);
   };
 
   const send = (
@@ -493,10 +553,11 @@ async function streamResponseToOpfsViaWorker(
         if (signal?.aborted) throw new DOMException('Save cancelled', 'AbortError');
         let readRes: ReadableStreamReadResult<Uint8Array>;
         try {
-          readRes = await reader.read();
+          readRes = await readChunkWithTimeout(reader);
         } catch (readErr) {
           if (shouldPause()) {
             paused = true;
+            await reader.cancel().catch(() => undefined);
             break;
           }
           throw readErr;
@@ -666,6 +727,7 @@ export function pauseOfflineVideoSave(videoId: string): void {
   const task = videoTasks.get(videoId);
   if (!task || !task.running) return;
   task.pausedByUser = true;
+  task.pendingResume = false;
   task.status = 'paused';
   task.controller?.abort();
   const isEn = getActivityLanguage() === 'en-US';
@@ -674,7 +736,15 @@ export function pauseOfflineVideoSave(videoId: string): void {
 
 export function resumeOfflineVideoSave(videoId: string): void {
   const task = videoTasks.get(videoId);
-  if (!task || task.running || task.status !== 'paused') return;
+  if (!task || task.status !== 'paused') return;
+  if (task.running) {
+    task.pendingResume = true;
+    task.pausedByUser = false;
+    task.status = 'running';
+    return;
+  }
+  task.pausedByUser = false;
+  task.pendingResume = false;
   void runVideoTaskLoop(task);
 }
 
@@ -750,8 +820,8 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
       // Proceed safely if pre-read fails.
     }
 
+    // Prefer Range-capable /stream over /download (which historically dropped Range/MIME).
     const rawSource =
-      video.downloadUrl ||
       video.streamUrl ||
       `/api/videos/${encodeURIComponent(video.id)}/stream`;
     const resolvedSource = resolveApiUrl(rawSource);
@@ -771,50 +841,72 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
 
     let response = await fetch(resolvedSource, {
       cache: 'no-store',
+      credentials: videoRequestCredentials(),
       headers: Object.keys(requestHeaders).length > 0 ? requestHeaders : undefined,
       signal: abortController.signal,
     });
 
     if (resumeAt > 0 && response.status === 416) {
-      if (task.expectedTotalBytes > 0 && resumeAt >= task.expectedTotalBytes) {
+      const starTotal = parseContentRangeTotalStar(response.headers.get('Content-Range'));
+      await response.body?.cancel?.().catch(() => undefined);
+      if (starTotal !== null && resumeAt === starTotal) {
         skipDownload = true;
       } else {
         await resetPartialVideoState(task);
         resumeAt = 0;
         response = await fetch(resolvedSource, {
           cache: 'no-store',
+          credentials: videoRequestCredentials(),
           signal: abortController.signal,
         });
       }
     }
 
     if (!skipDownload && !response.ok) {
+      await response.body?.cancel?.().catch(() => undefined);
       throw new Error(`video_download_http_${response.status}`);
     }
 
     if (!skipDownload) {
-      const mimeType =
-        (response.headers.get('Content-Type') || task.mimeType || 'video/mp4').split(';')[0].trim() ||
-        'video/mp4';
-      const contentRange = parseContentRangeHeader(response.headers.get('Content-Range'));
-      const contentLengthHeader = response.headers.get('Content-Length');
-      const parsedLength = contentLengthHeader ? Number(contentLengthHeader) : NaN;
+      let mimeType = normalizeVideoMimeType(response.headers.get('Content-Type'), video, task.mimeType);
+      let contentRange = parseContentRangeHeader(response.headers.get('Content-Range'));
+      let contentLengthHeader = response.headers.get('Content-Length');
+      let parsedLength = contentLengthHeader ? Number(contentLengthHeader) : NaN;
 
       if (resumeAt > 0) {
-        const rangeValid = response.status === 206 && contentRange !== null && contentRange.start === resumeAt;
+        const totalMatches =
+          contentRange === null ||
+          contentRange.total === null ||
+          task.expectedTotalBytes <= 0 ||
+          contentRange.total === task.expectedTotalBytes;
+        const rangeValid =
+          response.status === 206 &&
+          contentRange !== null &&
+          contentRange.start === resumeAt &&
+          totalMatches;
         if (!rangeValid) {
           // Server ignored Range or returned a mismatched slice — safely restart from byte 0.
           if (response.status === 200) {
             await resetPartialVideoState(task);
             resumeAt = 0;
           } else {
+            await response.body?.cancel?.().catch(() => undefined);
             await resetPartialVideoState(task);
             resumeAt = 0;
             response = await fetch(resolvedSource, {
               cache: 'no-store',
+              credentials: videoRequestCredentials(),
               signal: abortController.signal,
             });
-            if (!response.ok) throw new Error(`video_download_http_${response.status}`);
+            if (!response.ok) {
+              await response.body?.cancel?.().catch(() => undefined);
+              throw new Error(`video_download_http_${response.status}`);
+            }
+            // Re-parse headers from the fresh byte-0 response instead of stale discarded headers.
+            mimeType = normalizeVideoMimeType(response.headers.get('Content-Type'), video, 'video/mp4');
+            contentRange = parseContentRangeHeader(response.headers.get('Content-Range'));
+            contentLengthHeader = response.headers.get('Content-Length');
+            parsedLength = contentLengthHeader ? Number(contentLengthHeader) : NaN;
           }
         }
       }
@@ -1069,7 +1161,11 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
     };
 
     try {
-      await writeAtomic((videos, blobs) => {
+      await writeAtomic((videos, blobs, tx) => {
+        if (isStaleOrCancelled()) {
+          tx.abort();
+          return;
+        }
         videos.put(record);
         if (storageBackend === 'opfs') {
           if (thumbnailBlob) {
@@ -1133,7 +1229,14 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
       isStaleOrCancelled() ||
       (err as { name?: string })?.name === 'AbortError' ||
       abortController.signal.aborted;
-    await resetPartialVideoState(task);
+    const isQuota = err instanceof DOMException && err.name === 'QuotaExceededError';
+    const errMsg = err instanceof Error ? err.message : String(err || '');
+    const isFatalHttp = /video_download_http_(401|403|404|410)/.test(errMsg);
+    const isWorkerCrash = Boolean((err as { opfsWorkerFailed?: boolean })?.opfsWorkerFailed);
+    const shouldPreservePartial = !aborted && !isQuota && !isFatalHttp && !isWorkerCrash && task.receivedBytes > 0;
+    if (!shouldPreservePartial) {
+      await resetPartialVideoState(task);
+    }
     if (aborted) {
       task.status = 'cancelled';
       pushVideoTaskActivity(task, isEn ? 'Cancelled' : 'Cancelado');
@@ -1145,8 +1248,19 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
         category: 'local',
         silent: true,
       });
+    } else if (shouldPreservePartial) {
+      const msg = isEn ? 'Connection interrupted · tap Resume' : 'Conexão interrompida · toque em Retomar';
+      task.status = 'paused';
+      pushVideoTaskActivity(task, msg, msg);
+      emitBackgroundNotification({
+        type: 'error',
+        title: isEn ? 'Video download paused' : 'Download de vídeo pausado',
+        message: msg,
+        linkViewId: 'videos',
+        isNsfw: Boolean(video.contentSafety?.isNsfw),
+        category: 'local',
+      });
     } else {
-      const isQuota = err instanceof DOMException && err.name === 'QuotaExceededError';
       const msg = isQuota
         ? (isEn ? 'Storage is full on this device.' : 'Espaço insuficiente neste aparelho.')
         : (isEn ? 'Could not save video offline.' : 'Não foi possível salvar o vídeo offline.');
@@ -1167,6 +1281,10 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
       task.controller = null;
     }
     task.running = false;
+    if (task.pendingResume && !task.cancelledByUser && !isStaleOrCancelled()) {
+      task.pendingResume = false;
+      void runVideoTaskLoop(task);
+    }
   }
 }
 

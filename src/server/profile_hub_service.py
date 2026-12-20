@@ -550,9 +550,15 @@ async def _scan_profile(request: ProfileScanRequest, on_profile=None):
                     response = await _fetch_ph_or_default(client, source_url)
                     response.raise_for_status()
                     break
+                except httpx.HTTPStatusError as exc:
+                    status = exc.response.status_code if exc.response is not None else 0
+                    if status not in (408, 429, 502, 503, 504) or attempt == (1 if is_real_client else 0):
+                        raise
+                    await asyncio.sleep(0.25)
                 except httpx.HTTPError:
                     if attempt == (1 if is_real_client else 0):
                         raise
+                    await asyncio.sleep(0.25)
             content_type = response.headers.get("content-type", "").lower()
             if content_type and "html" not in content_type:
                 raise HTTPException(status_code=400, detail="The URL did not return an HTML page")
