@@ -170,7 +170,8 @@ def test_stream_zero_disk_range_206_and_retry_on_expired_url(tmp_path):
     assert tel_body["source"]["codec"] == "aac"
     assert tel_body["source"]["is_lossless"] is False
 
-    # Range 206 streaming succeeds after 1 retry on 403 expiry
+    # Range 206 streaming reuses telemetry's cached URL on attempt 0, then retries once on 403 expiry
+    assert calls["resolve"] == 1
     calls["resolve"] = 0
     res = client.get("/api/music/stream/dQw4w9WgXcQ", headers={"Range": "bytes=0-9"})
     assert res.status_code == 206
@@ -178,14 +179,14 @@ def test_stream_zero_disk_range_206_and_retry_on_expired_url(tmp_path):
     assert res.headers["content-range"] == "bytes 0-9/26"
     assert res.headers["accept-ranges"] == "bytes"
     assert res.headers["x-imagex-processing-mode"] == "stream_only"
-    assert calls["resolve"] == 2
+    assert calls["resolve"] == 1
 
     again = client.get("/api/music/stream/dQw4w9WgXcQ", headers={"Range": "bytes=0-9"})
     assert again.status_code == 206
-    assert calls["resolve"] == 2
+    assert calls["resolve"] == 1
     other = client.get("/api/music/stream/dQw4w9WgXcQ", headers={"X-ImageX-Device-Id": "second-device"})
     assert other.status_code == 200
-    assert calls["resolve"] == 3
+    assert calls["resolve"] == 2
 
     # ZERO files written to disk during streaming!
     assert list(tmp_path.rglob("*")) == []

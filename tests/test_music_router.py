@@ -297,3 +297,58 @@ def test_catalog_playlist_track_accepts_only_same_origin_catalog_art():
     for unsafe in ("https://example.com/art", "//example.com/art", "/api/music/catalog/v1/youtube_music/art/../other"):
         with pytest.raises(ValidationError):
             CatalogPlaylistTrack.model_validate({**base, "art_path": unsafe})
+
+
+def test_stream_telemetry_populates_3_tuple_compatible_with_probe_cache(tmp_path, monkeypatch):
+    import httpx
+    from src.server.music_sources import stream_proxy
+    from src.server.music_sources.stream_proxy import ResolvedAudioStream
+    from src.server.music_sources.telemetry import AudioStreamMetrics, build_telemetry
+
+    payload = b"0123456789ABCDEF"
+    resolved = ResolvedAudioStream(
+        resolved_id="abc12345678",
+        url="https://rr1---sn-test.googlevideo.com/videoplayback?id=1",
+        mime_type="audio/mp4",
+        telemetry=build_telemetry(
+            quality_profile="source_original",
+            processing_mode="stream_only",
+            source=AudioStreamMetrics(codec="aac", container="m4a", bitrate_kbps=128),
+            saved_file=None,
+        ),
+        duration_ms=10_000,
+        headers={},
+    )
+    monkeypatch.setattr(stream_proxy, "validate_stream_url", lambda u: u)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            206,
+            content=payload[:2],
+            headers={
+                "Accept-Ranges": "bytes",
+                "Content-Type": "audio/mp4",
+                "Content-Length": "2",
+                "Content-Range": f"bytes 0-1/{len(payload)}",
+            },
+        )
+
+    app = FastAPI()
+    app.include_router(
+        create_music_router(
+            tmp_path,
+            ffprobe=None,
+            safe_mode_enabled=lambda: False,
+            stream_resolver=lambda _item_id: resolved,
+            stream_client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+    )
+    client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 51000))
+
+    tel = client.get("/api/music/stream/abc12345678/telemetry")
+    assert tel.status_code == 200
+    probe = client.get("/api/music/stream/abc12345678", headers={"Range": "bytes=0-1"})
+    assert probe.status_code == 206
+    assert probe.content == b"01"
+    assert probe.headers["cache-control"] == "private, max-age=300"
+    assert "vary" not in probe.headers  # CORSMiddleware owns Vary: Origin in server.py

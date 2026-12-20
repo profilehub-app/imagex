@@ -1088,7 +1088,7 @@ def create_music_router(
                     resolver = stream_resolver or resolve_public_youtube_audio_stream
                     resolved = await _run_extracted(resolver, item_id)
                     guard(request)
-                    stream_cache[key] = (time.monotonic() + 1800, resolved)
+                    stream_cache[key] = (time.monotonic() + 1800, resolved, None)
                     while len(stream_cache) > 64:
                         stream_cache.popitem(last=False)
         except StreamUnavailableError as exc:
@@ -1206,7 +1206,14 @@ def create_music_router(
             return Response(status_code=status_code, headers=resp_headers)
         return StreamingResponse(iterator, status_code=status_code, headers=resp_headers)
 
+    stream_diag_logger = logging.getLogger("imagex.music.stream")
+
     async def _serve_audio(request: Request, item_id: str, approved=None):
+        t0 = time.monotonic()
+        diag_id = "catalog" if approved is not None else item_id
+        req_range = request.headers.get("range")
+        req_if_range = request.headers.get("if-range")
+        req_ua = (request.headers.get("user-agent") or "")[:64]
         scope = _owner_scope_for_request(request, request.query_params.get("device", ""))
         key = (catalog_engine.cache.safety_generation, scope, item_id)
         force_refresh = request.query_params.get("refresh") == "1"
@@ -1257,15 +1264,23 @@ def create_music_router(
                 stream_cache.move_to_end(key)
                 checked(cached[1])
                 payload, headers = cached[2]
+                stream_diag_logger.info(
+                    "audio_stream id=%s src=probe_cache method=%s range=%r if_range=%r status=206 ttfb_ms=%.1f ua=%r",
+                    diag_id, request.method, req_range, req_if_range, (time.monotonic() - t0) * 1000.0, req_ua,
+                )
                 return Response(content=payload, status_code=206, headers=headers)
             status_code, resp_headers, iterator, resolved = await open_proxied_audio_stream(
                 resolve,
-                range_header=request.headers.get("range"),
-                if_range_header=request.headers.get("if-range"),
+                range_header=req_range,
+                if_range_header=req_if_range,
                 method=request.method,
                 client_factory=stream_client_factory,
             )
         except StreamUnavailableError as exc:
+            stream_diag_logger.warning(
+                "audio_stream id=%s src=error method=%s range=%r err=%s ttfb_ms=%.1f ua=%r",
+                diag_id, request.method, req_range, exc, (time.monotonic() - t0) * 1000.0, req_ua,
+            )
             raise _stream_http_error(exc) from None
 
         try:
@@ -1274,6 +1289,19 @@ def create_music_router(
             if iterator is not None:
                 await iterator.aclose()
             raise
+        stream_diag_logger.info(
+            "audio_stream id=%s src=proxy method=%s range=%r if_range=%r status=%d cr=%r cl=%r cc=%r ttfb_ms=%.1f ua=%r",
+            diag_id,
+            request.method,
+            req_range,
+            req_if_range,
+            status_code,
+            resp_headers.get("Content-Range"),
+            resp_headers.get("Content-Length"),
+            resp_headers.get("Cache-Control"),
+            (time.monotonic() - t0) * 1000.0,
+            req_ua,
+        )
         if request.method == "HEAD" or iterator is None:
             return Response(status_code=status_code, headers=resp_headers)
         if (probe and status_code == 206 and resp_headers.get("Content-Length") == "2" and

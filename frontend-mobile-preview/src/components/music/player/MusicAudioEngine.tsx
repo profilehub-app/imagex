@@ -200,6 +200,20 @@ function readBufferedEndSec(el: HTMLAudioElement): number {
   return maxEnd;
 }
 
+function readMaxBufferedEndSec(el: HTMLAudioElement): number {
+  if (!el.buffered || el.buffered.length === 0) return 0;
+  let maxEnd = 0;
+  for (let i = 0; i < el.buffered.length; i += 1) {
+    try {
+      const end = el.buffered.end(i);
+      if (Number.isFinite(end) && end > maxEnd) maxEnd = end;
+    } catch {
+      // Ignore transient TimeRanges errors
+    }
+  }
+  return maxEnd;
+}
+
 export function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -580,7 +594,9 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   const completedEntryRef = useRef<string | null>(null);
   const bufferingTimerRef = useRef<number | null>(null);
   const stallTimerRef = useRef<number | null>(null);
-  const watchdogSnapshotRef = useRef<{ gen: number; currentTime: number } | null>(null);
+  const watchdogSnapshotRef = useRef<{ gen: number; currentTime: number; bufferedEnd: number } | null>(null);
+  const lastNetworkProgressAtRef = useRef<{ gen: number; at: number }>({ gen: -1, at: 0 });
+  const watchdogArmedAtRef = useRef<number>(0);
   const offlineSkipCountRef = useRef<number>(0);
   const lastObservedOfflineRevRef = useRef<{ entryId: string | null; rev: number }>({
     entryId: null,
@@ -1494,6 +1510,8 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     audibleSecondsRef.current = 0;
     lastTimeTickRef.current = 0;
     completedEntryRef.current = null;
+    lastNetworkProgressAtRef.current = { gen: -1, at: 0 };
+    watchdogArmedAtRef.current = 0;
 
     async function load() {
       if (!currentEntry || safeModeEnabled) {
@@ -1927,6 +1945,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           watchdogSnapshotRef.current = {
             gen: watchdogSnapshotRef.current.gen,
             currentTime: seekRequestSec,
+            bufferedEnd: watchdogSnapshotRef.current.bufferedEnd,
           };
         }
         continuousPlaySecRef.current = {
@@ -1993,6 +2012,10 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     return 0;
   };
 
+  const markNetworkProgress = (gen: number) => {
+    lastNetworkProgressAtRef.current = { gen, at: Date.now() };
+  };
+
   const clearWaitTimers = (preserveStalledBanner = false) => {
     if (bufferingTimerRef.current !== null) {
       window.clearTimeout(bufferingTimerRef.current);
@@ -2003,6 +2026,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       stallTimerRef.current = null;
     }
     watchdogSnapshotRef.current = null;
+    watchdogArmedAtRef.current = 0;
     if (eofGraceTimerRef.current !== null) {
       window.clearTimeout(eofGraceTimerRef.current);
       eofGraceTimerRef.current = null;
@@ -2066,15 +2090,19 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     }, delayMs);
   };
 
-  const armStallWatchdog = (waitGen: number, timeoutMs = STALL_WATCHDOG_MS) => {
+  const armStallWatchdog = (waitGen: number, timeoutMs = STALL_WATCHDOG_MS, preserveArmedAt = false) => {
     if (stallTimerRef.current !== null) {
       window.clearTimeout(stallTimerRef.current);
       stallTimerRef.current = null;
+    }
+    if (!preserveArmedAt || watchdogArmedAtRef.current === 0) {
+      watchdogArmedAtRef.current = Date.now();
     }
     const snapEl = getDeckEl(activeDeckRef.current);
     watchdogSnapshotRef.current = {
       gen: waitGen,
       currentTime: snapEl && Number.isFinite(snapEl.currentTime) ? snapEl.currentTime : 0,
+      bufferedEnd: snapEl ? readMaxBufferedEndSec(snapEl) : 0,
     };
     stallTimerRef.current = window.setTimeout(() => {
       stallTimerRef.current = null;
@@ -2120,6 +2148,22 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         selectIsMusicLockedForAudio(useContentSafetyStore.getState(), localOnlyRef.current) ||
         latest.connectMode === 'remote_controlling'
       ) {
+        return;
+      }
+      // Never abort a slow but healthy initial load or Range fetch (e.g. iOS CoreMedia over
+      // Tailscale/4G) while bytes are still arriving. Cap total grace extension at 30s.
+      const nowMs = Date.now();
+      const armedElapsedMs = watchdogArmedAtRef.current > 0 ? nowMs - watchdogArmedAtRef.current : 0;
+      const recentProgressMs =
+        lastNetworkProgressAtRef.current.gen === waitGen && lastNetworkProgressAtRef.current.at > 0
+          ? nowMs - lastNetworkProgressAtRef.current.at
+          : Infinity;
+      const currentBufferedEnd = activeEl ? readMaxBufferedEndSec(activeEl) : 0;
+      const bufferAdvanced = Boolean(
+        snap && snap.gen === waitGen && currentBufferedEnd > snap.bufferedEnd + 0.05,
+      );
+      if (armedElapsedMs < 30_000 && (bufferAdvanced || recentProgressMs < 8_000)) {
+        armStallWatchdog(waitGen, 8_000, true);
         return;
       }
       if (!latest.stalledSince) {
@@ -2214,6 +2258,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     isReconnectingReloadRef.current = true;
     deckMediaRef.current[activeDeckRef.current] = { gen: -1, src: null };
     playInFlightGenRef.current = null;
+    lastNetworkProgressAtRef.current = { gen: -1, at: 0 };
     if (latest.status === 'playing' || latest.status === 'buffering' || latest.status === 'error') {
       setStatus('resolving', null);
     }
@@ -2810,6 +2855,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         const el = e.currentTarget;
         const ps = useMusicPlayerStore.getState();
         if (!isDeckEventForActiveGeneration(deckId, el, ps.generation)) return;
+        markNetworkProgress(ps.generation);
         tryApplyPendingSeek(el, ps.generation);
       }}
       onCanPlay={(e) => {
@@ -2822,6 +2868,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         }
         const ps = useMusicPlayerStore.getState();
         if (!isDeckEventForActiveGeneration(deckId, el, ps.generation)) return;
+        markNetworkProgress(ps.generation);
         tryApplyPendingSeek(el, ps.generation);
         if (
           (ps.status === 'resolving' || ps.status === 'playing') &&
@@ -2838,6 +2885,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         const el = e.currentTarget;
         const ps = useMusicPlayerStore.getState();
         if (!isDeckEventForActiveGeneration(deckId, el, ps.generation)) return;
+        markNetworkProgress(ps.generation);
         syncDeckDurationMeta(el, ps);
         if (pendingRecoverySeekRef.current) {
           tryApplyPendingSeek(el, ps.generation);
@@ -2857,6 +2905,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         const el = e.currentTarget;
         const ps = useMusicPlayerStore.getState();
         if (!isDeckEventForActiveGeneration(deckId, el, ps.generation)) return;
+        markNetworkProgress(ps.generation);
         syncDeckDurationMeta(el, ps);
         tryApplyPendingSeek(el, ps.generation);
       }}
@@ -2930,6 +2979,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         const el = e.currentTarget;
         const ps = useMusicPlayerStore.getState();
         if (!isDeckEventForActiveGeneration(deckId, el, ps.generation)) return;
+        markNetworkProgress(ps.generation);
         publishEffectiveBuffered(el, ps.currentEntry, ps.durationSec);
         maybeTriggerProactivePrefetch(el);
       }}
@@ -2951,7 +3001,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           return;
         }
         if (stallTimerRef.current === null) {
-          armStallWatchdog(ps.generation, Math.min(STALL_WATCHDOG_MS, 5_000));
+          armStallWatchdog(ps.generation, el.readyState < 2 ? RESOLVING_WATCHDOG_MS : STALL_WATCHDOG_MS);
         }
       }}
       onPause={(e) => {
@@ -3047,7 +3097,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           }, BUFFERING_DEBOUNCE_MS);
         }
         if (stallTimerRef.current === null) {
-          armStallWatchdog(waitGen, STALL_WATCHDOG_MS);
+          armStallWatchdog(waitGen, el && el.readyState < 2 ? RESOLVING_WATCHDOG_MS : STALL_WATCHDOG_MS);
         }
       }}
       onEmptied={() => {
@@ -3102,6 +3152,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
 
         const dt = cur - lastTimeTickRef.current;
         if (dt > 0 && dt < 2.5 && !el.paused) {
+          markNetworkProgress(ps.generation);
           audibleSecondsRef.current += dt;
           if (continuousPlaySecRef.current.gen !== ps.generation) {
             continuousPlaySecRef.current = { gen: ps.generation, sec: 0 };

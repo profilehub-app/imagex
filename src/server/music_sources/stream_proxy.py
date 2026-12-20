@@ -10,19 +10,261 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import dataclass
 import ipaddress
+import os
 import re
 import shutil
 import struct
-from typing import AsyncIterator, Awaitable, Callable
+import time
+from typing import Any, AsyncIterator, Awaitable, Callable
 from urllib.parse import urljoin, urlsplit
+import weakref
 
 import httpx
 
+from .mp4_remux import (
+    MAX_REMUX_BYTES,
+    RemuxedM4aCache,
+    has_fragmented_dash_moov,
+    remux_dash_mp4_to_progressive_m4a,
+)
 from .telemetry import AudioStreamMetrics, AudioTelemetry, build_telemetry, is_codec_lossless
 
 _MAX_REDIRECTS = 5
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+_STREAM_HTTP_CLIENT: httpx.AsyncClient | None = None
+_STREAM_HTTP_LOOP_REF: Any = None
+
+
+def _is_googlevideo_host(url: str) -> bool:
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host == "googlevideo.com" or host.endswith(".googlevideo.com")
+
+
+def _should_patch_dash_moov() -> bool:
+    raw = os.environ.get("IMAGEX_MUSIC_PATCH_DASH_MOOV", "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+def _should_remux_dash_m4a() -> bool:
+    raw = os.environ.get("IMAGEX_MUSIC_REMUX_DASH_M4A", "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+_REMUXED_M4A_CACHE = RemuxedM4aCache()
+_NON_REMUXABLE_URLS: OrderedDict[str, float] = OrderedDict()
+_REMUX_LOCKS: Any = None
+_MIN_REMUX_TOTAL_BYTES = 4096
+_MEM_STREAM_CHUNK_BYTES = 65536
+
+
+def _is_marked_non_remuxable(url: str) -> bool:
+    exp = _NON_REMUXABLE_URLS.get(url)
+    if exp is None:
+        return False
+    if exp <= time.monotonic():
+        _NON_REMUXABLE_URLS.pop(url, None)
+        return False
+    _NON_REMUXABLE_URLS.move_to_end(url)
+    return True
+
+
+def _mark_non_remuxable(url: str) -> None:
+    _NON_REMUXABLE_URLS[url] = time.monotonic() + 1800.0
+    _NON_REMUXABLE_URLS.move_to_end(url)
+    while len(_NON_REMUXABLE_URLS) > 64:
+        _NON_REMUXABLE_URLS.popitem(last=False)
+
+
+def _serve_memory_m4a(
+    data: bytes,
+    mime_type: str,
+    range_header: str | None,
+    method: str,
+) -> tuple[int, dict[str, str], AsyncIterator[bytes] | None]:
+    total = len(data)
+    base_headers: dict[str, str] = {
+        "Accept-Ranges": "bytes",
+        "Content-Type": mime_type or "audio/mp4",
+        "Cache-Control": "private, max-age=300",
+        "X-Content-Type-Options": "nosniff",
+        "X-ImageX-Processing-Mode": "stream_only",
+    }
+
+    if method == "HEAD" and not range_header:
+        base_headers["Content-Length"] = str(total)
+        return 200, base_headers, None
+
+    if not range_header:
+        base_headers["Content-Length"] = str(total)
+
+        async def _full_iter() -> AsyncIterator[bytes]:
+            for pos in range(0, total, _MEM_STREAM_CHUNK_BYTES):
+                yield data[pos : pos + _MEM_STREAM_CHUNK_BYTES]
+
+        return 200, base_headers, _full_iter()
+
+    start: int | None = None
+    end: int | None = None
+    m_suf = _SUFFIX_RANGE_RE.match(range_header)
+    if m_suf:
+        suffix_len = int(m_suf.group(1))
+        if suffix_len <= 0 or total == 0:
+            return 416, {
+                "Accept-Ranges": "bytes",
+                "Content-Range": f"bytes */{total}",
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+                "X-ImageX-Processing-Mode": "stream_only",
+            }, None
+        start = max(0, total - suffix_len)
+        end = total - 1
+    else:
+        m_std = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip(), re.IGNORECASE)
+        if not m_std or (not m_std.group(1) and not m_std.group(2)):
+            base_headers["Content-Length"] = str(total)
+
+            async def _fallback_iter() -> AsyncIterator[bytes]:
+                for pos in range(0, total, _MEM_STREAM_CHUNK_BYTES):
+                    yield data[pos : pos + _MEM_STREAM_CHUNK_BYTES]
+
+            return 200, base_headers, _fallback_iter()
+        if m_std.group(1):
+            start = int(m_std.group(1))
+            end = int(m_std.group(2)) if m_std.group(2) else total - 1
+            if start >= total or end < start:
+                return 416, {
+                    "Accept-Ranges": "bytes",
+                    "Content-Range": f"bytes */{total}",
+                    "Cache-Control": "no-store",
+                    "X-Content-Type-Options": "nosniff",
+                    "X-ImageX-Processing-Mode": "stream_only",
+                }, None
+            end = min(end, total - 1)
+        else:
+            start = 0
+            end = total - 1
+
+    length = end - start + 1
+    base_headers["Content-Range"] = f"bytes {start}-{end}/{total}"
+    base_headers["Content-Length"] = str(length)
+    if method == "HEAD":
+        return 206, base_headers, None
+
+    slice_start = start
+    slice_end = end + 1
+
+    async def _range_iter() -> AsyncIterator[bytes]:
+        for pos in range(slice_start, slice_end, _MEM_STREAM_CHUNK_BYTES):
+            yield data[pos : min(slice_end, pos + _MEM_STREAM_CHUNK_BYTES)]
+
+    return 206, base_headers, _range_iter()
+
+
+async def _ensure_remuxed_m4a(
+    client_factory: Callable[[], httpx.AsyncClient] | None,
+    url: str,
+    base_headers: dict[str, str],
+    total_size: int,
+) -> bytes | None:
+    import asyncio
+    global _REMUX_LOCKS
+    if _REMUX_LOCKS is None:
+        _REMUX_LOCKS = weakref.WeakValueDictionary()
+
+    if total_size < _MIN_REMUX_TOTAL_BYTES or total_size > MAX_REMUX_BYTES:
+        return None
+    cached = _REMUXED_M4A_CACHE.get(url)
+    if cached is not None:
+        return cached
+    if _is_marked_non_remuxable(url):
+        return None
+
+    lock = _REMUX_LOCKS.get(url)
+    if lock is None:
+        lock = asyncio.Lock()
+        _REMUX_LOCKS[url] = lock
+
+    async with lock:
+        cached = _REMUXED_M4A_CACHE.get(url)
+        if cached is not None:
+            return cached
+        if _is_marked_non_remuxable(url):
+            return None
+
+        owns_client = client_factory is not None
+        client = client_factory() if client_factory else _get_pooled_stream_client()
+        try:
+            prefix = b""
+            verdict: bool | None = None
+            for end_byte in (_INITIAL_MP4_PRIME_BYTES - 1, _MAX_MP4_HEADER_PROBE_BYTES - 1):
+                bounded_end = min(end_byte, total_size - 1)
+                prefix = await _read_bounded_prefix(client, url, base_headers, bounded_end)
+                if not prefix:
+                    return None
+                verdict = has_fragmented_dash_moov(prefix)
+                if verdict is not None or bounded_end >= total_size - 1:
+                    break
+            if verdict is not True:
+                _mark_non_remuxable(url)
+                return None
+
+            raw = bytearray(prefix)
+            if len(raw) < total_size:
+                rem_resp = await _send_with_validated_redirects(
+                    client,
+                    "GET",
+                    url,
+                    {**base_headers, "Range": f"bytes={len(raw)}-{total_size - 1}"},
+                )
+                try:
+                    if rem_resp.status_code != 206:
+                        return None
+                    async for chunk in rem_resp.aiter_bytes():
+                        if chunk:
+                            raw.extend(chunk)
+                            if len(raw) > MAX_REMUX_BYTES:
+                                _mark_non_remuxable(url)
+                                return None
+                finally:
+                    await rem_resp.aclose()
+            if len(raw) != total_size:
+                return None
+            remuxed = await asyncio.to_thread(remux_dash_mp4_to_progressive_m4a, bytes(raw))
+            if remuxed is None:
+                _mark_non_remuxable(url)
+                return None
+            _REMUXED_M4A_CACHE.put(url, remuxed)
+            return remuxed
+        except (StreamUnavailableError, httpx.HTTPError):
+            return None
+        finally:
+            if owns_client:
+                await client.aclose()
+
+
+def _get_pooled_stream_client() -> httpx.AsyncClient:
+    """Reuse a keep-alive HTTP client per event loop so CoreMedia Range probes skip repeat TLS handshakes."""
+    import asyncio
+    global _STREAM_HTTP_CLIENT, _STREAM_HTTP_LOOP_REF
+    loop = asyncio.get_running_loop()
+    bound_loop = _STREAM_HTTP_LOOP_REF() if _STREAM_HTTP_LOOP_REF is not None else None
+    if (
+        _STREAM_HTTP_CLIENT is None
+        or _STREAM_HTTP_CLIENT.is_closed
+        or bound_loop is not loop
+    ):
+        _STREAM_HTTP_CLIENT = httpx.AsyncClient(
+            limits=httpx.Limits(max_connections=48, max_keepalive_connections=20, keepalive_expiry=30.0),
+            timeout=httpx.Timeout(connect=8.0, read=60.0, write=8.0, pool=8.0),
+            follow_redirects=False,
+            trust_env=False,
+        )
+        _STREAM_HTTP_LOOP_REF = weakref.ref(loop)
+    return _STREAM_HTTP_CLIENT
 
 
 class StreamUnavailableError(RuntimeError):
@@ -524,11 +766,8 @@ async def _prime_patched_mp4_prefix(
             _PATCHED_MP4_PREFIX_CACHE.move_to_end(url)
             return _PATCHED_MP4_PREFIX_CACHE[url]
 
-        prime_client = client_factory() if client_factory else httpx.AsyncClient(
-            timeout=httpx.Timeout(connect=8.0, read=12.0, write=8.0, pool=8.0),
-            follow_redirects=False,
-            trust_env=False,
-        )
+        owns_prime_client = client_factory is not None
+        prime_client = client_factory() if client_factory else _get_pooled_stream_client()
         try:
             for end_byte in (_INITIAL_MP4_PRIME_BYTES - 1, _MAX_MP4_HEADER_PROBE_BYTES - 1):
                 try:
@@ -553,7 +792,8 @@ async def _prime_patched_mp4_prefix(
                 return b""
             return None
         finally:
-            await prime_client.aclose()
+            if owns_prime_client:
+                await prime_client.aclose()
 
 
 _PRIME_PREFIX_LOCKS = None
@@ -666,13 +906,26 @@ async def open_proxied_audio_stream(
     for attempt in range(2):
         resolved = await resolver(resolved)
         safe_url = validate_stream_url(resolved.url)
+        clean_range = (range_header or "").strip() or None
+        if _should_remux_dash_m4a() and method in ("GET", "HEAD"):
+            cached_m4a = _REMUXED_M4A_CACHE.get(safe_url)
+            if cached_m4a is not None:
+                mem_status, mem_headers, mem_iter = _serve_memory_m4a(
+                    cached_m4a,
+                    "audio/mp4",
+                    clean_range,
+                    method,
+                )
+                return mem_status, mem_headers, mem_iter, resolved
+        is_gv = _is_googlevideo_host(safe_url)
         base_headers = dict(resolved.headers)
         # Force identity encoding so upstream Content-Length always matches streamed byte count.
         base_headers["Accept-Encoding"] = "identity"
         req_headers = dict(base_headers)
-        clean_range = (range_header or "").strip() or None
         clean_if_range = (if_range_header or "").strip() or None
-        if clean_if_range and clean_range:
+        # googlevideo.com ignores If-Range mismatches and returns bogus 2007 Last-Modified on 416;
+        # only forward validators for compliant non-googlevideo origins.
+        if clean_if_range and clean_range and not is_gv:
             req_headers["If-Range"] = clean_if_range
         # Always send Range upstream on GET requests: YouTube googlevideo throttles un-ranged
         # GETs to ~32 KB/s (stalling at 480 KB), while Range: bytes=0- streams at ~9-13 MB/s.
@@ -683,11 +936,8 @@ async def open_proxied_audio_stream(
         elif synthetic_full_range:
             req_headers["Range"] = "bytes=0-"
 
-        client = client_factory() if client_factory else httpx.AsyncClient(
-            timeout=httpx.Timeout(connect=8.0, read=60.0, write=8.0, pool=8.0),
-            follow_redirects=False,
-            trust_env=False,
-        )
+        owns_client = client_factory is not None
+        client = client_factory() if client_factory else _get_pooled_stream_client()
         try:
             # Translate suffix ranges (e.g. bytes=-1024) into explicit byte ranges:
             # googlevideo rejects suffix ranges with 416 and no Content-Range header.
@@ -700,13 +950,15 @@ async def open_proxied_audio_stream(
                 probe_hdrs = dict(probe_resp.headers)
                 await probe_resp.aclose()
                 if probe_status in (403, 410):
-                    await client.aclose()
+                    if owns_client:
+                        await client.aclose()
                     if attempt == 0:
                         last_error = "stream_url_expired"
                         continue
                     raise StreamUnavailableError(f"stream_upstream_status_{probe_status}")
                 if probe_status not in (200, 206):
-                    await client.aclose()
+                    if owns_client:
+                        await client.aclose()
                     if probe_status == 416:
                         out_probe_416: dict[str, str] = {
                             "Accept-Ranges": probe_hdrs.get("accept-ranges", "bytes"),
@@ -714,9 +966,8 @@ async def open_proxied_audio_stream(
                             "X-Content-Type-Options": "nosniff",
                             "X-ImageX-Processing-Mode": "stream_only",
                         }
-                        for p416 in ("content-range", "etag", "last-modified"):
-                            if val := probe_hdrs.get(p416):
-                                out_probe_416["ETag" if p416 == "etag" else p416.title()] = val
+                        if cr_val := probe_hdrs.get("content-range"):
+                            out_probe_416["Content-Range"] = cr_val
                         return 416, out_probe_416, None, resolved
                     raise StreamUnavailableError(f"stream_upstream_status_{probe_status}")
                 probe_total = _parse_content_range_total(probe_hdrs)
@@ -725,7 +976,7 @@ async def open_proxied_audio_stream(
                     if raw_probe_cl and raw_probe_cl.isdigit():
                         probe_total = int(raw_probe_cl)
                 if probe_total is not None:
-                    if (probe_total == 0 or suffix_len == 0) and not clean_if_range:
+                    if (probe_total == 0 or suffix_len == 0) and (is_gv or not clean_if_range):
                         out_empty_416: dict[str, str] = {
                             "Accept-Ranges": probe_hdrs.get("accept-ranges", "bytes"),
                             "Content-Range": f"bytes */{probe_total}",
@@ -733,36 +984,39 @@ async def open_proxied_audio_stream(
                             "X-Content-Type-Options": "nosniff",
                             "X-ImageX-Processing-Mode": "stream_only",
                         }
-                        for p416 in ("etag", "last-modified"):
-                            if val := probe_hdrs.get(p416):
-                                out_empty_416["ETag" if p416 == "etag" else p416.title()] = val
-                        await client.aclose()
+                        if owns_client:
+                            await client.aclose()
                         return 416, out_empty_416, None, resolved
                     if probe_total > 0 and suffix_len > 0:
                         start = max(0, probe_total - suffix_len)
                         req_headers["Range"] = f"bytes={start}-{probe_total - 1}"
             response = await _send_with_validated_redirects(client, method, safe_url, req_headers)
         except StreamUnavailableError:
-            await client.aclose()
+            if owns_client:
+                await client.aclose()
             raise
         except httpx.HTTPError:
-            await client.aclose()
+            if owns_client:
+                await client.aclose()
             last_error = "stream_upstream_failed"
             if attempt == 0:
                 continue
             raise StreamUnavailableError(last_error) from None
         except BaseException:
-            await client.aclose()
+            if owns_client:
+                await client.aclose()
             raise
 
         if response.status_code in (403, 410) and attempt == 0:
             await response.aclose()
-            await client.aclose()
+            if owns_client:
+                await client.aclose()
             last_error = "stream_url_expired"
             continue
 
         # Pass through HTTP 416 (Range Not Satisfiable) with Content-Range so iOS Safari / AVFoundation
         # boundary probes at EOF reach clean completion instead of receiving a synthetic 502 error.
+        # Do not emit upstream ETag/Last-Modified on 416 (googlevideo sends a bogus 2007 timestamp).
         if response.status_code == 416:
             out_416: dict[str, str] = {
                 "Accept-Ranges": response.headers.get("accept-ranges", "bytes"),
@@ -770,26 +1024,30 @@ async def open_proxied_audio_stream(
                 "X-Content-Type-Options": "nosniff",
                 "X-ImageX-Processing-Mode": "stream_only",
             }
-            for passthrough_416 in ("content-range", "etag", "last-modified"):
-                if val := response.headers.get(passthrough_416):
-                    out_416["ETag" if passthrough_416 == "etag" else passthrough_416.title()] = val
+            if cr_val := response.headers.get("content-range"):
+                out_416["Content-Range"] = cr_val
             await response.aclose()
-            await client.aclose()
+            if owns_client:
+                await client.aclose()
             return 416, out_416, None, resolved
 
         if response.status_code not in (200, 206):
             await response.aclose()
-            await client.aclose()
+            if owns_client:
+                await client.aclose()
             raise StreamUnavailableError(f"stream_upstream_status_{response.status_code}")
 
+        # Use private, max-age=300 (instead of no-store) so iOS CoreMedia/AVPlayer can cache
+        # and stitch HTTP 206 byte ranges cleanly without re-fetching or stalling.
         out_headers: dict[str, str] = {
             "Accept-Ranges": response.headers.get("accept-ranges", "bytes"),
             "Content-Type": response.headers.get("content-type") or resolved.mime_type,
-            "Cache-Control": "no-store",
+            "Cache-Control": "private, max-age=300",
             "X-Content-Type-Options": "nosniff",
             "X-ImageX-Processing-Mode": "stream_only",
         }
-        for passthrough in ("content-length", "content-range", "etag", "last-modified"):
+        passthrough_names = ("content-length", "content-range") if is_gv else ("content-length", "content-range", "etag", "last-modified")
+        for passthrough in passthrough_names:
             if val := response.headers.get(passthrough):
                 out_headers["ETag" if passthrough == "etag" else passthrough.title()] = val
 
@@ -805,22 +1063,49 @@ async def open_proxied_audio_stream(
                     out_headers.pop("Content-Range", None)
                     out_headers["Content-Length"] = str(cr_total)
 
-        if method == "HEAD":
-            await response.aclose()
-            await client.aclose()
-            return out_status, out_headers, None, resolved
-
         ctype = (out_headers.get("Content-Type") or "").lower()
         resolved_mime = (resolved.mime_type or "").lower()
         raw_cl = out_headers.get("Content-Length")
         cl_val = int(raw_cl) if raw_cl and raw_cl.isdigit() else None
-        is_mp4_to_check = (
+        is_mp4_mime = (
             ctype.startswith(("audio/mp4", "video/mp4", "audio/x-m4a"))
             or (
                 ctype in ("", "application/octet-stream")
                 and resolved_mime.startswith(("audio/mp4", "video/mp4", "audio/x-m4a"))
             )
-        ) and (cl_val is None or cl_val > 8)
+        )
+        candidate_total = total_size if total_size is not None else (cl_val if out_status == 200 else None)
+        if (
+            _should_remux_dash_m4a()
+            and is_mp4_mime
+            and candidate_total is not None
+            and _MIN_REMUX_TOTAL_BYTES <= candidate_total <= MAX_REMUX_BYTES
+        ):
+            try:
+                remuxed = await _ensure_remuxed_m4a(
+                    client_factory, safe_url, base_headers, candidate_total
+                )
+            except BaseException:
+                await response.aclose()
+                if owns_client:
+                    await client.aclose()
+                raise
+            if remuxed is not None:
+                await response.aclose()
+                if owns_client:
+                    await client.aclose()
+                mem_status, mem_headers, mem_iter = _serve_memory_m4a(
+                    remuxed, "audio/mp4", clean_range, method
+                )
+                return mem_status, mem_headers, mem_iter, resolved
+
+        if method == "HEAD":
+            await response.aclose()
+            if owns_client:
+                await client.aclose()
+            return out_status, out_headers, None, resolved
+
+        is_mp4_to_check = _should_patch_dash_moov() and is_mp4_mime and (cl_val is None or cl_val > 8)
         start_byte = _parse_content_range_start(out_headers, out_status) if is_mp4_to_check else 0
         primed_prefix: bytes | None = None
         # Prime patched moov prefix for tiny head probes (e.g. bytes=0-63) or mid-moov cache misses
@@ -841,7 +1126,8 @@ async def open_proxied_audio_stream(
                 )
         except BaseException:
             await response.aclose()
-            await client.aclose()
+            if owns_client:
+                await client.aclose()
             raise
 
         async def _chunk_iterator() -> AsyncIterator[bytes]:
@@ -851,7 +1137,8 @@ async def open_proxied_audio_stream(
                         yield chunk
             finally:
                 await response.aclose()
-                await client.aclose()
+                if owns_client:
+                    await client.aclose()
 
         iterator: AsyncIterator[bytes] = _chunk_iterator()
         if is_mp4_to_check:

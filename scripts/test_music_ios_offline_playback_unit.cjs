@@ -84,6 +84,7 @@ test('lease replacement re-arms a buffering deck via bounded reconnect and respe
       },
       appendCacheBustParam: (u) => `${u}?cb=1`, clearWaitTimers() {}, releaseActiveCacheUrl() {},
       pendingRecoverySeekRef, isReconnectingReloadRef,
+      lastNetworkProgressAtRef: { current: { gen: -1, at: 0 } },
       deckMediaRef: { current: {} }, playInFlightGenRef: { current: null },
       setStatus: (value) => calls.push(value), setDeckSrc: (_, value) => calls.push(value.split('?')[0]),
       bindDeckMedia() {}, claimAudioFocusForMusic() {}, ensureIosPlaybackAudioSession() {},
@@ -467,7 +468,96 @@ test('5. onEnded performs strict synchronous offline blob: handoff with ref rese
   const stalledEnd = engineSrc.indexOf('onPause={(e) => {', stalledStart);
   const stalledBlock = engineSrc.slice(stalledStart, stalledEnd);
   assert.ok(stalledBlock.includes('readBufferedAheadSec(el) >= 3'));
+  assert.ok(stalledBlock.includes('el.readyState < 2 ? RESOLVING_WATCHDOG_MS : STALL_WATCHDOG_MS'));
+  assert.ok(!stalledBlock.includes('Math.min(STALL_WATCHDOG_MS, 5_000)'));
   assert.ok(engineSrc.includes('readBufferedAheadSec(activeEl) >= 3'));
+});
+
+test('5b. armStallWatchdog extends gracefully up to 30s on recent network progress and reconnects when truly silent', () => {
+  const ts = require('../frontend-mobile-preview/node_modules/typescript');
+  const src = readSrc('components/music/player/MusicAudioEngine.tsx');
+  const start = src.indexOf('  const armStallWatchdog =');
+  const end = src.indexOf('  executeRemoteReconnectRef.current =', start);
+  const code = ts.transpileModule(src.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
+
+  let fakeNow = 1000;
+  const origNow = Date.now;
+  Date.now = () => fakeNow;
+  try {
+    const timers = [];
+    const retries = [];
+    const state = { generation: 1, status: 'resolving', playbackSource: 'remote_stream', connectMode: 'local', stalledSince: null };
+    const el = { paused: false, ended: false, readyState: 0, currentTime: 0, buffered: { length: 0 } };
+    const stallTimerRef = { current: null };
+    const watchdogSnapshotRef = { current: null };
+    const lastNetworkProgressAtRef = { current: { gen: 1, at: 1000 } };
+    const watchdogArmedAtRef = { current: 0 };
+    const env = {
+      stallTimerRef,
+      watchdogSnapshotRef,
+      lastNetworkProgressAtRef,
+      watchdogArmedAtRef,
+      loadedDeckGenRef: { current: 1 },
+      activeDeckRef: { current: 'A' },
+      activeCacheUrlRef: { current: null },
+      localOnlyRef: { current: false },
+      getDeckEl: () => el,
+      readMaxBufferedEndSec: (e) => (e.buffered.length > 0 ? e.buffered.end(0) : 0),
+      readBufferedAheadSec: () => 0,
+      useMusicPlayerStore: { getState: () => state },
+      useMusicPreferencesStore: { getState: () => ({ offlineModeManual: false }) },
+      useContentSafetyStore: { getState: () => ({}) },
+      selectIsMusicLockedForAudio: () => false,
+      getEffectiveTrackDurationSec: () => 200,
+      isNearTrackEnd: () => false,
+      completeTrackAtEof() {},
+      setStatus() {},
+      setStalledSince(v) { state.stalledSince = v; },
+      getReconnectController: () => ({
+        attempt: 0,
+        scheduleRetry: (gen, reason) => retries.push({ gen, reason, at: fakeNow }),
+      }),
+      window: {
+        setTimeout: (fn, ms) => { const id = timers.length + 1; timers.push({ id, fn, ms, cleared: false }); return id; },
+        clearTimeout: (id) => { const t = timers.find((x) => x.id === id); if (t) t.cleared = true; },
+      },
+      STALL_WATCHDOG_MS: 10000,
+    };
+    const armStallWatchdog = new Function(...Object.keys(env), `${code}; return armStallWatchdog;`)(...Object.values(env));
+
+    // Start resolving at t=1000; bytes keep arriving every ~5s
+    armStallWatchdog(1, 12000);
+    assert.equal(timers[0].ms, 12000);
+
+    fakeNow = 13000; // 12s elapsed; recent progress at 9000 (4s ago < 8s)
+    lastNetworkProgressAtRef.current = { gen: 1, at: 9000 };
+    timers[0].fn();
+    assert.equal(retries.length, 0, 'must extend when network progress is recent');
+    assert.equal(timers[1].ms, 8000);
+
+    fakeNow = 21000; // 20s elapsed; recent progress at 17000 (4s ago)
+    lastNetworkProgressAtRef.current = { gen: 1, at: 17000 };
+    timers[1].fn();
+    assert.equal(retries.length, 0, 'must keep extending under 30s total cap');
+
+    fakeNow = 32000; // 31s elapsed (> 30s cap); must now reconnect even with recent progress
+    lastNetworkProgressAtRef.current = { gen: 1, at: 30000 };
+    timers[2].fn();
+    assert.equal(retries.length, 1, 'must stop extending past 30s cap');
+    assert.equal(retries[0].reason, 'stall');
+
+    // Silent stream with zero progress since start must reconnect at initial timeout
+    retries.length = 0;
+    watchdogArmedAtRef.current = 0;
+    fakeNow = 50000;
+    lastNetworkProgressAtRef.current = { gen: -1, at: 0 };
+    armStallWatchdog(1, 12000);
+    fakeNow = 62000;
+    timers[timers.length - 1].fn();
+    assert.equal(retries.length, 1, 'silent stream must reconnect at 12s');
+  } finally {
+    Date.now = origNow;
+  }
 });
 
 test('6. handleDeckError enforces spurious-src guard, offline remote block, 1-retry limit and generation-scoped seek', () => {

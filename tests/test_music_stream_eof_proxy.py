@@ -553,3 +553,177 @@ def test_suffix_range_edge_cases_probe_200_error_zero_and_if_range() -> None:
             assert str(exc_info.value) == "stream_upstream_status_403"
 
     asyncio.run(_run())
+
+
+def test_open_proxied_audio_stream_cache_headers_and_googlevideo_validator_stripping() -> None:
+    seen_gv: list[tuple[str | None, str | None]] = []
+    payload = b"0123456789ABCDEF"
+    gv_url = "https://rr1---sn-test.googlevideo.com/videoplayback?expire=999"
+
+    def gv_handler(request: httpx.Request) -> httpx.Response:
+        rng = request.headers.get("range")
+        seen_gv.append((rng, request.headers.get("if-range")))
+        if rng == "bytes=16-":
+            return httpx.Response(
+                416,
+                headers={
+                    "Accept-Ranges": "bytes",
+                    "Content-Range": "bytes */16",
+                    "ETag": '"bogus-416-etag"',
+                    "Last-Modified": "Wed, 02 May 2007 10:26:10 GMT",
+                },
+            )
+        return httpx.Response(
+            206,
+            content=payload[:4],
+            headers={
+                "Accept-Ranges": "bytes",
+                "Content-Type": "audio/mp4",
+                "Content-Length": "4",
+                "Content-Range": "bytes 0-3/16",
+                "ETag": '"gv-etag"',
+                "Last-Modified": "Wed, 02 May 2007 10:26:10 GMT",
+            },
+        )
+
+    resolved = ResolvedAudioStream(
+        resolved_id="gvtest12345",
+        url=gv_url,
+        mime_type="audio/mp4",
+        telemetry=build_telemetry(
+            quality_profile="source_original",
+            processing_mode="stream_only",
+            source=AudioStreamMetrics(codec="aac", container="m4a", bitrate_kbps=128),
+            saved_file=None,
+        ),
+        duration_ms=10_000,
+        headers={},
+    )
+
+    async def fake_resolver(_rejected: ResolvedAudioStream | None) -> ResolvedAudioStream:
+        return resolved
+
+    async def _run() -> None:
+        with patch.object(stream_proxy, "validate_stream_url", side_effect=lambda u: u):
+            st_206, hdrs_206, it_206, _ = await open_proxied_audio_stream(
+                fake_resolver,
+                range_header="bytes=0-3",
+                if_range_header='"gv-etag"',
+                client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(gv_handler)),
+            )
+            assert st_206 == 206
+            assert hdrs_206.get("Cache-Control") == "private, max-age=300"
+            assert "Vary" not in hdrs_206  # CORSMiddleware owns Vary: Origin without duplication
+            assert "ETag" not in hdrs_206
+            assert "Last-Modified" not in hdrs_206
+            if it_206 is not None:
+                await it_206.aclose()
+
+            st_416, hdrs_416, it_416, _ = await open_proxied_audio_stream(
+                fake_resolver,
+                range_header="bytes=16-",
+                if_range_header='"gv-etag"',
+                client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(gv_handler)),
+            )
+            assert st_416 == 416
+            assert it_416 is None
+            assert hdrs_416.get("Cache-Control") == "no-store"
+            assert hdrs_416.get("Content-Range") == "bytes */16"
+            assert "ETag" not in hdrs_416
+            assert "Last-Modified" not in hdrs_416
+
+        assert seen_gv == [("bytes=0-3", None), ("bytes=16-", None)]
+
+    asyncio.run(_run())
+
+
+def test_patch_dash_moov_env_flag_toggles_priming_and_patching(monkeypatch) -> None:
+    import struct
+
+    def _box(box_type: bytes, payload: bytes) -> bytes:
+        return struct.pack(">I4s", len(payload) + 8, box_type) + payload
+
+    # Minimal fragmented DASH MP4 (ftyp + moov{mvhd, mvex} + moof) >= _MIN_MP4_PRIME_TOTAL_BYTES (0)
+    ftyp = _box(b"ftyp", b"dash\x00\x00\x00\x00iso6mp41")
+    mvhd_payload = struct.pack(">BBBBIII", 0, 0, 0, 0, 0, 0, 44100) + struct.pack(">I", 11368980) + b"\x00" * 80
+    mvex = _box(b"mvex", _box(b"trex", b"\x00" * 24))
+    moov = _box(b"moov", _box(b"mvhd", mvhd_payload) + mvex)
+    moof = _box(b"moof", _box(b"mfhd", b"\x00" * 8))
+    raw_mp4 = ftyp + moov + moof + (b"\x00" * 1024)
+
+    target = "https://example.com/ab-dash-toggle.m4a"
+    stream_proxy._PATCHED_MP4_PREFIX_CACHE.pop(target, None)
+
+    def read_mvhd_dur(buf: bytes) -> int:
+        pos = 0
+        while pos + 8 <= len(buf):
+            sz, bt = struct.unpack_from(">I4s", buf, pos)
+            if bt == b"moov":
+                p = pos + 8
+                while p + 8 <= pos + sz:
+                    csz, cbt = struct.unpack_from(">I4s", buf, p)
+                    if cbt == b"mvhd":
+                        return struct.unpack_from(">I", buf, p + 24)[0]
+                    p += csz
+            pos += sz
+        raise AssertionError("mvhd not found")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        rng = request.headers.get("range") or f"bytes=0-{len(raw_mp4) - 1}"
+        spec = rng.replace("bytes=", "")
+        start_s, end_s = spec.split("-", 1)
+        start = int(start_s)
+        end = int(end_s) if end_s else len(raw_mp4) - 1
+        chunk = raw_mp4[start : end + 1]
+        return httpx.Response(
+            206,
+            content=chunk,
+            headers={
+                "Accept-Ranges": "bytes",
+                "Content-Type": "audio/mp4",
+                "Content-Length": str(len(chunk)),
+                "Content-Range": f"bytes {start}-{end}/{len(raw_mp4)}",
+            },
+        )
+
+    resolved = ResolvedAudioStream(
+        resolved_id="abtoggle123",
+        url=target,
+        mime_type="audio/mp4",
+        telemetry=build_telemetry(
+            quality_profile="source_original",
+            processing_mode="stream_only",
+            source=AudioStreamMetrics(codec="aac", container="m4a", bitrate_kbps=128),
+            saved_file=None,
+        ),
+        duration_ms=257_800,
+        headers={},
+    )
+
+    async def fake_resolver(_rejected: ResolvedAudioStream | None) -> ResolvedAudioStream:
+        return resolved
+
+    async def _run() -> None:
+        with patch.object(stream_proxy, "validate_stream_url", side_effect=lambda u: u):
+            monkeypatch.setenv("IMAGEX_MUSIC_PATCH_DASH_MOOV", "0")
+            _, _, it_off, _ = await open_proxied_audio_stream(
+                fake_resolver,
+                range_header=f"bytes=0-{len(raw_mp4) - 1}",
+                client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            )
+            assert it_off is not None
+            body_off = b"".join([c async for c in it_off])
+            assert read_mvhd_dur(body_off) == 11368980
+            assert target not in stream_proxy._PATCHED_MP4_PREFIX_CACHE
+
+            monkeypatch.setenv("IMAGEX_MUSIC_PATCH_DASH_MOOV", "1")
+            _, _, it_on, _ = await open_proxied_audio_stream(
+                fake_resolver,
+                range_header=f"bytes=0-{len(raw_mp4) - 1}",
+                client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            )
+            assert it_on is not None
+            body_on = b"".join([c async for c in it_on])
+            assert read_mvhd_dur(body_on) == 0
+
+    asyncio.run(_run())
