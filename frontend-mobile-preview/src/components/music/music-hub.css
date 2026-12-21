@@ -279,8 +279,8 @@
 }
 
 .music-hub-mobile-nav[data-offline-strip='true'] {
-  min-height: calc(68px + max(6px, calc(env(safe-area-inset-bottom, 0px) - 10px)));
-  padding-bottom: 0;
+  min-height: calc(70px + max(10px, calc(env(safe-area-inset-bottom, 0px) - 16px)));
+  padding-bottom: max(10px, calc(env(safe-area-inset-bottom, 0px) - 16px));
 }
 
 .music-hub-mobile-nav-tabs {
@@ -296,16 +296,25 @@
   align-items: center;
   justify-content: center;
   width: 100%;
-  min-height: 22px;
-  padding-top: 3px;
-  padding-bottom: max(6px, calc(env(safe-area-inset-bottom, 0px) - 10px));
-  margin-left: calc(-1 * env(safe-area-inset-left, 0px));
-  margin-right: calc(-1 * env(safe-area-inset-right, 0px));
-  padding-left: env(safe-area-inset-left, 0px);
-  padding-right: env(safe-area-inset-right, 0px);
-  background: color-mix(in srgb, var(--tl-bg, #0b0f19) 92%, transparent);
-  border-top: 1px solid color-mix(in srgb, var(--tl-border, rgba(148, 163, 184, 0.16)) 70%, transparent);
+  min-height: 24px;
+  padding: 10px 16px 0;
+  background: transparent;
+  border-top: none;
   pointer-events: none;
+  text-align: center;
+}
+
+.music-hub-mobile-nav-offline-text {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  line-height: 1.25;
+  color: color-mix(in srgb, var(--tl-text-primary, #f1f5f9) 78%, transparent);
 }
 
 html[data-keyboard-open='true'] .music-hub-mobile-nav {

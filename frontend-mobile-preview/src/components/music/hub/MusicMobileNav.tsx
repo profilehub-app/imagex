@@ -407,7 +407,7 @@ export const MusicMobileNav: React.FC<{
           data-testid="music-offline-strip"
           className="music-hub-mobile-nav-offline"
         >
-          <span className="text-[11px] font-medium tracking-wide text-[var(--tl-text-secondary,#94a3b8)]/90 leading-tight">
+          <span className="music-hub-mobile-nav-offline-text">
             {t.player.offlineStatusStrip}
           </span>
         </div>

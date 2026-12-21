@@ -1651,12 +1651,14 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
           role="status"
           aria-live="polite"
           data-testid="music-offline-strip"
-          className="fixed inset-x-0 bottom-0 z-40 pointer-events-none flex items-center justify-center pb-[max(2px,env(safe-area-inset-bottom,0px))] pt-0.5"
+          className="fixed inset-x-0 bottom-0 z-40 pointer-events-none flex items-center justify-center px-4 pt-1 pb-[max(4px,env(safe-area-inset-bottom,0px))]"
           style={{
-            background: 'color-mix(in srgb, var(--tl-bg, #0b0f19) 78%, transparent)',
+            background: 'var(--music-surface-glass, var(--tl-surface-glass, var(--tl-bg, #0b0f19)))',
+            backdropFilter: 'blur(16px)',
+            WebkitBackdropFilter: 'blur(16px)',
           }}
         >
-          <span className="text-[11px] font-medium tracking-wide text-[var(--tl-text-secondary,#94a3b8)]/90 leading-tight">
+          <span className="music-hub-mobile-nav-offline-text">
             {t.player.offlineStatusStrip}
           </span>
         </div>
