@@ -1544,6 +1544,18 @@ html:not(.dark) .dock-vol-slider {
   touch-action: pan-y;
 }
 
+.notif-vol-slider.is-touch {
+  block-size: 36px;
+  --slider-thumb-size: 18px;
+}
+
+@media (pointer: coarse) {
+  .notif-vol-slider {
+    block-size: 36px;
+    --slider-thumb-size: 18px;
+  }
+}
+
 .notif-vol-slider:dir(rtl) {
   --slider-direction: to left;
 }

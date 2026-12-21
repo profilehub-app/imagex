@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDownToLine, Loader2, Pause, Play, SkipBack, SkipForward, X } from 'lucide-react';
 import { useMusicPlayerStore } from '../../../store/useMusicPlayerStore';
+import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStore';
 import { useMusicPlayerCover } from '../../../hooks/useMusicEditionCover';
 import { dedupeCoverCandidates } from '../../../services/musicCoverArt';
+import { isIosWebKit, needsWebAudioDsp } from '../../../services/musicAudioGraph';
+import { triggerHaptic } from '../../../services/haptics';
 import { MusicCoverMosaic } from '../hub/parts/MusicCoverMosaic';
 import { getPlaybackTimeSec, subscribePlaybackTime } from './MusicAudioEngine';
 import { musicConnectClient, type ConnectUiState } from '../../../services/musicDeviceHandoff';
@@ -44,6 +47,13 @@ export const NotificationMusicCard: React.FC<NotificationMusicCardProps> = ({
   const connectMode = useMusicPlayerStore((s) => s.connectMode);
   const remoteDeviceId = useMusicPlayerStore((s) => s.remoteDeviceId);
   const remoteDeviceName = useMusicPlayerStore((s) => s.remoteDeviceName);
+  const eqEnabled = useMusicPreferencesStore((s) => s.eqEnabled);
+  const eqBands = useMusicPreferencesStore((s) => s.eqBands);
+  const monoAudio = useMusicPreferencesStore((s) => s.monoAudio);
+  const balance = useMusicPreferencesStore((s) => s.balance);
+  const loudnessMode = useMusicPreferencesStore((s) => s.loudnessMode);
+  const crossfadeSeconds = useMusicPreferencesStore((s) => s.crossfadeSeconds);
+  const immersiveSpectrum = useMusicPreferencesStore((s) => s.immersiveSpectrum);
   const setMinimizedToNotificationCenter = useMusicPlayerStore(
     (s) => s.setMinimizedToNotificationCenter,
   );
@@ -193,6 +203,12 @@ export const NotificationMusicCard: React.FC<NotificationMusicCardProps> = ({
       : 0.9
     : volume;
   const effectiveMuted = isRemote ? Boolean(controlledDevice?.muted) : muted;
+  const dspActive = needsWebAudioDsp(
+    { eqEnabled, eqBands, monoAudio, balance, loudnessMode },
+    crossfadeSeconds,
+    immersiveSpectrum,
+    isIosWebKit(),
+  );
 
   const displayTitle = isRemote
     ? controlledDevice?.current_title || remoteDeviceName || (isEn ? 'Remote playback' : 'Reprodução remota')
@@ -450,6 +466,9 @@ export const NotificationMusicCard: React.FC<NotificationMusicCardProps> = ({
         volume={effectiveVolume}
         muted={effectiveMuted}
         isEn={isEn}
+        isRemote={isRemote}
+        dspActive={dspActive}
+        onHaptic={triggerHaptic}
         onSetVolume={(vol) => musicTransport.setVolume(vol)}
         onToggleMute={() => musicTransport.toggleMute()}
       />

@@ -750,11 +750,26 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     const graph = graphRef.current;
     if (graph?.isInitialized()) {
       graph.setMasterGain(effective, 0.02);
-      if (deckARef.current) deckARef.current.volume = 1;
-      if (deckBRef.current) deckBRef.current.volume = 1;
+      if (deckARef.current) {
+        deckARef.current.volume = 1;
+        deckARef.current.muted = false;
+      }
+      if (deckBRef.current) {
+        deckBRef.current.volume = 1;
+        deckBRef.current.muted = false;
+      }
     } else {
+      // Sync `.muted` explicitly so iOS Safari/PWA (where `.volume` is read-only) actually mutes.
+      const shouldMute = Boolean(muted) || effective <= 0;
       const activeEl = getActiveEl();
-      if (activeEl) activeEl.volume = effective;
+      if (activeEl) {
+        activeEl.volume = effective;
+        activeEl.muted = shouldMute;
+      }
+      const standbyEl = getDeckEl(getStandbyDeckId());
+      if (standbyEl) {
+        standbyEl.muted = shouldMute;
+      }
     }
   };
 
@@ -2593,7 +2608,10 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         const gainB = outDeckId === 'B' ? outGain : inGain;
         graph.setDeckGains(gainA, gainB, 0);
       } else {
+        const shouldMute = Boolean(muted) || sleepFadeMultiplierRef.current <= 0;
         const base = (muted ? 0 : volume) * sleepFadeMultiplierRef.current;
+        outEl.muted = shouldMute;
+        inEl.muted = shouldMute;
         outEl.volume = base * outGain;
         inEl.volume = base * inGain;
       }

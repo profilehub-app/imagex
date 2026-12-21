@@ -95,6 +95,7 @@ function loadBundle() {
         export { OverlayNotificationsShell } from './src/components/layout/OverlayNotificationsShell';
         export { NotificationMusicCard } from './src/components/music/player/NotificationMusicCard';
         export { NotificationMusicVolumeRow } from './src/components/music/player/NotificationMusicVolumeRow';
+        export { resolveMusicVolumeCapabilities } from './src/services/musicVolumePlatform';
         export { useAppStore } from './src/store/useAppStore';
         export { useMusicPlayerStore } from './src/store/useMusicPlayerStore';
         export { useContentSafetyStore } from './src/store/useContentSafetyStore';
@@ -350,4 +351,143 @@ test('NotificationMusicVolumeRow, NotificationMusicCard, and OverlayNotification
   assert.match(hostSrc, /musicTransport\.toggleMute/);
   assert.match(bridgeSrc, /volume:\s*number/);
   assert.match(bridgeSrc, /muted:\s*boolean/);
+});
+
+test('Volume capabilities and UI differentiate Windows Desktop, Windows/Desktop Web, Android, and iOS PWA', () => {
+  const fx = loadBundle();
+
+  // 1. Windows Desktop (.exe / Overlay)
+  const winDesktop = fx.resolveMusicVolumeCapabilities({
+    isOverlaySurface: true,
+    desktopApp: true,
+    androidApp: false,
+    iosWebKit: false,
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+  });
+  assert.equal(winDesktop.platform, 'windows_desktop');
+  assert.equal(winDesktop.supportsSlider, true);
+  assert.equal(winDesktop.hardwareVolumeOnly, false);
+  assert.equal(winDesktop.touchMode, false);
+  assert.equal(winDesktop.useHaptics, false);
+
+  const winDesktopHtml = fx.renderToStaticMarkup(
+    fx.React.createElement(fx.NotificationMusicVolumeRow, {
+      volume: 0.72,
+      muted: false,
+      isEn: false,
+      capabilities: winDesktop,
+      onSetVolume: () => {},
+      onToggleMute: () => {},
+    }),
+  );
+  assert.match(winDesktopHtml, /data-notif-volume-platform="windows_desktop"/);
+  assert.match(winDesktopHtml, /data-notif-volume-mode="desktop-slider"/);
+  assert.match(winDesktopHtml, /type="range"/);
+  assert.match(winDesktopHtml, /aria-label="Volume"/);
+
+  // 2. Windows Web browser (non-PyWebView)
+  const winWeb = fx.resolveMusicVolumeCapabilities({
+    isOverlaySurface: false,
+    desktopApp: false,
+    androidApp: false,
+    iosWebKit: false,
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/134.0.0.0',
+  });
+  assert.equal(winWeb.platform, 'windows_web');
+  assert.equal(winWeb.supportsSlider, true);
+  assert.equal(winWeb.touchMode, false);
+
+  // 3. Android (APK or Android Web) -> touch slider + haptics + App volume label
+  const androidCaps = fx.resolveMusicVolumeCapabilities({
+    desktopApp: false,
+    androidApp: true,
+    iosWebKit: false,
+    userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 9)',
+  });
+  assert.equal(androidCaps.platform, 'android');
+  assert.equal(androidCaps.supportsSlider, true);
+  assert.equal(androidCaps.touchMode, true);
+  assert.equal(androidCaps.useHaptics, true);
+
+  const androidHtml = fx.renderToStaticMarkup(
+    fx.React.createElement(fx.NotificationMusicVolumeRow, {
+      volume: 0.55,
+      muted: false,
+      isEn: false,
+      capabilities: androidCaps,
+      onSetVolume: () => {},
+      onToggleMute: () => {},
+    }),
+  );
+  assert.match(androidHtml, /data-notif-volume-platform="android"/);
+  assert.match(androidHtml, /data-notif-volume-mode="touch-slider"/);
+  assert.match(androidHtml, /notif-vol-slider[^"]*is-touch/);
+  assert.match(androidHtml, /aria-label="Volume do app"/);
+  assert.match(androidHtml, /w-9 h-9/);
+
+  // 4. iOS PWA local playback (no Web Audio DSP) -> hardware volume buttons + working Mute toggle
+  const iosPwaLocal = fx.resolveMusicVolumeCapabilities({
+    desktopApp: false,
+    androidApp: false,
+    iosWebKit: true,
+    iosStandalonePwa: true,
+    isRemote: false,
+    dspActive: false,
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) Safari/604.1',
+  });
+  assert.equal(iosPwaLocal.platform, 'ios_pwa');
+  assert.equal(iosPwaLocal.supportsSlider, false);
+  assert.equal(iosPwaLocal.hardwareVolumeOnly, true);
+  assert.equal(iosPwaLocal.touchMode, true);
+  assert.equal(iosPwaLocal.useHaptics, true);
+
+  const iosPwaPtHtml = fx.renderToStaticMarkup(
+    fx.React.createElement(fx.NotificationMusicVolumeRow, {
+      volume: 0.9,
+      muted: false,
+      isEn: false,
+      capabilities: iosPwaLocal,
+      onSetVolume: () => {},
+      onToggleMute: () => {},
+    }),
+  );
+  assert.match(iosPwaPtHtml, /data-notif-volume-platform="ios_pwa"/);
+  assert.match(iosPwaPtHtml, /data-notif-volume-mode="ios-hardware-only"/);
+  assert.doesNotMatch(iosPwaPtHtml, /type="range"/);
+  assert.match(iosPwaPtHtml, /Use os botões físicos \(iOS PWA\)/);
+  assert.match(iosPwaPtHtml, /aria-label="Silenciar"/);
+
+  const iosPwaEnMutedHtml = fx.renderToStaticMarkup(
+    fx.React.createElement(fx.NotificationMusicVolumeRow, {
+      volume: 0.9,
+      muted: true,
+      isEn: true,
+      capabilities: iosPwaLocal,
+      onSetVolume: () => {},
+      onToggleMute: () => {},
+    }),
+  );
+  assert.match(iosPwaEnMutedHtml, /Muted — tap to unmute/);
+  assert.match(iosPwaEnMutedHtml, /aria-label="Unmute"/);
+
+  // 5. iOS PWA controlling remote Desktop PC -> slider re-enabled for remote device
+  const iosPwaRemote = fx.resolveMusicVolumeCapabilities({
+    desktopApp: false,
+    androidApp: false,
+    iosWebKit: true,
+    iosStandalonePwa: true,
+    isRemote: true,
+    dspActive: false,
+  });
+  assert.equal(iosPwaRemote.platform, 'ios_pwa');
+  assert.equal(iosPwaRemote.supportsSlider, true);
+  assert.equal(iosPwaRemote.hardwareVolumeOnly, false);
+
+  // 6. MusicAudioEngine explicitly sets .muted on native <audio> elements for iOS Safari/PWA
+  const engineSrc = fs.readFileSync(
+    path.join(front, 'src', 'components', 'music', 'player', 'MusicAudioEngine.tsx'),
+    'utf-8',
+  );
+  assert.match(engineSrc, /activeEl\.muted\s*=\s*shouldMute/);
+  assert.match(engineSrc, /standbyEl\.muted\s*=\s*shouldMute/);
 });

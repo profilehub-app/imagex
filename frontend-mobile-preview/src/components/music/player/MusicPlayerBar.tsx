@@ -53,6 +53,8 @@ import { useMusicPreferencesStore } from '../../../store/useMusicPreferencesStor
 import { useMusicStore } from '../../../store/useMusicStore';
 import { translations } from '../../../i18n/translations';
 import { hasMatchingOfflineCopy } from '../../../services/musicPlaybackIdentity';
+import { isIosWebKit, needsWebAudioDsp } from '../../../services/musicAudioGraph';
+import { resolveMusicVolumeCapabilities } from '../../../services/musicVolumePlatform';
 import { navigateMusicRoute } from '../../../services/musicNavigation';
 import { MusicTelemetryBadge } from '../MusicTelemetryBadge';
 import { MusicCoverMosaic } from '../hub/parts/MusicCoverMosaic';
@@ -85,6 +87,13 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   const navigateToView = useAppStore((s) => s.navigateToView);
   const safeModeEnabled = useContentSafetyStore((s) => selectIsMusicLockedForAudio(s, localOnly));
   const offlineModeManual = useMusicPreferencesStore((s) => s.offlineModeManual);
+  const eqEnabled = useMusicPreferencesStore((s) => s.eqEnabled);
+  const eqBands = useMusicPreferencesStore((s) => s.eqBands);
+  const monoAudio = useMusicPreferencesStore((s) => s.monoAudio);
+  const balance = useMusicPreferencesStore((s) => s.balance);
+  const loudnessMode = useMusicPreferencesStore((s) => s.loudnessMode);
+  const crossfadeSeconds = useMusicPreferencesStore((s) => s.crossfadeSeconds);
+  const immersiveSpectrum = useMusicPreferencesStore((s) => s.immersiveSpectrum);
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
   const pt = t.player;
   const labT = translations[language]?.musicLab || translations['pt-BR'].musicLab;
@@ -645,6 +654,15 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
       : 0.9
     : volume;
   const effectiveMuted = isRemote ? Boolean(controlledDevice?.muted) : muted;
+  const volumeCaps = resolveMusicVolumeCapabilities({
+    isRemote,
+    dspActive: needsWebAudioDsp(
+      { eqEnabled, eqBands, monoAudio, balance, loudnessMode },
+      crossfadeSeconds,
+      immersiveSpectrum,
+      isIosWebKit(),
+    ),
+  });
   const effectiveShuffle = isRemote ? Boolean(controlledDevice?.shuffle) : shuffle;
   const effectiveRepeat = isRemote ? (controlledDevice?.repeat || 'off') : repeat;
 
@@ -1241,28 +1259,37 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
               <span className="music-slot-wrap">
                 <button
                   type="button"
-                  onClick={() => musicTransport.toggleMute()}
+                  onClick={() => {
+                    if (volumeCaps.useHaptics) triggerHaptic('confirm');
+                    musicTransport.toggleMute();
+                  }}
                   aria-label={effectiveMuted ? pt.unmute : pt.mute}
                   className="music-tier1 border border-transparent w-8 h-8 rounded-full flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] transition-colors"
                 >
-                  {effectiveMuted || effectiveVolume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
+                  {effectiveMuted || (!volumeCaps.hardwareVolumeOnly && effectiveVolume === 0) ? (
+                    <VolumeX size={16} />
+                  ) : (
+                    <Volume2 size={16} />
+                  )}
                 </button>
               </span>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.02}
-                value={effectiveMuted ? 0 : effectiveVolume}
-                onChange={(e) => musicTransport.setVolume(Number(e.target.value))}
-                aria-label="Volume"
-                style={
-                  {
-                    '--vol-pct': `${Math.round(Math.max(0, Math.min(1, effectiveMuted ? 0 : effectiveVolume)) * 100)}%`,
-                  } as React.CSSProperties
-                }
-                className="dock-vol-slider cursor-pointer"
-              />
+              {volumeCaps.supportsSlider && (
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={effectiveMuted ? 0 : effectiveVolume}
+                  onChange={(e) => musicTransport.setVolume(Number(e.target.value))}
+                  aria-label="Volume"
+                  style={
+                    {
+                      '--vol-pct': `${Math.round(Math.max(0, Math.min(1, effectiveMuted ? 0 : effectiveVolume)) * 100)}%`,
+                    } as React.CSSProperties
+                  }
+                  className="dock-vol-slider cursor-pointer"
+                />
+              )}
             </div>
 
             {/* Compact More Controls Popover (auto-surfaces any container-hidden controls + Context, EQ, Sleep Timer, PiP, Telemetry) */}
@@ -1290,22 +1317,45 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
                   <div className="dock-more-item-volume items-center gap-2 px-2.5 py-2 border-b border-[var(--tl-border,rgba(148,163,184,0.16))] mb-1">
                     <button
                       type="button"
-                      onClick={() => musicTransport.toggleMute()}
+                      onClick={() => {
+                        if (volumeCaps.useHaptics) triggerHaptic('confirm');
+                        musicTransport.toggleMute();
+                      }}
                       aria-label={effectiveMuted ? pt.unmute : pt.mute}
-                      className="shrink-0 w-7 h-7 rounded-full inline-flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
+                      className="shrink-0 w-8 h-8 rounded-full inline-flex items-center justify-center text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))]"
                     >
-                      {effectiveMuted || effectiveVolume === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                      {effectiveMuted || (!volumeCaps.hardwareVolumeOnly && effectiveVolume === 0) ? (
+                        <VolumeX size={14} />
+                      ) : (
+                        <Volume2 size={14} />
+                      )}
                     </button>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1}
-                      step={0.02}
-                      value={effectiveMuted ? 0 : effectiveVolume}
-                      onChange={(e) => musicTransport.setVolume(Number(e.target.value))}
-                      aria-label="Volume"
-                      className="w-full accent-[var(--tl-accent,#38bdf8)] cursor-pointer"
-                    />
+                    {volumeCaps.hardwareVolumeOnly ? (
+                      <span className="text-[11px] text-[var(--tl-text-secondary,#94a3b8)] truncate">
+                        {effectiveMuted
+                          ? isEn
+                            ? 'Muted (tap to unmute)'
+                            : 'Silenciado (toque p/ ativar)'
+                          : volumeCaps.platform === 'ios_pwa'
+                            ? isEn
+                              ? 'Device buttons (iOS PWA)'
+                              : 'Botões físicos (iOS PWA)'
+                            : isEn
+                              ? 'Device buttons (iOS)'
+                              : 'Botões físicos (iOS)'}
+                      </span>
+                    ) : (
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={effectiveMuted ? 0 : effectiveVolume}
+                        onChange={(e) => musicTransport.setVolume(Number(e.target.value))}
+                        aria-label={volumeCaps.platform === 'android' ? (isEn ? 'App volume' : 'Volume do app') : 'Volume'}
+                        className="w-full accent-[var(--tl-accent,#38bdf8)] cursor-pointer"
+                      />
+                    )}
                   </div>
 
                   {!isRemote && !isSpoken && (

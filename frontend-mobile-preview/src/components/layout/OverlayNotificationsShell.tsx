@@ -583,6 +583,7 @@ export const OverlayNotificationsShell: React.FC = () => {
                 volume={typeof music.volume === 'number' && Number.isFinite(music.volume) ? music.volume : 0.9}
                 muted={Boolean(music.muted)}
                 isEn={isEn}
+                isOverlaySurface
                 onSetVolume={(vol) => sendCommand({ type: 'set-volume', volume: vol })}
                 onToggleMute={() => sendCommand({ type: 'toggle-mute' })}
               />
