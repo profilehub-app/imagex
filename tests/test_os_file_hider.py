@@ -453,3 +453,97 @@ def test_android_nomedia_and_dot_prefix_hiding_and_ios_excluded(tmp_path, monkey
     monkeypatch.setattr(os_file_hider, "get_os_platform_kind", lambda: "ios")
     assert is_os_hiding_supported() is False
     assert svc.get_status_payload()["osFileHidingSupported"] is False
+
+
+def test_reconcile_os_hidden_files_concurrent_with_safety_save_never_deadlocks(tmp_path):
+    """Regression: reconcile_os_hidden_files must never hold _ATTR_LOCK while acquiring ContentSafetyService._lock."""
+    import threading
+    import time
+
+    data_dir = tmp_path / "data"
+    config_dir = tmp_path / "config"
+    (data_dir / "albums").mkdir(parents=True)
+    (data_dir / "videos" / "Geral").mkdir(parents=True)
+    (data_dir / "cache" / "images").mkdir(parents=True)
+    config_dir.mkdir(parents=True)
+
+    albums = [
+        {"session_id": f"alb_{i}", "source_page": f"https://adult-site-{i % 5}.example/a/{i}", "folder": "Geral", "title": "xxx explicit"}
+        for i in range(25)
+    ]
+    for i in range(25):
+        (data_dir / "albums" / f"alb_{i}.json").write_text("{}", encoding="utf-8")
+
+    svc = ContentSafetyService(data_dir / "content_safety.json")
+    svc.toggle(True)
+
+    orig_classify_album = svc.classify_album
+    reconcile_entered = threading.Event()
+
+    def slow_classify_album(album, **kwargs):
+        reconcile_entered.set()
+        time.sleep(0.002)
+        return orig_classify_album(album, **kwargs)
+
+    svc.classify_album = slow_classify_album  # type: ignore[method-assign]
+
+    errors: list[BaseException] = []
+
+    def run_reconcile():
+        try:
+            for _ in range(5):
+                reconcile_os_hidden_files(
+                    svc,
+                    data_dir=data_dir,
+                    config_dir=config_dir,
+                    albums=albums,
+                    videos=[],
+                    trash_items=[],
+                    favorite_profiles=[],
+                    creator_folder_map={},
+                )
+        except BaseException as exc:
+            errors.append(exc)
+
+    def run_saves():
+        try:
+            reconcile_entered.wait(timeout=2.0)
+            for i in range(10):
+                svc.record_learned_domain(f"new-site-{i}.example", verdict="nsfw", reason="test")
+                svc.learn_domains_from_explicit_items([
+                    {
+                        "session_id": f"learn_{i}",
+                        "source_page": f"https://batch-site-{i}.example/post",
+                        "title": "explicit nsfw xxx",
+                        "tags": ["nsfw"],
+                    }
+                ])
+                svc._save()
+        except BaseException as exc:
+            errors.append(exc)
+
+    def run_readers():
+        try:
+            reconcile_entered.wait(timeout=2.0)
+            for _ in range(100):
+                _ = svc.is_enabled()
+                _ = svc.is_music_hub_blocked()
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=run_reconcile, name="test-reconcile"),
+        threading.Thread(target=run_saves, name="test-saves"),
+        threading.Thread(target=run_readers, name="test-readers"),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5.0)
+        assert not t.is_alive(), f"Thread {t.name} deadlocked or hung > 5s"
+
+    assert errors == []
+    learned = svc._state.get("learnedDomains") or {}
+    assert "new-site-0.example" in learned
+    assert "batch-site-0.example" in learned
+

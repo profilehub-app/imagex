@@ -1263,7 +1263,7 @@ export const LightboxModal: React.FC = () => {
               }}
             >
               {isGifItem ? (
-                forceOriginalGif ? (
+                forceOriginalGif || !animVideoSrc ? (
                   <img
                     src={imgSrc}
                     alt={lightboxImage.title}

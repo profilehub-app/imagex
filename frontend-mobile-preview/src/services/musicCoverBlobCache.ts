@@ -5,6 +5,7 @@
  */
 
 import type { OfflineIndexRecord, StoredCoverBlob } from '../types/musicLab';
+import { resolveApiUrl } from './apiBase';
 import { extractIdbCoverKey, isIdbCoverUri } from './musicCoverArt';
 import { getCoverBlob, putCoverBlob, saveCoverAndLinkReleaseOffline } from './musicOfflineDb';
 import { registerMusicSafetyCleanup } from './musicSafetyCleanup';
@@ -223,6 +224,86 @@ export interface CachedCoverResult {
   updatedOfflineRecords: OfflineIndexRecord[];
 }
 
+async function normalizeImageBlob(blob: Blob): Promise<Blob | null> {
+  if (!blob.size) return null;
+  const rawMime = (blob.type || '').split(';')[0].trim().toLowerCase();
+  let mime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+  if (!/^image\/(?:jpeg|png|webp|avif)$/.test(mime) && (!mime || mime === 'application/octet-stream')) {
+    const header = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
+    if (header.length >= 3 && header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) {
+      mime = 'image/jpeg';
+    } else if (
+      header.length >= 8 &&
+      header[0] === 0x89 && header[1] === 0x50 && header[2] === 0x4e && header[3] === 0x47 &&
+      header[4] === 0x0d && header[5] === 0x0a && header[6] === 0x1a && header[7] === 0x0a
+    ) {
+      mime = 'image/png';
+    } else if (
+      header.length >= 12 &&
+      header[0] === 0x52 && header[1] === 0x49 && header[2] === 0x46 && header[3] === 0x46 &&
+      header[8] === 0x57 && header[9] === 0x45 && header[10] === 0x42 && header[11] === 0x50
+    ) {
+      mime = 'image/webp';
+    } else if (
+      header.length >= 12 &&
+      header[4] === 0x66 && header[5] === 0x74 && header[6] === 0x79 && header[7] === 0x70
+    ) {
+      const brand = String.fromCharCode(header[8], header[9], header[10], header[11]).toLowerCase();
+      if (brand === 'avif' || brand === 'avis') {
+        mime = 'image/avif';
+      }
+    }
+  }
+  if (!/^image\/(?:jpeg|png|webp|avif)$/.test(mime)) return null;
+  return blob.type === mime ? blob : new Blob([blob], { type: mime });
+}
+
+async function decodeImageDimensions(url: string, signal?: AbortSignal): Promise<{ width: number; height: number }> {
+  const probe = new Image();
+  probe.src = url;
+  try {
+    await probe.decode();
+    if (probe.naturalWidth > 0 && probe.naturalHeight > 0) {
+      return { width: probe.naturalWidth, height: probe.naturalHeight };
+    }
+  } catch {
+    // iOS WebKit can reject decode() even when the image loads cleanly via onload.
+  }
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  if (probe.complete && probe.naturalWidth > 0 && probe.naturalHeight > 0) {
+    return { width: probe.naturalWidth, height: probe.naturalHeight };
+  }
+  return new Promise<{ width: number; height: number }>((resolve, reject) => {
+    const cleanup = () => {
+      probe.onload = null;
+      probe.onerror = null;
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
+    probe.onload = () => {
+      cleanup();
+      if (probe.naturalWidth > 0 && probe.naturalHeight > 0) {
+        resolve({ width: probe.naturalWidth, height: probe.naturalHeight });
+      } else {
+        reject(new Error('invalid_cover_dimensions'));
+      }
+    };
+    probe.onerror = () => {
+      cleanup();
+      reject(new Error('cover_image_load_failed'));
+    };
+    probe.src = url;
+  });
+}
+
 export async function cacheRemoteCoverBlob(
   path: string | null | undefined,
   coverKey: string,
@@ -241,24 +322,49 @@ export async function cacheRemoteCoverBlob(
     return { coverKey: key, updatedOfflineRecords };
   }
 
+  if (path && isIdbCoverUri(path)) {
+    const sourceKey = extractIdbCoverKey(path);
+    if (!sourceKey) return null;
+    const sourceRecord = await getCoverBlob(sourceKey).catch(() => undefined);
+    if (!sourceRecord?.blob) return null;
+    const payload: StoredCoverBlob = {
+      cover_key: key,
+      blob: sourceRecord.blob,
+      mime_type: sourceRecord.mime_type,
+      width: sourceRecord.width,
+      height: sourceRecord.height,
+    };
+    let updatedOfflineRecords: OfflineIndexRecord[] = [];
+    if (opts?.releaseIdToLink) {
+      updatedOfflineRecords = await saveCoverAndLinkReleaseOffline(opts.releaseIdToLink, payload);
+    } else {
+      await putCoverBlob(payload);
+    }
+    notifyCoverBlobSaved(key);
+    return { coverKey: key, updatedOfflineRecords };
+  }
+
   if (!path || !path.startsWith('/api/music/') || path.startsWith('//')) return null;
-  const response = await fetch(path, { cache: 'no-store', signal: opts?.signal, redirect: 'error' });
+  const response = await fetch(resolveApiUrl(path), {
+    cache: 'no-store',
+    credentials: 'same-origin',
+    signal: opts?.signal,
+    redirect: 'error',
+  });
   if (response.status !== 200) return null;
-  const cover = await response.blob();
-  if (!cover.size || !/^image\/(jpeg|png|webp|avif)$/.test(cover.type)) return null;
+  const cover = await normalizeImageBlob(await response.blob());
+  if (!cover) return null;
 
   const url = URL.createObjectURL(cover);
   try {
-    const probe = new Image();
-    probe.src = url;
-    await probe.decode();
+    const { width, height } = await decodeImageDimensions(url, opts?.signal);
     opts?.signal?.throwIfAborted();
     const payload: StoredCoverBlob = {
       cover_key: key,
       blob: cover,
       mime_type: cover.type,
-      width: probe.naturalWidth,
-      height: probe.naturalHeight,
+      width,
+      height,
     };
     let updatedOfflineRecords: OfflineIndexRecord[] = [];
     if (opts?.releaseIdToLink) {

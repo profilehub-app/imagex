@@ -235,8 +235,13 @@ export class BackendApiClient {
    * Fetches full probed details for a specific album from the backend.
    */
   async fetchAlbumDetails(sessionId: string): Promise<Album | null> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
     try {
-      const res = await fetch(`/api/albums/${encodeURIComponent(sessionId)}`, { cache: 'no-store' });
+      const res = await fetch(`/api/albums/${encodeURIComponent(sessionId)}`, {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
       const safetyErr = await parseSafeModeErrorResponse(res);
       if (safetyErr) throw safetyErr;
       if (!res.ok) return null;
@@ -249,6 +254,8 @@ export class BackendApiClient {
     } catch (err) {
       if (err instanceof ContentSafetyApiError) throw err;
       return null;
+    } finally {
+      clearTimeout(timer);
     }
   }
 

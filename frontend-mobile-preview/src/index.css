@@ -1520,6 +1520,110 @@ html:not(.dark) .dock-vol-slider {
   transition: transform 0.14s ease;
 }
 
+/* Notification Center & Overlay Music Card Volume Slider */
+.notif-vol-slider {
+  --slider-track-size: 6px;
+  --slider-thumb-size: 14px;
+  --slider-track-radius: 9999px;
+  --slider-thumb-radius: 50%;
+  --slider-track-color: rgba(255, 255, 255, 0.22);
+  --slider-fill-color: var(--tl-accent, #38bdf8);
+  --slider-thumb-color: #ffffff;
+  --slider-direction: to right;
+
+  -webkit-appearance: none;
+  appearance: none;
+  inline-size: 100%;
+  block-size: 28px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+
+.notif-vol-slider:dir(rtl) {
+  --slider-direction: to left;
+}
+
+html.theme-clean-light .notif-vol-slider {
+  --slider-track-color: rgba(15, 23, 42, 0.22);
+  --slider-thumb-color: var(--tl-accent, #2563eb);
+}
+
+.notif-vol-slider:focus-visible {
+  outline: 2px solid var(--slider-fill-color);
+  outline-offset: 2px;
+}
+
+.notif-vol-slider::-webkit-slider-runnable-track {
+  block-size: var(--slider-track-size);
+  border: 0;
+  border-radius: var(--slider-track-radius);
+  background: linear-gradient(
+    var(--slider-direction),
+    var(--slider-fill-color) var(--slider-progress, 0%),
+    var(--slider-track-color) var(--slider-progress, 0%)
+  );
+}
+
+.notif-vol-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  inline-size: var(--slider-thumb-size);
+  block-size: var(--slider-thumb-size);
+  margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+  border: 0;
+  border-radius: var(--slider-thumb-radius);
+  background: var(--slider-thumb-color);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  transition: transform 0.14s ease;
+}
+
+.notif-vol-slider:hover::-webkit-slider-thumb,
+.notif-vol-slider:active::-webkit-slider-thumb {
+  transform: scale(1.12);
+}
+
+.notif-vol-slider::-moz-range-track {
+  block-size: var(--slider-track-size);
+  border: 0;
+  border-radius: var(--slider-track-radius);
+  background: var(--slider-track-color);
+}
+
+.notif-vol-slider::-moz-range-progress {
+  block-size: var(--slider-track-size);
+  border-radius: var(--slider-track-radius);
+  background: var(--slider-fill-color);
+}
+
+.notif-vol-slider::-moz-range-thumb {
+  inline-size: var(--slider-thumb-size);
+  block-size: var(--slider-thumb-size);
+  border: 0;
+  border-radius: var(--slider-thumb-radius);
+  background: var(--slider-thumb-color);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  transition: transform 0.14s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notif-vol-slider::-webkit-slider-thumb,
+  .notif-vol-slider::-moz-range-thumb {
+    transition: none;
+  }
+}
+
+html[data-disable-animations="true"] .notif-vol-slider::-webkit-slider-thumb,
+html[data-disable-animations="true"] .notif-vol-slider::-moz-range-thumb,
+html[data-music-motion="off"] .notif-vol-slider::-webkit-slider-thumb,
+html[data-music-motion="off"] .notif-vol-slider::-moz-range-thumb {
+  transition: none;
+}
+
 /* Tier 3 — Medium: 760px .. 899px (min total: 28 + 24 + 148 + 216 + 297 = 713px <= 760px) */
 @container music-dock (max-width: 899px) {
   .music-dock-bar {

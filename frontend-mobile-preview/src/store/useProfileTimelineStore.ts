@@ -57,6 +57,7 @@ import {
   registerTimelineStoreHandlers,
 } from '../services/timelineSafetySync';
 import { useAppStore } from './useAppStore';
+import { waitForBackgroundNetworkTurn, wakeBackgroundNetworkWaiters } from '../services/networkPriorityGate';
 import { readTimelineCatalog, writeTimelineCatalog, catalogSnapshot } from '../services/timelineCatalogCache';
 import {useProfileDirectoryLibraryStore} from './useProfileDirectoryLibraryStore';
 import {useProfileHubLibraryStore} from './useProfileHubLibraryStore';
@@ -92,6 +93,7 @@ const enrichedCatalogUrls = new Set<string>();
 const enrichingCatalogUrls = new Set<string>();
 let threadViewController: AbortController | undefined;
 let profileLoadMoreController: AbortController | undefined;
+let activeTimelineRefreshController: AbortController | null = null;
 
 const MAX_ALBUM_CACHE_ENTRIES = 200;
 const MAX_ENRICHED_URL_SET = 500;
@@ -1145,6 +1147,8 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
   },
 
   suspendRequests: () => {
+    activeTimelineRefreshController?.abort();
+    activeTimelineRefreshController = null;
     for (const controller of creatorCatalogControllers.values()) controller.abort();
     creatorCatalogControllers.clear();
     for (const controller of browseControllers.values()) controller.abort();
@@ -1263,29 +1267,57 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
 
   refreshMissingCreators: async (creatorIds: string[], signal?: AbortSignal) => {
     if (signal?.aborted || creatorIds.length === 0) return;
-    await get().loadTimelineData();
-    const targetSet = new Set(creatorIds);
-    const creators = prioritizeCreatorsForDiscovery(get().creators.filter(creator => targetSet.has(creator.id)));
-    const background = get().freshBootState === 'ready';
-    await runPrioritizedRefreshQueue({
-      items: creators,
-      concurrency: TIMELINE_REFRESH_CONCURRENCY,
-      cooldownMs: TIMELINE_CREATOR_COOLDOWN_MS,
-      force: false,
-      getRefreshedAt: (c) => get().creatorRefreshedAt[c.id],
-      signal,
-      worker: async (creator) => {
-        if (signal?.aborted) return;
-        if (get().creators.some(current => current.id === creator.id && current.profileUrl === creator.url)) {
-          await get().discoverCreatorCatalog(creator.id, signal, false, { backgroundBuffer: background });
-        }
-      },
-    });
+    const queueController = new AbortController();
+    const onParentAbort = () => queueController.abort();
+    signal?.addEventListener('abort', onParentAbort, { once: true });
+    activeTimelineRefreshController = queueController;
+    try {
+      await get().loadTimelineData();
+      if (queueController.signal.aborted) return;
+      const targetSet = new Set(creatorIds);
+      const creators = prioritizeCreatorsForDiscovery(get().creators.filter(creator => targetSet.has(creator.id)));
+      const background = get().freshBootState === 'ready';
+      await runPrioritizedRefreshQueue({
+        items: creators,
+        concurrency: TIMELINE_REFRESH_CONCURRENCY,
+        cooldownMs: TIMELINE_CREATOR_COOLDOWN_MS,
+        force: false,
+        getRefreshedAt: (c) => get().creatorRefreshedAt[c.id],
+        signal: queueController.signal,
+        beforeItem: (workerIndex, sig, shouldContinue) =>
+          waitForBackgroundNetworkTurn(workerIndex, sig, { shouldContinue }),
+        onDrain: wakeBackgroundNetworkWaiters,
+        worker: async (creator) => {
+          if (queueController.signal.aborted) return;
+          if (get().creators.some(current => current.id === creator.id && current.profileUrl === creator.url)) {
+            await get().discoverCreatorCatalog(creator.id, queueController.signal, false, { backgroundBuffer: background });
+          }
+        },
+      });
+    } finally {
+      signal?.removeEventListener('abort', onParentAbort);
+      if (activeTimelineRefreshController === queueController) {
+        activeTimelineRefreshController = null;
+      }
+    }
   },
 
   refreshTimeline: async (signal?: AbortSignal, options?: { force?: boolean; flushImmediately?: boolean }) => {
     if (signal?.aborted) return;
+    activeTimelineRefreshController?.abort();
+    const queueController = new AbortController();
+    const onParentAbort = () => queueController.abort();
+    signal?.addEventListener('abort', onParentAbort, { once: true });
+    activeTimelineRefreshController = queueController;
+
     await get().loadTimelineData();
+    if (queueController.signal.aborted) {
+      signal?.removeEventListener('abort', onParentAbort);
+      if (activeTimelineRefreshController === queueController) {
+        activeTimelineRefreshController = null;
+      }
+      return;
+    }
     const creators = prioritizeCreatorsForDiscovery(get().creators);
     const isFreshSkeletonBoot = get().freshBootState === 'skeleton';
     const collectedFresh: TimelinePost[] = [];
@@ -1308,15 +1340,18 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
         cooldownMs: TIMELINE_CREATOR_COOLDOWN_MS,
         force: Boolean(options?.force),
         getRefreshedAt: (c) => get().creatorRefreshedAt[c.id],
-        signal,
+        signal: queueController.signal,
+        beforeItem: (workerIndex, sig, shouldContinue) =>
+          waitForBackgroundNetworkTurn(workerIndex, sig, { shouldContinue }),
+        onDrain: wakeBackgroundNetworkWaiters,
         worker: async (creator) => {
-          if (signal?.aborted) return;
+          if (queueController.signal.aborted) return;
           if (!get().creators.some(current => current.id === creator.id && current.profileUrl === creator.url)) {
             return;
           }
           const deferNow = !batchCommitted && get().freshBootState === 'skeleton';
           const bgBuffer = !isFreshSkeletonBoot && batchCommitted && !options?.flushImmediately && !options?.force && get().freshBootState === 'ready';
-          await get().discoverCreatorCatalog(creator.id, signal, false, {
+          await get().discoverCreatorCatalog(creator.id, queueController.signal, false, {
             force: Boolean(options?.force),
             deferToFreshBatch: deferNow,
             backgroundBuffer: bgBuffer,
@@ -1330,6 +1365,10 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
       });
     } finally {
       if (windowTimer !== null) clearTimeout(windowTimer);
+      signal?.removeEventListener('abort', onParentAbort);
+      if (activeTimelineRefreshController === queueController) {
+        activeTimelineRefreshController = null;
+      }
       commitWindow();
     }
   },
@@ -2545,6 +2584,9 @@ registerTimelineStoreHandlers({
     if (!isTimelineSafetyGenerationCurrent(gen)) return;
     await st.loadTimelineData();
     if (!isTimelineSafetyGenerationCurrent(gen)) return;
-    void st.refreshTimeline(undefined, { force: true, flushImmediately: true });
+    const activeView = useAppStore.getState().currentView;
+    if (activeView === 'timeline-preview') {
+      void st.refreshTimeline(undefined, { force: true, flushImmediately: true });
+    }
   },
 });

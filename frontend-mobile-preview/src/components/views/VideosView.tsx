@@ -62,6 +62,7 @@ import {
 } from '../../services/videoOfflineDb';
 import { launchFlyToBell } from '../../services/flyToBell';
 import { isAndroidEmbeddedApp, isServerConfigured, resolveApiUrl } from '../../services/apiBase';
+import { useBrowserOnline } from '../../hooks/useBrowserOnline';
 
 const getVideoResolutionLabel = (video?: Partial<VideoItem>, title?: string, filename?: string) => {
   const h = video?.height || 0;
@@ -71,34 +72,35 @@ const getVideoResolutionLabel = (video?: Partial<VideoItem>, title?: string, fil
   const fps = video?.fps || 0;
   const t = ((title || video?.title || '') + ' ' + (filename || video?.filename || '')).toLowerCase();
   const is60 = fps >= 50 || /\b60fps\b|1080p60|720p60|\b60\s*fps\b/i.test(t);
+  const badgeClass = 'bg-black/65 text-white/95 border-white/15';
 
   // 1. 4K UHD (3840x2160 / 2160p / 4K)
   if (shortSide >= 2160 || longSide >= 3840 || /(2160p|4k|uhd)/i.test(t)) {
-    return { label: is60 ? '4K 60fps' : '4K UHD', badgeClass: 'bg-amber-500/25 text-amber-300 border-amber-500/50 shadow-sm' };
+    return { label: is60 ? '4K 60fps' : '4K', badgeClass };
   }
   // 2. 2K QHD (2560x1440 / 1440p / 2K)
   if (shortSide >= 1440 || longSide >= 2560 || /(1440p|2k|qhd)/i.test(t)) {
-    return { label: is60 ? '2K 60fps' : '2K QHD', badgeClass: 'bg-indigo-500/25 text-indigo-300 border-indigo-500/50 shadow-sm' };
+    return { label: is60 ? '2K 60fps' : '2K', badgeClass };
   }
   // 3. 1080p FHD (1920x1080 / 1080p)
   if (shortSide >= 1080 || longSide >= 1920 || /(1080p|1080|fhd)/i.test(t)) {
-    return { label: is60 ? '1080p60' : '1080p FHD', badgeClass: 'bg-violet-900/90 text-violet-200 border-violet-400/50 shadow-sm' };
+    return { label: is60 ? '1080p 60' : '1080p', badgeClass };
   }
   // 4. 720p HD (1280x720 / 720p)
   if (shortSide >= 720 || longSide >= 1280 || /(720p|720)/i.test(t) || (/\bhd\b/i.test(t) && !t.includes('1080') && !t.includes('2160') && !t.includes('4k'))) {
-    return { label: is60 ? '720p60' : '720p HD', badgeClass: 'bg-blue-900/80 text-blue-200 border-blue-400/40' };
+    return { label: is60 ? '720p 60' : '720p', badgeClass };
   }
   // 5. 480p SD
   if (shortSide >= 480 || /(480p|480)/i.test(t)) {
-    return { label: '480p SD', badgeClass: 'bg-slate-800 text-slate-300 border-slate-600/40' };
+    return { label: '480p', badgeClass };
   }
   // 6. 360p
   if (shortSide >= 360 || /(360p|360)/i.test(t)) {
-    return { label: '360p', badgeClass: 'bg-slate-800 text-slate-300 border-slate-600/40' };
+    return { label: '360p', badgeClass };
   }
   // 7. 240p
   if (h >= 240 || /(240p|240)/i.test(t)) {
-    return { label: '240p', badgeClass: 'bg-slate-800 text-slate-300 border-slate-600/40' };
+    return { label: '240p', badgeClass };
   }
 
   return null;
@@ -229,12 +231,17 @@ export const VideosView: React.FC = () => {
   const hideNsfwOffline = useContentSafetyStore(
     s => s.connection === 'denied' || s.enabled,
   );
+  const isBrowserOnline = useBrowserOnline();
   const visibleOfflineVideos = useMemo(
     () => (hideNsfwOffline ? offlineVideos.filter(v => !v.contentSafety?.isNsfw) : offlineVideos),
     [hideNsfwOffline, offlineVideos],
   );
+  const offlineVideoById = useMemo(
+    () => new Map(visibleOfflineVideos.map(v => [v.id, v])),
+    [visibleOfflineVideos],
+  );
   const [videoOriginFilter, setVideoOriginFilter] = useState<'all' | 'pc' | 'web' | 'hf' | 'offline' | 'broken'>('all');
-  const isShowingOfflineVideos = videoOriginFilter === 'offline' || videos.length === 0;
+  const isShowingOfflineVideos = videoOriginFilter === 'offline' || !isBrowserOnline || videos.length === 0;
   const displayVideos = isShowingOfflineVideos ? visibleOfflineVideos : videos;
 
   const handleSaveVideoOffline = useCallback(async (video: VideoItem) => {
@@ -1418,7 +1425,7 @@ export const VideosView: React.FC = () => {
                 ? 'bg-sky-600 text-white border-sky-400/60 shadow-sm'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
-            title={t.webScrapedTooltip || "Videos extracted from Web / Scraper or Streaming"}
+            title={t.webScrapedTooltip || (isEn ? "Videos downloaded or streamed from the web" : "Vídeos baixados ou em stream da web")}
           >
             <ExternalLink size={13} />
             <span>{t.originWeb} ({displayVideos.filter(v => isVideoWebOrigin(v)).length})</span>
@@ -1543,7 +1550,7 @@ export const VideosView: React.FC = () => {
             const isDuplicateVideo = Boolean(dupKey && (duplicateVideoMap.get(dupKey) || 0) > 1);
 
             return (
-              <div
+              <article
                 key={video.id}
                 data-video-id={video.id}
                 onClick={() => {
@@ -1551,7 +1558,7 @@ export const VideosView: React.FC = () => {
                     toggleSelectVideo(video.id);
                   }
                 }}
-                className={`group glass-panel rounded-3xl border overflow-hidden transition-all duration-300 flex flex-col justify-between ${
+                className={`group glass-panel rounded-2xl border overflow-hidden transition-all duration-300 flex flex-col justify-between ${
                   highlightedItemId === video.id
                     ? 'ring-4 ring-brand-500 shadow-glow-brand animate-pulse'
                     : ''
@@ -1610,7 +1617,7 @@ export const VideosView: React.FC = () => {
                             highlightEnd: video.highlightEnd,
                             title: video.title,
                             streamUrl: effectiveStream,
-                            sourceUrl: video.sourceUrl || effectiveStream,
+                            sourceUrl: video.sourceUrl || (effectiveStream.startsWith('blob:') ? undefined : effectiveStream),
                             posterUrl: inlinePoster,
                           }}
                           onPlaybackDiagnostic={(diagnostic) => {
@@ -1628,7 +1635,8 @@ export const VideosView: React.FC = () => {
                       onClick={(e) => {
                         e.stopPropagation();
                         closeInlinePlay(video.id);
-                        setActivePlayingVideo(video);
+                        const targetVideo = (!isBrowserOnline && !video.streamUrl?.startsWith('blob:') && offlineVideoById.get(video.id)) || video;
+                        setActivePlayingVideo(targetVideo);
                       }}
                       className="absolute top-2 right-10 z-30 p-1.5 rounded-full bg-black/80 text-white hover:bg-white hover:text-black border border-white/30 transition-all shadow-lg"
                       title={t.expandVideo || "Expand Video"}
@@ -1702,139 +1710,122 @@ export const VideosView: React.FC = () => {
                     )}
 
 
-                  {/* Top-Left Selection Checkbox */}
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      toggleSelectVideo(video.id);
-                    }}
-                    className={`absolute top-2.5 left-2.5 z-20 w-7 h-7 rounded-xl flex items-center justify-center transition-all backdrop-blur-md ${
-                      isSelected
-                        ? 'bg-violet-600 text-white shadow-glow-brand ring-2 ring-white/50 scale-105'
-                        : isSelectionMode || selectedVideoIds.length > 0
-                        ? 'bg-black/70 text-white/60 border border-white/40 hover:border-white'
-                        : 'opacity-0 group-hover:opacity-100 bg-black/60 text-white/50 border border-white/20 hover:border-white'
-                    }`}
-                    title={isSelected ? (t.deselectVideo || "Deselect video") : (t.selectVideo || "Select video")}
-                  >
-                    {isSelected ? <Check size={16} strokeWidth={3} /> : <Square size={13} />}
-                  </button>
+                  {/* Top Overlay Row: exact h-7 parity across selection, folder, duplicate & favorite */}
+                  <div className="absolute top-2.5 inset-x-2.5 z-20 flex items-center justify-between gap-2 pointer-events-none">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleSelectVideo(video.id);
+                        }}
+                        className={`pointer-events-auto h-7 w-7 shrink-0 rounded-full inline-flex items-center justify-center transition-all backdrop-blur-md border ${
+                          isSelected
+                            ? 'bg-violet-600 text-white border-white/40 shadow-glow-brand'
+                            : isSelectionMode || selectedVideoIds.length > 0
+                            ? 'bg-black/65 text-white/80 border-white/30 hover:border-white'
+                            : 'hidden group-hover:inline-flex bg-black/55 text-white/80 border-white/15 hover:border-white/40'
+                        }`}
+                        title={isSelected ? (t.deselectVideo || "Deselect video") : (t.selectVideo || "Select video")}
+                      >
+                        {isSelected ? <Check size={14} strokeWidth={3} /> : <Square size={12} />}
+                      </button>
 
-                  {/* Top Left Folder Tag (Clickable to filter by folder) */}
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setActiveVideoFolder(video.folder);
-                    }}
-                    className={`absolute top-2.5 px-2 py-0.5 rounded-lg bg-black/70 hover:bg-violet-950/90 hover:border-violet-500/60 cursor-pointer backdrop-blur-md border border-white/10 font-mono text-[9px] font-bold text-accent-purple hover:text-white flex items-center gap-1 transition-all z-20 shadow-sm ${
-                      isSelected || isSelectionMode || selectedVideoIds.length > 0 ? 'left-11' : 'left-2.5 group-hover:left-11'
-                    }`}
-                    title={isEn ? `Filter Gallery by folder "${video.folder}"` : `Filtrar Galeria por pasta "${video.folder}"`}
-                  >
-                    <Folder size={10} />
-                    <span>{video.folder}</span>
-                  </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActiveVideoFolder(video.folder);
+                        }}
+                        className="pointer-events-auto h-7 max-w-[140px] inline-flex items-center justify-center gap-1.5 px-2.5 rounded-full bg-black/55 hover:bg-black/75 border border-white/10 backdrop-blur-md text-[11px] font-medium leading-tight text-white/90 hover:text-white transition-colors cursor-pointer"
+                        title={isEn ? `Filter Gallery by folder "${video.folder}"` : `Filtrar Galeria por pasta "${video.folder}"`}
+                      >
+                        <Folder size={11} className="shrink-0 text-white/75" aria-hidden="true" />
+                        <span className="truncate">{video.folder}</span>
+                      </button>
+                    </div>
 
-                  {/* Duplicate badge if detected */}
-                  {isDuplicateVideo && (
-                    <span
-                      className="absolute top-2.5 right-11 px-2 py-0.5 rounded-lg bg-amber-500/90 text-slate-950 font-bold text-[9px] shadow-sm flex items-center gap-1 backdrop-blur-md"
-                      title={isEn ? "Video with same resolution detected as duplicate in gallery" : "Vídeo com mesma resolução detectado como duplicado na galeria"}
-                    >
-                      <Copy size={10} />
-                      <span>{t.duplicateBadge || (isEn ? "Duplicate" : "Duplicado")}</span>
-                    </span>
-                  )}
-
-                  {/* Top Right Favorite Star */}
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      toggleVideoFavorite(video.id);
-                    }}
-                    className={`absolute top-2.5 right-2.5 p-1.5 rounded-xl border backdrop-blur-md transition-all ${
-                      video.isFavorite
-                        ? 'bg-amber-500/30 text-amber-400 border-amber-400/50 shadow-glow-amber'
-                        : 'bg-black/60 hover:bg-black/80 text-slate-400 hover:text-white border-white/10'
-                    }`}
-                    title={video.isFavorite ? (t.removeFavorite || (isEn ? 'Remove from favorites' : 'Remover dos favoritos')) : (t.addFavorite || (isEn ? 'Favorite video' : 'Favoritar vídeo'))}
-                  >
-                    <Star size={13} className={video.isFavorite ? 'fill-amber-400' : ''} />
-                  </button>
-
-                  {/* Bottom Badges: Format, Resolution, Real Size & Storage Origin */}
-                  <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between text-[10px] font-mono font-bold text-white">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="px-1.5 py-0.5 rounded bg-black/70 border border-white/10 text-emerald-400">
-                        {video.format}
-                      </span>
-                      {offlineVideoIds.has(video.id) && (
-                        <OfflineSavedBadge variant="compact" />
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {isDuplicateVideo && (
+                        <span
+                          className="h-7 inline-flex items-center justify-center gap-1 px-2.5 rounded-full bg-amber-950/75 border border-amber-400/35 text-[11px] font-medium leading-tight text-amber-200 backdrop-blur-md"
+                          title={isEn ? "Video with same resolution detected as duplicate in gallery" : "Vídeo com mesma resolução detectado como duplicado na galeria"}
+                        >
+                          <Copy size={11} className="shrink-0" aria-hidden="true" />
+                          <span>{t.duplicateBadge || (isEn ? "Duplicate" : "Duplicado")}</span>
+                        </span>
                       )}
-                      {(() => {
-                        const qInfo = getVideoResolutionLabel(video, video.title, video.filename);
-                        if (!qInfo) return null;
-                        return (
-                          <span className={`px-1.5 py-0.5 rounded border flex items-center gap-1 ${qInfo.badgeClass}`}>
-                            {qInfo.label}
-                          </span>
-                        );
-                      })()}
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleVideoFavorite(video.id);
+                        }}
+                        className={`pointer-events-auto h-7 w-7 shrink-0 rounded-full inline-flex items-center justify-center border backdrop-blur-md transition-colors cursor-pointer ${
+                          video.isFavorite
+                            ? 'bg-amber-500/25 text-amber-300 border-amber-400/45 shadow-glow-amber'
+                            : 'bg-black/55 hover:bg-black/75 text-white/80 hover:text-white border-white/10'
+                        }`}
+                        title={video.isFavorite ? (t.removeFavorite || (isEn ? 'Remove from favorites' : 'Remover dos favoritos')) : (t.addFavorite || (isEn ? 'Favorite video' : 'Favoritar vídeo'))}
+                      >
+                        <Star size={12} className={video.isFavorite ? 'fill-amber-300' : ''} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Subtle bottom scrim for reliable overlay legibility */}
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
+
+                  {/* Bottom Overlay Row: strictly single-line, exact h-6 parity */}
+                  <div className="absolute bottom-2.5 inset-x-2.5 z-10 flex items-center justify-between gap-1.5 flex-nowrap pointer-events-none">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-nowrap">
                       {video.streamStatus === 'deleted_on_source' && (
-                        <span className="px-1.5 py-0.5 rounded bg-rose-950/90 border border-rose-500/80 text-rose-300 font-bold flex items-center gap-1 shadow-sm" title={isEn ? "Video unavailable on source website (Expired or removed by author)" : "Vídeo indisponível no site de origem (Expirado ou removido pelo autor)"}>
-                          <AlertTriangle size={10} className="text-rose-400" />
+                        <span
+                          className="h-6 shrink-0 inline-flex items-center justify-center gap-1 px-2 rounded-full bg-rose-950/80 border border-rose-400/40 text-[11px] font-medium leading-tight text-rose-200 backdrop-blur-md"
+                          title={isEn ? "Video unavailable on source website (Expired or removed by author)" : "Vídeo indisponível no site de origem (Expirado ou removido pelo autor)"}
+                        >
+                          <AlertTriangle size={11} className="text-rose-300 shrink-0" aria-hidden="true" />
                           <span>{isEn ? "Unavailable" : "Indisponível"}</span>
                         </span>
                       )}
                       {video.streamStatus === 'expired' && (
-                        <span className="px-1.5 py-0.5 rounded bg-amber-950/90 border border-amber-500/80 text-amber-300 font-bold flex items-center gap-1 shadow-sm" title={isEn ? "Stream URL expired. Try renewing stream." : "Link de stream expirado. Tente renovar stream."}>
-                          <AlertCircle size={10} className="text-amber-400" />
-                          <span>{isEn ? "Expired Stream" : "Stream Expirado"}</span>
+                        <span
+                          className="h-6 shrink-0 inline-flex items-center justify-center gap-1 px-2 rounded-full bg-amber-950/80 border border-amber-400/40 text-[11px] font-medium leading-tight text-amber-200 backdrop-blur-md"
+                          title={isEn ? "Stream URL expired. Try renewing stream." : "Link de stream expirado. Tente renovar stream."}
+                        >
+                          <AlertCircle size={11} className="text-amber-300 shrink-0" aria-hidden="true" />
+                          <span>{isEn ? "Expired" : "Expirado"}</span>
                         </span>
                       )}
-                      {isVideoHuggingFace(video) && (
-                        <span className="px-1.5 py-0.5 rounded bg-purple-950/80 border border-purple-500/40 text-purple-300 flex items-center gap-1" title={t.hfBadgeTooltip || (isEn ? "Stored in Hugging Face Hub cloud" : "Armazenado na Nuvem Gratuita do Hugging Face")}>
-                          <Globe size={10} />
-                          <span>{t.hfBadgeLabel || (isEn ? "HF Cloud" : "Nuvem HF")}</span>
-                        </span>
-                      )}
-                      {isVideoWebOrigin(video) ? (
-                        video.storageLocation === 'stream_url' ? (
-                          <span className="px-1.5 py-0.5 rounded bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 flex items-center gap-1" title={isEn ? "Direct web stream (Zero disk consumed)" : "Stream direto da web (Zero disco consumido)"}>
-                            <Link2 size={10} />
-                            <span>Web Stream</span>
-                          </span>
-                        ) : (
-                          <span className="px-1.5 py-0.5 rounded bg-sky-950/80 border border-sky-500/40 text-sky-300 flex items-center gap-1" title={isEn ? "Downloaded from Web / Scraper" : "Baixado da Web / Scraper"}>
-                            <Globe size={10} />
-                            <span>Web / Scraper</span>
-                          </span>
-                        )
-                      ) : (
-                        !video.streamUrl?.startsWith('blob:') &&
-                        (video.storageLocation === 'local' || !isVideoHuggingFace(video)) && (
-                          <span className="px-1.5 py-0.5 rounded bg-amber-950/80 border border-amber-500/40 text-amber-300 flex items-center gap-1" title={isEn ? "Imported from your PC (Upload / Local PC)" : "Importado do seu Computador (Upload / PC Local)"}>
-                            <HardDrive size={10} />
-                            <span>{t.localPcBadge || (isEn ? "Local PC" : "PC Local")}</span>
-                          </span>
-                        )
+                      {offlineVideoIds.has(video.id) && (
+                        <OfflineSavedBadge variant="compact" />
                       )}
                     </div>
-                    {(video.fileSizeBytes > 0 || video.storageLocation !== 'stream_url') && (
-                      <span className="px-1.5 py-0.5 rounded bg-black/70 border border-white/10 text-slate-300 whitespace-nowrap ml-1">
-                        {video.fileSizeBytes > 0 ? formatFileSize(video.fileSizeBytes) : (isEn ? 'Size N/A' : 'Tam. N/D')}
-                      </span>
-                    )}
+
+                    <div className="flex items-center gap-1.5 shrink-0 flex-nowrap">
+                      {(() => {
+                        const qInfo = getVideoResolutionLabel(video, video.title, video.filename);
+                        if (!qInfo) return null;
+                        return (
+                          <span className={`h-6 inline-flex items-center justify-center px-2 rounded-full border backdrop-blur-md text-[11px] font-medium leading-tight whitespace-nowrap ${qInfo.badgeClass}`}>
+                            {qInfo.label}
+                          </span>
+                        );
+                      })()}
+                      {video.fileSizeBytes > 0 && (
+                        <span className="h-6 inline-flex items-center justify-center px-2 rounded-full bg-black/65 border border-white/10 backdrop-blur-md text-[11px] font-medium leading-tight text-white/85 tabular-nums whitespace-nowrap">
+                          {formatFileSize(video.fileSizeBytes)}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
               )}
 
-                {/* Card Footer & Context Menu */}
-                <div className="p-3.5 flex items-start justify-between gap-2 relative">
-                  <div className="min-w-0 flex-1">
+                {/* Card Footer: Row 1 (Title + Safety + Overflow Menu), Row 2 (Quiet Metadata) */}
+                <div className="px-3.5 py-3 flex flex-col gap-1.5 relative min-w-0">
+                  <div className="flex items-center justify-between gap-2 min-w-0">
                     <h4
                       onClick={(e) => {
                         if (isSelectionMode || selectedVideoIds.length > 0) {
@@ -1847,69 +1838,90 @@ export const VideosView: React.FC = () => {
                           toggleInlinePlay(video.id);
                         }
                       }}
-                      className="font-bold text-xs sm:text-sm text-slate-100 truncate hover:text-brand-300 transition-colors cursor-pointer"
+                      className="font-semibold text-[13px] sm:text-sm leading-tight text-slate-100 truncate flex-1 min-w-0 hover:text-brand-300 transition-colors cursor-pointer"
                       title={video.title}
                     >
                       {video.title}
                     </h4>
-                    <p className="text-[10px] text-slate-400 font-mono mt-0.5 truncate">
-                      {video.createdAt}
-                    </p>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <ContentSafetyBadge
+                        entityType="videos"
+                        entityId={video.id}
+                        safetyMeta={(video as any).contentSafety}
+                      />
+                      <button
+                        type="button"
+                        aria-label={t.folderActions || (isEn ? "Video options" : "Opções do vídeo")}
+                        aria-expanded={activeMenuVideoId === video.id}
+                        aria-haspopup="menu"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (activeMenuVideoId === video.id && menuVisualOpen) {
+                            closeVideoActionMenu();
+                          } else {
+                            openVideoActionMenu(video.id, e.currentTarget.getBoundingClientRect());
+                          }
+                        }}
+                        className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-full hover:bg-white/10 active:bg-white/15 text-slate-400 hover:text-slate-100 transition-colors cursor-pointer"
+                        title={t.folderActions || (isEn ? "Video options" : "Opções do vídeo")}
+                      >
+                        <MoreVertical size={15} />
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
-                    <ContentSafetyBadge
-                      entityType="videos"
-                      entityId={video.id}
-                      safetyMeta={(video as any).contentSafety}
-                    />
-                    {/* Expand / Maximize Modal Button */}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        closeInlinePlay(video.id);
-                        setActivePlayingVideo(video);
-                      }}
-                      className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400 hover:text-brand-300 transition-colors"
-                      title={t.expandVideo || "Expand Video"}
-                    >
-                      <Maximize2 size={15} />
-                    </button>
-
-                    {/* Direct Native New Tab Stream Link (hidden for local blob: URLs so standalone PWA stays in-app) */}
-                    {!video.streamUrl?.startsWith('blob:') && (
-                      <a
-                        href={video.streamUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        onClick={(e) => e.stopPropagation()}
-                        className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400 hover:text-cyan-300 transition-colors"
-                        title={t.openNewTab || (isEn ? "Open Video in New Tab (Native Player)" : "Abrir Vídeo em Nova Aba (Player Nativo)")}
+                  {/* Quiet single-line metadata row */}
+                  <div className="flex items-center gap-1.5 text-[11px] leading-tight text-slate-400 min-w-0 truncate">
+                    {isVideoHuggingFace(video) ? (
+                      <span
+                        className="inline-flex items-center gap-1 shrink-0"
+                        title={t.hfBadgeTooltip || (isEn ? "Stored in Hugging Face Hub cloud" : "Armazenado na nuvem do Hugging Face Hub")}
                       >
-                        <ExternalLink size={15} />
-                      </a>
+                        <Globe size={11} className="text-purple-400 shrink-0" aria-hidden="true" />
+                        <span>{t.hfBadgeLabel || (isEn ? "HF Cloud" : "Nuvem HF")}</span>
+                      </span>
+                    ) : isVideoWebOrigin(video) ? (
+                      video.storageLocation === 'stream_url' ? (
+                        <span
+                          className="inline-flex items-center gap-1 shrink-0"
+                          title={t.streamBadgeTooltip || (isEn ? "Online stream (zero disk space used)" : "Stream online (não ocupa espaço no PC)")}
+                        >
+                          <Link2 size={11} className="text-cyan-400 shrink-0" aria-hidden="true" />
+                          <span>{t.streamBadge || "Stream"}</span>
+                        </span>
+                      ) : (
+                        <span
+                          className="inline-flex items-center gap-1 shrink-0"
+                          title={t.downloadedBadgeTooltip || (isEn ? "Downloaded on your PC" : "Baixado no disco do PC")}
+                        >
+                          <Download size={11} className="text-emerald-400 shrink-0" aria-hidden="true" />
+                          <span>{t.downloadedBadge || (isEn ? "Downloaded" : "Baixado")}</span>
+                        </span>
+                      )
+                    ) : (
+                      !video.streamUrl?.startsWith('blob:') && (
+                        <span
+                          className="inline-flex items-center gap-1 shrink-0"
+                          title={t.localBadgeTooltip || (isEn ? "Imported from your computer" : "Importado do seu computador")}
+                        >
+                          <HardDrive size={11} className="text-amber-400 shrink-0" aria-hidden="true" />
+                          <span>{t.localBadge || (isEn ? "Local" : "Local")}</span>
+                        </span>
+                      )
                     )}
-
-                    {/* 3-dots Menu Button */}
-                    <button
-                      type="button"
-                      aria-label={t.folderActions || (isEn ? "Video options" : "Opções do vídeo")}
-                      aria-expanded={activeMenuVideoId === video.id}
-                      aria-haspopup="menu"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (activeMenuVideoId === video.id && menuVisualOpen) {
-                          closeVideoActionMenu();
-                        } else {
-                          openVideoActionMenu(video.id, e.currentTarget.getBoundingClientRect());
-                        }
-                      }}
-                      className="p-2 sm:p-1.5 min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 flex items-center justify-center rounded-lg hover:bg-white/10 active:bg-white/15 text-slate-400 hover:text-slate-200 transition-colors"
-                      title={t.folderActions || (isEn ? "Video options" : "Opções do vídeo")}
-                    >
-                      <MoreVertical size={15} />
-                    </button>
+                    {video.format && (
+                      <>
+                        <span aria-hidden="true" className="text-slate-600">·</span>
+                        <span className="shrink-0">{video.format}</span>
+                      </>
+                    )}
+                    {video.createdAt && (
+                      <>
+                        <span aria-hidden="true" className="text-slate-600">·</span>
+                        <span className="truncate tabular-nums">{video.createdAt.split(' ')[0]}</span>
+                      </>
+                    )}
                   </div>
 
                 {/* Adaptive Video Options Menu: Bottom Sheet on Mobile (iOS/Android), Floating Portal Popover on Desktop */}
@@ -2016,7 +2028,8 @@ export const VideosView: React.FC = () => {
                       type="button"
                       role="menuitem"
                       onClick={() => {
-                        setActivePlayingVideo(video);
+                        const targetVideo = (!isBrowserOnline && !video.streamUrl?.startsWith('blob:') && offlineVideoById.get(video.id)) || video;
+                        setActivePlayingVideo(targetVideo);
                         closeVideoActionMenu();
                       }}
                       className={itemBtnClass}
@@ -2376,7 +2389,7 @@ export const VideosView: React.FC = () => {
                   );
                 })()}
               </div>
-            </div>
+            </article>
             );
           }} />
       )}

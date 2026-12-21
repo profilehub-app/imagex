@@ -21,7 +21,9 @@ import type {
 import { getCoverUrl } from './musicApi';
 import { normalizeMusicProvider, shouldUseDeviceRefForOfflineSong } from './musicPlaybackIdentity';
 import {
+  dedupeCoverCandidates,
   editionRefFromReleaseId,
+  exactEditionCoverCandidates,
   findUnambiguousCoverRelease,
   isYoutubeMusicAlbumId,
   normalizeEditionCoverRef,
@@ -54,6 +56,7 @@ export interface HomeShortcutCard {
   subtitle: string | null;
   coverUrl: string | null;
   fallbackCoverUrl?: string | null;
+  coverCandidates?: string[];
   coverBlobKey: string | null;
   entityId: string;
   scope: 'device' | 'remote';
@@ -315,6 +318,29 @@ export function buildQuickAccessShortcuts(input: MusicHomeInput): HomeShortcutCa
       const localCoverUrl = localCoverId
         ? getCoverUrl(localCoverId)
         : (pin.kind === 'album' ? savedArtwork.get(pin.entity_id) ?? null : null);
+      const pinnedPlaylist = pin.kind === 'playlist'
+        ? input.playlists.find((pl) => pl.playlist_id === pin.entity_id)
+        : undefined;
+      const coverCandidates = dedupeCoverCandidates([
+        toIdbCoverUri(pin.cover_blob_key),
+        ...(pin.kind === 'album'
+          ? exactEditionCoverCandidates(editionRefFromReleaseId(pin.entity_id), {
+              releases: input.releases,
+              savedAlbums: input.savedAlbums,
+              offlineIndex: input.offlineIndex,
+            })
+          : pinnedPlaylist
+            ? resolvePlaylistCoverCandidates(pinnedPlaylist, {
+                recordings: input.recordings,
+                releases: input.releases,
+                offlineIndex: input.offlineIndex,
+                savedAlbums: input.savedAlbums,
+                listeningHistory: input.listeningHistory,
+              })
+            : []),
+        pin.art?.path,
+        localCoverUrl,
+      ]);
       shortcuts.push({
         id: `shortcut:${k}`,
         kind: pin.kind,
@@ -322,6 +348,7 @@ export function buildQuickAccessShortcuts(input: MusicHomeInput): HomeShortcutCa
         subtitle: pin.subtitle,
         coverUrl: pin.art?.path ?? localCoverUrl,
         fallbackCoverUrl: pin.art?.path ? localCoverUrl : null,
+        coverCandidates,
         coverBlobKey: pin.cover_blob_key,
         entityId: pin.entity_id,
         scope: 'device',
@@ -334,14 +361,17 @@ export function buildQuickAccessShortcuts(input: MusicHomeInput): HomeShortcutCa
     const k = `playlist:${pl.playlist_id}`;
     if (seen.has(k)) continue;
     seen.add(k);
-    const plCover = resolvePlaylistCoverUrl(
+    const plCandidates = resolvePlaylistCoverCandidates(
       pl,
-      input.recordings,
-      input.releases,
-      input.offlineIndex,
-      input.savedAlbums,
-      input.listeningHistory,
+      {
+        recordings: input.recordings,
+        releases: input.releases,
+        offlineIndex: input.offlineIndex,
+        savedAlbums: input.savedAlbums,
+        listeningHistory: input.listeningHistory,
+      },
     );
+    const plCover = plCandidates[0] ?? null;
     shortcuts.push({
       id: `shortcut:${k}`,
       kind: 'playlist',
@@ -349,6 +379,7 @@ export function buildQuickAccessShortcuts(input: MusicHomeInput): HomeShortcutCa
       subtitle: `${pl.entries.length}`,
       coverUrl: plCover,
       fallbackCoverUrl: toIdbCoverUri(pl.cover_blob_key),
+      coverCandidates: dedupeCoverCandidates([...plCandidates, toIdbCoverUri(pl.cover_blob_key)]),
       coverBlobKey: pl.cover_blob_key,
       entityId: pl.playlist_id,
       scope: 'device',
@@ -366,6 +397,11 @@ export function buildQuickAccessShortcuts(input: MusicHomeInput): HomeShortcutCa
       offlineIndex: input.offlineIndex,
       listeningHistory: input.listeningHistory,
     });
+    const relEditionCovers = exactEditionCoverCandidates(editionRefFromReleaseId(rel.release_id), {
+      releases: input.releases,
+      savedAlbums: input.savedAlbums,
+      offlineIndex: input.offlineIndex,
+    });
     shortcuts.push({
       id: `shortcut:${k}`,
       kind: 'album',
@@ -373,6 +409,11 @@ export function buildQuickAccessShortcuts(input: MusicHomeInput): HomeShortcutCa
       subtitle: rel.album_artist,
       coverUrl: relCovers[0] ?? savedArtwork.get(rel.release_id) ?? null,
       fallbackCoverUrl: relCovers[1] ?? (relCovers[0] ? savedArtwork.get(rel.release_id) ?? null : null),
+      coverCandidates: dedupeCoverCandidates([
+        ...relEditionCovers,
+        ...relCovers,
+        savedArtwork.get(rel.release_id),
+      ]),
       coverBlobKey: null,
       entityId: rel.release_id,
       scope: 'device',
@@ -390,6 +431,14 @@ export function buildQuickAccessShortcuts(input: MusicHomeInput): HomeShortcutCa
     const k = `album:${remoteRef ? `${remoteRef.provider}:${entityId}` : entityId}`;
     if (seen.has(k)) continue;
     seen.add(k);
+    const savedEditionCovers = exactEditionCoverCandidates(
+      alb.ref ?? editionRefFromReleaseId(releaseId ?? entityId),
+      {
+        releases: input.releases,
+        savedAlbums: [alb],
+        offlineIndex: input.offlineIndex,
+      },
+    );
     shortcuts.push({
       id: `shortcut:${k}`,
       kind: 'album',
@@ -397,6 +446,11 @@ export function buildQuickAccessShortcuts(input: MusicHomeInput): HomeShortcutCa
       subtitle: alb.artist_display,
       coverUrl: alb.art?.path ?? toIdbCoverUri(alb.cover_blob_key),
       fallbackCoverUrl: toIdbCoverUri(alb.cover_blob_key),
+      coverCandidates: dedupeCoverCandidates([
+        ...savedEditionCovers,
+        alb.art?.path,
+        toIdbCoverUri(alb.cover_blob_key),
+      ]),
       coverBlobKey: alb.cover_blob_key,
       entityId,
       scope: remoteRef ? 'remote' : 'device',

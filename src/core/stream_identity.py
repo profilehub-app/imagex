@@ -31,5 +31,15 @@ def redirected_progressive_video(response, requested_url: str, source_page: str 
     )
     if response.status_code == 416:
         return host_changed
+    req_segs = [seg.lower() for seg in requested.path.split('/') if seg]
+    fin_segs = [seg.lower() for seg in final.path.split('/') if seg]
+    same_media_asset = False
+    if req_segs and fin_segs and req_segs[-1] == fin_segs[-1]:
+        leaf_stem = req_segs[-1].rsplit('.', 1)[0]
+        req_labels = (requested.hostname or '').lower().rstrip('.').split('.')
+        fin_labels = (final.hostname or '').lower().rstrip('.').split('.')
+        same_parent = len(req_segs) >= 2 and len(fin_segs) >= 2 and req_segs[-2:] == fin_segs[-2:]
+        same_root_domain = len(req_labels) >= 2 and len(fin_labels) >= 2 and req_labels[-2:] == fin_labels[-2:]
+        same_media_asset = same_parent or len(leaf_stem) >= 16 or same_root_domain
     content_type = response.headers.get('content-type', '').lower().split(';', 1)[0]
-    return host_changed and bool(content_type.startswith('video/') or content_type == 'application/octet-stream')
+    return host_changed and not same_media_asset and bool(content_type.startswith('video/') or content_type == 'application/octet-stream')

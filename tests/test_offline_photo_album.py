@@ -194,3 +194,79 @@ def test_offline_remote_reuses_cache_follows_safe_redirects_and_retries_502(tmp_
     nsfw_targets.add(img_final_url)
     r_blocked = client.get(f"{endpoint}/{manifest['photos'][1]['id']}?revision={rev}")
     assert r_blocked.status_code == 403
+
+
+def test_offline_manifest_allows_animated_gif_and_rejects_videos(tmp_path, monkeypatch):
+    gif_album_id = "offline-gif-fixture"
+    vid_album_id = "offline-video-fixture"
+    gif_dir = tmp_path / gif_album_id
+    gif_dir.mkdir()
+    buf = BytesIO()
+    frames = [Image.new("RGB", (64, 64), "red"), Image.new("RGB", (64, 64), "blue")]
+    frames[0].save(buf, format="GIF", save_all=True, append_images=frames[1:], loop=0, duration=100)
+    gif_bytes = buf.getvalue()
+    (gif_dir / "anim.gif").write_bytes(gif_bytes)
+
+    gif_src = f"/api/proxy-image?url=local://albums/{gif_album_id}/anim.gif"
+    gif_album = Album(
+        album_id=gif_album_id,
+        title="Animated GIF fixture",
+        original_title="Animated GIF fixture",
+        source_page="https://example.com/gifs",
+        cover_image_url=gif_src,
+        images=[
+            AlbumImage(
+                id="g0",
+                position=0,
+                original_url=gif_src,
+                thumbnail_url=gif_src,
+                title="GIF 0",
+                media_type="gif",
+                format="gif",
+                is_animated=True,
+                animation_checked=True,
+            )
+        ],
+    )
+    video_album = Album(
+        album_id=vid_album_id,
+        title="Video fixture",
+        original_title="Video fixture",
+        source_page="https://example.com/videos",
+        cover_image_url="https://cdn.example.com/v.mp4",
+        images=[
+            AlbumImage(
+                id="v0",
+                position=0,
+                original_url="https://cdn.example.com/v.mp4",
+                thumbnail_url="https://cdn.example.com/v.jpg",
+                title="MP4 0",
+                media_type="image",
+                format="mp4",
+                is_animated=True,
+            )
+        ],
+    )
+    safety = SimpleNamespace(
+        is_enabled=lambda: False,
+        classify_album=lambda *_args, **_kwargs: SimpleNamespace(is_nsfw=False),
+        classify_url=lambda *_args, **_kwargs: SimpleNamespace(is_nsfw=False),
+    )
+    monkeypatch.setattr(server, "ALBUMS_DIR", str(tmp_path))
+    monkeypatch.setattr(server, "_completed_albums", {gif_album_id: gif_album, vid_album_id: video_album})
+    monkeypatch.setattr(server, "_load_nsfw_creator_folder_set", lambda _: frozenset())
+    monkeypatch.setattr(server, "get_content_safety_service", lambda: safety)
+    client = TestClient(server.app)
+
+    gif_endpoint = f"/api/albums/{gif_album_id}/offline"
+    res = client.get(gif_endpoint)
+    assert res.status_code == 200, res.text
+    manifest = res.json()
+    img_res = client.get(f"{gif_endpoint}/{manifest['photos'][0]['id']}?revision={manifest['revision']}")
+    assert img_res.status_code == 200
+    assert img_res.headers["content-type"].startswith("image/gif")
+    assert img_res.content == gif_bytes
+
+    vid_res = client.get(f"/api/albums/{vid_album_id}/offline")
+    assert vid_res.status_code == 422
+    assert vid_res.json()["detail"] == "offline_photo_album_required"

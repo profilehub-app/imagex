@@ -30,7 +30,9 @@ import {
   sanitizeColdMusicRoute,
   saveMusicScrollPosition,
 } from '../../../services/musicNavigation';
-import { pairLanDevice } from '../../../services/musicApi';
+import { getCoverUrl, pairLanDevice } from '../../../services/musicApi';
+import { cacheRemoteCoverBlob } from '../../../services/musicCoverBlobCache';
+import { getCoverBlob } from '../../../services/musicOfflineDb';
 import { albumDownloadId, replaceAlbumTrackOffline } from '../../../services/musicAlbumDownload';
 import { artworkFromStoredCover, editionReleaseId, localCoverReadUrl, shareableSavedAlbumArtwork } from '../../../services/musicCoverArt';
 import { selectPlayableQueue } from '../../../services/musicQueueSelection';
@@ -131,8 +133,11 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
   const safeModeLocked = useContentSafetyStore(selectIsMusicLockedBySafeMode);
   const isBrowserOnline = useBrowserOnline();
 
+  const hydrated = useMusicStore((s) => s.hydrated);
   const currentRecordingId = useMusicStore((s) => s.currentRecordingId);
   const recordings = useMusicStore((s) => s.recordings);
+  const releases = useMusicStore((s) => s.releases);
+  const savedAlbums = useMusicStore((s) => s.savedAlbums);
   const likedTracks = useMusicStore((s) => s.likedTracks);
   const playlists = useMusicStore((s) => s.playlists);
   const offlineIndex = useMusicStore((s) => s.offlineIndex);
@@ -326,13 +331,130 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
     safeModeLocked,
   });
 
+  const coverBackfillAttemptedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!hydrated || isOfflineShell || offlineModeManual || !isBrowserOnline || safeModeLocked) return;
+    const releaseIds = Array.from(
+      new Set(
+        Object.values(offlineIndex)
+          .map((item) => item.release_id?.trim())
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ).filter((id) => !coverBackfillAttemptedRef.current.has(id));
+    if (releaseIds.length === 0) return;
+
+    const controller = new AbortController();
+    void (async () => {
+      for (const releaseId of releaseIds) {
+        if (controller.signal.aborted) break;
+        coverBackfillAttemptedRef.current.add(releaseId);
+        const catalogKey = `catalog-cover:${releaseId}`;
+        const existingCatalog = await getCoverBlob(catalogKey).catch(() => undefined);
+        if (controller.signal.aborted) {
+          coverBackfillAttemptedRef.current.delete(releaseId);
+          break;
+        }
+        if (existingCatalog?.blob) {
+          const needsLink = Object.values(offlineIndex).some(
+            (item) => item.release_id === releaseId && !item.cover_blob_key,
+          );
+          if (needsLink) {
+            const res = await cacheRemoteCoverBlob(null, catalogKey, {
+              releaseIdToLink: releaseId,
+              signal: controller.signal,
+            }).catch(() => null);
+            if (controller.signal.aborted) {
+              coverBackfillAttemptedRef.current.delete(releaseId);
+              break;
+            }
+            if (res?.updatedOfflineRecords.length) {
+              useMusicStore.setState((s) => {
+                const nextIndex = { ...s.offlineIndex };
+                for (const rec of res.updatedOfflineRecords) {
+                  nextIndex[rec.recording_id] = rec;
+                }
+                return { offlineIndex: nextIndex };
+              });
+            }
+          }
+          continue;
+        }
+
+        const rel = releases[releaseId] ?? releases[`catalog:youtube_music:${releaseId}`];
+        const linkedTrackCoverKey = Object.values(offlineIndex).find(
+          (item) => item.release_id === releaseId && item.cover_blob_key,
+        )?.cover_blob_key;
+        const matchedSaved = Object.values(savedAlbums).find(
+          (sa) =>
+            sa.release_id === releaseId ||
+            (sa.ref && `catalog:${sa.ref.provider}:${sa.ref.id}` === releaseId) ||
+            sa.album_key === `device:${releaseId}` ||
+            sa.album_key === releaseId,
+        );
+        const candidatePath =
+          (linkedTrackCoverKey ? `idb-cover:${linkedTrackCoverKey}` : null) ??
+          (rel?.cover_art?.cover_id ? `idb-cover:cover:${rel.cover_art.cover_id}` : null);
+        if (candidatePath) {
+          const linked = await cacheRemoteCoverBlob(candidatePath, catalogKey, {
+            releaseIdToLink: releaseId,
+            signal: controller.signal,
+          }).catch(() => null);
+          if (controller.signal.aborted) {
+            coverBackfillAttemptedRef.current.delete(releaseId);
+            break;
+          }
+          if (linked) {
+            if (linked.updatedOfflineRecords.length > 0) {
+              useMusicStore.setState((s) => {
+                const nextIndex = { ...s.offlineIndex };
+                for (const rec of linked.updatedOfflineRecords) {
+                  nextIndex[rec.recording_id] = rec;
+                }
+                return { offlineIndex: nextIndex };
+              });
+            }
+            continue;
+          }
+        }
+        const remotePath =
+          (rel?.cover_art?.cover_id ? getCoverUrl(rel.cover_art.cover_id) : null) ??
+          (matchedSaved?.art?.path?.startsWith('/api/music/') ? matchedSaved.art.path : null);
+        if (!remotePath) continue;
+        const cached = await cacheRemoteCoverBlob(remotePath, catalogKey, {
+          releaseIdToLink: releaseId,
+          signal: controller.signal,
+        }).catch(() => null);
+        if (controller.signal.aborted) {
+          coverBackfillAttemptedRef.current.delete(releaseId);
+          break;
+        }
+        if (cached?.updatedOfflineRecords.length) {
+          useMusicStore.setState((s) => {
+            const nextIndex = { ...s.offlineIndex };
+            for (const rec of cached.updatedOfflineRecords) {
+              nextIndex[rec.recording_id] = rec;
+            }
+            return { offlineIndex: nextIndex };
+          });
+        }
+      }
+    })();
+
+    return () => {
+      controller.abort();
+    };
+  }, [hydrated, isOfflineShell, offlineModeManual, isBrowserOnline, safeModeLocked, offlineIndex, releases, savedAlbums]);
+
+  const hasMobileBottomNav = viewport.isCompactWidth && !viewport.isShortLandscape && !viewport.keyboardOpen;
+
   // Publish --music-nav-height & --music-bottom-offset on document.documentElement (§10.2)
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const root = document.documentElement;
-    const hasMobileNav = viewport.isCompactWidth && !viewport.isShortLandscape && !viewport.keyboardOpen;
-    const navHeight = hasMobileNav
-      ? 'calc(46px + max(6px, calc(env(safe-area-inset-bottom, 0px) - 10px)))'
+    const navHeight = hasMobileBottomNav
+      ? showOfflineStrip
+        ? 'calc(68px + max(6px, calc(env(safe-area-inset-bottom, 0px) - 10px)))'
+        : 'calc(46px + max(6px, calc(env(safe-area-inset-bottom, 0px) - 10px)))'
       : '0px';
     root.style.setProperty('--music-nav-height', navHeight);
     root.style.setProperty(
@@ -346,7 +468,7 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         'calc(var(--music-nav-height, 0px) + var(--music-dock-height, 0px) + var(--music-passive-banner-height, 0px) + var(--music-visual-footer-inset, 0px))',
       );
     };
-  }, [viewport.isCompactWidth, viewport.isShortLandscape, viewport.keyboardOpen]);
+  }, [hasMobileBottomNav, showOfflineStrip]);
 
   // Listen to hashchange / popstate / custom route events
   useEffect(() => {
@@ -1298,7 +1420,11 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         </aside>
       </div>
 
-      <MusicMobileNav route={route} onNavigate={handleNavigate} />
+      <MusicMobileNav
+        route={route}
+        onNavigate={handleNavigate}
+        showOfflineStrip={showOfflineStrip && hasMobileBottomNav}
+      />
 
       {/* Canonical Track Context Menu (§7.1) */}
       <MusicTrackMenu
@@ -1519,8 +1645,8 @@ export const MusicHubShell: React.FC<MusicHubShellProps> = ({
         onClose={() => setShareTarget(null)}
       />
 
-      {/* Subtle blended bottom offline strip (Spotify-inspired) */}
-      {showOfflineStrip && (
+      {/* Subtle blended bottom offline strip (desktop / tablet / short landscape) */}
+      {showOfflineStrip && !hasMobileBottomNav && (
         <div
           role="status"
           aria-live="polite"

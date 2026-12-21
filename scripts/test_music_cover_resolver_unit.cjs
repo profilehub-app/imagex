@@ -435,6 +435,57 @@ async function testEditionRecovery() {
   assert.equal(await coordinator.findUsableEditionCover([coverUri], false, signal), coverUri);
   assert.equal(await coordinator.requestEditionCover(requestedEdition, 'en-US', signal), null);
   assert.equal(catalogCalls, 2, 'offline uses the persisted cover without catalog calls');
+
+  // Quick Access shortcuts must preserve idb-cover:catalog-cover:... in coverCandidates even when HTTP coverUrl exists
+  const shortcuts = musicHome.buildQuickAccessShortcuts({
+    locale: 'en-US',
+    listeningHistory: [],
+    recordings,
+    releases,
+    likedTracks: {},
+    playlists: [],
+    offlineIndex,
+    savedAlbums,
+    pinnedItems: [],
+  });
+  const albumShortcut = shortcuts.find((s) => s.kind === 'album' && s.entityId === releaseId);
+  assert.ok(albumShortcut, 'buildQuickAccessShortcuts must emit album shortcut');
+  assert.ok(
+    Array.isArray(albumShortcut.coverCandidates) &&
+      albumShortcut.coverCandidates.includes(`idb-cover:catalog-cover:${releaseId}`),
+    'album shortcut coverCandidates must keep idb-cover fallback alongside HTTP URL',
+  );
+
+  // Static contracts for offline album covers, redundant Home banner removal, and iPhone offline strip placement
+  const entityCardSrc = fs.readFileSync(
+    path.join(ROOT, 'frontend-mobile-preview/src/components/music/hub/parts/MusicEntityCard.tsx'),
+    'utf8',
+  );
+  assert.ok(entityCardSrc.includes('exactEditionCoverCandidates'), 'MusicEntityCard must resolve offline album edition covers');
+  assert.ok(entityCardSrc.includes('orderEditionCoverUrls'), 'MusicEntityCard must order edition covers for offline playback');
+
+  const homeSrc = fs.readFileSync(
+    path.join(ROOT, 'frontend-mobile-preview/src/components/music/hub/screens/MusicHome.tsx'),
+    'utf8',
+  );
+  assert.ok(!homeSrc.includes('t.states.offlineDesc'), 'MusicHome must not render redundant offlineDesc banner');
+
+  const mobileNavSrc = fs.readFileSync(
+    path.join(ROOT, 'frontend-mobile-preview/src/components/music/hub/MusicMobileNav.tsx'),
+    'utf8',
+  );
+  const tabsIdx = mobileNavSrc.indexOf('music-hub-mobile-nav-tabs');
+  const stripIdx = mobileNavSrc.indexOf('data-testid="music-offline-strip"');
+  assert.ok(tabsIdx !== -1 && stripIdx > tabsIdx, 'MusicMobileNav must render offline strip underneath nav tabs');
+
+  const shellSrc = fs.readFileSync(
+    path.join(ROOT, 'frontend-mobile-preview/src/components/music/hub/MusicHubShell.tsx'),
+    'utf8',
+  );
+  assert.ok(
+    shellSrc.includes("showOfflineStrip\n        ? 'calc(68px") || /showOfflineStrip\s*\?\s*'calc\(68px/.test(shellSrc),
+    'MusicHubShell must expand --music-nav-height when mobile offline strip is shown',
+  );
 }
 
 testEditionRecovery().then(

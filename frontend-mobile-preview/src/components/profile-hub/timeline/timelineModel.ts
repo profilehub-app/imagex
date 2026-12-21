@@ -539,11 +539,14 @@ export function isWatchPageOnlyUrl(url?: string): boolean {
 }
 
 export function isUnresolvedPageUrl(stream?: string, page?: string): boolean {
-  if (isWatchPageOnlyUrl(stream)) return true;
-  if (!stream || !page) return false;
+  if (!stream) return true;
   const target = unwrapProxiedVideoUrl(stream).innerUrl || stream;
+  if (/^(?:blob:|data:)/i.test(target.trim())) return false;
+  if (isWatchPageOnlyUrl(stream)) return true;
+  if (!page) return false;
   try {
     const media = new URL(target);
+    if (media.protocol === 'blob:' || media.protocol === 'data:') return false;
     const source = new URL(page);
     media.hash = '';
     source.hash = '';

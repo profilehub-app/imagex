@@ -115,7 +115,7 @@ async def stream_content_safety_events():
 async def toggle_content_safety(req: ToggleRequest):
     svc = get_content_safety_service()
     try:
-        payload = svc.toggle(req.enabled, pin=req.pin)
+        payload = await asyncio.to_thread(svc.toggle, req.enabled, pin=req.pin)
         return _no_store(payload)
     except PinThrottledError as exc:
         raise HTTPException(
@@ -139,7 +139,8 @@ async def toggle_content_safety(req: ToggleRequest):
 async def update_content_safety_config(req: ConfigRequest):
     svc = get_content_safety_service()
     try:
-        payload = svc.update_config(
+        payload = await asyncio.to_thread(
+            svc.update_config,
             start_locked_on_boot=req.startLockedOnBoot,
             policies=req.policies,
             pin=req.pin,

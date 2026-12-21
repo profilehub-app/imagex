@@ -37,6 +37,8 @@ test('generic page requires resolution without adding a zero-height quality', ()
   assert.equal(model.isUnresolvedPageUrl(proxiedPage, page), true);
   assert.equal(model.isUnresolvedPageUrl('https://portal.example/clip.mp4', page), false);
   assert.equal(model.isUnresolvedPageUrl('https://portal.example/clip.mp4', 'https://portal.example/clip.mp4'), false);
+  assert.equal(model.isUnresolvedPageUrl('blob:https://app.local/1234', 'blob:https://app.local/1234'), false);
+  assert.equal(model.isUnresolvedPageUrl('data:video/mp4;base64,AAAA', 'data:video/mp4;base64,AAAA'), false);
   assert.deepEqual(model.normalizeTimelineQualities([{ height: 0, streamUrl: '/clip.mp4' }], page), []);
 });
 

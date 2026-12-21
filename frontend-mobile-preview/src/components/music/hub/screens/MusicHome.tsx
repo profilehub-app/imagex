@@ -10,7 +10,7 @@ import { pickArtworkFromCandidates, resolveReleaseCoverCandidates } from '../../
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { CalendarClock, FolderPlus, Link2, Radio, Sparkles, WifiOff, X } from 'lucide-react';
+import { CalendarClock, FolderPlus, Link2, Radio, Sparkles, X } from 'lucide-react';
 import { isAlbum, isSong, refKey, type Item, type Shelf, type Song } from '../../../../types/musicCatalog';
 import type { ListeningEventRecord, MusicPlaylistEntryV2, MusicRouteState } from '../../../../types/musicHub';
 import type { MusicPlaylistEntry } from '../../../../types/musicLab';
@@ -1044,14 +1044,6 @@ export const MusicHome: React.FC<MusicHomeProps> = ({
           </button>
         ))}
       </div>
-
-      {/* Offline / Partial notice */}
-      {offlineOnly && (
-        <div className="relative z-10 flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-xs bg-amber-500/[0.12] border border-amber-400/25 text-amber-200">
-          <WifiOff size={14} className="shrink-0" />
-          <span>{t.states.offlineDesc}</span>
-        </div>
-      )}
 
       {!offlineOnly && contextChip !== 'podcasts' && partialRemote && (
         <div role="status" className="relative z-10 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/25 bg-amber-500/[0.12] px-3.5 py-2 text-xs text-amber-200">

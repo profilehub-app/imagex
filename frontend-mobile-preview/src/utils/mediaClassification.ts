@@ -104,6 +104,7 @@ export const getAnimationVideoUrl = (
 ): string => {
   if (!rawUrl) return '';
   const cleanUrl = unwrapMediaSource(rawUrl);
+  if (/^(?:blob:|data:)/i.test(cleanUrl.trim())) return '';
   const cleanQ = quality === 'ultrahq' ? 'ultrahq' : 'standard';
   const refParam = referer ? `&referer=${encodeURIComponent(referer)}` : '';
   return resolveApiUrl(`/api/animation-stream?url=${encodeURIComponent(cleanUrl)}&quality=${cleanQ}${refParam}`);

@@ -11,6 +11,8 @@ export interface OverlayMusicSnapshot {
   playPending: boolean;
   currentTimeSec: number;
   durationSec: number | null;
+  volume: number;
+  muted: boolean;
 }
 
 export interface OverlayStateSnapshot {
@@ -28,6 +30,8 @@ export type OverlayCommandMessage =
   | { type: 'next-track' }
   | { type: 'prev-track'; currentTimeSec: number }
   | { type: 'seek'; sec: number }
+  | { type: 'set-volume'; volume: number }
+  | { type: 'toggle-mute' }
   | { type: 'stop-music' }
   | { type: 'mark-all-read' }
   | { type: 'clear-all-notifications' }

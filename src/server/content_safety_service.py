@@ -1136,7 +1136,7 @@ class ContentSafetyService:
         """Return normalized keys of dedicated folders containing >= 1 NSFW item (excluding explicit 'sfw' overrides)."""
         folder_override_type = "videoFolders" if kind == "video" else "albumFolders"
         flagged: set[str] = set()
-        with connector_registry.connector_config_paths_for_scan():
+        with connector_registry.use_connector_bundle():
             for item in items or []:
                 if not isinstance(item, dict):
                     continue
@@ -1166,44 +1166,63 @@ class ContentSafetyService:
     def learn_domains_from_explicit_items(self, items: list[dict[str, Any]]) -> list[str]:
         """Auto-learn non-mixed hosts that contain explicitly NSFW items (respecting 'sfw' overrides)."""
         learned_hosts: list[str] = []
+        pending_entries: list[tuple[str, str]] = []
         learned_set: set[str] = set()
-        for item in items or []:
-            if not isinstance(item, dict):
-                continue
-            src_url = str(
-                item.get("source_page")
-                or item.get("forum_thread_url")
-                or item.get("external_album_url")
-                or item.get("sourceUrl")
-                or ""
-            ).strip()
-            if not src_url.startswith(("http://", "https://")):
-                continue
-            host = _clean_host(src_url)
-            if not host or host in learned_set or self._is_mixed_host_or_source(host):
-                continue
-            if any(self._get_override("domains", cand) == "sfw" for cand in _domain_candidates(host)):
-                continue
-            raw_title = str(item.get("title") or "").strip()
-            orig_title = str(item.get("original_title") or "").strip()
-            title = f"{raw_title} {orig_title}".strip() if orig_title and orig_title != raw_title else (raw_title or orig_title)
-            tags = item.get("tags") if isinstance(item.get("tags"), list) else []
-            meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
-            flagged, flag_reason = inspect_platform_item_flags(meta) if meta else (False, "safe")
-            if flagged:
-                self.record_learned_domain(host, verdict="nsfw", reason=f"library_{flag_reason}")
-                learned_set.add(host)
-                learned_hosts.append(host)
-                continue
-            hit, h_reason = score_metadata_heuristics(
-                url=src_url,
-                title=title,
-                tags=[str(t) for t in tags],
-            )
-            if hit and h_reason == "heuristic_explicit":
-                self.record_learned_domain(host, verdict="nsfw", reason="library_explicit_item")
-                learned_set.add(host)
-                learned_hosts.append(host)
+        with connector_registry.use_connector_bundle():
+            for item in items or []:
+                if not isinstance(item, dict):
+                    continue
+                src_url = str(
+                    item.get("source_page")
+                    or item.get("forum_thread_url")
+                    or item.get("external_album_url")
+                    or item.get("sourceUrl")
+                    or ""
+                ).strip()
+                if not src_url.startswith(("http://", "https://")):
+                    continue
+                host = _clean_host(src_url)
+                if not host or host in learned_set or self._is_mixed_host_or_source(host):
+                    continue
+                if any(self._get_override("domains", cand) == "sfw" for cand in _domain_candidates(host)):
+                    continue
+                raw_title = str(item.get("title") or "").strip()
+                orig_title = str(item.get("original_title") or "").strip()
+                title = f"{raw_title} {orig_title}".strip() if orig_title and orig_title != raw_title else (raw_title or orig_title)
+                tags = item.get("tags") if isinstance(item.get("tags"), list) else []
+                meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+                flagged, flag_reason = inspect_platform_item_flags(meta) if meta else (False, "safe")
+                if flagged:
+                    pending_entries.append((host, f"library_{flag_reason}"))
+                    learned_set.add(host)
+                    learned_hosts.append(host)
+                    continue
+                hit, h_reason = score_metadata_heuristics(
+                    url=src_url,
+                    title=title,
+                    tags=[str(t) for t in tags],
+                )
+                if hit and h_reason == "heuristic_explicit":
+                    pending_entries.append((host, "library_explicit_item"))
+                    learned_set.add(host)
+                    learned_hosts.append(host)
+        if pending_entries:
+            dirty = False
+            now_iso = _now_iso()
+            with self._lock:
+                domains = self._state.setdefault("learnedDomains", {})
+                for host, reason in pending_entries:
+                    existing = domains.get(host)
+                    if isinstance(existing, dict) and existing.get("verdict") == "nsfw":
+                        continue
+                    domains[host] = {
+                        "verdict": "nsfw",
+                        "reason": reason,
+                        "updatedAt": now_iso,
+                    }
+                    dirty = True
+                if dirty:
+                    self._save()
         return learned_hosts
 
     def classify_album(

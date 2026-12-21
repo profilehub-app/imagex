@@ -13,7 +13,7 @@ import {
 } from './musicCatalogApi';
 import type { AudioTelemetry, OfflineIndexRecord, StoredAudioBlob } from '../types/musicLab';
 import type { EntityAliasRecord } from '../types/musicHub';
-import { saveSharedAlbum } from './musicApi';
+import { getCoverUrl, saveSharedAlbum } from './musicApi';
 import { cacheRemoteCoverBlob } from './musicCoverBlobCache';
 import { getCoverBlob } from './musicOfflineDb';
 import { registerMusicSafetyCleanup } from './musicSafetySession';
@@ -570,14 +570,26 @@ async function persistAlbum(detail: AlbumDetail, signal?: AbortSignal): Promise<
     }),
   };
   await store.upsertReleaseLocal(enrichedShared);
+  if (enrichedShared.cover_art?.cover_id) {
+    const hasCachedCover = await getCoverBlob(`catalog-cover:${id}`).catch(() => undefined);
+    if (!hasCachedCover?.blob) {
+      await cacheCover(getCoverUrl(enrichedShared.cover_art.cover_id), id, signal).catch(() => null);
+    }
+  }
   return enrichedShared;
 }
 
 export async function saveAlbumMetadata(detail: AlbumDetail): Promise<string | null> {
   const full = await completeAlbum(detail);
   const id = albumDownloadId(full.album.ref);
-  const coverKey = await cacheCover(full.album.art?.path, id).catch(() => null);
-  await persistAlbum(full);
+  let coverKey = await cacheCover(full.album.art?.path, id).catch(() => null);
+  const persisted = await persistAlbum(full);
+  if (!coverKey && persisted?.cover_art?.cover_id) {
+    const cachedAfterPersist = await getCoverBlob(`catalog-cover:${id}`).catch(() => undefined);
+    if (cachedAfterPersist?.blob) {
+      coverKey = `catalog-cover:${id}`;
+    }
+  }
   return coverKey;
 }
 

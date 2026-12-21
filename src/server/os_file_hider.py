@@ -18,7 +18,7 @@ import sys
 import threading
 from typing import TYPE_CHECKING, Any
 
-from .connector_registry import connector_config_paths_for_scan
+from .connector_registry import use_connector_bundle
 
 if TYPE_CHECKING:
     from .content_safety_service import ContentSafetyService
@@ -33,7 +33,13 @@ POSIX_BIT_HIDDEN_LIST = 0x10000
 POSIX_BIT_NOMEDIA = 0x20000
 POSIX_BIT_DOT_PREFIX = 0x40000
 
+# Strict leaf lock: protects ONLY low-level OS filesystem attribute/rename
+# mutations. MUST NEVER be held while calling into ContentSafetyService or
+# acquiring any other lock.
 _ATTR_LOCK = threading.RLock()
+# Outer lock serializing full reconcile_os_hidden_files runs without blocking
+# concurrent ContentSafetyService._save() -> clear_os_hidden_before_write().
+_RECONCILE_LOCK = threading.RLock()
 
 if sys.platform == "win32":
     from ctypes import wintypes
@@ -548,7 +554,7 @@ def reconcile_os_hidden_files(
         return {"hidden": 0, "unhidden": 0, "supported": 0}
 
     platform_kind = get_os_platform_kind()
-    with _ATTR_LOCK:
+    with _RECONCILE_LOCK:
         prev_hidden = service.get_os_hidden_paths()
         mode = service.get_policies().os_file_hiding_mode
         enabled = service.is_enabled()
@@ -557,7 +563,7 @@ def reconcile_os_hidden_files(
         keep_canonical_paths: set[Path] = set()
         nomedia_dirs: set[Path] = set()
         if enabled and mode != "off":
-            with connector_config_paths_for_scan():
+            with use_connector_bundle():
                 desired_paths, keep_canonical_paths, nomedia_dirs = _collect_nsfw_disk_targets(
                     service,
                     data_dir=Path(data_dir),
@@ -656,15 +662,16 @@ def reconcile_os_hidden_files(
                     continue
                 prior = new_hidden.get(path_str, 0)
                 actual = resolve_existing_os_path(p_obj)
-                if (want & POSIX_BIT_NOMEDIA) and actual.is_dir():
-                    if not (prior & POSIX_BIT_NOMEDIA):
-                        nbit, created_new = _ensure_nomedia_marker(actual)
-                        if created_new:
-                            prior |= nbit
-                if want & POSIX_BIT_HIDDEN_LIST:
-                    # Only write .hidden if parent wasn't dot-prefixed away
-                    if p_obj.parent.exists():
-                        prior |= _add_to_hidden_manifest(p_obj.parent, p_obj.name)
+                with _ATTR_LOCK:
+                    if (want & POSIX_BIT_NOMEDIA) and actual.is_dir():
+                        if not (prior & POSIX_BIT_NOMEDIA):
+                            nbit, created_new = _ensure_nomedia_marker(actual)
+                            if created_new:
+                                prior |= nbit
+                    if want & POSIX_BIT_HIDDEN_LIST:
+                        # Only write .hidden if parent wasn't dot-prefixed away
+                        if p_obj.parent.exists():
+                            prior |= _add_to_hidden_manifest(p_obj.parent, p_obj.name)
                 if prior:
                     new_hidden[path_str] = prior
 
@@ -674,7 +681,8 @@ def reconcile_os_hidden_files(
                 if not (want & POSIX_BIT_DOT_PREFIX):
                     continue
                 prior = new_hidden.get(path_str, 0)
-                dot_bit = _apply_dot_prefix(p_obj)
+                with _ATTR_LOCK:
+                    dot_bit = _apply_dot_prefix(p_obj)
                 if dot_bit:
                     prior |= dot_bit
                     new_hidden[path_str] = prior

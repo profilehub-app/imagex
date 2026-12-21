@@ -27,6 +27,7 @@ import { getEffectiveMusicMarket } from '../../../hooks/useMusicRegionProfile';
 import { selectIsMusicLockedForAudio, useContentSafetyStore } from '../../../store/useContentSafetyStore';
 import type { MusicQueueEntry } from '../../../types/musicHub';
 import { getAudioBlob, getCoverBlob } from '../../../services/musicOfflineDb';
+import { setOfflinePhotoAudioPriority } from '../../../services/photoOfflineDb';
 import { extractIdbCoverKey } from '../../../services/musicCoverArt';
 import { getCoverBlobRevision, subscribeCoverBlobCache } from '../../../services/musicCoverBlobCache';
 import { useMusicPlayerCover } from '../../../hooks/useMusicEditionCover';
@@ -310,6 +311,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
 
   const generation = useMusicPlayerStore((s) => s.generation);
   const status = useMusicPlayerStore((s) => s.status);
+  const stalledSince = useMusicPlayerStore((s) => s.stalledSince);
   const playbackSource = useMusicPlayerStore((s) => s.playbackSource);
   const currentEntry = useMusicPlayerStore((s) => s.currentEntry);
   const userQueue = useMusicPlayerStore((s) => s.userQueue);
@@ -1314,7 +1316,29 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     });
   }, [retryRequestNonce, safeModeEnabled]);
 
-  // 1c. Cleanup crossfade timer, prefetch, reconnect timers, and preloaded offline blob on unmount
+  // 1c. Coordinate HTTP/1.1 connection headroom with background offline photo album downloads.
+  useEffect(() => {
+    const isRemoteStream =
+      !safeModeEnabled &&
+      !localOnly &&
+      !offlineModeManual &&
+      connectMode !== 'remote_controlling' &&
+      playbackSource === 'remote_stream' &&
+      !activeCacheUrlRef.current;
+    const remoteActive =
+      isRemoteStream && (status === 'playing' || status === 'resolving' || status === 'buffering');
+    const remoteCritical =
+      isRemoteStream && (status === 'resolving' || status === 'buffering' || stalledSince !== null);
+    setOfflinePhotoAudioPriority({ remoteActive, remoteCritical });
+  }, [status, playbackSource, stalledSince, connectMode, offlineModeManual, localOnly, safeModeEnabled]);
+
+  useEffect(() => {
+    return () => {
+      setOfflinePhotoAudioPriority({ remoteActive: false, remoteCritical: false });
+    };
+  }, []);
+
+  // 1d. Cleanup crossfade timer, prefetch, reconnect timers, and preloaded offline blob on unmount
   useEffect(() => {
     return () => {
       cancelCrossfade();
@@ -2431,7 +2455,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     void ensureAudioGraphIfNeeded()?.resumeIfSuspended();
     applyVolumeAndMaster();
     startDeckPlayback(activeEl, snapGen);
-    armStallWatchdog(snapGen, STALL_WATCHDOG_MS);
+    armStallWatchdog(snapGen, RESOLVING_WATCHDOG_MS);
     return true;
   };
 

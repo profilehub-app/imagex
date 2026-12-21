@@ -198,3 +198,98 @@ async def test_proxy_video_stream_re_resolves_when_cdn_times_out():
     assert resp.status_code == 200
     assert "https://cdn.test/fresh_renewed.mp4" in calls
     assert calls[0] == "https://cdn.test/expired.mp4"
+
+
+def _make_redirect_response(status_code: int, final_url: str, content_type: str = "video/mp4"):
+    return SimpleNamespace(
+        status_code=status_code,
+        history=[SimpleNamespace(status_code=302)],
+        url=final_url,
+        headers={"content-type": content_type},
+    )
+
+
+def test_redirected_progressive_video_allows_cdn_edge_redirect_preserving_asset_path():
+    requested = "https://video-h.cdn-a.example/key=1/030/603/948/720p.h264.mp4"
+    edge = "https://ip107311891.cdn-b.example/key=2/ssd5/030/603/948/720p.h264.mp4"
+    source_page = "https://portal.example/videos/sample-video-clip-abc123"
+
+    assert redirected_progressive_video(_make_redirect_response(200, edge), requested, source_page) is False
+    assert redirected_progressive_video(_make_redirect_response(206, edge), requested, source_page) is False
+
+
+def test_redirected_progressive_video_allows_same_root_domain_and_high_entropy_filename():
+    source_page = "https://portal.example/videos/sample-video-clip-abc123"
+
+    # Same root domain (edge1.cdn.example -> edge2.cdn.example)
+    assert redirected_progressive_video(
+        _make_redirect_response(200, "https://edge2.cdn.example/b/720p.mp4"),
+        "https://edge1.cdn.example/a/720p.mp4",
+        source_page,
+    ) is False
+
+    # High-entropy asset filename stem (>= 16 chars)
+    assert redirected_progressive_video(
+        _make_redirect_response(200, "https://cdn-b.example/alt/9f86d081884c7d659a2feaa0c55ad015.mp4"),
+        "https://cdn-a.example/orig/9f86d081884c7d659a2feaa0c55ad015.mp4",
+        source_page,
+    ) is False
+
+
+def test_redirected_progressive_video_still_flags_different_asset_and_416_cross_host():
+    requested = "https://cdn-a.example/030/603/948/720p.h264.mp4"
+    source_page = "https://portal.example/videos/sample-video-clip-abc123"
+
+    assert redirected_progressive_video(
+        _make_redirect_response(200, "https://static.other.example/fallback/expired.mp4"),
+        requested,
+        source_page,
+    ) is True
+    assert redirected_progressive_video(
+        _make_redirect_response(416, "https://ip107311891.cdn-b.example/key=2/ssd5/030/603/948/720p.h264.mp4"),
+        requested,
+        source_page,
+    ) is True
+
+
+@pytest.mark.asyncio
+async def test_proxy_video_stream_streams_200_on_cdn_edge_redirect_without_re_resolve():
+    requested = "https://video-h.cdn-a.example/key=1/030/603/948/720p.h264.mp4"
+    edge = "https://ip107311891.cdn-b.example/key=2/ssd5/030/603/948/720p.h264.mp4"
+    source_page = "https://portal.example/videos/sample-video-clip-abc123"
+    upstream = MockUpstream(200, b"valid_mp4_bytes")
+    upstream.history = [SimpleNamespace(status_code=302)]
+    upstream.url = edge
+    re_resolve_called = False
+
+    async def mock_send(request, stream):
+        return upstream
+
+    async def mock_re_resolve(page, height):
+        nonlocal re_resolve_called
+        re_resolve_called = True
+        return None, None
+
+    endpoint, _client = make_isolated_proxy(
+        send_impl=mock_send,
+        re_resolve_impl=mock_re_resolve,
+        extract_info_impl=lambda u, r: (source_page, 720, None, None),
+    )
+    req = Request({"type": "http", "method": "GET", "headers": []})
+    resp = await endpoint(
+        req,
+        url=requested,
+        referer=source_page,
+        download=False,
+        filename=None,
+        height=720,
+    )
+
+    body = b""
+    async for chunk in resp.body_iterator:
+        body += chunk
+
+    assert resp.status_code == 200
+    assert body == b"valid_mp4_bytes"
+    assert re_resolve_called is False
+    assert upstream.closed is True

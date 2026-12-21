@@ -42,9 +42,9 @@ export const OfflineSavedBadge: React.FC<OfflineSavedBadgeProps> = ({
       data-testid="offline-saved-badge"
       title={resolvedTitle}
       aria-label={resolvedTitle}
-      className={`inline-flex items-center justify-center gap-1 rounded-lg border border-emerald-400/35 bg-emerald-950/75 px-1.5 py-0.5 font-mono text-[9px] font-bold leading-tight text-emerald-300 backdrop-blur-md shadow-sm ${className}`}
+      className={`inline-flex h-6 shrink-0 items-center justify-center gap-1 rounded-full border border-emerald-400/35 bg-black/65 px-2 text-[11px] font-medium leading-tight text-emerald-300 backdrop-blur-md shadow-sm ${className}`}
     >
-      <CheckCircle2 size={10} strokeWidth={2.5} aria-hidden="true" />
+      <CheckCircle2 size={11} strokeWidth={2.3} aria-hidden="true" />
       <span>{label}</span>
     </span>
   );

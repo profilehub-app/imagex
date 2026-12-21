@@ -95,6 +95,7 @@ test('lease replacement re-arms a buffering deck via bounded reconnect and respe
       ensureAudioGraphIfNeeded: () => null, applyVolumeAndMaster() {},
       startDeckPlayback() { calls.push('start'); }, armStallWatchdog() { calls.push('watchdog'); },
       STALL_WATCHDOG_MS: 10000,
+      RESOLVING_WATCHDOG_MS: 12000,
     };
     new Function(...Object.keys(env), code)(...Object.values(env));
     await executeRemoteReconnectRef.current({ generation: 7, attempt: 1, reason: 'error' });

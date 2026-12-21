@@ -312,7 +312,8 @@ export const MusicMobileHeader: React.FC<MusicMobileNavProps> = ({
 export const MusicMobileNav: React.FC<{
   route: MusicRouteState;
   onNavigate: (next: MusicRouteState) => void;
-}> = ({ route, onNavigate }) => {
+  showOfflineStrip?: boolean;
+}> = ({ route, onNavigate, showOfflineStrip = false }) => {
   const language = useAppStore((s) => s.settings.language);
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
   const navRef = useRef<HTMLElement | null>(null);
@@ -368,30 +369,49 @@ export const MusicMobileNav: React.FC<{
   ];
 
   return (
-    <nav ref={navRef} className="music-hub-mobile-nav" aria-label={t.appName}>
-      {tabs.map((tab) => {
-        const Icon = tab.icon;
-        const active =
-          route.screen === tab.id || (tab.id === 'explore' && route.screen === 'mood');
-        return (
-          <button
-            key={tab.id}
-            type="button"
-            onClick={() => onNavigate({ screen: tab.id })}
-            aria-current={active ? 'page' : undefined}
-            className={`min-w-[44px] min-h-[44px] flex-1 flex flex-col items-center justify-center gap-0.5 px-1 py-1 transition-colors ${
-              active
-                ? 'text-[var(--music-accent-strong)]'
-                : 'text-[var(--tl-text-secondary,#94a3b8)]'
-            }`}
-          >
-            <Icon size={20} />
-            <span className="text-[10px] sm:text-[11px] font-semibold leading-tight truncate max-w-full">
-              {tab.label}
-            </span>
-          </button>
-        );
-      })}
+    <nav
+      ref={navRef}
+      className="music-hub-mobile-nav"
+      data-offline-strip={showOfflineStrip ? 'true' : undefined}
+      aria-label={t.appName}
+    >
+      <div className="music-hub-mobile-nav-tabs">
+        {tabs.map((tab) => {
+          const Icon = tab.icon;
+          const active =
+            route.screen === tab.id || (tab.id === 'explore' && route.screen === 'mood');
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => onNavigate({ screen: tab.id })}
+              aria-current={active ? 'page' : undefined}
+              className={`min-w-[44px] min-h-[44px] flex-1 flex flex-col items-center justify-center gap-0.5 px-1 py-1 transition-colors ${
+                active
+                  ? 'text-[var(--music-accent-strong)]'
+                  : 'text-[var(--tl-text-secondary,#94a3b8)]'
+              }`}
+            >
+              <Icon size={20} />
+              <span className="text-[10px] sm:text-[11px] font-semibold leading-tight truncate max-w-full">
+                {tab.label}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      {showOfflineStrip && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="music-offline-strip"
+          className="music-hub-mobile-nav-offline"
+        >
+          <span className="text-[11px] font-medium tracking-wide text-[var(--tl-text-secondary,#94a3b8)]/90 leading-tight">
+            {t.player.offlineStatusStrip}
+          </span>
+        </div>
+      )}
     </nav>
   );
 };

@@ -1232,6 +1232,39 @@ async function runTests() {
       assert.equal(dBare410?.httpStatus, 410);
     });
 
+    // 18. Direct offline blob: URLs attach natively even when sourceUrl matches streamUrl
+    await test('18) direct blob: offline video attaches natively without stream_unavailable', async () => {
+      const video = createMockVideo();
+      const refs = createBaseAttachRefs();
+      const diagnostics = [];
+      const errors = [];
+      const blobUrl = 'blob:https://app.local/offline-video-1';
+      let fetchQualitiesCalls = 0;
+
+      const attachRes = await coord.runStreamAttachWithGeneration({
+        video,
+        ...refs,
+        isIosWebKit: true,
+        streamUrl: blobUrl,
+        sourceUrl: blobUrl,
+        qualities: [],
+        selectedQuality: 'auto',
+        fetchFreshQualities: async () => {
+          fetchQualitiesCalls += 1;
+          return null;
+        },
+        onPlaybackDiagnostic: (d) => diagnostics.push(d),
+        onPlaybackError: (e) => errors.push(e),
+      });
+
+      assert.equal(attachRes.status, 'attached_native');
+      assert.equal(video.src, blobUrl);
+      assert.equal(fetchQualitiesCalls, 0);
+      assert.equal(diagnostics.length, 0);
+      assert.deepEqual(errors.filter(Boolean), []);
+      attachRes.cleanup();
+    });
+
     console.log(`\nALL ${results.length} TESTS PASSED.`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

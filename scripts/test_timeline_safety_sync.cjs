@@ -261,6 +261,7 @@ async function main() {
   {
     const trace = [];
     as.useAppStore.setState({
+      currentView: 'timeline-preview',
       syncBackendData: async () => {
         await new Promise((r) => setTimeout(r, 15));
         trace.push('app.syncBackendData');
@@ -325,7 +326,63 @@ async function main() {
     console.log('[OK] Test 3: Ordered live Safe Mode rehydration verified:', trace.join(' -> '));
   }
 
-  console.log(`\nALL TIMELINE SAFETY SYNC TESTS PASSED (${passed}/3)`);
+  // Test 4: Off-view Safe Mode rehydration (e.g. Music Hub) must NOT fire background Timeline refreshes
+  {
+    const trace = [];
+    let refreshCalled = false;
+    as.useAppStore.setState({
+      currentView: 'music-lab',
+      syncBackendData: async () => {
+        trace.push('app.syncBackendData');
+      },
+      restoreSafeAiChatMedia: () => {
+        trace.push('app.restoreSafeAiChatMedia');
+      },
+    });
+    hl.useProfileHubLibraryStore.setState({
+      hydrateLibrary: async () => {
+        trace.push('hubLib.hydrateLibrary');
+      },
+    });
+    dl.useProfileDirectoryLibraryStore.setState({
+      initSync: async () => {
+        trace.push('dirLib.initSync');
+      },
+    });
+    sd.useSavedDirectoriesStore.setState({
+      initSync: async () => {
+        trace.push('savedDir.initSync');
+      },
+    });
+    ts.useProfileTimelineStore.setState({
+      loadIntegratedSources: async () => {
+        trace.push('timeline.loadIntegratedSources');
+      },
+      hydrateBrowseCapabilities: async (force) => {
+        trace.push(`timeline.hydrateBrowseCapabilities:${Boolean(force)}`);
+      },
+      loadTimelineData: async () => {
+        trace.push('timeline.loadTimelineData');
+      },
+      refreshTimeline: async () => {
+        refreshCalled = true;
+        trace.push('timeline.refreshTimeline');
+      },
+    });
+
+    ss.runTimelineSafetyTeardown();
+    trace.length = 0;
+    await td.runSafeModeRehydrate();
+
+    assert.ok(trace.includes('timeline.loadIntegratedSources'));
+    assert.ok(trace.includes('timeline.hydrateBrowseCapabilities:true'));
+    assert.ok(trace.includes('timeline.loadTimelineData'));
+    assert.equal(refreshCalled, false, 'rehydrateTimeline must NOT run refreshTimeline while outside timeline-preview');
+    passed++;
+    console.log('[OK] Test 4: Off-view Safe Mode rehydration skips background refreshTimeline:', trace.join(' -> '));
+  }
+
+  console.log(`\nALL TIMELINE SAFETY SYNC TESTS PASSED (${passed}/4)`);
 }
 
 main().catch((err) => {

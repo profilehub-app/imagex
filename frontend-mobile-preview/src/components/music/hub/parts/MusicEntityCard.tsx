@@ -17,11 +17,121 @@ import {
   isPlaylist,
   isPodcast,
   isSong,
+  type Album,
   type Item,
+  type Playlist,
 } from '../../../../types/musicCatalog';
+import { useMusicStore } from '../../../../store/useMusicStore';
+import { useMusicCoverNetworkAllowed } from '../../../../hooks/useMusicEditionCover';
+import {
+  dedupeCoverCandidates,
+  exactEditionCoverCandidates,
+  normalizeEditionCoverRef,
+  orderEditionCoverUrls,
+  resolvePlaylistCoverDisplay,
+} from '../../../../services/musicCoverArt';
 import { MusicPlayButton } from './MusicActionButton';
 import { MusicCoverMosaic } from './MusicCoverMosaic';
 import { MusicTrackCover } from './MusicTrackCover';
+
+const MusicAlbumCardCover = React.memo(function MusicAlbumCardCover({
+  album,
+  roundedClass,
+  iconSize,
+  priority,
+}: {
+  album: Album;
+  roundedClass: string;
+  iconSize: number;
+  priority: 'high' | 'auto';
+}) {
+  const releases = useMusicStore((s) => s.releases);
+  const savedAlbums = useMusicStore((s) => s.savedAlbums);
+  const offlineIndex = useMusicStore((s) => s.offlineIndex);
+  const allowCoverNetwork = useMusicCoverNetworkAllowed();
+  const edition = normalizeEditionCoverRef(album.ref);
+  const editionCandidates = exactEditionCoverCandidates(edition, {
+    releases,
+    savedAlbums,
+    offlineIndex,
+  });
+  const covers = orderEditionCoverUrls(
+    dedupeCoverCandidates([...editionCandidates, album.art?.path]),
+    allowCoverNetwork,
+  );
+  return (
+    <MusicCoverMosaic
+      covers={covers}
+      alt={album.title}
+      roundedClass={roundedClass}
+      iconSize={iconSize}
+      singleCover
+      priority={priority}
+    />
+  );
+});
+
+const MusicPlaylistCardCover = React.memo(function MusicPlaylistCardCover({
+  playlist,
+  roundedClass,
+  iconSize,
+  priority,
+}: {
+  playlist: Playlist;
+  roundedClass: string;
+  iconSize: number;
+  priority: 'high' | 'auto';
+}) {
+  const playlists = useMusicStore((s) => s.playlists);
+  const recordings = useMusicStore((s) => s.recordings);
+  const releases = useMusicStore((s) => s.releases);
+  const offlineIndex = useMusicStore((s) => s.offlineIndex);
+  const savedAlbums = useMusicStore((s) => s.savedAlbums);
+  const listeningHistory = useMusicStore((s) => s.listeningHistory);
+  const allowCoverNetwork = useMusicCoverNetworkAllowed();
+  const devicePlaylist = playlist.ref.provider === 'device'
+    ? playlists.find((pl) => pl.playlist_id === playlist.ref.id)
+    : undefined;
+  if (devicePlaylist) {
+    const display = resolvePlaylistCoverDisplay(devicePlaylist, {
+      recordings,
+      releases,
+      offlineIndex,
+      savedAlbums,
+      listeningHistory,
+    });
+    const primary = orderEditionCoverUrls(
+      display.covers.slice(0, display.primaryCoverCount),
+      allowCoverNetwork,
+    );
+    const secondary = orderEditionCoverUrls(
+      display.covers.slice(display.primaryCoverCount),
+      allowCoverNetwork,
+    );
+    const ordered = dedupeCoverCandidates([...primary, ...secondary]);
+    const primaryCount = primary.length;
+    return (
+      <MusicCoverMosaic
+        covers={ordered}
+        primaryCoverCount={primaryCount}
+        alt={playlist.title}
+        roundedClass={roundedClass}
+        iconSize={iconSize}
+        priority={priority}
+      />
+    );
+  }
+  const covers = orderEditionCoverUrls(playlist.art?.path ? [playlist.art.path] : [], allowCoverNetwork);
+  return (
+    <MusicCoverMosaic
+      covers={covers}
+      alt={playlist.title}
+      roundedClass={roundedClass}
+      iconSize={iconSize}
+      priority={priority}
+    />
+  );
+});
 
 export interface MusicEntityCardProps {
   item: Item;
@@ -123,13 +233,21 @@ export const MusicEntityCard: React.FC<MusicEntityCardProps> = ({
             </span>
           )}
           <div className={isUnavailableSong ? 'opacity-80' : undefined}>
-            {isSong(item) ? <MusicTrackCover song={item} roundedClass="rounded-xl" iconSize={28} priority={coverPriority} /> : <MusicCoverMosaic
-              covers={covers}
-              alt={item.title}
-              roundedClass={artist ? 'rounded-full' : 'rounded-xl'}
-              iconSize={28}
-              priority={coverPriority}
-            />}
+            {isSong(item) ? (
+              <MusicTrackCover song={item} roundedClass="rounded-xl" iconSize={28} priority={coverPriority} />
+            ) : isAlbum(item) ? (
+              <MusicAlbumCardCover album={item} roundedClass="rounded-xl" iconSize={28} priority={coverPriority} />
+            ) : isPlaylist(item) ? (
+              <MusicPlaylistCardCover playlist={item} roundedClass="rounded-xl" iconSize={28} priority={coverPriority} />
+            ) : (
+              <MusicCoverMosaic
+                covers={covers}
+                alt={item.title}
+                roundedClass={artist ? 'rounded-full' : 'rounded-xl'}
+                iconSize={28}
+                priority={coverPriority}
+              />
+            )}
           </div>
           {resolvedUnavailableLabel && (
             <span

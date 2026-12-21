@@ -26,6 +26,7 @@ import time
 import json
 import hashlib
 import threading
+import weakref
 import logging
 import asyncio
 import io
@@ -1170,52 +1171,56 @@ async def auto_migrate_palettes_in_background():
 
         enable_remote_fetch = os.getenv("AUTO_MIGRATE_PALETTES", "false").lower() in ("true", "1", "yes")
         safety = get_content_safety_service()
+        from .connector_registry import use_connector_bundle
 
         async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as client:
-            for session_id, album in list(_completed_albums.items()):
-                if safety.is_enabled():
-                    try:
-                        alb_dict = album.model_dump() if hasattr(album, "model_dump") else album.dict()
-                    except Exception:
-                        alb_dict = {"album_id": session_id, "url": getattr(album, "source_page", "")}
-                    if safety.classify_album(alb_dict).is_nsfw:
-                        continue
-                meta = album.metadata if isinstance(album.metadata, dict) else {}
-                current_ver = meta.get("palette_version")
-                needs_migration = (current_ver != PALETTE_ENGINE_VERSION)
-                has_missing_palettes = any(not getattr(img, "color_palette", None) for img in album.images)
+            with use_connector_bundle():
+                for idx, (session_id, album) in enumerate(list(_completed_albums.items())):
+                    if idx > 0 and idx % 25 == 0:
+                        await asyncio.sleep(0)
+                    if safety.is_enabled():
+                        try:
+                            alb_dict = album.model_dump() if hasattr(album, "model_dump") else album.dict()
+                        except Exception:
+                            alb_dict = {"album_id": session_id, "url": getattr(album, "source_page", "")}
+                        if safety.classify_album(alb_dict).is_nsfw:
+                            continue
+                    meta = album.metadata if isinstance(album.metadata, dict) else {}
+                    current_ver = meta.get("palette_version")
+                    needs_migration = (current_ver != PALETTE_ENGINE_VERSION)
+                    has_missing_palettes = any(not getattr(img, "color_palette", None) for img in album.images)
 
-                if needs_migration or has_missing_palettes:
-                    modified = False
-                    for img in album.images:
-                        if not getattr(img, "color_palette", None) or needs_migration:
-                            u = img.thumbnail_url or img.original_url
-                            if u:
-                                is_local = "local://albums/" in u
+                    if needs_migration or has_missing_palettes:
+                        modified = False
+                        for img in album.images:
+                            if not getattr(img, "color_palette", None) or needs_migration:
+                                u = img.thumbnail_url or img.original_url
+                                if u:
+                                    is_local = "local://albums/" in u
+                                    if is_local or enable_remote_fetch:
+                                        pal = await extract_palette_for_media_url(u, source_page=album.source_page, client=client)
+                                        if pal:
+                                            img.color_palette = pal
+                                            modified = True
+
+                        if not getattr(album, "cover_color_palette", None) or needs_migration:
+                            if album.images and getattr(album.images[0], "color_palette", None):
+                                album.cover_color_palette = album.images[0].color_palette
+                                modified = True
+                            elif album.cover_image_url:
+                                is_local = "local://albums/" in album.cover_image_url
                                 if is_local or enable_remote_fetch:
-                                    pal = await extract_palette_for_media_url(u, source_page=album.source_page, client=client)
-                                    if pal:
-                                        img.color_palette = pal
+                                    c_pal = await extract_palette_for_media_url(album.cover_image_url, source_page=album.source_page, client=client)
+                                    if c_pal:
+                                        album.cover_color_palette = c_pal
                                         modified = True
 
-                    if not getattr(album, "cover_color_palette", None) or needs_migration:
-                        if album.images and getattr(album.images[0], "color_palette", None):
-                            album.cover_color_palette = album.images[0].color_palette
-                            modified = True
-                        elif album.cover_image_url:
-                            is_local = "local://albums/" in album.cover_image_url
-                            if is_local or enable_remote_fetch:
-                                c_pal = await extract_palette_for_media_url(album.cover_image_url, source_page=album.source_page, client=client)
-                                if c_pal:
-                                    album.cover_color_palette = c_pal
-                                    modified = True
-
-                    if modified or (needs_migration and not enable_remote_fetch):
-                        if not isinstance(album.metadata, dict):
-                            album.metadata = {}
-                        album.metadata["palette_version"] = PALETTE_ENGINE_VERSION
-                        _save_album_to_disk(session_id, album)
-                        logger.info(f"Auto-migrated palettes for album {session_id} to {PALETTE_ENGINE_VERSION}")
+                        if modified or (needs_migration and not enable_remote_fetch):
+                            if not isinstance(album.metadata, dict):
+                                album.metadata = {}
+                            album.metadata["palette_version"] = PALETTE_ENGINE_VERSION
+                            _save_album_to_disk(session_id, album)
+                            logger.info(f"Auto-migrated palettes for album {session_id} to {PALETTE_ENGINE_VERSION}")
     except Exception as e:
         logger.warning(f"Background palette auto-migration notice: {e}")
 
@@ -3032,6 +3037,16 @@ def _serve_local_video_file_with_range(
 
 _ANIMATION_VIDEO_CACHE_DIR = os.path.join(DATA_DIR, "cache", "animations")
 _INFLIGHT_ANIMATION_EVENTS: Dict[str, asyncio.Event] = {}
+_ANIMATION_TRANSCODE_SEMAPHORES: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
+
+
+def _get_animation_transcode_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _ANIMATION_TRANSCODE_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(2)
+        _ANIMATION_TRANSCODE_SEMAPHORES[loop] = sem
+    return sem
 
 
 async def _ensure_animation_video_file(
@@ -3124,20 +3139,23 @@ async def _ensure_animation_video_file(
     tmp_out = os.path.join(_ANIMATION_VIDEO_CACHE_DIR, f"tmp_out_{url_hash}.mp4")
 
     try:
-        from .resilient_downloader import get_ffmpeg_path
-        ffmpeg_exe = get_ffmpeg_path()
-        in_headers = _get_video_download_headers(target_url, referer) if (target_url.startswith("http://") or target_url.startswith("https://")) else {}
+        async with _get_animation_transcode_semaphore():
+            if _is_valid_mp4_file(cache_mp4):
+                return cache_mp4
+            from .resilient_downloader import get_ffmpeg_path
+            ffmpeg_exe = get_ffmpeg_path()
+            in_headers = _get_video_download_headers(target_url, referer) if (target_url.startswith("http://") or target_url.startswith("https://")) else {}
 
-        # 1. UPSTREAM DIRECT MP4 CHECK (Universal fast-path for modern animation hosts)
-        # Many video portals and image hosts serve native MP4 streams directly
-        # companion directly alongside the GIF/WebP.
-        if target_url.startswith("http://") or target_url.startswith("https://"):
-            candidate_mp4 = re.sub(r'\.(gif|webp|gifv)(\?.*)?$', r'.mp4\2', target_url, flags=re.I)
-            if candidate_mp4 != target_url:
-                try:
-                    cand_headers = dict(in_headers)
-                    cand_headers["Accept"] = "*/*"
-                    async with httpx.AsyncClient(verify=False, timeout=httpx.Timeout(20.0, connect=5.0), follow_redirects=True) as check_client:
+            # 1. UPSTREAM DIRECT MP4 CHECK (Universal fast-path for modern animation hosts)
+            # Many video portals and image hosts serve native MP4 streams directly
+            # companion directly alongside the GIF/WebP.
+            if target_url.startswith("http://") or target_url.startswith("https://"):
+                candidate_mp4 = re.sub(r'\.(gif|webp|gifv)(\?.*)?$', r'.mp4\2', target_url, flags=re.I)
+                if candidate_mp4 != target_url:
+                    try:
+                        cand_headers = dict(in_headers)
+                        cand_headers["Accept"] = "*/*"
+                        check_client = get_video_proxy_client()
                         head_res = await check_client.head(candidate_mp4, headers=cand_headers)
                         if head_res.status_code == 200 and int(head_res.headers.get("content-length", 0)) > 5000:
                             # Direct upstream MP4 confirmed!
@@ -3157,101 +3175,101 @@ async def _ensure_animation_video_file(
                                     except Exception:
                                         pass
                                 return cache_mp4
-                except Exception as e_up:
-                    logger.debug(f"Upstream companion MP4 probe skipped/failed: {e_up}")
+                    except Exception as e_up:
+                        logger.debug(f"Upstream companion MP4 probe skipped/failed: {e_up}")
 
-        # 2. FALLBACK: Fetch source animation file if no companion MP4 was found
-        if not ffmpeg_exe:
-            logger.warning("FFmpeg binary not found; cannot transcode animation stream.")
-            return None
+            # 2. FALLBACK: Fetch source animation file if no companion MP4 was found
+            if not ffmpeg_exe:
+                logger.warning("FFmpeg binary not found; cannot transcode animation stream.")
+                return None
 
-        if target_url.startswith("http://") or target_url.startswith("https://"):
-            async with httpx.AsyncClient(verify=False, timeout=httpx.Timeout(60.0, connect=15.0), follow_redirects=True) as client:
+            if target_url.startswith("http://") or target_url.startswith("https://"):
+                client = get_video_proxy_client()
                 resp = await client.get(target_url, headers=in_headers)
                 if resp.status_code != 200 or len(resp.content) < 100:
                     logger.warning(f"Failed to fetch source animation: HTTP {resp.status_code}")
                     return None
                 with open(tmp_in, "wb") as f_in:
                     f_in.write(resp.content)
-            input_source = tmp_in
-        elif target_url.startswith("local://albums/"):
-            rel_fpath = target_url.replace("local://albums/", "").replace("\\", "/")
-            local_full = os.path.join(DATA_DIR, "albums", rel_fpath.replace("/", os.sep))
-            local_mp4 = local_full.rsplit('.', 1)[0] + '.mp4'
-            if os.path.exists(local_mp4) and os.path.getsize(local_mp4) > 5000:
-                return local_mp4
-            if not os.path.exists(local_full):
-                return None
-            input_source = local_full
-        else:
-            input_source = target_url
+                input_source = tmp_in
+            elif target_url.startswith("local://albums/"):
+                rel_fpath = target_url.replace("local://albums/", "").replace("\\", "/")
+                local_full = os.path.join(DATA_DIR, "albums", rel_fpath.replace("/", os.sep))
+                local_mp4 = local_full.rsplit('.', 1)[0] + '.mp4'
+                if os.path.exists(local_mp4) and os.path.getsize(local_mp4) > 5000:
+                    return local_mp4
+                if not os.path.exists(local_full):
+                    return None
+                input_source = local_full
+            else:
+                input_source = target_url
 
-        crf_val = "18" if clean_quality == "ultrahq" else "22"
-        preset_val = "faster"
+            crf_val = "18" if clean_quality == "ultrahq" else "22"
+            preset_val = "faster"
 
-        def _run_ffmpeg_encode() -> bool:
-            import subprocess
-            # 2a. Direct FFmpeg with even dimension scaling and natural untagged sRGB gamma
-            cmd = [
-                ffmpeg_exe, "-y", "-loglevel", "error",
-                "-i", input_source,
-                "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-                "-c:v", "libx264", "-crf", crf_val, "-preset", preset_val,
-                "-pix_fmt", "yuv420p",
-                "-movflags", "+faststart",
-                tmp_out
-            ]
-            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
-            if proc.returncode == 0 and os.path.exists(tmp_out) and os.path.getsize(tmp_out) > 5000:
-                os.replace(tmp_out, cache_mp4)
-                return True
+            def _run_ffmpeg_encode() -> bool:
+                import subprocess
+                # 2a. Direct FFmpeg with even dimension scaling and natural untagged sRGB gamma
+                cmd = [
+                    ffmpeg_exe, "-y", "-loglevel", "error",
+                    "-i", input_source,
+                    "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                    "-c:v", "libx264", "-crf", crf_val, "-preset", preset_val,
+                    "-pix_fmt", "yuv420p",
+                    "-movflags", "+faststart",
+                    tmp_out
+                ]
+                proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
+                if proc.returncode == 0 and os.path.exists(tmp_out) and os.path.getsize(tmp_out) > 5000:
+                    os.replace(tmp_out, cache_mp4)
+                    return True
 
-            # 2b. Pillow frame extraction with true frame durations (preserves 30/60 fps)
-            try:
-                from PIL import Image, ImageSequence
-                with Image.open(input_source) as im:
-                    w, h = im.size
-                    out_w = w if w % 2 == 0 else w - 1
-                    out_h = h if h % 2 == 0 else h - 1
-                    durations = []
-                    for f in ImageSequence.Iterator(im):
-                        d = f.info.get("duration", 33)
-                        if d and d > 0:
-                            durations.append(d)
-                    avg_dur = (sum(durations) / len(durations)) if durations else 33.3
-                    fps = round(1000.0 / avg_dur) if avg_dur > 0 else 30
-                    if fps < 10 or fps > 60:
-                        fps = 30
+                # 2b. Pillow frame extraction with true frame durations (preserves 30/60 fps)
+                try:
+                    from PIL import Image, ImageSequence
+                    with Image.open(input_source) as im:
+                        w, h = im.size
+                        out_w = w if w % 2 == 0 else w - 1
+                        out_h = h if h % 2 == 0 else h - 1
+                        durations = []
+                        for f in ImageSequence.Iterator(im):
+                            d = f.info.get("duration", 33)
+                            if d and d > 0:
+                                durations.append(d)
+                        avg_dur = (sum(durations) / len(durations)) if durations else 33.3
+                        fps = round(1000.0 / avg_dur) if avg_dur > 0 else 30
+                        if fps < 10 or fps > 60:
+                            fps = 30
 
-                    pipe_cmd = [
-                        ffmpeg_exe, "-y", "-loglevel", "error",
-                        "-f", "rawvideo", "-pix_fmt", "rgb24",
-                        "-s", f"{w}x{h}", "-r", str(fps),
-                        "-i", "pipe:0",
-                        "-vf", f"scale={out_w}:{out_h}",
-                        "-c:v", "libx264", "-crf", crf_val, "-preset", preset_val,
-                        "-pix_fmt", "yuv420p",
-                        "-movflags", "+faststart",
-                        tmp_out
-                    ]
-                    p = subprocess.Popen(pipe_cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
-                    for frame in ImageSequence.Iterator(im):
-                        rgb = frame.convert("RGB")
-                        p.stdin.write(rgb.tobytes())
-                    p.stdin.close()
-                    p.wait(timeout=120)
-                    if p.returncode == 0 and os.path.exists(tmp_out) and os.path.getsize(tmp_out) > 5000:
-                        os.replace(tmp_out, cache_mp4)
-                        return True
-            except Exception as e_pil:
-                logger.warning(f"Pillow fallback failed: {e_pil}")
+                        pipe_cmd = [
+                            ffmpeg_exe, "-y", "-loglevel", "error",
+                            "-f", "rawvideo", "-pix_fmt", "rgb24",
+                            "-s", f"{w}x{h}", "-r", str(fps),
+                            "-i", "pipe:0",
+                            "-vf", f"scale={out_w}:{out_h}",
+                            "-c:v", "libx264", "-crf", crf_val, "-preset", preset_val,
+                            "-pix_fmt", "yuv420p",
+                            "-movflags", "+faststart",
+                            tmp_out
+                        ]
+                        p = subprocess.Popen(pipe_cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+                        for frame in ImageSequence.Iterator(im):
+                            rgb = frame.convert("RGB")
+                            p.stdin.write(rgb.tobytes())
+                        p.stdin.close()
+                        p.wait(timeout=120)
+                        if p.returncode == 0 and os.path.exists(tmp_out) and os.path.getsize(tmp_out) > 5000:
+                            os.replace(tmp_out, cache_mp4)
+                            return True
+                except Exception as e_pil:
+                    logger.warning(f"Pillow fallback failed: {e_pil}")
 
-            return False
+                return False
 
-        encode_ok = await asyncio.to_thread(_run_ffmpeg_encode)
-        if encode_ok and os.path.exists(cache_mp4):
-            return cache_mp4
-        return None
+            encode_ok = await asyncio.to_thread(_run_ffmpeg_encode)
+            if encode_ok and os.path.exists(cache_mp4):
+                return cache_mp4
+            return None
     except Exception as exc:
         logger.warning(f"Error ensuring animation video stream: {exc}")
         return None
@@ -10187,6 +10205,7 @@ async def stream_events(session_id: str):
 
 _album_response_cache = LibraryResponseCache()
 _album_response_lock = threading.RLock()
+_album_classified_cache: Optional[tuple] = None
 
 
 @app.get("/api/albums")
@@ -10201,7 +10220,7 @@ def list_albums(
 ):
     """Lists all saved albums with in-memory caching for sub-millisecond response time."""
     with _album_response_lock:
-        global _summaries_dirty, _cached_album_summaries
+        global _summaries_dirty, _cached_album_summaries, _album_classified_cache
         _load_albums_from_disk()
 
         if _summaries_dirty or not _cached_album_summaries:
@@ -10234,48 +10253,68 @@ def list_albums(
                 deduped_summaries.append(s)
             _cached_album_summaries = deduped_summaries
             _summaries_dirty = revision != _album_summary_revision
+            _album_classified_cache = None
 
-        from src.server.connector_registry import connector_config_paths_for_scan
+        from src.server.connector_registry import use_connector_bundle
         from src.server.content_safety_service import get_content_safety_service
         safety = get_content_safety_service()
         safe_locked = safety.is_enabled()
         safety_rev = safety.get_revision()
 
-        with connector_config_paths_for_scan():
-            if hasattr(safety, "learn_domains_from_explicit_items"):
-                safety.learn_domains_from_explicit_items(_cached_album_summaries)
+        with use_connector_bundle():
             nsfw_creators = _load_nsfw_creator_folder_set(safety)
-            nsfw_album_folders = safety.find_nsfw_dedicated_folders(
-                _cached_album_summaries,
-                kind="album",
-                nsfw_creator_folders=nsfw_creators,
+            cache_hit = (
+                _album_classified_cache is not None
+                and _album_classified_cache[0] is _cached_album_summaries
+                and _album_classified_cache[1] == _album_summary_revision
+                and _album_classified_cache[2] == safe_locked
+                and _album_classified_cache[3] == safety_rev
+                and _album_classified_cache[4] == nsfw_creators
             )
-            if safe_locked:
-                result = [
-                    s for s in _cached_album_summaries
-                    if not safety.classify_album(
-                        s,
-                        nsfw_creator_folders=nsfw_creators,
-                        nsfw_dedicated_folders=nsfw_album_folders,
-                    ).is_nsfw
-                ]
+            if cache_hit:
+                result = _album_classified_cache[5]
             else:
-                result = [
-                    {
-                        **s,
-                        "contentSafety": (lambda v: {
-                            "isNsfw": bool(v.is_nsfw),
-                            "override": v.explicit_state,
-                            "reason": v.reason,
-                            "source": v.source,
-                        })(safety.classify_album(
+                if hasattr(safety, "learn_domains_from_explicit_items"):
+                    safety.learn_domains_from_explicit_items(_cached_album_summaries)
+                nsfw_album_folders = safety.find_nsfw_dedicated_folders(
+                    _cached_album_summaries,
+                    kind="album",
+                    nsfw_creator_folders=nsfw_creators,
+                )
+                if safe_locked:
+                    result = [
+                        s for s in _cached_album_summaries
+                        if not safety.classify_album(
                             s,
                             nsfw_creator_folders=nsfw_creators,
                             nsfw_dedicated_folders=nsfw_album_folders,
-                        )),
-                    }
-                    for s in _cached_album_summaries
-                ]
+                        ).is_nsfw
+                    ]
+                else:
+                    result = [
+                        {
+                            **s,
+                            "contentSafety": (lambda v: {
+                                "isNsfw": bool(v.is_nsfw),
+                                "override": v.explicit_state,
+                                "reason": v.reason,
+                                "source": v.source,
+                            })(safety.classify_album(
+                                s,
+                                nsfw_creator_folders=nsfw_creators,
+                                nsfw_dedicated_folders=nsfw_album_folders,
+                            )),
+                        }
+                        for s in _cached_album_summaries
+                    ]
+                _album_classified_cache = (
+                    _cached_album_summaries,
+                    _album_summary_revision,
+                    safe_locked,
+                    safety_rev,
+                    nsfw_creators,
+                    result,
+                )
 
         if filter == "gifs" or media_type == "gif":
             result = [
@@ -10489,7 +10528,24 @@ def _offline_photo_manifest(session_id: str):
         if safe_enabled and album_is_nsfw:
             raise_safe_mode_blocked("album_nsfw")
 
-        if not album.images or any(img.media_type != "image" or img.is_animated or img.video_stream_url for img in album.images):
+        _offline_video_exts = (".mp4", ".webm", ".mov", ".mkv", ".m4v", ".m3u8", ".avi")
+
+        def _is_offline_video_item(img) -> bool:
+            if getattr(img, "media_type", "image") not in ("image", "gif"):
+                return True
+            if getattr(img, "video_stream_url", None):
+                return True
+            fmt = str(getattr(img, "format", None) or "").strip().lower().lstrip(".")
+            if fmt in ("mp4", "webm", "mov", "mkv", "m4v", "m3u8", "avi"):
+                return True
+            orig = str(getattr(img, "original_url", None) or "")
+            if orig.startswith("/api/proxy-image?"):
+                wrapped = urllib.parse.parse_qs(urllib.parse.urlsplit(orig).query).get("url", [])
+                if len(wrapped) == 1:
+                    orig = wrapped[0]
+            return urllib.parse.urlsplit(orig).path.lower().endswith(_offline_video_exts)
+
+        if not album.images or any(_is_offline_video_item(img) for img in album.images):
             raise HTTPException(422, "offline_photo_album_required")
         classify_url = getattr(safety, "classify_url", None)
         url_nsfw_cache: dict[str, bool] = {}
@@ -11672,7 +11728,12 @@ async def _run_video_download_task(
         try:
             all_meta = video_service._load_metadata()
             candidates = registration_lookup.list_videos() if registration_lookup is not None else video_service.list_all_videos()
-            matched_prev = _find_matching_existing_video(source_id, source_url, clean_title or final_title, candidates)
+            other_candidates = [c for c in candidates if c.get("id") != vid_id]
+            stream_candidates = [c for c in other_candidates if c.get("storage_location") == "stream_url"]
+            matched_prev = (
+                _find_matching_existing_video(source_id, source_url, clean_title or final_title, stream_candidates)
+                or _find_matching_existing_video(source_id, source_url, clean_title or final_title, other_candidates)
+            )
             if matched_prev:
                 existing_fav = bool(matched_prev.get("is_favorite", False))
                 prev_id = matched_prev.get("id")

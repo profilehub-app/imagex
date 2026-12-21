@@ -11,6 +11,7 @@ import {
   musicTransport,
   resolveRemoteProgressSec,
 } from '../../../services/musicTransportController';
+import { NotificationMusicVolumeRow } from './NotificationMusicVolumeRow';
 
 function formatClock(sec: number | null | undefined): string {
   if (typeof sec !== 'number' || !Number.isFinite(sec) || sec < 0) return '0:00';
@@ -38,6 +39,8 @@ export const NotificationMusicCard: React.FC<NotificationMusicCardProps> = ({
   const currentEntry = useMusicPlayerStore((s) => s.currentEntry);
   const status = useMusicPlayerStore((s) => s.status);
   const durationSec = useMusicPlayerStore((s) => s.durationSec);
+  const volume = useMusicPlayerStore((s) => s.volume);
+  const muted = useMusicPlayerStore((s) => s.muted);
   const connectMode = useMusicPlayerStore((s) => s.connectMode);
   const remoteDeviceId = useMusicPlayerStore((s) => s.remoteDeviceId);
   const remoteDeviceName = useMusicPlayerStore((s) => s.remoteDeviceName);
@@ -184,6 +187,12 @@ export const NotificationMusicCard: React.FC<NotificationMusicCardProps> = ({
         : liveTimeSec;
   const progressPct = safeDuration > 0 ? Math.min(100, Math.max(0, (shownTimeSec / safeDuration) * 100)) : 0;
   const remainingSec = safeDuration > 0 ? Math.max(0, safeDuration - shownTimeSec) : null;
+  const effectiveVolume = isRemote
+    ? typeof controlledDevice?.volume === 'number'
+      ? controlledDevice.volume
+      : 0.9
+    : volume;
+  const effectiveMuted = isRemote ? Boolean(controlledDevice?.muted) : muted;
 
   const displayTitle = isRemote
     ? controlledDevice?.current_title || remoteDeviceName || (isEn ? 'Remote playback' : 'Reprodução remota')
@@ -435,6 +444,15 @@ export const NotificationMusicCard: React.FC<NotificationMusicCardProps> = ({
           <X size={16} />
         </button>
       </div>
+
+      {/* Volume */}
+      <NotificationMusicVolumeRow
+        volume={effectiveVolume}
+        muted={effectiveMuted}
+        isEn={isEn}
+        onSetVolume={(vol) => musicTransport.setVolume(vol)}
+        onToggleMute={() => musicTransport.toggleMute()}
+      />
     </section>
   );
 };

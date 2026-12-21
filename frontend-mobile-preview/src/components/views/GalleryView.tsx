@@ -51,6 +51,7 @@ import {
   listOfflinePhotoAlbumsAsAlbums,
 } from '../../services/photoOfflineDb';
 import { isAndroidEmbeddedApp, isServerConfigured } from '../../services/apiBase';
+import { useBrowserOnline } from '../../hooks/useBrowserOnline';
 import type { Album as GalleryAlbum } from '../../types';
 import { formatFolderDisplayName, syncDeletedFolderInCategories, syncRenamedFolderInCategories } from '../../services/galleryFolderCategories';
 
@@ -212,11 +213,16 @@ export const GalleryView: React.FC = () => {
   const hideNsfwOffline = useContentSafetyStore(
     s => s.connection === 'denied' || s.enabled,
   );
+  const isBrowserOnline = useBrowserOnline();
   const visibleOfflineAlbums = useMemo(
     () => (hideNsfwOffline ? offlineAlbums.filter(a => !a.contentSafety?.isNsfw) : offlineAlbums),
     [hideNsfwOffline, offlineAlbums],
   );
-  const isShowingOfflineList = offlineOnly || albums.length === 0;
+  const offlineCoverMap = useMemo(
+    () => new Map(visibleOfflineAlbums.map(a => [a.id, a.coverImage])),
+    [visibleOfflineAlbums],
+  );
+  const isShowingOfflineList = offlineOnly || !isBrowserOnline || albums.length === 0;
   const displayAlbums = isShowingOfflineList ? visibleOfflineAlbums : albums;
 
   // Scroll to highlighted item if coming from redirect badge
@@ -1321,12 +1327,19 @@ export const GalleryView: React.FC = () => {
                     <td className="p-3 font-title text-stitch-title-sm text-stitch-on-surface">
                       <div className="flex items-center gap-3">
                         <img
+                          key={album.coverImage}
                           src={album.coverImage}
                           alt={album.title}
                           className="w-10 h-10 rounded-[8px] object-cover border border-stitch-outline-variant shrink-0"
                           referrerPolicy="no-referrer"
+                          onLoad={e => {
+                            e.currentTarget.style.display = '';
+                          }}
                           onError={e => {
-                            if (album.rawCoverImage && e.currentTarget.src !== album.rawCoverImage) {
+                            const offlineCover = offlineCoverMap.get(album.id);
+                            if (offlineCover && e.currentTarget.src !== offlineCover) {
+                              e.currentTarget.src = offlineCover;
+                            } else if (album.rawCoverImage && e.currentTarget.src !== album.rawCoverImage) {
                               e.currentTarget.src = album.rawCoverImage;
                             }
                           }}
@@ -1410,12 +1423,19 @@ export const GalleryView: React.FC = () => {
               >
                 <div className="flex items-center gap-3.5 min-w-0 flex-1">
                   <img
+                    key={album.coverImage}
                     src={album.coverImage}
                     alt={album.title}
                     className="w-16 h-16 rounded-[12px] object-cover border border-stitch-outline-variant shrink-0"
                     referrerPolicy="no-referrer"
+                    onLoad={e => {
+                      e.currentTarget.style.display = '';
+                    }}
                     onError={e => {
-                      if (album.rawCoverImage && e.currentTarget.src !== album.rawCoverImage) {
+                      const offlineCover = offlineCoverMap.get(album.id);
+                      if (offlineCover && e.currentTarget.src !== offlineCover) {
+                        e.currentTarget.src = offlineCover;
+                      } else if (album.rawCoverImage && e.currentTarget.src !== album.rawCoverImage) {
                         e.currentTarget.src = album.rawCoverImage;
                       }
                     }}
@@ -1557,14 +1577,21 @@ export const GalleryView: React.FC = () => {
                   <div className={`album-thumb relative bg-stitch-surface-lowest overflow-hidden ${isXlMode ? 'h-56 sm:h-64 md:h-72' : 'h-44'}`}>
                     {album.coverImage ? (
                       <img
+                        key={album.coverImage}
                         src={album.coverImage}
                         alt={album.title}
                         loading="lazy"
                         decoding="async"
                         className="w-full h-full object-cover opacity-85 group-hover:opacity-100 group-hover:scale-105 transition-[transform,opacity] duration-300"
                         referrerPolicy="no-referrer"
+                        onLoad={e => {
+                          e.currentTarget.style.display = '';
+                        }}
                         onError={e => {
-                          if (album.rawCoverImage && e.currentTarget.src !== album.rawCoverImage) {
+                          const offlineCover = offlineCoverMap.get(album.id);
+                          if (offlineCover && e.currentTarget.src !== offlineCover) {
+                            e.currentTarget.src = offlineCover;
+                          } else if (album.rawCoverImage && e.currentTarget.src !== album.rawCoverImage) {
                             e.currentTarget.src = album.rawCoverImage;
                           } else {
                             e.currentTarget.style.display = 'none';

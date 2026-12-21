@@ -207,6 +207,8 @@ def put_cached_video_chunk(
     accept_ranges: Optional[str],
     body_bytes: bytes,
     final_url: Optional[str] = None,
+    etag: Optional[str] = None,
+    last_modified: Optional[str] = None,
 ) -> bool:
     return _DEFAULT_CACHE.put(
         media_url,
@@ -217,6 +219,8 @@ def put_cached_video_chunk(
         accept_ranges=accept_ranges,
         body_bytes=body_bytes,
         final_url=final_url,
+        etag=etag,
+        last_modified=last_modified,
     )
 
 

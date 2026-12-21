@@ -23,6 +23,7 @@ import {
 } from '../../services/overlaySyncBridge';
 import { desktopOverlayApi } from '../../services/desktopOverlayApi';
 import { translations } from '../../i18n/translations';
+import { NotificationMusicVolumeRow } from '../music/player/NotificationMusicVolumeRow';
 
 function formatClock(sec: number | null | undefined): string {
   if (typeof sec !== 'number' || !Number.isFinite(sec) || sec < 0) return '0:00';
@@ -47,6 +48,8 @@ const EMPTY_SNAPSHOT: OverlayStateSnapshot = {
     playPending: false,
     currentTimeSec: 0,
     durationSec: null,
+    volume: 0.9,
+    muted: false,
   },
 };
 
@@ -574,6 +577,15 @@ export const OverlayNotificationsShell: React.FC = () => {
                   <X size={16} />
                 </button>
               </div>
+
+              {/* Volume */}
+              <NotificationMusicVolumeRow
+                volume={typeof music.volume === 'number' && Number.isFinite(music.volume) ? music.volume : 0.9}
+                muted={Boolean(music.muted)}
+                isEn={isEn}
+                onSetVolume={(vol) => sendCommand({ type: 'set-volume', volume: vol })}
+                onToggleMute={() => sendCommand({ type: 'toggle-mute' })}
+              />
             </section>
           )}
 

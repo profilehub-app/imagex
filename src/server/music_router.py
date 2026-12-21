@@ -1312,16 +1312,18 @@ def create_music_router(
                     and applied_refresh_tokens.get(key) == refresh_token
                 ):
                     effective_force_refresh = False
+                now_mono = time.monotonic()
+                cached_is_fresh = bool(cached and cached[0] > now_mono and (cached[0] - now_mono) > 1770.0)
                 if (
                     effective_force_refresh
                     and not hard_refresh
                     and rejected is None
                     and cached
-                    and cached[0] > time.monotonic()
-                    and has_remuxed_m4a_cached(cached[1].url)
+                    and cached[0] > now_mono
+                    and (has_remuxed_m4a_cached(cached[1].url) or cached_is_fresh)
                 ):
                     effective_force_refresh = False
-                if not effective_force_refresh and cached and cached[0] > time.monotonic() and cached[1] is not rejected:
+                if not effective_force_refresh and cached and cached[0] > now_mono and cached[1] is not rejected:
                     stream_cache.move_to_end(key)
                     return checked(cached[1])
                 if hard_refresh and cached:

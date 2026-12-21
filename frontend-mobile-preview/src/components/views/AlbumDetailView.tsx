@@ -55,6 +55,7 @@ import {
   type OfflinePhotoAlbumSummary,
 } from '../../services/photoOfflineDb';
 import { isAndroidEmbeddedApp, isServerConfigured } from '../../services/apiBase';
+import { useBrowserOnline } from '../../hooks/useBrowserOnline';
 import { useContentSafetyStore } from '../../store/useContentSafetyStore';
 import type { Album as DetailAlbum } from '../../types';
 import { ContentSafetyBadge, ContentSafetyMenuItem } from '../common/ContentSafetyMenuItem';
@@ -796,23 +797,29 @@ const AlbumMediaCard: React.FC<{
   }
 
   const hoverTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const cardContainerRef = useRef<HTMLDivElement>(null);
   const videoCardRef = useRef<HTMLVideoElement>(null);
   const [cardAnimFailed, setCardAnimFailed] = useState(false);
+  const [shouldLoadAnim, setShouldLoadAnim] = useState(idx < 6);
 
   useEffect(() => {
-    if (!isGif || !videoCardRef.current) return;
-    const vid = videoCardRef.current;
-    if (typeof IntersectionObserver === 'undefined') return;
+    if (!isGif) return;
+    const node = cardContainerRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      setShouldLoadAnim(true);
+      return;
+    }
     const observer = new IntersectionObserver((entries) => {
       entries.forEach(entry => {
         if (entry.isIntersecting) {
-          vid.play().catch(() => {});
+          setShouldLoadAnim(true);
+          videoCardRef.current?.play().catch(() => {});
         } else {
-          vid.pause();
+          videoCardRef.current?.pause();
         }
       });
-    }, { threshold: 0.1 });
-    observer.observe(vid);
+    }, { rootMargin: '200px 0px', threshold: 0.01 });
+    observer.observe(node);
     return () => {
       observer.disconnect();
     };
@@ -856,6 +863,7 @@ const AlbumMediaCard: React.FC<{
 
   return (
     <div
+      ref={cardContainerRef}
       onClick={handleCardClick}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
@@ -954,46 +962,51 @@ const AlbumMediaCard: React.FC<{
               </div>
             </div>
           )
-        ) : (isGif && !cardAnimFailed) ? (
-          <video
-            ref={videoCardRef}
-            src={getAnimationVideoUrl(img.originalUrl || img.rawOriginalUrl || img.thumbnailUrl, 'standard', (img as any).sourcePage || album.sourceUrl)}
-            poster={img.thumbnailUrl || img.rawThumbnailUrl}
-            autoPlay
-            loop
-            muted
-            playsInline
-            preload="metadata"
-            onError={() => setCardAnimFailed(true)}
-            className={`w-full h-full ${imageFitClass} group-hover:scale-105 transition-transform duration-500 pointer-events-none`}
-          />
-        ) : (
-          <img
-            src={img.thumbnailUrl}
-            alt={img.title}
-            loading={idx < 8 ? "eager" : "lazy"}
-            {...({ fetchPriority: idx < 2 ? 'high' : undefined } as any)}
-            decoding="async"
-            onLoad={(e) => {
-              // Lightweight passive dimension recording without state re-render storm
-              const nw = e.currentTarget.naturalWidth;
-              const nh = e.currentTarget.naturalHeight;
-              if (nw > 0 && nh > 0 && (!img.width || img.width === 0)) {
-                img.width = nw;
-                img.height = nh;
-                img.aspectRatio = nw > nh ? '16:9' : nw < nh ? '2:3' : '1:1';
-              }
-            }}
-            className={`w-full h-full ${imageFitClass} group-hover:scale-105 transition-transform duration-500`}
-            referrerPolicy="no-referrer"
-            onError={(e) => {
-              const target = e.currentTarget;
-              if (img.rawThumbnailUrl && target.src !== img.rawThumbnailUrl) {
-                target.src = img.rawThumbnailUrl;
-              }
-            }}
-          />
-        )}
+        ) : (() => {
+          const animVideoUrl = isGif && !cardAnimFailed
+            ? getAnimationVideoUrl(img.originalUrl || img.rawOriginalUrl || img.thumbnailUrl, 'standard', (img as any).sourcePage || album.sourceUrl)
+            : '';
+          return animVideoUrl ? (
+            <video
+              ref={videoCardRef}
+              src={shouldLoadAnim ? animVideoUrl : undefined}
+              poster={img.thumbnailUrl || img.rawThumbnailUrl}
+              autoPlay={shouldLoadAnim}
+              loop
+              muted
+              playsInline
+              preload={shouldLoadAnim ? 'metadata' : 'none'}
+              onError={() => setCardAnimFailed(true)}
+              className={`w-full h-full ${imageFitClass} group-hover:scale-105 transition-transform duration-500 pointer-events-none`}
+            />
+          ) : (
+            <img
+              src={img.thumbnailUrl}
+              alt={img.title}
+              loading={idx < 8 ? "eager" : "lazy"}
+              {...({ fetchPriority: idx < 2 ? 'high' : undefined } as any)}
+              decoding="async"
+              onLoad={(e) => {
+                // Lightweight passive dimension recording without state re-render storm
+                const nw = e.currentTarget.naturalWidth;
+                const nh = e.currentTarget.naturalHeight;
+                if (nw > 0 && nh > 0 && (!img.width || img.width === 0)) {
+                  img.width = nw;
+                  img.height = nh;
+                  img.aspectRatio = nw > nh ? '16:9' : nw < nh ? '2:3' : '1:1';
+                }
+              }}
+              className={`w-full h-full ${imageFitClass} group-hover:scale-105 transition-transform duration-500`}
+              referrerPolicy="no-referrer"
+              onError={(e) => {
+                const target = e.currentTarget;
+                if (img.rawThumbnailUrl && target.src !== img.rawThumbnailUrl) {
+                  target.src = img.rawThumbnailUrl;
+                }
+              }}
+            />
+          );
+        })()}
         {!isInlinePlaying && (
           <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/40 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none"></div>
         )}
@@ -1616,7 +1629,12 @@ export const AlbumDetailView: React.FC = () => {
   );
   const canSyncRemote = safetyHydrated && !(isAndroidEmbeddedApp() && !isServerConfigured());
   const serverAlbum = activeAlbumId ? albums.find(a => a.id === activeAlbumId) : albums[0];
-  const album = serverAlbum || offlineFallbackAlbum || (!activeAlbumId ? albums[0] : undefined);
+  const hasServerAlbumImages = Boolean(serverAlbum && serverAlbum.images && serverAlbum.images.length > 0);
+  const album =
+    (hasServerAlbumImages ? serverAlbum : null) ||
+    offlineFallbackAlbum ||
+    serverAlbum ||
+    (!activeAlbumId ? albums[0] : undefined);
   const isCurrentAlbumSavedOffline = Boolean(album?.id && offlineAlbumIds.has(album.id));
   const [offlineSummary, setOfflineSummary] = useState<OfflinePhotoAlbumSummary | null>(null);
   const [confirmRemoveOffline, setConfirmRemoveOffline] = useState(false);
@@ -1627,13 +1645,15 @@ export const AlbumDetailView: React.FC = () => {
     photoCount: album?.images?.length || 0,
     isNsfw: Boolean(album?.contentSafety?.isNsfw),
   });
+  const albumMediaSummary = album ? getAlbumMediaSummary(album) : null;
   const canSaveCurrentAlbumOffline = Boolean(
     album &&
       !isCurrentAlbumSavedOffline &&
       !album.isTransient &&
       canSyncRemote &&
       album.images.length > 0 &&
-      getAlbumMediaSummary(album).photoCount === album.images.length,
+      !albumMediaSummary?.hasVideos &&
+      !album.images.some(img => isVideoMedia(img)),
   );
 
   // Track offline-saved status reactively.
@@ -1685,6 +1705,7 @@ export const AlbumDetailView: React.FC = () => {
     }
   };
 
+  const isBrowserOnline = useBrowserOnline();
   // Load full offline album originals from IndexedDB when server album is unavailable or offline.
   useEffect(() => {
     const targetId = activeAlbumId;
@@ -1693,7 +1714,7 @@ export const AlbumDetailView: React.FC = () => {
       return;
     }
     const hasServerImages = Boolean(serverAlbum && serverAlbum.images && serverAlbum.images.length > 0);
-    if (hasServerImages) {
+    if (hasServerImages && isBrowserOnline) {
       setOfflineFallbackAlbum(null);
       return;
     }
@@ -1718,7 +1739,7 @@ export const AlbumDetailView: React.FC = () => {
       active = false;
       if (revoke) revoke();
     };
-  }, [activeAlbumId, hideNsfwOffline, serverAlbum?.id, serverAlbum?.images?.length]);
+  }, [activeAlbumId, hideNsfwOffline, isBrowserOnline, serverAlbum?.id, serverAlbum?.images?.length]);
 
   useEffect(() => {
     if (!canSyncRemote) return;
@@ -1729,7 +1750,14 @@ export const AlbumDetailView: React.FC = () => {
             albums: state.albums.map(a => a.id === serverAlbum.id ? fresh : a)
           }));
         }
-      }).catch(() => {});
+      }).catch((err: any) => {
+        if (err && (err.code === 'SAFE_MODE_BLOCKED' || err.status === 403)) {
+          useAppStore.getState().applySafeModePrivacyFilter({
+            blockedAlbumIds: [serverAlbum.id],
+            preserveSafeView: true,
+          });
+        }
+      });
     }
   }, [canSyncRemote, serverAlbum?.id, serverAlbum?.images?.length, serverAlbum?.imageCount]);
 
@@ -2149,7 +2177,7 @@ export const AlbumDetailView: React.FC = () => {
   return (
     <div className="p-3 sm:p-6 imagex-desktop-shell-container max-w-7xl mx-auto space-y-4 sm:space-y-6 min-w-0 max-w-full">
       {/* Hero Header Card - Clean Progressive Disclosure Layout */}
-      <div className="p-4 sm:p-6 rounded-3xl glass-panel-elevated border border-border space-y-3.5 min-w-0 max-w-full">
+      <div className={`relative ${actionsMenuOpen ? 'z-40' : 'z-30'} p-4 sm:p-6 rounded-3xl glass-panel-elevated border border-border space-y-3.5 min-w-0 max-w-full`}>
         {/* Tier 1: Breadcrumbs Navigation + Safety Badge */}
         <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
           <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-400 min-w-0">
@@ -2394,7 +2422,7 @@ export const AlbumDetailView: React.FC = () => {
                 role="menu"
                 aria-label={isEn ? 'More album actions' : 'Mais ações do álbum'}
                 onKeyDown={handleActionsMenuKeyDown}
-                className="absolute right-0 top-[calc(100%+6px)] z-40 w-60 max-w-[calc(100vw-2rem)] rounded-2xl border border-border bg-surface-elevated p-1.5 shadow-2xl space-y-0.5"
+                className="absolute right-0 top-[calc(100%+6px)] z-50 w-60 max-w-[calc(100vw-2rem)] rounded-2xl border border-border bg-surface-elevated p-1.5 shadow-2xl space-y-0.5"
               >
                 <button
                   type="button"

@@ -532,3 +532,133 @@ def test_disconnected_client_waiting_on_stream_lock_skips_extraction_and_neg_cac
             assert calls == 1
 
     asyncio.run(_run())
+
+
+def test_music_router_reuses_fresh_stream_url_on_soft_refresh_before_remux(tmp_path: Path):
+    payload = b"B" * 64_000
+    resolve_calls = 0
+
+    def fake_resolver(item_id: str):
+        nonlocal resolve_calls
+        resolve_calls += 1
+        return _make_resolved(f"https://rr1---sn-test.googlevideo.com/videoplayback?fresh={resolve_calls}", item_id)
+
+    def upstream_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            206,
+            content=payload,
+            headers={
+                "Accept-Ranges": "bytes",
+                "Content-Type": "audio/mp4",
+                "Content-Length": str(len(payload)),
+                "Content-Range": f"bytes 0-{len(payload) - 1}/{len(payload)}",
+            },
+        )
+
+    stream_proxy._REMUXED_M4A_CACHE.clear()
+    app = FastAPI()
+    router = create_music_router(
+        tmp_path,
+        None,
+        lambda: False,
+        stream_resolver=fake_resolver,
+        stream_client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(upstream_handler)),
+    )
+    app.include_router(router)
+    client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 52010))
+
+    with patch.object(stream_proxy, "validate_stream_url", side_effect=lambda u: u):
+        assert client.get("/api/music/stream/ZEMBDKMtHqM", headers={"Range": "bytes=0-"}).status_code == 206
+        assert resolve_calls == 1
+        # Auto-reconnect soft refresh=1 with a new _r token on a fresh (<30s) URL skips redundant yt-dlp
+        assert client.get("/api/music/stream/ZEMBDKMtHqM?_r=auto_2&refresh=1", headers={"Range": "bytes=0-"}).status_code == 206
+        assert resolve_calls == 1
+        # Manual hard=1 always re-resolves
+        assert client.get("/api/music/stream/ZEMBDKMtHqM?_r=manual_3&refresh=1&hard=1", headers={"Range": "bytes=0-"}).status_code == 206
+        assert resolve_calls == 2
+
+
+def test_list_albums_reuses_classified_cache_across_pages_and_invalidates_on_safety_change(monkeypatch):
+    classify_calls = 0
+    safe_state = {"enabled": False, "rev": 1}
+
+    class FakeSafety:
+        def is_enabled(self):
+            return safe_state["enabled"]
+
+        def get_revision(self):
+            return safe_state["rev"]
+
+        def find_nsfw_dedicated_folders(self, *_args, **_kwargs):
+            return frozenset()
+
+        def classify_album(self, *_args, **_kwargs):
+            nonlocal classify_calls
+            classify_calls += 1
+            return SimpleNamespace(is_nsfw=False, explicit_state=None, reason="ok", source="test")
+
+    summaries = [
+        {"session_id": f"sess_{i}", "album_id": f"sess_{i}", "title": f"A{i}", "total_images": 1, "gif_count": 0, "images": []}
+        for i in range(6)
+    ]
+    monkeypatch.setattr(server, "_load_albums_from_disk", lambda: None)
+    monkeypatch.setattr(server, "_summaries_dirty", False)
+    monkeypatch.setattr(server, "_cached_album_summaries", summaries)
+    monkeypatch.setattr(server, "_album_classified_cache", None)
+    monkeypatch.setattr(server, "get_content_safety_service", lambda: FakeSafety())
+    monkeypatch.setattr("src.server.content_safety_service.get_content_safety_service", lambda: FakeSafety())
+    monkeypatch.setattr(server, "_load_nsfw_creator_folder_set", lambda _s: frozenset())
+
+    client = TestClient(server.app, base_url="http://127.0.0.1")
+    r1 = client.get("/api/albums?limit=2")
+    assert r1.status_code == 200
+    assert classify_calls == 6
+
+    r2 = client.get("/api/albums?limit=2&after=sess_1")
+    assert r2.status_code == 200
+    assert classify_calls == 6  # second page reused cached classification
+
+    safe_state["rev"] = 2
+    r3 = client.get("/api/albums?limit=2")
+    assert r3.status_code == 200
+    assert classify_calls == 12  # invalidated immediately on safety revision change
+
+    safe_state["enabled"] = True
+    r4 = client.get("/api/albums?limit=2")
+    assert r4.status_code == 200
+    assert classify_calls == 18  # invalidated immediately when Safe Mode toggled
+
+
+def test_animation_transcode_semaphore_caps_concurrency_and_reuses_pooled_client(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(server, "_ANIMATION_VIDEO_CACHE_DIR", str(tmp_path))
+    server._ANIMATION_TRANSCODE_SEMAPHORES.clear()
+    server._INFLIGHT_ANIMATION_EVENTS.clear()
+
+    active = 0
+    max_active = 0
+    fake_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 6000
+
+    class PooledClient:
+        async def head(self, url, headers=None):
+            return httpx.Response(200, headers={"content-length": str(len(fake_mp4))})
+
+        async def get(self, url, headers=None):
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            try:
+                await asyncio.sleep(0.03)
+                return httpx.Response(200, content=fake_mp4)
+            finally:
+                active -= 1
+
+    pooled = PooledClient()
+    monkeypatch.setattr(server, "get_video_proxy_client", lambda: pooled)
+
+    async def _run():
+        urls = [f"https://cdn.example.com/anim/{i}.gif" for i in range(6)]
+        results = await asyncio.gather(*[server._ensure_animation_video_file(u, quality="standard") for u in urls])
+        assert all(p and Path(p).is_file() for p in results)
+
+    asyncio.run(_run())
+    assert max_active <= 2

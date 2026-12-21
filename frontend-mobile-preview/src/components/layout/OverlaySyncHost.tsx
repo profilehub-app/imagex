@@ -35,6 +35,8 @@ export const OverlaySyncHost: React.FC = () => {
   const currentEntry = useMusicPlayerStore((s) => s.currentEntry);
   const status = useMusicPlayerStore((s) => s.status);
   const durationSec = useMusicPlayerStore((s) => s.durationSec);
+  const volume = useMusicPlayerStore((s) => s.volume);
+  const muted = useMusicPlayerStore((s) => s.muted);
   const dismissPlayer = useMusicPlayerStore((s) => s.dismissPlayer);
 
   const language: 'pt-BR' | 'en-US' = settings.language === 'en-US' ? 'en-US' : 'pt-BR';
@@ -90,6 +92,8 @@ export const OverlaySyncHost: React.FC = () => {
         playPending: status === 'resolving' || status === 'buffering',
         currentTimeSec: clockSec,
         durationSec,
+        volume: typeof volume === 'number' && Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 0.9,
+        muted: Boolean(muted),
       },
     }),
     [
@@ -103,6 +107,8 @@ export const OverlaySyncHost: React.FC = () => {
       status,
       clockSec,
       durationSec,
+      volume,
+      muted,
     ],
   );
 
@@ -162,6 +168,14 @@ export const OverlaySyncHost: React.FC = () => {
           setClockSec(targetSec);
           break;
         }
+        case 'set-volume': {
+          const nextVol = Number.isFinite(msg.volume) ? Math.max(0, Math.min(1, msg.volume)) : 0.9;
+          musicTransport.setVolume(nextVol);
+          break;
+        }
+        case 'toggle-mute':
+          musicTransport.toggleMute();
+          break;
         case 'stop-music':
           seekGuardRef.current = null;
           lastTickBroadcastRef.current = 0;

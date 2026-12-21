@@ -46,6 +46,30 @@ export function profileShortcutMatchKey(value: unknown) {
   const normPath = url.pathname.replace(/\/+$/, '').toLowerCase();
   return `${url.protocol}//${normHost}${portPart}${normPath}`;
 }
+function arePortalInfosEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!arePortalInfosEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA).filter((k) => objA[k] !== undefined).sort();
+  const keysB = Object.keys(objB).filter((k) => objB[k] !== undefined).sort();
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i += 1) {
+    const k = keysA[i];
+    if (k !== keysB[i]) return false;
+    if (!arePortalInfosEqual(objA[k], objB[k])) return false;
+  }
+  return true;
+}
+
 export const shortcutKey = (kind: ProfileShortcut['kind'], url: string) => `${kind}|${(kind === 'profile' ? profileShortcutIdentity(url) : safeUrl(url)) ?? ''}`;
 function read(key: string, limit: number): { items: ProfileShortcut[]; ok: boolean } {
   try {
@@ -187,11 +211,13 @@ export const useProfileDirectoryLibraryStore = create<LibraryState>((set, get) =
       const previous = get().favorites;
       const existing = previous.find(item => shortcutKey('profile', item.url) === key);
       if (!existing) return;
+      const normalizedImageUrl = input.imageUrl !== undefined ? (safeUrl(input.imageUrl) ?? existing.imageUrl) : existing.imageUrl;
+      const normalizedBannerUrl = input.bannerUrl !== undefined ? (safeUrl(input.bannerUrl) ?? existing.bannerUrl) : existing.bannerUrl;
       const nextItem: ProfileShortcut = {
         ...existing,
         name: input.name || existing.name,
-        imageUrl: input.imageUrl ?? existing.imageUrl,
-        bannerUrl: input.bannerUrl ?? existing.bannerUrl,
+        imageUrl: normalizedImageUrl,
+        bannerUrl: normalizedBannerUrl,
         entityKind: input.entityKind ?? existing.entityKind,
         source: input.source ?? existing.source,
         verified: input.verified ?? existing.verified,
@@ -203,7 +229,7 @@ export const useProfileDirectoryLibraryStore = create<LibraryState>((set, get) =
         || nextItem.entityKind !== existing.entityKind
         || nextItem.source !== existing.source
         || nextItem.verified !== existing.verified
-        || nextItem.portalInfo !== existing.portalInfo;
+        || !arePortalInfosEqual(nextItem.portalInfo, existing.portalInfo);
       if (!changed) return;
       const next = previous.map(item => shortcutKey('profile', item.url) === key ? nextItem : item);
       set({ favorites: next });

@@ -143,3 +143,43 @@ def test_backend_find_matching_existing_video_rejects_generic_collisions():
     )
     assert matched is not None
     assert matched["folder"] == "Geral"
+
+
+def test_stream_to_local_dedup_excludes_self_and_prioritizes_stream_url_orphan():
+    ns = _load_server_video_matchers()
+    find_match = ns["_find_matching_existing_video"]
+
+    vid_id = "256cf6b6c7fb"
+    source_url = "https://portal.example/videos/sample-video-xh9F1AG"
+    # Simulate list_all_videos() returning the newly written local file BEFORE the orphaned stream_url entry.
+    candidates = [
+        {
+            "id": vid_id,
+            "title": "Sample Video",
+            "filename": "Sample Video.mp4",
+            "rel_path": "Creator/Sample Video.mp4",
+            "storage_location": "local",
+            "source_id": "sample-video-xh9F1AG",
+            "source_url": source_url,
+        },
+        {
+            "id": "e46e1d342b20",
+            "title": "Sample Video",
+            "filename": "remote_e46e1d342b20.mp4",
+            "rel_path": "Creator/remote_e46e1d342b20.mp4",
+            "storage_location": "stream_url",
+            "source_id": "xh9F1AG",
+            "source_url": source_url,
+        },
+    ]
+
+    other_candidates = [c for c in candidates if c.get("id") != vid_id]
+    stream_candidates = [c for c in other_candidates if c.get("storage_location") == "stream_url"]
+    matched_prev = (
+        find_match("sample-video-xh9F1AG", source_url, "Sample Video", stream_candidates)
+        or find_match("sample-video-xh9F1AG", source_url, "Sample Video", other_candidates)
+    )
+
+    assert matched_prev is not None
+    assert matched_prev["id"] == "e46e1d342b20"
+    assert matched_prev["storage_location"] == "stream_url"

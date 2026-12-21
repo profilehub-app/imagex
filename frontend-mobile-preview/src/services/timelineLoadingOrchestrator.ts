@@ -6,7 +6,7 @@ import {
   type TimelinePost,
 } from '../components/profile-hub/timeline/timelineModel';
 
-export const TIMELINE_REFRESH_CONCURRENCY = 5;
+export const TIMELINE_REFRESH_CONCURRENCY = 2;
 export const TIMELINE_CREATOR_COOLDOWN_MS = 5 * 60 * 1000;
 
 export interface PrioritizedQueueOptions<T> {
@@ -17,6 +17,8 @@ export interface PrioritizedQueueOptions<T> {
   force?: boolean;
   getRefreshedAt?: (item: T) => number | undefined;
   signal?: AbortSignal;
+  beforeItem?: (workerIndex: number, signal?: AbortSignal, shouldContinue?: () => boolean) => Promise<void>;
+  onDrain?: () => void;
   worker: (item: T) => Promise<void>;
 }
 
@@ -38,6 +40,8 @@ export async function runPrioritizedRefreshQueue<T>({
   force = false,
   getRefreshedAt,
   signal,
+  beforeItem,
+  onDrain,
   worker,
 }: PrioritizedQueueOptions<T>): Promise<PrioritizedQueueResult> {
   if (signal?.aborted || items.length === 0) {
@@ -67,11 +71,22 @@ export async function runPrioritizedRefreshQueue<T>({
   let maxObservedConcurrency = 0;
   let completedCount = 0;
 
-  const runWorker = async () => {
-    while (cursor < pending.length) {
-      if (signal?.aborted) return;
+  const hasRemaining = () => !signal?.aborted && cursor < pending.length;
+
+  const runWorker = async (workerIndex: number) => {
+    while (hasRemaining()) {
+      if (beforeItem) {
+        await beforeItem(workerIndex, signal, hasRemaining);
+        if (!hasRemaining()) {
+          onDrain?.();
+          return;
+        }
+      }
       const idx = cursor;
       cursor += 1;
+      if (cursor >= pending.length) {
+        onDrain?.();
+      }
       const item = pending[idx];
       if (!item) continue;
       active += 1;
@@ -87,9 +102,10 @@ export async function runPrioritizedRefreshQueue<T>({
         active -= 1;
       }
     }
+    onDrain?.();
   };
 
-  await Promise.all(Array.from({ length: limit }, () => runWorker()));
+  await Promise.all(Array.from({ length: limit }, (_unused, workerIndex) => runWorker(workerIndex)));
   return { completedCount, skippedCooldownCount, maxObservedConcurrency };
 }
 

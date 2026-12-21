@@ -8,6 +8,14 @@ import {
   type BackgroundActivityStatus,
 } from './backgroundActivityStore';
 import { isSafeModeLocked } from './safeModeRuntime';
+import {
+  getBackgroundAudioPriority,
+  setBackgroundAudioPriority,
+  waitForBackgroundNetworkTurn,
+  wakeBackgroundNetworkWaiters,
+  type BackgroundNetworkPriorityState,
+  type WaitForBackgroundTurnOptions,
+} from './networkPriorityGate';
 import { useSyncExternalStore } from 'react';
 
 export const OFFLINE_PHOTOS_CHANGED_EVENT = 'imagex:photo-offline-changed';
@@ -235,6 +243,7 @@ export async function loadOfflinePhotoAlbumAsAlbum(id: string): Promise<{
       aspectRatio: '1:1',
       megapixels: 0,
       format: safeFormat,
+      isAnimated: safeFormat === 'gif',
       isResolvedOriginal: true,
       status: 'resolved',
       aestheticScore: 0,
@@ -287,6 +296,24 @@ export async function loadOfflinePhotoAlbumAsAlbum(id: string): Promise<{
 
 const SUPPORTED_OFFLINE_IMAGE_MIME = /^image\/(jpe?g|png|webp|avif|bmp|tiff|gif|heic)$/i;
 const OFFLINE_DOWNLOAD_CONCURRENCY = 2;
+
+export type OfflinePhotoAudioPriorityState = BackgroundNetworkPriorityState;
+
+export function setOfflinePhotoAudioPriority(next: OfflinePhotoAudioPriorityState): void {
+  setBackgroundAudioPriority(next);
+}
+
+export function getOfflinePhotoAudioPriority(): OfflinePhotoAudioPriorityState {
+  return getBackgroundAudioPriority();
+}
+
+async function waitForOfflinePhotoTurn(
+  workerIndex: number,
+  signal: AbortSignal,
+  opts?: WaitForBackgroundTurnOptions,
+): Promise<void> {
+  await waitForBackgroundNetworkTurn(workerIndex, signal, opts);
+}
 
 function requestCredentials(): RequestCredentials {
   return isAndroidEmbeddedApp() ? 'include' : 'same-origin';
@@ -504,10 +531,23 @@ export function saveOfflinePhotoAlbum(
     onProgress(0, total, { phase: 'downloading', saved: 0, total, bytesLoaded: 0, percent: 0 });
 
     const workerCount = Math.min(OFFLINE_DOWNLOAD_CONCURRENCY, total);
-    const workers = Array.from({ length: workerCount }, async () => {
+    const hasRemainingWork = () =>
+      firstError === null && !internalController.signal.aborted && nextIndex < total;
+    const workers = Array.from({ length: workerCount }, async (_, workerIndex) => {
       while (true) {
-        if (firstError !== null || internalController.signal.aborted) return;
+        if (!hasRemainingWork()) {
+          wakeBackgroundNetworkWaiters();
+          return;
+        }
+        await waitForOfflinePhotoTurn(workerIndex, internalController.signal, {
+          shouldContinue: hasRemainingWork,
+        });
+        if (!hasRemainingWork()) {
+          wakeBackgroundNetworkWaiters();
+          return;
+        }
         const currentIndex = nextIndex++;
+        if (nextIndex >= total) wakeBackgroundNetworkWaiters();
         if (currentIndex >= total) return;
         const photo = manifest.photos[currentIndex];
         try {
@@ -529,6 +569,7 @@ export function saveOfflinePhotoAlbum(
           if (firstError === null) {
             firstError = err;
             internalController.abort();
+            wakeBackgroundNetworkWaiters();
           }
           return;
         }
@@ -868,15 +909,39 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
     const workerCount = Math.min(OFFLINE_DOWNLOAD_CONCURRENCY, Math.max(1, pendingIndices.length));
 
     if (pendingIndices.length > 0) {
-      const workers = Array.from({ length: workerCount }, async () => {
+      const hasRemainingWork = () =>
+        firstError === null &&
+        !controller.signal.aborted &&
+        !task.pausedByUser &&
+        !task.cancelledByUser &&
+        cursor < pendingIndices.length;
+      const workers = Array.from({ length: workerCount }, async (_, workerIndex) => {
         while (true) {
-          if (firstError !== null || controller.signal.aborted) return;
+          if (!hasRemainingWork()) {
+            wakeBackgroundNetworkWaiters();
+            return;
+          }
           if (task.isNsfw && isSafeModeLocked()) {
             firstError = new OfflinePhotoSaveError('safe_mode_blocked', { status: 403 });
             controller.abort();
+            wakeBackgroundNetworkWaiters();
+            return;
+          }
+          await waitForOfflinePhotoTurn(workerIndex, controller.signal, {
+            shouldContinue: hasRemainingWork,
+          });
+          if (!hasRemainingWork()) {
+            wakeBackgroundNetworkWaiters();
+            return;
+          }
+          if (task.isNsfw && isSafeModeLocked()) {
+            firstError = new OfflinePhotoSaveError('safe_mode_blocked', { status: 403 });
+            controller.abort();
+            wakeBackgroundNetworkWaiters();
             return;
           }
           const pos = cursor++;
+          if (cursor >= pendingIndices.length) wakeBackgroundNetworkWaiters();
           if (pos >= pendingIndices.length) return;
           const idx = pendingIndices[pos];
           const photo = manifest.photos[idx];
@@ -892,10 +957,14 @@ async function runPhotoTaskLoop(task: InternalPhotoTask): Promise<void> {
             task.percent = Math.min(96, Math.round((task.saved / total) * 96));
             publishPhotoTask(task);
           } catch (err) {
-            if (task.pausedByUser || task.cancelledByUser) return;
+            if (task.pausedByUser || task.cancelledByUser) {
+              wakeBackgroundNetworkWaiters();
+              return;
+            }
             if (firstError === null) {
               firstError = err;
               controller.abort();
+              wakeBackgroundNetworkWaiters();
             }
             return;
           }

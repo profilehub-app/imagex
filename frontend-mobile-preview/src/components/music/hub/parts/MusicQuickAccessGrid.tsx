@@ -9,7 +9,8 @@
 import React from 'react';
 import { Heart } from 'lucide-react';
 import type { HomeShortcutCard } from '../../../../services/musicHome';
-import { dedupeCoverCandidates, toIdbCoverUri } from '../../../../services/musicCoverArt';
+import { dedupeCoverCandidates, orderEditionCoverUrls, toIdbCoverUri } from '../../../../services/musicCoverArt';
+import { useMusicCoverNetworkAllowed } from '../../../../hooks/useMusicEditionCover';
 import { MusicPlayButton } from './MusicActionButton';
 import { MusicCoverMosaic } from './MusicCoverMosaic';
 
@@ -28,6 +29,7 @@ export const MusicQuickAccessGrid: React.FC<MusicQuickAccessGridProps> = ({
   onPlay,
   onHoverCover,
 }) => {
+  const allowCoverNetwork = useMusicCoverNetworkAllowed();
   if (!shortcuts.length) return null;
 
   return (
@@ -54,11 +56,15 @@ export const MusicQuickAccessGrid: React.FC<MusicQuickAccessGridProps> = ({
             ) : (
               <div className="w-[52px] sm:w-14 h-full shrink-0">
                 <MusicCoverMosaic
-                  covers={dedupeCoverCandidates([
-                    card.coverUrl,
-                    card.fallbackCoverUrl,
-                    toIdbCoverUri(card.coverBlobKey),
-                  ])}
+                  covers={orderEditionCoverUrls(
+                    dedupeCoverCandidates([
+                      ...(card.coverCandidates ?? []),
+                      toIdbCoverUri(card.coverBlobKey),
+                      card.coverUrl,
+                      card.fallbackCoverUrl,
+                    ]),
+                    allowCoverNetwork,
+                  )}
                   alt=""
                   sizeClass="w-full h-full"
                   roundedClass="rounded-none"

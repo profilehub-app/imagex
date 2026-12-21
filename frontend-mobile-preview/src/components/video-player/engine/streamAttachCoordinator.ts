@@ -1758,7 +1758,9 @@ async function resolveInitialWatchStream(
     };
   }
 
+  const isDirectLocalBlobOrData = /^(?:blob:|data:)/i.test((effectiveStream || '').trim());
   const needsInitialWatchResolution =
+    !isDirectLocalBlobOrData &&
     (isWatchPageOnlyUrl(sourceUrl) || isUnresolvedPageUrl(effectiveStream || sourceUrl, sourceUrl)) &&
     !effectiveMasterHls &&
     sessionState.qualities.length === 0;
@@ -1871,6 +1873,7 @@ async function resolveInitialWatchStream(
       }
     }
     if (
+      !isDirectLocalBlobOrData &&
       !effectiveMasterHls &&
       sessionState.qualities.length === 0 &&
       isUnresolvedPageUrl(effectiveStream, sourceUrl)
@@ -1887,7 +1890,7 @@ async function resolveInitialWatchStream(
         },
       };
     }
-  } else if (!restorePaused && !qualitiesFetchedRef?.current && fetchFreshQualities) {
+  } else if (!isDirectLocalBlobOrData && !restorePaused && !qualitiesFetchedRef?.current && fetchFreshQualities) {
     void fetchFreshQualities(false, generation)
       .then((fresh) => {
         if (!fresh || !isCurrent()) return;
