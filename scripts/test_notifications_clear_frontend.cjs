@@ -93,7 +93,10 @@ function loadBundle() {
         export { React, renderToStaticMarkup };
         export { NotificationDrawerPanel } from './src/components/layout/NotificationDrawer';
         export { OverlayNotificationsShell } from './src/components/layout/OverlayNotificationsShell';
+        export { NotificationMusicCard } from './src/components/music/player/NotificationMusicCard';
+        export { NotificationMusicVolumeRow } from './src/components/music/player/NotificationMusicVolumeRow';
         export { useAppStore } from './src/store/useAppStore';
+        export { useMusicPlayerStore } from './src/store/useMusicPlayerStore';
         export { useContentSafetyStore } from './src/store/useContentSafetyStore';
         export { setSafeModeLockedRuntime } from './src/services/safeModeRuntime';
         export { translations } from './src/i18n/translations';
@@ -272,4 +275,79 @@ test('NotificationDrawerPanel and OverlayNotificationsShell expose Clear All and
   assert.match(overlaySrc, /data-overlay-clear-all="true"/);
   assert.match(overlaySrc, /data-overlay-dismiss-notification=\{notif\.id\}/);
   assert.doesNotMatch(overlaySrc, /notif\.serverManaged\s*&&\s*\(/);
+});
+
+test('NotificationMusicVolumeRow, NotificationMusicCard, and OverlayNotificationsShell expose bilingual volume slider and mute toggle', () => {
+  const fx = loadBundle();
+
+  const ptHtml = fx.renderToStaticMarkup(
+    fx.React.createElement(fx.NotificationMusicVolumeRow, {
+      volume: 0.68,
+      muted: false,
+      isEn: false,
+      onSetVolume: () => {},
+      onToggleMute: () => {},
+    }),
+  );
+  assert.match(ptHtml, /data-notif-volume-row="true"/);
+  assert.match(ptHtml, /data-notif-volume-mute="true"/);
+  assert.match(ptHtml, /aria-label="Silenciar"/);
+  assert.match(ptHtml, /type="range"/);
+  assert.match(ptHtml, /aria-valuetext="68%"/);
+  assert.match(ptHtml, />68%<\/span>/);
+
+  const enMutedHtml = fx.renderToStaticMarkup(
+    fx.React.createElement(fx.NotificationMusicVolumeRow, {
+      volume: 0.68,
+      muted: true,
+      isEn: true,
+      onSetVolume: () => {},
+      onToggleMute: () => {},
+    }),
+  );
+  assert.match(enMutedHtml, /aria-label="Unmute"/);
+  assert.match(enMutedHtml, /aria-valuetext="0%"/);
+  assert.match(enMutedHtml, />0%<\/span>/);
+
+  const ptMutedHtml = fx.renderToStaticMarkup(
+    fx.React.createElement(fx.NotificationMusicVolumeRow, {
+      volume: 0.42,
+      muted: true,
+      isEn: false,
+      onSetVolume: () => {},
+      onToggleMute: () => {},
+    }),
+  );
+  assert.match(ptMutedHtml, /aria-label="Ativar som"/);
+  assert.match(ptMutedHtml, /aria-valuetext="0%"/);
+
+  const cardSrc = fs.readFileSync(
+    path.join(front, 'src', 'components', 'music', 'player', 'NotificationMusicCard.tsx'),
+    'utf-8',
+  );
+  const overlaySrc = fs.readFileSync(
+    path.join(front, 'src', 'components', 'layout', 'OverlayNotificationsShell.tsx'),
+    'utf-8',
+  );
+  const hostSrc = fs.readFileSync(
+    path.join(front, 'src', 'components', 'layout', 'OverlaySyncHost.tsx'),
+    'utf-8',
+  );
+  const bridgeSrc = fs.readFileSync(
+    path.join(front, 'src', 'services', 'overlaySyncBridge.ts'),
+    'utf-8',
+  );
+  assert.match(cardSrc, /NotificationMusicVolumeRow/);
+  assert.match(cardSrc, /musicTransport\.setVolume/);
+  assert.match(cardSrc, /musicTransport\.toggleMute/);
+  assert.match(overlaySrc, /NotificationMusicVolumeRow/);
+  assert.match(overlaySrc, /type:\s*'set-volume'/);
+  assert.match(overlaySrc, /type:\s*'toggle-mute'/);
+  assert.doesNotMatch(overlaySrc, /title=\{/);
+  assert.match(hostSrc, /case\s*'set-volume':/);
+  assert.match(hostSrc, /case\s*'toggle-mute':/);
+  assert.match(hostSrc, /musicTransport\.setVolume/);
+  assert.match(hostSrc, /musicTransport\.toggleMute/);
+  assert.match(bridgeSrc, /volume:\s*number/);
+  assert.match(bridgeSrc, /muted:\s*boolean/);
 });
