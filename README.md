@@ -6,7 +6,7 @@
 
 🌐 **[Website & Official Installer](https://profilehub-app.github.io/imagex/)** • 📦 **[Download IMAGEX (Latest Release)](https://github.com/profilehub-app/imagex/releases/latest)** • 💬 **[Discord Community](https://discord.gg/mJdcBcpsd2)** • ☕ **[Support on Ko-fi](https://ko-fi.com/imagexapp)**
 
-**v6.5.0 (Rebuilt standalone Android APK with embedded offline UI & QR setup, iPhone full offline parity & cache progress bar, unified offline Video/Album sync & Safe Mode, Music Hub global discovery & offline playback, 120Hz gestures, unified Activity Center `Alt+N`, in-game overlay stabilization & anonymous per-platform usage counts):** [Português / English release notes](docs/release-notes-v6.5.0.md).
+**v6.5.0 (Rebuilt standalone Android APK with embedded offline UI & QR setup, iPhone full offline parity & cache progress bar, unified offline Video/Album sync & Safe Mode, Music Hub global discovery & offline playback, 120Hz gestures, unified Activity Center `Alt+N`, in-game overlay stabilization & anonymous per-platform usage counts):** [English / Português release notes](docs/release-notes-v6.5.0.md).
 
 **v6.4.0 (Unified 1810px desktop layout & 0px vertical ruler, Interactive WebGL Ambient Mesh & 3D Frosted Glass, In-Game Notification Overlay hotkey, Pinterest full integration, Gallery folder categories, Music Hub Library Rail upgrade & polished Markdown release notes):** [Português / English release notes](docs/release-notes-v6.4.0.md).
 
