@@ -52,8 +52,33 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
                 pass
 
 
+ALLOWED_CLIENT_PLATFORMS = frozenset({
+    "windows_desktop",
+    "web_desktop",
+    "android_apk",
+    "android_pwa",
+    "android_web",
+    "ios_pwa",
+    "ios_web",
+    "unknown",
+})
+MAX_TRACKED_CLIENT_ENTRIES = 64
+
+
+def _normalize_client_platform(raw: str | None) -> str:
+    value = str(raw or "").strip().lower()
+    return value if value in ALLOWED_CLIENT_PLATFORMS else "unknown"
+
+
+def _sanitize_client_id(raw: str | None, fallback: str) -> str:
+    candidate = str(raw or "").strip()
+    if 8 <= len(candidate) <= 64 and all(c.isalnum() or c in "-_" for c in candidate):
+        return candidate
+    return fallback
+
+
 class TelemetryService:
-    """Tracks anonymous unique installs, version upgrades, and daily activity without personal data."""
+    """Tracks anonymous unique installs, version upgrades, opt-outs, and daily per-platform activity without personal data."""
 
     def __init__(
         self,
@@ -62,6 +87,7 @@ class TelemetryService:
         host: str | None = None,
     ) -> None:
         self._lock = threading.RLock()
+        self._in_flight_client_pings: set[tuple[str, str]] = set()
         self.data_dir = Path(data_dir) if data_dir is not None else (get_app_base_dir() / "data")
         self.state_path = self.data_dir / "telemetry.json"
         self._explicit_api_key = api_key
@@ -90,6 +116,8 @@ class TelemetryService:
             "first_seen_at": _utc_now_iso(),
             "last_reported_version": None,
             "last_active_date": None,
+            "client_last_active": {},
+            "pending_disabled_event": None,
         }
         if not self.state_path.exists():
             try:
@@ -104,12 +132,22 @@ class TelemetryService:
                 install_id = str(raw.get("install_id") or "").strip()
                 if not install_id:
                     install_id = default_state["install_id"]
+                raw_clients = raw.get("client_last_active")
+                client_last_active: dict[str, str] = {}
+                if isinstance(raw_clients, dict):
+                    for k, v in raw_clients.items():
+                        if isinstance(k, str) and isinstance(v, str) and k and v:
+                            client_last_active[k] = v
+                raw_pending = raw.get("pending_disabled_event")
+                pending_disabled = raw_pending if isinstance(raw_pending, dict) else None
                 return {
                     "install_id": install_id,
                     "enabled": bool(raw.get("enabled", True)),
                     "first_seen_at": str(raw.get("first_seen_at") or default_state["first_seen_at"]),
                     "last_reported_version": raw.get("last_reported_version") or None,
                     "last_active_date": raw.get("last_active_date") or None,
+                    "client_last_active": client_last_active,
+                    "pending_disabled_event": pending_disabled,
                 }
         except Exception:
             pass
@@ -117,6 +155,14 @@ class TelemetryService:
 
     def _save_state(self) -> None:
         _atomic_write_json(self.state_path, self._state)
+
+    def _prune_client_last_active(self) -> None:
+        entries = self._state.get("client_last_active")
+        if not isinstance(entries, dict) or len(entries) <= MAX_TRACKED_CLIENT_ENTRIES:
+            return
+        # Keep the newest entries by ISO date string
+        sorted_items = sorted(entries.items(), key=lambda kv: str(kv[1]), reverse=True)
+        self._state["client_last_active"] = dict(sorted_items[:MAX_TRACKED_CLIENT_ENTRIES])
 
     def is_configured(self) -> bool:
         return bool(self._get_api_key())
@@ -129,11 +175,75 @@ class TelemetryService:
                 "installMode": _detect_install_mode(),
             }
 
-    def set_enabled(self, enabled: bool) -> dict[str, Any]:
+    def set_enabled(
+        self,
+        enabled: bool,
+        current_version: str | None = None,
+        client_platform: str | None = None,
+        *,
+        emit_change_event: bool = True,
+        async_emit: bool = True,
+    ) -> dict[str, Any]:
+        event_to_emit: tuple[str, str, dict[str, Any]] | None = None
         with self._lock:
-            self._state["enabled"] = bool(enabled)
+            was_enabled = bool(self._state.get("enabled", True))
+            new_enabled = bool(enabled)
+            self._state["enabled"] = new_enabled
+
+            if emit_change_event and self.is_configured() and was_enabled != new_enabled:
+                event_name = "telemetry_disabled" if not new_enabled else "telemetry_enabled"
+                props: dict[str, Any] = {
+                    "$ip": None,
+                    "$process_person_profile": False,
+                    "version": str(current_version or self._state.get("last_reported_version") or "unknown"),
+                    "install_mode": _detect_install_mode(),
+                    "os": platform.system().lower(),
+                }
+                if client_platform is not None:
+                    props["client_platform"] = _normalize_client_platform(client_platform)
+                if not new_enabled:
+                    self._state["pending_disabled_event"] = dict(props)
+                else:
+                    self._state["pending_disabled_event"] = None
+                event_to_emit = (event_name, str(self._state["install_id"]), props)
+            elif new_enabled:
+                self._state["pending_disabled_event"] = None
+
             self._save_state()
-            return self.get_config()
+            config = self.get_config()
+
+        if event_to_emit is not None:
+            event_name, distinct_id, props = event_to_emit
+
+            def _deliver() -> None:
+                try:
+                    self._send_event(event_name, distinct_id, props)
+                    if event_name == "telemetry_disabled":
+                        with self._lock:
+                            if (
+                                not self._state.get("enabled", True)
+                                and self._state.get("pending_disabled_event") == props
+                            ):
+                                self._state["pending_disabled_event"] = None
+                                try:
+                                    self._save_state()
+                                except Exception:
+                                    pass
+                except Exception:
+                    # Keep pending_disabled_event on disk for a single future retry if offline.
+                    pass
+
+            if async_emit:
+                thread = threading.Thread(
+                    target=_deliver,
+                    name=f"imagex-{event_name}",
+                    daemon=True,
+                )
+                thread.start()
+            else:
+                _deliver()
+
+        return config
 
     def determine_events(
         self,
@@ -205,6 +315,34 @@ class TelemetryService:
     def ping_on_startup(self, current_version: str, today_utc: str | None = None) -> list[str]:
         """Synchronously emit due telemetry events, persisting state only when delivery succeeds."""
         today = today_utc or _utc_today_str()
+
+        # If telemetry was disabled while offline, flush the single pending opt-out signal once.
+        pending_disabled: tuple[str, dict[str, Any]] | None = None
+        with self._lock:
+            if (
+                not self._state.get("enabled", True)
+                and self.is_configured()
+                and isinstance(self._state.get("pending_disabled_event"), dict)
+            ):
+                pending_disabled = (
+                    str(self._state["install_id"]),
+                    dict(self._state["pending_disabled_event"]),
+                )
+
+        if pending_disabled is not None:
+            distinct_id, props = pending_disabled
+            try:
+                self._send_event("telemetry_disabled", distinct_id, props)
+                with self._lock:
+                    self._state["pending_disabled_event"] = None
+                    try:
+                        self._save_state()
+                    except Exception:
+                        pass
+                return ["telemetry_disabled"]
+            except Exception:
+                return []
+
         events = self.determine_events(current_version, today_utc=today)
         if not events:
             return []
@@ -246,6 +384,98 @@ class TelemetryService:
             daemon=True,
         )
         thread.start()
+
+    def ping_client_activity(
+        self,
+        client_id: str,
+        client_platform: str,
+        current_version: str,
+        *,
+        is_standalone: bool = False,
+        used_offline: bool = False,
+        today_utc: str | None = None,
+    ) -> list[str]:
+        """Emit at most one anonymous daily `client_active` event per device/platform (concurrency-safe)."""
+        today = today_utc or _utc_today_str()
+        with self._lock:
+            if not self._state.get("enabled", True) or not self.is_configured():
+                return []
+            install_id = str(self._state["install_id"])
+            safe_platform = _normalize_client_platform(client_platform)
+            safe_client_id = _sanitize_client_id(client_id, fallback=install_id)
+            dedup_key = f"{safe_client_id}:{safe_platform}"
+            in_flight_key = (dedup_key, today)
+            clients = self._state.setdefault("client_last_active", {})
+            if clients.get(dedup_key) == today or in_flight_key in self._in_flight_client_pings:
+                return []
+
+            self._in_flight_client_pings.add(in_flight_key)
+            props: dict[str, Any] = {
+                "$ip": None,
+                "$process_person_profile": False,
+                "version": str(current_version),
+                "install_mode": _detect_install_mode(),
+                "server_os": platform.system().lower(),
+                "client_platform": safe_platform,
+                "is_standalone": bool(is_standalone),
+                "used_offline": bool(used_offline),
+                "server_install_id": install_id,
+            }
+
+        try:
+            self._send_event("client_active", safe_client_id, props)
+        except Exception:
+            return []
+        finally:
+            with self._lock:
+                self._in_flight_client_pings.discard(in_flight_key)
+
+        with self._lock:
+            clients = self._state.setdefault("client_last_active", {})
+            clients[dedup_key] = today
+            self._prune_client_last_active()
+            try:
+                self._save_state()
+            except Exception:
+                pass
+        return ["client_active"]
+
+    def ping_client_activity_async(
+        self,
+        client_id: str,
+        client_platform: str,
+        current_version: str,
+        *,
+        is_standalone: bool = False,
+        used_offline: bool = False,
+    ) -> dict[str, Any]:
+        """Non-blocking client platform ping for HTTP endpoints."""
+        with self._lock:
+            enabled = bool(self._state.get("enabled", True))
+            configured = self.is_configured()
+            safe_platform = _normalize_client_platform(client_platform)
+
+        if enabled and configured:
+            thread = threading.Thread(
+                target=self.ping_client_activity,
+                kwargs={
+                    "client_id": client_id,
+                    "client_platform": safe_platform,
+                    "current_version": current_version,
+                    "is_standalone": bool(is_standalone),
+                    "used_offline": bool(used_offline),
+                },
+                name="imagex-telemetry-client-ping",
+                daemon=True,
+            )
+            thread.start()
+
+        return {
+            "accepted": bool(enabled and configured),
+            "enabled": enabled,
+            "configured": configured,
+            "client_platform": safe_platform,
+        }
 
 
 _TELEMETRY_SERVICE: TelemetryService | None = None

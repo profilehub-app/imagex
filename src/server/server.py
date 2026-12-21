@@ -1543,7 +1543,7 @@ def _infer_extension_from_magic_or_mime(raw_bytes: bytes = b"", content_type: st
     return ".jpg" 
 
 
-APP_VERSION = "6.4.0"
+APP_VERSION = "6.5.0"
 
 
 @app.get("/api/health")
@@ -1651,6 +1651,14 @@ async def trigger_restart(delay: float = 2.0, port: int = 8100):
 
 class TelemetryConfigUpdate(BaseModel):
     enabled: bool = True
+    client_platform: Optional[str] = None
+
+
+class TelemetryClientPingRequest(BaseModel):
+    client_id: str = ""
+    client_platform: str = "unknown"
+    is_standalone: bool = False
+    used_offline: bool = False
 
 
 @app.get("/api/telemetry/config")
@@ -1662,9 +1670,26 @@ async def get_telemetry_config():
 
 @app.post("/api/telemetry/config")
 async def update_telemetry_config(payload: TelemetryConfigUpdate):
-    """Enable or disable anonymous install/usage count pings."""
+    """Enable or disable anonymous install/usage count pings (emits one final opt-out signal on disable)."""
     from src.core.telemetry_service import get_telemetry_service
-    return get_telemetry_service().set_enabled(bool(payload.enabled))
+    return get_telemetry_service().set_enabled(
+        bool(payload.enabled),
+        current_version=APP_VERSION,
+        client_platform=payload.client_platform,
+    )
+
+
+@app.post("/api/telemetry/client-ping")
+async def telemetry_client_ping(payload: TelemetryClientPingRequest):
+    """Record at most one anonymous daily client_active ping per device/platform."""
+    from src.core.telemetry_service import get_telemetry_service
+    return get_telemetry_service().ping_client_activity_async(
+        client_id=payload.client_id,
+        client_platform=payload.client_platform,
+        current_version=APP_VERSION,
+        is_standalone=bool(payload.is_standalone),
+        used_offline=bool(payload.used_offline),
+    )
 
 
 @app.get("/api/debug-probe")

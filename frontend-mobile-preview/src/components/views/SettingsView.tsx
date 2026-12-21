@@ -1,6 +1,7 @@
 import React from 'react';
 import { version as appVersion } from '../../../package.json';
 import { feedbackConfigured } from '../../services/feedbackService';
+import { detectClientPlatform, notifyTelemetryConfigChanged } from '../../services/clientTelemetry';
 import { getCommunityConfig } from '../../services/communityConfig';
 import { SupportActionLinks } from '../common/SupportDialog';
 import {
@@ -548,8 +549,8 @@ export const SettingsView: React.FC = () => {
             </h3>
             <p className="text-xs text-[var(--text-secondary)] mt-2">
               {isEn
-                ? 'Counts unique installations, version updates, and active days (at most once per day) using a random local ID, app version, and OS. No personal data, IP, links, or library content is sent.'
-                : 'Conta instalações únicas, atualizações de versão e dias ativos (no máximo 1x por dia) usando apenas um ID aleatório local, versão do app e sistema. Nenhum dado pessoal, IP, link ou conteúdo da biblioteca é enviado.'}
+                ? 'Counts unique installations, version updates, and active days (at most once per day) using a random local ID, app version, OS, device platform, and whether offline mode was used. No personal data, IP, links, or library content is sent.'
+                : 'Conta instalações únicas, atualizações de versão e dias ativos (no máximo 1x por dia) usando apenas um ID aleatório local, versão do app, sistema, plataforma do aparelho e se o modo offline foi usado. Nenhum dado pessoal, IP, link ou conteúdo da biblioteca é enviado.'}
             </p>
             {!telemetryConfigured && <p className="text-xs text-[var(--text-secondary)] mt-2">
               {isEn ? 'The counting service is not configured yet; no counts are sent.' : 'O serviço de contagem ainda não está configurado; nenhuma contagem é enviada.'}
@@ -570,11 +571,17 @@ export const SettingsView: React.FC = () => {
                 const res = await fetch('/api/telemetry/config', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ enabled: next }),
+                  body: JSON.stringify({
+                    enabled: next,
+                    client_platform: detectClientPlatform(),
+                  }),
                 });
                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const data = await res.json();
-                if (typeof data?.enabled === 'boolean') setTelemetryEnabled(data.enabled);
+                if (typeof data?.enabled === 'boolean') {
+                  setTelemetryEnabled(data.enabled);
+                  notifyTelemetryConfigChanged(data.enabled);
+                }
                 if (typeof data?.configured === 'boolean') setTelemetryConfigured(data.configured);
               } catch (_) {
                 setTelemetryEnabled(prev);

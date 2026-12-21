@@ -82,6 +82,7 @@ import { OverlayNotificationsShell } from './components/layout/OverlayNotificati
 import { OverlaySyncHost } from './components/layout/OverlaySyncHost';
 import { AddToPlaylistModal } from './components/profile-hub/library/AddToPlaylistModal';
 import { claimDiagnosticsNotice, initializeFeedback, setDiagnosticScreen } from './services/feedbackService';
+import { pingClientTelemetryOncePerDay, recordOfflineUsageToday } from './services/clientTelemetry';
 
 // Match the backend update-check cache so a long-running session discovers releases.
 const UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000;
@@ -126,16 +127,35 @@ const MainApp: React.FC = () => {
   const [offlineMusicAllowed, setOfflineMusicAllowed] = useState<boolean>(() => canReadOfflineMusic());
 
   useEffect(() => {
-    const handleOnline = () => { setIsOnline(true); void useContentSafetyStore.getState().hydrate(true); };
-    const handleOffline = () => { setIsOnline(false); void useContentSafetyStore.getState().hydrate(true); };
+    const handleOnline = () => {
+      setIsOnline(true);
+      void useContentSafetyStore.getState().hydrate(true);
+      void pingClientTelemetryOncePerDay();
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+      recordOfflineUsageToday();
+      void useContentSafetyStore.getState().hydrate(true);
+    };
     const handleMusicAccessChanged = () => { setOfflineMusicAllowed(canReadOfflineMusic()); };
+    const handleAndroidServerChanged = () => { void pingClientTelemetryOncePerDay(); };
+    const handlePyWebViewReady = () => { void pingClientTelemetryOncePerDay(); };
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      recordOfflineUsageToday();
+    } else {
+      void pingClientTelemetryOncePerDay();
+    }
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     window.addEventListener(musicAccessChanged, handleMusicAccessChanged);
+    window.addEventListener(ANDROID_SERVER_CHANGED_EVENT, handleAndroidServerChanged);
+    window.addEventListener('pywebviewready', handlePyWebViewReady);
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener(musicAccessChanged, handleMusicAccessChanged);
+      window.removeEventListener(ANDROID_SERVER_CHANGED_EVENT, handleAndroidServerChanged);
+      window.removeEventListener('pywebviewready', handlePyWebViewReady);
     };
   }, []);
 
