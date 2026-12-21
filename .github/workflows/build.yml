@@ -264,23 +264,145 @@ jobs:
           if (-not (Test-Path $setupExe)) { throw "Expected installer $setupExe was not created." }
           Write-Host "Built Windows installer: $setupExe"
 
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          if-no-files-found: error
+          path: |
+            dist/IMAGEX.exe
+            IMAGEX-Windows.zip
+            IMAGEX-Windows-Offline.zip
+            FFprobe-Source.zip
+            dist/installer/IMAGEX-Setup-*.exe
+
+  build-android:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do Repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Configurar Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Compilar Frontend (Vite) e Empacotar Web Bundle OTA
+        env:
+          VITE_SENTRY_DSN: ${{ vars.VITE_SENTRY_DSN }}
+          VITE_GITHUB_REPO: ${{ vars.VITE_GITHUB_REPO }}
+          VITE_PROMO_SITE_URL: ${{ vars.VITE_PROMO_SITE_URL }}
+          VITE_COMMUNITY_URL: ${{ vars.VITE_COMMUNITY_URL }}
+          VITE_DONATE_URL: ${{ vars.VITE_DONATE_URL }}
+          VITE_DONATE_SECONDARY_URL: ${{ vars.VITE_DONATE_SECONDARY_URL }}
+        run: |
+          cd frontend-mobile-preview
+          npm ci
+          npm run build
+          cd dist
+          zip -r ../../imagex-web-bundle.zip .
+          cd ../..
+          rm -rf android-app/app/src/main/assets/web
+          mkdir -p android-app/app/src/main/assets/web
+          cp -r frontend-mobile-preview/dist/. android-app/app/src/main/assets/web/
+          test -f android-app/app/src/main/assets/web/index.html
+
+      - name: Compilar e Assinar APK Release (Gradle)
+        env:
+          IMAGEX_ANDROID_KEYSTORE_BASE64: ${{ secrets.IMAGEX_ANDROID_KEYSTORE_BASE64 }}
+          IMAGEX_KEYSTORE_PASSWORD: ${{ secrets.IMAGEX_KEYSTORE_PASSWORD }}
+          IMAGEX_KEY_ALIAS: ${{ secrets.IMAGEX_KEY_ALIAS }}
+          IMAGEX_KEY_PASSWORD: ${{ secrets.IMAGEX_KEY_PASSWORD }}
+        run: |
+          if [ -z "$IMAGEX_ANDROID_KEYSTORE_BASE64" ] || [ -z "$IMAGEX_KEYSTORE_PASSWORD" ] || [ -z "$IMAGEX_KEY_ALIAS" ] || [ -z "$IMAGEX_KEY_PASSWORD" ]; then
+            echo "Erro: secrets de assinatura Android ausentes (IMAGEX_ANDROID_KEYSTORE_BASE64, IMAGEX_KEYSTORE_PASSWORD, IMAGEX_KEY_ALIAS, IMAGEX_KEY_PASSWORD)." >&2
+            exit 1
+          fi
+          KEYSTORE_FILE="$RUNNER_TEMP/imagex-release.jks"
+          trap 'rm -f "$KEYSTORE_FILE"' EXIT
+          printf '%s' "$IMAGEX_ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
+          export IMAGEX_KEYSTORE_PATH="$KEYSTORE_FILE"
+          cd android-app
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+          cd ..
+          rm -f "$KEYSTORE_FILE"
+          APK_SRC="android-app/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            echo "Erro: APK assinado esperado não encontrado em $APK_SRC." >&2
+            exit 1
+          fi
+          APKSIGNER="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK_SRC"
+          fi
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p dist-android
+          cp "$APK_SRC" "dist-android/IMAGEX-Android-${VERSION}.apk"
+          cp imagex-web-bundle.zip dist-android/imagex-web-bundle.zip
+
+      - name: Upload Android release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          if-no-files-found: error
+          path: |
+            dist-android/IMAGEX-Android-*.apk
+            dist-android/imagex-web-bundle.zip
+
+  publish-release:
+    if: github.event_name == 'push'
+    needs: [build-windows, build-android]
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout do Repositório
+        uses: actions/checkout@v4
+
+      - name: Baixar artefatos Windows e Android
+        uses: actions/download-artifact@v4
+        with:
+          path: downloaded-artifacts
+
+      - name: Consolidar artefatos da release
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path 'release-assets' | Out-Null
+          Get-ChildItem -Path 'downloaded-artifacts' -File -Recurse | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path 'release-assets' $_.Name) -Force
+          }
+          Get-ChildItem -Path 'release-assets' | Format-Table Name, Length
+
       - name: Gerar SHA256SUMS.txt e Links de Verificação em 1 Clique
         shell: pwsh
         run: |
           $targets = @(
-            Get-Item 'dist/installer/IMAGEX-Setup-*.exe' -ErrorAction Stop
-            Get-Item 'dist/IMAGEX.exe' -ErrorAction Stop
-            Get-Item 'IMAGEX-Windows.zip' -ErrorAction Stop
-            Get-Item 'IMAGEX-Windows-Offline.zip' -ErrorAction Stop
-            Get-Item 'FFprobe-Source.zip' -ErrorAction Stop
+            Get-Item 'release-assets/IMAGEX-Setup-*.exe' -ErrorAction Stop
+            Get-Item 'release-assets/IMAGEX.exe' -ErrorAction Stop
+            Get-Item 'release-assets/IMAGEX-Windows.zip' -ErrorAction Stop
+            Get-Item 'release-assets/IMAGEX-Windows-Offline.zip' -ErrorAction Stop
+            Get-Item 'release-assets/IMAGEX-Android-*.apk' -ErrorAction Stop
+            Get-Item 'release-assets/imagex-web-bundle.zip' -ErrorAction Stop
+            Get-Item 'release-assets/FFprobe-Source.zip' -ErrorAction Stop
           )
           $entries = foreach ($item in $targets) {
             $hash = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             [PSCustomObject]@{ Name = $item.Name; Hash = $hash }
           }
           $lines = $entries | ForEach-Object { "$($_.Hash)  $($_.Name)" }
-          Set-Content -Path 'SHA256SUMS.txt' -Value $lines -Encoding ascii
-          Get-Content 'SHA256SUMS.txt'
+          Set-Content -Path 'release-assets/SHA256SUMS.txt' -Value $lines -Encoding ascii
+          Get-Content 'release-assets/SHA256SUMS.txt'
           $repo = $env:GITHUB_REPOSITORY
           $runUrl = "https://github.com/$repo/actions/runs/$($env:GITHUB_RUN_ID)"
           $attUrl = "https://github.com/$repo/attestations"
@@ -310,10 +432,12 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
-            dist/installer/IMAGEX-Setup-*.exe
-            dist/IMAGEX.exe
-            IMAGEX-Windows.zip
-            IMAGEX-Windows-Offline.zip
+            release-assets/IMAGEX-Setup-*.exe
+            release-assets/IMAGEX.exe
+            release-assets/IMAGEX-Windows.zip
+            release-assets/IMAGEX-Windows-Offline.zip
+            release-assets/IMAGEX-Android-*.apk
+            release-assets/imagex-web-bundle.zip
 
       - name: Publicar Release no GitHub
         uses: softprops/action-gh-release@v2
@@ -321,12 +445,14 @@ jobs:
           body_path: ${{ env.IMAGEX_RELEASE_BODY_FILE }}
           fail_on_unmatched_files: true
           files: |
-            dist/IMAGEX.exe
-            IMAGEX-Windows.zip
-            IMAGEX-Windows-Offline.zip
-            FFprobe-Source.zip
-            dist/installer/IMAGEX-Setup-*.exe
-            SHA256SUMS.txt
+            release-assets/IMAGEX.exe
+            release-assets/IMAGEX-Windows.zip
+            release-assets/IMAGEX-Windows-Offline.zip
+            release-assets/FFprobe-Source.zip
+            release-assets/IMAGEX-Setup-*.exe
+            release-assets/IMAGEX-Android-*.apk
+            release-assets/imagex-web-bundle.zip
+            release-assets/SHA256SUMS.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -342,7 +468,7 @@ jobs:
 
           '### VirusTotal' >> $env:GITHUB_STEP_SUMMARY
           $headers = @{ 'x-apikey' = $env:VT_API_KEY }
-          foreach ($file in (Get-Item 'dist/installer/IMAGEX-Setup-*.exe', 'dist/IMAGEX.exe')) {
+          foreach ($file in (Get-Item 'release-assets/IMAGEX-Setup-*.exe', 'release-assets/IMAGEX.exe', 'release-assets/IMAGEX-Android-*.apk')) {
             $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             $link = "https://www.virustotal.com/gui/file/$hash"
             try {
