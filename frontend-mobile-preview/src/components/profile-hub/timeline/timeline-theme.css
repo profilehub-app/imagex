@@ -4949,6 +4949,24 @@ html[data-music-motion='off'] .notif-bell-badge-pop {
   }
 }
 
+/* Watch view shares the exact `.tl-hub-body` ruler: centered 1810px content between 16px gutters.
+   Percent padding resolves against the parent width (same box `.tl-hub-body` centers in), and the
+   right side subtracts the watch scroller's own scrollbar so both edges match the feed at 0px delta. */
+.tl-watch-shell {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  scrollbar-gutter: stable;
+  padding-left: max(var(--app-desktop-shell-gutter, 16px), calc((100% - var(--app-desktop-shell-max-width, 1810px)) / 2));
+  padding-right: max(0px, calc(max(var(--app-desktop-shell-gutter, 16px), calc((100% - var(--app-desktop-shell-max-width, 1810px)) / 2)) - var(--tl-watch-scrollbar-width, 0px)));
+}
+@media (max-width: 900px) {
+  .tl-watch-shell {
+    padding-left: 0;
+    padding-right: 0;
+  }
+}
+
 .tl-skeleton-shimmer {
   position: relative;
   overflow: hidden;

@@ -569,6 +569,32 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
   const pendingWatchScrollRef = useRef<number | null>(null);
   useEffect(() => { onWatchOpenChange?.(!!watchSession && !creatorEntry); }, [!!watchSession, !!creatorEntry, onWatchOpenChange]);
   useEffect(() => () => onWatchOpenChange?.(false), [onWatchOpenChange]);
+  const isWatchShellLayout = Boolean(watchSession && !creatorEntry && !activeThreadView && !activeGallery);
+  // Publish the watch scroller's own scrollbar width so `.tl-watch-shell` lands on the exact same
+  // centered ruler as `.tl-hub-body` (1810px content + 16px gutters), with 0px drift.
+  useLayoutEffect(() => {
+    const el = timelineRef.current;
+    if (!el || !isWatchShellLayout || typeof window === 'undefined') return;
+    let lastSw = -1;
+    const sync = () => {
+      const style = window.getComputedStyle(el);
+      const borderX = (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.borderRightWidth) || 0);
+      const sw = Math.max(0, Math.round(el.offsetWidth - el.clientWidth - borderX));
+      if (sw !== lastSw) {
+        lastSw = sw;
+        el.style.setProperty('--tl-watch-scrollbar-width', `${sw}px`);
+      }
+    };
+    sync();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', sync);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', sync);
+      el.style.removeProperty('--tl-watch-scrollbar-width');
+    };
+  }, [isWatchShellLayout]);
   const watchReturnRef = useRef<{scroll: number; trigger: HTMLElement | null}>({scroll:0, trigger:null});
   const getTimelineScrollContainer = useCallback((): HTMLElement | null => {
     if (
@@ -2957,7 +2983,7 @@ export const ProfileTimelineView: React.FC<ProfileTimelineViewProps> = ({
       onTouchCancel={() => { touchGestureRef.current = null; }}
       className={`w-full max-w-full min-w-0 text-[var(--tl-text-primary)] flex flex-col ${
         isOverlayViewActive
-          ? `space-y-4 lg:h-full lg:overflow-y-auto lg:px-6 lg:py-4 ${watchSession && !creatorEntry && !activeThreadView && !activeGallery ? 'max-w-7xl mx-auto' : 'tl-workspace mx-auto'}`
+          ? `space-y-4 lg:h-full lg:overflow-y-auto lg:py-4 ${isWatchShellLayout ? 'tl-watch-shell' : 'lg:px-6 tl-workspace mx-auto'}`
           : 'tl-workspace tl-workspace--hub lg:h-full lg:min-h-0 lg:overflow-hidden'
       }${isSafetyTransitioning ? ' tl-safety-transitioning' : ''}`}
     >
