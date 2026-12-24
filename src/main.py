@@ -243,13 +243,14 @@ def main():
     if args.server or not args.url or _is_protocol_launch(args.url):
         local_ips = _get_local_ips()
         ts_url = None
-        try:
-            from src.server.tailscale_remote_service import get_tailscale_remote_service
-            ts_status = get_tailscale_remote_service(default_port=args.port).reconcile_on_startup(port=args.port)
-            if ts_status.get("serve_active") and ts_status.get("url"):
-                ts_url = ts_status["url"]
-        except Exception:
-            ts_url = None
+        if args.server or getattr(args, "no_window", False):
+            try:
+                from src.server.tailscale_remote_service import get_tailscale_remote_service
+                ts_status = get_tailscale_remote_service(default_port=args.port).reconcile_on_startup(port=args.port)
+                if ts_status.get("serve_active") and ts_status.get("url"):
+                    ts_url = ts_status["url"]
+            except Exception:
+                ts_url = None
         print("\n" + "=" * 65)
         print(" IMAGEX Media Suite Server Running")
         print(f" Computador Local: http://localhost:{args.port}")
@@ -1831,6 +1832,14 @@ def main():
                         f"in {time.monotonic() - server_start_t:.1f}s",
                         background=True,
                     )
+                try:
+                    from src.server.tailscale_remote_service import get_tailscale_remote_service
+                    get_tailscale_remote_service(default_port=desktop_server.port).reconcile_on_startup(
+                        port=desktop_server.port,
+                        blocking=False,
+                    )
+                except Exception:
+                    pass
                 if sys.platform == "win32":
                     overlay_service.start_listener()
                 options = {"icon": icon_path} if icon_path else {}
