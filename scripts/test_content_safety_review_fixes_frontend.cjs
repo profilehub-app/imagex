@@ -263,6 +263,11 @@ test('Finding 15: navigateToView prevents album-detail flash on SAFE_MODE_BLOCKE
     };
   };
 
+  fx.useContentSafetyStore.setState({
+    hydrated: true,
+    connection: 'ready',
+    enabled: true,
+  });
   fx.useAppStore.setState({
     currentView: 'gallery',
     activeAlbumId: null,
@@ -278,6 +283,35 @@ test('Finding 15: navigateToView prevents album-detail flash on SAFE_MODE_BLOCKE
     st.openTabs.some(t => t.viewId === 'album-detail' && t.albumId === 'alb_blocked'),
     false,
     'must not create/keep an album-detail tab for a blocked album',
+  );
+
+  // Offline navigation must commit immediately without hanging on fetchAlbumDetails
+  const offlineFetchCalls = [];
+  const prevFetch = global.fetch;
+  global.fetch = async (url, init) => {
+    offlineFetchCalls.push(String(url));
+    return prevFetch(url, init);
+  };
+  fx.useContentSafetyStore.setState({
+    hydrated: false,
+    connection: 'unavailable',
+    enabled: false,
+  });
+  fx.useAppStore.setState({
+    currentView: 'gallery',
+    activeAlbumId: null,
+    openTabs: [{ id: 'tab-gal', title: 'Galeria', viewId: 'gallery', isClosable: false }],
+    activeTabId: 'tab-gal',
+  });
+  await fx.useAppStore.getState().navigateToView('album-detail', 'alb_offline');
+  global.fetch = prevFetch;
+  const stOffline = fx.useAppStore.getState();
+  assert.equal(stOffline.currentView, 'album-detail', 'offline navigation must open album-detail without network');
+  assert.equal(stOffline.activeAlbumId, 'alb_offline', 'offline navigation must target requested album');
+  assert.equal(
+    offlineFetchCalls.some(u => u.includes('/api/albums/alb_offline')),
+    false,
+    'offline navigation must never call fetchAlbumDetails',
   );
 
   // AI Chat mediaItems stash & restore across lock -> unlock
@@ -533,4 +567,131 @@ test('Finding 21: SFW creator alerts stay visible in Safe Mode, NSFW storage pur
     fx.useAppStore.getState().activeToasts.some(t => t.id === 'ann-live-1'),
     'newly arrived unread server alerts must enqueue into activeToasts',
   );
+});
+
+test('Finding 22: offline-saved NSFW albums open in Safe Mode while online without 403 block, and stay isolated from main gallery', async () => {
+  const { fx } = loadReviewFrontendBundle();
+
+  // Minimal IndexedDB mock storing one offline-saved NSFW album ('alb_offline_nsfw')
+  const storedAlbums = new Map([
+    [
+      'alb_offline_nsfw',
+      {
+        id: 'alb_offline_nsfw',
+        title: 'Offline Private Set',
+        revision: 'rev-1',
+        coverIndex: 0,
+        isNsfw: true,
+        photos: [{ id: 'p1', title: 'Photo 1', type: 'image/jpeg', size: 1200 }],
+        savedAt: Date.now(),
+        totalBytes: 1200,
+      },
+    ],
+  ]);
+  const prevIndexedDB = global.indexedDB;
+  global.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      const db = {
+        objectStoreNames: { contains: () => true },
+        close() {},
+        transaction() {
+          const store = {
+            getAll() {
+              const r = { result: undefined, onsuccess: null, onerror: null };
+              queueMicrotask(() => {
+                r.result = Array.from(storedAlbums.values());
+                if (typeof r.onsuccess === 'function') r.onsuccess();
+              });
+              return r;
+            },
+            get(key) {
+              const r = { result: undefined, onsuccess: null, onerror: null };
+              queueMicrotask(() => {
+                r.result = storedAlbums.get(key);
+                if (typeof r.onsuccess === 'function') r.onsuccess();
+              });
+              return r;
+            },
+          };
+          return { objectStore: () => store };
+        },
+      };
+      queueMicrotask(() => {
+        req.result = db;
+        if (typeof req.onsuccess === 'function') req.onsuccess();
+      });
+      return req;
+    },
+  };
+
+  const fetchCalls = [];
+  const prevFetch = global.fetch;
+  global.fetch = async (url) => {
+    const u = String(url);
+    fetchCalls.push(u);
+    if (u.includes('/api/albums/')) {
+      return {
+        ok: false,
+        status: 403,
+        clone() { return this; },
+        json: async () => ({ detail: { code: 'SAFE_MODE_BLOCKED', message: 'Blocked' } }),
+      };
+    }
+    return { ok: true, status: 200, clone() { return this; }, json: async () => [] };
+  };
+
+  try {
+    fx.useContentSafetyStore.setState({
+      hydrated: true,
+      connection: 'ready',
+      enabled: true,
+    });
+    fx.useAppStore.setState({
+      currentView: 'gallery',
+      activeAlbumId: null,
+      openTabs: [{ id: 'tab-gal', title: 'Galeria', viewId: 'gallery', isClosable: false }],
+      activeTabId: 'tab-gal',
+      albums: [],
+    });
+
+    // 1. Offline-saved NSFW album MUST open cleanly without hitting GET /api/albums/{id}
+    await fx.useAppStore.getState().navigateToView('album-detail', 'alb_offline_nsfw');
+    let st = fx.useAppStore.getState();
+    assert.equal(st.currentView, 'album-detail', 'offline-saved NSFW album must open in album-detail even when Safe Mode is ON');
+    assert.equal(st.activeAlbumId, 'alb_offline_nsfw', 'activeAlbumId must point to the offline-saved album');
+    assert.equal(
+      fetchCalls.some(u => u.includes('/api/albums/alb_offline_nsfw')),
+      false,
+      'must not hit GET /api/albums/{id} (403) for an offline-saved album when Safe Mode is ON',
+    );
+
+    // 2. Non-offline NSFW album MUST still be blocked by Safe Mode
+    fx.useAppStore.setState({
+      currentView: 'gallery',
+      activeAlbumId: null,
+      openTabs: [{ id: 'tab-gal', title: 'Galeria', viewId: 'gallery', isClosable: false }],
+      activeTabId: 'tab-gal',
+    });
+    await fx.useAppStore.getState().navigateToView('album-detail', 'alb_online_only_nsfw');
+    st = fx.useAppStore.getState();
+    assert.notEqual(st.currentView, 'album-detail', 'online-only NSFW album must remain blocked in Safe Mode');
+    assert.equal(
+      fetchCalls.some(u => u.includes('/api/albums/alb_online_only_nsfw')),
+      true,
+      'non-offline album must still verify against the server',
+    );
+  } finally {
+    global.indexedDB = prevIndexedDB;
+    global.fetch = prevFetch;
+  }
+
+  // 3. Static contracts: main gallery/videos stay isolated when online+canSyncRemote, and AlbumDetailView prioritizes offline copy in Safe Mode
+  const gallerySrc = fs.readFileSync(path.join(front, 'src/components/views/GalleryView.tsx'), 'utf8');
+  assert.match(gallerySrc, /!canSyncRemote && albums\.length === 0/);
+  const videosSrc = fs.readFileSync(path.join(front, 'src/components/views/VideosView.tsx'), 'utf8');
+  assert.match(videosSrc, /!canSyncRemote && videos\.length === 0/);
+  const detailSrc = fs.readFileSync(path.join(front, 'src/components/views/AlbumDetailView.tsx'), 'utf8');
+  assert.match(detailSrc, /safeModeEnabled && offlineFallbackAlbum/);
+  assert.match(detailSrc, /if \(safeModeEnabled && isCurrentAlbumSavedOffline\) return;/);
 });

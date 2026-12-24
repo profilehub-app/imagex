@@ -23,6 +23,7 @@ import {
 } from '../services/savedMediaLookup';
 export { getCanonicalMediaFingerprint };
 import { deferStorageWrite, cancelStorageWrite } from '../services/deferredStorage';
+import { listOfflinePhotoAlbums } from '../services/photoOfflineDb';
 import {
   getSafeModeEpoch,
   isNotificationVisibleInSafeMode,
@@ -2139,28 +2140,56 @@ export const useAppStore = create<AppState>((set, get) => {
       };
 
       if (viewId === 'album-detail' && albumId) {
-        const offlineLocked = !useContentSafetyStore.getState().hydrated;
+        const safetyState = useContentSafetyStore.getState();
+        const offlineLocked = !safetyState.hydrated;
         if (offlineLocked || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
           commitNavigation();
           return;
         }
-        return backendApi.fetchAlbumDetails(albumId).then(fresh => {
-          if (fresh && fresh.images && fresh.images.length > 0) {
-            set(state => ({
-              albums: state.albums.map(a => a.id === albumId ? fresh : a)
-            }));
+        const openFromOfflineIfAvailable = async (): Promise<boolean> => {
+          if (useContentSafetyStore.getState().connection === 'denied') return false;
+          try {
+            const offlineItems = await listOfflinePhotoAlbums();
+            const manifest = Array.isArray(offlineItems) ? offlineItems.find(item => item.id === albumId) : null;
+            if (!manifest) return false;
+            const resolvedTitle = manifest.title
+              ? (manifest.title.length > 24 ? manifest.title.slice(0, 24) + '...' : manifest.title)
+              : tabTitle;
+            commitNavigation(resolvedTitle);
+            return true;
+          } catch {
+            return false;
           }
-          const resolvedTitle = fresh?.title
-            ? (fresh.title.length > 24 ? fresh.title.slice(0, 24) + '...' : fresh.title)
-            : tabTitle;
-          commitNavigation(resolvedTitle);
-        }).catch((err: any) => {
-          if (err && (err.code === 'SAFE_MODE_BLOCKED' || err.status === 403)) {
-            get().applySafeModePrivacyFilter({ blockedAlbumIds: [albumId], preserveSafeView: true });
-            return;
+        };
+        return (async () => {
+          // When Safe Mode is enabled, check local IndexedDB offline copies first so
+          // opening an offline-saved NSFW album never hits GET /api/albums/{id} (403 SAFE_MODE_BLOCKED)
+          // or triggers global safe-mode-blocked eviction.
+          if (safetyState.enabled) {
+            const openedOffline = await openFromOfflineIfAvailable();
+            if (openedOffline) return;
           }
-          commitNavigation();
-        });
+          try {
+            const fresh = await backendApi.fetchAlbumDetails(albumId);
+            if (fresh && fresh.images && fresh.images.length > 0) {
+              set(state => ({
+                albums: state.albums.map(a => a.id === albumId ? fresh : a)
+              }));
+            }
+            const resolvedTitle = fresh?.title
+              ? (fresh.title.length > 24 ? fresh.title.slice(0, 24) + '...' : fresh.title)
+              : tabTitle;
+            commitNavigation(resolvedTitle);
+          } catch (err: any) {
+            if (err && (err.code === 'SAFE_MODE_BLOCKED' || err.status === 403)) {
+              const openedOffline = await openFromOfflineIfAvailable();
+              if (openedOffline) return;
+              get().applySafeModePrivacyFilter({ blockedAlbumIds: [albumId], preserveSafeView: true });
+              return;
+            }
+            commitNavigation();
+          }
+        })();
       }
 
       commitNavigation();

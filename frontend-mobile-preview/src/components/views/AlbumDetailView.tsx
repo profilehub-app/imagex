@@ -1624,13 +1624,15 @@ export const AlbumDetailView: React.FC = () => {
   const [offlineAlbumIds, setOfflineAlbumIds] = useState<Set<string>>(() => new Set());
 
   const safetyHydrated = useContentSafetyStore(s => s.hydrated);
+  const safeModeEnabled = useContentSafetyStore(s => s.enabled);
   const hideNsfwOffline = useContentSafetyStore(
-    s => s.connection === 'denied' || s.enabled,
+    s => s.connection === 'denied',
   );
   const canSyncRemote = safetyHydrated && !(isAndroidEmbeddedApp() && !isServerConfigured());
   const serverAlbum = activeAlbumId ? albums.find(a => a.id === activeAlbumId) : albums[0];
   const hasServerAlbumImages = Boolean(serverAlbum && serverAlbum.images && serverAlbum.images.length > 0);
   const album =
+    (safeModeEnabled && offlineFallbackAlbum ? offlineFallbackAlbum : null) ||
     (hasServerAlbumImages ? serverAlbum : null) ||
     offlineFallbackAlbum ||
     serverAlbum ||
@@ -1714,7 +1716,7 @@ export const AlbumDetailView: React.FC = () => {
       return;
     }
     const hasServerImages = Boolean(serverAlbum && serverAlbum.images && serverAlbum.images.length > 0);
-    if (hasServerImages && isBrowserOnline) {
+    if (hasServerImages && isBrowserOnline && !safeModeEnabled) {
       setOfflineFallbackAlbum(null);
       return;
     }
@@ -1739,10 +1741,11 @@ export const AlbumDetailView: React.FC = () => {
       active = false;
       if (revoke) revoke();
     };
-  }, [activeAlbumId, hideNsfwOffline, isBrowserOnline, serverAlbum?.id, serverAlbum?.images?.length]);
+  }, [activeAlbumId, hideNsfwOffline, isBrowserOnline, safeModeEnabled, serverAlbum?.id, serverAlbum?.images?.length]);
 
   useEffect(() => {
     if (!canSyncRemote) return;
+    if (safeModeEnabled && isCurrentAlbumSavedOffline) return;
     if (serverAlbum && serverAlbum.id && (!serverAlbum.images || serverAlbum.images.length === 0 || serverAlbum.images.length < (serverAlbum.imageCount || 0))) {
       backendApi.fetchAlbumDetails(serverAlbum.id).then(fresh => {
         if (fresh && fresh.images && fresh.images.length > 0) {
@@ -1752,6 +1755,7 @@ export const AlbumDetailView: React.FC = () => {
         }
       }).catch((err: any) => {
         if (err && (err.code === 'SAFE_MODE_BLOCKED' || err.status === 403)) {
+          if (isCurrentAlbumSavedOffline || offlineFallbackAlbum) return;
           useAppStore.getState().applySafeModePrivacyFilter({
             blockedAlbumIds: [serverAlbum.id],
             preserveSafeView: true,
@@ -1759,7 +1763,7 @@ export const AlbumDetailView: React.FC = () => {
         }
       });
     }
-  }, [canSyncRemote, serverAlbum?.id, serverAlbum?.images?.length, serverAlbum?.imageCount]);
+  }, [canSyncRemote, isCurrentAlbumSavedOffline, offlineFallbackAlbum, safeModeEnabled, serverAlbum?.id, serverAlbum?.images?.length, serverAlbum?.imageCount]);
 
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [editedTitle, setEditedTitle] = useState(album?.title || '');

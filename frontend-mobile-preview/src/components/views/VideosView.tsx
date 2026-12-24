@@ -49,6 +49,7 @@ import { formatFileSize } from '../../utils/formatters';
 import { translations } from '../../i18n/translations';
 import { UniversalVideoPlayer } from '../video-player/ui/UniversalVideoPlayer';
 import { IconBadge } from '../common/IconBadge';
+import { OfflineSafetySelector, type OfflineSafetyFilter } from '../common/OfflineSafetySelector';
 import { ModalPortal } from '../common/ModalPortal';
 import { VirtualCollection } from '../common/VirtualCollection';
 import { AndroidOfflineStateCard } from '../common/AndroidOfflineStateCard';
@@ -228,9 +229,12 @@ export const VideosView: React.FC = () => {
     };
   }, []);
 
+  const safetyHydrated = useContentSafetyStore((s) => s.hydrated);
+  const canSyncRemote = safetyHydrated && !(isAndroidEmbeddedApp() && !isServerConfigured());
   const hideNsfwOffline = useContentSafetyStore(
-    s => s.connection === 'denied' || s.enabled,
+    s => s.connection === 'denied',
   );
+  const safeModeEnabled = useContentSafetyStore(s => s.enabled);
   const isBrowserOnline = useBrowserOnline();
   const visibleOfflineVideos = useMemo(
     () => (hideNsfwOffline ? offlineVideos.filter(v => !v.contentSafety?.isNsfw) : offlineVideos),
@@ -241,8 +245,21 @@ export const VideosView: React.FC = () => {
     [visibleOfflineVideos],
   );
   const [videoOriginFilter, setVideoOriginFilter] = useState<'all' | 'pc' | 'web' | 'hf' | 'offline' | 'broken'>('all');
-  const isShowingOfflineVideos = videoOriginFilter === 'offline' || !isBrowserOnline || videos.length === 0;
+  const [videoSafetyFilter, setVideoSafetyFilter] = useState<OfflineSafetyFilter>(() =>
+    safeModeEnabled ? 'sfw' : 'all',
+  );
+  useEffect(() => {
+    setVideoSafetyFilter(safeModeEnabled ? 'sfw' : 'all');
+  }, [safeModeEnabled]);
+  const isShowingOfflineVideos =
+    videoOriginFilter === 'offline' || !isBrowserOnline || (!canSyncRemote && videos.length === 0);
+  const showSafetySelector = !safeModeEnabled || isShowingOfflineVideos;
   const displayVideos = isShowingOfflineVideos ? visibleOfflineVideos : videos;
+  const nsfwVideosCount = useMemo(
+    () => displayVideos.filter(v => Boolean(v.contentSafety?.isNsfw)).length,
+    [displayVideos],
+  );
+  const sfwVideosCount = displayVideos.length - nsfwVideosCount;
 
   const handleSaveVideoOffline = useCallback(async (video: VideoItem) => {
     setSavingOfflineProgress(prev => ({ ...prev, [video.id]: 0 }));
@@ -427,9 +444,6 @@ export const VideosView: React.FC = () => {
     };
   }, [activeMenuVideoId, closeVideoActionMenu]);
   const [activeFolderMenuName, setActiveFolderMenuName] = useState<string | null>(null);
-  const safetyHydrated = useContentSafetyStore((s) => s.hydrated);
-  const canSyncRemote = safetyHydrated && !(isAndroidEmbeddedApp() && !isServerConfigured());
-  const safeModeEnabled = useContentSafetyStore((s) => s.enabled);
   const setEntityOverride = useContentSafetyStore((s) => s.setEntityOverride);
   const tSafe = translations[settings.language]?.safeMode || translations['pt-BR'].safeMode;
   const [isUrlModalOpen, setIsUrlModalOpen] = useState<boolean>(false);
@@ -557,6 +571,11 @@ export const VideosView: React.FC = () => {
         const isWeb = isVideoWebOrigin(v);
         if (!isWeb) return false;
       }
+    }
+
+    if (showSafetySelector) {
+      if (videoSafetyFilter === 'sfw' && v.contentSafety?.isNsfw) return false;
+      if (videoSafetyFilter === 'nsfw' && !v.contentSafety?.isNsfw) return false;
     }
 
     if (videoSearchQuery.trim()) {
@@ -1391,8 +1410,9 @@ export const VideosView: React.FC = () => {
       </div>
 
       {/* Origin Filter Bar: Todos vs Do Meu PC vs Da Web vs Hugging Face */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-        <div className="flex flex-wrap items-center max-w-full p-1 rounded-xl bg-surface-elevated border border-border text-xs">
+      <div className="flex flex-col gap-2 px-1">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center max-w-full p-1 min-h-[40px] rounded-xl bg-surface-elevated border border-border text-xs">
           <button
             type="button"
             onClick={() => setVideoOriginFilter('all')}
@@ -1475,14 +1495,41 @@ export const VideosView: React.FC = () => {
           )}
         </div>
 
-        {videoOriginFilter !== 'all' && (
-          <button
-            type="button"
-            onClick={() => setVideoOriginFilter('all')}
-            className="text-xs text-brand-400 hover:text-brand-300 font-medium px-2 py-1"
-          >
-            {t.clearOriginFilter || (isEn ? "Clear Origin Filter" : "Limpar Filtro de Origem")}
-          </button>
+          {showSafetySelector && (
+            <OfflineSafetySelector
+              value={videoSafetyFilter}
+              onChange={setVideoSafetyFilter}
+              counts={{
+                all: displayVideos.length,
+                sfw: sfwVideosCount,
+                nsfw: nsfwVideosCount,
+              }}
+              size="md"
+              testId="videos-safety-filter"
+              label={t.safetyFilterLabel || (isEn ? "Filter videos by content safety rating" : "Filtrar vídeos por classificação de conteúdo")}
+              allLabel={t.safetyFilterAll || (isEn ? "All" : "Todos")}
+              sfwLabel={t.safetyFilterSfw || "SFW"}
+              nsfwLabel={t.safetyFilterNsfw || "NSFW"}
+            />
+          )}
+        </div>
+
+        {(videoOriginFilter !== 'all' || (showSafetySelector && videoSafetyFilter !== (safeModeEnabled ? 'sfw' : 'all'))) && (
+          <div className="flex items-center justify-end">
+            <button
+              type="button"
+              data-testid="videos-clear-filters-btn"
+              onClick={() => {
+                setVideoOriginFilter('all');
+                setVideoSafetyFilter(safeModeEnabled ? 'sfw' : 'all');
+              }}
+              className="text-xs text-brand-400 hover:text-brand-300 font-medium px-2 py-0.5 cursor-pointer"
+            >
+              {videoOriginFilter !== 'all' && videoSafetyFilter === (safeModeEnabled ? 'sfw' : 'all')
+                ? (t.clearOriginFilter || (isEn ? "Clear Origin Filter" : "Limpar Filtro de Origem"))
+                : (t.clearFilters || (isEn ? "Clear Filters" : "Limpar Filtros"))}
+            </button>
+          </div>
         )}
       </div>
 

@@ -20,6 +20,7 @@ import {
 } from '../../services/photoOfflineDb';
 import { formatFileSize } from '../../utils/formatters';
 import { AppDialog } from '../common/AppDialog';
+import { OfflineSafetySelector, type OfflineSafetyFilter } from '../common/OfflineSafetySelector';
 import { MusicCoverMosaic } from '../music/hub/parts/MusicCoverMosaic';
 import { launchFlyToBell } from '../../services/flyToBell';
 
@@ -341,21 +342,38 @@ function PhotoCover({ album }: { album: OfflinePhotoAlbum }) {
 }
 
 export function OfflinePhotoView({ initialId, onBack }: { initialId?: string | null; onBack?: () => void }) {
-  const t = translations[useAppStore(s => s.settings.language)].localLibrary;
+  const language = useAppStore(s => s.settings.language);
+  const isEn = language === 'en-US';
+  const t = translations[language].localLibrary;
   const locked = useContentSafetyStore(
     s => s.connection === 'denied',
   );
   const hideNsfw = useContentSafetyStore(
-    s => s.connection === 'denied' || s.enabled,
+    s => s.connection === 'denied',
   );
+  const safeModeEnabled = useContentSafetyStore(s => s.enabled);
   const [albums, setAlbums] = useState<OfflinePhotoAlbum[] | null>(null);
+  const [safetyFilter, setSafetyFilter] = useState<OfflineSafetyFilter>(() =>
+    safeModeEnabled ? 'sfw' : 'all',
+  );
+  useEffect(() => {
+    setSafetyFilter(safeModeEnabled ? 'sfw' : 'all');
+  }, [safeModeEnabled]);
   const [error, setError] = useState(false);
   const [revision, setRevision] = useState(0);
   const [albumId, setAlbumId] = useState(initialId);
   const [photo, setPhoto] = useState<{ title: string; url: string } | null>(null);
   const [imageError, setImageError] = useState(false);
   const [removing, setRemoving] = useState(false);
-  const visibleAlbums = albums?.filter(item => !(hideNsfw && item.isNsfw)) ?? null;
+  const allowedAlbums = albums?.filter(item => !(hideNsfw && item.isNsfw)) ?? null;
+  const sfwCount = allowedAlbums?.filter(item => !item.isNsfw).length ?? 0;
+  const nsfwCount = allowedAlbums?.filter(item => item.isNsfw).length ?? 0;
+  const visibleAlbums =
+    allowedAlbums?.filter(item => {
+      if (safetyFilter === 'sfw') return !item.isNsfw;
+      if (safetyFilter === 'nsfw') return Boolean(item.isNsfw);
+      return true;
+    }) ?? null;
   const album = visibleAlbums?.find(item => item.id === albumId);
 
   useEffect(() => {
@@ -421,7 +439,25 @@ export function OfflinePhotoView({ initialId, onBack }: { initialId?: string | n
         <button type="button" className={action} onClick={() => setRemoving(false)}>{t.close}</button>
         <button type="button" className={`${action} ml-2 text-rose-300`} onClick={() => void remove()}>{t.remove}</button>
       </AppDialog>}
-    </> : visibleAlbums && visibleAlbums.length === 0 ? <p>{t.emptyPhotos}</p> : <ul className="space-y-2">
+    </> : visibleAlbums && visibleAlbums.length === 0 && (!allowedAlbums || allowedAlbums.length === 0) ? <p>{t.emptyPhotos}</p> : <>
+      {allowedAlbums && allowedAlbums.length > 0 && (
+        <OfflineSafetySelector
+          value={safetyFilter}
+          onChange={setSafetyFilter}
+          counts={{
+            all: allowedAlbums.length,
+            sfw: sfwCount,
+            nsfw: nsfwCount,
+          }}
+          size="md"
+          testId="offline-photo-safety-filter"
+          label={t.safetyFilterLabel || (isEn ? 'Filter offline albums by content safety rating' : 'Filtrar álbuns offline por classificação de conteúdo')}
+          allLabel={t.safetyFilterAll || (isEn ? 'All' : 'Todos')}
+          sfwLabel={t.safetyFilterSfw || 'SFW'}
+          nsfwLabel={t.safetyFilterNsfw || 'NSFW'}
+        />
+      )}
+      {visibleAlbums && visibleAlbums.length === 0 ? <p>{t.emptyPhotos}</p> : <ul className="space-y-2">
       {(visibleAlbums || []).map(item => <li key={item.id}>
         <button type="button" onClick={() => setAlbumId(item.id)} className="w-full min-w-0 flex items-center gap-3 rounded-xl bg-surface-elevated hover:bg-surface-hover border border-border p-2 text-left">
           <PhotoCover album={item} />
@@ -432,6 +468,7 @@ export function OfflinePhotoView({ initialId, onBack }: { initialId?: string | n
         </button>
       </li>)}
     </ul>}
+    </>}
     {!locked && photo && <AppDialog titleId="offline-photo-title" onClose={() => { setPhoto(null); setImageError(false); }}
       className="m-0 h-[100dvh] w-[100dvw] max-h-none max-w-none bg-black text-white backdrop:bg-black">
       <div className="h-full flex flex-col pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]">

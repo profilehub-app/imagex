@@ -40,6 +40,7 @@ import { matchesPaletteFuzzy } from '../../services/colorExtractor';
 import { formatFileSize } from '../../utils/formatters';
 import { getAlbumMediaSummary, hasAlbumVideoTransport, matchesAlbumMediaFilter } from '../../utils/mediaClassification';
 import { ColorFilterPopover } from '../common/ColorFilterPopover';
+import { OfflineSafetySelector, type OfflineSafetyFilter } from '../common/OfflineSafetySelector';
 import { ModalPortal } from '../common/ModalPortal';
 import { StableVirtualTable, VirtualCollection } from '../common/VirtualCollection';
 import { PullToRefreshPill, usePullToRefresh } from '../common/usePullToRefresh';
@@ -211,7 +212,7 @@ export const GalleryView: React.FC = () => {
   }, []);
 
   const hideNsfwOffline = useContentSafetyStore(
-    s => s.connection === 'denied' || s.enabled,
+    s => s.connection === 'denied',
   );
   const isBrowserOnline = useBrowserOnline();
   const visibleOfflineAlbums = useMemo(
@@ -222,7 +223,8 @@ export const GalleryView: React.FC = () => {
     () => new Map(visibleOfflineAlbums.map(a => [a.id, a.coverImage])),
     [visibleOfflineAlbums],
   );
-  const isShowingOfflineList = offlineOnly || !isBrowserOnline || albums.length === 0;
+  const isShowingOfflineList =
+    offlineOnly || !isBrowserOnline || (!canSyncRemote && albums.length === 0);
   const displayAlbums = isShowingOfflineList ? visibleOfflineAlbums : albums;
 
   // Scroll to highlighted item if coming from redirect badge
@@ -241,6 +243,12 @@ export const GalleryView: React.FC = () => {
   const [localDomainFilter, setLocalDomainFilter] = useState<string>('');
   const [mediaTypeFilter, setMediaTypeFilter] = useState<'all' | 'photo' | 'video' | 'gif'>('all');
   const [originFilter, setOriginFilter] = useState<'all' | 'local' | 'remote'>('all');
+  const defaultSafetyFilter: OfflineSafetyFilter = safeModeEnabled ? 'sfw' : 'all';
+  const [safetyFilter, setSafetyFilter] = useState<OfflineSafetyFilter>(defaultSafetyFilter);
+  useEffect(() => {
+    setSafetyFilter(safeModeEnabled ? 'sfw' : 'all');
+  }, [safeModeEnabled]);
+  const showSafetySelector = !safeModeEnabled || isShowingOfflineList;
   const [favoritesOnly, setFavoritesOnly] = useState<boolean>(false);
   const [mobileMoreFiltersOpen, setMobileMoreFiltersOpen] = useState<boolean>(false);
 
@@ -286,6 +294,8 @@ export const GalleryView: React.FC = () => {
     let gif = 0;
     let local = 0;
     let remote = 0;
+    let sfw = 0;
+    let nsfw = 0;
     let favorites = 0;
     let totalImages = 0;
     for (const a of displayAlbums) {
@@ -296,8 +306,10 @@ export const GalleryView: React.FC = () => {
       if (matchesAlbumMediaFilter(a, 'gif')) gif++;
       if (isLocalAlbum(a)) local++;
       else remote++;
+      if (a.contentSafety?.isNsfw) nsfw++;
+      else sfw++;
     }
-    return { photo, video, gif, local, remote, favorites, totalImages };
+    return { photo, video, gif, local, remote, sfw, nsfw, favorites, totalImages };
   }, [displayAlbums]);
 
   // Ultra-fast memoized filter & sort
@@ -320,6 +332,11 @@ export const GalleryView: React.FC = () => {
       const local = isLocalAlbum(album);
       if (originFilter === 'local' && !local) return false;
       if (originFilter === 'remote' && local) return false;
+
+      if (showSafetySelector) {
+        if (safetyFilter === 'sfw' && album.contentSafety?.isNsfw) return false;
+        if (safetyFilter === 'nsfw' && !album.contentSafety?.isNsfw) return false;
+      }
 
       if (galleryColorFilter) {
         const pal = album.coverColorPalette || [];
@@ -383,6 +400,8 @@ export const GalleryView: React.FC = () => {
     localDomainFilter,
     mediaTypeFilter,
     originFilter,
+    showSafetySelector,
+    safetyFilter,
     galleryColorFilter,
     activeAlbumFolder,
     gallerySortBy,
@@ -415,6 +434,7 @@ export const GalleryView: React.FC = () => {
   const resetAllFilters = () => {
     setMediaTypeFilter('all');
     setOriginFilter('all');
+    setSafetyFilter(safeModeEnabled ? 'sfw' : 'all');
     setLocalDomainFilter('');
     setGalleryTagFilter(null);
     setGalleryColorFilter(null);
@@ -424,7 +444,11 @@ export const GalleryView: React.FC = () => {
   };
 
   const hasActiveSecondaryFilters = Boolean(
-    localDomainFilter || galleryTagFilter || galleryColorFilter || originFilter !== 'all'
+    localDomainFilter ||
+      galleryTagFilter ||
+      galleryColorFilter ||
+      originFilter !== 'all' ||
+      (showSafetySelector && safetyFilter !== (safeModeEnabled ? 'sfw' : 'all'))
   );
 
   const handleQuickPreview = (e: React.MouseEvent, album: Album) => {
@@ -973,14 +997,14 @@ export const GalleryView: React.FC = () => {
           <div className="pt-2 border-t border-stitch-outline-variant/60 flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2 flex-wrap">
               {/* Media Type Pills */}
-              <div data-stitch-well="true" className="inline-flex items-center gap-1 p-1 rounded-[12px] bg-stitch-surface-lowest border border-stitch-outline-variant">
+              <div data-stitch-well="true" className="inline-flex items-center gap-1 p-1 h-[30px] rounded-[12px] bg-stitch-surface-lowest border border-stitch-outline-variant">
                 <button
                   type="button"
                   onClick={() => setMediaTypeFilter('all')}
-                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[8px] font-label text-stitch-label-sm shrink-0 transition-colors cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-1 h-5 px-2.5 rounded-[8px] border font-label text-stitch-label-sm leading-tight shrink-0 transition-colors cursor-pointer ${
                     mediaTypeFilter === 'all'
-                      ? 'bg-stitch-primary text-stitch-on-primary'
-                      : 'text-stitch-on-surface-variant hover:text-stitch-on-surface'
+                      ? 'bg-stitch-primary text-stitch-on-primary border-stitch-primary'
+                      : 'border-transparent text-stitch-on-surface-variant hover:text-stitch-on-surface'
                   }`}
                 >
                   <Layers size={13} />
@@ -989,10 +1013,10 @@ export const GalleryView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setMediaTypeFilter('photo')}
-                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[8px] font-label text-stitch-label-sm shrink-0 transition-colors cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-1 h-5 px-2.5 rounded-[8px] border font-label text-stitch-label-sm leading-tight shrink-0 transition-colors cursor-pointer ${
                     mediaTypeFilter === 'photo'
-                      ? 'bg-stitch-primary text-stitch-on-primary'
-                      : 'text-stitch-on-surface-variant hover:text-stitch-on-surface'
+                      ? 'bg-stitch-primary text-stitch-on-primary border-stitch-primary'
+                      : 'border-transparent text-stitch-on-surface-variant hover:text-stitch-on-surface'
                   }`}
                 >
                   <ImageIcon size={13} className={mediaTypeFilter === 'photo' ? 'text-white' : 'text-stitch-success'} />
@@ -1001,10 +1025,10 @@ export const GalleryView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setMediaTypeFilter('video')}
-                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[8px] font-label text-stitch-label-sm shrink-0 transition-colors cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-1 h-5 px-2.5 rounded-[8px] border font-label text-stitch-label-sm leading-tight shrink-0 transition-colors cursor-pointer ${
                     mediaTypeFilter === 'video'
-                      ? 'bg-stitch-primary text-stitch-on-primary'
-                      : 'text-stitch-on-surface-variant hover:text-stitch-on-surface'
+                      ? 'bg-stitch-primary text-stitch-on-primary border-stitch-primary'
+                      : 'border-transparent text-stitch-on-surface-variant hover:text-stitch-on-surface'
                   }`}
                 >
                   <VideoIcon size={13} className={mediaTypeFilter === 'video' ? 'text-white' : 'text-stitch-on-primary-container'} />
@@ -1013,10 +1037,10 @@ export const GalleryView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setMediaTypeFilter('gif')}
-                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[8px] font-label text-stitch-label-sm shrink-0 transition-colors cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-1 h-5 px-2.5 rounded-[8px] border font-label text-stitch-label-sm leading-tight shrink-0 transition-colors cursor-pointer ${
                     mediaTypeFilter === 'gif'
-                      ? 'bg-stitch-primary text-stitch-on-primary'
-                      : 'text-stitch-on-surface-variant hover:text-stitch-on-surface'
+                      ? 'bg-stitch-primary text-stitch-on-primary border-stitch-primary'
+                      : 'border-transparent text-stitch-on-surface-variant hover:text-stitch-on-surface'
                   }`}
                 >
                   <Clapperboard size={13} className={mediaTypeFilter === 'gif' ? 'text-white' : 'text-stitch-tertiary'} />
@@ -1025,14 +1049,14 @@ export const GalleryView: React.FC = () => {
               </div>
 
               {/* Origin Pills */}
-              <div data-stitch-well="true" className="inline-flex items-center gap-1 p-1 rounded-[12px] bg-stitch-surface-lowest border border-stitch-outline-variant">
+              <div data-stitch-well="true" className="inline-flex items-center gap-1 p-1 h-[30px] rounded-[12px] bg-stitch-surface-lowest border border-stitch-outline-variant">
                 <button
                   type="button"
                   onClick={() => setOriginFilter('all')}
-                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[8px] font-label text-stitch-label-sm shrink-0 transition-colors cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-1 h-5 px-2.5 rounded-[8px] border font-label text-stitch-label-sm leading-tight shrink-0 transition-colors cursor-pointer ${
                     originFilter === 'all'
-                      ? 'bg-stitch-primary text-stitch-on-primary'
-                      : 'text-stitch-on-surface-variant hover:text-stitch-on-surface'
+                      ? 'bg-stitch-primary text-stitch-on-primary border-stitch-primary'
+                      : 'border-transparent text-stitch-on-surface-variant hover:text-stitch-on-surface'
                   }`}
                 >
                   <Compass size={13} />
@@ -1041,10 +1065,10 @@ export const GalleryView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setOriginFilter('local')}
-                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[8px] font-label text-stitch-label-sm shrink-0 transition-colors cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-1 h-5 px-2.5 rounded-[8px] border font-label text-stitch-label-sm leading-tight shrink-0 transition-colors cursor-pointer ${
                     originFilter === 'local'
-                      ? 'bg-stitch-primary text-stitch-on-primary'
-                      : 'text-stitch-on-surface-variant hover:text-stitch-on-surface'
+                      ? 'bg-stitch-primary text-stitch-on-primary border-stitch-primary'
+                      : 'border-transparent text-stitch-on-surface-variant hover:text-stitch-on-surface'
                   }`}
                 >
                   <HardDrive size={13} className={originFilter === 'local' ? 'text-white' : 'text-stitch-tertiary'} />
@@ -1053,16 +1077,36 @@ export const GalleryView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setOriginFilter('remote')}
-                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[8px] font-label text-stitch-label-sm shrink-0 transition-colors cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-1 h-5 px-2.5 rounded-[8px] border font-label text-stitch-label-sm leading-tight shrink-0 transition-colors cursor-pointer ${
                     originFilter === 'remote'
-                      ? 'bg-stitch-primary text-stitch-on-primary'
-                      : 'text-stitch-on-surface-variant hover:text-stitch-on-surface'
+                      ? 'bg-stitch-primary text-stitch-on-primary border-stitch-primary'
+                      : 'border-transparent text-stitch-on-surface-variant hover:text-stitch-on-surface'
                   }`}
                 >
                   <Cloud size={13} className={originFilter === 'remote' ? 'text-white' : 'text-stitch-on-primary-container'} />
                   <span>{t.originRemote || (isEn ? 'Cloud' : 'Nuvem')} ({mediaCounts.remote})</span>
                 </button>
               </div>
+
+              {/* Glass Content Safety Selector (offline-only when Safe Mode is ON; always available when OFF) */}
+              {showSafetySelector && (
+                <OfflineSafetySelector
+                  value={safetyFilter}
+                  onChange={setSafetyFilter}
+                  counts={{
+                    all: displayAlbums.length,
+                    sfw: mediaCounts.sfw,
+                    nsfw: mediaCounts.nsfw,
+                  }}
+                  frosted={frosted}
+                  size="sm"
+                  testId="gallery-safety-filter"
+                  label={t.safetyFilterLabel || (isEn ? 'Filter by content safety rating' : 'Filtrar por classificação de conteúdo')}
+                  allLabel={t.safetyFilterAll || (isEn ? 'All' : 'Todos')}
+                  sfwLabel={t.safetyFilterSfw || 'SFW'}
+                  nsfwLabel={t.safetyFilterNsfw || 'NSFW'}
+                />
+              )}
             </div>
 
             {/* AI Visual Tags */}
@@ -1160,6 +1204,27 @@ export const GalleryView: React.FC = () => {
               </button>
             ))}
           </div>
+
+          {/* Row 2b: Glass Content Safety Selector (Mobile — offline-only when Safe Mode is ON; always available when OFF) */}
+          {showSafetySelector && (
+            <OfflineSafetySelector
+              value={safetyFilter}
+              onChange={setSafetyFilter}
+              counts={{
+                all: displayAlbums.length,
+                sfw: mediaCounts.sfw,
+                nsfw: mediaCounts.nsfw,
+              }}
+              frosted={frosted}
+              size="sm"
+              className="w-full h-9"
+              testId="gallery-safety-filter-mobile"
+              label={t.safetyFilterLabel || (isEn ? 'Filter by content safety rating' : 'Filtrar por classificação de conteúdo')}
+              allLabel={t.safetyFilterAll || (isEn ? 'All' : 'Todos')}
+              sfwLabel={t.safetyFilterSfw || 'SFW'}
+              nsfwLabel={t.safetyFilterNsfw || 'NSFW'}
+            />
+          )}
 
           {/* Collapsible Secondary Filters Drawer */}
           {mobileMoreFiltersOpen && (
