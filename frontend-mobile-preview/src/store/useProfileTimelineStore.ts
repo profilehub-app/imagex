@@ -50,7 +50,7 @@ import type {
   IntegrateUrlResult,
 } from '../components/profile-hub/timeline/timelineOptIn';
 import { loadTimelineCreatorProfile } from '../services/timelineCreatorProfile';
-import { clearDynamicSources, registerDynamicOrigin } from '../components/profile-hub/timeline/timelineSourceCapabilities';
+import { clearDynamicSources, getSourceCapabilities, registerDynamicOrigin } from '../components/profile-hub/timeline/timelineSourceCapabilities';
 import {
   getTimelineSafetyGeneration,
   isTimelineSafetyGenerationCurrent,
@@ -1418,7 +1418,13 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
 
   toggleFavorite: (postId, postSnapshot, creatorSnapshot) => {
     const state = get();
-    const nextValue = !state.favoritedPostIds[postId];
+    const matchedPost = postSnapshot || state.posts.find((p) => p.id === postId);
+    const libKey = matchedPost ? canonicalLibraryMediaKey(matchedPost) : null;
+    const isInLibrary = useProfileHubLibraryStore
+      .getState()
+      .favorites.some((it) => it.id === postId || (libKey && it.key === libKey));
+    const currentlyFavorited = Boolean(state.favoritedPostIds[postId] || isInLibrary);
+    const nextValue = !currentlyFavorited;
     const nextFav = { ...state.favoritedPostIds, [postId]: nextValue };
     if (!nextValue) delete nextFav[postId];
     persistInteractions({
@@ -1430,7 +1436,6 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     });
     set({ favoritedPostIds: nextFav });
 
-    const matchedPost = postSnapshot || state.posts.find((p) => p.id === postId);
     const matchedCreator =
       creatorSnapshot ||
       (matchedPost
@@ -2503,27 +2508,44 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
     try {
       const isEn = useAppStore.getState().settings?.language === 'en-US';
       const basePosts = existingPostsOverride ?? get().posts.filter((p) => doesPostMatchCreator(p, creator));
+      const isVideoPortal = getSourceCapabilities(creator.site).archetype === 'video_portal';
       const snap = await loadTimelineCreatorProfile({
-        url: creator.profileNextPageUrl || creator.profileUrl,
+        url: isVideoPortal ? creator.profileUrl : (creator.profileNextPageUrl || creator.profileUrl),
         existingCreator: creator,
         expectedName: creator.name,
         seedAvatar: creator.avatar,
         existingPosts: basePosts,
         signal: controller.signal,
         unnamedLabel: isEn ? 'Creator' : 'Criador',
-        page: creator.profileNextPageUrl ? 1 : nextPage,
+        page: isVideoPortal ? nextPage : (creator.profileNextPageUrl ? 1 : nextPage),
         sort: creator.activeSort,
       });
       const mergedCreatorPosts = mergeRefreshedTimelinePosts(basePosts, snap.posts);
+      const stalledPagination =
+        mergedCreatorPosts.length === basePosts.length &&
+        snap.creator.profilePage === creator.profilePage;
+      const updatedCreator = stalledPagination
+        ? { ...snap.creator, profileHasMore: false }
+        : snap.creator;
       set((s) => ({
         isLoadingMoreProfile: false,
         creatorProfiles: {
           ...s.creatorProfiles,
-          [creator.id]: snap.creator,
+          [creator.id]: updatedCreator,
         },
         posts: mergeRefreshedTimelinePosts(s.posts, mergedCreatorPosts),
       }));
-      return { creator: snap.creator, posts: mergedCreatorPosts };
+      if (timelineHasBootstrapped) {
+        const current = get();
+        void writeTimelineCatalog(
+          catalogSnapshot(
+            { ...current, creators: Object.values(current.creatorProfiles) },
+            timelineIdentityHints,
+            current.creatorRefreshedAt
+          )
+        );
+      }
+      return { creator: updatedCreator, posts: mergedCreatorPosts };
     } catch {
       set({ isLoadingMoreProfile: false });
       return null;
@@ -2563,6 +2585,16 @@ export const useProfileTimelineStore = create<ProfileTimelineState>((set, get) =
         },
         posts: mergeRefreshedTimelinePosts(s.posts, snap.posts),
       }));
+      if (timelineHasBootstrapped) {
+        const current = get();
+        void writeTimelineCatalog(
+          catalogSnapshot(
+            { ...current, creators: Object.values(current.creatorProfiles) },
+            timelineIdentityHints,
+            current.creatorRefreshedAt
+          )
+        );
+      }
       return { creator: updatedCreator, posts: snap.posts };
     } catch {
       set({ isLoadingMoreProfile: false });

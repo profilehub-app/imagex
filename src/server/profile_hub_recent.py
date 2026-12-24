@@ -730,9 +730,15 @@ async def _read_recent_video_portal(
     on_profile=None,
 ) -> dict:
     """Fetch bounded recent videos, shorts, albums, playlists, and rich structured portal metadata."""
+    page_num = max(1, int(page))
+    if page_num == 1:
+        _path_page_m = re.search(r"/(?:videos/)?(\d+)/?$", urlsplit(safe).path or "", re.I)
+        if _path_page_m:
+            _parsed_p = int(_path_page_m.group(1))
+            if _parsed_p > 1:
+                page_num = _parsed_p
     entity_base = normalize_portal_entity_base_url(safe, conn) or safe
     headers = {**DEFAULT_TRANSPORT_HEADERS, **conn.default_headers(entity_base)}
-    page_num = max(1, int(page))
     sort_mode = (sort or "best").strip().lower()
     if sort_mode not in ("best", "new", "latest", "rating", "views", "length"):
         sort_mode = "best"
@@ -746,6 +752,24 @@ async def _read_recent_video_portal(
     next_page: int | None = None
     next_page_url: str | None = None
     total_videos_reported: int | None = None
+    root_initials: dict = {}
+    root_counters: dict = {}
+
+    def _enrich_state_videos(items: list[dict], c_name: str, c_url: str, c_avatar: str) -> list[dict]:
+        enriched: list[dict] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            orig_u = item.get("originalUrl") or ""
+            if not orig_u:
+                continue
+            entry = dict(item)
+            entry.setdefault("streamUrl", "")
+            entry.setdefault("creatorName", c_name)
+            entry.setdefault("creatorUrl", c_url)
+            entry.setdefault("creatorAvatar", c_avatar)
+            enriched.append(entry)
+        return enriched
 
     async with httpx.AsyncClient(
         timeout=REQUEST_TIMEOUT,
@@ -758,19 +782,72 @@ async def _read_recent_video_portal(
         final_url = str(root_resp.url)
         root_html = root_resp.text or ""
         root_meta = parse_portal_profile_root(root_html, final_url, conn)
+        root_initials = _extract_window_initials(root_html) or {}
+        if isinstance(root_initials.get("counters"), dict):
+            root_counters = root_initials["counters"]
 
+        final_parsed = urlsplit(final_url)
+        final_clean_path = re.sub(
+            r"/(?:videos|shorts|photos|galleries|playlists|about|newest|best)(?:/\d+)?/?$",
+            "",
+            final_parsed.path.rstrip("/"),
+            flags=re.I,
+        )
+        final_clean_path = re.sub(r"/\d+/?$", "", final_clean_path).rstrip("/") or "/"
+        final_base = urlunsplit((final_parsed.scheme, final_parsed.netloc, final_clean_path, "", ""))
+
+        disp_user = root_initials.get("displayUserModel") if isinstance(root_initials.get("displayUserModel"), dict) else {}
+        ps_section = root_initials.get("pornstarSectionComponent") if isinstance(root_initials.get("pornstarSectionComponent"), dict) else {}
+        pornstar_obj = ps_section.get("pornstar") if isinstance(ps_section.get("pornstar"), dict) else {}
         entity_kind = root_meta.get("entityKind") or detect_portal_entity_kind(entity_base, conn)
         ajax_base = root_meta.get("ajaxBaseUrl") or entity_base
-        name = root_meta.get("name") or expected_name or conn.display_name
-        avatar_url = root_meta.get("avatarUrl") or ""
-        banner_url = root_meta.get("bannerUrl") or ""
+        name = root_meta.get("name") or disp_user.get("name") or pornstar_obj.get("name") or expected_name or conn.display_name
+
+        def _valid_avatar(raw_url: Any) -> str:
+            u = str(raw_url or "").strip()
+            if not u or "/images/gift/" in u.lower():
+                return ""
+            return u
+
+        avatar_url = (
+            _valid_avatar(disp_user.get("thumbURL"))
+            or _valid_avatar(pornstar_obj.get("logoThumbUrl"))
+            or _valid_avatar(pornstar_obj.get("imageThumbUrl"))
+            or _valid_avatar(root_meta.get("avatarUrl"))
+        )
+        banner_url = _valid_avatar(root_meta.get("bannerUrl"))
+        if not banner_url:
+            _ps_img = _valid_avatar(pornstar_obj.get("imageThumbUrl"))
+            if _ps_img and _ps_img != avatar_url:
+                banner_url = _ps_img
         bio = root_meta.get("bio") or ""
         portal_info = dict(root_meta.get("portalInfo") or {})
         featured_performers = list(root_meta.get("featuredPerformers") or [])
         affiliated_channels = list(root_meta.get("affiliatedChannels") or [])
         interests = list(root_meta.get("interests") or [])
+        if not interests:
+            raw_interests_wrap = root_initials.get("interests") if isinstance(root_initials.get("interests"), dict) else {}
+            raw_interests_list = raw_interests_wrap.get("interestsList") if isinstance(raw_interests_wrap.get("interestsList"), list) else []
+            for item_i in raw_interests_list:
+                if isinstance(item_i, dict) and item_i.get("name"):
+                    interests.append({
+                        "name": str(item_i["name"]).strip(),
+                        "url": str(item_i.get("url") or "").strip(),
+                        "kind": "tag",
+                    })
+        if not portal_info.get("website"):
+            ws_comp = root_initials.get("websiteLinkComponent") if isinstance(root_initials.get("websiteLinkComponent"), dict) else {}
+            ws_text = str(ws_comp.get("text") or "").strip()
+            if ws_text.startswith(("http://", "https://")):
+                portal_info["website"] = ws_text
         related_entities = list(root_meta.get("relatedEntities") or [])
         prof_cfg = conn.profile or {}
+
+        if isinstance(root_counters.get("videos"), int) and root_counters["videos"] >= 0:
+            total_videos_reported = max(total_videos_reported or 0, int(root_counters["videos"]))
+        if isinstance(root_counters.get("moments"), int) and root_counters["moments"] > 0:
+            portal_info.setdefault("totalShorts", int(root_counters["moments"]))
+            portal_info.setdefault("hasShorts", True)
 
         json_loaded = False
         if entity_kind in ("creator", "channel") and prof_cfg.get("videosJsonPathTemplate"):
@@ -800,20 +877,129 @@ async def _read_recent_video_portal(
                 json_loaded = False
 
         if not json_loaded:
+            uses_videos_subpath = False
+            listing_base = final_base
+            root_pag = root_initials.get("paginationComponent") if isinstance(root_initials.get("paginationComponent"), dict) else {}
+            root_tpl = root_pag.get("pageLinkTemplate") if isinstance(root_pag.get("pageLinkTemplate"), str) else ""
+            newest_sec = root_initials.get("newestVideoSectionComponent") if isinstance(root_initials.get("newestVideoSectionComponent"), dict) else {}
+            newest_more_url = newest_sec.get("moreUrl") if isinstance(newest_sec.get("moreUrl"), str) and newest_sec.get("moreUrl").startswith(("http://", "https://")) else ""
+            is_users_profile = bool(re.search(r"/users/[^/]+/?$", final_clean_path, re.I))
+
             if page_num == 1:
                 page_html = root_html
                 page_final_url = final_url
+                videos = parse_portal_video_cards(page_html, page_final_url, conn)
+                if sort_mode == "new" and newest_more_url:
+                    try:
+                        n_resp = await client.get(newest_more_url)
+                        if n_resp.status_code == 200 and n_resp.text:
+                            page_html = n_resp.text
+                            page_final_url = str(n_resp.url)
+                            listing_base = newest_more_url.rstrip("/")
+                            videos = parse_portal_video_cards(page_html, page_final_url, conn)
+                    except Exception:
+                        pass
+                elif root_initials and (not videos or is_users_profile) and not final_parsed.path.rstrip("/").lower().endswith("/videos"):
+                    v_tab_url = f"{final_base.rstrip('/')}/videos"
+                    try:
+                        v_tab_resp = await client.get(v_tab_url)
+                        if v_tab_resp.status_code == 200 and v_tab_resp.text:
+                            page_html = v_tab_resp.text
+                            page_final_url = str(v_tab_resp.url)
+                            uses_videos_subpath = True
+                            listing_base = page_final_url.rstrip("/")
+                            videos = parse_portal_video_cards(page_html, page_final_url, conn)
+                    except Exception:
+                        pass
             else:
-                g_url = build_portal_entity_page_url(entity_base, conn, sort=sort_mode, page=page_num, section="html_grid")
-                g_resp = await client.get(g_url)
-                g_resp.raise_for_status()
+                candidate_urls: list[str] = []
+                if sort_mode == "new" and newest_more_url:
+                    candidate_urls.append(f"{newest_more_url.rstrip('/')}/{page_num}")
+                if is_users_profile:
+                    candidate_urls.append(f"{final_base.rstrip('/')}/videos/{page_num}")
+                if "{#}" in root_tpl:
+                    candidate_urls.append(root_tpl.replace("{#}", str(page_num)))
+                candidate_urls.append(
+                    build_portal_entity_page_url(final_base, conn, sort=sort_mode, page=page_num, section="html_grid")
+                )
+                if not is_users_profile:
+                    candidate_urls.append(f"{final_base.rstrip('/')}/videos/{page_num}")
+                seen_cands: set[str] = set()
+                g_resp = None
+                chosen_url = ""
+                for cand in candidate_urls:
+                    if not cand or cand in seen_cands:
+                        continue
+                    seen_cands.add(cand)
+                    try:
+                        resp_try = await client.get(cand)
+                        if resp_try.status_code == 200 and resp_try.text:
+                            g_resp = resp_try
+                            chosen_url = cand
+                            break
+                    except Exception:
+                        continue
+                if g_resp is None:
+                    g_url = build_portal_entity_page_url(final_base, conn, sort=sort_mode, page=page_num, section="html_grid")
+                    g_resp = await client.get(g_url)
+                    g_resp.raise_for_status()
+                    chosen_url = g_url
                 page_html = g_resp.text or ""
                 page_final_url = str(g_resp.url)
-            videos = parse_portal_video_cards(page_html, page_final_url, conn)
-            max_page = extract_portal_max_page(page_html, conn)
-            has_more = page_num < max_page
+                if "/videos/" in chosen_url.lower() or "/videos/" in urlsplit(page_final_url).path.lower():
+                    uses_videos_subpath = True
+                    listing_base = re.sub(r"/\d+/?$", "", page_final_url.rstrip("/"))
+                videos = parse_portal_video_cards(page_html, page_final_url, conn)
 
-        if has_more:
+            page_initials = _extract_window_initials(page_html) or {}
+            if page_initials:
+                state_canon, _ = extract_portal_state_videos_lexbor(page_final_url, page_html)
+                if state_canon:
+                    state_enriched = _enrich_state_videos(state_canon, name, entity_base, avatar_url)
+                    if not videos or len(state_enriched) >= len(videos):
+                        seen_orig = {v.get("originalUrl") for v in state_enriched if v.get("originalUrl")}
+                        for card_v in videos:
+                            cu = card_v.get("originalUrl")
+                            if cu and cu not in seen_orig:
+                                seen_orig.add(cu)
+                                state_enriched.append(card_v)
+                        videos = state_enriched
+                    else:
+                        seen_orig = {v.get("originalUrl") for v in videos if v.get("originalUrl")}
+                        for sv in state_enriched:
+                            su = sv.get("originalUrl")
+                            if su and su not in seen_orig:
+                                seen_orig.add(su)
+                                videos.append(sv)
+
+            max_page = extract_portal_max_page(page_html, conn)
+            has_next_hint = False
+            if page_initials:
+                max_page = max(max_page, extract_portal_state_max_video_page(page_html, total_videos=total_videos_reported))
+                pag = page_initials.get("paginationComponent")
+                if isinstance(pag, dict):
+                    for pk in ("lastPageNumber", "maxPage", "pagesCount"):
+                        pval = pag.get(pk)
+                        if isinstance(pval, int) and pval >= 1:
+                            max_page = max(max_page, pval)
+                    if pag.get("next"):
+                        has_next_hint = True
+                    tpl_page = pag.get("pageLinkTemplate")
+                    if isinstance(tpl_page, str) and "{#}" in tpl_page:
+                        root_tpl = tpl_page
+            has_more = bool(videos) and ((page_num < max_page) or has_next_hint)
+
+            if has_more:
+                next_page = page_num + 1
+                if uses_videos_subpath:
+                    next_page_url = f"{listing_base.rstrip('/')}/{next_page}"
+                elif sort_mode == "new" and newest_more_url:
+                    next_page_url = f"{newest_more_url.rstrip('/')}/{next_page}"
+                elif "{#}" in root_tpl:
+                    next_page_url = root_tpl.replace("{#}", str(next_page))
+                else:
+                    next_page_url = build_portal_entity_page_url(final_base, conn, sort=sort_mode, page=next_page, section="html_grid")
+        elif has_more:
             next_page = page_num + 1
             next_page_url = build_portal_entity_page_url(entity_base, conn, sort=sort_mode, page=next_page, section="html_grid")
 
@@ -861,12 +1047,30 @@ async def _read_recent_video_portal(
     if shorts or portal_info.get("totalShorts"):
         stats["shorts"] = max(int(portal_info.get("totalShorts") or 0), len(shorts))
         stats["gifs"] = stats["shorts"]
-    if root_meta.get("subscribersCount") is not None:
-        stats["subscribers"] = root_meta["subscribersCount"]
-    if root_meta.get("totalViewsCount") is not None:
-        stats["views"] = root_meta["totalViewsCount"]
+    _sub_count = root_meta.get("subscribersCount")
+    _ps_sub_model = pornstar_obj.get("subscriptionModel") if isinstance(pornstar_obj.get("subscriptionModel"), dict) else {}
+    if _sub_count is None:
+        for _sub_cand in (pornstar_obj.get("subscribers"), _ps_sub_model.get("subscribers")):
+            if isinstance(_sub_cand, int) and not isinstance(_sub_cand, bool) and _sub_cand >= 0:
+                _sub_count = _sub_cand
+                break
+    if _sub_count is not None:
+        stats["subscribers"] = _sub_count
+    _views_count = root_meta.get("totalViewsCount")
+    if _views_count is None and isinstance(pornstar_obj.get("viewsCount"), int) and pornstar_obj["viewsCount"] >= 0:
+        _views_count = pornstar_obj["viewsCount"]
+    if _views_count is not None:
+        stats["views"] = _views_count
     if portal_info.get("ratingPercent"):
         stats["rating"] = portal_info["ratingPercent"]
+
+    _about_me_obj = root_initials.get("profileEditableAboutMe") if isinstance(root_initials.get("profileEditableAboutMe"), dict) else {}
+    _is_verified = bool(
+        root_meta.get("verified", False)
+        or pornstar_obj.get("verified", False)
+        or pornstar_obj.get("isVerified", False)
+        or _about_me_obj.get("mailVerified", False)
+    )
 
     profile_data = {
         "name": name,
@@ -876,7 +1080,7 @@ async def _read_recent_video_portal(
         "site": conn.id,
         "source": conn.id,
         "entityKind": entity_kind,
-        "verified": bool(root_meta.get("verified", False)),
+        "verified": _is_verified,
         "avatarUrl": avatar_url,
         "bannerUrl": banner_url,
         "coverUrl": banner_url or avatar_url or (videos[0].get("thumbnailUrl") if videos else ""),

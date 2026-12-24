@@ -37,13 +37,18 @@ import {
 import { timelinePlaybackRect, type TimelinePlaybackHandoff } from './TimelinePostCard';
 import { getTimelineSourceDisplayName } from './timelineSourceNavigation';
 import { SourceAvatar } from '../common/SourceAvatar';
+import { VirtualCollection } from '../../common/VirtualCollection';
+import { TimelineSaveVideoButton } from './TimelineSaveVideoButton';
 import { useProfileTimelineStore } from '../../../store/useProfileTimelineStore';
 import {
   profileShortcutIdentity,
   useProfileDirectoryLibraryStore,
 } from '../../../store/useProfileDirectoryLibraryStore';
 import { useProfileHubLibraryStore } from '../../../store/useProfileHubLibraryStore';
-import { normalizeTimelinePostToLibraryItem } from '../../../services/profileHubLibraryModel';
+import {
+  canonicalLibraryMediaKey,
+  normalizeTimelinePostToLibraryItem,
+} from '../../../services/profileHubLibraryModel';
 import { useAppStore } from '../../../store/useAppStore';
 import { translations } from '../../../i18n/translations';
 import { handleProxiedImageError } from '../../../services/profileHubImageFallback';
@@ -109,7 +114,7 @@ interface CinemaVideoCardProps {
   onOpenVideo: (post: TimelinePost, handoff: TimelinePlaybackHandoff) => void;
 }
 
-const PortalCinemaVideoCard: React.FC<CinemaVideoCardProps> = ({
+const PortalCinemaVideoCard = React.forwardRef<HTMLElement, CinemaVideoCardProps>(({
   post,
   creator,
   locale,
@@ -122,7 +127,8 @@ const PortalCinemaVideoCard: React.FC<CinemaVideoCardProps> = ({
   onToggleFavorite,
   onOpenPlaylist,
   onOpenVideo,
-}) => {
+  ...rest
+}, ref) => {
   const mediaWrapRef = useRef<HTMLButtonElement | null>(null);
   const [hoverPreviewActive, setHoverPreviewActive] = useState(false);
   const [thumbExhausted, setThumbExhausted] = useState(false);
@@ -149,6 +155,8 @@ const PortalCinemaVideoCard: React.FC<CinemaVideoCardProps> = ({
 
   return (
     <article
+      ref={ref}
+      {...rest}
       data-vp-video-card={post.id}
       className={`tl-vp-video-card${isShortCard ? ' tl-vp-video-card--short' : ''}${
         disableMotion ? '' : ' tl-pressable'
@@ -174,6 +182,7 @@ const PortalCinemaVideoCard: React.FC<CinemaVideoCardProps> = ({
             src={thumbUrl}
             alt={post.title}
             loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
             className="tl-vp-card-thumb"
             onError={(e) => {
@@ -272,6 +281,17 @@ const PortalCinemaVideoCard: React.FC<CinemaVideoCardProps> = ({
             >
               <Bookmark className={`h-3.5 w-3.5${isFavorited ? ' fill-current' : ''}`} aria-hidden="true" />
             </button>
+            <TimelineSaveVideoButton
+              variant="library"
+              videoUrl={watchTarget}
+              videoId={post.id}
+              title={post.title}
+              profileUrl={creator.profileUrl}
+              profileName={creator.name}
+              thumbnailUrl={thumbUrl}
+              streamUrl={post.videoUrl}
+              className="tl-vp-icon-btn"
+            />
             <button
               type="button"
               onClick={() => onOpenPlaylist(post)}
@@ -298,7 +318,8 @@ const PortalCinemaVideoCard: React.FC<CinemaVideoCardProps> = ({
       </div>
     </article>
   );
-};
+});
+PortalCinemaVideoCard.displayName = 'PortalCinemaVideoCard';
 
 export const VideoPortalProfileView: React.FC<VideoPortalProfileViewProps> = ({
   creator,
@@ -349,8 +370,9 @@ export const VideoPortalProfileView: React.FC<VideoPortalProfileViewProps> = ({
   const [localTab, setLocalTab] = useState<VideoPortalProfileTab>('videos');
   const [videoFilter, setVideoFilter] = useState('');
   const [castFilter, setCastFilter] = useState('');
-  const [visibleVideoCount, setVisibleVideoCount] = useState(36);
   const [expandedPlaylistId, setExpandedPlaylistId] = useState<string | null>(null);
+  const videoGridWrapRef = useRef<HTMLDivElement | null>(null);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
 
   const portalInfo = creator.portalInfo || {};
   const featuredPerformers = useMemo(
@@ -513,11 +535,30 @@ export const VideoPortalProfileView: React.FC<VideoPortalProfileViewProps> = ({
     );
   }, [videoPosts, videoFilter]);
 
-  const renderedVideos = useMemo(
-    () => filteredVideos.slice(0, visibleVideoCount),
-    [filteredVideos, visibleVideoCount]
-  );
-  const hasMoreLocalVideos = visibleVideoCount < filteredVideos.length;
+  useEffect(() => {
+    if (
+      activeTab !== 'videos' ||
+      !creator.profileHasMore ||
+      !onLoadMore ||
+      isLoading ||
+      isLoadingMore
+    ) {
+      return;
+    }
+    const sentinel = loadMoreSentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+    const rootEl = videoGridWrapRef.current?.closest('main') ?? null;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          onLoadMore();
+        }
+      },
+      { root: rootEl, rootMargin: '400px 0px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [activeTab, creator.profileHasMore, onLoadMore, isLoading, isLoadingMore, filteredVideos.length]);
 
   const filteredCast = useMemo(() => {
     const q = castFilter.trim().toLowerCase();
@@ -627,8 +668,13 @@ export const VideoPortalProfileView: React.FC<VideoPortalProfileViewProps> = ({
   const checkPostLiked = (post: TimelinePost) =>
     Boolean(likedPostIds[post.id] || libraryLiked.some((it) => it.id === post.id));
 
-  const checkPostFavorited = (post: TimelinePost) =>
-    Boolean(favoritedPostIds[post.id] || libraryFavorites.some((it) => it.id === post.id));
+  const checkPostFavorited = (post: TimelinePost) => {
+    const key = canonicalLibraryMediaKey(post);
+    return Boolean(
+      favoritedPostIds[post.id] ||
+        libraryFavorites.some((it) => it.id === post.id || (key && it.key === key))
+    );
+  };
 
   const handleOpenPlaylistModal = (post: TimelinePost) => {
     const item = normalizeTimelinePostToLibraryItem(post, creator);
@@ -1049,10 +1095,7 @@ export const VideoPortalProfileView: React.FC<VideoPortalProfileViewProps> = ({
                   <input
                     type="search"
                     value={videoFilter}
-                    onChange={(e) => {
-                      setVideoFilter(e.target.value);
-                      setVisibleVideoCount(36);
-                    }}
+                    onChange={(e) => setVideoFilter(e.target.value)}
                     placeholder={isEn ? 'Filter loaded videos...' : 'Filtrar vídeos carregados...'}
                     className="tl-vp-filter-input"
                   />
@@ -1061,7 +1104,7 @@ export const VideoPortalProfileView: React.FC<VideoPortalProfileViewProps> = ({
             </div>
           )}
 
-          {renderedVideos.length === 0 ? (
+          {filteredVideos.length === 0 ? (
             isLoading ? (
               <div className="tl-vp-video-grid" aria-busy="true" aria-label={isEn ? 'Loading videos...' : 'Carregando vídeos...'}>
                 {Array.from({ length: 6 }, (_, idx) => (
@@ -1080,53 +1123,46 @@ export const VideoPortalProfileView: React.FC<VideoPortalProfileViewProps> = ({
               </div>
             )
           ) : (
-            <div className="tl-vp-video-grid" data-vp-video-grid="true">
-              {renderedVideos.map((post) => (
-                <PortalCinemaVideoCard
-                  key={post.id}
-                  post={post}
-                  creator={creator}
-                  locale={locale}
-                  isEn={isEn}
-                  isLiked={checkPostLiked(post)}
-                  isFavorited={checkPostFavorited(post)}
-                  disableMotion={disableMotion}
-                  onToggleLike={(p) => toggleLike(p.id, p, creator)}
-                  onToggleFavorite={(p) => toggleFavorite(p.id, p, creator)}
-                  onOpenPlaylist={handleOpenPlaylistModal}
-                  onOpenVideo={onOpenVideo}
-                />
-              ))}
+            <div ref={videoGridWrapRef} data-vp-video-grid="true">
+              <VirtualCollection
+                items={filteredVideos}
+                itemKey={(post) => post.id}
+                className="tl-vp-video-grid"
+                containerColumns={[[0, 1], [584, 2], [883, 3], [1182, 4], [1481, 5]]}
+                estimatedRowHeight={268}
+                gap={14}
+                layoutKey={`vp-videos:${creator.id}:${creator.activeSort || 'best'}:${videoFilter.trim().toLowerCase()}`}
+                renderItem={(post) => (
+                  <PortalCinemaVideoCard
+                    post={post}
+                    creator={creator}
+                    locale={locale}
+                    isEn={isEn}
+                    isLiked={checkPostLiked(post)}
+                    isFavorited={checkPostFavorited(post)}
+                    disableMotion={disableMotion}
+                    onToggleLike={(p) => toggleLike(p.id, p, creator)}
+                    onToggleFavorite={(p) => toggleFavorite(p.id, p, creator)}
+                    onOpenPlaylist={handleOpenPlaylistModal}
+                    onOpenVideo={onOpenVideo}
+                  />
+                )}
+              />
             </div>
           )}
 
-          {renderedVideos.length > 0 && !isLoading && (hasMoreLocalVideos || (creator.profileHasMore && onLoadMore)) && (
-            <div className="flex flex-wrap items-center justify-center gap-3 pt-2 pb-6">
-              {hasMoreLocalVideos ? (
-                <button
-                  type="button"
-                  onClick={() => setVisibleVideoCount((c) => c + 36)}
-                  className="tl-entity-load-more-btn"
-                >
-                  {isEn
-                    ? `Show more (${filteredVideos.length - renderedVideos.length} remaining)`
-                    : `Mostrar mais (${filteredVideos.length - renderedVideos.length} restantes)`}
-                </button>
-              ) : (
-                creator.profileHasMore &&
-                onLoadMore && (
-                  <button
-                    type="button"
-                    data-load-more-profile-albums="true"
-                    disabled={isLoadingMore}
-                    onClick={onLoadMore}
-                    className="tl-entity-load-more-btn"
-                  >
-                    {isLoadingMore && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-                    <span>{tBrowse.portalLoadMoreVideos || (isEn ? 'Load more videos' : 'Carregar mais vídeos')}</span>
-                  </button>
-                )
-              )}
+          {filteredVideos.length > 0 && !isLoading && creator.profileHasMore && onLoadMore && (
+            <div ref={loadMoreSentinelRef} className="flex flex-wrap items-center justify-center gap-3 pt-2 pb-6">
+              <button
+                type="button"
+                data-load-more-profile-albums="true"
+                disabled={isLoadingMore}
+                onClick={onLoadMore}
+                className="tl-entity-load-more-btn"
+              >
+                {isLoadingMore && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                <span>{tBrowse.portalLoadMoreVideos || (isEn ? 'Load more videos' : 'Carregar mais vídeos')}</span>
+              </button>
             </div>
           )}
         </div>

@@ -97,20 +97,26 @@ async def resolve_progressive_video(video_id, page_url, get_headers, load_cookie
     except ExecutionError:
         pass
     # Some providers expose audio and video through an HLS master only.
-    hls_candidates = []
+    hls_ranked: list[tuple[int, int, str]] = []
+    idx = 0
     for fmt in info.get('formats') or []:
         if not isinstance(fmt, dict) or fmt.get('has_drm'):
             continue
+        rank = codec_compatibility_rank(fmt)
         if fmt.get('manifest_url'):
-            hls_candidates.append(fmt['manifest_url'])
+            hls_ranked.append((rank, -idx, fmt['manifest_url']))
+            idx += 1
         fmt_url = fmt.get('url')
         proto = str(fmt.get('protocol') or '').lower()
         if isinstance(fmt_url, str) and fmt_url:
             if proto in ('m3u8', 'm3u8_native') or '.m3u8' in urlsplit(fmt_url).path.lower():
-                hls_candidates.append(fmt_url)
+                url_rank = max(rank, codec_compatibility_rank({'url': fmt_url})) if rank == 2 else rank
+                hls_ranked.append((url_rank, -idx, fmt_url))
+                idx += 1
     if info.get('manifest_url'):
-        hls_candidates.append(info['manifest_url'])
-    masters = dict.fromkeys(hls_candidates)
+        hls_ranked.append((codec_compatibility_rank({'url': info['manifest_url']}), -idx, info['manifest_url']))
+    hls_ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    masters = dict.fromkeys(url for _, _, url in hls_ranked)
     for candidate in masters:
         try:
             final, text = await fetch_hls_master(candidate, headers=raw_headers, cookie_origin=page_url)

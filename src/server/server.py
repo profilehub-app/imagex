@@ -4720,15 +4720,17 @@ async def proxy_video_stream(
         is_hls_segment = url_path_low.endswith(_hls_seg_exts) or final_url_path_low.endswith(_hls_seg_exts)
         cur_ct_low = res_headers.get("content-type", "").lower()
         is_hls = (
-            not is_hls_segment
-            and (
-                url_path_low.endswith(".m3u8")
-                or final_url_path_low.endswith(".m3u8")
-                or "/hls_variant/" in url_path_low
-                or "/hls_variant/" in final_url_path_low
-                or "/hls_playlist/" in url_path_low
-                or "/hls_playlist/" in final_url_path_low
-                or "mpegurl" in cur_ct_low
+            "mpegurl" in cur_ct_low
+            or (
+                not is_hls_segment
+                and (
+                    url_path_low.endswith(".m3u8")
+                    or final_url_path_low.endswith(".m3u8")
+                    or "/hls_variant/" in url_path_low
+                    or "/hls_variant/" in final_url_path_low
+                    or "/hls_playlist/" in url_path_low
+                    or "/hls_playlist/" in final_url_path_low
+                )
             )
         )
         is_generic_ct = (not cur_ct_low) or ("text" in cur_ct_low) or ("octet-stream" in cur_ct_low)
@@ -5172,6 +5174,9 @@ async def _resolve_video_portal_stream_fallback(
         q_label = str(item.get("quality") or "").upper()
         if not q_url or q_label == "AUTO":
             continue
+        q_low = q_url.lower()
+        if ".m3u8" in q_low or "_tpl_" in q_low or "/media=hls" in q_low:
+            continue
         safety.assert_url_allowed(q_url, allow_safe_asset_rescue=True)
         h_val = 720 if q_label == "HD" else (360 if q_label == "SD" else int(item.get("height") or 480))
         fmt_probe = {"format_id": q_label or str(h_val), "url": q_url, "vcodec": item.get("vcodec") or ""}
@@ -5366,9 +5371,6 @@ async def _resolve_window_initials_stream_fast(
         is_direct, _, _ = matches_direct_extractor_provider(target_page)
         if is_direct:
             return None
-    from .connector_registry import find_connector_for_url
-    if find_connector_for_url(target_page) is not None:
-        return None
 
     from .profile_hub_workers import _extract_window_initials
     from .profile_hub_service import DEFAULT_HEADERS
@@ -6259,37 +6261,100 @@ async def get_video_stream_qualities(
     try:
         # Fast-Path Direct Extractors FIRST (before invoking heavy yt-dlp):
         # 1) Configured VideoPortalDescriptor portals with stream_fallback (0ms no-op for non-matching URLs)
+        portal_fast = None
         try:
             _portal_fast_attempted = True
-            portal_fast = await _resolve_video_portal_stream_fallback(
+            portal_cand = await _resolve_video_portal_stream_fallback(
                 target_page, timeout=5.0, bypass_cache=force_refresh
             )
-            if portal_fast is not None and (portal_fast.get("master_hls_url") or portal_fast.get("qualities")):
+            if portal_cand is not None and (portal_cand.get("master_hls_url") or portal_cand.get("qualities")):
                 safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
-                _qualities_cache[cache_key] = (now, portal_fast)
-                response_payload = portal_fast
+                portal_fast = portal_cand
         except (SafeModeBlockedError, SourceVideoUnavailableError):
             raise
         except Exception as _fast_err:
             logger.debug(f"Fast portal stream extractor skipped/failed for {target_page}: {_fast_err}")
 
+        def _payload_best_codec_rank(payload: Optional[dict]) -> int:
+            if not isinstance(payload, dict):
+                return -1
+            from src.core.network_profiles import codec_compatibility_rank as _ccr
+            best = -1
+            hls_u = str(payload.get("master_hls_url") or "")
+            if hls_u:
+                if "/api/proxy-video-stream" in hls_u and "url=" in hls_u:
+                    try:
+                        hls_u = urllib.parse.parse_qs(urllib.parse.urlparse(hls_u).query).get("url", [hls_u])[0]
+                    except Exception:
+                        pass
+                best = max(best, _ccr({"url": hls_u}))
+            for q_item in payload.get("qualities") or []:
+                if not isinstance(q_item, dict):
+                    continue
+                if isinstance(q_item.get("codec_rank"), int):
+                    best = max(best, q_item["codec_rank"])
+                else:
+                    q_u = str(q_item.get("streamUrl") or "")
+                    if "/api/proxy-video-stream" in q_u and "url=" in q_u:
+                        try:
+                            q_u = urllib.parse.parse_qs(urllib.parse.urlparse(q_u).query).get("url", [q_u])[0]
+                        except Exception:
+                            pass
+                    best = max(best, _ccr({"url": q_u, "vcodec": q_item.get("vcodec") or ""}))
+            return best
+
+        portal_best_rank = _payload_best_codec_rank(portal_fast)
+        from .connector_registry import find_connector_for_url as _find_conn_q
+        _matched_conn_q = _find_conn_q(target_page)
+        _should_try_initials = (
+            ("/shorts/" in target_page or "/videos/" in target_page)
+            and (
+                portal_fast is None
+                or portal_best_rank < 2
+                or (
+                    bool(getattr(_matched_conn_q, "auto_discovered", False))
+                    and (portal_best_rank < 3 or len(portal_fast.get("qualities") or []) < 2)
+                )
+            )
+        )
+
         # 2) xplayerSettings / window.initials direct extractor (prefers H.264 HLS & MP4)
-        if response_payload is None and ("/shorts/" in target_page or "/videos/" in target_page):
+        initials_fast = None
+        if _should_try_initials:
             is_direct_provider, _, _ = matches_direct_extractor_provider(target_page)
             if not is_direct_provider:
                 try:
                     _initials_fast_attempted = True
-                    initials_fast = await _resolve_window_initials_stream_fast(
+                    init_cand = await _resolve_window_initials_stream_fast(
                         target_page, timeout=5.0, bypass_cache=force_refresh
                     )
-                    if initials_fast is not None and (initials_fast.get("master_hls_url") or initials_fast.get("qualities")):
+                    if init_cand is not None and (init_cand.get("master_hls_url") or init_cand.get("qualities")):
                         safety.assert_url_allowed(target_page, allow_safe_asset_rescue=True)
-                        _qualities_cache[cache_key] = (now, initials_fast)
-                        response_payload = initials_fast
-                except (SafeModeBlockedError, SourceVideoUnavailableError):
+                        initials_fast = init_cand
+                except SafeModeBlockedError:
                     raise
+                except SourceVideoUnavailableError:
+                    if portal_fast is None:
+                        raise
                 except Exception as _init_err:
                     logger.debug(f"Fast window.initials extractor skipped/failed for {target_page}: {_init_err}")
+
+        if initials_fast is not None and portal_fast is not None:
+            init_rank = _payload_best_codec_rank(initials_fast)
+            if init_rank > portal_best_rank or (
+                init_rank == portal_best_rank
+                and len(initials_fast.get("qualities") or []) > len(portal_fast.get("qualities") or [])
+            ):
+                response_payload = initials_fast
+            else:
+                response_payload = portal_fast
+            _qualities_cache[cache_key] = (now, response_payload)
+        elif initials_fast is not None:
+            _qualities_cache[cache_key] = (now, initials_fast)
+            response_payload = initials_fast
+        elif portal_fast is not None:
+            _qualities_cache[cache_key] = (now, portal_fast)
+            response_payload = portal_fast
 
         # 3) Embed-player XHR fast-path BEFORE yt-dlp (returns adaptive H.264 HLS in ~1-2s,
         # avoiding large progressive moov-at-EOF MP4s that stall mobile Safari/Tailscale)

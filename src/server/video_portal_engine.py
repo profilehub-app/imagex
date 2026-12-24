@@ -17,6 +17,7 @@ from selectolax.lexbor import LexborHTMLParser
 from .connector_registry import VideoPortalDescriptor
 from .content_safety_service import get_content_safety_service
 from .original_image_resolver import is_placeholder_media_url
+from ..core.network_profiles import codec_compatibility_rank
 
 
 _SCRIPT_ARTIFACT_RE = re.compile(
@@ -1484,18 +1485,52 @@ def extract_portal_stream_fallback(html: str, page_url: str, desc: VideoPortalDe
         val = (m.group(1) if m.groups() else m.group(0)).strip()
         return html_lib.unescape(val)
 
-    raw_hls = _match("hlsRegex")
+    def _match_best(key: str, *, reject_hls_prefix: bool = False) -> str:
+        pat = sf.get(key)
+        if not isinstance(pat, str) or not pat or not html:
+            return ""
+        candidates: list[str] = []
+        seen: set[str] = set()
+        group_idx = 1 if re.compile(pat).groups else 0
+        for m in re.finditer(pat, html):
+            raw_val = (m.group(group_idx) or "").strip()
+            if not raw_val:
+                continue
+            if reject_hls_prefix:
+                end_pos = m.end(group_idx)
+                trailing = html[end_pos : end_pos + 5].lower()
+                if trailing == ".m3u8":
+                    continue
+            unescaped = html_lib.unescape(raw_val)
+            abs_u = _abs_url(unescaped, page_url)
+            if not abs_u:
+                continue
+            if reject_hls_prefix:
+                low_u = abs_u.lower()
+                if ".m3u8" in low_u or "_tpl_" in low_u or "/media=hls" in low_u:
+                    continue
+            if abs_u not in seen:
+                seen.add(abs_u)
+                candidates.append(abs_u)
+        if not candidates:
+            return ""
+        return max(
+            enumerate(candidates),
+            key=lambda item: (codec_compatibility_rank({"url": item[1]}), -item[0]),
+        )[1]
+
+    raw_hls = _match_best("hlsRegex")
     if raw_hls:
-        hls_url = _abs_url(raw_hls, page_url)
+        hls_url = raw_hls
         qualities.append({"quality": "Auto", "height": 9999, "url": hls_url})
 
-    raw_hd = _match("hdMp4Regex")
+    raw_hd = _match_best("hdMp4Regex", reject_hls_prefix=True)
     if raw_hd:
-        qualities.append({"quality": "HD", "height": 720, "url": _abs_url(raw_hd, page_url)})
+        qualities.append({"quality": "HD", "height": 720, "url": raw_hd})
 
-    raw_sd = _match("sdMp4Regex")
+    raw_sd = _match_best("sdMp4Regex", reject_hls_prefix=True)
     if raw_sd:
-        qualities.append({"quality": "SD", "height": 360, "url": _abs_url(raw_sd, page_url)})
+        qualities.append({"quality": "SD", "height": 360, "url": raw_sd})
 
     raw_thumb = _match("thumbRegex")
     raw_title = _match("titleRegex")
