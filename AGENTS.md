@@ -2,6 +2,10 @@
 
 > Estas diretrizes aplicam-se a **todo o aplicativo IMAGEX** (Music Hub, Profile Hub, Shorts, Extratores, Modais, Drawers e Configurações) em qualquer nova funcionalidade, refatoração ou correção de bug.
 
+> **Context & Harness Engineering:** Leia também [`AGENTS.context.md`](AGENTS.context.md),
+> [`docs/architecture/CAPABILITY_INDEX.md`](docs/architecture/CAPABILITY_INDEX.md) e
+> [`docs/architecture/INVARIANTS_AND_ADRS.md`](docs/architecture/INVARIANTS_AND_ADRS.md).
+
 ---
 
 ## 1. Módulos Blindados & Contrato `PROJECT_RULES.md`

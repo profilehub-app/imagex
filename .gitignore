@@ -97,6 +97,7 @@ premium-audit.json
 posts/
 scratch/
 scripts/verify_*.py
+!scripts/verify_ai_guardrails.py
 tests/check_gender_classifier.py
 tests/test_abigaiil_*.py
 tests/test_current_abigaiil.py
