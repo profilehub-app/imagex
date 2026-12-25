@@ -452,38 +452,13 @@ def _select_best_video_format(formats: list[dict], *, video_only: bool = True) -
 
 def _detect_ytdlp_js_runtimes() -> dict[str, dict] | None:
     """Return an installed JS runtime config for yt-dlp (deno preferred, node fallback)."""
-    if shutil.which("deno"):
-        return {"deno": {}}
-    if shutil.which("node"):
-        return {"node": {}}
-    return None
-
-
-_RATE_LIMIT_ERROR_RE = re.compile(
-    r"\bhttp error 429\b|\bstatus(?: code)?\s*429\b|too many requests|rate[- ]?limit",
-    re.IGNORECASE,
-)
-
-
-_NETWORK_OFFLINE_ERROR_RE = re.compile(
-    r"gaierror|getaddrinfo|temporary failure in name resolution|name or service not known|"
-    r"failed to resolve|network is unreachable|no route to host|connection refused|"
-    r"connect timeout|timed out|urlopen error|winerror 10051|winerror 10060|"
-    r"winerror 10061|winerror 11001|errno 101|errno 110|errno 111|errno 11001",
-    re.IGNORECASE,
-)
+    from .ytdlp_guard import detect_ytdlp_js_runtimes
+    return detect_ytdlp_js_runtimes()
 
 
 def _classify_ytdlp_error(exc: Exception, default_code: str) -> str:
-    msg = str(exc)
-    low = msg.lower()
-    if _RATE_LIMIT_ERROR_RE.search(msg):
-        return "stream_rate_limited"
-    if "sign in to confirm" in low or "login_required" in low or "not a bot" in low:
-        return "stream_bot_check"
-    if _NETWORK_OFFLINE_ERROR_RE.search(msg):
-        return "stream_network_offline"
-    return default_code
+    from .ytdlp_guard import classify_ytdlp_youtube_error
+    return classify_ytdlp_youtube_error(exc, default_code)
 
 
 def _extract_youtube_info_in_memory(
@@ -492,28 +467,37 @@ def _extract_youtube_info_in_memory(
     format_selector: Callable[[list[dict]], dict | None],
     error_code: str,
 ) -> tuple[dict, dict]:
-    """Extract YouTube info & chosen format in memory, with JS runtime detection and ios_music fallback."""
+    """Extract YouTube info & chosen format in memory, with persistent cache, JS runtimes, client fallbacks, and bot-check circuit breaker."""
     import yt_dlp
+    from .ytdlp_guard import (
+        EARLY_EXIT_STREAM_ERRORS,
+        build_youtube_client_variants,
+        check_youtube_bot_cooldown,
+        get_cooldown_epoch,
+        record_youtube_bot_check,
+        record_youtube_success,
+    )
+
+    epoch = get_cooldown_epoch()
+    remaining_cd, cd_code = check_youtube_bot_cooldown(video_id=video_id)
+    if remaining_cd > 0:
+        raise StreamUnavailableError(cd_code or "stream_bot_check")
 
     base_opts: dict = {
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
-        "cachedir": False,
         "socket_timeout": 8,
         "extractor_retries": 0,
         "skip_download": True,
     }
     js_runtimes = _detect_ytdlp_js_runtimes()
-    default_opts = {**base_opts, "js_runtimes": js_runtimes} if js_runtimes else dict(base_opts)
-    fallback_opts = {
-        **default_opts,
-        "extractor_args": {"youtube": {"player_client": ["ios_music"]}},
-    }
+    variants = build_youtube_client_variants(base_opts, js_runtimes=js_runtimes)
 
     last_error = error_code
     classified_error: str | None = None
-    for opts in (default_opts, fallback_opts):
+    recorded_cooldown = False
+    for opts in variants:
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
@@ -522,7 +506,10 @@ def _extract_youtube_info_in_memory(
             if err != error_code:
                 classified_error = err
             last_error = err
-            if err in ("stream_rate_limited", "stream_network_offline"):
+            if err in EARLY_EXIT_STREAM_ERRORS:
+                if err == "stream_rate_limited":
+                    record_youtube_bot_check("stream_rate_limited", video_id=video_id)
+                    recorded_cooldown = True
                 break
             continue
 
@@ -537,10 +524,14 @@ def _extract_youtube_info_in_memory(
 
         best = format_selector(info.get("formats") or [])
         if best and isinstance(best.get("url"), str):
+            record_youtube_success(video_id=video_id, epoch=epoch)
             return info, best
         last_error = error_code
 
-    raise StreamUnavailableError(classified_error or last_error)
+    final_err = classified_error or last_error
+    if not recorded_cooldown and final_err in ("stream_bot_check", "stream_rate_limited"):
+        record_youtube_bot_check(final_err, video_id=video_id)
+    raise StreamUnavailableError(final_err)
 
 
 def resolve_public_youtube_video_stream(video_id: str, *, video_only: bool = True) -> ResolvedAudioStream:
@@ -1058,11 +1049,9 @@ async def open_proxied_audio_stream(
             if owns_client:
                 await client.aclose()
             raise
-        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+        except (httpx.ConnectError, httpx.ConnectTimeout):
             if owns_client:
                 await client.aclose()
-            if _NETWORK_OFFLINE_ERROR_RE.search(str(exc)):
-                raise StreamUnavailableError("stream_network_offline") from None
             raise StreamUnavailableError("stream_network_offline") from None
         except httpx.HTTPError:
             if owns_client:
@@ -1132,15 +1121,16 @@ async def open_proxied_audio_stream(
                     out_headers.pop("Content-Range", None)
                     out_headers["Content-Length"] = str(cr_total)
 
-        ctype = (out_headers.get("Content-Type") or "").lower()
-        resolved_mime = (resolved.mime_type or "").lower()
+        ctype = (out_headers.get("Content-Type") or "").strip().lower()
+        resolved_mime = (resolved.mime_type or "").strip().lower()
         raw_cl = out_headers.get("Content-Length")
         cl_val = int(raw_cl) if raw_cl and raw_cl.isdigit() else None
-        is_mp4_mime = (
-            ctype.startswith(("audio/mp4", "video/mp4", "audio/x-m4a"))
+        is_video_stream = ctype.startswith("video/") or resolved_mime.startswith("video/")
+        is_mp4_mime = not is_video_stream and (
+            ctype.startswith(("audio/mp4", "audio/x-m4a"))
             or (
                 ctype in ("", "application/octet-stream")
-                and resolved_mime.startswith(("audio/mp4", "video/mp4", "audio/x-m4a"))
+                and resolved_mime.startswith(("audio/mp4", "audio/x-m4a"))
             )
         )
         candidate_total = total_size if total_size is not None else (cl_val if out_status == 200 else None)
@@ -1205,7 +1195,8 @@ async def open_proxied_audio_stream(
             ):
                 if reused_prefix:
                     patched_reused = bytearray(reused_prefix)
-                    if _inspect_and_patch_dash_moov(patched_reused) == 1:
+                    patched_moov_end = _inspect_and_patch_dash_moov(patched_reused)
+                    if patched_moov_end is not None and patched_moov_end > 0:
                         primed_prefix = bytes(patched_reused)
                         _cache_patched_prefix(safe_url, primed_prefix)
                 if primed_prefix is None:

@@ -112,12 +112,14 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
   const volume = useMusicPlayerStore((s) => s.volume);
   const muted = useMusicPlayerStore((s) => s.muted);
   const durationSec = useMusicPlayerStore((s) => s.durationSec);
+  const nowPlayingOpen = useMusicPlayerStore((s) => s.nowPlayingOpen);
   const contextPanelOpen = useMusicPlayerStore((s) => s.contextPanelOpen);
   const minimizedToNotificationCenter = useMusicPlayerStore((s) => s.minimizedToNotificationCenter);
   const connectMode = useMusicPlayerStore((s) => s.connectMode);
   const remoteDeviceId = useMusicPlayerStore((s) => s.remoteDeviceId);
   const remoteDeviceName = useMusicPlayerStore((s) => s.remoteDeviceName);
   const sleepTimerMode = useMusicPlayerStore((s) => s.sleepTimerMode);
+  const youtubeEmbedFallback = useMusicPlayerStore((s) => s.youtubeEmbedFallback);
   const setConnectState = useMusicPlayerStore((s) => s.setConnectState);
 
   const setPlaying = useMusicPlayerStore((s) => s.setPlaying);
@@ -876,30 +878,92 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
         </div>
       )}
 
+      {/* Subtle Official YouTube Fallback Status Strip (Etapa 2) */}
+      {!isRemote && currentEntry && youtubeEmbedFallback?.entryId === currentEntry.entry_id && (
+        <div
+          style={{
+            backgroundColor: 'color-mix(in srgb, var(--tl-surface-elevated, #111827) 92%, var(--tl-accent, #38bdf8) 8%)',
+            borderColor: 'var(--tl-accent-border, rgba(56,189,248,0.35))',
+            color: 'var(--tl-text-primary, #f1f5f9)',
+          }}
+          className="pointer-events-auto mx-2 sm:mx-4 mb-1.5 px-3 py-1.5 rounded-xl border backdrop-blur-xl shadow-md flex items-center justify-between gap-2 text-xs"
+        >
+          <span className="font-medium truncate">{pt.youtubeFallbackActiveBanner}</span>
+          {!nowPlayingOpen && (
+            <button
+              type="button"
+              onClick={() => setNowPlayingOpen(true)}
+              className="h-6 px-2.5 rounded-full bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)] font-bold inline-flex items-center justify-center shrink-0 text-[11px]"
+            >
+              {pt.youtubeFallbackReopenVideo}
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Non-blocking Offline / Stall & Auto-Reconnect Banner (Plan 3 §4.2) */}
-      {!isRemote && currentEntry && (() => {
+      {!isRemote && currentEntry && youtubeEmbedFallback?.entryId !== currentEntry.entry_id && (() => {
         const isOfflineNoCopyError = errorCode === 'offline_unavailable';
         const isLocalBlobError = errorCode === 'offline_blob_error';
         const isNetworkOfflineError = errorCode === 'stream_network_offline';
+        const specificServerMessage =
+          errorCode === 'stream_bot_check'
+            ? pt.streamBotCheckBanner
+            : errorCode === 'stream_rate_limited'
+              ? pt.streamRateLimitedBanner
+              : errorCode === 'stream_geo_blocked'
+                ? pt.streamGeoBlockedBanner
+                : errorCode === 'stream_age_restricted'
+                  ? pt.streamAgeRestrictedBanner
+                  : errorCode === 'stream_private_or_members'
+                    ? pt.streamPrivateOrMembersBanner
+                    : errorCode === 'stream_premium_or_drm'
+                      ? pt.streamPremiumOrDrmBanner
+                      : errorCode === 'stream_track_unavailable' ||
+                          errorCode === 'track_not_found' ||
+                          errorCode === 'invalid_stream_id'
+                        ? pt.streamTrackUnavailableBanner
+                        : errorCode === 'stream_not_ready'
+                          ? pt.streamNotReadyBanner
+                          : errorCode === 'music_unclassified_in_safe_mode'
+                            ? pt.streamSafeModeBlockedBanner
+                            : errorCode === 'lan_token_required' || errorCode === 'stream_access_denied'
+                              ? pt.streamAuthRequiredBanner
+                              : errorCode === 'stream_identity_mismatch' ||
+                                  errorCode === 'stream_audio_unavailable' ||
+                                  errorCode === 'stream_upstream_failed' ||
+                                  errorCode === 'stream_url_expired' ||
+                                  errorCode === 'invalid_stream_url' ||
+                                  errorCode === 'unsafe_stream_url' ||
+                                  errorCode === 'stream_redirect_missing_location' ||
+                                  errorCode === 'stream_too_many_redirects'
+                                ? pt.streamUpstreamErrorBanner
+                                : null;
         const isStallOrStreamError = Boolean(
           stalledSince ||
             reconnectExhausted ||
-            (status === 'error' && errorCode === 'stream_playback_error'),
+            (status === 'error' && errorCode !== null),
         );
         const shouldShow =
-          isOfflineNoCopyError || isLocalBlobError || isNetworkOfflineError || isStallOrStreamError;
+          isOfflineNoCopyError ||
+          isLocalBlobError ||
+          isNetworkOfflineError ||
+          Boolean(specificServerMessage) ||
+          isStallOrStreamError;
         if (!shouldShow) return null;
 
         const bannerKey = `${currentEntry.entry_id}:${errorCode ?? (isEffectiveOffline ? 'offline_stall' : 'stall')}:${reconnectExhausted ? 'x' : 'a'}`;
         if (dismissedBannerKey === bannerKey) return null;
 
         const showCalmOffline =
-          isOfflineNoCopyError ||
-          isNetworkOfflineError ||
-          (isEffectiveOffline && !isLocalBlobError && playbackSource !== 'offline_blob');
+          !specificServerMessage &&
+          (isOfflineNoCopyError ||
+            isNetworkOfflineError ||
+            (isEffectiveOffline && !isLocalBlobError && playbackSource !== 'offline_blob'));
         const isFatal =
           isLocalBlobError ||
           isNetworkOfflineError ||
+          Boolean(specificServerMessage) ||
           reconnectExhausted ||
           (status === 'error' && !isOfflineNoCopyError);
         const tintHex = showCalmOffline
@@ -911,15 +975,17 @@ export const MusicPlayerBar: React.FC<{ localOnly?: boolean }> = ({ localOnly = 
           ? pt.offlineBannerLocalError
           : isOfflineNoCopyError
             ? pt.offlineBannerNoCopy
-            : showCalmOffline
-              ? pt.offlineBannerServerUnreachable
-              : isFatal
-                ? pt.stalledBannerExhausted
-                : reconnectAttempt > 0
-                  ? pt.stalledBannerAttempt
-                      .replace('{attempt}', String(reconnectAttempt))
-                      .replace('{max}', String(reconnectMaxAttempts))
-                  : pt.stalledBanner;
+            : specificServerMessage
+              ? specificServerMessage
+              : showCalmOffline
+                ? pt.offlineBannerServerUnreachable
+                : isFatal
+                  ? pt.stalledBannerExhausted
+                  : reconnectAttempt > 0
+                    ? pt.stalledBannerAttempt
+                        .replace('{attempt}', String(reconnectAttempt))
+                        .replace('{max}', String(reconnectMaxAttempts))
+                    : pt.stalledBanner;
         return (
           <div
             role={showCalmOffline ? 'status' : 'alert'}

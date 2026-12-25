@@ -70,6 +70,7 @@ import { MusicAudioEngine } from './components/music/MusicAudioEngine';
 import { MusicPlayerBar } from './components/music/player/MusicPlayerBar';
 import { MusicConnectHost } from './components/music/player/MusicConnectHost';
 import { MusicNowPlaying } from './components/music/player/MusicNowPlaying';
+import { MusicYoutubeEmbedHost } from './components/music/player/MusicYoutubeEmbedHost';
 import { MusicPopoutMiniPlayer } from './components/music/player/MusicPopoutMiniPlayer';
 import { MusicDriveMode } from './components/music/player/MusicDriveMode';
 import { isOfflineAuthorizationExplicitlyDenied, SAFETY_HYDRATION_OFFLINE_GRACE_MS, resolveBootSurface, type SafetyConnection } from './services/offlineBootPolicy';
@@ -77,7 +78,6 @@ import { canReadOfflineMusic, musicAccessChanged } from './services/musicApi';
 import { ANDROID_SERVER_CHANGED_EVENT, isAndroidEmbeddedApp, isIosStandalonePwa, isServerConfigured } from './services/apiBase';
 import { AndroidServerStatusBanner } from './components/layout/AndroidServerStatusBanner';
 import { IosSecureContextNotice } from './components/layout/IosSecureContextNotice';
-import { OfflineLocalShell } from './components/layout/OfflineLocalShell';
 import { OverlayNotificationsShell } from './components/layout/OverlayNotificationsShell';
 import { OverlaySyncHost } from './components/layout/OverlaySyncHost';
 import { AddToPlaylistModal } from './components/profile-hub/library/AddToPlaylistModal';
@@ -207,14 +207,11 @@ const MainApp: React.FC = () => {
   const bootSurface = safetyHydrated
     ? 'app'
     : resolveBootSurface(safetyConnection, isOnline, safetyTimeoutElapsed);
-  // Use the exact same full offline shell policy on Android APK and iOS Standalone PWA:
-  // allow normal offline UI whenever Safe Mode was not explicitly denied, including during
-  // checking-local (Wi-Fi ON + PC/Tailscale OFF) so the legacy OfflineLocalShell never flashes.
-  const canUseUnifiedOfflinePlatform =
-    isAndroidEmbeddedApp() || isIosStandalonePwa();
+  // Unified offline UI across ALL platforms (Windows/Desktop, Android APK, iOS PWA):
+  // whenever Safe Mode was not explicitly denied, keep the exact same online interface
+  // even when the server is unreachable (never swap to a reduced legacy fallback shell).
   const allowUnifiedOfflineShell =
     (bootSurface === 'offline' || bootSurface === 'checking-local') &&
-    canUseUnifiedOfflinePlatform &&
     !isOfflineAuthorizationExplicitlyDenied();
   const canMountAudioEngine =
     safetyHydrated ||
@@ -719,8 +716,24 @@ const AppShell: React.FC<AppShellProps> = ({
   if (!safetyHydrated) {
     const surface = resolveBootSurface(safetyConnection, isOnline, safetyTimeoutElapsed);
     if (!allowUnifiedOfflineShell) {
-      if (surface === 'offline' || surface === 'checking-local' || surface === 'denied') {
-        return <OfflineLocalShell state={surface} authorized={offlineAuthorized} retry={() => { void safetyHydrate(true); }} />;
+      if (surface === 'denied' || ((surface === 'offline' || surface === 'checking-local') && !offlineAuthorized)) {
+        const localCopy = translations[settings.language]?.localLibrary;
+        return (
+          <div className="flex h-[100dvh] w-full max-w-full bg-background text-slate-100 items-center justify-center p-6 overflow-hidden select-none">
+            <div className="max-w-md w-full rounded-2xl bg-surface border border-border p-6 space-y-4 text-center shadow-2xl">
+              <p role="status" className="text-sm text-slate-200">
+                {localCopy?.denied || 'Offline access unavailable until connected.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => { void safetyHydrate(true); }}
+                className="h-10 px-4 rounded-xl bg-brand-600 hover:bg-brand-500 text-xs font-semibold text-white transition-colors"
+              >
+                {localCopy?.retry || 'Try again'}
+              </button>
+            </div>
+          </div>
+        );
       }
       return (
         <div className="flex h-[100dvh] w-full max-w-full bg-background text-slate-100 items-center justify-center overflow-hidden select-none">
@@ -829,6 +842,7 @@ const AppShell: React.FC<AppShellProps> = ({
       <MusicConnectHost />
       <MusicPlayerBar />
       <MusicNowPlaying />
+      <MusicYoutubeEmbedHost />
       <MusicPopoutMiniPlayer />
       <MusicDriveMode />
       <ErrorBoundary

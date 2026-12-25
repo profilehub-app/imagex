@@ -56,6 +56,7 @@ import { translations } from '../../../i18n/translations';
 import { useMusicPlayerCover } from '../../../hooks/useMusicEditionCover';
 import { getCatalogRadio } from '../../../services/musicCatalogApi';
 import { getStreamVideoUrl } from '../../../services/musicApi';
+import { isStrictBotCheckProbe, probeStreamStatus } from '../../../services/musicStreamProbe';
 import { MusicTransport } from './MusicTransport';
 import { MusicQueue } from './MusicQueue';
 import { MusicSleepTimerMenu } from './MusicSleepTimerMenu';
@@ -110,8 +111,10 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
   const setConnectState = useMusicPlayerStore((s) => s.setConnectState);
   const playbackMode = useMusicPlayerStore((s) => s.playbackMode);
   const videoError = useMusicPlayerStore((s) => s.videoError);
+  const youtubeEmbedFallback = useMusicPlayerStore((s) => s.youtubeEmbedFallback);
   const setPlaybackMode = useMusicPlayerStore((s) => s.setPlaybackMode);
-  const setVideoError = useMusicPlayerStore((s) => s.setVideoError);
+  const failVideoMode = useMusicPlayerStore((s) => s.failVideoMode);
+  const activateYouTubeEmbedFallback = useMusicPlayerStore((s) => s.activateYouTubeEmbedFallback);
 
   const likedTracks = useMusicStore((s) => s.likedTracks);
   const recordings = useMusicStore((s) => s.recordings);
@@ -134,6 +137,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const coverTrackRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const videoErrorProbeAbortRef = useRef<AbortController | null>(null);
   const yOffsetRef = useRef<number | null>(null);
   const pendingVelocityRef = useRef<number | undefined>(undefined);
   const mobileState2Ref = useRef(mobileState2);
@@ -151,20 +155,33 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
   const isRemote = connectMode === 'remote_controlling' && Boolean(remoteDeviceId);
   const hasTrack = Boolean(currentEntry || isRemote);
   const controlledDevice = isRemote ? getRemoteControlledDevice(connectUi, remoteDeviceId) : null;
+  const isYoutubeFallbackActive = Boolean(
+    !isRemote &&
+      !offlineModeManual &&
+      !safeModeLocked &&
+      youtubeEmbedFallback &&
+      youtubeEmbedFallback.reason === 'stream_bot_check' &&
+      currentEntry &&
+      youtubeEmbedFallback.entryId === currentEntry.entry_id,
+  );
   const effectiveVideoId =
     !isRemote && !offlineModeManual && currentEntry?.kind === 'song'
-      ? (currentEntry.video_id ||
-          (currentEntry.media_kind === 'music_video' &&
-          currentEntry.ref?.provider === 'youtube_music' &&
-          /^[A-Za-z0-9_-]{11}$/.test(currentEntry.ref.id)
-            ? currentEntry.ref.id
-            : null))
+      ? (isYoutubeFallbackActive
+          ? youtubeEmbedFallback!.videoId
+          : currentEntry.video_id ||
+            (currentEntry.media_kind === 'music_video' &&
+            currentEntry.ref?.provider === 'youtube_music' &&
+            /^[A-Za-z0-9_-]{11}$/.test(currentEntry.ref.id)
+              ? currentEntry.ref.id
+              : null))
       : null;
   const hasVideo = Boolean(effectiveVideoId);
-  const showVideoStage = hasVideo && playbackMode === 'video' && open && !safeModeLocked;
-  const videoSrc = effectiveVideoId ? getStreamVideoUrl(effectiveVideoId, 'visual') : null;
+  const showVideoStage = hasVideo && (playbackMode === 'video' || isYoutubeFallbackActive) && open && !safeModeLocked;
+  const showNativeVideoStage = showVideoStage && !isYoutubeFallbackActive;
+  const videoSrc = !isYoutubeFallbackActive && effectiveVideoId ? getStreamVideoUrl(effectiveVideoId, 'visual') : null;
   const videoDurationDeltaSec =
     hasVideo &&
+    !isYoutubeFallbackActive &&
     typeof currentEntry?.video_duration_ms === 'number' &&
     typeof currentEntry?.duration_ms === 'number'
       ? Math.round(Math.abs(currentEntry.video_duration_ms - currentEntry.duration_ms) / 1000)
@@ -173,16 +190,24 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
   const musicPlaybackRate = useMusicPreferencesStore((s) => s.musicPlaybackRate);
 
   useEffect(() => {
-    if (!hasVideo && playbackMode === 'video') {
+    if (!hasVideo && playbackMode === 'video' && !isYoutubeFallbackActive) {
       setPlaybackMode('music');
     }
-  }, [hasVideo, playbackMode, setPlaybackMode]);
+  }, [hasVideo, playbackMode, isYoutubeFallbackActive, setPlaybackMode]);
+
+  // Abort any in-flight <video> error probe on track/mode change or unmount
+  useEffect(() => {
+    return () => {
+      videoErrorProbeAbortRef.current?.abort();
+      videoErrorProbeAbortRef.current = null;
+    };
+  }, [currentEntry?.entry_id, playbackMode]);
 
   // Keep muted H.264 <video> synced to the continuous <audio> master (zero audio cut,
   // preserves EQ/Loudness/Sleep Timer/iOS lockscreen). Pauses video immediately when hidden.
   useEffect(() => {
     const vid = videoRef.current;
-    if (!vid || !showVideoStage) return;
+    if (!vid || !showNativeVideoStage) return;
 
     const shouldPlay = status === 'playing' && (typeof document === 'undefined' || document.visibilityState === 'visible');
     const syncToAudio = (force = false) => {
@@ -221,7 +246,7 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
       document.removeEventListener('visibilitychange', onVisibility);
       if (!vid.paused) vid.pause();
     };
-  }, [showVideoStage, status, videoSrc, musicPlaybackRate]);
+  }, [showNativeVideoStage, status, videoSrc, musicPlaybackRate]);
 
   const handleRequestPip = async () => {
     const vid = videoRef.current as (HTMLVideoElement & {
@@ -982,24 +1007,35 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
                 aria-label={pt.modeSwitchAria}
                 className="inline-flex h-9 p-0.5 rounded-full bg-[var(--tl-bg,#0b0f19)] border border-[var(--tl-border-strong,rgba(148,163,184,0.24))]"
               >
-                <button
-                  type="button"
-                  aria-pressed={playbackMode === 'music'}
-                  onClick={() => setPlaybackMode('music')}
-                  className={`h-full px-3.5 rounded-full text-xs font-semibold inline-flex items-center justify-center leading-tight whitespace-nowrap transition-colors ${
-                    playbackMode === 'music'
-                      ? 'bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]'
-                      : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
-                  }`}
+                <span
+                  title={isYoutubeFallbackActive ? pt.youtubeFallbackMusicDisabledTooltip : undefined}
+                  className="inline-flex h-full"
                 >
-                  {pt.modeMusic}
-                </button>
+                  <button
+                    type="button"
+                    disabled={isYoutubeFallbackActive}
+                    aria-disabled={isYoutubeFallbackActive}
+                    aria-pressed={!isYoutubeFallbackActive && playbackMode === 'music'}
+                    onClick={() => {
+                      if (!isYoutubeFallbackActive) setPlaybackMode('music');
+                    }}
+                    className={`h-full px-3.5 rounded-full text-xs font-semibold inline-flex items-center justify-center leading-tight whitespace-nowrap transition-colors ${
+                      isYoutubeFallbackActive
+                        ? 'opacity-45 cursor-not-allowed text-[var(--tl-text-secondary,#94a3b8)]'
+                        : playbackMode === 'music'
+                          ? 'bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]'
+                          : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
+                    }`}
+                  >
+                    {pt.modeMusic}
+                  </button>
+                </span>
                 <button
                   type="button"
-                  aria-pressed={playbackMode === 'video'}
+                  aria-pressed={isYoutubeFallbackActive || playbackMode === 'video'}
                   onClick={() => setPlaybackMode('video')}
                   className={`h-full px-3.5 rounded-full text-xs font-semibold inline-flex items-center justify-center leading-tight whitespace-nowrap transition-colors ${
-                    playbackMode === 'video'
+                    isYoutubeFallbackActive || playbackMode === 'video'
                       ? 'bg-[var(--tl-accent,#38bdf8)] text-[var(--tl-accent-contrast,#0b0f19)]'
                       : 'text-[var(--tl-text-secondary,#94a3b8)] hover:text-[var(--tl-text-primary,#f1f5f9)]'
                   }`}
@@ -1080,7 +1116,13 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
             } flex-col justify-between p-5 sm:p-6 overflow-y-auto`}
           >
             <div ref={coverTrackRef} className="relative z-10 flex-1 flex flex-col items-center justify-center gap-2 py-2 will-change-transform">
-              {showVideoStage && videoSrc ? (
+              {showVideoStage && isYoutubeFallbackActive ? (
+                <div
+                  data-music-yt-stage-slot="true"
+                  aria-label={pt.youtubeFallbackActiveBanner}
+                  className="media-stage-dark relative w-full max-w-[460px] aspect-video min-w-[200px] min-h-[200px] rounded-2xl overflow-hidden bg-black/50 border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] shadow-xl"
+                />
+              ) : showNativeVideoStage && videoSrc ? (
                 <div className="media-stage-dark relative w-full max-w-[460px] aspect-video rounded-2xl overflow-hidden bg-black border border-[var(--tl-border-strong,rgba(148,163,184,0.22))] shadow-xl transition-all duration-300">
                   <video
                     ref={videoRef}
@@ -1091,8 +1133,35 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
                     data-imagex-music-audio="true"
                     aria-label={pt.videoStageLabel}
                     onError={() => {
-                      setVideoError(pt.videoUnavailableFallback);
-                      setPlaybackMode('music');
+                      const snapEntryId = currentEntry?.entry_id;
+                      const snapGen = useMusicPlayerStore.getState().generation;
+                      if (!snapEntryId || !videoSrc) {
+                        failVideoMode(pt.videoUnavailableFallback);
+                        return;
+                      }
+                      videoErrorProbeAbortRef.current?.abort();
+                      const ctrl = new AbortController();
+                      videoErrorProbeAbortRef.current = ctrl;
+                      void probeStreamStatus(videoSrc, ctrl.signal).then((probe) => {
+                        if (ctrl.signal.aborted) return;
+                        const latest = useMusicPlayerStore.getState();
+                        if (
+                          latest.currentEntry?.entry_id !== snapEntryId ||
+                          latest.generation !== snapGen ||
+                          latest.playbackMode !== 'video'
+                        ) {
+                          return;
+                        }
+                        if (isStrictBotCheckProbe(probe)) {
+                          const activated = activateYouTubeEmbedFallback({
+                            entryId: snapEntryId,
+                            httpStatus: probe!.httpStatus,
+                            streamError: probe!.streamError,
+                          });
+                          if (activated) return;
+                        }
+                        failVideoMode(pt.videoUnavailableFallback);
+                      });
                     }}
                     className="w-full h-full object-contain bg-black"
                   />
@@ -1153,9 +1222,11 @@ export const MusicNowPlaying: React.FC<MusicNowPlayingProps> = ({
 
               {showVideoStage && (
                 <p className="text-[11px] text-[var(--tl-text-secondary,#94a3b8)] text-center max-w-[460px]">
-                  {hasVideoDurationMismatch
-                    ? pt.videoMismatchNotice.replace('{delta}', String(videoDurationDeltaSec))
-                    : pt.videoAudioMasterHint}
+                  {isYoutubeFallbackActive
+                    ? pt.youtubeFallbackActiveBanner
+                    : hasVideoDurationMismatch
+                      ? pt.videoMismatchNotice.replace('{delta}', String(videoDurationDeltaSec))
+                      : pt.videoAudioMasterHint}
                 </p>
               )}
               {videoError && !showVideoStage && (

@@ -24,8 +24,46 @@ import {
   saveLastPlayerSession,
 } from '../services/musicOfflineDb';
 import { useMusicPreferencesStore } from './useMusicPreferencesStore';
+import { selectIsMusicLockedForAudio, useContentSafetyStore } from './useContentSafetyStore';
 import { patchQueueEntryForOfflineReplacement } from '../services/musicPlaybackIdentity';
 import { MAX_RECONNECT_ATTEMPTS } from '../services/musicPlaybackResilience';
+
+export interface YouTubeEmbedFallbackState {
+  entryId: string;
+  videoId: string;
+  reason: 'stream_bot_check';
+}
+
+const YT_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+
+const RESET_VIDEO_AND_FALLBACK = {
+  playbackMode: 'music' as const,
+  videoError: null as string | null,
+  youtubeEmbedFallback: null as YouTubeEmbedFallbackState | null,
+};
+
+export function resolveEligibleYouTubeFallbackVideoId(
+  entry: MusicQueueEntry | null,
+  ctx: {
+    httpStatus: number;
+    streamError: string | null;
+    isOffline: boolean;
+    connectMode: MusicConnectMode;
+    safeModeLocked: boolean;
+    playbackSource: 'offline_blob' | 'remote_stream' | null;
+  },
+): string | null {
+  // Strict double proof — ZERO false triggers
+  if (ctx.httpStatus !== 503 || ctx.streamError !== 'stream_bot_check') return null;
+  if (!entry || entry.kind !== 'song') return null;
+  if (ctx.isOffline || ctx.playbackSource === 'offline_blob') return null;
+  if (ctx.connectMode === 'remote_controlling' || ctx.safeModeLocked) return null;
+  const candidate =
+    entry.video_id?.trim() ||
+    (entry.ref?.provider === 'youtube_music' ? entry.ref.id?.trim() : '') ||
+    '';
+  return YT_VIDEO_ID_RE.test(candidate) ? candidate : null;
+}
 
 function genEntryId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -91,6 +129,7 @@ export interface MusicPlayerStore extends MusicPlayerStoreState {
   minimizedToNotificationCenter: boolean;
   playbackMode: 'music' | 'video';
   videoError: string | null;
+  youtubeEmbedFallback: YouTubeEmbedFallbackState | null;
 
   playEntries: (
     entries: MusicQueueEntry[],
@@ -147,6 +186,13 @@ export interface MusicPlayerStore extends MusicPlayerStoreState {
   setActiveJamId: (jamId: string | null) => void;
   setPlaybackMode: (mode: 'music' | 'video') => void;
   setVideoError: (err: string | null) => void;
+  failVideoMode: (message: string) => void;
+  activateYouTubeEmbedFallback: (payload: {
+    entryId: string;
+    httpStatus: number;
+    streamError: string | null;
+  }) => boolean;
+  clearYouTubeEmbedFallback: () => void;
 
   persistSessionSnapshot: (positionSec: number) => Promise<void>;
   rehydrateLastSession: (safeModeLocked?: boolean) => Promise<boolean>;
@@ -168,6 +214,7 @@ const INITIAL_STATE: MusicPlayerStoreState & {
   minimizedToNotificationCenter: boolean;
   playbackMode: 'music' | 'video';
   videoError: string | null;
+  youtubeEmbedFallback: YouTubeEmbedFallbackState | null;
 } = {
   generation: 0,
   status: 'idle',
@@ -214,6 +261,7 @@ const INITIAL_STATE: MusicPlayerStoreState & {
   minimizedToNotificationCenter: false,
   playbackMode: 'music',
   videoError: null,
+  youtubeEmbedFallback: null,
 };
 
 export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
@@ -254,8 +302,11 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
       connectMode: 'local',
       remoteDeviceId: null,
       remoteDeviceName: null,
-      playbackMode: current.video_id || current.media_kind === 'music_video' ? prev.playbackMode : 'music',
+      playbackMode: prev.youtubeEmbedFallback
+        ? 'music'
+        : (current.video_id || current.media_kind === 'music_video' ? prev.playbackMode : 'music'),
       videoError: null,
+      youtubeEmbedFallback: null,
     });
   },
 
@@ -502,6 +553,7 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
         progressiveContext: s.progressiveContext ? { ...s.progressiveContext, waiting: false } : null,
         sessionHistory: pushHistory(s.currentEntry),
         resumePositionSec: 0,
+        ...RESET_VIDEO_AND_FALLBACK,
       });
       return;
     }
@@ -523,6 +575,7 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
         contextBaseOrder: s.contextBaseOrder.filter((e) => nextContext.some((n) => n.entry_id === e.entry_id)),
         sessionHistory: pushHistory(s.currentEntry),
         resumePositionSec: 0,
+        ...RESET_VIDEO_AND_FALLBACK,
       });
       return;
     }
@@ -543,6 +596,7 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
       progressiveContext: null,
       sessionHistory: pushHistory(s.currentEntry),
       resumePositionSec: 0,
+      ...RESET_VIDEO_AND_FALLBACK,
     });
   },
 
@@ -583,6 +637,7 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
         progressiveContext: s.progressiveContext ? { ...s.progressiveContext, waiting: false } : null,
         sessionHistory: nextHistory,
         resumePositionSec: 0,
+        ...RESET_VIDEO_AND_FALLBACK,
       });
       return next;
     }
@@ -603,6 +658,7 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
         contextBaseOrder: s.contextBaseOrder.filter((e) => e.entry_id !== next.entry_id),
         sessionHistory: nextHistory,
         resumePositionSec: 0,
+        ...RESET_VIDEO_AND_FALLBACK,
       });
       return next;
     }
@@ -636,6 +692,7 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
         contextQueue: s.shuffle ? fisherYatesShuffle(rest) : rest,
         sessionHistory: [],
         resumePositionSec: 0,
+        ...RESET_VIDEO_AND_FALLBACK,
       });
       return first;
     }
@@ -654,6 +711,7 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
         autoplayQueue: rest,
         sessionHistory: nextHistory,
         resumePositionSec: 0,
+        ...RESET_VIDEO_AND_FALLBACK,
       });
       return next;
     }
@@ -691,6 +749,7 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
       contextBaseOrder: restoredBase,
       sessionHistory: restHistory,
       resumePositionSec: 0,
+      ...RESET_VIDEO_AND_FALLBACK,
     });
     return { restarted: false, entry: prevEntry };
   },
@@ -760,10 +819,52 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
   setContextPanelOpen: (open) => set({ contextPanelOpen: open }),
   setMinimizedToNotificationCenter: (minimized) => set({ minimizedToNotificationCenter: minimized }),
   setConnectState: (connectMode, remoteDeviceId = null, remoteDeviceName = null) =>
-    set({ connectMode, remoteDeviceId, remoteDeviceName }),
+    set({
+      connectMode,
+      remoteDeviceId,
+      remoteDeviceName,
+      ...(connectMode === 'remote_controlling' ? RESET_VIDEO_AND_FALLBACK : {}),
+    }),
   setActiveJamId: (activeJamId) => set({ activeJamId }),
-  setPlaybackMode: (playbackMode) => set({ playbackMode, videoError: null }),
+  setPlaybackMode: (playbackMode) =>
+    set((s) => {
+      if (playbackMode === 'music' && s.youtubeEmbedFallback) {
+        return s;
+      }
+      return { playbackMode, videoError: null };
+    }),
   setVideoError: (videoError) => set({ videoError }),
+  failVideoMode: (message) =>
+    set((s) => (s.youtubeEmbedFallback ? s : { playbackMode: 'music', videoError: message })),
+  activateYouTubeEmbedFallback: ({ entryId, httpStatus, streamError }) => {
+    const s = get();
+    if (!s.currentEntry || s.currentEntry.entry_id !== entryId) return false;
+    const isOffline =
+      useMusicPreferencesStore.getState().offlineModeManual ||
+      (typeof navigator !== 'undefined' && navigator.onLine === false);
+    const safeModeLocked = selectIsMusicLockedForAudio(useContentSafetyStore.getState(), false);
+    const videoId = resolveEligibleYouTubeFallbackVideoId(s.currentEntry, {
+      httpStatus,
+      streamError,
+      isOffline,
+      connectMode: s.connectMode,
+      safeModeLocked,
+      playbackSource: s.playbackSource,
+    });
+    if (!videoId) return false;
+    set({
+      youtubeEmbedFallback: { entryId, videoId, reason: 'stream_bot_check' },
+      playbackMode: 'video',
+      videoError: null,
+      errorCode: null,
+      stalledSince: null,
+      reconnectAttempt: 0,
+      reconnectExhausted: false,
+      status: 'paused',
+    });
+    return true;
+  },
+  clearYouTubeEmbedFallback: () => set({ ...RESET_VIDEO_AND_FALLBACK }),
 
   persistSessionSnapshot: async (positionSec) => {
     if (useMusicPreferencesStore.getState().isPrivateSessionActive()) return;
@@ -818,6 +919,7 @@ export const useMusicPlayerStore = create<MusicPlayerStore>((set, get) => ({
         repeat: snap.repeat || 'off',
         resumePositionSec: Math.max(0, Number(snap.positionSec) || 0),
         durationSec: restoredEntry.duration_ms ? restoredEntry.duration_ms / 1000 : null,
+        ...RESET_VIDEO_AND_FALLBACK,
       }));
       return true;
     } catch {

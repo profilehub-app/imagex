@@ -40,34 +40,14 @@ import {
   resolveMatchingOfflineBlobKey,
 } from '../../../services/musicPlaybackIdentity';
 
+import {
+  NON_RETRYABLE_STREAM_ERRORS,
+  isStrictBotCheckProbe,
+  probeStreamStatus,
+} from '../../../services/musicStreamProbe';
+
 function isBrowserNetworkOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
-}
-
-async function probeStreamOfflineStatus(url: string, signal?: AbortSignal): Promise<string | null> {
-  if (!url.startsWith('/api/music/')) return null;
-  const ctrl = new AbortController();
-  const timeout = window.setTimeout(() => ctrl.abort(), 2500);
-  const onAbort = () => ctrl.abort();
-  signal?.addEventListener('abort', onAbort, { once: true });
-  try {
-    const res = await fetch(url, {
-      method: 'HEAD',
-      cache: 'no-store',
-      credentials: 'same-origin',
-      signal: ctrl.signal,
-    });
-    if (res.status === 429) return 'stream_rate_limited';
-    if (res.status === 503) {
-      return 'stream_network_offline';
-    }
-    return null;
-  } catch {
-    return isBrowserNetworkOffline() ? 'stream_network_offline' : null;
-  } finally {
-    window.clearTimeout(timeout);
-    signal?.removeEventListener('abort', onAbort);
-  }
 }
 import { getEpisodeStreamUrl, readyStreamUrl, verifiedStreamUrl, warmVerifiedStream } from '../../../services/musicCatalogApi';
 import { registerMusicSafetyCleanup } from '../../../services/musicSafetySession';
@@ -162,7 +142,7 @@ export function subscribePlaybackBuffered(listener: TimeListener): () => void {
   };
 }
 
-function publishPlaybackTime(sec: number): void {
+export function publishPlaybackTime(sec: number): void {
   latestTimeSec = Number.isFinite(sec) && sec >= 0 ? sec : 0;
   for (const fn of timeListeners) {
     try {
@@ -322,6 +302,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   const repeat = useMusicPlayerStore((s) => s.repeat);
   const retryRequestNonce = useMusicPlayerStore((s) => s.retryRequestNonce);
   const connectMode = useMusicPlayerStore((s) => s.connectMode);
+  const youtubeEmbedFallback = useMusicPlayerStore((s) => s.youtubeEmbedFallback);
   const language = useAppStore((s) => s.settings.language);
   const selectedArtwork = useMusicPlayerCover(connectMode === 'remote_controlling' ? null : currentEntry, language, localOnly);
   const getArtworkRevision = () => getCoverBlobRevision(selectedArtwork);
@@ -435,6 +416,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   const handedOffPlaybackSourceRef = useRef<'offline_blob' | 'remote_stream'>('offline_blob');
   const standbyStateRef = useRef<StandbyDeckState | null>(null);
   const reconnectControllerRef = useRef<BoundedReconnectController | null>(null);
+  const lastProbedStreamErrorRef = useRef<string | null>(null);
   const executeRemoteReconnectRef = useRef<
     (ctx: { generation: number; attempt: number; maxAttempts: number; reason: ReconnectReason }) => Promise<boolean>
   >(async () => false);
@@ -1313,7 +1295,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   useEffect(() => {
     if (retryRequestNonce === 0) return;
     const ps = useMusicPlayerStore.getState();
-    if (!ps.currentEntry || safeModeEnabled || ps.connectMode === 'remote_controlling') return;
+    if (!ps.currentEntry || safeModeEnabled || ps.connectMode === 'remote_controlling' || ps.youtubeEmbedFallback) return;
     if (ps.playbackSource === 'offline_blob' || activeCacheUrlRef.current) {
       const el = getActiveEl();
       if (ps.playbackSource === 'offline_blob' && el?.error) {
@@ -1552,6 +1534,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
   }, [selectedArtwork, artworkRevision]);
 
   function startDeckPlayback(el: HTMLAudioElement, generation: number, retryAbort = true) {
+    if (useMusicPlayerStore.getState().youtubeEmbedFallback) return;
     const src = el.getAttribute('src');
     const isCurrent = () => useMusicPlayerStore.getState().generation === generation &&
       el === getActiveEl() && el.getAttribute('src') === src;
@@ -1564,6 +1547,10 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
           playInFlightGenRef.current = null;
         }
         const latest = useMusicPlayerStore.getState();
+        if (latest.youtubeEmbedFallback) {
+          el.pause();
+          return;
+        }
         if (latest.generation === generation) {
           if (latest.status === 'paused' || latest.status === 'idle' || latest.status === 'ended') {
             el.pause();
@@ -1613,6 +1600,7 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     return useMusicPlayerStore.subscribe((next, prev) => {
       const entry = next.currentEntry;
       if (!entry || next.connectMode === 'remote_controlling' || next.progressiveContext?.waiting ||
+          Boolean(next.youtubeEmbedFallback) ||
           (next.status !== 'resolving' && next.status !== 'playing') ||
           (next.generation === prev.generation && prev.status !== 'paused') ||
           (navigator.userActivation && !navigator.userActivation.isActive) ||
@@ -1698,6 +1686,10 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         setDeckASrc(null);
         setDeckBSrc(null);
         publishPlaybackTime(0);
+        return;
+      }
+
+      if (useMusicPlayerStore.getState().youtubeEmbedFallback?.entryId === currentEntry.entry_id) {
         return;
       }
 
@@ -1805,15 +1797,11 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         playInFlightGenRef.current = null;
       }
       bindDeckMedia(activeId, resolved.url, generation);
+      lastProbedStreamErrorRef.current = null;
       if (prevObjUrl) URL.revokeObjectURL(prevObjUrl);
       if (prevCacheUrl) musicPlaybackCache.releaseUrl(prevCacheUrl);
       const curState = useMusicPlayerStore.getState();
-      if (
-        curState.errorCode === 'offline_unavailable' ||
-        curState.errorCode === 'offline_blob_error' ||
-        curState.errorCode === 'stream_playback_error' ||
-        curState.errorCode === 'stream_network_offline'
-      ) {
+      if (curState.errorCode !== null) {
         setStatus(curState.status, null);
       }
 
@@ -2063,8 +2051,12 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       (el as HTMLAudioElement & { preservesPitch: boolean }).preservesPitch = true;
     }
 
-    if (!activeSrc || safeModeEnabled || connectMode === 'remote_controlling') {
+    if (!activeSrc || safeModeEnabled || connectMode === 'remote_controlling' || Boolean(youtubeEmbedFallback)) {
       cancelCrossfade();
+      if (youtubeEmbedFallback) {
+        clearWaitTimers(false);
+        reconnectControllerRef.current?.cancel(true);
+      }
       el.pause();
       const standbyEl = getDeckEl(getStandbyDeckId());
       if (standbyEl && !standbyEl.paused) standbyEl.pause();
@@ -2101,11 +2093,12 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       const standbyEl = getDeckEl(getStandbyDeckId());
       if (standbyEl && !standbyEl.paused) standbyEl.pause();
     }
-  }, [deckASrc, deckBSrc, loadedDeckGen, status, volume, muted, activePlaybackRate, safeModeEnabled, connectMode, generation, setStatus]);
+  }, [deckASrc, deckBSrc, loadedDeckGen, status, volume, muted, activePlaybackRate, safeModeEnabled, connectMode, youtubeEmbedFallback, generation, setStatus]);
 
   // 8. Apply explicit seek requests
   useEffect(() => {
     if (seekRequestSec === null) return;
+    if (useMusicPlayerStore.getState().youtubeEmbedFallback) return;
     pendingRecoverySeekRef.current = null;
     if (useMusicPlayerStore.getState().resumePositionSec > 0) {
       useMusicPlayerStore.setState({ resumePositionSec: 0 });
@@ -2403,8 +2396,25 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
         } else {
           const fallbackCandidate = readyRemoteSource(entry);
           if (fallbackCandidate) {
-            const probedErr = await probeStreamOfflineStatus(fallbackCandidate, abortCtrl.signal);
-            if (probedErr === 'stream_network_offline' || probedErr === 'stream_rate_limited') {
+            const probe = await probeStreamStatus(fallbackCandidate, abortCtrl.signal);
+            if (useMusicPlayerStore.getState().generation !== snapGen) return true;
+            if (isStrictBotCheckProbe(probe)) {
+              const activated = useMusicPlayerStore.getState().activateYouTubeEmbedFallback({
+                entryId: entry.entry_id,
+                httpStatus: probe!.httpStatus,
+                streamError: probe!.streamError,
+              });
+              if (activated) {
+                clearWaitTimers(false);
+                reconnectControllerRef.current?.cancel(true);
+                return true;
+              }
+            }
+            const probedErr = probe?.errorCode ?? null;
+            if (probedErr) {
+              lastProbedStreamErrorRef.current = probedErr;
+            }
+            if (probedErr && NON_RETRYABLE_STREAM_ERRORS.has(probedErr)) {
               clearWaitTimers(false);
               reconnectControllerRef.current?.cancel(true);
               setStatus('error', probedErr);
@@ -2738,9 +2748,25 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
       }
       const probedSrc = el.getAttribute('src') || '';
       if (probedSrc.startsWith('/api/music/')) {
-        const probedErr = await probeStreamOfflineStatus(probedSrc);
+        const probe = await probeStreamStatus(probedSrc);
         if (useMusicPlayerStore.getState().generation !== snapGen) return;
-        if (probedErr === 'stream_network_offline' || probedErr === 'stream_rate_limited') {
+        if (isStrictBotCheckProbe(probe)) {
+          const activated = useMusicPlayerStore.getState().activateYouTubeEmbedFallback({
+            entryId: entry.entry_id,
+            httpStatus: probe!.httpStatus,
+            streamError: probe!.streamError,
+          });
+          if (activated) {
+            clearWaitTimers(false);
+            reconnectControllerRef.current?.cancel(true);
+            return;
+          }
+        }
+        const probedErr = probe?.errorCode ?? null;
+        if (probedErr) {
+          lastProbedStreamErrorRef.current = probedErr;
+        }
+        if (probedErr && NON_RETRYABLE_STREAM_ERRORS.has(probedErr)) {
           clearWaitTimers(false);
           reconnectControllerRef.current?.cancel(true);
           setStatus('error', probedErr);
@@ -2759,7 +2785,9 @@ export const MusicAudioEngine: React.FC<{ localOnly?: boolean }> = ({ localOnly 
     if (useMusicPlayerStore.getState().generation === snapGen) {
       setStatus(
         'error',
-        isOfflineContext ? 'stream_network_offline' : 'stream_playback_error',
+        isOfflineContext
+          ? 'stream_network_offline'
+          : (lastProbedStreamErrorRef.current || 'stream_playback_error'),
       );
     }
   };

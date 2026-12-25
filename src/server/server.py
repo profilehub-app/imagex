@@ -355,6 +355,10 @@ app.add_middleware(
         "X-ImageX-Audio-Duration-Ms",
         "X-ImageX-Audio-SHA256",
         "X-ImageX-Playback-Source",
+        "X-ImageX-Stream-Error",
+        "X-ImageX-Media-Kind",
+        "X-ImageX-Video-Mode",
+        "X-ImageX-Video-Height",
     ],
 )
 
@@ -17142,9 +17146,79 @@ async def _timeline_video_resolve(video_id, page_url):
     except Exception:
         logger.debug('Timeline player quality lookup failed; trying source extraction', exc_info=True)
     return await resolve_progressive_video(video_id, page_url, _get_video_download_headers, load_cookie_string_into_cookiejar)
+async def _timeline_offline_resolve(video_id, page_url):
+    """Prefer direct progressive / H.264+AAC MP4 streams over VP9 multi-variant HLS for offline saves."""
+    try:
+        response = await get_video_stream_qualities(url=page_url, referer=page_url, _t=None)
+        payload = json.loads(response.body)
+        def _unwrap_proxy(option):
+            if not isinstance(option, str) or not option:
+                return None
+            parsed = urllib.parse.urlsplit(option)
+            if parsed.path == '/api/proxy-video-stream':
+                return urllib.parse.parse_qs(parsed.query).get('url', [None])[0]
+            return option
+
+        def _looks_like_hls_url(u: str) -> bool:
+            low = (u or '').lower()
+            return any(marker in low for marker in (
+                '.m3u8',
+                'media=hls',
+                '/hls/',
+                '/hls_variant/',
+                '/hls_playlist/',
+                'format=hls',
+                '_tpl_.',
+                '/multi=',
+            ))
+
+        # 1) Direct progressive MP4 (fastest, real Content-Length, Range resume)
+        prog = _unwrap_proxy(payload.get('progressive_stream_url'))
+        if prog and prog != page_url and prog.startswith('https://') and not _looks_like_hls_url(prog):
+            return {'stream_url': prog}
+
+        # 2) Direct non-HLS quality entries (prefer 720p -> <=1080p for iOS/Android/Windows compatibility & speed)
+        direct_entries = []
+        for entry in payload.get('qualities', []):
+            if not isinstance(entry, dict) or entry.get('has_audio') is False:
+                continue
+            cand = _unwrap_proxy(entry.get('streamUrl'))
+            if not cand or cand == page_url or not cand.startswith('https://'):
+                continue
+            if _looks_like_hls_url(cand):
+                continue
+            h = entry.get('height')
+            h_num = int(h) if isinstance(h, (int, float)) and not isinstance(h, bool) and h > 0 else 0
+            direct_entries.append((h_num, cand))
+        if direct_entries:
+            # Prefer 720p if available; else highest <= 1080p; else highest available
+            preferred = [e for e in direct_entries if e[0] == 720] or [e for e in direct_entries if 0 < e[0] <= 1080] or direct_entries
+            best_h, best_u = max(preferred, key=lambda e: e[0])
+            result = {'stream_url': best_u}
+            if best_h > 0:
+                result['height'] = best_h
+            return result
+
+        # 3) Fallback to HLS master only when no direct MP4/DASH stream exists
+        hls = _unwrap_proxy(payload.get('master_hls_url'))
+        if hls and hls != page_url and hls.startswith('https://'):
+            return {'stream_url': hls}
+    except SafeModeBlockedError:
+        raise
+    except HTTPException as exc:
+        if exc.status_code == 403:
+            raise
+        logger.debug('Offline quality lookup failed; trying source extraction', exc_info=True)
+    except Exception:
+        logger.debug('Offline quality lookup failed; trying source extraction', exc_info=True)
+    return await resolve_progressive_video(video_id, page_url, _get_video_download_headers, load_cookie_string_into_cookiejar)
+
+
 app.include_router(timeline_video_router(TimelineVideoSaver(
     video_service, _timeline_video_resolve, sanitize_folder_name,
     _ProfileHubPath(DATA_DIR) / 'profile-hub-execution' / 'timeline-folders.sqlite3',
+    resolve_offline_fn=_timeline_offline_resolve,
+    headers_fn=_get_video_download_headers,
 )))
 
 
