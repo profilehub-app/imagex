@@ -96,6 +96,12 @@ export interface ProfileHubLibraryState extends PersistedLibrarySnapshot {
     rawItem: RawLibraryMediaInput,
     present: boolean
   ) => Promise<boolean>;
+  batchRemovePlaylistItems: (playlistId: string, itemKeys: string[]) => Promise<number>;
+  batchMovePlaylistItems: (
+    sourcePlaylistId: string,
+    targetPlaylistId: string,
+    itemKeys: string[]
+  ) => Promise<number>;
 }
 
 const initial = readLocalSnapshot();
@@ -392,6 +398,106 @@ export const useProfileHubLibraryStore = create<ProfileHubLibraryState>((set, ge
       return true;
     } catch {
       return true;
+    }
+  },
+
+  batchRemovePlaylistItems: async (playlistId, itemKeys) => {
+    const uniqueKeys = Array.from(new Set(itemKeys.map((k) => k.trim()).filter(Boolean)));
+    if (uniqueKeys.length === 0) return 0;
+    const keySet = new Set(uniqueKeys);
+    const now = Date.now();
+    let removedCount = 0;
+    const nextPlaylists = get().playlists.map((pl) => {
+      if (pl.id !== playlistId) return pl;
+      const kept = pl.items.filter((entry) => {
+        if (keySet.has(entry.key)) {
+          removedCount += 1;
+          return false;
+        }
+        return true;
+      });
+      const firstThumb = kept.find((e) => e.thumbnailUrl)?.thumbnailUrl || '';
+      return { ...pl, items: kept, coverUrl: firstThumb, updatedAt: now };
+    });
+    set({ playlists: nextPlaylists });
+    persistStateSnapshot({ ...get(), playlists: nextPlaylists });
+
+    if (typeof fetch === 'undefined') return removedCount;
+    try {
+      const res = await fetch(
+        `/api/profile-hub/library/playlists/${encodeURIComponent(playlistId)}/items/batch-remove`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ itemKeys: uniqueKeys }),
+        }
+      );
+      if (res.ok) {
+        const data = (await res.json()) as { playlists?: LibraryPlaylist[]; removedCount?: number };
+        if (Array.isArray(data.playlists)) {
+          set({ playlists: data.playlists, serverAvailable: true });
+          persistStateSnapshot({ ...get(), playlists: data.playlists });
+        }
+        return typeof data.removedCount === 'number' ? data.removedCount : removedCount;
+      }
+      return removedCount;
+    } catch {
+      return removedCount;
+    }
+  },
+
+  batchMovePlaylistItems: async (sourcePlaylistId, targetPlaylistId, itemKeys) => {
+    const uniqueKeys = Array.from(new Set(itemKeys.map((k) => k.trim()).filter(Boolean)));
+    if (uniqueKeys.length === 0 || sourcePlaylistId === targetPlaylistId) return 0;
+    const keySet = new Set(uniqueKeys);
+    const currentPlaylists = get().playlists;
+    const source = currentPlaylists.find((pl) => pl.id === sourcePlaylistId);
+    const target = currentPlaylists.find((pl) => pl.id === targetPlaylistId);
+    if (!source || !target) return 0;
+
+    const toMove = source.items.filter((entry) => keySet.has(entry.key));
+    const now = Date.now();
+    const existingTargetKeys = new Set(target.items.map((entry) => entry.key));
+    const newTargetEntries = toMove.filter((entry) => !existingTargetKeys.has(entry.key));
+
+    const nextPlaylists = currentPlaylists.map((pl) => {
+      if (pl.id === sourcePlaylistId) {
+        const remaining = pl.items.filter((entry) => !keySet.has(entry.key));
+        const firstThumb = remaining.find((e) => e.thumbnailUrl)?.thumbnailUrl || '';
+        return { ...pl, items: remaining, coverUrl: firstThumb, updatedAt: now };
+      }
+      if (pl.id === targetPlaylistId) {
+        const merged = [...newTargetEntries, ...pl.items];
+        const firstThumb = merged.find((e) => e.thumbnailUrl)?.thumbnailUrl || '';
+        return { ...pl, items: merged, coverUrl: firstThumb, updatedAt: now };
+      }
+      return pl;
+    });
+
+    set({ playlists: nextPlaylists });
+    persistStateSnapshot({ ...get(), playlists: nextPlaylists });
+
+    if (typeof fetch === 'undefined') return toMove.length;
+    try {
+      const res = await fetch(
+        `/api/profile-hub/library/playlists/${encodeURIComponent(sourcePlaylistId)}/items/batch-move`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ targetPlaylistId, itemKeys: uniqueKeys }),
+        }
+      );
+      if (res.ok) {
+        const data = (await res.json()) as { playlists?: LibraryPlaylist[]; movedCount?: number };
+        if (Array.isArray(data.playlists)) {
+          set({ playlists: data.playlists, serverAvailable: true });
+          persistStateSnapshot({ ...get(), playlists: data.playlists });
+        }
+        return typeof data.movedCount === 'number' ? data.movedCount : toMove.length;
+      }
+      return toMove.length;
+    } catch {
+      return toMove.length;
     }
   },
 }));

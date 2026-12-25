@@ -616,6 +616,9 @@ export const TimelinePostCard: React.FC<TimelinePostCardProps> = ({
 
   const fetchFreshQualities = useCallback(
     (force = false): Promise<FreshTimelineStreams | null> => {
+      if (post.videoUrl?.startsWith('blob:') || post.videoUrl?.startsWith('data:')) {
+        return Promise.resolve(null);
+      }
       if (!force && qualitiesRequestRef.current?.generation === playbackGenerationRef.current) {
         return qualitiesRequestRef.current.promise;
       }

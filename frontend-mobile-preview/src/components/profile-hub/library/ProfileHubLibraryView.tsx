@@ -1,21 +1,29 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
   Check,
+  CheckSquare,
   Clock,
+  Download,
   ExternalLink,
   Film,
+  FolderInput,
+  HardDriveDownload,
   Heart,
   History,
   Images,
   ListPlus,
   ListVideo,
+  Loader2,
   Pencil,
   Play,
   Plus,
   Search,
+  SkipBack,
+  SkipForward,
   Sparkles,
+  Square,
   ThumbsUp,
   Trash2,
   UserRound,
@@ -48,6 +56,17 @@ import { SafeModeToggleButton } from '../../common/SafeModeToggleButton';
 import { ContentSafetyBadge, ContentSafetyMenuItem } from '../../common/ContentSafetyMenuItem';
 import { useProfileAvatarStore } from '../../../store/useProfileAvatarStore';
 import { fetchAlbumPhotos } from '../../../services/profileHubApi';
+import {
+  type BatchOfflineProgress,
+  getOfflineTimelineVideoIds,
+  getOfflineTimelineWatchMeta,
+  hydrateOfflineTimelineThumbnails,
+  isTimelinePlaylistSaveableItem,
+  saveTimelinePlaylistOffline,
+  TIMELINE_PLAYLIST_OFFLINE_CHANGED_EVENT,
+  timelineOfflineVideoId,
+} from '../../../services/timelinePlaylistOffline';
+import { VIDEO_OFFLINE_CHANGED_EVENT, getOfflineVideoBlobs } from '../../../services/videoOfflineDb';
 
 export type ProfileHubLibraryMode = 'history' | 'playlists' | 'favorites' | 'liked';
 
@@ -116,6 +135,8 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
   const renamePlaylist = useProfileHubLibraryStore((state) => state.renamePlaylist);
   const deletePlaylist = useProfileHubLibraryStore((state) => state.deletePlaylist);
   const setPlaylistItem = useProfileHubLibraryStore((state) => state.setPlaylistItem);
+  const batchRemovePlaylistItems = useProfileHubLibraryStore((state) => state.batchRemovePlaylistItems);
+  const batchMovePlaylistItems = useProfileHubLibraryStore((state) => state.batchMovePlaylistItems);
   const openPlaylistModal = useProfileHubLibraryStore((state) => state.openPlaylistModal);
 
   const setPendingCreatorProfileUrl = useProfileTimelineStore((state) => state.setPendingCreatorProfileUrl);
@@ -136,6 +157,69 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
   const [editPlaylistName, setEditPlaylistName] = useState('');
   const [editPlaylistDesc, setEditPlaylistDesc] = useState('');
   const [confirmDeletePlaylistId, setConfirmDeletePlaylistId] = useState<string | null>(null);
+
+  // Offline playlist saving state
+  const [offlineVideoIds, setOfflineVideoIds] = useState<Set<string>>(() => new Set());
+  const [offlineThumbUrls, setOfflineThumbUrls] = useState<Record<string, string>>({});
+  const [offlineBatchProgress, setOfflineBatchProgress] = useState<BatchOfflineProgress | null>(null);
+  const offlineAbortRef = useRef<AbortController | null>(null);
+
+  // Hydrate locally cached thumbnail blob URLs so offline playlist covers/cards render without Wi-Fi
+  useEffect(() => {
+    if (offlineVideoIds.size === 0) {
+      setOfflineThumbUrls({});
+      return;
+    }
+    let active = true;
+    let revokeFn: (() => void) | null = null;
+    void hydrateOfflineTimelineThumbnails(Array.from(offlineVideoIds))
+      .then(({ urls, revokeAll }) => {
+        if (!active) {
+          revokeAll();
+          return;
+        }
+        revokeFn = revokeAll;
+        setOfflineThumbUrls(urls);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+      revokeFn?.();
+    };
+  }, [offlineVideoIds]);
+
+  // Multi-select mode state (playlists detail)
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+  const [moveModalOpen, setMoveModalOpen] = useState(false);
+  const [moveNewPlaylistName, setMoveNewPlaylistName] = useState('');
+  const [autoAdvancePlaylist, setAutoAdvancePlaylist] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    const refresh = () => {
+      void getOfflineTimelineVideoIds()
+        .then((ids) => {
+          if (active) setOfflineVideoIds(ids);
+        })
+        .catch(() => undefined);
+    };
+    refresh();
+    window.addEventListener(TIMELINE_PLAYLIST_OFFLINE_CHANGED_EVENT, refresh);
+    window.addEventListener(VIDEO_OFFLINE_CHANGED_EVENT, refresh);
+    return () => {
+      active = false;
+      window.removeEventListener(TIMELINE_PLAYLIST_OFFLINE_CHANGED_EVENT, refresh);
+      window.removeEventListener(VIDEO_OFFLINE_CHANGED_EVENT, refresh);
+    };
+  }, []);
+
+  useEffect(() => {
+    // Clear selection when leaving a playlist or switching tabs
+    setSelectionMode(false);
+    setSelectedKeys(new Set());
+    setMoveModalOpen(false);
+  }, [selectedPlaylistId, mode]);
 
   // Inline playback (Watch View + Album Lightbox)
   const [watchSession, setWatchSession] = useState<TimelineWatchSession | null>(null);
@@ -232,9 +316,59 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
     );
   }, [mode, selectedPlaylist, playlists, normalizedQuery]);
 
+  const offlinePlayUrlRef = useRef<string | null>(null);
+  const revokeOfflinePlayUrl = () => {
+    if (offlinePlayUrlRef.current) {
+      URL.revokeObjectURL(offlinePlayUrlRef.current);
+      offlinePlayUrlRef.current = null;
+    }
+  };
+  useEffect(() => () => revokeOfflinePlayUrl(), []);
+
   const handleOpenWatch = (item: LibraryMediaItem, playlistId: string | null = null) => {
     const post = libraryItemToTimelinePost(item);
     setWatchPlaylistContext(playlistId);
+    const offlineId = isTimelinePlaylistSaveableItem(item) ? timelineOfflineVideoId(item) : null;
+    if (offlineId && offlineVideoIds.has(offlineId)) {
+      void getOfflineVideoBlobs(offlineId)
+        .then((blobs) => {
+          if (blobs?.video) {
+            revokeOfflinePlayUrl();
+            const blobUrl = URL.createObjectURL(blobs.video);
+            offlinePlayUrlRef.current = blobUrl;
+            const watchMeta = getOfflineTimelineWatchMeta(offlineId, item.sourceUrl);
+            const offlinePost = {
+              ...post,
+              videoUrl: blobUrl,
+              thumbnail: offlineThumbUrls[offlineId] || post.thumbnail,
+              creatorName: watchMeta?.creatorName || post.creatorName,
+              creatorAvatar: watchMeta?.creatorAvatarDataUrl || post.creatorAvatar,
+              masterHlsUrl: undefined,
+              qualities: [],
+            };
+            setWatchSession({
+              post: offlinePost,
+              handoff: { currentTime: 0, isMuted: false, isPlaying: true },
+              authorUrl: item.creatorUrl || undefined,
+            });
+            return;
+          }
+          setWatchSession({
+            post,
+            handoff: { currentTime: 0, isMuted: false, isPlaying: true },
+            authorUrl: item.creatorUrl || undefined,
+          });
+        })
+        .catch(() => {
+          setWatchSession({
+            post,
+            handoff: { currentTime: 0, isMuted: false, isPlaying: true },
+            authorUrl: item.creatorUrl || undefined,
+          });
+        });
+      return;
+    }
+    revokeOfflinePlayUrl();
     setWatchSession({
       post,
       handoff: { currentTime: 0, isMuted: false, isPlaying: true },
@@ -396,6 +530,129 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
     ? playlists.find((pl) => pl.id === watchPlaylistContext) || null
     : null;
 
+  const activePlayableQueue = useMemo(
+    () =>
+      activeWatchPlaylist
+        ? activeWatchPlaylist.items.filter((plItem) => plItem.kind === 'video' || plItem.kind === 'gif')
+        : [],
+    [activeWatchPlaylist],
+  );
+
+  const activeWatchIndex = useMemo(() => {
+    if (!watchSession || activePlayableQueue.length === 0) return -1;
+    return activePlayableQueue.findIndex((plItem) => plItem.id === watchSession.post.id);
+  }, [watchSession, activePlayableQueue]);
+
+  const handleWatchNext = () => {
+    if (!activeWatchPlaylist || activeWatchIndex < 0) return;
+    const nextItem = activePlayableQueue[activeWatchIndex + 1];
+    if (nextItem) {
+      handleOpenWatch(nextItem, activeWatchPlaylist.id);
+    }
+  };
+
+  const handleWatchPrev = () => {
+    if (!activeWatchPlaylist || activeWatchIndex <= 0) return;
+    const prevItem = activePlayableQueue[activeWatchIndex - 1];
+    if (prevItem) {
+      handleOpenWatch(prevItem, activeWatchPlaylist.id);
+    }
+  };
+
+  const handleSaveOfflineBatch = async (playlist: LibraryPlaylist, subsetItems?: LibraryMediaItem[]) => {
+    if (offlineBatchProgress && !offlineBatchProgress.done) return;
+    const targetItems = (subsetItems ?? playlist.items).filter(isTimelinePlaylistSaveableItem);
+    if (targetItems.length === 0) {
+      addNotification({
+        type: 'info',
+        title: playlist.name,
+        message: t.offlineNoVideosToSave,
+      });
+      return;
+    }
+    const controller = new AbortController();
+    offlineAbortRef.current = controller;
+    const result = await saveTimelinePlaylistOffline(
+      playlist,
+      targetItems,
+      (progress) => setOfflineBatchProgress(progress),
+      controller.signal,
+    );
+    offlineAbortRef.current = null;
+    try {
+      const refreshed = await getOfflineTimelineVideoIds();
+      setOfflineVideoIds(refreshed);
+    } catch {
+      // ignore
+    }
+    if (result.savedIds.length > 0) {
+      addNotification({
+        type: 'success',
+        title: playlist.name,
+        message: t.offlineSavedToast.replace('{count}', String(result.savedIds.length)),
+      });
+    }
+    if (result.failedItems.length > 0) {
+      addNotification({
+        type: 'warning',
+        title: playlist.name,
+        message: t.offlineSaveFailedToast.replace('{failed}', String(result.failedItems.length)),
+      });
+    }
+    window.setTimeout(() => {
+      setOfflineBatchProgress((prev) => (prev?.done ? null : prev));
+    }, 2500);
+  };
+
+  const handleToggleSelectKey = (key: string) => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const handleBatchRemove = async () => {
+    if (!selectedPlaylist || selectedKeys.size === 0) return;
+    const keys = Array.from(selectedKeys);
+    const removed = await batchRemovePlaylistItems(selectedPlaylist.id, keys);
+    setSelectedKeys(new Set());
+    setSelectionMode(false);
+    addNotification({
+      type: 'info',
+      title: selectedPlaylist.name,
+      message: t.removedSelectedToast.replace('{count}', String(removed || keys.length)),
+    });
+  };
+
+  const handleBatchMoveToPlaylist = async (targetPlaylistId: string, targetName: string) => {
+    if (!selectedPlaylist || selectedKeys.size === 0) return;
+    const keys = Array.from(selectedKeys);
+    const moved = await batchMovePlaylistItems(selectedPlaylist.id, targetPlaylistId, keys);
+    setMoveModalOpen(false);
+    setMoveNewPlaylistName('');
+    setSelectedKeys(new Set());
+    setSelectionMode(false);
+    addNotification({
+      type: 'success',
+      title: targetName,
+      message: t.movedToPlaylistToast
+        .replace('{count}', String(moved || keys.length))
+        .replace('{name}', targetName),
+    });
+  };
+
+  const handleCreateAndMove = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const trimmed = moveNewPlaylistName.trim();
+    if (!trimmed) return;
+    const created = await createPlaylist(trimmed, '');
+    if (created) {
+      await handleBatchMoveToPlaylist(created.id, created.name);
+    }
+  };
+
   return (
     <div className="flex-1 tl-themed bg-[var(--tl-bg)] text-[var(--tl-text-primary)] flex flex-col w-full max-w-full min-w-0">
       {/* Mobile Header matching Timeline's approved app-icon + IMAGEX menu trigger */}
@@ -439,38 +696,80 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
 
       {watchSession ? (
         <div className="w-full imagex-desktop-shell-container max-w-7xl mx-auto px-0 sm:px-6 py-2 sm:py-4 space-y-4">
-          {activeWatchPlaylist && activeWatchPlaylist.items.length > 1 && (
-            <div className="mx-3.5 sm:mx-0 rounded-2xl bg-[var(--tl-surface)] border border-[var(--tl-border)] p-3 flex items-center justify-between gap-3 flex-wrap">
+          {activeWatchPlaylist && activePlayableQueue.length > 0 && (
+            <div className="mx-3.5 sm:mx-0 rounded-2xl bg-[var(--tl-surface)] border border-[var(--tl-border)] p-3 flex items-center justify-between gap-3 flex-wrap" data-playlist-watch-bar>
               <div className="flex items-center gap-2 min-w-0">
                 <ListVideo className="w-4 h-4 text-[var(--tl-accent-text)] shrink-0" />
                 <span className="text-xs font-bold text-[var(--tl-text-primary)] truncate">
                   {activeWatchPlaylist.name}
                 </span>
-                <span className="text-[11px] text-[var(--tl-text-muted)] shrink-0">
+                <span className="text-[11px] font-mono text-[var(--tl-accent-text)] shrink-0">
+                  {activeWatchIndex >= 0 ? `${activeWatchIndex + 1} / ${activePlayableQueue.length}` : activePlayableQueue.length}
+                </span>
+                <span className="text-[11px] text-[var(--tl-text-muted)] shrink-0 hidden sm:inline">
                   • {t.playlistVideosUpNext}
                 </span>
               </div>
-              <div className="flex items-center gap-1.5 overflow-x-auto max-w-full no-scrollbar">
-                {activeWatchPlaylist.items
-                  .filter((plItem) => plItem.kind === 'video' || plItem.kind === 'gif')
-                  .slice(0, 8)
-                  .map((plItem) => {
-                    const activeItem = plItem.id === watchSession.post.id;
-                    return (
-                      <button
-                        key={plItem.key}
-                        type="button"
-                        onClick={() => handleOpenWatch(plItem, activeWatchPlaylist.id)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold truncate max-w-[160px] transition-colors ${
-                          activeItem
-                            ? 'bg-[var(--tl-accent)] text-[var(--tl-accent-contrast)]'
-                            : 'bg-[var(--tl-surface-elevated)] text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)]'
-                        }`}
-                      >
-                        {plItem.title || t.unknownTitle}
-                      </button>
-                    );
-                  })}
+              <div className="flex items-center gap-1.5 flex-wrap max-w-full">
+                {activePlayableQueue.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      data-playlist-prev
+                      disabled={activeWatchIndex <= 0}
+                      onClick={handleWatchPrev}
+                      title={t.previousVideo}
+                      aria-label={t.previousVideo}
+                      className="h-8 w-8 inline-flex items-center justify-center rounded-lg bg-[var(--tl-surface-elevated)] border border-[var(--tl-border-strong)] text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] disabled:opacity-40 transition-colors"
+                    >
+                      <SkipBack className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      data-playlist-next
+                      disabled={activeWatchIndex < 0 || activeWatchIndex >= activePlayableQueue.length - 1}
+                      onClick={handleWatchNext}
+                      title={t.nextVideo}
+                      aria-label={t.nextVideo}
+                      className="h-8 w-8 inline-flex items-center justify-center rounded-lg bg-[var(--tl-surface-elevated)] border border-[var(--tl-border-strong)] text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] disabled:opacity-40 transition-colors"
+                    >
+                      <SkipForward className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      data-playlist-auto-advance
+                      aria-pressed={autoAdvancePlaylist}
+                      onClick={() => setAutoAdvancePlaylist((prev) => !prev)}
+                      className={`h-8 px-2.5 inline-flex items-center justify-center rounded-lg border text-[11px] font-semibold transition-colors ${
+                        autoAdvancePlaylist
+                          ? 'bg-[var(--tl-accent-soft)] border-[var(--tl-accent-border)] text-[var(--tl-accent-text)]'
+                          : 'bg-[var(--tl-surface-elevated)] border-[var(--tl-border-strong)] text-[var(--tl-text-muted)]'
+                      }`}
+                    >
+                      {t.autoAdvanceLabel}
+                    </button>
+                  </>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 overflow-x-auto max-w-full no-scrollbar w-full pt-1">
+                {activePlayableQueue.map((plItem, idx) => {
+                  const activeItem = plItem.id === watchSession.post.id;
+                  return (
+                    <button
+                      key={plItem.key}
+                      type="button"
+                      onClick={() => handleOpenWatch(plItem, activeWatchPlaylist.id)}
+                      className={`h-7 px-2.5 inline-flex items-center gap-1 rounded-lg text-[11px] font-semibold truncate max-w-[180px] shrink-0 transition-colors ${
+                        activeItem
+                          ? 'bg-[var(--tl-accent)] text-[var(--tl-accent-contrast)]'
+                          : 'bg-[var(--tl-surface-elevated)] text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)]'
+                      }`}
+                    >
+                      <span className="font-mono opacity-75">{idx + 1}.</span>
+                      <span className="truncate">{plItem.title || t.unknownTitle}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -478,12 +777,18 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
             session={watchSession}
             active={true}
             onClose={() => {
+              revokeOfflinePlayUrl();
               setWatchSession(null);
               setWatchPlaylistContext(null);
             }}
             onChangeVideo={(next) => {
               setWatchSession(next);
               return true;
+            }}
+            onVideoEnded={() => {
+              if (autoAdvancePlaylist && activeWatchPlaylist && activeWatchIndex >= 0 && activeWatchIndex < activePlayableQueue.length - 1) {
+                handleWatchNext();
+              }
             }}
             onOpenCreator={handleOpenCreator}
           />
@@ -520,13 +825,12 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
             </div>
 
             <div className="flex items-center gap-2 shrink-0 flex-wrap">
-              <SafeModeToggleButton variant="toolbar" />
               {mode === 'playlists' && !selectedPlaylist && (
                 <button
                   type="button"
                   data-new-playlist-button
                   onClick={() => setCreatingPlaylist((prev) => !prev)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--tl-accent)] hover:bg-[var(--tl-accent-hover)] text-xs font-bold text-[var(--tl-accent-contrast)] shadow-lg shadow-[var(--tl-accent-shadow)] transition-colors"
+                  className="h-9 inline-flex items-center justify-center gap-1.5 px-3.5 rounded-xl bg-[var(--tl-accent)] hover:bg-[var(--tl-accent-hover)] text-xs font-bold text-[var(--tl-accent-contrast)] shadow-lg shadow-[var(--tl-accent-shadow)] leading-tight transition-colors"
                 >
                   <Plus className="w-4 h-4" />
                   <span>{t.newPlaylist}</span>
@@ -543,23 +847,67 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
                         const first = selectedPlaylist.items.find((entry) => entry.kind === 'video' || entry.kind === 'gif');
                         if (first) handleOpenWatch(first, selectedPlaylist.id);
                       }}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--tl-accent)] hover:bg-[var(--tl-accent-hover)] text-xs font-bold text-[var(--tl-accent-contrast)] transition-colors"
+                      className="h-9 inline-flex items-center justify-center gap-1.5 px-4 rounded-full bg-[var(--tl-accent)] hover:bg-[var(--tl-accent-hover)] text-xs font-semibold text-[var(--tl-accent-contrast)] leading-tight transition-colors"
                     >
-                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <Play className="w-3.5 h-3.5 fill-current translate-x-[1px]" />
                       <span>{t.playAll}</span>
+                    </button>
+                  )}
+                  {selectedPlaylist.items.some(isTimelinePlaylistSaveableItem) && (
+                    <button
+                      type="button"
+                      data-playlist-save-offline
+                      disabled={Boolean(offlineBatchProgress && !offlineBatchProgress.done)}
+                      onClick={() => void handleSaveOfflineBatch(selectedPlaylist)}
+                      className="h-9 inline-flex items-center justify-center gap-1.5 px-3.5 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] hover:border-[var(--tl-border-strong)] text-xs font-medium text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] disabled:opacity-60 leading-tight transition-colors"
+                    >
+                      {offlineBatchProgress && !offlineBatchProgress.done ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {offlineBatchProgress && !offlineBatchProgress.done
+                          ? t.offlineProgressLabel
+                              .replace('{completed}', String(offlineBatchProgress.completed))
+                              .replace('{total}', String(offlineBatchProgress.total))
+                          : t.saveAllOffline}
+                      </span>
+                    </button>
+                  )}
+                  {selectedPlaylist.items.length > 0 && (
+                    <button
+                      type="button"
+                      data-playlist-select-toggle
+                      aria-pressed={selectionMode}
+                      onClick={() => {
+                        setSelectionMode((prev) => {
+                          if (prev) setSelectedKeys(new Set());
+                          return !prev;
+                        });
+                      }}
+                      className={`h-9 inline-flex items-center justify-center gap-1.5 px-3.5 rounded-full border text-xs font-medium leading-tight transition-colors ${
+                        selectionMode
+                          ? 'bg-[var(--tl-accent-soft)] border-[var(--tl-accent-border)] text-[var(--tl-accent-text)]'
+                          : 'bg-[var(--tl-surface-elevated)] border-[var(--tl-border)] hover:border-[var(--tl-border-strong)] text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)]'
+                      }`}
+                    >
+                      <CheckSquare className="w-3.5 h-3.5" />
+                      <span>{selectionMode ? t.exitSelection : t.selectItems}</span>
                     </button>
                   )}
                   <button
                     type="button"
+                    title={t.renamePlaylist}
+                    aria-label={t.renamePlaylist}
                     onClick={() => {
                       setEditingPlaylistId(selectedPlaylist.id);
                       setEditPlaylistName(selectedPlaylist.name);
                       setEditPlaylistDesc(selectedPlaylist.description);
                     }}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--tl-surface-elevated)] border border-[var(--tl-border-strong)] hover:border-[var(--tl-accent-border)] text-xs font-semibold text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] transition-colors"
+                    className="h-9 w-9 inline-flex items-center justify-center rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] hover:border-[var(--tl-border-strong)] text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] transition-colors"
                   >
                     <Pencil className="w-3.5 h-3.5" />
-                    <span>{t.renamePlaylist}</span>
                   </button>
                   <ContentSafetyMenuItem
                     entityType="playlists"
@@ -827,7 +1175,14 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
                 {filteredPlaylists.map((playlist) => {
                   const thumbItems = playlist.items
-                    .filter((item): item is LibraryMediaItem & { thumbnailUrl: string } => Boolean(item.thumbnailUrl))
+                    .map((item) => {
+                      const offlineThumb = isTimelinePlaylistSaveableItem(item)
+                        ? offlineThumbUrls[timelineOfflineVideoId(item)]
+                        : undefined;
+                      const resolvedThumb = offlineThumb || item.thumbnailUrl;
+                      return resolvedThumb ? { ...item, thumbnailUrl: resolvedThumb } : null;
+                    })
+                    .filter((item): item is LibraryMediaItem & { thumbnailUrl: string } => item !== null)
                     .slice(0, 4);
                   const countLabel =
                     playlist.items.length === 1 ? t.itemsCountSingular : t.itemsCountPlural;
@@ -853,12 +1208,15 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
                                   alt=""
                                   referrerPolicy="no-referrer"
                                   className="w-full h-full object-cover"
-                                  onError={(e) =>
-                                    handleProxiedImageError(e, {
-                                      rawUrl: thumbItem.thumbnailUrl,
-                                      referer: thumbItem.sourceUrl || thumbItem.creatorUrl,
-                                      hideOnExhausted: true,
-                                    })
+                                  onError={
+                                    thumbItem.thumbnailUrl.startsWith('blob:')
+                                      ? undefined
+                                      : (e) =>
+                                          handleProxiedImageError(e, {
+                                            rawUrl: thumbItem.thumbnailUrl,
+                                            referer: thumbItem.sourceUrl || thumbItem.creatorUrl,
+                                            hideOnExhausted: true,
+                                          })
                                   }
                                 />
                               ))}
@@ -869,12 +1227,15 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
                               alt=""
                               referrerPolicy="no-referrer"
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                              onError={(e) =>
-                                handleProxiedImageError(e, {
-                                  rawUrl: thumbItems[0].thumbnailUrl,
-                                  referer: thumbItems[0].sourceUrl || thumbItems[0].creatorUrl,
-                                  hideOnExhausted: true,
-                                })
+                              onError={
+                                thumbItems[0].thumbnailUrl.startsWith('blob:')
+                                  ? undefined
+                                  : (e) =>
+                                      handleProxiedImageError(e, {
+                                        rawUrl: thumbItems[0].thumbnailUrl,
+                                        referer: thumbItems[0].sourceUrl || thumbItems[0].creatorUrl,
+                                        hideOnExhausted: true,
+                                      })
                               }
                             />
                           ) : (
@@ -1023,29 +1384,51 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
                         ? { icon: <Sparkles className="w-3 h-3" />, label: t.filterGifs }
                         : { icon: <Film className="w-3 h-3" />, label: t.filterVideos };
 
+                const isSelected = selectionMode && selectedKeys.has(item.key);
+                const isOfflineSaved =
+                  isTimelinePlaylistSaveableItem(item) &&
+                  offlineVideoIds.has(timelineOfflineVideoId(item));
+                const effectiveThumb =
+                  (isOfflineSaved ? offlineThumbUrls[timelineOfflineVideoId(item)] : undefined) ||
+                  item.thumbnailUrl;
+
                 return (
                   <article
                     key={item.key}
                     data-library-card={item.key}
-                    className="rounded-2xl bg-[var(--tl-surface)] border border-[var(--tl-border)] hover:border-[var(--tl-accent-border)] overflow-hidden flex flex-col transition-colors shadow-lg min-w-0"
+                    data-selected={isSelected ? 'true' : undefined}
+                    className={`rounded-2xl bg-[var(--tl-surface)] border overflow-hidden flex flex-col transition-colors shadow-lg min-w-0 ${
+                      isSelected
+                        ? 'border-[var(--tl-accent)] ring-2 ring-[var(--tl-accent-ring)]'
+                        : 'border-[var(--tl-border)] hover:border-[var(--tl-accent-border)]'
+                    }`}
                   >
                     <button
                       type="button"
-                      onClick={() => handleActivateItem(item, selectedPlaylist?.id || null)}
+                      onClick={() => {
+                        if (selectionMode && mode === 'playlists' && selectedPlaylist) {
+                          handleToggleSelectKey(item.key);
+                          return;
+                        }
+                        handleActivateItem(item, selectedPlaylist?.id || null);
+                      }}
                       className="text-left group relative aspect-video bg-black overflow-hidden focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--tl-accent-text)]"
                     >
-                      {item.thumbnailUrl ? (
+                      {effectiveThumb ? (
                         <img
-                          src={item.thumbnailUrl}
+                          src={effectiveThumb}
                           alt={item.title || t.unknownTitle}
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                          onError={(e) =>
-                            handleProxiedImageError(e, {
-                              rawUrl: item.thumbnailUrl,
-                              referer: item.sourceUrl || item.creatorUrl,
-                              hideOnExhausted: true,
-                            })
+                          onError={
+                            effectiveThumb.startsWith('blob:')
+                              ? undefined
+                              : (e) =>
+                                  handleProxiedImageError(e, {
+                                    rawUrl: effectiveThumb,
+                                    referer: item.sourceUrl || item.creatorUrl,
+                                    hideOnExhausted: true,
+                                  })
                           }
                         />
                       ) : (
@@ -1054,9 +1437,32 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
                         </div>
                       )}
                       <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/25 pointer-events-none" />
-                      <div className="absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/75 text-[10px] font-bold text-white border border-white/10">
-                        {kindBadge.icon}
-                        <span>{kindBadge.label}</span>
+                      {selectionMode && mode === 'playlists' && selectedPlaylist && (
+                        <span
+                          aria-hidden="true"
+                          className={`absolute top-2 right-2 w-6 h-6 rounded-lg border flex items-center justify-center shadow-md ${
+                            isSelected
+                              ? 'bg-[var(--tl-accent)] border-[var(--tl-accent)] text-[var(--tl-accent-contrast)]'
+                              : 'bg-black/65 border-white/40 text-white/80'
+                          }`}
+                        >
+                          {isSelected ? <Check className="w-4 h-4" /> : <Square className="w-3.5 h-3.5 opacity-60" />}
+                        </span>
+                      )}
+                      <div className="absolute top-2 left-2 flex items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/75 text-[10px] font-bold text-white border border-white/10">
+                          {kindBadge.icon}
+                          <span>{kindBadge.label}</span>
+                        </span>
+                        {isOfflineSaved && (
+                          <span
+                            data-offline-badge
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/75 backdrop-blur-md text-[10px] font-semibold text-emerald-300 border border-emerald-400/25"
+                          >
+                            <HardDriveDownload className="w-3 h-3" />
+                            <span>Offline</span>
+                          </span>
+                        )}
                       </div>
                       {item.duration && (
                         <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/80 font-mono text-[10px] font-bold text-white">
@@ -1098,14 +1504,27 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
                               }}
                               className="inline-flex items-center gap-1.5 min-w-0 text-xs text-[var(--tl-text-secondary)] hover:text-[var(--tl-accent-text)] transition-colors"
                             >
-                              <SourceAvatar
-                                name={creatorDisplay || 'creator'}
-                                src={item.creatorAvatar}
-                                profileUrl={item.creatorUrl}
-                                referer={item.creatorUrl || item.sourceUrl}
-                                hydrate
-                                className="w-5 h-5 rounded-full object-cover shrink-0 bg-[var(--tl-surface-elevated)]"
-                              />
+                              {(() => {
+                                const offlineAvatar = isOfflineSaved
+                                  ? getOfflineTimelineWatchMeta(timelineOfflineVideoId(item), item.sourceUrl)?.creatorAvatarDataUrl
+                                  : undefined;
+                                return offlineAvatar ? (
+                                  <img
+                                    src={offlineAvatar}
+                                    alt={creatorDisplay || 'creator'}
+                                    className="w-5 h-5 rounded-full object-cover shrink-0 bg-[var(--tl-surface-elevated)]"
+                                  />
+                                ) : (
+                                  <SourceAvatar
+                                    name={creatorDisplay || 'creator'}
+                                    src={item.creatorAvatar}
+                                    profileUrl={item.creatorUrl}
+                                    referer={item.creatorUrl || item.sourceUrl}
+                                    hydrate
+                                    className="w-5 h-5 rounded-full object-cover shrink-0 bg-[var(--tl-surface-elevated)]"
+                                  />
+                                );
+                              })()}
                               <span className="truncate font-medium">
                                 {creatorDisplay}
                               </span>
@@ -1233,6 +1652,154 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
               })}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Floating Multi-Select Action Bar inside Playlist Detail */}
+      {mode === 'playlists' && selectedPlaylist && selectionMode && !watchSession && (
+        <div
+          data-playlist-selection-bar
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 w-[min(95vw,680px)] rounded-2xl bg-[var(--tl-surface)]/95 backdrop-blur-xl border border-[var(--tl-border-strong)] shadow-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5 flex-wrap"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-xs font-semibold text-[var(--tl-text-primary)] whitespace-nowrap">
+              {t.selectedCount.replace('{count}', String(selectedKeys.size))}
+            </span>
+            <button
+              type="button"
+              data-playlist-select-all
+              onClick={() => {
+                if (selectedKeys.size === displayedItems.length && displayedItems.length > 0) {
+                  setSelectedKeys(new Set());
+                } else {
+                  setSelectedKeys(new Set(displayedItems.map((it) => it.key)));
+                }
+              }}
+              className="h-9 px-3 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] text-xs font-medium text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] leading-tight whitespace-nowrap transition-colors"
+            >
+              {selectedKeys.size === displayedItems.length && displayedItems.length > 0
+                ? t.deselectAll
+                : t.selectAll}
+            </button>
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              data-playlist-batch-save-offline
+              disabled={selectedKeys.size === 0 || Boolean(offlineBatchProgress && !offlineBatchProgress.done)}
+              onClick={() => {
+                const subset = selectedPlaylist.items.filter((it) => selectedKeys.has(it.key));
+                void handleSaveOfflineBatch(selectedPlaylist, subset);
+              }}
+              className="h-9 px-3 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] hover:border-emerald-500/40 text-xs font-medium text-[var(--tl-text-primary)] hover:text-emerald-300 inline-flex items-center gap-1.5 disabled:opacity-40 leading-tight whitespace-nowrap transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{t.saveOffline}</span>
+            </button>
+            <button
+              type="button"
+              data-playlist-batch-move
+              disabled={selectedKeys.size === 0}
+              onClick={() => setMoveModalOpen(true)}
+              className="h-9 px-3.5 rounded-full bg-[var(--tl-accent)] hover:bg-[var(--tl-accent-hover)] text-xs font-semibold text-[var(--tl-accent-contrast)] inline-flex items-center gap-1.5 disabled:opacity-40 leading-tight whitespace-nowrap transition-colors"
+            >
+              <FolderInput className="w-3.5 h-3.5" />
+              <span>{t.moveToPlaylist}</span>
+            </button>
+            <button
+              type="button"
+              data-playlist-batch-remove
+              disabled={selectedKeys.size === 0}
+              onClick={() => void handleBatchRemove()}
+              title={t.removeFromPlaylist}
+              aria-label={t.removeFromPlaylist}
+              className="h-9 w-9 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] hover:border-rose-500/40 hover:bg-rose-500/15 text-[var(--tl-text-secondary)] hover:text-rose-300 inline-flex items-center justify-center disabled:opacity-40 transition-colors"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectionMode(false);
+                setSelectedKeys(new Set());
+              }}
+              aria-label={t.cancel}
+              className="h-9 w-9 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] text-[var(--tl-text-secondary)] hover:text-[var(--tl-text-primary)] inline-flex items-center justify-center transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Move Selected Items to Another Playlist Modal */}
+      {moveModalOpen && selectedPlaylist && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          data-move-playlist-modal
+          onClick={() => setMoveModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[var(--tl-surface)] border border-[var(--tl-border-strong)] shadow-2xl p-4 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-[var(--tl-text-primary)]">
+                {t.moveSelectedTitle.replace('{count}', String(selectedKeys.size))}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setMoveModalOpen(false)}
+                aria-label={t.closeModal}
+                className="h-8 w-8 rounded-lg text-[var(--tl-text-muted)] hover:text-[var(--tl-text-primary)] hover:bg-[var(--tl-surface-hover)] inline-flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="max-h-56 overflow-y-auto space-y-1.5">
+              {playlists.filter((pl) => pl.id !== selectedPlaylist.id).length === 0 ? (
+                <p className="text-xs text-[var(--tl-text-muted)] py-3 text-center">{t.noOtherPlaylists}</p>
+              ) : (
+                playlists
+                  .filter((pl) => pl.id !== selectedPlaylist.id)
+                  .map((target) => (
+                    <button
+                      key={target.id}
+                      type="button"
+                      data-move-target-playlist={target.id}
+                      onClick={() => void handleBatchMoveToPlaylist(target.id, target.name)}
+                      className="w-full h-10 px-3 rounded-xl bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] hover:border-[var(--tl-accent-border)] flex items-center justify-between gap-2 text-xs font-semibold text-[var(--tl-text-primary)] transition-colors"
+                    >
+                      <span className="truncate flex items-center gap-2">
+                        <ListVideo className="w-4 h-4 text-[var(--tl-accent-text)] shrink-0" />
+                        <span className="truncate">{target.name}</span>
+                      </span>
+                      <span className="font-mono text-[11px] text-[var(--tl-text-muted)] shrink-0">
+                        {target.items.length}
+                      </span>
+                    </button>
+                  ))
+              )}
+            </div>
+            <form onSubmit={(e) => void handleCreateAndMove(e)} className="pt-2 border-t border-[var(--tl-border)] flex items-center gap-2">
+              <input
+                type="text"
+                value={moveNewPlaylistName}
+                onChange={(e) => setMoveNewPlaylistName(e.target.value)}
+                placeholder={t.playlistNamePlaceholder}
+                className="flex-1 h-9 px-3 rounded-xl bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] text-xs text-[var(--tl-text-primary)] placeholder:text-[var(--tl-text-muted)] focus:outline-none focus:border-[var(--tl-accent)]"
+              />
+              <button
+                type="submit"
+                disabled={!moveNewPlaylistName.trim()}
+                className="h-9 px-3 rounded-xl bg-[var(--tl-accent)] hover:bg-[var(--tl-accent-hover)] text-xs font-bold text-[var(--tl-accent-contrast)] disabled:opacity-40 whitespace-nowrap leading-tight"
+              >
+                {t.createAndMove}
+              </button>
+            </form>
+          </div>
         </div>
       )}
 

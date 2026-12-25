@@ -283,7 +283,20 @@ export async function listOfflineVideoIds(): Promise<Set<string>> {
 }
 
 export async function getOfflineVideoBlobs(id: string): Promise<OfflineVideoBlobs | undefined> {
-  return readStore('blobs', (store) => store.get(id));
+  const [record, blobs] = await Promise.all([
+    readStore<OfflineVideoRecord | undefined>('videos', (store) => store.get(id)).catch(() => undefined),
+    readStore<OfflineVideoBlobs | undefined>('blobs', (store) => store.get(id)).catch(() => undefined),
+  ]);
+  let video = blobs?.video;
+  if ((!video || video.size === 0) && record?.storageBackend === 'opfs' && record.opfsFileName) {
+    video = await readOpfsVideoFile(record.opfsFileName, record.mimeType || 'video/mp4');
+  }
+  if (!video && !blobs?.thumbnail) return undefined;
+  return {
+    ...(blobs || {}),
+    video,
+    thumbnail: blobs?.thumbnail,
+  };
 }
 
 export async function removeOfflineVideo(id: string): Promise<void> {
@@ -966,6 +979,17 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
     }
 
     if (!skipDownload) {
+      const rawCt = (response.headers.get('Content-Type') || '').toLowerCase();
+      // Never save an HLS text playlist (.m3u8), HTML error page, or JSON response as an offline video!
+      if (
+        rawCt.includes('mpegurl') ||
+        rawCt.includes('text/html') ||
+        rawCt.includes('application/json') ||
+        rawCt.includes('text/plain')
+      ) {
+        await response.body?.cancel?.().catch(() => undefined);
+        throw new Error(`video_download_invalid_content_type:${rawCt.split(';')[0] || 'unknown'}`);
+      }
       let mimeType = normalizeVideoMimeType(response.headers.get('Content-Type'), video, task.mimeType);
       let contentRange = parseContentRangeHeader(response.headers.get('Content-Range'));
       let contentLengthHeader = response.headers.get('Content-Length');
@@ -1013,9 +1037,14 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
       if (resumeAt === 0) {
         task.etag = response.headers.get('ETag');
         task.lastModified = response.headers.get('Last-Modified');
+        const estimatedHeader = Number(response.headers.get('X-ImageX-Estimated-Size') || '0');
         const total =
           contentRange?.total ??
-          (Number.isFinite(parsedLength) && parsedLength > 0 ? parsedLength : (video.fileSizeBytes || 0));
+          (Number.isFinite(parsedLength) && parsedLength > 0
+            ? parsedLength
+            : (Number.isFinite(estimatedHeader) && estimatedHeader > 0
+                ? estimatedHeader
+                : (video.fileSizeBytes || 0)));
         task.expectedTotalBytes = total;
         await checkAvailableStorage(total);
       } else if (contentRange?.total && contentRange.total > 0) {
@@ -1212,6 +1241,20 @@ async function runVideoTaskLoop(task: VideoSaveTask): Promise<void> {
     const storageBackend: 'opfs' | 'idb' = task.storageBackend === 'opfs' && task.opfsFileName ? 'opfs' : 'idb';
     const opfsFileName = storageBackend === 'opfs' ? task.opfsFileName : undefined;
     const videoBlob = storageBackend === 'idb' ? new Blob(task.chunks, { type: task.mimeType }) : undefined;
+    // Guard against mislabeled HLS manifests / tiny HTML or JSON errors saved with video/mp4 Content-Type
+    const finalSize = storageBackend === 'idb' ? (videoBlob?.size || 0) : task.receivedBytes;
+    if (finalSize < 16384 && video.format !== 'gif') {
+      if (storageBackend === 'opfs') {
+        await deleteOpfsFileQuietly(task.opfsFileName);
+      }
+      if (videoBlob) {
+        const headText = await videoBlob.slice(0, 64).text().catch(() => '');
+        if (headText.trimStart().startsWith('#EXTM3U') || headText.trimStart().startsWith('<') || headText.trimStart().startsWith('{')) {
+          throw new Error('video_download_not_media_payload');
+        }
+      }
+      throw new Error(`video_download_too_small_${finalSize}`);
+    }
     const totalBytes = storageBackend === 'idb' ? (videoBlob?.size || task.receivedBytes) : task.receivedBytes;
     if (totalBytes <= 0) throw new Error('video_empty_response');
 

@@ -43,6 +43,7 @@ import {fetchProfileHubRelated, ProfileHubRelatedResponse, ProfileHubRelatedVide
 import {fetchWatchVideoDetails, WatchVideoArtist, WatchVideoDetails} from '../../../services/profileHubWatchApi';
 import {WatchArtistsRow} from './WatchArtistsRow';
 import {TimelineSaveVideoButton} from './TimelineSaveVideoButton';
+import {getOfflineTimelineWatchMeta} from '../../../services/timelinePlaylistOffline';
 
 export interface TimelineWatchSession {post: TimelinePost; handoff: TimelinePlaybackHandoff; authorUrl?: string;}
 export interface WatchCreatorSeed {name?: string; avatar?: string | null;}
@@ -51,13 +52,13 @@ const WATCH_SIDEBAR_MIN_WIDTH = 768;
 // Existing app entrance easing from index.css; duration comes from its motion settings.
 const WATCH_OPEN_EASING = 'cubic-bezier(0.16, 1, 0.3, 1)';
 import { registerTimelineSafetyCleanup } from '../../../services/timelineSafetySync';
-interface Props {onOpenCreator: (url: string, seed?: WatchCreatorSeed) => void; initialSection?: 'comments'|'related'; onSectionChange?: (value:'comments'|'related') => void; active?: boolean; registerPlaybackSnapshot?: (snapshot: (() => TimelinePlaybackHandoff) | null) => void; session: TimelineWatchSession; onClose: () => void; onChangeVideo: (session: TimelineWatchSession) => void;}
+interface Props {onOpenCreator: (url: string, seed?: WatchCreatorSeed) => void; initialSection?: 'comments'|'related'; onSectionChange?: (value:'comments'|'related') => void; active?: boolean; registerPlaybackSnapshot?: (snapshot: (() => TimelinePlaybackHandoff) | null) => void; session: TimelineWatchSession; onClose: () => void; onChangeVideo: (session: TimelineWatchSession) => void; onVideoEnded?: () => void;}
 const watchMetadataCache = new Map<string, { related?: ProfileHubRelatedResponse; details?: WatchVideoDetails }>();
 registerTimelineSafetyCleanup(() => {
   watchMetadataCache.clear();
 });
 
-export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVideo, onOpenCreator, active = true, registerPlaybackSnapshot, initialSection = 'related', onSectionChange}) => {
+export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVideo, onOpenCreator, active = true, registerPlaybackSnapshot, initialSection = 'related', onSectionChange, onVideoEnded}) => {
   const isEn = useAppStore(state => state.settings.language === 'en-US');
   const disableMotion = useAppStore(state => state.settings.disableAllAnimations);
   const animationSpeed = useAppStore(state => state.settings.animationSpeed);
@@ -88,6 +89,18 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
   const playerRef = useRef<HTMLDivElement | null>(null);
   const animatedSessionRef = useRef<TimelineWatchSession | null>(null);
   const sourceUrl = timelineCommentsSourceUrl(session.post);
+  const isOfflineBlob = Boolean(session.post.videoUrl?.startsWith('blob:'));
+  const isNavigatorOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  const offlineWatchMeta = useMemo(
+    () => (isOfflineBlob ? getOfflineTimelineWatchMeta(null, sourceUrl) : null),
+    [isOfflineBlob, sourceUrl],
+  );
+  const offlineAvatarDataUrl =
+    offlineWatchMeta?.creatorAvatarDataUrl ||
+    (session.post.creatorAvatar?.startsWith('data:image/') ? session.post.creatorAvatar : null);
+  const offlineNoticeText = isEn
+    ? 'Offline playback — related videos and comments require a connection.'
+    : 'Reprodução offline — vídeos relacionados e comentários exigem conexão.';
   const watchContainerRef = useRef<HTMLElement | null>(null);
   const relatedRef = useRef<HTMLDivElement | null>(null);
   const panelId = useId();
@@ -256,6 +269,7 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
   }, [sourceUrl]);
   useEffect(() => {
     if (!active || !sourceUrl) return;
+    if (isOfflineBlob && isNavigatorOffline) return;
     if (!shouldDeferMetadataForMobile) {
       if (metadataFetchUnlockedFor !== sourceUrl) {
         setMetadataFetchUnlockedFor(sourceUrl);
@@ -279,6 +293,7 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
   }, [active, onClose]);
   useEffect(() => {
     if (!active || !sourceUrl) return;
+    if (isOfflineBlob && isNavigatorOffline) return;
     const cached = watchMetadataCache.get(sourceUrl);
     if (cached?.related && (related?.key !== sourceUrl || !related.data)) {
       setRelated({ key: sourceUrl, data: cached.related });
@@ -344,10 +359,10 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
       retryTimers.forEach(timerId => window.clearTimeout(timerId));
       controller.abort();
     };
-  }, [active, sourceUrl, attempt, isMetadataFetchUnlocked]);
+  }, [active, sourceUrl, attempt, isMetadataFetchUnlocked, isOfflineBlob, isNavigatorOffline]);
   const activeRelated = related?.key === sourceUrl ? related : null;
   const activeDetails = details?.key === sourceUrl ? details : null;
-  const data = activeDetails?.data;
+  const data = activeDetails?.data || offlineWatchMeta?.details || undefined;
   // Only source-confirmed uploader identity authorizes navigation and post fallbacks.
   // A followed profile is not evidence that it uploaded this particular video.
   const creatorUrl = engagementSourceUrl(data?.author_url);
@@ -369,14 +384,21 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
         ? avatarIdentityKey(creatorUrl) && avatarIdentityKey(creatorUrl) === avatarIdentityKey(session.authorUrl)
         : engagementSourceUrl(session.authorUrl) === creatorUrl)
   );
-  const creatorName = data?.author_name || (postCreatorMatches ? session.post.creatorName : '') || (isEn ? 'Unknown creator' : 'Criador desconhecido');
-  const creatorAvatar = data?.author_avatar_url || (postCreatorMatches ? engagementSourceUrl(session.post.creatorAvatar) : null);
+  const creatorName = data?.author_name || ((postCreatorMatches || isOfflineBlob) ? session.post.creatorName : '') || (isEn ? 'Unknown creator' : 'Criador desconhecido');
+  const creatorAvatar = data?.author_avatar_url || ((postCreatorMatches || isOfflineBlob) ? engagementSourceUrl(session.post.creatorAvatar) : null);
   const inlineOrKnownCreatorAvatar = creatorAvatar || knownCreatorAvatar;
   const creatorAvatarResolution = useResolvedAvatar(creatorUrl, inlineOrKnownCreatorAvatar, {
-    hydrate: active && Boolean(creatorUrl) && !inlineOrKnownCreatorAvatar,
+    hydrate: active && !offlineAvatarDataUrl && Boolean(creatorUrl) && !inlineOrKnownCreatorAvatar,
   });
-  const resolvedCreatorAvatar = creatorAvatarResolution.src || inlineOrKnownCreatorAvatar;
-  const creatorImage = (
+  const resolvedCreatorAvatar = offlineAvatarDataUrl || creatorAvatarResolution.src || inlineOrKnownCreatorAvatar;
+  const creatorImage = offlineAvatarDataUrl ? (
+    <img
+      src={offlineAvatarDataUrl}
+      alt={creatorName}
+      data-offline-creator-avatar="true"
+      className="w-10 h-10 rounded-full object-cover shrink-0 bg-[var(--tl-surface-elevated)]"
+    />
+  ) : (
     <SourceAvatar
       name={creatorName}
       src={inlineOrKnownCreatorAvatar}
@@ -456,9 +478,11 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
     ? formattedCreatorAudience
     : activeDetails?.error
       ? (isEn ? 'Could not load creator details.' : 'Não foi possível carregar os detalhes do criador.')
-      : sourceUrl && !activeDetails
-        ? (isEn ? 'Loading creator details…' : 'Carregando detalhes do criador…')
-        : null;
+      : (isOfflineBlob && isNavigatorOffline)
+        ? null
+        : sourceUrl && !activeDetails
+          ? (isEn ? 'Loading creator details…' : 'Carregando detalhes do criador…')
+          : null;
   const followedProfileIdentities = favorites
     .filter(item => item.kind === 'profile')
     .map(item => profileShortcutIdentity(item.url))
@@ -709,6 +733,23 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
 
   handleMinimizeRef.current = handleMinimizeToMiniPlayer;
 
+  const onVideoEndedRef = useRef(onVideoEnded);
+  onVideoEndedRef.current = onVideoEnded;
+  useEffect(() => {
+    if (!active) return;
+    const playerEl = playerRef.current;
+    if (!playerEl) return;
+    const handleEnded = (event: Event) => {
+      if (event.target instanceof HTMLVideoElement) {
+        onVideoEndedRef.current?.();
+      }
+    };
+    playerEl.addEventListener('ended', handleEnded, true);
+    return () => {
+      playerEl.removeEventListener('ended', handleEnded, true);
+    };
+  }, [active, session.post.id]);
+
   // Register Android system Back dismissal while Watch View is active.
   useEffect(() => {
     if (!active) return;
@@ -868,10 +909,12 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
     setAttempt(value => value + 1);
   };
   const retry = <button type="button" onClick={retryFailedRequests} className="py-2 text-xs font-semibold text-[var(--tl-accent-text)] underline">{isEn ? 'Try again' : 'Tentar novamente'}</button>;
+  const showOfflineRelatedNotice = isOfflineBlob && (isNavigatorOffline || Boolean(activeRelated?.error));
+  const showOfflineCommentsNotice = isOfflineBlob && isNavigatorOffline;
   const relatedContent = (
     <aside className="min-w-0 space-y-3" aria-label={isEn ? 'Related videos' : 'Vídeos relacionados'}>
         <h3 className={wide ? 'text-sm font-bold text-[var(--tl-text-primary)]' : 'sr-only'}>{isEn ? 'Related videos' : 'Vídeos relacionados'}</h3>
-        {!sourceUrl ? <p className="text-xs text-[var(--tl-text-muted)]">{isEn ? 'The original video URL is unavailable.' : 'A URL original do vídeo não está disponível.'}</p> : !activeRelated ? <p role="status" className="text-xs text-[var(--tl-text-muted)]">{isEn ? 'Loading related videos…' : 'Carregando vídeos relacionados…'}</p> : activeRelated.error ? <div role="alert" className="text-xs text-[var(--tl-text-muted)]"><p>{isEn ? 'Could not load related videos.' : 'Não foi possível carregar os vídeos relacionados.'}</p>{retry}</div> : activeRelated.data?.status === 'unsupported' ? <p className="text-xs text-[var(--tl-text-muted)]">{isEn ? 'Related videos are not supported for this source.' : 'Vídeos relacionados não são suportados nesta origem.'}</p> : activeRelated.data?.videos.length === 0 ? <p className="text-xs text-[var(--tl-text-muted)]">{isEn ? 'No related videos were confirmed by the source.' : 'Nenhum vídeo relacionado foi confirmado pela origem.'}</p> : activeRelated.data?.videos.map(video => <button key={video.id} type="button" onClick={event => openRelated(video, timelinePlaybackRect(event.currentTarget.querySelector('img') || event.currentTarget))} className={`group/rel w-full text-left flex gap-3 rounded-xl p-2 bg-[var(--tl-surface)] border border-[var(--tl-border)] hover:border-[var(--tl-accent-border)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--tl-accent-hover)]${disableMotion ? '' : ' cute-card-lift'}`}>
+        {showOfflineRelatedNotice ? <p role="status" className="text-xs text-[var(--tl-text-muted)]">{offlineNoticeText}</p> : !sourceUrl ? <p className="text-xs text-[var(--tl-text-muted)]">{isEn ? 'The original video URL is unavailable.' : 'A URL original do vídeo não está disponível.'}</p> : !activeRelated ? <p role="status" className="text-xs text-[var(--tl-text-muted)]">{isEn ? 'Loading related videos…' : 'Carregando vídeos relacionados…'}</p> : activeRelated.error ? <div role="alert" className="text-xs text-[var(--tl-text-muted)]"><p>{isEn ? 'Could not load related videos.' : 'Não foi possível carregar os vídeos relacionados.'}</p>{retry}</div> : activeRelated.data?.status === 'unsupported' ? <p className="text-xs text-[var(--tl-text-muted)]">{isEn ? 'Related videos are not supported for this source.' : 'Vídeos relacionados não são suportados nesta origem.'}</p> : activeRelated.data?.videos.length === 0 ? <p className="text-xs text-[var(--tl-text-muted)]">{isEn ? 'No related videos were confirmed by the source.' : 'Nenhum vídeo relacionado foi confirmado pela origem.'}</p> : activeRelated.data?.videos.map(video => <button key={video.id} type="button" onClick={event => openRelated(video, timelinePlaybackRect(event.currentTarget.querySelector('img') || event.currentTarget))} className={`group/rel w-full text-left flex gap-3 rounded-xl p-2 bg-[var(--tl-surface)] border border-[var(--tl-border)] hover:border-[var(--tl-accent-border)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--tl-accent-hover)]${disableMotion ? '' : ' cute-card-lift'}`}>
           <span className="relative w-36 sm:w-40 shrink-0 aspect-video rounded-lg bg-[var(--tl-surface-elevated)] overflow-hidden">{video.thumbnail_url && <img key={video.thumbnail_url} src={video.thumbnail_url} alt="" loading="lazy" referrerPolicy="no-referrer" className={`w-full h-full object-cover${disableMotion ? '' : ' transition-transform duration-300 group-hover/rel:scale-105'}`} onError={(e) => handleProxiedImageError(e, {rawUrl: video.thumbnail_url, referer: video.source_url, hideOnExhausted: true})}/>}{video.duration && <span className="absolute right-1 bottom-1 bg-black/80 px-1 rounded text-[10px] text-white font-mono">{video.duration}</span>}</span>
           <span className="min-w-0 space-y-1"><span className="block text-xs font-bold text-[var(--tl-text-primary)] line-clamp-2 leading-snug">{video.title || (isEn ? 'Untitled video' : 'Vídeo sem título')}</span>{video.author_name && <span className="block text-[10px] text-[var(--tl-text-muted)]">{video.author_name}</span>}</span>
         </button>)}
@@ -1233,7 +1276,52 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
             </button>)}
           </div>
         </div>
-        <div ref={commentsRef} id={`${panelId}-comments`} data-watch-comments-panel hidden={!wide && activeSection !== 'comments'} className={`min-w-0 max-w-full rounded-2xl bg-[var(--tl-surface)] border border-[var(--tl-border)] p-3.5${!wide && activeSection === 'comments' && !disableMotion ? ' watch-panel-reveal' : ''}`}>{sourceUrl ? <SourceComments suspended={!active} sourceUrl={sourceUrl} active={active && (!!wide || activeSection === 'comments')} onReportedTotal={total => setCommentTotal({source:sourceUrl,total})}/> : <p className="text-xs text-[var(--tl-text-muted)]">{isEn ? 'The original video URL is unavailable.' : 'A URL original do vídeo não está disponível.'}</p>}</div>
+        <div ref={commentsRef} id={`${panelId}-comments`} data-watch-comments-panel hidden={!wide && activeSection !== 'comments'} className={`min-w-0 max-w-full rounded-2xl bg-[var(--tl-surface)] border border-[var(--tl-border)] p-3.5${!wide && activeSection === 'comments' && !disableMotion ? ' watch-panel-reveal' : ''}`}>
+          {showOfflineCommentsNotice ? (
+            offlineWatchMeta?.comments && offlineWatchMeta.comments.length > 0 ? (
+              <div className="space-y-3" data-offline-comments-list>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold text-[var(--tl-text-primary)]">
+                    {isEn ? 'Comments' : 'Comentários'}
+                    {offlineWatchMeta.commentsReportedTotal != null ? ` (${offlineWatchMeta.commentsReportedTotal})` : ` (${offlineWatchMeta.comments.length})`}
+                  </h3>
+                  <span className="px-2 py-0.5 rounded-full bg-[var(--tl-surface-elevated)] border border-[var(--tl-border)] text-[10px] font-semibold text-emerald-300">
+                    {isEn ? 'Saved offline' : 'Salvo offline'}
+                  </span>
+                </div>
+                <ul className="space-y-3">
+                  {offlineWatchMeta.comments.map((comment, idx) => (
+                    <li key={comment.id || `offline-comment-${idx}`} className="space-y-2 border-b border-[var(--tl-border)] pb-3 last:border-b-0 last:pb-0">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="font-bold text-[var(--tl-text-primary)] truncate">{comment.author || (isEn ? 'User' : 'Usuário')}</span>
+                          {comment.time && <span className="text-[11px] text-[var(--tl-text-muted)] shrink-0">{comment.time}</span>}
+                        </div>
+                        <p className="text-xs text-[var(--tl-text-secondary)] whitespace-pre-wrap break-words leading-relaxed">{comment.text}</p>
+                        {comment.likes && <p className="text-[11px] text-[var(--tl-text-muted)]">👍 {comment.likes}</p>}
+                      </div>
+                      {Array.isArray(comment.replies) && comment.replies.length > 0 && (
+                        <ul className="ml-4 pl-3 border-l border-[var(--tl-border)] space-y-2">
+                          {comment.replies.map((reply, rIdx) => (
+                            <li key={reply.id || `offline-reply-${idx}-${rIdx}`} className="space-y-0.5 min-w-0">
+                              <div className="flex items-center gap-2 text-xs">
+                                <span className="font-semibold text-[var(--tl-text-primary)] truncate">{reply.author || (isEn ? 'User' : 'Usuário')}</span>
+                                {reply.time && <span className="text-[10px] text-[var(--tl-text-muted)] shrink-0">{reply.time}</span>}
+                              </div>
+                              <p className="text-xs text-[var(--tl-text-secondary)] whitespace-pre-wrap break-words leading-relaxed">{reply.text}</p>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : (
+              <p role="status" className="text-xs text-[var(--tl-text-muted)]">{offlineNoticeText}</p>
+            )
+          ) : sourceUrl ? <SourceComments suspended={!active} sourceUrl={sourceUrl} active={active && (!!wide || activeSection === 'comments')} onReportedTotal={total => setCommentTotal({source:sourceUrl,total})}/> : <p className="text-xs text-[var(--tl-text-muted)]">{isEn ? 'The original video URL is unavailable.' : 'A URL original do vídeo não está disponível.'}</p>}
+        </div>
       </div>
         <div ref={relatedRef} id={`${panelId}-related`} data-watch-related-panel hidden={!wide && activeSection !== 'related'} className={`min-w-0 max-w-full${!wide && activeSection === 'related' && !disableMotion ? ' watch-panel-reveal' : ''}`}>{relatedContent}</div>
     </div>

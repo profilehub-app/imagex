@@ -639,6 +639,122 @@ def set_playlist_item(playlist_id: str, raw_item: Dict[str, Any], present: bool)
     }
 
 
+@_locked
+def batch_remove_playlist_items(playlist_id: str, item_keys: List[str]) -> Dict[str, Any]:
+    from .content_safety_service import SafeModeBlockedError, get_content_safety_service
+
+    if not isinstance(item_keys, list) or not item_keys:
+        raise ValueError("itemKeys must be a non-empty list")
+    key_set = {str(k).strip() for k in item_keys if isinstance(k, str) and str(k).strip()}
+    if not key_set:
+        raise ValueError("itemKeys must contain at least one valid key")
+
+    safety = get_content_safety_service()
+    playlists = _load_json_list(PLAYLISTS_FILE, strict=True)
+    playlist = next((pl for pl in playlists if pl.get("id") == playlist_id), None)
+    if playlist is None:
+        raise LookupError("Playlist not found")
+    if safety.is_enabled():
+        pl_verdict, _, _ = safety.classify_playlist(playlist)
+        if pl_verdict.is_nsfw:
+            safety._emit_blocked_event("playlist_nsfw", "library")
+            raise SafeModeBlockedError("playlist_nsfw")
+
+    items = playlist.setdefault("items", [])
+    kept: List[Dict[str, Any]] = []
+    removed_count = 0
+    for entry in items:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("key") in key_set:
+            if safety.is_enabled() and safety.classify_library_item(entry).is_nsfw:
+                safety._emit_blocked_event("playlist_item_nsfw", "library")
+                raise SafeModeBlockedError("playlist_item_nsfw")
+            removed_count += 1
+        else:
+            kept.append(entry)
+
+    playlist["items"] = kept
+    playlist["updatedAt"] = int(time.time() * 1000)
+    _refresh_playlist_cover(playlist)
+    _save_json_list(PLAYLISTS_FILE, playlists)
+    return {
+        "playlist": _filter_playlist_single(playlist, safety) or playlist,
+        "playlists": _filter_playlists(playlists, safety),
+        "removedCount": removed_count,
+    }
+
+
+@_locked
+def batch_move_playlist_items(
+    source_playlist_id: str,
+    target_playlist_id: str,
+    item_keys: List[str],
+) -> Dict[str, Any]:
+    from .content_safety_service import SafeModeBlockedError, get_content_safety_service
+
+    if not isinstance(item_keys, list) or not item_keys:
+        raise ValueError("itemKeys must be a non-empty list")
+    if source_playlist_id == target_playlist_id:
+        raise ValueError("Source and target playlists must be different")
+    key_set = {str(k).strip() for k in item_keys if isinstance(k, str) and str(k).strip()}
+    if not key_set:
+        raise ValueError("itemKeys must contain at least one valid key")
+
+    safety = get_content_safety_service()
+    playlists = _load_json_list(PLAYLISTS_FILE, strict=True)
+    source = next((pl for pl in playlists if pl.get("id") == source_playlist_id), None)
+    target = next((pl for pl in playlists if pl.get("id") == target_playlist_id), None)
+    if source is None:
+        raise LookupError("Source playlist not found")
+    if target is None:
+        raise LookupError("Target playlist not found")
+    if safety.is_enabled():
+        for pl in (source, target):
+            pl_verdict, _, _ = safety.classify_playlist(pl)
+            if pl_verdict.is_nsfw:
+                safety._emit_blocked_event("playlist_nsfw", "library")
+                raise SafeModeBlockedError("playlist_nsfw")
+
+    source_items = source.setdefault("items", [])
+    target_items = target.setdefault("items", [])
+    existing_target_keys = {entry.get("key") for entry in target_items if isinstance(entry, dict)}
+
+    remaining: List[Dict[str, Any]] = []
+    to_move: List[Dict[str, Any]] = []
+    for entry in source_items:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("key") in key_set:
+            if safety.is_enabled() and safety.classify_library_item(entry).is_nsfw:
+                safety._emit_blocked_event("playlist_item_nsfw", "library")
+                raise SafeModeBlockedError("playlist_item_nsfw")
+            to_move.append(entry)
+        else:
+            remaining.append(entry)
+
+    # Preserve relative order at the top of target playlist, avoiding duplicates
+    new_target_entries = [entry for entry in to_move if entry.get("key") not in existing_target_keys]
+    if new_target_entries:
+        target["items"] = new_target_entries + target_items
+    else:
+        target["items"] = target_items
+    source["items"] = remaining
+
+    now_ms = int(time.time() * 1000)
+    source["updatedAt"] = now_ms
+    target["updatedAt"] = now_ms
+    _refresh_playlist_cover(source)
+    _refresh_playlist_cover(target)
+    _save_json_list(PLAYLISTS_FILE, playlists)
+    return {
+        "playlist": _filter_playlist_single(source, safety) or source,
+        "targetPlaylist": _filter_playlist_single(target, safety) or target,
+        "playlists": _filter_playlists(playlists, safety),
+        "movedCount": len(to_move),
+    }
+
+
 def _run_route(operation):
     from .content_safety_service import SafeModeBlockedError, SafeModeLockedError
 
@@ -718,3 +834,18 @@ async def api_set_playlist_item(playlist_id: str, payload: Dict[str, Any]):
     item = payload.get("item")
     present = payload.get("present")
     return _run_route(lambda: set_playlist_item(playlist_id, item, present))
+
+
+@router.post("/playlists/{playlist_id}/items/batch-remove")
+async def api_batch_remove_playlist_items(playlist_id: str, payload: Dict[str, Any]):
+    item_keys = payload.get("itemKeys") if isinstance(payload, dict) else None
+    return _run_route(lambda: batch_remove_playlist_items(playlist_id, item_keys))
+
+
+@router.post("/playlists/{playlist_id}/items/batch-move")
+async def api_batch_move_playlist_items(playlist_id: str, payload: Dict[str, Any]):
+    target_id = payload.get("targetPlaylistId") if isinstance(payload, dict) else None
+    item_keys = payload.get("itemKeys") if isinstance(payload, dict) else None
+    if not isinstance(target_id, str) or not target_id.strip():
+        raise HTTPException(status_code=400, detail="targetPlaylistId is required")
+    return _run_route(lambda: batch_move_playlist_items(playlist_id, target_id.strip(), item_keys))

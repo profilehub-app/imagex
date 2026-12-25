@@ -287,15 +287,46 @@ class TimelineVideoInput(BaseModel):
         return https_url(value) if value is not None else None
 
 
+class TimelineOfflineVideoInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    profile_url: str
+    profile_name: str = Field(min_length=1, max_length=1000)
+    video_url: str
+    video_id: str = Field(min_length=1, max_length=512)
+    title: str = Field(default='', max_length=1000)
+    thumbnail_url: str | None = None
+    stream_url: str | None = None
+
+    @field_validator('profile_url', 'video_url')
+    @classmethod
+    def valid_required_url(cls, value):
+        return https_url(value)
+
+    @field_validator('thumbnail_url', 'stream_url')
+    @classmethod
+    def valid_optional_url(cls, value):
+        if value is None:
+            return None
+        s = str(value).strip()
+        if not s:
+            return None
+        # Allow relative /api/proxy-video-stream URLs stored inside playlist items
+        if s.startswith('/api/proxy-video-stream'):
+            return s
+        return https_url(s)
+
+
 class TimelineStatusInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     urls: list[str] = Field(max_length=500)
 
 
 class TimelineVideoSaver:
-    def __init__(self, service, resolve, sanitize_folder, folder_db):
+    def __init__(self, service, resolve, sanitize_folder, folder_db, resolve_offline_fn=None, headers_fn=None):
         self.service, self.resolve, self.sanitize_folder = service, resolve, sanitize_folder
         self.folder_db = Path(folder_db)
+        self.resolve_offline_fn = resolve_offline_fn
+        self.headers_fn = headers_fn
 
     def validate(self, item):
         https_url(item.profile_url)
@@ -509,6 +540,139 @@ class TimelineVideoSaver:
             return {'id': video_id, 'folder': folder, 'already_saved': False}
 
 
+    async def resolve_offline(self, item):
+        """Resolve a downloadable progressive stream (or remuxed MP4) for local offline storage."""
+        from urllib.parse import parse_qs
+
+        safety = get_content_safety_service()
+        raw_page = (item.video_url or '').strip()
+        raw_stream = (item.stream_url or '').strip()
+        # Unwrap relative /api/proxy-video-stream?url=... entries saved in playlists
+        unwrap_guard = 0
+        while raw_stream.startswith('/api/proxy-video-stream') and 'url=' in raw_stream and unwrap_guard < 4:
+            unwrap_guard += 1
+            parsed_q = parse_qs(urlsplit(raw_stream).query)
+            inner = parsed_q.get('url', [''])[0]
+            if not inner:
+                break
+            raw_stream = inner
+
+        if raw_page:
+            safety.assert_url_allowed(raw_page, title=getattr(item, "title", "") or "", allow_safe_asset_rescue=True)
+        if raw_stream and raw_stream.startswith(('http://', 'https://')):
+            safety.assert_url_allowed(raw_stream, title=getattr(item, "title", "") or "", allow_safe_asset_rescue=True)
+
+        def _is_hls(u: str) -> bool:
+            low = u.lower()
+            # Check HLS markers BEFORE file extension: xHamster and similar CDNs serve
+            # master HLS playlists with URLs like .../media=hls4/multi=.../_TPL_.av1.mp4
+            if any(marker in low for marker in (
+                '.m3u8',
+                'media=hls',
+                '/hls/',
+                '/hls_variant/',
+                '/hls_playlist/',
+                'format=hls',
+                '_tpl_.',
+                '/multi=',
+            )):
+                return True
+            return False
+
+        def _has_mux_audio(u: str) -> bool:
+            return '_mux_audio=' in u
+
+        def _is_volatile_cdn(u: str) -> bool:
+            host = (urlsplit(u).hostname or '').lower()
+            return 'googlevideo.com' in host or 'expire=' in u.lower()
+
+        def _is_direct_video(u: str) -> bool:
+            if not u or not u.startswith(('http://', 'https://')):
+                return False
+            if _is_hls(u) or _has_mux_audio(u) or _is_volatile_cdn(u):
+                return False
+            path_low = urlsplit(u).path.lower()
+            return path_low.endswith(('.mp4', '.m4v', '.webm', '.mov', '.gif'))
+
+        def _mime_for(u: str) -> str:
+            path_low = urlsplit(u).path.lower()
+            if path_low.endswith('.webm'):
+                return 'video/webm'
+            if path_low.endswith('.mov'):
+                return 'video/quicktime'
+            if path_low.endswith('.gif'):
+                return 'image/gif'
+            return 'video/mp4'
+
+        def _build_proxy(stream_u: str, ref_u: str, needs_remux: bool) -> str:
+            if needs_remux:
+                return f'/api/profile-hub/timeline/offline-mp4?url={quote(stream_u, safe="")}&referer={quote(ref_u, safe="")}'
+            return f'/api/proxy-video-stream?url={quote(stream_u, safe="")}&referer={quote(ref_u, safe="")}'
+
+        referer = raw_page or raw_stream
+        # Fast path: already a direct, non-expiring, self-contained progressive video URL
+        if raw_stream and _is_direct_video(raw_stream):
+            https_url(raw_stream)
+            return {
+                'stream_url': raw_stream,
+                'proxy_url': _build_proxy(raw_stream, referer, False),
+                'is_hls': False,
+                'mime_type': _mime_for(raw_stream),
+                'thumbnail_url': item.thumbnail_url,
+            }
+
+        # Resolve fresh progressive MP4 (or direct H.264+AAC / muxed / HLS) from page_url
+        metadata = None
+        if raw_page and raw_page.startswith(('http://', 'https://')):
+            try:
+                source_key = video_identity(raw_page)
+                vid = source_key[1] if source_key else hashlib.sha256(raw_page.encode()).hexdigest()[:16]
+                resolver = self.resolve_offline_fn or self.resolve
+                metadata = await resolver(vid, raw_page)
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).debug("offline video resolve fallback for %s: %s", raw_page, exc)
+                metadata = None
+
+        resolved_stream = metadata.get('stream_url') if isinstance(metadata, dict) else None
+        if resolved_stream and resolved_stream.startswith(('http://', 'https://')):
+            is_hls_flag = _is_hls(resolved_stream)
+            needs_remux = is_hls_flag or _has_mux_audio(resolved_stream)
+            return {
+                'stream_url': resolved_stream,
+                'proxy_url': _build_proxy(resolved_stream, referer, needs_remux),
+                'is_hls': is_hls_flag,
+                'mime_type': 'video/mp4' if needs_remux else _mime_for(resolved_stream),
+                'duration_seconds': metadata.get('duration_seconds') if isinstance(metadata, dict) else None,
+                'width': metadata.get('width') if isinstance(metadata, dict) else None,
+                'height': metadata.get('height') if isinstance(metadata, dict) else None,
+                'thumbnail_url': item.thumbnail_url or (metadata.get('thumbnail_url') if isinstance(metadata, dict) else None),
+            }
+
+        # Fallback: caller provided an HLS or muxed stream URL
+        if raw_stream and (_is_hls(raw_stream) or _has_mux_audio(raw_stream)):
+            https_url(raw_stream)
+            return {
+                'stream_url': raw_stream,
+                'proxy_url': _build_proxy(raw_stream, referer, True),
+                'is_hls': _is_hls(raw_stream),
+                'mime_type': 'video/mp4',
+                'thumbnail_url': item.thumbnail_url,
+            }
+
+        if raw_stream and raw_stream.startswith(('http://', 'https://')) and raw_stream != raw_page:
+            https_url(raw_stream)
+            return {
+                'stream_url': raw_stream,
+                'proxy_url': _build_proxy(raw_stream, referer, False),
+                'is_hls': False,
+                'mime_type': _mime_for(raw_stream),
+                'thumbnail_url': item.thumbnail_url,
+            }
+
+        raise ExecutionError('video_stream_unresolved')
+
+
 def timeline_video_router(saver):
     router = APIRouter()
 
@@ -527,5 +691,123 @@ def timeline_video_router(saver):
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post('/api/profile-hub/timeline/resolve-offline-video')
+    async def resolve_offline_video(item: TimelineOfflineVideoInput):
+        try:
+            return await saver.resolve_offline(item)
+        except ExecutionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get('/api/profile-hub/timeline/offline-mp4')
+    async def stream_offline_mp4(url: str, referer: str = ''):
+        """Remux an HLS or _mux_audio DASH stream to progressive fragmented MP4 for offline storage."""
+        import shutil
+        from fastapi.responses import StreamingResponse
+        from ..core.network_profiles import split_mux_audio_url
+
+        if not url or not url.startswith(('http://', 'https://')):
+            raise HTTPException(status_code=400, detail='Invalid stream URL')
+        video_url, audio_url = split_mux_audio_url(url)
+        video_url = video_url or url
+        safety = get_content_safety_service()
+        safety.assert_url_allowed(video_url, allow_safe_asset_rescue=True)
+        if audio_url:
+            safety.assert_url_allowed(audio_url, allow_safe_asset_rescue=True)
+        if referer and referer.startswith(('http://', 'https://')):
+            safety.assert_url_allowed(referer, allow_safe_asset_rescue=True)
+        ffmpeg_bin = shutil.which('ffmpeg')
+        if not ffmpeg_bin:
+            raise HTTPException(status_code=503, detail='ffmpeg_unavailable')
+
+        from urllib.parse import parse_qs
+
+        def _ffmpeg_headers_str(target_u: str, ref_u: str) -> str:
+            hdrs = {}
+            if callable(getattr(saver, 'headers_fn', None)):
+                try:
+                    raw_h = saver.headers_fn(target_u, ref_u or target_u) or {}
+                    for k, v in raw_h.items():
+                        if k.lower() in ('user-agent', 'referer', 'cookie', 'origin', 'accept', 'accept-language') and v:
+                            hdrs[k] = str(v)
+                except Exception as exc:
+                    import logging
+                    logging.getLogger(__name__).debug("offline ffmpeg headers_fn failed: %s", exc)
+            if ref_u and ref_u.startswith(('http://', 'https://')) and not any(k.lower() == 'referer' for k in hdrs):
+                hdrs['Referer'] = ref_u
+            return ''.join(f'{k}: {v}\r\n' for k, v in hdrs.items())
+
+        cmd = [ffmpeg_bin, '-hide_banner', '-loglevel', 'error']
+        cmd += ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '2']
+        h_vid = _ffmpeg_headers_str(video_url, referer)
+        if h_vid:
+            cmd += ['-headers', h_vid]
+        cmd += ['-i', video_url]
+        if audio_url:
+            cmd += ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '2']
+            h_aud = _ffmpeg_headers_str(audio_url, referer)
+            if h_aud:
+                cmd += ['-headers', h_aud]
+            cmd += ['-i', audio_url, '-c:v', 'copy', '-c:a', 'copy', '-shortest']
+        else:
+            cmd += ['-c', 'copy', '-bsf:a', 'aac_adtstoasc']
+        cmd += [
+            '-movflags', 'frag_keyframe+empty_moov+faststart',
+            '-f', 'mp4',
+            'pipe:1',
+        ]
+        # Estimate total bytes from clen query params so the UI shows smooth real % progress
+        estimated_bytes = 0
+        for part_u in (video_url, audio_url):
+            if not part_u:
+                continue
+            try:
+                clen_vals = parse_qs(urlsplit(part_u).query).get('clen')
+                if clen_vals and clen_vals[0].isdigit():
+                    estimated_bytes += int(clen_vals[0])
+            except Exception:
+                pass
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f'ffmpeg_start_failed: {exc}') from exc
+
+        async def _iter_mp4():
+            try:
+                assert proc.stdout is not None
+                while True:
+                    chunk = await proc.stdout.read(65536)
+                    if not chunk:
+                        break
+                    yield chunk
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+                    try:
+                        await proc.wait()
+                    except Exception as exc:
+                        import logging
+                        logging.getLogger(__name__).debug("offline ffmpeg wait failed: %s", exc)
+
+        resp_headers = {
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Expose-Headers': 'X-ImageX-Estimated-Size, X-ImageX-Offline-Remux',
+            'Cache-Control': 'no-store',
+            'X-ImageX-Offline-Remux': 'mp4',
+        }
+        if estimated_bytes > 0:
+            resp_headers['X-ImageX-Estimated-Size'] = str(estimated_bytes)
+
+        return StreamingResponse(
+            _iter_mp4(),
+            media_type='video/mp4',
+            headers=resp_headers,
+        )
 
     return router
