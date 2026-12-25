@@ -259,7 +259,7 @@ def test_ytdlp_extraction_uses_node_runtime_and_ios_music_fallback(monkeypatch) 
     assert resolved.url == "https://cdn.example.com/audio.m4a"
     assert len(calls) == 2
     assert calls[0].get("js_runtimes") == {"node": {}}
-    assert calls[1].get("extractor_args") == {"youtube": {"player_client": ["ios_music"]}}
+    assert calls[1].get("extractor_args") == {"youtube": {"player_client": ["android_vr"]}}
 
     # Also verify rate-limit classification when both default and fallback fail with 429
     class FakeRateLimitYDL:
@@ -411,7 +411,7 @@ def test_extract_youtube_info_preserves_js_runtimes_on_fallback_opts() -> None:
     assert len(seen_opts) == 2
     assert seen_opts[0].get("js_runtimes") == {"node": {}}
     assert seen_opts[1].get("js_runtimes") == {"node": {}}
-    assert seen_opts[1].get("extractor_args") == {"youtube": {"player_client": ["ios_music"]}}
+    assert seen_opts[1].get("extractor_args") == {"youtube": {"player_client": ["android_vr"]}}
 
 
 def test_extract_youtube_info_breaks_immediately_on_rate_limit() -> None:

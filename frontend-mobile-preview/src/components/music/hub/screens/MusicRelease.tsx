@@ -17,6 +17,8 @@ import {
   Check,
   Download,
   List,
+  Pause,
+  Play,
   Plus,
   Search,
   Shuffle,
@@ -51,8 +53,10 @@ import {
   dismissAlbumDownloadError,
   getActiveFailedTracks,
   hasActiveBatchError,
+  pauseAlbumDownload,
   previewCollectionOfflineRemoval,
   removeCollectionDownloads,
+  resumeAlbumDownload,
   saveAlbumMetadata,
   songRecordingId,
   startAlbumDownload,
@@ -643,23 +647,33 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
                 const batchStates = Object.values(batch?.states || {});
                 const batchSavedCount = batchStates.filter((st) => st === 'saved').length;
                 const batchFailedCount = hasActiveError ? (batch?.errorRevision ?? activeFailedTracks.length) : 0;
+                const isQueued = Boolean(batch?.queued && !batch?.active);
+                const isPaused = Boolean(batch?.paused && !batch?.active);
                 const canTriggerDownload = !albumPagesLoading && !albumPagesError && !offlineOnly && downloadCandidates.length > 0;
                 const dlState = isDownloading
                   ? 'downloading'
-                  : isFullyDownloaded
-                    ? 'complete'
-                    : hasActiveError
-                      ? 'error'
-                      : 'idle';
+                  : isPaused
+                    ? 'paused'
+                    : isQueued
+                      ? 'queued'
+                      : isFullyDownloaded
+                        ? 'complete'
+                        : hasActiveError
+                          ? 'error'
+                          : 'idle';
                 const dlProgress = isDownloading && totalCount > 0 ? savedCount / totalCount : null;
                 const retryLabel = language === 'pt-BR' ? 'Falha ao baixar — tentar novamente' : 'Download failed — retry';
                 const dlLabel = isDownloading
-                  ? dl.cancel
-                  : isFullyDownloaded
-                    ? `${allSaved ? dl.complete : dl.partial} · ${dl.removeAlbumAction}`
-                    : hasActiveError
-                      ? retryLabel
-                      : dl.action;
+                  ? dl.pause
+                  : isPaused
+                    ? dl.pausedAction
+                    : isQueued
+                      ? dl.queuedAction.replace('{pos}', String(batch?.queuePosition || 1))
+                      : isFullyDownloaded
+                        ? `${allSaved ? dl.complete : dl.partial} · ${dl.removeAlbumAction}`
+                        : hasActiveError
+                          ? retryLabel
+                          : dl.action;
                 return (
                   <span ref={downloadBtnRef} className="music-slot-wrap">
                     <MusicDownloadButton
@@ -668,12 +682,16 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
                       successPulseKey={batchSavedCount}
                       errorPulseKey={batchFailedCount}
                       iconSize={18}
-                      disabled={!isDownloading && !isFullyDownloaded && !canTriggerDownload}
+                      disabled={!isDownloading && !isQueued && !isPaused && !isFullyDownloaded && !canTriggerDownload}
                       aria-label={dlLabel}
                       title={dlLabel}
                       onClick={() => {
-                        if (isDownloading) {
-                          cancelAlbumDownload(downloadId);
+                        if (isDownloading || isQueued) {
+                          pauseAlbumDownload(downloadId);
+                          return;
+                        }
+                        if (isPaused) {
+                          resumeAlbumDownload(downloadId);
                           return;
                         }
                         if (isFullyDownloaded) {
@@ -693,7 +711,7 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
               <MusicActionMenu label={t.moreOptions} closeLabel={t.close} dragHandleLabel={t.sheet.dragHandle}>
                 {(close) => (
                   <>
-                    {downloadCandidates.length > 0 && !offlineOnly && !batch?.active && (
+                    {downloadCandidates.length > 0 && !offlineOnly && !batch?.active && !batch?.queued && !batch?.paused && (
                       <MusicActionMenuItem onClick={() => {
                         close();
                         if (downloadCandidates.length > 1) setConfirmBatchOpen(true);
@@ -789,7 +807,11 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
         <div className="px-3 pb-2 flex flex-wrap items-center gap-2 text-sm">
           <p role="status" className="text-[var(--tl-text-secondary,#cbd5e1)]">
             {dl.count.replace('{done}', String(savedCount)).replace('{total}', String(totalCount))}
-            {!batch?.active && ` · ${savedCount === totalCount ? dl.complete : savedCount ? dl.partial : dl.none}`}
+            {batch?.queued && !batch?.active
+              ? ` · ${dl.queuedPosition.replace('{pos}', String(batch.queuePosition || 1))}`
+              : batch?.paused && !batch?.active
+                ? ` · ${dl.paused}`
+                : !batch?.active && ` · ${savedCount === totalCount ? dl.complete : savedCount ? dl.partial : dl.none}`}
           </p>
           {!batch?.active && removeFeedback && (
             <p role="status" className="text-xs text-[var(--tl-text-secondary,#cbd5e1)]">
@@ -830,14 +852,44 @@ export const MusicRelease: React.FC<MusicReleaseProps> = ({
               )}
             </p>
           )}
-          {batch?.active ? (
-            <button
-              type="button"
-              onClick={() => cancelAlbumDownload(downloadId)}
-              className="music-tier1 min-h-[44px] px-3 rounded-xl border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] text-[var(--tl-text-primary,#f1f5f9)] text-xs font-semibold"
-            >
-              {dl.cancel}
-            </button>
+          {batch?.active || batch?.queued ? (
+            <>
+              <button
+                type="button"
+                onClick={() => pauseAlbumDownload(downloadId)}
+                className="music-tier1 min-h-[44px] px-3 rounded-xl inline-flex items-center justify-center gap-1.5 border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] text-[var(--tl-text-primary,#f1f5f9)] text-xs font-semibold"
+              >
+                <Pause size={13} aria-hidden="true" />
+                <span>{dl.pause}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => cancelAlbumDownload(downloadId)}
+                className="music-tier1 min-h-[44px] px-3 rounded-xl inline-flex items-center justify-center gap-1.5 border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] text-[var(--tl-text-primary,#f1f5f9)] text-xs font-semibold"
+              >
+                <X size={13} aria-hidden="true" />
+                <span>{dl.cancel}</span>
+              </button>
+            </>
+          ) : batch?.paused ? (
+            <>
+              <button
+                type="button"
+                onClick={() => resumeAlbumDownload(downloadId)}
+                className="music-tier1 min-h-[44px] px-3 rounded-xl inline-flex items-center justify-center gap-1.5 border border-amber-500/40 bg-amber-500/15 text-amber-200 text-xs font-semibold"
+              >
+                <Play size={13} aria-hidden="true" />
+                <span>{dl.resume}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => cancelAlbumDownload(downloadId)}
+                className="music-tier1 min-h-[44px] px-3 rounded-xl inline-flex items-center justify-center gap-1.5 border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] text-[var(--tl-text-primary,#f1f5f9)] text-xs font-semibold"
+              >
+                <X size={13} aria-hidden="true" />
+                <span>{dl.cancel}</span>
+              </button>
+            </>
           ) : hasActiveError ? (
             <>
               {downloadCandidates.length > 0 && !offlineOnly && (

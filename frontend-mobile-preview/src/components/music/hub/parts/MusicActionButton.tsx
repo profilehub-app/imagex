@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef } from 'react';
-import { AlertCircle, Check, Download, Heart, Loader2, Pause, Play } from 'lucide-react';
+import { AlertCircle, Check, Clock, Download, Heart, Loader2, Pause, Play } from 'lucide-react';
 import {
   animateButtonWidthChange,
   emitContagiousWave,
@@ -139,7 +139,7 @@ export function MusicLikeButton({ iconSize = 16, shellClassName = '', ...props }
   );
 }
 
-export type MusicDownloadVisualState = 'idle' | 'downloading' | 'complete' | 'error';
+export type MusicDownloadVisualState = 'idle' | 'queued' | 'downloading' | 'paused' | 'complete' | 'error';
 
 type MusicDownloadButtonProps = Omit<
   React.ButtonHTMLAttributes<HTMLButtonElement>,
@@ -213,6 +213,8 @@ export function MusicDownloadButton({
   }, [state, successPulseKey, errorPulseKey]);
 
   const isDownloading = state === 'downloading';
+  const isQueued = state === 'queued';
+  const isPaused = state === 'paused';
   const isComplete = state === 'complete';
   const isError = state === 'error';
   const clampedProgress =
@@ -228,9 +230,13 @@ export function MusicDownloadButton({
     ? 'is-downloaded-active'
     : isError
       ? 'is-download-error'
-      : isDownloading
-        ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.14))] border-[var(--tl-accent-border,rgba(56,189,248,0.4))] text-[var(--music-accent-strong)]'
-        : 'border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]';
+      : isPaused
+        ? 'bg-amber-500/15 border-amber-400/40 text-amber-300'
+        : isQueued
+          ? 'bg-slate-500/15 border-slate-400/35 text-slate-200'
+          : isDownloading
+            ? 'bg-[var(--tl-accent-soft,rgba(56,189,248,0.14))] border-[var(--tl-accent-border,rgba(56,189,248,0.4))] text-[var(--music-accent-strong)]'
+            : 'border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)]';
 
   return (
     <button
@@ -280,6 +286,12 @@ export function MusicDownloadButton({
                 </span>
                 <span className="music-morph-layer is-bloom" data-on={isComplete}>
                   <Check size={iconSize} />
+                </span>
+                <span className="music-morph-layer is-bloom" data-on={isQueued}>
+                  <Clock size={iconSize} />
+                </span>
+                <span className="music-morph-layer is-bloom" data-on={isPaused}>
+                  <Pause size={iconSize} />
                 </span>
                 <span className="music-morph-layer is-bloom" data-on={isDownloading}>
                   <Loader2 size={iconSize} className="music-action-spinner" />

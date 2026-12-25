@@ -324,9 +324,8 @@ test('1. needsWebAudioDsp ignores crossfadeSeconds and immersiveSpectrum on iOS 
   assert.equal(needsWebAudioDsp({ ...neutralPrefs, loudnessMode: 'normal' }, 0, false, true), true);
 });
 
-test('2. App.tsx mounts MusicAudioEngine once in a stable root slot and OfflineLocalShell removes duplicate', () => {
+test('2. App.tsx mounts MusicAudioEngine once in a stable root slot without legacy OfflineLocalShell', () => {
   const appSrc = readSrc('App.tsx');
-  const offlineShellSrc = readSrc('components/layout/OfflineLocalShell.tsx');
 
   // App root renders MusicAudioEngine in a stable Fragment slot next to AppShell
   assert.match(appSrc, /export const App:\s*React\.FC\s*=\s*\(\)\s*=>/);
@@ -345,10 +344,7 @@ test('2. App.tsx mounts MusicAudioEngine once in a stable root slot and OfflineL
   // MusicAudioEngine must appear only once as a JSX tag in App.tsx (not inside AppShell)
   const appEngineTags = appSrc.match(/<MusicAudioEngine\b/g) || [];
   assert.equal(appEngineTags.length, 1, 'App.tsx must render <MusicAudioEngine> in exactly one stable root slot');
-
-  // OfflineLocalShell must not mount MusicAudioEngine, while preserving MusicPlayerBar localOnly
-  assert.ok(!offlineShellSrc.includes('<MusicAudioEngine'), 'OfflineLocalShell.tsx must not mount MusicAudioEngine');
-  assert.ok(offlineShellSrc.includes('<MusicPlayerBar localOnly />'), 'OfflineLocalShell.tsx must keep MusicPlayerBar localOnly');
+  assert.ok(!appSrc.includes('OfflineLocalShell'), 'App.tsx must not mount legacy OfflineLocalShell');
 });
 
 test('3. MusicAudioEngine protects iOS playback: DSP check, localOnly ref, MediaSession, preload, imperative src, deferred IDB writes', () => {

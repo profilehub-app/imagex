@@ -17,7 +17,9 @@ import {
   Download,
   GripVertical,
   MoreHorizontal,
+  Pause,
   Pencil,
+  Play,
   RefreshCw,
   Search,
   Share2,
@@ -57,8 +59,10 @@ import {
   dismissAlbumDownloadError,
   getActiveFailedTracks,
   hasActiveBatchError,
+  pauseAlbumDownload,
   previewCollectionOfflineRemoval,
   removeCollectionDownloads,
+  resumeAlbumDownload,
   startPlaylistDownload,
   useAlbumDownload,
 } from '../../../../services/musicAlbumDownload';
@@ -1138,23 +1142,33 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                 </span>
               )}
               {isPersonal && localPlaylist && (() => {
+                const isQueued = Boolean(batch?.queued && !batch?.active);
+                const isPaused = Boolean(batch?.paused && !batch?.active);
                 const canTriggerDownload = !offlineOnly && remaining.length > 0;
                 const dlState = isDownloading
                   ? 'downloading'
-                  : isFullyDownloaded
-                    ? 'complete'
-                    : hasActiveError
-                      ? 'error'
-                      : 'idle';
+                  : isPaused
+                    ? 'paused'
+                    : isQueued
+                      ? 'queued'
+                      : isFullyDownloaded
+                        ? 'complete'
+                        : hasActiveError
+                          ? 'error'
+                          : 'idle';
                 const dlProgress = isDownloading && baseRows.length > 0 ? completed / baseRows.length : null;
                 const retryLabel = language === 'pt-BR' ? 'Falha ao baixar — tentar novamente' : 'Download failed — retry';
                 const dlLabel = isDownloading
-                  ? dl.cancel
-                  : isFullyDownloaded
-                    ? `${allDownloaded ? dl.playlistComplete : dl.partial} · ${dl.removePlaylistAction}`
-                    : hasActiveError
-                      ? retryLabel
-                      : dl.action;
+                  ? dl.pause
+                  : isPaused
+                    ? dl.pausedAction
+                    : isQueued
+                      ? dl.queuedAction.replace('{pos}', String(batch?.queuePosition || 1))
+                      : isFullyDownloaded
+                        ? `${allDownloaded ? dl.playlistComplete : dl.partial} · ${dl.removePlaylistAction}`
+                        : hasActiveError
+                          ? retryLabel
+                          : dl.action;
                 return (
                   <span ref={downloadBtnRef} className="music-slot-wrap">
                     <MusicDownloadButton
@@ -1162,12 +1176,16 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                       progress={dlProgress}
                       errorPulseKey={hasActiveError ? (batch?.errorRevision ?? 0) : 0}
                       iconSize={18}
-                      disabled={!isDownloading && !isFullyDownloaded && !canTriggerDownload}
+                      disabled={!isDownloading && !isQueued && !isPaused && !isFullyDownloaded && !canTriggerDownload}
                       aria-label={dlLabel}
                       title={dlLabel}
                       onClick={() => {
-                        if (isDownloading) {
-                          cancelAlbumDownload(playlistId);
+                        if (isDownloading || isQueued) {
+                          pauseAlbumDownload(playlistId);
+                          return;
+                        }
+                        if (isPaused) {
+                          resumeAlbumDownload(playlistId);
                           return;
                         }
                         if (isFullyDownloaded) {
@@ -1186,7 +1204,7 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
                 <MusicActionMenu label={t.moreOptions} closeLabel={t.close} dragHandleLabel={t.sheet.dragHandle}>
                   {(close) => (
                     <>
-                        {remaining.length > 0 && !offlineOnly && !batch?.active && (
+                        {remaining.length > 0 && !offlineOnly && !batch?.active && !batch?.queued && !batch?.paused && (
                           <MusicActionMenuItem onClick={() => { close(); downloadRemaining(); }}>
                             <Download size={14} aria-hidden="true" /><span>{dl.action}</span>
                           </MusicActionMenuItem>
@@ -1371,7 +1389,11 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
           {(batch || completed > 0) && (
             <p role="status" className="text-[var(--tl-text-secondary,#cbd5e1)]">
               {dl.count.replace('{done}', String(completed)).replace('{total}', String(baseRows.length))}
-              {!batch?.active && completed > 0 && ` · ${completed === baseRows.length ? dl.playlistComplete : dl.partial}`}
+              {batch?.queued && !batch?.active
+                ? ` · ${dl.queuedPosition.replace('{pos}', String(batch.queuePosition || 1))}`
+                : batch?.paused && !batch?.active
+                  ? ` · ${dl.paused}`
+                  : !batch?.active && completed > 0 && ` · ${completed === baseRows.length ? dl.playlistComplete : dl.partial}`}
             </p>
           )}
           {!batch?.active && removeFeedback && (
@@ -1413,14 +1435,44 @@ export const MusicPlaylist: React.FC<MusicPlaylistProps> = ({
               )}
             </p>
           )}
-          {batch?.active ? (
-            <button
-              type="button"
-              className="music-tier1 min-h-[44px] px-3 rounded-xl border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] text-[var(--tl-text-primary,#f1f5f9)] text-xs font-semibold"
-              onClick={() => cancelAlbumDownload(playlistId)}
-            >
-              {dl.cancel}
-            </button>
+          {batch?.active || batch?.queued ? (
+            <>
+              <button
+                type="button"
+                className="music-tier1 min-h-[44px] px-3 rounded-xl inline-flex items-center justify-center gap-1.5 border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] text-[var(--tl-text-primary,#f1f5f9)] text-xs font-semibold"
+                onClick={() => pauseAlbumDownload(playlistId)}
+              >
+                <Pause size={13} aria-hidden="true" />
+                <span>{dl.pause}</span>
+              </button>
+              <button
+                type="button"
+                className="music-tier1 min-h-[44px] px-3 rounded-xl inline-flex items-center justify-center gap-1.5 border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] text-[var(--tl-text-primary,#f1f5f9)] text-xs font-semibold"
+                onClick={() => cancelAlbumDownload(playlistId)}
+              >
+                <X size={13} aria-hidden="true" />
+                <span>{dl.cancel}</span>
+              </button>
+            </>
+          ) : batch?.paused ? (
+            <>
+              <button
+                type="button"
+                className="music-tier1 min-h-[44px] px-3 rounded-xl inline-flex items-center justify-center gap-1.5 border border-amber-500/40 bg-amber-500/15 text-amber-200 text-xs font-semibold"
+                onClick={() => resumeAlbumDownload(playlistId)}
+              >
+                <Play size={13} aria-hidden="true" />
+                <span>{dl.resume}</span>
+              </button>
+              <button
+                type="button"
+                className="music-tier1 min-h-[44px] px-3 rounded-xl inline-flex items-center justify-center gap-1.5 border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] bg-[var(--tl-surface-elevated,rgba(30,41,59,0.55))] text-[var(--tl-text-primary,#f1f5f9)] text-xs font-semibold"
+                onClick={() => cancelAlbumDownload(playlistId)}
+              >
+                <X size={13} aria-hidden="true" />
+                <span>{dl.cancel}</span>
+              </button>
+            </>
           ) : hasActiveError ? (
             <>
               {remaining.length > 0 && !offlineOnly && (

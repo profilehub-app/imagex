@@ -30,6 +30,7 @@ export type VerifiableDownloadErrorReason =
   | 'denied'
   | 'busy'
   | 'export_busy'
+  | 'bot_check'
   | 'unavailable'
   | 'tools_unavailable'
   | 'network'
@@ -46,6 +47,9 @@ export interface FailedDownloadTrack {
 
 export interface Batch {
   active: boolean;
+  queued?: boolean;
+  paused?: boolean;
+  queuePosition?: number;
   states: Record<string, DownloadState>;
   error?: ErrorCode;
   failedTracks?: FailedDownloadTrack[];
@@ -56,7 +60,25 @@ export interface Batch {
   preexistingRecordingIds?: string[];
 }
 
-const FATAL_BATCH_ERRORS = new Set<ErrorCode>(['quota', 'denied', 'tools_unavailable']);
+const FATAL_BATCH_ERRORS = new Set<ErrorCode>(['quota', 'denied', 'tools_unavailable', 'bot_check']);
+
+const INTER_TRACK_PACE_MIN_MS = 1200;
+const INTER_TRACK_PACE_JITTER_MS = 600;
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 export function classifyDownloadError(error: unknown): VerifiableDownloadErrorReason | undefined {
   if (
@@ -67,7 +89,15 @@ export function classifyDownloadError(error: unknown): VerifiableDownloadErrorRe
   }
   if (error instanceof MusicCatalogApiError) {
     if (error.status === 401 || error.status === 403) return 'denied';
-    if (error.status === 429 || error.detail === 'audio_export_busy') return 'export_busy';
+    if (
+      error.detail === 'stream_bot_check' ||
+      (error.status === 503 && typeof error.detail === 'string' && error.detail.includes('bot'))
+    ) {
+      return 'bot_check';
+    }
+    if (error.status === 429 || error.detail === 'audio_export_busy' || error.detail === 'stream_rate_limited') {
+      return 'export_busy';
+    }
     if (error.detail === 'audio_tools_unavailable') return 'tools_unavailable';
     if (
       error.status === 404 ||
@@ -92,10 +122,21 @@ export function classifyDownloadError(error: unknown): VerifiableDownloadErrorRe
   return undefined;
 }
 
+interface QueuedCollectionTask {
+  id: string;
+  initialSongs: Song[];
+  quality: QualityProfile;
+  prepare: (signal: AbortSignal) => Promise<Song[]>;
+  coverUrl: string | null | undefined;
+  releaseForSong: (song: Song) => string | null;
+}
+
 const listeners = new Set<() => void>();
 const batches = new Map<string, Batch>();
 const active = new Map<string, AbortController>();
 const pausedIds = new Set<string>();
+const collectionQueue: QueuedCollectionTask[] = [];
+let queueWorkerActive = false;
 const collectionMeta = new Map<
   string,
   {
@@ -112,17 +153,83 @@ function musicActivityId(id: string): string {
   return `music-collection:${id}`;
 }
 
+function getQueuePosition(id: string): number {
+  let pos = 0;
+  for (const task of collectionQueue) {
+    if (pausedIds.has(task.id)) continue;
+    pos += 1;
+    if (task.id === id) return pos;
+  }
+  return 0;
+}
+
+function refreshQueuedPositions(): void {
+  let pos = 0;
+  for (const task of collectionQueue) {
+    const isPaused = pausedIds.has(task.id);
+    if (!isPaused) pos += 1;
+    const cur = getBatch(task.id);
+    if (!cur || cur.active) continue;
+    const nextQueued = !isPaused;
+    const nextPos = isPaused ? undefined : pos;
+    if (cur.queued !== nextQueued || cur.paused !== isPaused || cur.queuePosition !== nextPos) {
+      const updated: Batch = {
+        ...cur,
+        active: false,
+        queued: nextQueued,
+        paused: isPaused,
+        queuePosition: nextPos,
+      };
+      publish(task.id, updated);
+      syncMusicActivity(task.id, updated);
+    }
+  }
+}
+
 export function pauseAlbumDownload(id: string): void {
-  if (!active.has(id)) return;
+  const inQueue = collectionQueue.some((t) => t.id === id);
+  if (!active.has(id) && !inQueue) return;
   pausedIds.add(id);
-  active.get(id)?.abort();
+  if (active.has(id)) {
+    active.get(id)?.abort();
+    return;
+  }
+  const cur = getBatch(id);
+  if (cur) {
+    const updated: Batch = { ...cur, active: false, queued: false, paused: true, queuePosition: undefined };
+    publish(id, updated);
+    syncMusicActivity(id, updated);
+  }
+  refreshQueuedPositions();
 }
 
 export function resumeAlbumDownload(id: string): void {
+  if (active.has(id)) return;
   const meta = collectionMeta.get(id);
-  if (!meta || active.has(id)) return;
+  const inQueue = collectionQueue.some((t) => t.id === id);
+  if (!meta && !inQueue) return;
   pausedIds.delete(id);
-  meta.resumeFn();
+  if (inQueue) {
+    const pos = getQueuePosition(id);
+    const cur = getBatch(id);
+    if (cur) {
+      const updated: Batch = {
+        ...cur,
+        active: false,
+        queued: true,
+        paused: false,
+        queuePosition: pos || 1,
+        error: undefined,
+        errorDismissed: false,
+      };
+      publish(id, updated);
+      syncMusicActivity(id, updated);
+    }
+    refreshQueuedPositions();
+    void drainCollectionQueue();
+    return;
+  }
+  meta?.resumeFn();
 }
 
 function syncMusicActivity(id: string, batch: Batch, currentSongTitle?: string): void {
@@ -132,24 +239,31 @@ function syncMusicActivity(id: string, batch: Batch, currentSongTitle?: string):
   const total = Math.max(meta?.total || 0, states.length);
   const saved = states.filter((s) => s === 'saved').length;
   const failed = states.filter((s) => s === 'failed').length;
-  const isPaused = !batch.active && pausedIds.has(id);
+  const isPaused = !batch.active && (Boolean(batch.paused) || pausedIds.has(id));
+  const isQueued = !batch.active && !isPaused && (Boolean(batch.queued) || getQueuePosition(id) > 0);
   let status: BackgroundActivityStatus;
   if (batch.active) status = 'running';
   else if (isPaused) status = 'paused';
-  else if (batch.error && failed > 0) status = 'failed';
+  else if (isQueued) status = 'queued';
+  else if (batch.error && (failed > 0 || batch.error === 'bot_check')) status = 'failed';
   else if (states.some((s) => s === 'cancelled') && saved < total) status = 'cancelled';
   else if (total > 0 && saved >= total) status = 'completed';
   else status = 'cancelled';
 
   const isEn = getActivityLanguage() === 'en-US';
+  const queuePos = batch.queuePosition || getQueuePosition(id);
   const percent = total > 0 ? Math.round((saved / total) * 100) : (batch.active ? null : 0);
   const subtitle =
     status === 'paused'
       ? (isEn ? 'Paused' : 'Pausado')
+      : status === 'queued'
+      ? (isEn ? `Queued (#${queuePos || 1})` : `Na fila (#${queuePos || 1})`)
       : status === 'completed'
       ? (isEn ? 'Available offline' : 'Disponível offline')
       : status === 'failed'
-      ? (isEn ? `${failed} track(s) failed` : `${failed} faixa(s) falharam`)
+      ? (batch.error === 'bot_check'
+          ? (isEn ? 'YouTube anti-bot pause' : 'Pausa anti-bot do YouTube')
+          : (isEn ? `${failed} track(s) failed` : `${failed} faixa(s) falharam`))
       : status === 'cancelled'
       ? (isEn ? 'Cancelled' : 'Cancelado')
       : (currentSongTitle || meta?.currentSongTitle || (isEn ? 'Downloading tracks...' : 'Baixando faixas...'));
@@ -166,30 +280,11 @@ function syncMusicActivity(id: string, batch: Batch, currentSongTitle?: string):
     linkViewId: 'music-lab',
     musicRoute: meta?.musicRoute,
     updatedAt: Date.now(),
-    onPause: status === 'running' ? () => pauseAlbumDownload(id) : undefined,
-    onResume: status === 'paused' && meta ? () => resumeAlbumDownload(id) : undefined,
+    onPause: status === 'running' || status === 'queued' ? () => pauseAlbumDownload(id) : undefined,
+    onResume: status === 'paused' && (meta || collectionQueue.some((t) => t.id === id)) ? () => resumeAlbumDownload(id) : undefined,
     onCancel:
-      status === 'running' || status === 'paused'
-        ? () => {
-            pausedIds.delete(id);
-            if (active.has(id)) {
-              cancelAlbumDownload(id);
-            } else {
-              const cancelledBatch = { ...batch, active: false };
-              syncMusicActivity(id, cancelledBatch);
-              const isEnCancel = getActivityLanguage() === 'en-US';
-              const savedCnt = Object.values(cancelledBatch.states || {}).filter((s) => s === 'saved').length;
-              emitBackgroundNotification({
-                type: 'info',
-                title: isEnCancel ? 'Music download canceled' : 'Download de música cancelado',
-                message: `"${title}" (${savedCnt}/${total})`,
-                linkViewId: 'music-lab',
-                musicRoute: meta?.musicRoute,
-                category: 'music',
-                silent: true,
-              });
-            }
-          }
+      status === 'running' || status === 'queued' || status === 'paused'
+        ? () => cancelAlbumDownload(id)
         : undefined,
     onRetry:
       (status === 'failed' || status === 'cancelled') && meta
@@ -232,6 +327,9 @@ function getBatch(id: string): Batch | undefined {
         ...saved,
         states,
         active: false,
+        queued: false,
+        paused: false,
+        queuePosition: undefined,
         failedTracks: Array.isArray(saved.failedTracks) ? saved.failedTracks : undefined,
         errorDismissed: Boolean(saved.errorDismissed),
         errorRevision: typeof saved.errorRevision === 'number' ? saved.errorRevision : 0,
@@ -252,8 +350,48 @@ export function useAlbumDownload(id: string) {
 }
 
 export function cancelAlbumDownload(id: string) {
-  pausedIds.delete(id);
-  active.get(id)?.abort();
+  const wasPaused = pausedIds.delete(id);
+  const qIdx = collectionQueue.findIndex((t) => t.id === id);
+  const wasQueued = qIdx >= 0;
+  if (wasQueued) {
+    collectionQueue.splice(qIdx, 1);
+  }
+  if (active.has(id)) {
+    active.get(id)?.abort();
+    return;
+  }
+  if (wasQueued || wasPaused) {
+    const cur = getBatch(id);
+    const nextStates: Record<string, DownloadState> = {};
+    for (const [k, st] of Object.entries(cur?.states || {})) {
+      nextStates[k] = st === 'queued' || st === 'downloading' ? 'cancelled' : st;
+    }
+    const cancelledBatch: Batch = {
+      ...cur,
+      active: false,
+      queued: false,
+      paused: false,
+      queuePosition: undefined,
+      states: nextStates,
+    };
+    publish(id, cancelledBatch);
+    syncMusicActivity(id, cancelledBatch);
+    const meta = collectionMeta.get(id);
+    const title = meta?.title || id;
+    const total = Math.max(meta?.total || 0, Object.values(nextStates).length);
+    const savedCnt = Object.values(nextStates).filter((s) => s === 'saved').length;
+    const isEnCancel = getActivityLanguage() === 'en-US';
+    emitBackgroundNotification({
+      type: 'info',
+      title: isEnCancel ? 'Music download canceled' : 'Download de música cancelado',
+      message: `"${title}" (${savedCnt}/${total})`,
+      linkViewId: 'music-lab',
+      musicRoute: meta?.musicRoute,
+      category: 'music',
+      silent: true,
+    });
+    refreshQueuedPositions();
+  }
 }
 
 export function dismissAlbumDownloadError(id: string): void {
@@ -310,7 +448,8 @@ export function hasActiveBatchError(
   isFullyDownloaded: boolean,
   activeFailedTracks: readonly FailedDownloadTrack[],
 ): boolean {
-  if (!batch || batch.active || isFullyDownloaded || batch.errorDismissed) return false;
+  if (!batch || batch.active || batch.queued || isFullyDownloaded || batch.errorDismissed) return false;
+  if (batch.paused && batch.error !== 'bot_check') return false;
   if (activeFailedTracks.length > 0) return true;
   if (!batch.error) return false;
   if (batch.error === 'busy') return true;
@@ -649,245 +788,358 @@ export function startPlaylistDownload(
   return startCollectionDownload(playlistId, songs, quality, async () => songs, coverUrl, song => song.album?.id ?? null);
 }
 
+async function executeCollectionTask(task: QueuedCollectionTask): Promise<void> {
+  const { id, initialSongs, quality, prepare, coverUrl, releaseForSong } = task;
+  if (active.has(id) || selectIsMusicLockedBySafeMode(useContentSafetyStore.getState())) return;
+  const controller = new AbortController();
+  active.set(id, controller);
+  const cleanUp = registerMusicSafetyCleanup(() => controller.abort());
+  const prevBatch = getBatch(id);
+  const prevRev = prevBatch?.errorRevision ?? 0;
+  const cleanedStates: Record<string, DownloadState> = {};
+  for (const [k, st] of Object.entries(prevBatch?.states || {})) {
+    if (st !== 'failed' && st !== 'cancelled') {
+      cleanedStates[k] = st;
+    }
+  }
+  const createdByBatchKeySet = new Set<string>(prevBatch?.createdByBatchKeys || []);
+  const createdByBatchRecSet = new Set<string>(prevBatch?.createdByBatchRecordingIds || []);
+  const preexistingRecSet = new Set<string>(prevBatch?.preexistingRecordingIds || []);
+  const batch: Batch = {
+    active: true,
+    queued: false,
+    paused: false,
+    queuePosition: undefined,
+    states: cleanedStates,
+    error: undefined,
+    failedTracks: [],
+    errorDismissed: false,
+    errorRevision: prevRev,
+    createdByBatchKeys: Array.from(createdByBatchKeySet),
+    createdByBatchRecordingIds: Array.from(createdByBatchRecSet),
+    preexistingRecordingIds: Array.from(preexistingRecSet),
+  };
+  const notify = (currentSongTitle?: string) => {
+    const m = collectionMeta.get(id);
+    if (m && currentSongTitle !== undefined) m.currentSongTitle = currentSongTitle;
+    const snapshot: Batch = {
+      ...batch,
+      states: { ...batch.states },
+      failedTracks: batch.failedTracks ? [...batch.failedTracks] : [],
+      createdByBatchKeys: Array.from(createdByBatchKeySet),
+      createdByBatchRecordingIds: Array.from(createdByBatchRecSet),
+      preexistingRecordingIds: Array.from(preexistingRecSet),
+    };
+    publish(id, snapshot);
+    syncMusicActivity(id, snapshot, currentSongTitle);
+  };
+  const store = useMusicStore.getState;
+  const pending = (song: Song) => !store().offlineIndex[songRecordingId(song)] && canDownloadAlbumSong(song);
+  const markPreexistingIfNeeded = (key: string, recId: string) => {
+    if (!createdByBatchRecSet.has(recId) && !createdByBatchKeySet.has(key)) {
+      preexistingRecSet.add(recId);
+    }
+  };
+  const seedSongStates = (list: readonly Song[]) => {
+    for (const song of list) {
+      const key = refKey(song.ref);
+      const recId = songRecordingId(song);
+      if (pending(song)) {
+        batch.states[key] = 'queued';
+      } else if (store().offlineIndex[recId]) {
+        batch.states[key] = 'saved';
+        markPreexistingIfNeeded(key, recId);
+      }
+    }
+  };
+  try {
+    seedSongStates(initialSongs);
+    notify();
+    void navigator.storage?.persist?.().catch(() => false);
+    const songs = [...new Map((await prepare(controller.signal)).map(song => [refKey(song.ref), song])).values()];
+    const m = collectionMeta.get(id);
+    if (m) m.total = songs.length;
+    seedSongStates(songs);
+    notify();
+    let coverKey = await cacheCover(coverUrl, id, controller.signal).catch(() => null);
+    if (!coverKey) {
+      const rel = store().releases[id];
+      if (rel?.cover_art?.cover_id) {
+        coverKey = await cacheCover(getCoverUrl(rel.cover_art.cover_id), id, controller.signal).catch(() => null);
+      }
+    }
+    if (!coverKey) {
+      const existingBlob = await getCoverBlob(`catalog-cover:${id}`).catch(() => undefined);
+      if (existingBlob?.blob) coverKey = `catalog-cover:${id}`;
+    }
+    let downloadedRemoteInBatch = 0;
+    for (const song of songs) {
+      if (controller.signal.aborted) break;
+      const key = refKey(song.ref);
+      if (!pending(song)) {
+        const existingRecId = songRecordingId(song);
+        if (store().offlineIndex[existingRecId]) {
+          batch.states[key] = 'saved';
+          markPreexistingIfNeeded(key, existingRecId);
+        }
+        continue;
+      }
+      const recordingId = songRecordingId(song);
+      const current = store().recordings[recordingId];
+      const candidate = song.ref.provider === 'device' && current?.source_ref?.external_id && !current.track_id
+        ? { ...song, ref: { provider: 'youtube_music', kind: 'song' as const, id: current.source_ref.external_id } }
+        : song;
+      const isRemoteTrack = !(current?.track_id);
+      if (isRemoteTrack && downloadedRemoteInBatch > 0) {
+        const paceMs = INTER_TRACK_PACE_MIN_MS + Math.floor(Math.random() * INTER_TRACK_PACE_JITTER_MS);
+        await sleepAbortable(paceMs, controller.signal);
+        if (controller.signal.aborted) break;
+      }
+      batch.states[key] = 'downloading';
+      const releaseId = releaseForSong(song);
+      store().setOfflineJobState(recordingId, 'downloading', { releaseId, qualityProfile: quality, progress: 0 });
+      notify(song.title);
+      try {
+        const result = await saveDiscoveredSongOffline(candidate, {
+          quality, existingRecordingId: recordingId, existingRecording: current, releaseId,
+          coverKey, signal: controller.signal,
+          commitOffline: (index, blob, recording) => store().commitOfflineTrack(index, blob, null, recording, { source: 'batch' }),
+          onPersisting: () => store().setOfflineJobState(recordingId, 'persisting_client'),
+        });
+        if (isRemoteTrack) downloadedRemoteInBatch += 1;
+        await store().recordEntityAlias(result.alias).catch(() => undefined);
+        batch.states[key] = 'saved';
+        createdByBatchKeySet.add(key);
+        createdByBatchRecSet.add(recordingId);
+        preexistingRecSet.delete(recordingId);
+      } catch (error) {
+        batch.states[key] = controller.signal.aborted ? 'cancelled' : 'failed';
+        let trackErrorCode: ErrorCode | 'cancelled' = 'cancelled';
+        if (!controller.signal.aborted) {
+          const reason = classifyDownloadError(error);
+          trackErrorCode = reason ?? 'failed';
+          batch.error = trackErrorCode;
+          batch.errorDismissed = false;
+          batch.errorRevision = (batch.errorRevision ?? 0) + 1;
+          const entry: FailedDownloadTrack = {
+            key,
+            title: song.title,
+            ...(reason ? { reason } : {}),
+          };
+          const list = batch.failedTracks ? [...batch.failedTracks] : [];
+          const idx = list.findIndex((item) => item.key === key);
+          if (idx >= 0) list[idx] = entry;
+          else list.push(entry);
+          batch.failedTracks = list;
+          if (reason && FATAL_BATCH_ERRORS.has(reason)) {
+            controller.abort();
+          }
+        }
+        store().setOfflineJobState(recordingId, 'error', { errorCode: trackErrorCode, retryable: true });
+      }
+      notify();
+    }
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      const reason = classifyDownloadError(error);
+      batch.error = reason ?? 'failed';
+      batch.errorDismissed = false;
+      batch.errorRevision = (batch.errorRevision ?? 0) + 1;
+    }
+  } finally {
+    const isPaused = pausedIds.has(id);
+    for (const [key, state] of Object.entries(batch.states)) {
+      if (state === 'queued' || state === 'downloading') {
+        batch.states[key] = isPaused ? 'queued' : (controller.signal.aborted ? 'cancelled' : 'failed');
+      }
+    }
+    batch.active = false;
+    batch.queued = false;
+    batch.paused = isPaused;
+    batch.queuePosition = undefined;
+    active.delete(id);
+    cleanUp();
+    notify('');
+
+    const m = collectionMeta.get(id);
+    const isEn = getActivityLanguage() === 'en-US';
+    const title = m?.title || id;
+    const values = Object.values(batch.states);
+    const savedCount = values.filter((s) => s === 'saved').length;
+    const totalCount = Math.max(m?.total || 0, values.length);
+    if (isPaused) {
+      emitBackgroundNotification({
+        type: 'info',
+        title: isEn ? 'Music download paused' : 'Download de música pausado',
+        message: `"${title}" (${savedCount}/${totalCount})`,
+        linkViewId: 'music-lab',
+        musicRoute: m?.musicRoute,
+        category: 'music',
+        silent: true,
+      });
+    } else if (!controller.signal.aborted && !batch.error && totalCount > 0 && savedCount >= totalCount) {
+      emitBackgroundNotification({
+        type: 'success',
+        title: isEn ? 'Music saved offline' : 'Música salva offline',
+        message: isEn
+          ? `"${title}" (${savedCount} tracks) is ready offline.`
+          : `"${title}" (${savedCount} faixas) está disponível offline.`,
+        linkViewId: 'music-lab',
+        musicRoute: m?.musicRoute,
+        category: 'music',
+      });
+    } else if (controller.signal.aborted && !batch.error) {
+      emitBackgroundNotification({
+        type: 'info',
+        title: isEn ? 'Music download canceled' : 'Download de música cancelado',
+        message: `"${title}" (${savedCount}/${totalCount})`,
+        linkViewId: 'music-lab',
+        musicRoute: m?.musicRoute,
+        category: 'music',
+        silent: true,
+      });
+    } else if (batch.error) {
+      emitBackgroundNotification({
+        type: 'error',
+        title: batch.error === 'bot_check'
+          ? (isEn ? 'YouTube anti-bot pause' : 'Verificação anti-bot do YouTube')
+          : (isEn ? 'Music offline download failed' : 'Falha ao salvar música offline'),
+        message: `"${title}" (${savedCount}/${totalCount})`,
+        linkViewId: 'music-lab',
+        musicRoute: m?.musicRoute,
+        category: 'music',
+      });
+    }
+  }
+}
+
+async function drainCollectionQueue(): Promise<void> {
+  if (queueWorkerActive) return;
+  queueWorkerActive = true;
+  const runLoop = async () => {
+    try {
+      while (true) {
+        if (selectIsMusicLockedBySafeMode(useContentSafetyStore.getState())) break;
+        const nextIndex = collectionQueue.findIndex((t) => !pausedIds.has(t.id));
+        if (nextIndex < 0) break;
+        const [nextTask] = collectionQueue.splice(nextIndex, 1);
+        refreshQueuedPositions();
+        await executeCollectionTask(nextTask);
+        // If bot_check tripped, pause all remaining queued albums cleanly so none stay stuck in 'queued'.
+        const finishedBatch = getBatch(nextTask.id);
+        if (finishedBatch?.error === 'bot_check') {
+          let pausedQueueCount = 0;
+          for (const pendingTask of collectionQueue) {
+            if (pausedIds.has(pendingTask.id)) continue;
+            pausedIds.add(pendingTask.id);
+            pausedQueueCount += 1;
+            const cur = getBatch(pendingTask.id);
+            if (cur) {
+              const pausedBatch: Batch = {
+                ...cur,
+                active: false,
+                queued: false,
+                paused: true,
+                queuePosition: undefined,
+                error: 'bot_check',
+                errorDismissed: false,
+                errorRevision: (cur.errorRevision ?? 0) + 1,
+              };
+              publish(pendingTask.id, pausedBatch);
+              syncMusicActivity(pendingTask.id, pausedBatch);
+            }
+          }
+          if (pausedQueueCount > 0) {
+            const isEnPause = getActivityLanguage() === 'en-US';
+            emitBackgroundNotification({
+              type: 'warning',
+              title: isEnPause ? 'Download queue paused (anti-bot)' : 'Fila de downloads pausada (anti-bot)',
+              message: isEnPause
+                ? `${pausedQueueCount} queued item(s) paused after YouTube anti-bot check. Resume when ready.`
+                : `${pausedQueueCount} item(ns) na fila foram pausados após verificação anti-bot do YouTube. Retome quando quiser.`,
+              linkViewId: 'music-lab',
+              category: 'music',
+            });
+          }
+          break;
+        }
+      }
+    } finally {
+      queueWorkerActive = false;
+      refreshQueuedPositions();
+    }
+  };
+  if (typeof navigator !== 'undefined' && navigator.locks) {
+    await navigator.locks.request('imagex-music-collection-download', async () => {
+      await runLoop();
+    });
+  } else {
+    await runLoop();
+  }
+}
+
 async function startCollectionDownload(
   id: string, initialSongs: Song[], quality: QualityProfile,
   prepare: (signal: AbortSignal) => Promise<Song[]>, coverUrl: string | null | undefined,
   releaseForSong: (song: Song) => string | null,
 ): Promise<void> {
   if (active.has(id) || selectIsMusicLockedBySafeMode(useContentSafetyStore.getState())) return;
-  const run = async () => {
-    if (active.has(id) || selectIsMusicLockedBySafeMode(useContentSafetyStore.getState())) return;
-    const controller = new AbortController();
-    active.set(id, controller);
-    const cleanUp = registerMusicSafetyCleanup(() => controller.abort());
-    const prevBatch = getBatch(id);
-    const prevRev = prevBatch?.errorRevision ?? 0;
-    const cleanedStates: Record<string, DownloadState> = {};
-    for (const [k, st] of Object.entries(prevBatch?.states || {})) {
-      if (st !== 'failed' && st !== 'cancelled') {
-        cleanedStates[k] = st;
-      }
+  const existingIdx = collectionQueue.findIndex((t) => t.id === id);
+  if (existingIdx >= 0) {
+    if (pausedIds.has(id)) {
+      resumeAlbumDownload(id);
     }
-    const createdByBatchKeySet = new Set<string>(prevBatch?.createdByBatchKeys || []);
-    const createdByBatchRecSet = new Set<string>(prevBatch?.createdByBatchRecordingIds || []);
-    const preexistingRecSet = new Set<string>(prevBatch?.preexistingRecordingIds || []);
-    const batch: Batch = {
-      active: true,
-      states: cleanedStates,
-      error: undefined,
-      failedTracks: [],
-      errorDismissed: false,
-      errorRevision: prevRev,
-      createdByBatchKeys: Array.from(createdByBatchKeySet),
-      createdByBatchRecordingIds: Array.from(createdByBatchRecSet),
-      preexistingRecordingIds: Array.from(preexistingRecSet),
-    };
-    const notify = (currentSongTitle?: string) => {
-      const m = collectionMeta.get(id);
-      if (m && currentSongTitle !== undefined) m.currentSongTitle = currentSongTitle;
-      const snapshot: Batch = {
-        ...batch,
-        states: { ...batch.states },
-        failedTracks: batch.failedTracks ? [...batch.failedTracks] : [],
-        createdByBatchKeys: Array.from(createdByBatchKeySet),
-        createdByBatchRecordingIds: Array.from(createdByBatchRecSet),
-        preexistingRecordingIds: Array.from(preexistingRecSet),
-      };
-      publish(id, snapshot);
-      syncMusicActivity(id, snapshot, currentSongTitle);
-    };
-    const store = useMusicStore.getState;
-    const pending = (song: Song) => !store().offlineIndex[songRecordingId(song)] && canDownloadAlbumSong(song);
-    const markPreexistingIfNeeded = (key: string, recId: string) => {
-      if (!createdByBatchRecSet.has(recId) && !createdByBatchKeySet.has(key)) {
-        preexistingRecSet.add(recId);
-      }
-    };
-    const seedSongStates = (list: readonly Song[]) => {
-      for (const song of list) {
-        const key = refKey(song.ref);
-        const recId = songRecordingId(song);
-        if (pending(song)) {
-          batch.states[key] = 'queued';
-        } else if (store().offlineIndex[recId]) {
-          batch.states[key] = 'saved';
-          markPreexistingIfNeeded(key, recId);
-        }
-      }
-    };
-    try {
-      seedSongStates(initialSongs);
-      notify();
-      void navigator.storage?.persist?.().catch(() => false);
-      const songs = [...new Map((await prepare(controller.signal)).map(song => [refKey(song.ref), song])).values()];
-      const m = collectionMeta.get(id);
-      if (m) m.total = songs.length;
-      seedSongStates(songs);
-      notify();
-      const coverKey = await cacheCover(coverUrl, id, controller.signal).catch(() => null);
-      for (const song of songs) {
-        if (controller.signal.aborted) break;
-        const key = refKey(song.ref);
-        if (!pending(song)) {
-          const existingRecId = songRecordingId(song);
-          if (store().offlineIndex[existingRecId]) {
-            batch.states[key] = 'saved';
-            markPreexistingIfNeeded(key, existingRecId);
-          }
-          continue;
-        }
-        const recordingId = songRecordingId(song);
-        const current = store().recordings[recordingId];
-        const candidate = song.ref.provider === 'device' && current?.source_ref?.external_id && !current.track_id
-          ? { ...song, ref: { provider: 'youtube_music', kind: 'song' as const, id: current.source_ref.external_id } }
-          : song;
-        batch.states[key] = 'downloading';
-        const releaseId = releaseForSong(song);
-        store().setOfflineJobState(recordingId, 'downloading', { releaseId, qualityProfile: quality, progress: 0 });
-        notify(song.title);
-        try {
-          const result = await saveDiscoveredSongOffline(candidate, {
-            quality, existingRecordingId: recordingId, existingRecording: current, releaseId,
-            coverKey, signal: controller.signal,
-            commitOffline: (index, blob, recording) => store().commitOfflineTrack(index, blob, null, recording, { source: 'batch' }),
-            onPersisting: () => store().setOfflineJobState(recordingId, 'persisting_client'),
-          });
-          await store().recordEntityAlias(result.alias).catch(() => undefined);
-          batch.states[key] = 'saved';
-          createdByBatchKeySet.add(key);
-          createdByBatchRecSet.add(recordingId);
-          preexistingRecSet.delete(recordingId);
-        } catch (error) {
-          batch.states[key] = controller.signal.aborted ? 'cancelled' : 'failed';
-          let trackErrorCode: ErrorCode | 'cancelled' = 'cancelled';
-          if (!controller.signal.aborted) {
-            const reason = classifyDownloadError(error);
-            trackErrorCode = reason ?? 'failed';
-            batch.error = trackErrorCode;
-            batch.errorDismissed = false;
-            batch.errorRevision = (batch.errorRevision ?? 0) + 1;
-            const entry: FailedDownloadTrack = {
-              key,
-              title: song.title,
-              ...(reason ? { reason } : {}),
-            };
-            const list = batch.failedTracks ? [...batch.failedTracks] : [];
-            const idx = list.findIndex((item) => item.key === key);
-            if (idx >= 0) list[idx] = entry;
-            else list.push(entry);
-            batch.failedTracks = list;
-            if (reason && FATAL_BATCH_ERRORS.has(reason)) {
-              controller.abort();
-            }
-          }
-          store().setOfflineJobState(recordingId, 'error', { errorCode: trackErrorCode, retryable: true });
-        }
-        notify();
-      }
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        const reason = classifyDownloadError(error);
-        batch.error = reason ?? 'failed';
-        batch.errorDismissed = false;
-        batch.errorRevision = (batch.errorRevision ?? 0) + 1;
-      }
-    } finally {
-      for (const [key, state] of Object.entries(batch.states)) {
-        if (state === 'queued' || state === 'downloading') batch.states[key] = controller.signal.aborted ? 'cancelled' : 'failed';
-      }
-      batch.active = false;
-      active.delete(id);
-      cleanUp();
-      notify('');
-
-      const m = collectionMeta.get(id);
-      const isEn = getActivityLanguage() === 'en-US';
-      const title = m?.title || id;
-      const values = Object.values(batch.states);
-      const savedCount = values.filter((s) => s === 'saved').length;
-      const totalCount = Math.max(m?.total || 0, values.length);
-      if (pausedIds.has(id)) {
-        emitBackgroundNotification({
-          type: 'info',
-          title: isEn ? 'Music download paused' : 'Download de música pausado',
-          message: `"${title}" (${savedCount}/${totalCount})`,
-          linkViewId: 'music-lab',
-          musicRoute: m?.musicRoute,
-          category: 'music',
-          silent: true,
-        });
-      } else if (!controller.signal.aborted && !batch.error && totalCount > 0 && savedCount >= totalCount) {
-        emitBackgroundNotification({
-          type: 'success',
-          title: isEn ? 'Music saved offline' : 'Música salva offline',
-          message: isEn
-            ? `"${title}" (${savedCount} tracks) is ready offline.`
-            : `"${title}" (${savedCount} faixas) está disponível offline.`,
-          linkViewId: 'music-lab',
-          musicRoute: m?.musicRoute,
-          category: 'music',
-        });
-      } else if (controller.signal.aborted && !batch.error) {
-        emitBackgroundNotification({
-          type: 'info',
-          title: isEn ? 'Music download canceled' : 'Download de música cancelado',
-          message: `"${title}" (${savedCount}/${totalCount})`,
-          linkViewId: 'music-lab',
-          musicRoute: m?.musicRoute,
-          category: 'music',
-          silent: true,
-        });
-      } else if (batch.error) {
-        emitBackgroundNotification({
-          type: 'error',
-          title: isEn ? 'Music offline download failed' : 'Falha ao salvar música offline',
-          message: `"${title}" (${savedCount}/${totalCount})`,
-          linkViewId: 'music-lab',
-          musicRoute: m?.musicRoute,
-          category: 'music',
-        });
-      }
+    return;
+  }
+  pausedIds.delete(id);
+  const isAnotherRunning = active.size > 0 || queueWorkerActive;
+  collectionQueue.push({ id, initialSongs, quality, prepare, coverUrl, releaseForSong });
+  const pos = getQueuePosition(id) || 1;
+  const prev = getBatch(id);
+  const cleanedStates: Record<string, DownloadState> = {};
+  for (const [k, st] of Object.entries(prev?.states || {})) {
+    if (st !== 'failed' && st !== 'cancelled') cleanedStates[k] = st;
+  }
+  for (const song of initialSongs) {
+    const key = refKey(song.ref);
+    const recId = songRecordingId(song);
+    if (useMusicStore.getState().offlineIndex[recId]) {
+      cleanedStates[key] = 'saved';
+    } else if (canDownloadAlbumSong(song)) {
+      cleanedStates[key] = 'queued';
     }
+  }
+  const queuedBatch: Batch = {
+    ...prev,
+    active: false,
+    queued: true,
+    paused: false,
+    queuePosition: pos,
+    states: cleanedStates,
+    error: undefined,
+    failedTracks: [],
+    errorDismissed: false,
+    errorRevision: prev?.errorRevision ?? 0,
   };
-  const publishBusy = () => {
-    const prev = getBatch(id);
-    const cleanedStates: Record<string, DownloadState> = {};
-    for (const [key, state] of Object.entries(prev?.states || {})) {
-      if (state === 'failed' && prev?.errorDismissed) continue;
-      cleanedStates[key] = state;
-    }
-    publish(id, {
-      ...prev,
-      states: cleanedStates,
-      failedTracks: [],
-      active: false,
-      error: 'busy',
-      errorDismissed: false,
-      errorRevision: (prev?.errorRevision ?? 0) + 1,
-    });
+  publish(id, queuedBatch);
+  syncMusicActivity(id, queuedBatch);
+  refreshQueuedPositions();
+  if (isAnotherRunning) {
     const m = collectionMeta.get(id);
-    const isEnBusy = getActivityLanguage() === 'en-US';
+    const isEn = getActivityLanguage() === 'en-US';
     emitBackgroundNotification({
-      type: 'warning',
-      title: isEnBusy ? 'Another download is in progress' : 'Outro download está em andamento',
-      message: isEnBusy
-        ? `Wait for the current music download to finish before saving "${m?.title || id}".`
-        : `Aguarde o download de música atual terminar antes de salvar "${m?.title || id}".`,
+      type: 'info',
+      title: isEn ? 'Added to download queue' : 'Adicionado à fila de downloads',
+      message: isEn
+        ? `"${m?.title || id}" queued (#${pos}).`
+        : `"${m?.title || id}" entrou na fila (#${pos}).`,
       linkViewId: 'music-lab',
       musicRoute: m?.musicRoute,
       category: 'music',
+      silent: true,
     });
-  };
-  if (navigator.locks) {
-    await navigator.locks.request('imagex-music-collection-download', { ifAvailable: true }, async lock => {
-      if (lock) await run();
-      else if (!active.has(id)) publishBusy();
-    });
-  } else if (active.size === 0) {
-    await run();
-  } else {
-    publishBusy();
   }
+  await drainCollectionQueue();
 }
 
 export interface ReplaceAlbumTrackParams {

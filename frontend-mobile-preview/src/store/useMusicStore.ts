@@ -525,6 +525,9 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
           musicLibrarySync.enqueueUpsert('playlist', playlist.playlist_id, playlist);
         }
       }
+      void import('../services/musicEditionCover')
+        .then((mod) => mod.scheduleLegacyCoverBackfill())
+        .catch(() => undefined);
     } catch (err) {
       set({
         hydrating: false,

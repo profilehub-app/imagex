@@ -43,7 +43,8 @@ const normalShell = /^  return \(\r?\n    <div\b/m.exec(appSrc.slice(fallbackIdx
 assert(normalShell, 'App.tsx must keep a normal shell after the hydration guard');
 const fallbackBlock = appSrc.slice(fallbackIdx, fallbackIdx + normalShell.index);
 assert(fallbackBlock.includes('resolveBootSurface'));
-assert(fallbackBlock.includes('<OfflineLocalShell'));
+assert(!fallbackBlock.includes('<OfflineLocalShell'), 'Legacy OfflineLocalShell must stay removed');
+assert(fallbackBlock.includes("surface === 'denied'"), 'Safe Mode denied guard must remain intact');
 assert(!fallbackBlock.includes('<Sidebar'));
 assert(!fallbackBlock.includes('<GalleryView'));
 assert(!fallbackBlock.includes('<VideosView'));

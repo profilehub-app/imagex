@@ -132,12 +132,12 @@ test('3. MediaSession preserves MUSIC_MEDIA_SESSION_OWNER_ID and overwrites NSFW
   assert.ok(mediaSessionSrc.includes('applyOwnerState(ms, reg, remainingTop);'));
 });
 
-test('4. OfflineLocalShell enforces authorized + canReadOfflineMusic for offline Music Hub while preserving OfflinePhotoView guard', () => {
-  const offlineShellSrc = readSrc('components/layout/OfflineLocalShell.tsx');
+test('4. App.tsx preserves Safe Mode cold-boot gate without legacy OfflineLocalShell', () => {
+  const appSrc = readSrc('App.tsx');
 
-  assert.ok(offlineShellSrc.includes("const canRead = state === 'offline' && authorized;"));
-  assert.ok(offlineShellSrc.includes("const canReadMusic = state === 'offline' && authorized && canReadOfflineMusic();"));
-  assert.ok(offlineShellSrc.includes("canRead && route === 'gallery' && <OfflinePhotoView"));
+  assert.ok(appSrc.includes('!isOfflineAuthorizationExplicitlyDenied()'));
+  assert.ok(appSrc.includes("surface === 'denied'"));
+  assert.ok(!appSrc.includes('OfflineLocalShell'));
 });
 
 test('5. Notifications respect musicSafeModeLocked across runtime, useAppStore, NotificationDrawer & NotificationToastStack', () => {
@@ -265,14 +265,13 @@ test('8. UI/UX contracts: SafeModeSettingsSection, MusicScreenState, MusicHubShe
   assert.ok(homeSrc.includes('if (offlineOnly || safeModeLocked) {'));
 });
 
-test('audit fixes: clearAllMediaSessions clears enterpictureinpicture before reapplying preserved owner and OfflineLocalShell uses routeAllowed status', () => {
+test('audit fixes: clearAllMediaSessions clears enterpictureinpicture before reapplying preserved owner', () => {
   const ms = fs.readFileSync(path.join(ROOT, 'frontend-mobile-preview/src/components/video-player/engine/useMediaSession.ts'), 'utf8');
   const remIdx = ms.indexOf('if (remainingTop)');
   const applyIdx = ms.indexOf('applyOwnerState(ms, reg, remainingTop)', remIdx);
   const pipClearIdx = ms.indexOf("setHandlerSafe(ms, 'enterpictureinpicture'", remIdx);
   assert.ok(remIdx > 0 && pipClearIdx > remIdx && pipClearIdx < applyIdx, 'must clear enterpictureinpicture before applyOwnerState');
 
-  const ols = fs.readFileSync(path.join(ROOT, 'frontend-mobile-preview/src/components/layout/OfflineLocalShell.tsx'), 'utf8');
-  assert.ok(ols.includes("const routeAllowed = route === 'music-lab' ? canReadMusic : canRead;"), 'must compute routeAllowed');
-  assert.ok(ols.includes('(!authorized && !routeAllowed)'), 'must use routeAllowed in status banner');
+  const appSrc = fs.readFileSync(path.join(ROOT, 'frontend-mobile-preview/src/App.tsx'), 'utf8');
+  assert.ok(!appSrc.includes('OfflineLocalShell'), 'legacy OfflineLocalShell must remain removed');
 });

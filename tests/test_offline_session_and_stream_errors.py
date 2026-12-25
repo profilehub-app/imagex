@@ -148,5 +148,77 @@ def test_music_router_maps_stream_network_offline_to_503_with_negative_cache():
         r2 = client.get("/api/music/stream/dQw4w9WgXcQ/telemetry")
         assert r1.status_code == 503
         assert r1.json()["detail"] == "stream_network_offline"
+        assert r1.headers.get("X-ImageX-Stream-Error") == "stream_network_offline"
         assert r2.status_code == 503
+        assert r2.headers.get("X-ImageX-Stream-Error") == "stream_network_offline"
         assert calls == 1  # second request served from negative cache
+
+
+def test_classify_ytdlp_error_covers_all_youtube_failure_modes():
+    import pytest
+    from src.server.music_sources.stream_proxy import _classify_ytdlp_error
+
+    cases = [
+        ("HTTP Error 429: Too Many Requests", "stream_rate_limited"),
+        ("Sign in to confirm your age. This video may be inappropriate for some users.", "stream_age_restricted"),
+        ("Video is age-restricted and only available on YouTube", "stream_age_restricted"),
+        ("The uploader has not made this video available in your country", "stream_geo_blocked"),
+        ("This video contains content from X, who has blocked it in your country", "stream_geo_blocked"),
+        ("Private video. Sign in if you've been granted access", "stream_private_or_members"),
+        ("Join this channel to get access to members-only content", "stream_private_or_members"),
+        ("This video is DRM protected", "stream_premium_or_drm"),
+        ("This video requires payment to watch", "stream_premium_or_drm"),
+        ("Music Premium members only", "stream_premium_or_drm"),
+        ("Premieres in 4 hours", "stream_not_ready"),
+        ("This live event will begin in a few moments", "stream_not_ready"),
+        ("Video unavailable", "stream_track_unavailable"),
+        ("This video has been removed for violating YouTube's Terms of Service", "stream_track_unavailable"),
+        ("This video is no longer available due to a copyright claim", "stream_track_unavailable"),
+        ("Sign in to confirm you're not a bot", "stream_bot_check"),
+        ("Temporary failure in name resolution", "stream_network_offline"),
+    ]
+    for message, expected in cases:
+        assert _classify_ytdlp_error(RuntimeError(message), "stream_audio_unavailable") == expected, message
+
+
+def test_music_router_maps_all_stream_errors_with_header_on_get_and_head():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import tempfile
+
+    from src.server.music_router import create_music_router
+    from src.server.music_sources.stream_proxy import StreamUnavailableError
+
+    matrix = [
+        ("stream_bot_check", 503),
+        ("stream_geo_blocked", 451),
+        ("stream_age_restricted", 403),
+        ("stream_private_or_members", 403),
+        ("stream_premium_or_drm", 403),
+        ("stream_track_unavailable", 404),
+        ("stream_not_ready", 409),
+        ("stream_rate_limited", 429),
+        ("stream_upstream_failed", 502),
+    ]
+
+    for err_code, expected_status in matrix:
+        def failing_resolver(item_id: str, _code=err_code, **_kwargs):
+            raise StreamUnavailableError(_code)
+
+        app = FastAPI()
+        with tempfile.TemporaryDirectory() as td:
+            router = create_music_router(
+                Path(td),
+                None,
+                lambda: False,
+                stream_resolver=failing_resolver,
+            )
+            app.include_router(router)
+            client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 51000))
+            r_get = client.get("/api/music/stream/dQw4w9WgXcQ")
+            r_head = client.head("/api/music/stream/dQw4w9WgXcQ")
+            assert r_get.status_code == expected_status, (err_code, r_get.status_code)
+            assert r_get.json()["detail"] == err_code
+            assert r_get.headers.get("X-ImageX-Stream-Error") == err_code
+            assert r_head.status_code == expected_status, (err_code, r_head.status_code)
+            assert r_head.headers.get("X-ImageX-Stream-Error") == err_code

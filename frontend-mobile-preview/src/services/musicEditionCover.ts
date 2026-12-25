@@ -6,6 +6,7 @@ import { useMusicStore } from '../store/useMusicStore';
 import { getCoverUrl, isMusicAccessDenied, musicAccessChanged, rememberMusicAccess } from './musicApi';
 import { decodeCatalogErrorDetail, getCollectionManifest, MusicCatalogApiError, readCachedCatalogAlbum } from './musicCatalogApi';
 import {
+  editionRefFromReleaseId,
   editionReleaseId,
   exactEditionCoverCandidates,
   isIdbCoverUri,
@@ -23,7 +24,7 @@ import {
   resolveCoverUri,
   resolveSessionCoverUrl,
 } from './musicCoverBlobCache';
-import { getCoverBlob, putRecoveredCoverBlob } from './musicOfflineDb';
+import { getCoverBlob, putRecoveredCoverBlob, saveCoverAndLinkReleaseOffline } from './musicOfflineDb';
 import { getMusicSafetyGeneration, registerMusicSafetyCleanup } from './musicSafetyCleanup';
 
 const PROBE_TIMEOUT_MS = 6_000;
@@ -43,6 +44,121 @@ const EMBEDDED_IMAGE = /^(?:blob:|data:image\/(?:png|jpeg|webp|avif);base64,)/;
 const probes = new Map<string, { result: Promise<boolean>; until: number; abort: () => void }>();
 const cooldown = new Map<string, number>();
 
+// Persisted cover-heal journal so already-healed albums NEVER trigger network
+// checks again, and genuinely-missing covers back off across page reloads.
+const HEAL_JOURNAL_KEY = 'imagex_music_cover_heal_v1';
+const HEAL_JOURNAL_MAX = 400;
+const HEAL_MISSING_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const HEAL_RETRY_STEPS_MS = [15 * 60_000, 60 * 60_000, 4 * 60 * 60_000, 24 * 60 * 60_000];
+const BACKFILL_MAX_PER_SESSION = 12;
+const BACKFILL_PACE_MS = 600;
+
+interface PersistedHealEntry {
+  status: 'healed' | 'missing' | 'retryable';
+  checkedAt: number;
+  /** -1 represents permanent (healed), otherwise epoch ms */
+  nextRetryAt: number;
+  attempts: number;
+  v: 1;
+}
+
+let healJournalCache: Record<string, PersistedHealEntry> | null = null;
+
+function loadHealJournal(): Record<string, PersistedHealEntry> {
+  if (healJournalCache) return healJournalCache;
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(HEAL_JOURNAL_KEY) : null;
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        healJournalCache = parsed as Record<string, PersistedHealEntry>;
+        return healJournalCache;
+      }
+    }
+  } catch {
+    // Ignore malformed or unavailable storage.
+  }
+  healJournalCache = {};
+  return healJournalCache;
+}
+
+function saveHealJournal(journal: Record<string, PersistedHealEntry>): void {
+  const entries = Object.entries(journal);
+  if (entries.length > HEAL_JOURNAL_MAX) {
+    entries.sort((a, b) => (a[1]?.checkedAt || 0) - (b[1]?.checkedAt || 0));
+    for (let i = 0; i < entries.length - HEAL_JOURNAL_MAX; i++) {
+      delete journal[entries[i][0]];
+    }
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(HEAL_JOURNAL_KEY, JSON.stringify(journal));
+    }
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+function isPersistedHealBlocked(releaseId: string, allowHealedSkip = false): boolean {
+  const journal = loadHealJournal();
+  const entry = journal[releaseId];
+  if (!entry || entry.v !== 1) return false;
+  if (entry.status === 'healed' || entry.nextRetryAt === -1) {
+    if (allowHealedSkip) return true;
+    // If recovery reached network despite 'healed', IndexedDB no longer has
+    // the blob (e.g. cleared/evicted). Invalidate the stale marker so recovery can run.
+    delete journal[releaseId];
+    saveHealJournal(journal);
+    return false;
+  }
+  return entry.nextRetryAt > Date.now();
+}
+
+function recordPersistedHeal(releaseId: string, status: 'healed' | 'missing' | 'retryable'): void {
+  const journal = loadHealJournal();
+  const prev = journal[releaseId];
+  const now = Date.now();
+  if (status === 'healed') {
+    journal[releaseId] = { status: 'healed', checkedAt: now, nextRetryAt: -1, attempts: 0, v: 1 };
+  } else if (status === 'missing') {
+    journal[releaseId] = {
+      status: 'missing',
+      checkedAt: now,
+      nextRetryAt: now + HEAL_MISSING_TTL_MS,
+      attempts: (prev?.attempts || 0) + 1,
+      v: 1,
+    };
+  } else {
+    const nextAttempts = (prev?.attempts || 0) + 1;
+    const step = HEAL_RETRY_STEPS_MS[Math.min(nextAttempts - 1, HEAL_RETRY_STEPS_MS.length - 1)];
+    journal[releaseId] = {
+      status: 'retryable',
+      checkedAt: now,
+      nextRetryAt: now + step,
+      attempts: nextAttempts,
+      v: 1,
+    };
+  }
+  saveHealJournal(journal);
+}
+
+async function linkCoverToOfflineRelease(releaseId: string, cover: StoredCoverBlob): Promise<void> {
+  try {
+    const updated = await saveCoverAndLinkReleaseOffline(releaseId, cover);
+    if (updated.length > 0) {
+      useMusicStore.setState((s) => {
+        const nextIndex = { ...s.offlineIndex };
+        for (const rec of updated) {
+          nextIndex[rec.recording_id] = rec;
+        }
+        return { offlineIndex: nextIndex };
+      });
+    }
+  } catch {
+    // Non-fatal: cover blob itself is already written to cover_blobs.
+  }
+}
+
 interface Recovery {
   controller: AbortController;
   consumers: number;
@@ -55,6 +171,8 @@ interface Recovery {
 const recoveries = new Map<string, Recovery>();
 let running = 0;
 let watchingCoverSession = false;
+let backfillStartedThisSession = false;
+let backfillController: AbortController | null = null;
 
 function remember<K, V>(map: Map<K, V>, key: K, value: V): void {
   map.delete(key);
@@ -250,11 +368,12 @@ function retryDelay(error: unknown): number {
 }
 
 async function recoverEditionCover(
-  ref: Ref<'album'>,
+  rawRef: Ref<'album'>,
   locale: 'pt-BR' | 'en-US',
   demand: AbortSignal,
 ): Promise<string | null> {
-  const releaseId = editionReleaseId(ref);
+  const releaseId = editionReleaseId(rawRef);
+  const ref = rawRef.provider === 'device' ? editionRefFromReleaseId(releaseId) : rawRef;
   const generation = getMusicSafetyGeneration();
   const deadline = withDeadline(RECOVERY_TIMEOUT_MS, demand);
   const { signal } = deadline;
@@ -267,7 +386,11 @@ async function recoverEditionCover(
   });
   try {
     const cached = await findUsableEditionCover(exactEditionCoverCandidates(ref, useMusicStore.getState()), true, signal);
-    if (cached || !mayPublish()) return cached;
+    if (cached) {
+      if (isIdbCoverUri(cached)) recordPersistedHeal(releaseId, 'healed');
+      return cached;
+    }
+    if (!mayPublish()) return null;
     let cover = await readLibraryArtwork(releaseId, coverKey, signal);
     if (!cover && mayPublish() && ref.provider !== 'device') {
       const previous = await readCachedCatalogAlbum(ref.provider, ref.id, locale, market);
@@ -293,18 +416,27 @@ async function recoverEditionCover(
     if (!mayPublish()) return null;
     if (!cover) {
       remember(cooldown, releaseId, Date.now() + MISSING_MS);
+      recordPersistedHeal(releaseId, 'missing');
       return null;
     }
 
     // Another surface, tab, or library operation may have installed the correct cover while fetching.
     const latest = await findUsableEditionCover(exactEditionCoverCandidates(ref, useMusicStore.getState()), true, signal);
-    if (latest || !mayPublish()) return latest;
+    if (latest) {
+      if (isIdbCoverUri(latest)) recordPersistedHeal(releaseId, 'healed');
+      return latest;
+    }
+    if (!mayPublish()) return null;
     const rejected = await getCoverBlob(coverKey);
     if (rejected) {
       const url = URL.createObjectURL(rejected.blob);
       try {
         if (await decodeImage(url, signal)) {
-          if (mayPublish()) notifyCoverBlobSaved(coverKey);
+          if (mayPublish()) {
+            await linkCoverToOfflineRelease(releaseId, rejected);
+            recordPersistedHeal(releaseId, 'healed');
+            notifyCoverBlobSaved(coverKey);
+          }
           return mayPublish() ? toIdbCoverUri(coverKey) : null;
         }
       } finally {
@@ -314,17 +446,26 @@ async function recoverEditionCover(
     const written = mayPublish() && await putRecoveredCoverBlob(cover, rejected?.blob, signal);
     if (!mayPublish()) return null;
     if (written) {
+      await linkCoverToOfflineRelease(releaseId, cover);
+      recordPersistedHeal(releaseId, 'healed');
       notifyCoverBlobSaved(coverKey);
       return toIdbCoverUri(coverKey);
     }
-    // A compare-and-set conflict can be a valid write from another tab.
+    // A compare-and-set conflict can be a valid write from another tab — never overwrite it.
     notifyCoverBlobSaved(coverKey);
     const resolved = await findUsableEditionCover([toIdbCoverUri(coverKey)!], true, signal);
-    if (!resolved) remember(cooldown, releaseId, Date.now() + RETRY_MS);
+    if (resolved) {
+      const winningBlob = await getCoverBlob(coverKey).catch(() => undefined);
+      if (winningBlob?.blob) await linkCoverToOfflineRelease(releaseId, winningBlob);
+      recordPersistedHeal(releaseId, 'healed');
+    } else {
+      remember(cooldown, releaseId, Date.now() + RETRY_MS);
+    }
     return resolved;
   } catch (error) {
     if (!demand.aborted && generation === getMusicSafetyGeneration()) {
       remember(cooldown, releaseId, Date.now() + retryDelay(error));
+      recordPersistedHeal(releaseId, 'retryable');
     }
     return null;
   } finally {
@@ -352,7 +493,7 @@ export function requestEditionCover(
   const key = editionReleaseId(ref);
   let active = recoveries.get(key);
   if (!active) {
-    if ((cooldown.get(key) ?? 0) > Date.now()) return Promise.resolve(null);
+    if ((cooldown.get(key) ?? 0) > Date.now() || isPersistedHealBlocked(key)) return Promise.resolve(null);
     const budget = attempts.get(key);
     if (budget && budget.until > Date.now() && budget.count >= MAX_ATTEMPTS_PER_WINDOW) return Promise.resolve(null);
     const controller = new AbortController();
@@ -400,7 +541,93 @@ export function requestEditionCover(
   });
 }
 
+/**
+ * One-time, bounded, strictly-gated backfill for legacy downloaded/saved albums
+ * that are missing a local cover blob in IndexedDB.
+ *
+ * Guarantees:
+ * - Albums that ALREADY have a local cover blob trigger ZERO network requests.
+ * - Albums already marked 'healed' or 'missing' (7-day TTL) trigger ZERO network requests.
+ * - Runs at most once per app session, sequentially (concurrency=1, 600ms pacing, max 12/session).
+ * - Aborts immediately on offline, manual offline mode, Safe Mode, or auth denial.
+ */
+export function scheduleLegacyCoverBackfill(locale: 'pt-BR' | 'en-US' = 'pt-BR'): void {
+  if (backfillStartedThisSession || typeof window === 'undefined') return;
+  backfillStartedThisSession = true;
+  setTimeout(() => {
+    void runLegacyCoverBackfill(locale).catch(() => undefined);
+  }, 2500);
+}
+
+async function runLegacyCoverBackfill(locale: 'pt-BR' | 'en-US'): Promise<void> {
+  if (!permitsOnline(true)) return;
+  const controller = new AbortController();
+  backfillController = controller;
+  const { signal } = controller;
+  const generation = getMusicSafetyGeneration();
+  try {
+    const state = useMusicStore.getState();
+    const candidateIds = new Set<string>();
+    for (const rec of Object.values(state.offlineIndex)) {
+      if (rec.release_id) candidateIds.add(rec.release_id);
+    }
+    for (const album of Object.values(state.savedAlbums)) {
+      if (album.release_id) candidateIds.add(album.release_id);
+      else if (album.ref) candidateIds.add(editionReleaseId(album.ref));
+    }
+
+    let fetchedCount = 0;
+    for (const releaseId of candidateIds) {
+      if (signal.aborted || !permitsOnline(true) || generation !== getMusicSafetyGeneration()) break;
+      if (fetchedCount >= BACKFILL_MAX_PER_SESSION) break;
+      if (isPersistedHealBlocked(releaseId)) continue;
+
+      // Step 1 (100% local, ZERO network): check if IndexedDB already has a valid cover blob.
+      const rel = state.releases[releaseId];
+      const localKeys = [
+        `catalog-cover:${releaseId}`,
+        ...(rel?.cover_art?.cover_id ? [`cover:${rel.cover_art.cover_id}`] : []),
+      ];
+      let localBlob: StoredCoverBlob | undefined;
+      for (const k of localKeys) {
+        const hit = await getCoverBlob(k).catch(() => undefined);
+        if (hit?.blob && hit.blob.size > 0) {
+          localBlob = hit;
+          break;
+        }
+      }
+      if (localBlob) {
+        // Link any legacy offline_index rows that lacked cover_blob_key — zero network requests.
+        const needsLink = Object.values(useMusicStore.getState().offlineIndex).some(
+          (rec) => rec.release_id === releaseId && !rec.cover_blob_key,
+        );
+        if (needsLink) {
+          await linkCoverToOfflineRelease(releaseId, localBlob);
+          notifyCoverBlobSaved(localBlob.cover_key);
+        }
+        recordPersistedHeal(releaseId, 'healed');
+        continue;
+      }
+
+      // Step 2: Only for albums genuinely missing a local cover blob -> bounded sequential heal.
+      const ref = editionRefFromReleaseId(releaseId);
+      if (ref.provider === 'device' && !rel?.cover_art?.cover_id) {
+        recordPersistedHeal(releaseId, 'missing');
+        continue;
+      }
+      fetchedCount += 1;
+      await requestEditionCover(ref, locale, signal).catch(() => null);
+      if (signal.aborted || !permitsOnline(true)) break;
+      await new Promise((r) => setTimeout(r, BACKFILL_PACE_MS));
+    }
+  } finally {
+    if (backfillController === controller) backfillController = null;
+  }
+}
+
 function clearRecoveries(): void {
+  backfillController?.abort();
+  backfillController = null;
   for (const recovery of recoveries.values()) {
     recovery.controller.abort();
     recovery.finish(null);
@@ -413,6 +640,8 @@ function clearRecoveries(): void {
 }
 
 function cancelCoverNetworks(): void {
+  backfillController?.abort();
+  backfillController = null;
   for (const [key, probe] of probes) {
     if (!key.startsWith('/api/') && !key.startsWith('https://')) continue;
     probe.abort();
