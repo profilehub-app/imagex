@@ -38,6 +38,8 @@
 5. **Regra 5 (UI/UX & Imutabilidade):** Seguir integralmente [`AGENTS.md`](AGENTS.md) (Híbrida Viva, 0px altura, 5 temas, som seletivo) e nunca editar módulos imutáveis (`src/server/smart_shorts_detector.py`, `frontend-mobile-preview/src/components/views/ShortsView.tsx`, `frontend-mobile-preview/src/components/common/VideoPlayerModal.tsx`, `src/server/profile_hub_comment_pages.py`, `src/server/profile_hub_comments.py`, `src/server/profile_hub_comment_sources.py`, `src/server/profile_hub_watch.py`, `frontend-mobile-preview/src/components/profile-hub/timeline/SourceComments.tsx`) sem consentimento escrito do usuário.
 
 ## 4. Comandos Oficiais de Validação (Verificados)
+- **Portão Unificado de Regressão (`gate_fast` — Fase 2):**
+  `python scripts/run_regression_gate.py` *(roda guardrails + `tsc` + 116 `pytest` + 65 `.cjs` + 5 `.test.ts`; flags úteis: `--list`, `--only`, `--tier live_or_e2e`, `--include-quarantine`, `--json`, `--self-test-fail`)*
 - **Guardrails determinísticos (docs + segredos):**
   `python scripts/verify_ai_guardrails.py --docs-only`
 - **Guardrails em arquivos escopados (diff-aware):**
@@ -60,10 +62,11 @@
 ## 5. Protocolo Obrigatório de Fechamento (Anti-Amnésia)
 1. **Nova capacidade reutilizável criada** → adicionar 1 linha na tabela correspondente em [`docs/architecture/CAPABILITY_INDEX.md`](docs/architecture/CAPABILITY_INDEX.md).
 2. **Causa-raiz crítica ou workaround de plataforma** (Windows/PyInstaller/iOS Safari/Android WebView/codecs/rede) → registrar entrada `INV-XXX` em [`docs/architecture/INVARIANTS_AND_ADRS.md`](docs/architecture/INVARIANTS_AND_ADRS.md).
-3. **Encerramento da tarefa** → executar `python scripts/verify_ai_guardrails.py` (ou `--paths ...` para mudanças localizadas) e reportar o status real PASS/WARN/FAIL.
+3. **Encerramento da tarefa** → executar `python scripts/run_regression_gate.py` (ou `python scripts/verify_ai_guardrails.py --paths ...` para mudanças puramente de docs) e reportar o status real PASS/FAIL/QUARANTINED.
 
 ## 6. Referências de Arquitetura & Fase 2
 - Índice de capacidades reutilizáveis: [`docs/architecture/CAPABILITY_INDEX.md`](docs/architecture/CAPABILITY_INDEX.md)
 - Invariantes, ADRs e cicatrizes reais: [`docs/architecture/INVARIANTS_AND_ADRS.md`](docs/architecture/INVARIANTS_AND_ADRS.md)
 - Roadmap priorizado de testes (Fase 2): [`docs/architecture/REGRESSION_TEST_ROADMAP.md`](docs/architecture/REGRESSION_TEST_ROADMAP.md)
+- Portão unificado e manifesto de regressão: `scripts/run_regression_gate.py` e `scripts/regression_manifest.json`
 - Hook `pre-commit` opcional (não instalado automaticamente): `scripts/install_git_hooks.py`

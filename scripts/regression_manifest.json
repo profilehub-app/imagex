@@ -1,0 +1,1995 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-25",
+  "environment": {
+    "os": "Windows 11",
+    "python": "3.14.7",
+    "node": "v24.20.0"
+  },
+  "summary": {
+    "total": 216,
+    "by_tier": {
+      "gate_fast": 188,
+      "live_or_e2e": 2,
+      "quarantined": 26
+    },
+    "by_runner": {
+      "guardrails": {
+        "gate_fast": 1,
+        "live_or_e2e": 0,
+        "quarantined": 0
+      },
+      "tsc": {
+        "gate_fast": 1,
+        "live_or_e2e": 0,
+        "quarantined": 0
+      },
+      "pytest": {
+        "gate_fast": 116,
+        "live_or_e2e": 2,
+        "quarantined": 14
+      },
+      "node_test": {
+        "gate_fast": 24,
+        "live_or_e2e": 0,
+        "quarantined": 11
+      },
+      "node_script": {
+        "gate_fast": 41,
+        "live_or_e2e": 0,
+        "quarantined": 0
+      },
+      "ts_test": {
+        "gate_fast": 5,
+        "live_or_e2e": 0,
+        "quarantined": 1
+      }
+    }
+  },
+  "suites": [
+    {
+      "path": "scripts/verify_ai_guardrails.py",
+      "runner": "guardrails",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 400,
+      "reason": "Deterministic docs/links/size/secrets guardrail check (--docs-only)",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "frontend-mobile-preview/tsconfig.json",
+      "runner": "tsc",
+      "tier": "gate_fast",
+      "timeout_s": 60,
+      "baseline_ms": 15099,
+      "reason": "Frontend TypeScript type check (tsc --noEmit)",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_album_audio_matcher.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 728,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_album_cleanup_deletion.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 20096,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_album_timestamps.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3792,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_android_cors_and_bundle.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3361,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_auto_updater.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3231,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_batch_stream_renewal.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3775,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_browser_provisioning.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1041,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_connector_autodiscover.py",
+      "runner": "pytest",
+      "tier": "quarantined",
+      "timeout_s": 120,
+      "baseline_ms": 3964,
+      "reason": "Pre-existing failure: SafeModeBlockedError in src/server/content_safety_service.py",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_connector_bundled_defaults.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 913,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_connector_registry.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 860,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_content_safety_api.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3342,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_content_safety_core.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1362,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_content_safety_e2e.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 4216,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_content_safety_library_and_media.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 6739,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_content_safety_network_gate.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3327,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_content_safety_review_fixes.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 5000,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_content_safety_visual.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 4056,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_copilot_master_agent.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1495,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_desktop_background_service.py",
+      "runner": "pytest",
+      "tier": "quarantined",
+      "timeout_s": 120,
+      "baseline_ms": 1398,
+      "reason": "Pre-existing failure: AssertionError in test_notifications_dispatch_sends_desktop_notification (discreet notification copy mismatch)",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_desktop_overlay_service.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1348,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_desktop_server.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 8401,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_distribution_connector_preparation.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 895,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_distribution_launchers.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1142,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_duplicate_album_scan.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1003,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_duplicate_video_scan.py",
+      "runner": "pytest",
+      "tier": "quarantined",
+      "timeout_s": 120,
+      "baseline_ms": 2765,
+      "reason": "Pre-existing failure: AttributeError 'DuplicateVideoScanner' has no attribute 'video_service'",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_embed_player_timeline_playback.py",
+      "runner": "pytest",
+      "tier": "quarantined",
+      "timeout_s": 120,
+      "baseline_ms": 5142,
+      "reason": "Pre-existing failure: AttributeError '_RedirectedHlsUpstream' has no attribute 'aiter_bytes'",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_forum_board_engine.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1171,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_gallery_catalog_engine.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1749,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_gemini_model_selection.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 823,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_integrated_sources.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 2269,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_job_pause_resume.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3680,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_knowledge_store.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1132,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_library_responses.py",
+      "runner": "pytest",
+      "tier": "quarantined",
+      "timeout_s": 120,
+      "baseline_ms": 5067,
+      "reason": "Pre-existing failure: NameError '_load_nsfw_creator_folder_set' is not defined in src/server/server.py",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_local_data_safety.py",
+      "runner": "pytest",
+      "tier": "quarantined",
+      "timeout_s": 120,
+      "baseline_ms": 4461,
+      "reason": "Pre-existing failure: AttributeError 'VideoService' has no attribute '_partition_folder_safety'",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_media_classification.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3305,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_multi_album_categorization.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1560,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_multi_album_pagination.py",
+      "runner": "pytest",
+      "tier": "quarantined",
+      "timeout_s": 120,
+      "baseline_ms": 18239,
+      "reason": "Pre-existing failure: AssertionError (assert 1 >= 2) in test_multi_page_pagination_detection",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_multi_album_subset_selection.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3522,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_aggregated_search.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 2963,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_art_cache_and_perf.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 2098,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_audio_pipeline.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3412,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_catalog_contract.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1011,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_catalog_fixes.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3478,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_catalog_router.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3993,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_charts_trending.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 4988,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_collab_and_jam.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1798,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_cover_guard.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 758,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_cover_origin_shield.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3366,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_dash_duration_fix.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1102,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_devices_connect.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1780,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_import_router.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1970,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_import_service.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1323,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_lan_and_export_context.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3565,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_lan_app.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 2031,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_library.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1262,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_library_sync.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3004,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_local_folders.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1977,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_local_import.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1445,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_loudness_telemetry.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1094,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_lyrics_and_audiobooks.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1974,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_metadata_s1.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1891,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_mp4_remux.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1388,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_notifications_poller.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1853,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_offline.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 5037,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_podcast_rss.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1861,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_remote_control_sync.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 2630,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_router.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3089,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_safe_mode_policy.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 4668,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_stream_eof_proxy.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1035,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_stream_export.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 4847,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_telemetry.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 2050,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_ui_regression.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 963,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_video_stream_bypass.py",
+      "runner": "pytest",
+      "tier": "quarantined",
+      "timeout_s": 120,
+      "baseline_ms": 1153,
+      "reason": "Untracked WIP test: TypeError _FakeAsyncClient.send() got unexpected keyword argument 'follow_redirects'",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_music_youtube.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1963,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_notifications_api.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1960,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_notifications_pollers.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1746,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_notifications_service.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1095,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_offline_album_audio_concurrency_regression.py",
+      "runner": "pytest",
+      "tier": "quarantined",
+      "timeout_s": 120,
+      "baseline_ms": 5397,
+      "reason": "Pre-existing failure: NameError '_NETWORK_OFFLINE_ERROR_RE' is not defined in src/server/music_sources/stream_proxy.py",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_offline_photo_album.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3335,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_offline_session_and_stream_errors.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3096,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_ollama_rule_fallback.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 819,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_original_image_resolver.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1855,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_os_file_hider.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1560,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_phase3_ai_chat_ollama.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 7344,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_phase5_color_extraction.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3192,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_phase6_batch_queue.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3184,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_playback_diagnostics.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 823,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_portal_challenge_and_avatar_fixes.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1765,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_profile_directory_explore_regression.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1400,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_profile_hub_manifest.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1728,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_profilehub_proxy_range_contract.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 6883,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_proxy_disconnection.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3164,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_proxy_resilience_wave3.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3772,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_proxy_video_stream_resilience.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 8843,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_real_browser_http1_concurrency.py",
+      "runner": "pytest",
+      "tier": "live_or_e2e",
+      "timeout_s": 120,
+      "baseline_ms": 9449,
+      "reason": "Launches real Chromium via Playwright + local uvicorn server (browser E2E)",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_resilient_download_completion.py",
+      "runner": "pytest",
+      "tier": "quarantined",
+      "timeout_s": 120,
+      "baseline_ms": 1240,
+      "reason": "Pre-existing failure: AssertionError on yt-dlp download URL in resilient_downloader",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_runtime_paths_and_purity.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 939,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_safari_hls_eporner_and_deleted_detection.py",
+      "runner": "pytest",
+      "tier": "quarantined",
+      "timeout_s": 120,
+      "baseline_ms": 4202,
+      "reason": "Pre-existing failure: TypeError lambda got unexpected keyword argument '_bundle' in src/server/connector_registry.py",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_sanitized_network_profiles.py",
+      "runner": "pytest",
+      "tier": "quarantined",
+      "timeout_s": 120,
+      "baseline_ms": 3243,
+      "reason": "Pre-existing failure: AssertionError missing 'cookie_consent'/'Cookie' in preseeded cookies dict",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_saved_video_matching.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 2564,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_smart_shorts_detector.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 686,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_social_timeline.py",
+      "runner": "pytest",
+      "tier": "live_or_e2e",
+      "timeout_s": 120,
+      "baseline_ms": 28145,
+      "reason": "Launches Playwright browser (~28s browser E2E)",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_storage_analytics.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3025,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_tailscale_remote_service.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1540,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_telemetry_service.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3256,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_timeline_algorithm_and_safety.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3237,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_timeline_browse_and_search.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1753,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_timeline_card_extraction_and_search_ranking.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3135,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_timeline_connectors_and_creator_resolution.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1187,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_timeline_directory.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1048,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_timeline_omni_search.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 8660,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_timeline_playlist_batch_and_offline.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3044,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_timeline_video_save_all_sources.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 6348,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_translation_integrity.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 2078,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_updater_safe_executable.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 11060,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_video_playback_optimization.py",
+      "runner": "pytest",
+      "tier": "quarantined",
+      "timeout_s": 120,
+      "baseline_ms": 3778,
+      "reason": "Pre-existing failure: AttributeError '_CancellingResp' has no attribute 'aiter_bytes'",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_video_portal_browse_and_search.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3051,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_video_portal_engine.py",
+      "runner": "pytest",
+      "tier": "quarantined",
+      "timeout_s": 120,
+      "baseline_ms": 1238,
+      "reason": "Pre-existing failure: AssertionError (assert False is True) in test_descriptor_load_and_provider_resolution",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_video_portal_ios_and_profile_pagination.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3612,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_video_portal_playback_and_save.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 6099,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_video_portal_profiles_and_directory.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 2233,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_video_portal_watch_and_comments.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 2094,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_video_qualities.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3441,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_visual_gallery_parsers.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1981,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_visual_gallery_profiles.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 1738,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_web_push_and_dispatchers.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 978,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_web_video_scraper_pagination.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 11536,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_windows_desktop_packaging.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3493,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_windows_ffprobe_packaging.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 758,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_windows_proactor_disconnect_guard.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 3018,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_youtube_music_catalog.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 2113,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "tests/test_ytdlp_guard.py",
+      "runner": "pytest",
+      "tier": "gate_fast",
+      "timeout_s": 120,
+      "baseline_ms": 682,
+      "reason": "Deterministic offline pytest suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_album_cleanup.cjs",
+      "runner": "node_test",
+      "tier": "quarantined",
+      "timeout_s": 30,
+      "baseline_ms": 510,
+      "reason": "Pre-existing failure: AssertionError Unexpected dependency ../services/apiBase",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_client_telemetry_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 575,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_community_support_unit.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 1584,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_content_safety_frontend_unit.cjs",
+      "runner": "node_test",
+      "tier": "quarantined",
+      "timeout_s": 30,
+      "baseline_ms": 1938,
+      "reason": "Pre-existing failure: AssertionError missing SafeModeToggleButton variant='toolbar' match",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_content_safety_review_fixes_frontend.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 2144,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_creator_alert_sound.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 163,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_duplicate_albums.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 604,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_duplicate_media_api.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 612,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_feedback_privacy.cjs",
+      "runner": "node_test",
+      "tier": "quarantined",
+      "timeout_s": 30,
+      "baseline_ms": 211,
+      "reason": "Pre-existing failure: Error Cannot find module './profile_hub_test_loader.cjs'",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_following_ranking.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 432,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_ios_pwa_parity_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 973,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_library_actions.cjs",
+      "runner": "node_test",
+      "tier": "quarantined",
+      "timeout_s": 30,
+      "baseline_ms": 635,
+      "reason": "Pre-existing failure: AssertionError Unexpected dependency ../services/apiBase",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_media_classification.cjs",
+      "runner": "node_test",
+      "tier": "quarantined",
+      "timeout_s": 30,
+      "baseline_ms": 624,
+      "reason": "Pre-existing failure: AssertionError Unexpected dependency ../services/apiBase",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_motion_gestures_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 505,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_audio_graph_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 481,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_catalog_client_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 88,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_catalog_types_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 81,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_collab_jam_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 419,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_cover_resolver_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 596,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_device_handoff_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 475,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_discovery_ui_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 73,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_handoff_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 713,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_home_phase1_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 454,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_idb_v2_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 67,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_ios_offline_playback_unit.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 784,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_iphone_fixes_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 64,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_library_sync_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 1395,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_library_v2_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 69,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_living_motion_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 466,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_lune_review_and_ux_unit.cjs",
+      "runner": "node_test",
+      "tier": "quarantined",
+      "timeout_s": 30,
+      "baseline_ms": 1916,
+      "reason": "Pre-existing failure: failing subtests in progressive player queue and playlist reader extension",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_lyrics_lrc_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 448,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_navigation_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 82,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_offline_boot_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 370,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_offline_db_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 80,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_offline_replace_unit.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 556,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_player_queue_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 361,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_playlist_parser_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 370,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_playlist_sync_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 635,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_playlists_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 74,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_podcasts_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 74,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_profile_recap_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 452,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_progressive_queue_unit.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 1120,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_qr_svg_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 396,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_recommendation_engine_v2_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 716,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_recommendations_r1_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 630,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_region_profile_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 575,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_release_merge_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 787,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_remote_transport_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 547,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_safe_mode_policy_unit.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 205,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_safety_teardown_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 73,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_shortcuts_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 386,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_sw_registration_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 68,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_ui_i18n_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 84,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_music_virtual_1000_perf_unit.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 510,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_notifications_clear_frontend.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 1238,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_offline_album_stream_concurrency_unit.cjs",
+      "runner": "node_test",
+      "tier": "quarantined",
+      "timeout_s": 30,
+      "baseline_ms": 3067,
+      "reason": "Pre-existing failure: AlbumDetailView prefers offlineFallbackAlbum over empty serverAlbum summary",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_opt_in_sources_unit.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 361,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_performance_contracts.cjs",
+      "runner": "node_test",
+      "tier": "quarantined",
+      "timeout_s": 30,
+      "baseline_ms": 520,
+      "reason": "Pre-existing failure: AssertionError Unexpected dependency ../services/apiBase",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_profile_directory_model_unit.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 540,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_promo_website_unit.cjs",
+      "runner": "node_test",
+      "tier": "quarantined",
+      "timeout_s": 30,
+      "baseline_ms": 232,
+      "reason": "Pre-existing failure: AssertionError CSS did not match @media (min-width: 1024px)",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_timeline_adaptive_store_unit.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 900,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_timeline_algo_frontend.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 919,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_timeline_browse_lightbox_unit.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 829,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_timeline_capabilities_unit.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 391,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_timeline_loading_and_scroll.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 1042,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_timeline_mobile_ui_unit.cjs",
+      "runner": "node_test",
+      "tier": "quarantined",
+      "timeout_s": 30,
+      "baseline_ms": 1110,
+      "reason": "Pre-existing failure: AssertionError TimelineMobileHeader missing data-open-sources-sheet='true'",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_timeline_motion_and_gestures.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 378,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_timeline_musichub_ui_contracts.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 594,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_timeline_new_sources_unit.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 742,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_timeline_phase2_3_frontend.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 774,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_timeline_safety_sync.cjs",
+      "runner": "node_script",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 1154,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_timeline_search_unit.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 471,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_timeline_social_render.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 673,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_timeline_video_portal_render.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 699,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_timeline_video_portal_unit.cjs",
+      "runner": "node_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 342,
+      "reason": "Deterministic offline Node .cjs suite",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "scripts/test_update_notifications.cjs",
+      "runner": "node_test",
+      "tier": "quarantined",
+      "timeout_s": 30,
+      "baseline_ms": 513,
+      "reason": "Pre-existing failure: MODULE_NOT_FOUND in loadTs",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "frontend-mobile-preview/test-fixtures/music-autoplay-and-reconnect.test.ts",
+      "runner": "ts_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 170,
+      "reason": "Deterministic offline TS fixture bundled via existing esbuild to temp dir",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "frontend-mobile-preview/test-fixtures/music-playback-resilience-and-cache.test.ts",
+      "runner": "ts_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 190,
+      "reason": "Deterministic offline TS fixture bundled via existing esbuild to temp dir",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "frontend-mobile-preview/test-fixtures/notifications-client.test.ts",
+      "runner": "ts_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 148,
+      "reason": "Deterministic offline TS fixture bundled via existing esbuild to temp dir",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "frontend-mobile-preview/test-fixtures/saved-media-lookup.test.ts",
+      "runner": "ts_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 163,
+      "reason": "Deterministic offline TS fixture bundled via existing esbuild to temp dir",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "frontend-mobile-preview/test-fixtures/timeline-import.test.ts",
+      "runner": "ts_test",
+      "tier": "gate_fast",
+      "timeout_s": 30,
+      "baseline_ms": 184,
+      "reason": "Deterministic offline TS fixture bundled via existing esbuild to temp dir",
+      "discovered_at": "2026-12-25"
+    },
+    {
+      "path": "frontend-mobile-preview/test-fixtures/timeline-social-model.test.ts",
+      "runner": "ts_test",
+      "tier": "quarantined",
+      "timeout_s": 30,
+      "baseline_ms": 169,
+      "reason": "Pre-existing failure: AssertionError strictEqual(actual=undefined, expected='instagram')",
+      "discovered_at": "2026-12-25"
+    }
+  ]
+}

@@ -22,7 +22,7 @@
 
 | # | Prioridade | Fluxo Crítico | Cobertura Atual | Tipo de Teste Recomendado | Alvos Principais | O Que o Teste Deve Provar (Assertions de Blindagem) |
 |---|---|---|---|---|---|---|
-| 1 | **P0** | CI gate unificado & runner único das 76 suítes `.cjs` + 5 `.test.ts` órfãs | Ausente (`.github/workflows/build.yml` roda 0 testes; `test_and_build.bat` roda só 4/132 pytest) | Infraestrutura / Script Node+Python + GitHub Actions PR gate | `.github/workflows/build.yml`, `scripts/test_*.cjs`, `frontend-mobile-preview/test-fixtures/*.test.ts`, `scripts/verify_ai_guardrails.py` | Todo PR/push roda `verify_ai_guardrails.py --docs-only`, `tsc --noEmit`, `pytest` hermético, todas as 76 suítes `.cjs` (detectando `node:test` vs direto) e `./gradlew test` com exit code `0`. |
+| 1 | **P0** | **`[CONCLUÍDO]`** Portão unificado & runner único das suítes `pytest`, `.cjs`, `.test.ts`, `tsc` e guardrails *(CI em PRs segue pendente)* | **Concluído localmente** via `scripts/run_regression_gate.py` + `scripts/regression_manifest.json` (188 `gate_fast`, 2 `live_or_e2e`, 26 `quarantined` = 216 entradas) | Script Python stdlib + futuro workflow GitHub Actions PR gate | `.github/workflows/build.yml`, `scripts/run_regression_gate.py`, `scripts/regression_manifest.json`, `scripts/verify_ai_guardrails.py` | `python scripts/run_regression_gate.py` executa guardrails + `tsc` + `pytest` (sharded) + `.cjs` (`node:test` e direto) + `.test.ts` (via `esbuild` em temp dir) com exit code `0`, `--self-test-fail` provando exit `1`, e `quarantined` explícito sem omissões. |
 | 2 | **P0** | Safe Mode E2E (teardown síncrono, cross-tab, isolamento NSFW offline e política do Music Hub) | Parcial (8 pytest + 2 `.cjs` + teardown em `timeline_overhaul_e2e.py`) | API Contract + Playwright Desktop/Mobile | `src/server/content_safety_service.py`, `frontend-mobile-preview/src/services/safeModeTeardown.ts`, `frontend-mobile-preview/src/store/useContentSafetyStore.ts` | Ativar Safe Mode via PIN/atalho limpa imediatamente caches/RAM/MediaSession, sincroniza outra aba via `BroadcastChannel`, oculta itens NSFW mantendo álbuns SFW offline e respeita `allowMusicHubInSafeMode` sem vazamento de notificações nem de domínios multi-tenant. |
 | 3 | **P0** | Streaming & offline no iOS Safari PWA (DASH→M4A, `416` EOF, IDB `ArrayBuffer`, OPFS Worker Range 206) | Boa no unit/API, lacuna em E2E WebKit/viewport iOS | API Contract + Playwright (WebKit / viewport iOS `390×844`) | `src/server/music_sources/stream_proxy.py`, `src/server/music_sources/mp4_remux.py`, `frontend-mobile-preview/src/services/musicOfflineDb.ts`, `frontend-mobile-preview/src/services/videoOfflineDb.ts`, `frontend-mobile-preview/public/sw.js` | Duração de M4A não dobra (`moov`/`moof`), `416` preserva `Content-Range` sem `Last-Modified` antigo, `Range: bytes=0-` aplicado em GET aberto, downloads offline consecutivos não lançam `TransactionInactiveError`, `sw.js` rejeita swap parcial de `index.html`. |
 | 4 | **P0** | Guarda `yt-dlp` & fallback estrito de YouTube IFrame (`503 + stream_bot_check`) | Unit backend bom (`test_ytdlp_guard.py`), falta E2E DOM frontend | Unit + API Contract + Playwright DOM | `src/server/music_sources/ytdlp_guard.py`, `src/server/music_router.py`, `frontend-mobile-preview/src/services/musicStreamProbe.ts`, `frontend-mobile-preview/src/components/music/player/MusicYoutubeEmbedHost.tsx` | `stream_bot_check` em 1 vídeo não bloqueia outros vídeos; `429` ativa backoff protegido por `_COOLDOWN_EPOCH`; iframe ativa **apenas** com `503` + `X-ImageX-Stream-Error: stream_bot_check` (nunca em timeout/`429`/`502`), mantém instância única (`>= 200×200px`) ao abrir/fechar Now Playing. |
@@ -37,7 +37,19 @@
 
 ---
 
+## Inventário Fase 2 — `scripts/regression_manifest.json` (216 Entradas)
+
+| Runner | `gate_fast` | `live_or_e2e` | `quarantined` | Total |
+|---|---:|---:|---:|---:|
+| `guardrails` (`verify_ai_guardrails.py --docs-only`) | 1 | 0 | 0 | 1 |
+| `tsc` (`tsc --noEmit`) | 1 | 0 | 0 | 1 |
+| `pytest` (`tests/test_*.py`) | 116 | 2 | 14 | 132 |
+| `node_test` (`node --test scripts/test_*.cjs`) | 24 | 0 | 11 | 35 |
+| `node_script` (`node scripts/test_*.cjs`) | 41 | 0 | 0 | 41 |
+| `ts_test` (`esbuild` → `node`, `test-fixtures/*.test.ts`) | 5 | 0 | 1 | 6 |
+| **Total** | **188** | **2** | **26** | **216** |
+
 ## Recomendação de Execução para a Fase 2
-1. Começar pelo **item #1** (runner unificado de testes + CI em PRs) junto com a correção/alinhamento dos testes WIP do usuário após ele revisar o worktree atual.
+1. Manter o **item #1** verde a cada entrega via `python scripts/run_regression_gate.py` e, quando possível, conectar o mesmo comando a um workflow de PR + triar os **26 itens em `quarantined`** (detalhes e causas em `scripts/regression_manifest.json`).
 2. Em seguida, blindar **#2, #3, #4 e #5** (Safe Mode, iOS offline/streaming, guarda `yt-dlp`/fallback e Timeline offline) pois concentram o maior risco de regressão silenciosa entre plataformas.
 3. Atualizar scripts legados `scripts/verify_*.py` que ainda apontam para a porta antiga `8000` (em vez de `8100`) ou substituí-los por testes herméticos sobre `tests/mock_server.py`.
