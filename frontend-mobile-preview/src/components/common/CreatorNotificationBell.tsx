@@ -31,11 +31,13 @@ export const CreatorNotificationBell: React.FC<CreatorNotificationBellProps> = (
 }) => {
   const settings = useAppStore((s) => s.settings);
   const t: any = translations[settings.language]?.notifications || translations['en-US'].notifications;
+  const isPt = (settings.language || 'en-US').toLowerCase().startsWith('pt');
   const noAnim = Boolean(settings.disableAllAnimations);
   const speedClass = noAnim ? '' : getSpeedClass(settings.animationSpeed);
 
   const [watchable, setWatchable] = useState<boolean | null>(null);
   const [muted, setMuted] = useState(false);
+  const [creatorWatchEnabled, setCreatorWatchEnabled] = useState(true);
   const [busy, setBusy] = useState(false);
   const [ringKey, setRingKey] = useState(0);
 
@@ -49,8 +51,11 @@ export const CreatorNotificationBell: React.FC<CreatorNotificationBellProps> = (
     ]).then(([cfg, isWatchable]) => {
       if (!mounted) return;
       setWatchable(isWatchable);
-      if (cfg && Array.isArray(cfg.mutedCreators)) {
-        setMuted(cfg.mutedCreators.some((u) => normalizeUrl(u) === normTarget));
+      if (cfg) {
+        setCreatorWatchEnabled(Boolean(cfg.creatorWatchEnabled));
+        if (Array.isArray(cfg.mutedCreators)) {
+          setMuted(cfg.mutedCreators.some((u) => normalizeUrl(u) === normTarget));
+        }
       }
     });
     return () => {
@@ -79,36 +84,73 @@ export const CreatorNotificationBell: React.FC<CreatorNotificationBellProps> = (
     );
   }
 
+  const isGlobalPaused = !muted && !creatorWatchEnabled;
+
   const handleToggle = async () => {
     if (busy) return;
     setBusy(true);
     setRingKey(0);
-    const nextMuted = !muted;
-    setMuted(nextMuted);
     soundEffects.prepare(settings.soundEnabled);
+
+    // If creator is unmuted but global creator watch is paused, clicking activates global watch.
+    if (isGlobalPaused) {
+      setCreatorWatchEnabled(true);
+      try {
+        await notificationsApi.updateConfig({ creatorWatchEnabled: true });
+        soundEffects.creatorAlertToggle(true, useAppStore.getState().settings.soundEnabled);
+        setRingKey((key) => key + 1);
+      } catch {
+        setCreatorWatchEnabled(false);
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    const nextMuted = !muted;
+    const prevWatchEnabled = creatorWatchEnabled;
+    setMuted(nextMuted);
+    if (!nextMuted && !creatorWatchEnabled) {
+      setCreatorWatchEnabled(true);
+    }
+
     try {
       await notificationsApi.toggleCreatorMuted(creatorUrl, nextMuted);
+      if (!nextMuted && !prevWatchEnabled) {
+        await notificationsApi.updateConfig({ creatorWatchEnabled: true });
+      }
       soundEffects.creatorAlertToggle(!nextMuted, useAppStore.getState().settings.soundEnabled);
       if (!nextMuted) setRingKey((key) => key + 1);
     } catch {
       setMuted(!nextMuted);
+      setCreatorWatchEnabled(prevWatchEnabled);
     } finally {
       setBusy(false);
     }
   };
 
-  const title = muted ? t.creatorBellMuted : t.creatorBellActive;
+  const pausedLabel =
+    t.creatorBellGlobalPaused ||
+    (isPt
+      ? 'Monitoramento global pausado — clique para ativar alertas'
+      : 'Global creator watch paused — click to enable alerts');
+  const title = muted ? t.creatorBellMuted : isGlobalPaused ? pausedLabel : t.creatorBellActive;
+
   const cls =
     variant === 'banner'
-      ? `p-2 sm:p-2.5 rounded-xl backdrop-blur-md border transition-all shadow-lg cursor-pointer disabled:opacity-60 ${
+      ? `relative inline-flex items-center justify-center p-2 sm:p-2.5 rounded-xl backdrop-blur-md border transition-all shadow-lg cursor-pointer disabled:opacity-60 ${
           muted
             ? 'bg-black/60 hover:bg-black/80 text-white/75 border-white/20'
-            : 'bg-brand-600/35 hover:bg-brand-600/50 text-brand-200 border-brand-400/50 ring-1 ring-brand-400/30'
+            : isGlobalPaused
+              ? 'bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border-amber-400/45 ring-1 ring-amber-400/25'
+              : 'bg-brand-600/35 hover:bg-brand-600/50 text-brand-200 border-brand-400/50 ring-1 ring-brand-400/30'
         } ${noAnim ? '' : `cute-press cute-icon-btn ${speedClass}`}`
-      : `p-2 rounded-xl border transition-colors cursor-pointer disabled:opacity-60 ${
+      : `relative inline-flex items-center justify-center p-2 rounded-xl border transition-colors cursor-pointer disabled:opacity-60 ${
           muted
             ? 'bg-[var(--tl-surface-elevated)] border-[var(--tl-border)] text-[var(--tl-text-muted)] hover:text-[var(--tl-text-primary)]'
-            : 'bg-brand-600/20 border-brand-500/40 text-brand-400 hover:bg-brand-600/30'
+            : isGlobalPaused
+              ? 'bg-amber-500/15 border-amber-500/40 text-amber-400 hover:bg-amber-500/25'
+              : 'bg-brand-600/20 border-brand-500/40 text-brand-400 hover:bg-brand-600/30'
         } ${noAnim ? '' : `cute-press cute-icon-btn ${speedClass}`}`;
 
   return (
@@ -119,16 +161,28 @@ export const CreatorNotificationBell: React.FC<CreatorNotificationBellProps> = (
       title={title}
       aria-label={title}
       data-creator-bell
-      aria-pressed={!muted}
+      data-creator-watch-paused={isGlobalPaused ? 'true' : 'false'}
+      aria-pressed={!muted && creatorWatchEnabled}
       className={cls}
     >
       <span className={noAnim ? 'inline-flex' : 'inline-flex cute-tilt-hop'}>
         {muted ? (
           <BellOff size={15} aria-hidden="true" />
         ) : (
-          <Bell key={ringKey} size={15} aria-hidden="true" className={!noAnim && ringKey > 0 ? "creator-bell-swing" : undefined} />
+          <Bell
+            key={ringKey}
+            size={15}
+            aria-hidden="true"
+            className={!noAnim && ringKey > 0 ? 'creator-bell-swing' : undefined}
+          />
         )}
       </span>
+      {isGlobalPaused && (
+        <span
+          aria-hidden="true"
+          className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-amber-400 ring-1 ring-black/40"
+        />
+      )}
     </button>
   );
 };

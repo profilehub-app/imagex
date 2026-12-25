@@ -5,6 +5,11 @@ export interface ServerNotificationsConfig {
   announcementsEnabled: boolean;
   updateAlertsEnabled: boolean;
   creatorWatchIntervalMinutes: 15 | 30 | 60;
+  watchCadenceSeconds?: number;
+  musicReleasesEnabled?: boolean;
+  musicPodcastsEnabled?: boolean;
+  musicImportsEnabled?: boolean;
+  musicQuietUntil?: string | null;
   discreetLockScreen: boolean;
   ntfyEnabled: boolean;
   ntfyServerUrl: string;
@@ -19,6 +24,11 @@ export interface ServerNotificationsConfigUpdate {
   announcementsEnabled?: boolean;
   updateAlertsEnabled?: boolean;
   creatorWatchIntervalMinutes?: 15 | 30 | 60;
+  watchCadenceSeconds?: number;
+  musicReleasesEnabled?: boolean;
+  musicPodcastsEnabled?: boolean;
+  musicImportsEnabled?: boolean;
+  musicQuietUntil?: string | null;
   discreetLockScreen?: boolean;
   ntfyEnabled?: boolean;
   ntfyServerUrl?: string;
@@ -26,6 +36,30 @@ export interface ServerNotificationsConfigUpdate {
   ntfyToken?: string;
   language?: 'pt-BR' | 'en-US';
   mutedCreators?: string[];
+}
+
+export interface NotificationHealthTargets {
+  total?: number;
+  totalTargets?: number;
+  totalSeen?: number;
+  creatorCount?: number;
+  musicArtistCount?: number;
+  podcastCount?: number;
+  byKind?: Record<string, number>;
+  errorCount?: number;
+  lastCheckedAt?: string | null;
+  [key: string]: unknown;
+}
+
+export interface NotificationHealthResponse {
+  creatorWatchEnabled: boolean;
+  musicReleasesEnabled?: boolean;
+  musicPodcastsEnabled?: boolean;
+  musicImportsEnabled?: boolean;
+  watchCadenceSeconds?: number;
+  activeSubscriptions: number;
+  ntfyConfigured: boolean;
+  targets?: NotificationHealthTargets;
 }
 
 export interface PushSubscriptionSummary {
@@ -42,11 +76,29 @@ export interface DispatchTestResponse {
   errors?: string[];
 }
 
+export interface DispatchClientEventPayload {
+  title: string;
+  message: string;
+  type?: 'info' | 'success' | 'warning' | 'error';
+  category?: 'local' | 'creator' | 'announcement' | 'update' | 'music';
+  tag?: string;
+  linkViewId?: string;
+  isNsfw?: boolean;
+  persistFeed?: boolean;
+  channel?: 'web_push' | 'ntfy' | 'desktop_os' | 'all';
+}
+
+export interface DispatchClientEventResponse extends DispatchTestResponse {
+  desktopOsSent?: boolean;
+  skipped?: string;
+}
+
 export interface CheckNowResponse {
   ok: boolean;
   announcementsAdded: number;
   updateNotified: boolean;
   creatorAlerts: number;
+  musicAlerts?: number;
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -149,9 +201,20 @@ export const notificationsApi = {
     });
   },
 
+  dispatchClientEvent(payload: DispatchClientEventPayload): Promise<DispatchClientEventResponse> {
+    return requestJson<DispatchClientEventResponse>('/api/notifications/dispatch-client-event', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
   checkNow(): Promise<CheckNowResponse> {
     return requestJson<CheckNowResponse>('/api/notifications/check-now', {
       method: 'POST',
     });
+  },
+
+  getHealth(): Promise<NotificationHealthResponse> {
+    return requestJson<NotificationHealthResponse>('/api/notifications/health');
   },
 };

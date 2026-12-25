@@ -6,13 +6,37 @@ import {
   removeOfflineVideo,
   saveVideoOffline,
 } from './videoOfflineDb';
+import { emitBackgroundNotification, getActivityLanguage } from './backgroundActivityStore';
 import { fetchWatchVideoDetails, type WatchVideoDetails } from './profileHubWatchApi';
 import { fetchProfileHubComments, type SourceTimelineComment } from './profileHubComments';
 import type { VideoItem } from '../types';
 
 export const OFFLINE_TIMELINE_PLAYLISTS_KEY = 'imagex_offline_timeline_playlists_v1';
 export const OFFLINE_TIMELINE_WATCH_META_KEY = 'imagex_offline_timeline_watch_meta_v1';
+export const PENDING_PLAYLIST_OFFLINE_QUEUE_KEY = 'imagex_pending_playlist_offline_queue_v1';
 export const TIMELINE_PLAYLIST_OFFLINE_CHANGED_EVENT = 'imagex:timeline-playlist-offline-changed';
+
+export type PendingPlaylistItemStatus = 'pending' | 'completed' | 'failed';
+
+export interface PendingPlaylistOfflineQueueItem {
+  key: string;
+  offlineVideoId: string;
+  status: PendingPlaylistItemStatus;
+  error?: string;
+  updatedAt: number;
+  item: LibraryMediaItem;
+}
+
+export interface PendingPlaylistOfflineQueueEntry {
+  playlistId: string;
+  name: string;
+  description: string;
+  coverUrl: string;
+  items: PendingPlaylistOfflineQueueItem[];
+  startedAt: number;
+  updatedAt: number;
+  pausedByUser: boolean;
+}
 
 export interface OfflineTimelineWatchMeta {
   offlineVideoId: string;
@@ -286,7 +310,111 @@ export async function removeTimelineItemOffline(
   writeOfflineTimelinePlaylists(next);
 }
 
+function sanitizeQueueMediaItem(item: LibraryMediaItem): LibraryMediaItem {
+  return {
+    key: item.key,
+    id: item.id,
+    kind: item.kind,
+    title: item.title,
+    sourceUrl: item.sourceUrl,
+    thumbnailUrl: item.thumbnailUrl,
+    videoUrl: item.videoUrl,
+    masterHlsUrl: item.masterHlsUrl,
+    qualities: item.qualities?.length ? [item.qualities[0]] : undefined,
+    duration: item.duration,
+    resolution: item.resolution,
+    creatorId: item.creatorId,
+    creatorName: item.creatorName,
+    creatorHandle: item.creatorHandle,
+    creatorAvatar: item.creatorAvatar,
+    creatorUrl: item.creatorUrl,
+    platform: item.platform,
+    addedAt: item.addedAt,
+  };
+}
+
+function readPendingPlaylistQueueMap(): Record<string, PendingPlaylistOfflineQueueEntry> {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(PENDING_PLAYLIST_OFFLINE_QUEUE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, PendingPlaylistOfflineQueueEntry> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (!value || typeof value !== 'object') continue;
+      const entry = value as Partial<PendingPlaylistOfflineQueueEntry>;
+      if (!entry.playlistId || !Array.isArray(entry.items)) continue;
+      out[key] = {
+        playlistId: entry.playlistId,
+        name: entry.name || 'Playlist',
+        description: entry.description || '',
+        coverUrl: entry.coverUrl || '',
+        items: entry.items.filter(
+          (it): it is PendingPlaylistOfflineQueueItem =>
+            Boolean(it && it.key && it.offlineVideoId && it.item && it.status),
+        ),
+        startedAt: typeof entry.startedAt === 'number' ? entry.startedAt : Date.now(),
+        updatedAt: typeof entry.updatedAt === 'number' ? entry.updatedAt : Date.now(),
+        pausedByUser: entry.pausedByUser === true,
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writePendingPlaylistQueueMap(map: Record<string, PendingPlaylistOfflineQueueEntry>): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (Object.keys(map).length === 0) {
+      localStorage.removeItem(PENDING_PLAYLIST_OFFLINE_QUEUE_KEY);
+    } else {
+      localStorage.setItem(PENDING_PLAYLIST_OFFLINE_QUEUE_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // Ignore storage quota/access errors.
+  }
+}
+
+function upsertPendingPlaylistQueue(entry: PendingPlaylistOfflineQueueEntry): void {
+  const map = readPendingPlaylistQueueMap();
+  map[entry.playlistId] = {
+    ...entry,
+    updatedAt: Date.now(),
+  };
+  writePendingPlaylistQueueMap(map);
+}
+
+function removePendingPlaylistQueue(playlistId: string): void {
+  const map = readPendingPlaylistQueueMap();
+  if (!(playlistId in map)) return;
+  delete map[playlistId];
+  writePendingPlaylistQueueMap(map);
+}
+
+export function getPendingPlaylistOfflineQueues(): PendingPlaylistOfflineQueueEntry[] {
+  return Object.values(readPendingPlaylistQueueMap()).sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+function isTransientQueueError(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+  const msg = err instanceof Error ? err.message : String(err || '');
+  if (
+    /video_download_http_(401|403|404|410)|resolve_offline_http_(401|403|404|410)|video_download_invalid_content_type|video_download_too_small_|video_download_not_media_payload|video_stream_unresolved|item_not_saveable_video|QuotaExceededError/i.test(
+      msg,
+    )
+  ) {
+    return false;
+  }
+  return /video_stream_timeout|Failed to fetch|NetworkError|Load failed|fetch failed|video_download_http_5\d\d|video_download_http_429|resolve_offline_http_5\d\d|resolve_offline_http_429|AbortError|offline|connection|timeout|network/i.test(
+    msg,
+  );
+}
+
 export async function removeTimelinePlaylistOffline(playlistId: string): Promise<void> {
+  removePendingPlaylistQueue(playlistId);
   const manifests = listOfflineTimelinePlaylists();
   const target = manifests.find((pl) => pl.id === playlistId);
   if (!target) return;
@@ -499,18 +627,91 @@ export async function saveTimelineItemOffline(
   return offlineVideoId;
 }
 
-export async function saveTimelinePlaylistOffline(
-  playlist: LibraryPlaylist,
-  itemsOverride?: LibraryMediaItem[],
-  onProgress?: (progress: BatchOfflineProgress) => void,
-  signal?: AbortSignal,
+const activePlaylistRuns = new Map<string, Promise<BatchOfflineResult>>();
+let resumePlaylistQueuesPromise: Promise<number> | null = null;
+let timelinePlaylistAutoResumeCleanup: (() => void) | null = null;
+
+function emitPlaylistQueueNotification(
+  playlistName: string,
+  stats: { completed: number; failed: number; pendingRemaining: number; total: number },
+  options: { isAutoResume: boolean; madeProgress: boolean },
+): void {
+  const { completed, failed, pendingRemaining, total } = stats;
+  if (total <= 0) return;
+  const isEn = getActivityLanguage() === 'en-US';
+  const label = playlistName || (isEn ? 'Playlist' : 'Playlist');
+
+  if (pendingRemaining === 0 && failed === 0) {
+    emitBackgroundNotification({
+      type: 'success',
+      title: isEn ? 'Playlist saved offline' : 'Playlist salva offline',
+      message: isEn
+        ? `"${label}" (${completed}/${total}) is ready offline.`
+        : `"${label}" (${completed}/${total}) está pronta offline.`,
+      linkViewId: 'videos',
+      category: 'local',
+    });
+    return;
+  }
+
+  if (pendingRemaining === 0 && completed > 0 && failed > 0) {
+    emitBackgroundNotification({
+      type: 'warning',
+      title: isEn ? 'Playlist partially saved' : 'Playlist salva parcialmente',
+      message: isEn
+        ? `"${label}": ${completed} of ${total} videos saved (${failed} failed).`
+        : `"${label}": ${completed} de ${total} vídeos salvos (${failed} falharam).`,
+      linkViewId: 'videos',
+      category: 'local',
+    });
+    return;
+  }
+
+  if (pendingRemaining === 0 && completed === 0 && failed > 0) {
+    emitBackgroundNotification({
+      type: 'error',
+      title: isEn ? 'Failed to save playlist offline' : 'Falha ao salvar playlist offline',
+      message: isEn
+        ? `"${label}": could not save videos (${failed} failed).`
+        : `"${label}": não foi possível salvar os vídeos (${failed} falharam).`,
+      linkViewId: 'videos',
+      category: 'local',
+    });
+    return;
+  }
+
+  // Pending items remain after transient interruption: avoid spamming on silent background retries.
+  if (options.isAutoResume && !options.madeProgress) {
+    return;
+  }
+  emitBackgroundNotification({
+    type: 'warning',
+    title: isEn ? 'Playlist download paused' : 'Download da playlist pausado',
+    message: isEn
+      ? `"${label}": ${completed} of ${total} completed. It will resume automatically.`
+      : `"${label}": ${completed} de ${total} concluídos. A retomada ocorrerá automaticamente.`,
+    linkViewId: 'videos',
+    category: 'local',
+  });
+}
+
+async function runPlaylistOfflineQueue(
+  playlist: Pick<LibraryPlaylist, 'id' | 'name' | 'description' | 'coverUrl'>,
+  candidates: LibraryMediaItem[],
+  options: {
+    existingEntry?: PendingPlaylistOfflineQueueEntry;
+    onProgress?: (progress: BatchOfflineProgress) => void;
+    signal?: AbortSignal;
+    isAutoResume: boolean;
+  },
 ): Promise<BatchOfflineResult> {
-  const candidates = (itemsOverride ?? playlist.items).filter(isTimelinePlaylistSaveableItem);
+  const { existingEntry, onProgress, signal, isAutoResume } = options;
   const total = candidates.length;
   const savedIds: string[] = [];
   const failedItems: Array<{ key: string; title: string; error: string }> = [];
 
   if (total === 0) {
+    removePendingPlaylistQueue(playlist.id);
     return { savedIds, failedItems, cancelled: false };
   }
 
@@ -521,9 +722,54 @@ export async function saveTimelinePlaylistOffline(
     existingIds = new Set<string>();
   }
 
+  const now = Date.now();
+  const prevByKey = new Map<string, PendingPlaylistOfflineQueueItem>();
+  if (existingEntry) {
+    for (const prev of existingEntry.items) {
+      prevByKey.set(prev.key, prev);
+    }
+  }
+
+  const queueItems: PendingPlaylistOfflineQueueItem[] = candidates.map((item) => {
+    const offlineId = timelineOfflineVideoId(item);
+    const prev = prevByKey.get(item.key);
+    const alreadyOffline = existingIds.has(offlineId);
+    const initialStatus: PendingPlaylistItemStatus = alreadyOffline
+      ? 'completed'
+      : isAutoResume && prev?.status === 'failed'
+        ? 'failed'
+        : 'pending';
+    return {
+      key: item.key,
+      offlineVideoId: offlineId,
+      status: initialStatus,
+      error: initialStatus === 'failed' ? prev?.error : undefined,
+      updatedAt: now,
+      item: sanitizeQueueMediaItem(item),
+    };
+  });
+
+  const queueEntry: PendingPlaylistOfflineQueueEntry = {
+    playlistId: playlist.id,
+    name: playlist.name || existingEntry?.name || 'Playlist',
+    description: playlist.description ?? existingEntry?.description ?? '',
+    coverUrl: playlist.coverUrl || existingEntry?.coverUrl || '',
+    items: queueItems,
+    startedAt: existingEntry?.startedAt ?? now,
+    updatedAt: now,
+    pausedByUser: false,
+  };
+  upsertPendingPlaylistQueue(queueEntry);
+
+  const persistProgress = () => {
+    queueEntry.updatedAt = Date.now();
+    upsertPendingPlaylistQueue(queueEntry);
+  };
+
   let completed = 0;
   let failed = 0;
   let cancelled = false;
+  let newlyCompleted = 0;
 
   for (let i = 0; i < candidates.length; i += 1) {
     if (signal?.aborted) {
@@ -531,7 +777,8 @@ export async function saveTimelinePlaylistOffline(
       break;
     }
     const item = candidates[i];
-    const offlineId = timelineOfflineVideoId(item);
+    const qItem = queueItems[i];
+    const offlineId = qItem.offlineVideoId;
     const title = item.title || item.id || 'Video';
 
     onProgress?.({
@@ -548,10 +795,35 @@ export async function saveTimelinePlaylistOffline(
 
     if (existingIds.has(offlineId)) {
       upsertManifestItem(playlist, item, offlineId);
+      qItem.status = 'completed';
+      qItem.error = undefined;
+      qItem.updatedAt = Date.now();
+      persistProgress();
       savedIds.push(offlineId);
       completed += 1;
       continue;
     }
+
+    if (isAutoResume && qItem.status === 'failed') {
+      failed += 1;
+      failedItems.push({
+        key: item.key,
+        title,
+        error: qItem.error || 'previous_failure',
+      });
+      continue;
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      qItem.status = 'pending';
+      qItem.updatedAt = Date.now();
+      persistProgress();
+      break;
+    }
+
+    qItem.status = 'pending';
+    qItem.updatedAt = Date.now();
+    persistProgress();
 
     try {
       const savedId = await saveTimelineItemOffline(item, playlist, (pct) => {
@@ -567,17 +839,70 @@ export async function saveTimelinePlaylistOffline(
           cancelled: false,
         });
       });
+      if (signal?.aborted) {
+        cancelled = true;
+        existingIds.add(savedId);
+        savedIds.push(savedId);
+        completed += 1;
+        newlyCompleted += 1;
+        break;
+      }
       existingIds.add(savedId);
       savedIds.push(savedId);
+      qItem.status = 'completed';
+      qItem.error = undefined;
+      qItem.updatedAt = Date.now();
+      persistProgress();
       completed += 1;
+      newlyCompleted += 1;
     } catch (err) {
-      failed += 1;
-      failedItems.push({
-        key: item.key,
-        title,
-        error: err instanceof Error ? err.message : String(err),
-      });
+      if (signal?.aborted) {
+        cancelled = true;
+        break;
+      }
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (isTransientQueueError(err)) {
+        qItem.status = 'pending';
+        qItem.error = errMsg;
+        qItem.updatedAt = Date.now();
+        persistProgress();
+        failed += 1;
+        failedItems.push({ key: item.key, title, error: errMsg });
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          break;
+        }
+      } else {
+        qItem.status = 'failed';
+        qItem.error = errMsg;
+        qItem.updatedAt = Date.now();
+        persistProgress();
+        failed += 1;
+        failedItems.push({ key: item.key, title, error: errMsg });
+      }
     }
+  }
+
+  const pendingRemaining = queueItems.filter((it) => it.status === 'pending').length;
+  const totalCompleted = queueItems.filter((it) => it.status === 'completed').length;
+  const totalFailed = queueItems.filter((it) => it.status === 'failed').length;
+
+  if (cancelled || (pendingRemaining === 0 && totalFailed === 0)) {
+    removePendingPlaylistQueue(playlist.id);
+  } else {
+    persistProgress();
+  }
+
+  if (!cancelled) {
+    emitPlaylistQueueNotification(
+      queueEntry.name,
+      {
+        completed: totalCompleted,
+        failed: totalFailed,
+        pendingRemaining,
+        total,
+      },
+      { isAutoResume, madeProgress: newlyCompleted > 0 },
+    );
   }
 
   onProgress?.({
@@ -593,4 +918,142 @@ export async function saveTimelinePlaylistOffline(
   });
 
   return { savedIds, failedItems, cancelled };
+}
+
+export function saveTimelinePlaylistOffline(
+  playlist: LibraryPlaylist,
+  itemsOverride?: LibraryMediaItem[],
+  onProgress?: (progress: BatchOfflineProgress) => void,
+  signal?: AbortSignal,
+): Promise<BatchOfflineResult> {
+  const existingRun = activePlaylistRuns.get(playlist.id);
+  if (existingRun) {
+    return existingRun;
+  }
+  const candidates = (itemsOverride ?? playlist.items).filter(isTimelinePlaylistSaveableItem);
+  if (candidates.length === 0) {
+    removePendingPlaylistQueue(playlist.id);
+    return Promise.resolve({ savedIds: [], failedItems: [], cancelled: false });
+  }
+  const run = runPlaylistOfflineQueue(playlist, candidates, {
+    onProgress,
+    signal,
+    isAutoResume: false,
+  });
+  activePlaylistRuns.set(playlist.id, run);
+  void run.finally(() => {
+    if (activePlaylistRuns.get(playlist.id) === run) {
+      activePlaylistRuns.delete(playlist.id);
+    }
+  });
+  return run;
+}
+
+export function resumePendingPlaylistOfflineQueues(): Promise<number> {
+  if (resumePlaylistQueuesPromise) {
+    return resumePlaylistQueuesPromise;
+  }
+  const sweep = (async (): Promise<number> => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return 0;
+    }
+    const entries = getPendingPlaylistOfflineQueues().filter(
+      (entry) =>
+        entry.pausedByUser !== true &&
+        !activePlaylistRuns.has(entry.playlistId) &&
+        entry.items.some((it) => it.status === 'pending'),
+    );
+    let resumed = 0;
+    for (const entry of entries) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        break;
+      }
+      if (activePlaylistRuns.has(entry.playlistId)) {
+        continue;
+      }
+      const candidates = entry.items.map((it) => it.item).filter(isTimelinePlaylistSaveableItem);
+      if (candidates.length === 0) {
+        removePendingPlaylistQueue(entry.playlistId);
+        continue;
+      }
+      resumed += 1;
+      const run = runPlaylistOfflineQueue(
+        {
+          id: entry.playlistId,
+          name: entry.name,
+          description: entry.description,
+          coverUrl: entry.coverUrl,
+        },
+        candidates,
+        {
+          existingEntry: entry,
+          isAutoResume: true,
+        },
+      );
+      activePlaylistRuns.set(entry.playlistId, run);
+      try {
+        await run;
+      } finally {
+        if (activePlaylistRuns.get(entry.playlistId) === run) {
+          activePlaylistRuns.delete(entry.playlistId);
+        }
+      }
+    }
+    return resumed;
+  })();
+
+  resumePlaylistQueuesPromise = sweep;
+  void sweep.finally(() => {
+    if (resumePlaylistQueuesPromise === sweep) {
+      resumePlaylistQueuesPromise = null;
+    }
+  });
+  return sweep;
+}
+
+export function initTimelinePlaylistAutoResume(): () => void {
+  if (typeof window === 'undefined') {
+    return () => undefined;
+  }
+  if (timelinePlaylistAutoResumeCleanup) {
+    return timelinePlaylistAutoResumeCleanup;
+  }
+
+  const onVisibilityChange = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      void resumePendingPlaylistOfflineQueues();
+    }
+  };
+  const onResumeTrigger = () => {
+    void resumePendingPlaylistOfflineQueues();
+  };
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+  window.addEventListener('pageshow', onResumeTrigger);
+  window.addEventListener('focus', onResumeTrigger);
+  window.addEventListener('online', onResumeTrigger);
+
+  const cleanup = () => {
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
+    window.removeEventListener('pageshow', onResumeTrigger);
+    window.removeEventListener('focus', onResumeTrigger);
+    window.removeEventListener('online', onResumeTrigger);
+    if (timelinePlaylistAutoResumeCleanup === cleanup) {
+      timelinePlaylistAutoResumeCleanup = null;
+    }
+  };
+  timelinePlaylistAutoResumeCleanup = cleanup;
+
+  if (
+    (typeof document === 'undefined' || document.visibilityState !== 'hidden') &&
+    (typeof navigator === 'undefined' || navigator.onLine !== false)
+  ) {
+    void resumePendingPlaylistOfflineQueues();
+  }
+
+  return cleanup;
 }

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 
@@ -244,11 +245,12 @@ async def test_notifications_and_poller_separate_nsfw_and_music_policies(tmp_pat
         lib = MusicLibrary(music_dir / "library.sqlite")
         fid = derive_feed_id("https://feeds.example.com/policy.xml")
         lib.upsert_podcast_feed(feed_id=fid, feed_url="https://feeds.example.com/policy.xml", title="Policy Cast")
-        _seed_episode(lib, fid, "ep-1", "Ep 1", "2026-12-01T10:00:00Z")
+        now_utc = datetime.now(timezone.utc)
+        _seed_episode(lib, fid, "ep-1", "Ep 1", (now_utc - timedelta(days=3)).isoformat().replace("+00:00", "Z"))
         notif_svc.update_config({"musicPodcastsEnabled": True, "language": "pt-BR"}, safe_mode_enabled=False)
 
         assert await poll_music_watches(notif_svc, music_data_dir=music_dir) == 0  # silent baseline
-        _seed_episode(lib, fid, "ep-2", "Ep 2", "2026-12-02T10:00:00Z")
+        _seed_episode(lib, fid, "ep-2", "Ep 2", (now_utc - timedelta(hours=2)).isoformat().replace("+00:00", "Z"))
         assert await poll_music_watches(notif_svc, music_data_dir=music_dir) == 1
 
         imp_allowed = await emit_music_import_notification(
@@ -270,7 +272,7 @@ async def test_notifications_and_poller_separate_nsfw_and_music_policies(tmp_pat
         )
         assert dispatch_music_blocked.get("skipped") == "safe_mode"
 
-        _seed_episode(lib, fid, "ep-3", "Ep 3", "2026-12-03T10:00:00Z")
+        _seed_episode(lib, fid, "ep-3", "Ep 3", now_utc.isoformat().replace("+00:00", "Z"))
         assert await poll_music_watches(notif_svc, music_data_dir=music_dir) == 0
         assert (
             await emit_music_import_notification(

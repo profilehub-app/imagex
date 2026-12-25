@@ -1,12 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
   BellRing,
   CheckCircle2,
+  Clock,
   EyeOff,
   Lock,
   Megaphone,
   Monitor,
+  Music2,
   Power,
+  Radio,
   RefreshCw,
   Send,
   ShieldCheck,
@@ -15,6 +20,7 @@ import {
   Trash2,
   Users,
   Wand2,
+  XCircle,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { translations } from '../../i18n/translations';
@@ -22,10 +28,12 @@ import { IconBadge } from '../common/IconBadge';
 import { OverlayHotkeySettingsCard } from './OverlayHotkeySettingsCard';
 import {
   notificationsApi,
+  type NotificationHealthResponse,
   type PushSubscriptionSummary,
   type ServerNotificationsConfig,
   type ServerNotificationsConfigUpdate,
 } from '../../services/notificationsApi';
+import { isAndroidEmbeddedApp } from '../../services/apiBase';
 import {
   desktopBackgroundApi,
   type DesktopBackgroundConfig,
@@ -38,6 +46,13 @@ import {
   subscribeToWebPush,
   unsubscribeFromWebPush,
 } from '../../services/webPushClient';
+import {
+  enableIosNotifications,
+  getIosNotificationDiagnostics,
+  isOsNotificationsEnabled,
+  setOsNotificationsEnabled,
+  type IosNotificationDiagnostics,
+} from '../../services/osNotificationBridge';
 import { soundEffects } from '../../services/soundEffects';
 import { getSpeedClass } from '../../services/motionConfig';
 
@@ -114,16 +129,18 @@ export const NotificationsSettingsSection: React.FC = () => {
   const speedClass = noAnim ? '' : getSpeedClass(settings.animationSpeed);
   const pressCls = noAnim ? '' : `cute-press ${speedClass}`;
   const iconBtnCls = noAnim ? '' : `cute-press cute-icon-btn ${speedClass}`;
-  const tiltHopCls = noAnim ? 'inline-flex' : 'inline-flex cute-tilt-hop';
 
   const sectionRef = useRef<HTMLElement>(null);
   const [config, setConfig] = useState<ServerNotificationsConfig | null>(null);
+  const [health, setHealth] = useState<NotificationHealthResponse | null>(null);
   const [bgConfig, setBgConfig] = useState<DesktopBackgroundConfig | null>(null);
   const [subscriptions, setSubscriptions] = useState<PushSubscriptionSummary[]>([]);
   const [currentEndpoint, setCurrentEndpoint] = useState<string | null>(null);
   const [ntfyServerUrl, setNtfyServerUrl] = useState('https://ntfy.sh');
   const [ntfyTopic, setNtfyTopic] = useState('');
   const [ntfyTokenInput, setNtfyTokenInput] = useState('');
+  const [iosDiag, setIosDiag] = useState<IosNotificationDiagnostics | null>(null);
+  const [osNotifEnabled, setOsNotifEnabled] = useState<boolean>(() => isOsNotificationsEnabled());
   const [busy, setBusy] = useState(false);
   const [checkingNow, setCheckingNow] = useState(false);
   const [savedPulse, setSavedPulse] = useState(false);
@@ -139,19 +156,27 @@ export const NotificationsSettingsSection: React.FC = () => {
 
   const refreshState = async () => {
     try {
-      const [cfg, subs, endpoint, desktopBg] = await Promise.all([
+      const [cfg, subs, endpoint, desktopBg, healthRes] = await Promise.all([
         notificationsApi.getConfig(),
         notificationsApi.listSubscriptions().catch(() => []),
         getCurrentPushEndpoint(),
         desktopBackgroundApi.getConfig().catch(() => null),
+        notificationsApi.getHealth().catch(() => null),
       ]);
+      const diag = await getIosNotificationDiagnostics({
+        serverEndpoints: subs.map((s) => s.endpoint),
+      }).catch(() => null);
       setConfig(cfg);
+      setHealth(healthRes);
       setBgConfig(desktopBg);
       setNtfyServerUrl(cfg.ntfyServerUrl || 'https://ntfy.sh');
       setNtfyTopic(cfg.ntfyTopic || '');
       setSubscriptions(subs);
       setCurrentEndpoint(endpoint);
+      setIosDiag(diag);
     } catch {
+      const diag = await getIosNotificationDiagnostics().catch(() => null);
+      if (diag) setIosDiag(diag);
       // Backend might be offline during isolated preview
     }
   };
@@ -230,12 +255,50 @@ export const NotificationsSettingsSection: React.FC = () => {
     }
   };
 
-  const handleSendTest = async (channel: 'web_push' | 'ntfy') => {
+  const handleToggleOsNotifMaster = (next: boolean) => {
+    soundEffects.click(settings.soundEnabled);
+    setOsNotificationsEnabled(next);
+    setOsNotifEnabled(next);
+    triggerPulse();
+  };
+
+  const handleEnableIosNotifications = async () => {
+    setBusy(true);
+    soundEffects.click(settings.soundEnabled);
+    try {
+      const res = await enableIosNotifications();
+      setIosDiag(res.diagnostics);
+      if (!res.ok) {
+        if (res.error === 'permission_denied') {
+          setStatusMessage(t.iosPermissionDeniedMsg);
+        } else if (res.error === 'insecure_http') {
+          setStatusMessage(t.hintInsecureHttp);
+        } else if (res.error === 'ios_needs_homescreen') {
+          setStatusMessage(t.hintIosHomeScreen);
+        } else {
+          setStatusMessage(res.error || t.testSentFail);
+        }
+        return;
+      }
+      setOsNotifEnabled(true);
+      await refreshState();
+      triggerPulse(t.webPushActive);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSendTest = async (channel: 'web_push' | 'ntfy' | 'all') => {
     setBusy(true);
     soundEffects.click(settings.soundEnabled);
     try {
       const res = await notificationsApi.sendTest(channel);
-      const delivered = channel === 'web_push' ? res.webPushSent > 0 : res.ntfySent;
+      const delivered =
+        channel === 'web_push'
+          ? res.webPushSent > 0
+          : channel === 'ntfy'
+            ? res.ntfySent
+            : res.webPushSent > 0 || res.ntfySent;
       setStatusMessage(delivered ? t.testSentOk : res.errors?.[0] || t.testSentFail);
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : t.testSentFail);
@@ -248,9 +311,20 @@ export const NotificationsSettingsSection: React.FC = () => {
     setCheckingNow(true);
     soundEffects.click(settings.soundEnabled);
     try {
-      await notificationsApi.checkNow();
+      const res = await notificationsApi.checkNow();
       await syncServerNotifications();
-      triggerPulse(t.checkComplete);
+      const refreshedHealth = await notificationsApi.getHealth().catch(() => null);
+      if (refreshedHealth) setHealth(refreshedHealth);
+      const timelineCount = Number(res?.creatorAlerts || 0);
+      const musicCount = Number(res?.musicAlerts || 0);
+      const updatesCount = Number(res?.announcementsAdded || 0) + (res?.updateNotified ? 1 : 0);
+      const summary = typeof t.checkSummaryFormat === 'string'
+        ? t.checkSummaryFormat
+            .replace('{timeline}', String(timelineCount))
+            .replace('{music}', String(musicCount))
+            .replace('{updates}', String(updatesCount))
+        : t.checkComplete;
+      triggerPulse(summary);
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : t.testSentFail);
     } finally {
@@ -258,8 +332,83 @@ export const NotificationsSettingsSection: React.FC = () => {
     }
   };
 
+  const watchedCreatorsCount = Number(
+    health?.targets?.creatorCount ??
+    health?.targets?.byKind?.creator ??
+    0,
+  );
+  const watchedMusicCount = Number(
+    (health?.targets?.musicArtistCount ?? health?.targets?.byKind?.music_artist ?? 0) +
+    (health?.targets?.podcastCount ?? health?.targets?.byKind?.podcast ?? 0),
+  );
+  const activeCadenceSeconds =
+    config?.watchCadenceSeconds ??
+    health?.watchCadenceSeconds ??
+    (config?.creatorWatchIntervalMinutes ? config.creatorWatchIntervalMinutes * 60 : 120);
+
+  const bgConfigAny = bgConfig as (DesktopBackgroundConfig & { linuxSupported?: boolean; osFamily?: string }) | null;
+  const isAndroidApkHost =
+    typeof window !== 'undefined' && (isAndroidEmbeddedApp() || Boolean(window.ImageXAndroidNotifications));
+  const isIosPwaHost = Boolean(iosDiag?.isIos && iosDiag?.isStandalonePwa);
+  const isTailscaleHost =
+    typeof window !== 'undefined' &&
+    (/\.ts\.net$/i.test(window.location.hostname || '') || (window.isSecureContext && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1'));
+  const hostBadges: Array<{ id: string; label: string; active: boolean }> = [
+    ...(bgConfigAny?.windowsSupported ? [{ id: 'windows', label: t.healthHostWindows, active: Boolean(bgConfigAny.desktopHostActive) }] : []),
+    ...(bgConfigAny?.linuxSupported || bgConfigAny?.osFamily === 'linux' ? [{ id: 'linux', label: t.healthHostLinux, active: Boolean(bgConfigAny?.desktopHostActive) }] : []),
+    ...(isTailscaleHost ? [{ id: 'tailscale', label: t.healthHostTailscale, active: true }] : []),
+    ...(isIosPwaHost ? [{ id: 'ios-pwa', label: t.healthHostIosPwa, active: Boolean(iosDiag?.hasActiveSubscription) }] : []),
+    ...(isAndroidApkHost ? [{ id: 'android-apk', label: t.healthHostAndroidApk, active: true }] : []),
+  ];
+  if (hostBadges.length === 0) {
+    hostBadges.push({
+      id: 'web',
+      label: t.healthHostWeb,
+      active: Boolean(currentEndpoint || config?.ntfyEnabled),
+    });
+  }
+
   const isPublicNtfy = /^https:\/\/ntfy\.sh\/?$/i.test(ntfyServerUrl.trim());
   const isSubscribedThisDevice = Boolean(currentEndpoint);
+  const isIosDevice = Boolean(iosDiag?.isIos);
+  const diagTitle = isIosDevice ? t.iosDiagTitle : t.deviceDiagTitle;
+  const diagDesc = isIosDevice ? t.iosDiagDesc : t.deviceDiagDesc;
+  const diagEnableLabel = isSubscribedThisDevice || iosDiag?.hasActiveSubscription
+    ? (isIosDevice ? t.iosEnabledBtn : t.deviceEnabledBtn)
+    : (isIosDevice ? t.iosEnableBtn : t.deviceEnableBtn);
+  const diagNtfyFallbackDesc = isIosDevice ? t.iosNtfyFallbackDesc : t.deviceNtfyFallbackDesc;
+  const platformChecklist = [
+    ...(isIosDevice
+      ? [
+          {
+            id: 'standalone',
+            label: t.iosCheckStandalone,
+            state: (iosDiag?.isStandalonePwa ? 'ok' : 'pending') as 'ok' | 'pending' | 'warn',
+          },
+        ]
+      : []),
+    {
+      id: 'secure',
+      label: t.iosCheckSecure,
+      state: (iosDiag ? (iosDiag.isSecureContext ? 'ok' : 'warn') : 'pending') as 'ok' | 'pending' | 'warn',
+    },
+    {
+      id: 'permission',
+      label: isIosDevice ? t.iosCheckPermission : t.deviceCheckPermission,
+      state: (
+        iosDiag?.permission === 'granted'
+          ? 'ok'
+          : iosDiag?.permission === 'denied'
+            ? 'warn'
+            : 'pending'
+      ) as 'ok' | 'pending' | 'warn',
+    },
+    {
+      id: 'subscription',
+      label: t.iosCheckSubscription,
+      state: (iosDiag?.hasActiveSubscription || isSubscribedThisDevice ? 'ok' : 'pending') as 'ok' | 'pending' | 'warn',
+    },
+  ];
 
   return (
     <section
@@ -315,6 +464,103 @@ export const NotificationsSettingsSection: React.FC = () => {
           {statusMessage}
         </div>
       )}
+
+      {/* Notification Health & Background Status Card */}
+      <div
+        data-testid="notification-health-card"
+        className="rounded-2xl safe-surface-card border border-border p-3.5 space-y-3"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+              <Activity size={13} className="text-brand-400 shrink-0" aria-hidden="true" />
+              <span>{t.healthCardTitle}</span>
+            </div>
+            <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+              {t.healthCardDesc}
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-surface border border-border">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
+              <Users size={13} className="text-brand-400 shrink-0" aria-hidden="true" />
+              <span>{t.healthWatchedCreators}</span>
+            </span>
+            <span className="text-xs font-bold tabular-nums text-[var(--text-primary)]">
+              {watchedCreatorsCount}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-surface border border-border">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
+              <Music2 size={13} className="text-brand-400 shrink-0" aria-hidden="true" />
+              <span>{t.healthWatchedMusic}</span>
+            </span>
+            <span className="text-xs font-bold tabular-nums text-[var(--text-primary)]">
+              {watchedMusicCount}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-border/70">
+          <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+            {t.healthCadenceLabel}
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {([1, 2, 5, 15, 30] as const).map((mins) => {
+              const sec = mins * 60;
+              const selected = activeCadenceSeconds === sec;
+              return (
+                <button
+                  key={mins}
+                  type="button"
+                  disabled={busy || !config}
+                  onClick={() =>
+                    void patchConfig({ watchCadenceSeconds: sec }).then(async () => {
+                      const refreshed = await notificationsApi.getHealth().catch(() => null);
+                      if (refreshed) setHealth(refreshed);
+                    })
+                  }
+                  className={`inline-flex items-center justify-center h-8 px-2.5 rounded-lg border text-[11px] font-semibold leading-tight transition-colors cursor-pointer disabled:opacity-50 ${
+                    selected
+                      ? 'bg-brand-600 border-brand-500 text-white'
+                      : 'bg-surface border-border text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-brand-500/40'
+                  } ${pressCls}`.trim()}
+                >
+                  {mins} {t.minutesUnit}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-border/70">
+          <span className="text-[11px] font-medium text-[var(--text-secondary)] inline-flex items-center gap-1.5">
+            <Radio size={12} className="text-brand-400 shrink-0" aria-hidden="true" />
+            <span>{t.healthHostsLabel}</span>
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {hostBadges.map((badge) => (
+              <span
+                key={badge.id}
+                className={`inline-flex items-center justify-center gap-1.5 h-7 px-2.5 rounded-lg border text-[10.5px] font-semibold leading-tight ${
+                  badge.active
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                    : 'bg-surface border-border text-[var(--text-muted)]'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`w-1.5 h-1.5 rounded-full ${badge.active ? 'bg-emerald-400' : 'bg-[var(--text-muted)]'}`}
+                />
+                <span>{badge.label}</span>
+                <span className="opacity-80">• {badge.active ? t.healthHostActive : t.healthHostStandby}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
 
       {/* Independent Per-Type Toggles */}
       <div className="space-y-3">
@@ -435,52 +681,144 @@ export const NotificationsSettingsSection: React.FC = () => {
               <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">{t.webPushDesc}</p>
             </div>
 
-            {pushSupport.supported && (
+            {pushSupport.supported && isSubscribedThisDevice && (
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => void handleToggleWebPush()}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold shadow cursor-pointer disabled:opacity-50 ${
-                    isSubscribedThisDevice
-                      ? 'bg-surface border border-border text-[var(--text-primary)] hover:border-rose-500/40'
-                      : 'bg-brand-600 hover:bg-brand-500 text-white'
-                  } ${iconBtnCls}`.trim()}
+                  className={`inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-xl bg-surface border border-border text-xs font-bold leading-tight text-[var(--text-primary)] hover:border-rose-500/40 shadow cursor-pointer disabled:opacity-50 ${iconBtnCls}`.trim()}
                 >
-                  <span className={tiltHopCls}>
-                    <BellRing size={13} />
-                  </span>
-                  <span>{isSubscribedThisDevice ? t.disableWebPush : t.enableWebPush}</span>
+                  <span>{t.disableWebPush}</span>
                 </button>
-
-                {isSubscribedThisDevice && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleSendTest('web_push')}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface border border-border text-xs font-semibold text-[var(--text-primary)] hover:border-brand-500/40 cursor-pointer disabled:opacity-50 ${iconBtnCls}`.trim()}
-                  >
-                    <Send size={12} />
-                    <span>{t.testWebPush}</span>
-                  </button>
-                )}
               </div>
             )}
           </div>
 
-          {!pushSupport.supported && (
+          <NotificationSwitchRow
+            icon={<BellRing size={13} />}
+            label={t.osNotifMasterTitle}
+            description={t.osNotifMasterDesc}
+            checked={osNotifEnabled}
+            noAnim={noAnim}
+            speedClass={speedClass}
+            onToggle={handleToggleOsNotifMaster}
+          />
+
+          {!pushSupport.supported && !iosDiag?.needsNtfyFallback && (
             <p className="text-[11px] text-amber-400 leading-relaxed">
-              {pushSupport.reason === 'insecure_http'
-                ? t.hintInsecureHttp
-                : pushSupport.reason === 'ios_needs_homescreen'
-                  ? t.hintIosHomeScreen
-                  : t.hintUnsupportedWebview}
+              {pushSupport.reason === 'ios_needs_homescreen'
+                ? t.hintIosHomeScreen
+                : t.hintUnsupportedWebview}
             </p>
           )}
 
-          {isSubscribedThisDevice && (
+          {isSubscribedThisDevice && osNotifEnabled && (
             <div className="text-[11px] text-emerald-400 font-medium">{t.webPushActive}</div>
           )}
+
+          {/* Platform-Adaptive Native Notifications Diagnostics & Actions */}
+          <div
+            data-testid="ios-notification-diagnostics"
+            className="rounded-xl bg-surface/60 border border-border p-3 space-y-3"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-[11.5px] font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                  <Smartphone size={12} className="text-brand-400 shrink-0" aria-hidden="true" />
+                  <span>{diagTitle}</span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                  {diagDesc}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleEnableIosNotifications()}
+                  className={`inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-xl text-xs font-bold leading-tight border cursor-pointer disabled:opacity-50 transition-colors ${
+                    (isSubscribedThisDevice || iosDiag?.hasActiveSubscription) && osNotifEnabled
+                      ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/20'
+                      : 'bg-brand-600 hover:bg-brand-500 border-transparent text-white shadow'
+                  } ${iconBtnCls}`.trim()}
+                >
+                  <BellRing size={13} className="shrink-0" />
+                  <span>{diagEnableLabel}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleSendTest('all')}
+                  className={`inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-xl bg-surface border border-border text-xs font-semibold leading-tight text-[var(--text-primary)] hover:border-brand-500/40 cursor-pointer disabled:opacity-50 transition-colors ${iconBtnCls}`.trim()}
+                >
+                  <Send size={12} className="shrink-0" />
+                  <span>{t.iosSendTestBtn}</span>
+                </button>
+              </div>
+            </div>
+
+            {!osNotifEnabled && (
+              <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                {t.osNotifPausedHint}
+              </p>
+            )}
+
+            {iosDiag?.needsNtfyFallback && (
+              <div
+                role="note"
+                className="flex items-start gap-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 p-2.5"
+              >
+                <AlertTriangle size={14} className="text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-[11px] font-bold text-amber-300">{t.iosNtfyFallbackTitle}</div>
+                  <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                    {diagNtfyFallbackDesc}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            <ul
+              className={`grid grid-cols-1 sm:grid-cols-2 gap-2 transition-opacity ${osNotifEnabled ? '' : 'opacity-60'}`.trim()}
+              aria-label={diagTitle}
+            >
+              {platformChecklist.map((item) => (
+                <li
+                  key={item.id}
+                  className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-surface border border-border text-[11px]"
+                >
+                  <span className="flex items-center gap-1.5 min-w-0 text-[var(--text-primary)]">
+                    {item.state === 'ok' ? (
+                      <CheckCircle2 size={13} className="text-emerald-400 shrink-0" aria-hidden="true" />
+                    ) : item.state === 'warn' ? (
+                      <XCircle size={13} className="text-amber-400 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Clock size={13} className="text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+                    )}
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  <span
+                    className={`text-[10px] font-bold shrink-0 ${
+                      item.state === 'ok'
+                        ? 'text-emerald-400'
+                        : item.state === 'warn'
+                          ? 'text-amber-400'
+                          : 'text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {item.state === 'ok'
+                      ? t.iosStatusOk
+                      : item.state === 'warn'
+                        ? t.iosStatusBlocked
+                        : t.iosStatusPending}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
 
           {subscriptions.length > 0 && (
             <div className="pt-2 border-t border-border/70 space-y-1.5">

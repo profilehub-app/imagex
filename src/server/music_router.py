@@ -55,6 +55,7 @@ from .music_metadata_models import (
     TrackMetadataPatchInput,
     format_artist_credit,
 )
+from .music_notifications_poller import save_explicit_artist_watch
 from .notifications_service import NotificationsService, get_notifications_service
 from .music_sources.cover_guard import (
     MAX_INPUT_BYTES,
@@ -309,6 +310,15 @@ class MusicNotificationsPrefsInput(BaseModel):
     musicPodcastsEnabled: bool | None = None
     musicImportsEnabled: bool | None = None
     musicQuietUntil: str | None = Field(default=None, max_length=64)
+
+
+class MusicArtistWatchInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    artistKey: str = Field(min_length=1, max_length=256)
+    name: str = Field(default="", max_length=256)
+    providerId: str | None = Field(default=None, max_length=64)
+    providerArtistId: str | None = Field(default=None, max_length=256)
+    enabled: bool
 
 
 class LanPairInput(BaseModel):
@@ -2158,6 +2168,71 @@ def create_music_router(
                 "musicPodcastsEnabled": bool(cfg.get("musicPodcastsEnabled", False)),
                 "musicImportsEnabled": bool(cfg.get("musicImportsEnabled", True)),
                 "musicQuietUntil": cfg.get("musicQuietUntil"),
+            },
+            headers=_HEADERS,
+        )
+
+    @router.post("/notifications/artists/watch")
+    def sync_music_artist_watch(payload: MusicArtistWatchInput, request: Request):
+        guard(request)
+        svc = _music_notif_service()
+        record = save_explicit_artist_watch(
+            data,
+            artist_key=payload.artistKey,
+            name=payload.name,
+            provider_id=payload.providerId,
+            provider_artist_id=payload.providerArtistId,
+            enabled=payload.enabled,
+        )
+
+        # Mirror into Notification Engine v2 SQLite store when available
+        store = getattr(svc, "store", None)
+        if store is not None:
+            prov = record.get("providerId") or "youtube_music"
+            aid = record.get("providerArtistId") or record["artistKey"]
+            tkey = f"music_artist:{prov}:{aid}"
+            try:
+                if payload.enabled and callable(getattr(store, "upsert_target", None)):
+                    store.upsert_target(
+                        target_key=tkey,
+                        kind="music_artist",
+                        url_or_id=f"{prov}:{aid}",
+                        display_name=record.get("name") or record["artistKey"],
+                        source=prov,
+                    )
+                elif not payload.enabled:
+                    for remover_name in ("delete_target", "remove_target"):
+                        remover = getattr(store, remover_name, None)
+                        if callable(remover):
+                            remover(tkey)
+                            break
+            except Exception:
+                pass
+
+        if payload.enabled:
+            cfg = svc.update_config(
+                {"musicReleasesEnabled": True},
+                safe_mode_enabled=safe_mode_enabled(),
+            )
+        else:
+            cfg = svc.get_config(safe_mode_enabled=safe_mode_enabled())
+
+        wakeup = getattr(svc, "trigger_scheduler_wakeup", None)
+        if callable(wakeup):
+            try:
+                wakeup("music_artist_watch")
+            except Exception:
+                pass
+
+        guard(request)
+        return JSONResponse(
+            {
+                "artistKey": record["artistKey"],
+                "name": record["name"],
+                "providerId": record["providerId"],
+                "providerArtistId": record["providerArtistId"],
+                "enabled": bool(record["enabled"]),
+                "musicReleasesEnabled": bool(cfg.get("musicReleasesEnabled", False)),
             },
             headers=_HEADERS,
         )

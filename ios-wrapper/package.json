@@ -1,0 +1,23 @@
+{
+  "name": "imagex-ios-wrapper",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Native iOS Capacitor wrapper scaffold for IMAGEX with URLSession background downloads.",
+  "scripts": {
+    "build:web": "npm --prefix ../frontend-mobile-preview run build",
+    "cap:add:ios": "npx cap add ios",
+    "cap:copy": "npx cap copy ios",
+    "cap:sync": "npx cap sync ios",
+    "cap:open:ios": "npx cap open ios",
+    "prepare:ios": "npm run build:web && npx cap sync ios"
+  },
+  "dependencies": {
+    "@capacitor/core": "^6.2.0",
+    "@capacitor/ios": "^6.2.0",
+    "@capacitor/local-notifications": "^6.1.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.2.0",
+    "typescript": "^5.6.3"
+  }
+}

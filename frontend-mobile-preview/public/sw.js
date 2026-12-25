@@ -7,7 +7,7 @@
  *   and a broken install is rejected rather than replacing the active Service Worker.
  */
 
-const APP_SHELL_CACHE = 'imagex-app-shell-v47';
+const APP_SHELL_CACHE = 'imagex-app-shell-v48';
 const AUXILIARY_PRECACHE = ['/manifest.webmanifest', '/icon-192.png'];
 const SHELL_CACHE_PROGRESS_TYPE = 'IMAGEX_SHELL_CACHE_PROGRESS';
 
@@ -254,6 +254,7 @@ self.addEventListener('fetch', (event) => {
 function normalizeTargetUrl(rawUrl) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return '/#/';
   const trimmed = rawUrl.trim();
+  if (trimmed.startsWith('#/')) return `/${trimmed}`;
   if (trimmed.startsWith('/')) return trimmed;
   try {
     const resolved = new URL(trimmed, self.location.origin);
@@ -272,17 +273,31 @@ self.addEventListener('push', (event) => {
     body: 'New notification in ImageX',
     tag: 'imagex-notification',
     url: '/#/',
+    image: '',
+    timestamp: Date.now(),
+    badgeCount: undefined,
   };
 
   if (event.data) {
     try {
       const parsed = event.data.json();
       if (parsed && typeof parsed === 'object') {
+        const parsedTimestamp =
+          typeof parsed.timestamp === 'number' && Number.isFinite(parsed.timestamp)
+            ? parsed.timestamp
+            : Date.now();
+        const parsedBadge =
+          typeof parsed.badgeCount === 'number' && Number.isFinite(parsed.badgeCount) && parsed.badgeCount >= 0
+            ? Math.floor(parsed.badgeCount)
+            : undefined;
         payload = {
           title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title : 'ImageX',
           body: typeof parsed.body === 'string' ? parsed.body : payload.body,
           tag: typeof parsed.tag === 'string' && parsed.tag.trim() ? parsed.tag : payload.tag,
           url: normalizeTargetUrl(parsed.url),
+          image: typeof parsed.image === 'string' && parsed.image.trim() ? parsed.image.trim() : '',
+          timestamp: parsedTimestamp,
+          badgeCount: parsedBadge,
         };
       }
     } catch {
@@ -291,14 +306,35 @@ self.addEventListener('push', (event) => {
     }
   }
 
+  const notificationOptions = {
+    body: payload.body,
+    icon: '/icon-192.png',
+    badge: '/icon-192.png',
+    tag: payload.tag,
+    renotify: true,
+    timestamp: payload.timestamp,
+    data: { url: payload.url },
+  };
+  if (payload.image) {
+    notificationOptions.image = payload.image;
+  }
+
   event.waitUntil(
-    self.registration.showNotification(payload.title, {
-      body: payload.body,
-      icon: '/icon-192.png',
-      badge: '/icon-192.png',
-      tag: payload.tag,
-      data: { url: payload.url },
-    }),
+    Promise.resolve()
+      .then(() => {
+        try {
+          if (typeof navigator !== 'undefined' && typeof navigator.setAppBadge === 'function') {
+            return payload.badgeCount !== undefined
+              ? navigator.setAppBadge(payload.badgeCount)
+              : navigator.setAppBadge();
+          }
+        } catch {
+          // App Badging API is optional and may throw on unsupported platforms.
+        }
+        return undefined;
+      })
+      .catch(() => undefined)
+      .then(() => self.registration.showNotification(payload.title, notificationOptions)),
   );
 });
 
@@ -311,12 +347,29 @@ self.addEventListener('notificationclick', (event) => {
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientsList) => {
       for (const client of clientsList) {
         if (client.url && client.url.startsWith(self.location.origin)) {
-          return client.focus().then((focused) => {
-            if (focused && typeof focused.navigate === 'function') {
-              return focused.navigate(fullUrl).catch(() => focused);
-            }
-            return focused;
-          });
+          return client
+            .focus()
+            .then((focused) => {
+              const targetClient = focused || client;
+              try {
+                if (targetClient && typeof targetClient.postMessage === 'function') {
+                  targetClient.postMessage({ type: 'IMAGEX_NOTIFICATION_NAVIGATE', url: targetUrl });
+                }
+              } catch {
+                // Ignore unreachable client postMessage errors.
+              }
+              return targetClient;
+            })
+            .catch(() => {
+              try {
+                if (typeof client.postMessage === 'function') {
+                  client.postMessage({ type: 'IMAGEX_NOTIFICATION_NAVIGATE', url: targetUrl });
+                }
+              } catch {
+                // Ignore unreachable client postMessage errors.
+              }
+              return client;
+            });
         }
       }
       if (self.clients.openWindow) {

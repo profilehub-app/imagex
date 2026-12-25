@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import sys
 import threading
@@ -57,6 +58,7 @@ class WindowsTrayManager:
         tooltip: str = "ImageX - Media Suite",
         on_open: Callable[[], None] | None = None,
         on_quit: Callable[[], None] | None = None,
+        on_navigate: Callable[[str], None] | None = None,
         open_label: str = "Open ImageX",
         quit_label: str = "Quit ImageX",
         add_icon_retries: int = 15,
@@ -66,6 +68,7 @@ class WindowsTrayManager:
         self.tooltip = tooltip
         self._on_open = on_open
         self._on_quit = on_quit
+        self._on_navigate = on_navigate
         self._open_label = open_label
         self._quit_label = quit_label
         self._add_icon_retries = add_icon_retries
@@ -80,6 +83,8 @@ class WindowsTrayManager:
         self._wndproc_ref = None
         self._user32 = None
         self._shell32 = None
+        self._pending_notification_click: Callable[..., None] | None = None
+        self._pending_notification_url: str | None = None
 
     @staticmethod
     def _add_tray_icon(
@@ -145,7 +150,57 @@ class WindowsTrayManager:
             except Exception:
                 pass
 
-    def show_notification(self, title: str, message: str) -> bool:
+    def _handle_balloon_click(self) -> None:
+        """Focus the app window and invoke any pending notification deep-link callback."""
+        with self._lock:
+            on_click = self._pending_notification_click
+            target_url = self._pending_notification_url
+            self._pending_notification_click = None
+            self._pending_notification_url = None
+            on_open = self._on_open
+            on_navigate = self._on_navigate
+
+        if on_click is not None:
+            try:
+                if target_url is not None:
+                    try:
+                        sig = inspect.signature(on_click)
+                        params = list(sig.parameters.values())
+                        accepts_arg = any(
+                            p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+                            for p in params
+                        ) or len(params) >= 1
+                    except (TypeError, ValueError):
+                        accepts_arg = False
+                    if accepts_arg:
+                        on_click(target_url)
+                    else:
+                        on_click()
+                else:
+                    on_click()
+            except Exception:
+                pass
+            return
+
+        if on_open is not None:
+            try:
+                on_open()
+            except Exception:
+                pass
+        if target_url and on_navigate is not None:
+            try:
+                on_navigate(target_url)
+            except Exception:
+                pass
+
+    def show_notification(
+        self,
+        title: str,
+        message: str,
+        on_click: Callable[..., None] | None = None,
+        *,
+        target_url: str | None = None,
+    ) -> bool:
         """Display a native Windows tray/Action Center notification via Shell_NotifyIconW."""
         if sys.platform != "win32":
             return False
@@ -165,6 +220,8 @@ class WindowsTrayManager:
                 shell32 = self._shell32
                 if not hwnd or nid is None or self._stop_requested:
                     return False
+                self._pending_notification_click = on_click
+                self._pending_notification_url = (target_url or "").strip() or None
                 nid.uFlags = NIF_INFO
                 nid.szInfoTitle = (title or "ImageX")[:63]
                 nid.szInfo = (message or "")[:255]
@@ -349,7 +406,9 @@ class WindowsTrayManager:
                     return 0
                 if msg == WM_TRAYICON:
                     event_id = lparam & 0xFFFF
-                    if event_id in (WM_LBUTTONDBLCLK, NIN_BALLOONUSERCLICK):
+                    if event_id == NIN_BALLOONUSERCLICK:
+                        threading.Thread(target=self._handle_balloon_click, daemon=True).start()
+                    elif event_id == WM_LBUTTONDBLCLK:
                         if self._on_open:
                             threading.Thread(target=self._on_open, daemon=True).start()
                     elif event_id in (WM_RBUTTONUP, WM_CONTEXTMENU):

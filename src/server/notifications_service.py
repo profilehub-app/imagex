@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import base64
 import json
@@ -9,7 +10,7 @@ import os
 from pathlib import Path
 import tempfile
 import threading
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 import uuid
 
@@ -19,11 +20,15 @@ import httpx
 from src.core.runtime_paths import get_app_base_dir
 from .content_safety_service import get_content_safety_service
 from .desktop_background_service import get_desktop_background_service
+from .notifications_store import NotificationsStore
 from .push_dispatchers import build_external_push_payload, send_ntfy, send_web_push
 from .web_push_crypto import VapidKeyPair, load_or_create_vapid_keys
 
 _FEED_LIMIT = 100
 _VALID_INTERVALS = {15, 30, 60}
+_MIN_WATCH_CADENCE_SECONDS = 60
+_MAX_WATCH_CADENCE_SECONDS = 1800
+_DEFAULT_WATCH_CADENCE_SECONDS = 120
 _VALID_LANGUAGES = {"pt-BR", "en-US"}
 _VALID_TYPES = {"info", "success", "warning", "error"}
 _VALID_CATEGORIES = {"creator", "announcement", "update", "local", "music"}
@@ -35,6 +40,7 @@ def _default_config() -> dict[str, Any]:
         "announcementsEnabled": True,
         "updateAlertsEnabled": True,
         "creatorWatchIntervalMinutes": 30,
+        "watchCadenceSeconds": _DEFAULT_WATCH_CADENCE_SECONDS,
         "discreetLockScreen": False,
         "ntfyEnabled": False,
         "ntfyServerUrl": "https://ntfy.sh",
@@ -124,6 +130,104 @@ class NotificationsService:
         self.vapid_path = self.data_dir / "vapid_keys.json"
         self._config = self._sanitize_loaded_config(_load_json_dict(self.config_path, _default_config()))
         self._state = self._sanitize_loaded_state(_load_json_dict(self.state_path, _default_state()))
+        self.store = NotificationsStore(self.data_dir / "notifications.sqlite3")
+        self._sse_subscribers: list[tuple[asyncio.AbstractEventLoop | None, asyncio.Queue[dict[str, Any]]]] = []
+        self._wakeup_callbacks: list[Callable[..., Any]] = []
+
+    def subscribe_sse(self, maxsize: int = 100) -> asyncio.Queue[dict[str, Any]]:
+        """Register an async queue to receive live notification hub events."""
+        try:
+            loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=max(1, int(maxsize)))
+        with self._lock:
+            self._sse_subscribers.append((loop, queue))
+        return queue
+
+    def unsubscribe_sse(self, queue: asyncio.Queue[dict[str, Any]]) -> None:
+        """Remove a previously registered SSE subscriber queue."""
+        with self._lock:
+            self._sse_subscribers = [
+                (loop, q) for (loop, q) in self._sse_subscribers if q is not queue
+            ]
+
+    def _broadcast_sse(self, event_type: str, payload: dict[str, Any]) -> None:
+        with self._lock:
+            subscribers = list(self._sse_subscribers)
+        if not subscribers:
+            return
+
+        envelope = {
+            "event": event_type,
+            "data": payload,
+            "ts": datetime.now(timezone.utc).isoformat(),
+        }
+
+        for loop, queue in subscribers:
+            def _deliver(target_q: asyncio.Queue[dict[str, Any]] = queue, msg: dict[str, Any] = envelope) -> None:
+                if target_q.full():
+                    try:
+                        target_q.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                try:
+                    target_q.put_nowait(msg)
+                except asyncio.QueueFull:
+                    pass
+
+            if loop is not None and not loop.is_closed():
+                try:
+                    loop.call_soon_threadsafe(_deliver)
+                except RuntimeError:
+                    pass
+            else:
+                _deliver()
+
+    def register_wakeup_callback(self, cb: Callable[..., Any]) -> None:
+        """Register a scheduler wakeup hook invoked when watch config or targets change."""
+        with self._lock:
+            if cb not in self._wakeup_callbacks:
+                self._wakeup_callbacks.append(cb)
+
+    def unregister_wakeup_callback(self, cb: Callable[..., Any]) -> None:
+        """Remove a previously registered scheduler wakeup hook."""
+        with self._lock:
+            self._wakeup_callbacks = [item for item in self._wakeup_callbacks if item is not cb]
+
+    def trigger_scheduler_wakeup(self, reason: str = "") -> None:
+        """Notify all registered scheduler callbacks to re-evaluate watch cadence immediately."""
+        with self._lock:
+            callbacks = list(self._wakeup_callbacks)
+        for cb in callbacks:
+            try:
+                cb(reason)
+            except TypeError:
+                try:
+                    cb()
+                except Exception:
+                    pass
+            except Exception:
+                pass
+
+    def get_health(self) -> dict[str, Any]:
+        """Return non-sensitive health and status metrics for the notification engine."""
+        with self._lock:
+            creator_enabled = bool(self._config.get("creatorWatchEnabled", False))
+            music_releases = bool(self._config.get("musicReleasesEnabled", False))
+            music_podcasts = bool(self._config.get("musicPodcastsEnabled", False))
+            cadence = int(self._config.get("watchCadenceSeconds", _DEFAULT_WATCH_CADENCE_SECONDS))
+            active_subs = len(self._state.get("subscriptions") or [])
+            ntfy_configured = bool(self._config.get("ntfyEnabled") and self._config.get("ntfyTopic"))
+        return {
+            "creatorWatchEnabled": creator_enabled,
+            "musicReleasesEnabled": music_releases,
+            "musicPodcastsEnabled": music_podcasts,
+            "watchCadenceSeconds": cadence,
+            "activeSubscriptions": active_subs,
+            "ntfyConfigured": ntfy_configured,
+            "targets": self.store.get_health_summary(),
+        }
 
     @staticmethod
     def _sanitize_loaded_config(raw: dict[str, Any]) -> dict[str, Any]:
@@ -133,6 +237,14 @@ class NotificationsService:
         cfg["updateAlertsEnabled"] = bool(raw.get("updateAlertsEnabled", True))
         interval = raw.get("creatorWatchIntervalMinutes", 30)
         cfg["creatorWatchIntervalMinutes"] = interval if interval in _VALID_INTERVALS else 30
+        try:
+            cadence = int(raw.get("watchCadenceSeconds", _DEFAULT_WATCH_CADENCE_SECONDS))
+        except (TypeError, ValueError):
+            cadence = _DEFAULT_WATCH_CADENCE_SECONDS
+        if _MIN_WATCH_CADENCE_SECONDS <= cadence <= _MAX_WATCH_CADENCE_SECONDS:
+            cfg["watchCadenceSeconds"] = cadence
+        else:
+            cfg["watchCadenceSeconds"] = _DEFAULT_WATCH_CADENCE_SECONDS
         cfg["discreetLockScreen"] = bool(raw.get("discreetLockScreen", False))
         cfg["ntfyEnabled"] = bool(raw.get("ntfyEnabled", False))
         try:
@@ -225,6 +337,7 @@ class NotificationsService:
                 "announcementsEnabled": bool(self._config["announcementsEnabled"]),
                 "updateAlertsEnabled": bool(self._config["updateAlertsEnabled"]),
                 "creatorWatchIntervalMinutes": int(self._config["creatorWatchIntervalMinutes"]),
+                "watchCadenceSeconds": int(self._config.get("watchCadenceSeconds", _DEFAULT_WATCH_CADENCE_SECONDS)),
                 "discreetLockScreen": bool(self._config["discreetLockScreen"]),
                 "ntfyEnabled": bool(self._config["ntfyEnabled"]),
                 "ntfyServerUrl": str(self._config["ntfyServerUrl"]),
@@ -264,6 +377,15 @@ class NotificationsService:
                     raise ValueError("creatorWatchIntervalMinutes must be 15, 30, or 60")
                 self._config["creatorWatchIntervalMinutes"] = val
 
+            if "watchCadenceSeconds" in updates and updates["watchCadenceSeconds"] is not None:
+                try:
+                    cadence = int(updates["watchCadenceSeconds"])
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("watchCadenceSeconds must be an integer between 60 and 1800") from exc
+                if cadence < _MIN_WATCH_CADENCE_SECONDS or cadence > _MAX_WATCH_CADENCE_SECONDS:
+                    raise ValueError("watchCadenceSeconds must be between 60 and 1800")
+                self._config["watchCadenceSeconds"] = cadence
+
             if "ntfyServerUrl" in updates and updates["ntfyServerUrl"] is not None:
                 validated = _validate_https_url(str(updates["ntfyServerUrl"]))
                 self._config["ntfyServerUrl"] = validated or "https://ntfy.sh"
@@ -295,7 +417,9 @@ class NotificationsService:
                 self._config["mutedCreators"] = incoming
 
             self._save_config()
-            return self.get_config(safe_mode_enabled=locked)
+            result = self.get_config(safe_mode_enabled=locked)
+        self.trigger_scheduler_wakeup("config_updated")
+        return result
 
     def toggle_creator_muted(self, creator_url: str, muted: bool, safe_mode_enabled: bool | None = None) -> dict[str, Any]:
         normalized = _normalize_url(creator_url)
@@ -310,7 +434,9 @@ class NotificationsService:
                 current = [u for u in current if u != normalized]
             self._config["mutedCreators"] = current
             self._save_config()
-            return self.get_config(safe_mode_enabled=safe_mode_enabled)
+            result = self.get_config(safe_mode_enabled=safe_mode_enabled)
+        self.trigger_scheduler_wakeup("creator_muted_toggled")
+        return result
 
     def ensure_welcome_announcement_notice(self) -> dict[str, Any] | None:
         with self._lock:
@@ -365,11 +491,15 @@ class NotificationsService:
             "actionLabel",
             "actionUrl",
             "creatorUrl",
+            "watchUrl",
+            "thumbnailUrl",
+            "publishedAt",
             "settingsSection",
             "version",
             "musicRoute",
             "i18nKey",
             "ownerScope",
+            "tag",
         ):
             val = item.get(optional_key)
             if isinstance(val, str) and val.strip():
@@ -381,7 +511,9 @@ class NotificationsService:
         feed.insert(0, entry)
         self._state["feed"] = feed[:_FEED_LIMIT]
         self._save_state()
-        return dict(entry)
+        stored_copy = dict(entry)
+        self._broadcast_sse("notification", {"notification": stored_copy})
+        return stored_copy
 
     def add_notification(self, item: dict[str, Any], dispatch_push: bool = False) -> dict[str, Any]:
         """Store a notification in the synced local feed (use publish_notification for async push)."""
@@ -428,7 +560,9 @@ class NotificationsService:
                     updated += 1
             if updated:
                 self._save_state()
-            return updated
+        if updated:
+            self._broadcast_sse("mark_read", {"updated": updated, "category": category})
+        return updated
 
     def dismiss_notification(self, notification_id: str) -> bool:
         with self._lock:
@@ -439,7 +573,9 @@ class NotificationsService:
             removed = len(self._state["feed"]) != before
             if removed:
                 self._save_state()
-            return removed
+        if removed:
+            self._broadcast_sse("dismiss", {"id": notification_id})
+        return removed
 
     def clear_feed(self, safe_mode_enabled: bool | None = None, *, category: str | None = None) -> int:
         """Clear notifications from the feed while preserving Safe Mode-hidden items and poller baselines."""
@@ -461,7 +597,9 @@ class NotificationsService:
             if removed:
                 self._state["feed"] = kept
                 self._save_state()
-            return removed
+        if removed:
+            self._broadcast_sse("clear", {"removed": removed, "category": category})
+        return removed
 
     def add_subscription(self, subscription: dict[str, Any], device_label: str = "") -> dict[str, Any]:
         endpoint = str(subscription.get("endpoint") or "").strip()
@@ -550,7 +688,13 @@ class NotificationsService:
             locked = self._is_safe_mode_locked()
             music_locked = self._is_music_safe_mode_locked()
             if (locked and item.get("isNsfw")) or (music_locked and item.get("category") == "music"):
-                return {"webPushSent": 0, "webPushPruned": 0, "ntfySent": False, "skipped": "safe_mode"}
+                return {
+                    "webPushSent": 0,
+                    "webPushPruned": 0,
+                    "ntfySent": False,
+                    "desktopOsSent": False,
+                    "skipped": "safe_mode",
+                }
             discreet = bool(self._config.get("discreetLockScreen", False)) or bool(locked)
             language = str(self._config.get("language") or "pt-BR")
             subscriptions = list(self._state.get("subscriptions") or [])
@@ -604,6 +748,12 @@ class NotificationsService:
                 desktop_os_sent = get_desktop_background_service().send_desktop_notification(
                     payload["title"],
                     payload["body"],
+                    target_url=payload.get("url"),
+                )
+            except TypeError:
+                desktop_os_sent = get_desktop_background_service().send_desktop_notification(
+                    payload["title"],
+                    payload["body"],
                 )
             except Exception:
                 desktop_os_sent = False
@@ -615,6 +765,61 @@ class NotificationsService:
             "desktopOsSent": desktop_os_sent,
             "errors": errors,
         }
+
+    async def dispatch_client_event(
+        self,
+        *,
+        title: str,
+        message: str = "",
+        type: str = "info",
+        category: str = "local",
+        tag: str | None = None,
+        link_view_id: str | None = None,
+        is_nsfw: bool = False,
+        persist_feed: bool = False,
+        channel: str = "all",
+        client: httpx.AsyncClient | None = None,
+    ) -> dict[str, Any]:
+        """Dispatch a client-originated notification event with Safe Mode and discreet guards."""
+        clean_title = (title or "").strip()
+        clean_message = (message or "").strip()
+        clean_type = type if type in _VALID_TYPES else "info"
+        clean_category = category if category in _VALID_CATEGORIES else "local"
+        clean_tag = tag.strip() if isinstance(tag, str) and tag.strip() else None
+        clean_link_view_id = (
+            link_view_id.strip() if isinstance(link_view_id, str) and link_view_id.strip() else None
+        )
+
+        with self._lock:
+            locked = self._is_safe_mode_locked()
+            music_locked = self._is_music_safe_mode_locked()
+
+        if (locked and bool(is_nsfw)) or (music_locked and clean_category == "music"):
+            return {
+                "ok": True,
+                "webPushSent": 0,
+                "webPushPruned": 0,
+                "ntfySent": False,
+                "desktopOsSent": False,
+                "skipped": "safe_mode",
+            }
+
+        item: dict[str, Any] = {
+            "title": clean_title,
+            "message": clean_message,
+            "type": clean_type,
+            "category": clean_category,
+            "isNsfw": bool(is_nsfw),
+        }
+        if clean_tag:
+            item["tag"] = clean_tag
+        if clean_link_view_id:
+            item["linkViewId"] = clean_link_view_id
+
+        target_item = self.add_notification(item, dispatch_push=False) if persist_feed else item
+        result = await self.dispatch_to_channels(target_item, channel=channel, client=client)
+        result.setdefault("desktopOsSent", False)
+        return {"ok": True, **result}
 
 
 _service_singleton: NotificationsService | None = None

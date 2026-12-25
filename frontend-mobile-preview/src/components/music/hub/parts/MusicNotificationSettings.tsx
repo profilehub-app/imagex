@@ -7,9 +7,10 @@
  */
 
 import { MusicToggleSwitch } from './MusicToggleSwitch';
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Bell, BellOff, Moon } from 'lucide-react';
 import { useAppStore } from '../../../../store/useAppStore';
+import { useMusicStore } from '../../../../store/useMusicStore';
 import { translations } from '../../../../i18n/translations';
 import {
   fetchMusicNotificationPreferences,
@@ -21,6 +22,7 @@ import {
 
 export const MusicNotificationSettings: React.FC = () => {
   const language = useAppStore((s) => s.settings.language || 'pt-BR') as 'pt-BR' | 'en-US';
+  const savedArtists = useMusicStore((s) => s.savedArtists);
   const t = translations[language]?.musicHub || translations['pt-BR'].musicHub;
   const nt = t.notifications;
 
@@ -33,9 +35,25 @@ export const MusicNotificationSettings: React.FC = () => {
   const [pushState, setPushState] = useState(() => getBrowserPushPermissionState());
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
+  const watchedArtistsCount = Object.values(savedArtists).filter((a) => Boolean(a?.notify_releases)).length;
+
+  const refreshPrefs = useCallback(() => {
     void fetchMusicNotificationPreferences().then(setPrefs).catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    refreshPrefs();
+  }, [refreshPrefs, watchedArtistsCount]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onFocus = () => {
+      refreshPrefs();
+      setPushState(getBrowserPushPermissionState());
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [refreshPrefs]);
 
   const handleUpdate = async (patch: Partial<MusicNotificationPreferences>) => {
     setSaving(true);
@@ -67,7 +85,7 @@ export const MusicNotificationSettings: React.FC = () => {
           <button
             type="button"
             onClick={() => void requestBrowserPushPermission().then(setPushState)}
-            className="min-h-[36px] px-3 rounded-full text-xs font-semibold border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))]"
+            className="inline-flex items-center justify-center h-9 px-3 rounded-full text-xs font-semibold leading-tight border border-[var(--tl-border-strong,rgba(148,163,184,0.28))] text-[var(--tl-text-primary,#f1f5f9)] hover:bg-[var(--tl-surface-hover,rgba(148,163,184,0.12))] transition-colors"
           >
             {nt.enableBrowserPush}
           </button>
@@ -108,23 +126,26 @@ export const MusicNotificationSettings: React.FC = () => {
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            disabled={saving}
             onClick={() => setQuietHours(2)}
-            className="px-2.5 py-1 rounded-full text-xs font-semibold bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] text-[var(--tl-text-primary,#f1f5f9)]"
+            className="inline-flex items-center justify-center h-7 px-3 rounded-full text-xs font-semibold leading-tight border border-transparent bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] text-[var(--tl-text-primary,#f1f5f9)] hover:border-[var(--tl-border-strong,rgba(148,163,184,0.28))] transition-colors disabled:opacity-50"
           >
             2h
           </button>
           <button
             type="button"
+            disabled={saving}
             onClick={() => setQuietHours(8)}
-            className="px-2.5 py-1 rounded-full text-xs font-semibold bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] text-[var(--tl-text-primary,#f1f5f9)]"
+            className="inline-flex items-center justify-center h-7 px-3 rounded-full text-xs font-semibold leading-tight border border-transparent bg-[var(--tl-surface-hover,rgba(148,163,184,0.14))] text-[var(--tl-text-primary,#f1f5f9)] hover:border-[var(--tl-border-strong,rgba(148,163,184,0.28))] transition-colors disabled:opacity-50"
           >
             8h
           </button>
           {isQuiet && (
             <button
               type="button"
+              disabled={saving}
               onClick={() => setQuietHours(null)}
-              className="px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-500/20 text-amber-200"
+              className="inline-flex items-center justify-center h-7 px-3 rounded-full text-xs font-semibold leading-tight border border-amber-400/30 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30 transition-colors disabled:opacity-50"
             >
               {nt.quietOff}
             </button>

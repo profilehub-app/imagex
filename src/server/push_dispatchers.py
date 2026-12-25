@@ -44,6 +44,33 @@ def _encode_http_header(value: str) -> str:
         return Header(text, "utf-8").encode()
 
 
+def _normalize_hash_route(raw_route: str, fallback: str) -> str:
+    cleaned = (raw_route or "").strip()
+    if not cleaned:
+        return fallback
+    if cleaned.startswith("/#/"):
+        return cleaned
+    if cleaned.startswith("#/"):
+        return f"/{cleaned}"
+    if cleaned.startswith("/"):
+        return f"/#{cleaned}"
+    return fallback
+
+
+def _safe_image_url(raw_url: Any) -> str:
+    if not isinstance(raw_url, str):
+        return ""
+    cleaned = raw_url.strip()
+    if not cleaned:
+        return ""
+    if cleaned.startswith("/") and not cleaned.startswith("//"):
+        return cleaned
+    parts = urlsplit(cleaned)
+    if parts.scheme in ("http", "https") and parts.netloc:
+        return cleaned
+    return ""
+
+
 def build_external_push_payload(item: dict[str, Any], discreet: bool, language: str) -> dict[str, str]:
     """Format notification item for external push while respecting Discreet Lock-Screen Mode."""
     is_pt = str(language or "").lower().startswith("pt")
@@ -52,31 +79,57 @@ def build_external_push_payload(item: dict[str, Any], discreet: bool, language: 
     if discreet:
         if category == "creator":
             body = "Novo post na sua Timeline" if is_pt else "New post on your Timeline"
+            discreet_url = "/#/profile-hub"
+        elif category == "music":
+            body = "Nova atualização no Music Hub" if is_pt else "New update in Music Hub"
+            discreet_url = "/#/music-lab"
         elif category == "update":
             body = "Nova atualização disponível" if is_pt else "New app update available"
+            discreet_url = "/#/"
         else:
             body = "Nova notificação no ImageX" if is_pt else "New notification in ImageX"
+            discreet_url = "/#/"
         return {
             "title": "ImageX",
             "body": body,
             "tag": f"imagex-{category}",
-            "url": "/#/profile-hub" if category == "creator" else "/#/",
+            "url": discreet_url,
         }
 
     target_url = "/#/"
     if item.get("settingsSection") == "notifications" or item.get("linkViewId") == "settings":
         target_url = "/#/settings?section=notifications"
+    elif category == "music":
+        raw_music_route = item.get("musicRoute")
+        target_url = (
+            _normalize_hash_route(raw_music_route, "/#/music-lab")
+            if isinstance(raw_music_route, str) and raw_music_route.strip()
+            else "/#/music-lab"
+        )
+    elif isinstance(item.get("watchUrl"), str) and item["watchUrl"].strip():
+        raw_watch = item["watchUrl"].strip()
+        if raw_watch.startswith("/#/") or raw_watch.startswith("#/"):
+            target_url = _normalize_hash_route(raw_watch, "/#/")
+        else:
+            target_url = f"/#/watch?url={quote(raw_watch, safe='')}"
     elif category == "creator" and isinstance(item.get("creatorUrl"), str) and item["creatorUrl"].strip():
         target_url = f"/#/profile-hub?url={quote(item['creatorUrl'].strip(), safe='')}"
     elif isinstance(item.get("linkViewId"), str) and item["linkViewId"].strip():
         target_url = f"/#/{item['linkViewId'].strip()}"
 
-    return {
+    raw_tag = item.get("tag")
+    tag = raw_tag.strip() if isinstance(raw_tag, str) and raw_tag.strip() else str(item.get("id") or f"imagex-{category}")
+
+    payload: dict[str, str] = {
         "title": str(item.get("title") or "ImageX"),
         "body": str(item.get("message") or ""),
-        "tag": str(item.get("id") or f"imagex-{category}"),
+        "tag": tag,
         "url": target_url,
     }
+    image_url = _safe_image_url(item.get("thumbnailUrl"))
+    if image_url:
+        payload["image"] = image_url
+    return payload
 
 
 async def send_web_push(

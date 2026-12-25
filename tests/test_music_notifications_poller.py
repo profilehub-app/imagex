@@ -49,7 +49,8 @@ async def test_music_poller_opt_in_silent_baseline_batching_quiet_and_safe_mode(
         title="Synth Weekly",
         publisher="Audio Lab",
     )
-    _seed_episode(lib, fid, "ep-1", "Episode 1", "2026-12-01T10:00:00Z")
+    now_utc = datetime.now(timezone.utc)
+    _seed_episode(lib, fid, "ep-1", "Episode 1", (now_utc - timedelta(days=5)).isoformat().replace("+00:00", "Z"))
 
     # 1. Opt-in disabled by default -> 0 notifications
     assert await poll_music_watches(svc, music_data_dir=music_dir, safe_mode_enabled=lambda: False) == 0
@@ -62,7 +63,7 @@ async def test_music_poller_opt_in_silent_baseline_batching_quiet_and_safe_mode(
     assert svc.get_feed(safe_mode_enabled=False, category="music") == []
 
     # 3. 1 new episode -> emits 1 deduplicated notification pointing to episode route
-    ep2 = _seed_episode(lib, fid, "ep-2", "Episode 2: Analog EQ", "2026-12-02T10:00:00Z")
+    ep2 = _seed_episode(lib, fid, "ep-2", "Episode 2: Analog EQ", (now_utc - timedelta(days=3)).isoformat().replace("+00:00", "Z"))
     assert await poll_music_watches(svc, music_data_dir=music_dir, safe_mode_enabled=lambda: False) == 1
     feed = svc.get_feed(safe_mode_enabled=False, category="music")
     assert len(feed) == 1
@@ -74,8 +75,8 @@ async def test_music_poller_opt_in_silent_baseline_batching_quiet_and_safe_mode(
     assert await poll_music_watches(svc, music_data_dir=music_dir, safe_mode_enabled=lambda: False) == 0
 
     # 4. 2 new episodes arrive together -> aggregated into 1 show-level notification
-    _seed_episode(lib, fid, "ep-3", "Episode 3", "2026-12-03T10:00:00Z")
-    _seed_episode(lib, fid, "ep-4", "Episode 4", "2026-12-04T10:00:00Z")
+    _seed_episode(lib, fid, "ep-3", "Episode 3", (now_utc - timedelta(days=2)).isoformat().replace("+00:00", "Z"))
+    _seed_episode(lib, fid, "ep-4", "Episode 4", (now_utc - timedelta(days=1)).isoformat().replace("+00:00", "Z"))
     assert await poll_music_watches(svc, music_data_dir=music_dir, safe_mode_enabled=lambda: False) == 1
     feed2 = svc.get_feed(safe_mode_enabled=False, category="music")
     assert len(feed2) == 2
@@ -83,9 +84,9 @@ async def test_music_poller_opt_in_silent_baseline_batching_quiet_and_safe_mode(
     assert feed2[0]["musicRoute"] == f"#/music-lab?screen=podcast&p=podcast_rss&id={fid}"
 
     # 5. Temporary quiet window suppresses emissions
-    quiet_until = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    quiet_until = (now_utc + timedelta(hours=2)).isoformat()
     svc.update_config({"musicQuietUntil": quiet_until}, safe_mode_enabled=False)
-    _seed_episode(lib, fid, "ep-5", "Episode 5", "2026-12-05T10:00:00Z")
+    _seed_episode(lib, fid, "ep-5", "Episode 5", now_utc.isoformat().replace("+00:00", "Z"))
     assert await poll_music_watches(svc, music_data_dir=music_dir, safe_mode_enabled=lambda: False) == 0
 
     # 6. Safe Mode suppresses polling AND hides music notifications from feed

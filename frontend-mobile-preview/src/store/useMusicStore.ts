@@ -95,6 +95,7 @@ import {
 } from '../services/musicCoverArt';
 import { recordMusicListeningEvent } from '../services/musicListeningEvents';
 import { musicLibrarySync, type SyncEntityRecord } from '../services/musicLibrarySync';
+import { syncArtistNotificationWatch } from '../services/musicNotifications';
 import { mergeReleaseEdition, recoverReleaseTracksFromOffline } from '../services/musicReleaseMerge';
 import {
   hasMatchingOfflineCopy,
@@ -1147,6 +1148,13 @@ export const useMusicStore = create<MusicStoreState>((set, get) => ({
     const next = await toggleSavedArtistNotifications(record);
     set((s) => ({ savedArtists: { ...s.savedArtists, [record.artist_key]: next } }));
     musicLibrarySync.enqueueUpsert('saved_artist', next.artist_key, next);
+    void syncArtistNotificationWatch({
+      artistKey: next.artist_key,
+      name: next.name,
+      providerId: next.ref?.provider ?? null,
+      providerArtistId: next.ref?.id ?? null,
+      enabled: Boolean(next.notify_releases),
+    }).catch(() => undefined);
   },
 
   createPlaylistFolder: async (rawName) => {

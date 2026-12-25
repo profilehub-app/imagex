@@ -3,6 +3,7 @@ package com.example.imagex
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.hardware.display.DisplayManager
@@ -68,6 +69,7 @@ class MainActivity : ComponentActivity() {
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var activeWebViewRef: WeakReference<WebView>? = null
+    private var pendingNotificationUrl: String? = null
     private var hasOverlayBack by mutableStateOf(false)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val updateExecutor = Executors.newSingleThreadExecutor()
@@ -132,13 +134,30 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            dispatchCustomEvent(
+                "imagex:android-notification-permission",
+                JSONObject().apply {
+                    put("granted", granted)
+                }
+            )
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Auto-rollback broken OTA bundles before the WebView mounts.
         AndroidOtaUpdater.prepareBootOrRollback(applicationContext)
+        NotificationBridge.ensureChannels(applicationContext)
+        ImagexNotificationWorker.schedule(applicationContext)
+        extractNotificationTargetUrl(intent)?.let { target ->
+            pendingNotificationUrl = target
+        }
         enableEdgeToEdge()
         (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
             ?.registerDisplayListener(displayListener, mainHandler)
+
+        val notificationBridge = createNotificationBridge()
 
         setContent {
             IMAGEXTheme {
@@ -156,16 +175,41 @@ class MainActivity : ComponentActivity() {
                             activeWebViewRef = null
                             hasOverlayBack = false
                         },
+                        onPageFinished = {
+                            flushPendingNotificationUrl()
+                        },
                         onOpenFilePicker = { callback ->
                             filePathCallback?.onReceiveValue(null)
                             filePathCallback = callback
                             filePickerLauncher.launch("*/*")
                         },
-                        bridge = createJsBridge()
+                        bridge = createJsBridge(),
+                        notificationBridge = notificationBridge
                     )
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val target = extractNotificationTargetUrl(intent) ?: return
+        if (activeWebView != null) {
+            dispatchNotificationNavigate(target)
+        } else {
+            pendingNotificationUrl = target
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        ImagexNotificationWorker.setAppInForeground(true)
+    }
+
+    override fun onPause() {
+        ImagexNotificationWorker.setAppInForeground(false)
+        super.onPause()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -382,6 +426,54 @@ class MainActivity : ComponentActivity() {
         qrScanLauncher.launch(options)
     }
 
+    private fun createNotificationBridge(): NotificationBridge = NotificationBridge(
+        context = this,
+        onRequestPermission = {
+            runOnUiThread {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    if (NotificationBridge.hasNotificationPermission(applicationContext)) {
+                        dispatchCustomEvent(
+                            "imagex:android-notification-permission",
+                            JSONObject().apply { put("granted", true) }
+                        )
+                    } else {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                } else {
+                    dispatchCustomEvent(
+                        "imagex:android-notification-permission",
+                        JSONObject().apply {
+                            put("granted", NotificationBridge.hasNotificationPermission(applicationContext))
+                        }
+                    )
+                }
+            }
+        }
+    )
+
+    private fun extractNotificationTargetUrl(intent: Intent?): String? {
+        val raw = intent?.getStringExtra(NotificationBridge.EXTRA_TARGET_URL)?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        return NotificationBridge.normalizeTargetUrl(raw)
+    }
+
+    private fun flushPendingNotificationUrl() {
+        val target = pendingNotificationUrl ?: return
+        pendingNotificationUrl = null
+        dispatchNotificationNavigate(target)
+    }
+
+    private fun dispatchNotificationNavigate(targetUrl: String) {
+        val payloadLiteral = JSONObject().apply {
+            put("type", "IMAGEX_NOTIFICATION_NAVIGATE")
+            put("url", targetUrl)
+        }.toString()
+        val script = "(function(){try{window.postMessage($payloadLiteral,'*');window.dispatchEvent(new CustomEvent('imagex:notification-navigate',{detail:$payloadLiteral}));}catch(e){}})();"
+        runOnUiThread {
+            activeWebView?.evaluateJavascript(script, null)
+        }
+    }
+
     private fun dispatchCustomEvent(eventName: String, detailJson: JSONObject) {
         val payloadLiteral = detailJson.toString()
         val script = "(function(){try{window.dispatchEvent(new CustomEvent('$eventName',{detail:$payloadLiteral}));}catch(e){}})();"
@@ -439,6 +531,11 @@ class MainActivity : ComponentActivity() {
         fun setServerUrl(url: String): String {
             val normalized = if (url.trim().isEmpty()) "" else ServerUrlValidator.normalize(url)
             prefs.edit().putString(KEY_SERVER_URL, normalized).apply()
+            if (normalized.isNotEmpty()) {
+                ImagexNotificationWorker.schedule(context.applicationContext)
+            } else {
+                ImagexNotificationWorker.cancel(context.applicationContext)
+            }
             return normalized
         }
 
@@ -571,8 +668,10 @@ fun EmbeddedAppShell(
     hasOverlayBack: Boolean,
     onWebViewReady: (WebView) -> Unit,
     onWebViewDisposed: () -> Unit,
+    onPageFinished: () -> Unit,
     onOpenFilePicker: (ValueCallback<Array<Uri>>) -> Unit,
-    bridge: MainActivity.ImageXAndroidBridge
+    bridge: MainActivity.ImageXAndroidBridge,
+    notificationBridge: NotificationBridge
 ) {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
@@ -608,6 +707,7 @@ fun EmbeddedAppShell(
                 try {
                     view.stopLoading()
                     view.removeJavascriptInterface("ImageXAndroidBridge")
+                    view.removeJavascriptInterface("ImageXAndroidNotifications")
                     (view.parent as? ViewGroup)?.removeView(view)
                 } catch (_: Exception) {
                     // Safe teardown guard
@@ -688,8 +788,9 @@ fun EmbeddedAppShell(
                         mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                     }
 
-                    // Register synchronous JS bridge BEFORE loading index.html so React sees it immediately.
+                    // Register synchronous JS bridges BEFORE loading index.html so React sees them immediately.
                     addJavascriptInterface(bridge, "ImageXAndroidBridge")
+                    addJavascriptInterface(notificationBridge, "ImageXAndroidNotifications")
 
                     webViewClient = object : WebViewClient() {
                         override fun shouldInterceptRequest(
@@ -711,6 +812,7 @@ fun EmbeddedAppShell(
                             super.onPageFinished(view, url)
                             view?.evaluateJavascript("window.__IMAGEX_ANDROID_APP__ = true;", null)
                             canGoBack = view?.canGoBack() == true
+                            onPageFinished()
                         }
 
                         override fun doUpdateVisitedHistory(

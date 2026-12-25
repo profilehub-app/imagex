@@ -16,6 +16,23 @@ export interface MusicNotificationPreferences {
   musicQuietUntil: string | null;
 }
 
+export interface MusicArtistWatchRequest {
+  artistKey: string;
+  name: string;
+  providerId?: string | null;
+  providerArtistId?: string | null;
+  enabled: boolean;
+}
+
+export interface MusicArtistWatchResponse {
+  artistKey: string;
+  name: string;
+  providerId: string | null;
+  providerArtistId: string | null;
+  enabled: boolean;
+  musicReleasesEnabled: boolean;
+}
+
 export interface MusicNotificationFeedItem {
   id: string;
   title: string;
@@ -85,6 +102,29 @@ export async function updateMusicNotificationPreferences(
     throw new Error(`music_notifications_prefs_${res.status}`);
   }
   return (await res.json()) as MusicNotificationPreferences;
+}
+
+export async function syncArtistNotificationWatch(
+  payload: MusicArtistWatchRequest,
+): Promise<MusicArtistWatchResponse | null> {
+  try {
+    const res = await fetch(`${BASE}/artists/watch`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: headers(),
+      body: JSON.stringify({
+        artistKey: payload.artistKey,
+        name: payload.name,
+        providerId: payload.providerId ?? null,
+        providerArtistId: payload.providerArtistId ?? null,
+        enabled: Boolean(payload.enabled),
+      }),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as MusicArtistWatchResponse;
+  } catch {
+    return null;
+  }
 }
 
 /**

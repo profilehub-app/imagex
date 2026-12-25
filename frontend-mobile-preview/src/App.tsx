@@ -3,7 +3,7 @@ import { toggleDesktopFullscreen, restoreDesktopWindow, isDesktopApp } from './s
 import React, { useCallback, useEffect, useLayoutEffect, useState, useRef } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { useAppStore } from './store/useAppStore';
-import { useContentSafetyStore } from './store/useContentSafetyStore';
+import { selectIsMusicLockedBySafeMode, useContentSafetyStore } from './store/useContentSafetyStore';
 import { soundEffects } from './services/soundEffects';
 import {
   registerActivityLanguageGetter,
@@ -83,6 +83,8 @@ import { OverlaySyncHost } from './components/layout/OverlaySyncHost';
 import { AddToPlaylistModal } from './components/profile-hub/library/AddToPlaylistModal';
 import { claimDiagnosticsNotice, initializeFeedback, setDiagnosticScreen } from './services/feedbackService';
 import { pingClientTelemetryOncePerDay, recordOfflineUsageToday } from './services/clientTelemetry';
+import { initOfflineAutoResume } from './services/videoOfflineDb';
+import { initTimelinePlaylistAutoResume } from './services/timelinePlaylistOffline';
 
 // Match the backend update-check cache so a long-running session discovers releases.
 const UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000;
@@ -177,6 +179,16 @@ const MainApp: React.FC = () => {
     void safetyHydrate();
     return connectSafetyRealtime();
   }, [safetyHydrate, connectSafetyRealtime]);
+
+  // Register idempotent auto-resume listeners for interrupted offline video & playlist downloads
+  useEffect(() => {
+    const cleanupOfflineVideos = initOfflineAutoResume();
+    const cleanupOfflinePlaylists = initTimelinePlaylistAutoResume();
+    return () => {
+      cleanupOfflineVideos();
+      cleanupOfflinePlaylists();
+    };
+  }, []);
 
   // Request persistent storage for embedded Android APK and iOS Standalone PWA.
   // Android-only OTA watchdog & server URL listener stay strictly gated.
@@ -455,6 +467,28 @@ const AppShell: React.FC<AppShellProps> = ({
         return;
       }
 
+      if (hash === 'watch') {
+        const watchUrlParam = params.get('url');
+        if (!safetyLocked && watchUrlParam && /^https?:\/\//i.test(watchUrlParam.trim())) {
+          useProfileHubStore.getState().requestProfileOpen(watchUrlParam.trim());
+          navigateToView('profile-hub');
+          window.history.replaceState(null, '', '#/profile-hub');
+        } else {
+          navigateToView('profile-hub');
+        }
+        return;
+      }
+
+      if (hash === 'music-lab') {
+        const musicLocked = selectIsMusicLockedBySafeMode(useContentSafetyStore.getState());
+        if (!musicLocked) {
+          navigateToView('music-lab');
+        } else {
+          navigateToView('home');
+        }
+        return;
+      }
+
       if (hash === 'settings') {
         const sectionParam = params.get('section');
         if (sectionParam) {
@@ -563,6 +597,149 @@ const AppShell: React.FC<AppShellProps> = ({
       document.removeEventListener('visibilitychange', checkWhileVisible);
     };
   }, []);
+
+  // Live Notification Engine v2 SSE client with exponential reconnect backoff & Safe Mode teardown
+  const safeModeEnabledForSse = useContentSafetyStore((s) => s.enabled);
+  useEffect(() => {
+    if (!safetyHydrated || typeof EventSource === 'undefined') return;
+    let closed = false;
+    let es: EventSource | null = null;
+    let reconnectTimer: number | null = null;
+    let backoffMs = 1500;
+    const MAX_BACKOFF_MS = 30000;
+
+    const handleNotificationPayload = (rawData: string) => {
+      if (!rawData) return;
+      try {
+        const parsed = JSON.parse(rawData);
+        if (!parsed || typeof parsed !== 'object') return;
+        const kind = String(parsed.event || parsed.action || parsed.type || '');
+        if (kind === 'mark_read' || kind === 'dismiss' || kind === 'clear' || kind === 'feed_sync') {
+          void useAppStore.getState().syncServerNotifications();
+          return;
+        }
+        const candidate = parsed.item && typeof parsed.item === 'object' ? parsed.item : parsed;
+        if (candidate && typeof candidate.id === 'string' && typeof candidate.title === 'string') {
+          useAppStore.getState().ingestServerNotification(candidate);
+        }
+      } catch {
+        // Ignore malformed SSE frames or heartbeat comments
+      }
+    };
+
+    const connect = () => {
+      if (closed) return;
+      try {
+        es = new EventSource('/api/notifications/stream');
+      } catch {
+        return;
+      }
+      es.onopen = () => {
+        backoffMs = 1500;
+      };
+      es.onmessage = (ev) => {
+        backoffMs = 1500;
+        handleNotificationPayload(ev.data);
+      };
+      es.addEventListener('notification', (ev: Event) => {
+        backoffMs = 1500;
+        handleNotificationPayload((ev as MessageEvent).data);
+      });
+      const onFeedMutation = () => {
+        backoffMs = 1500;
+        void useAppStore.getState().syncServerNotifications();
+      };
+      es.addEventListener('mark_read', onFeedMutation);
+      es.addEventListener('dismiss', onFeedMutation);
+      es.addEventListener('clear', onFeedMutation);
+      es.onerror = () => {
+        if (es) {
+          es.close();
+          es = null;
+        }
+        if (closed) return;
+        const waitMs = backoffMs;
+        backoffMs = Math.min(MAX_BACKOFF_MS, backoffMs * 2);
+        reconnectTimer = window.setTimeout(connect, waitMs);
+      };
+    };
+
+    connect();
+
+    return () => {
+      closed = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (es) {
+        es.close();
+        es = null;
+      }
+    };
+  }, [safetyHydrated, safeModeEnabledForSse]);
+
+  // Listen for Service Worker notification click deep-link messages (IMAGEX_NOTIFICATION_NAVIGATE)
+  useEffect(() => {
+    if (!safetyHydrated || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const handleSwMessage = (event: MessageEvent) => {
+      const data = event.data;
+      if (!data || data.type !== 'IMAGEX_NOTIFICATION_NAVIGATE') return;
+      const safetyState = useContentSafetyStore.getState();
+      const safetyLocked = safetyState.enabled;
+      const musicLocked = selectIsMusicLockedBySafeMode(safetyState);
+
+      const musicRoute = typeof data.musicRoute === 'string' ? data.musicRoute.trim() : '';
+      const creatorUrl = typeof data.creatorUrl === 'string' ? data.creatorUrl.trim() : '';
+      const watchUrl = typeof data.watchUrl === 'string' ? data.watchUrl.trim() : '';
+      const settingsSection = typeof data.settingsSection === 'string' ? data.settingsSection.trim() : '';
+      const rawUrl = typeof data.url === 'string' ? data.url.trim() : '';
+
+      if (settingsSection) {
+        useAppStore.getState().setSettingsFocusSection(settingsSection);
+        navigateToView('settings');
+        return;
+      }
+      if (musicRoute && !musicLocked) {
+        const normalized = musicRoute.startsWith('#/') ? musicRoute : `#/${musicRoute.replace(/^\/?#?\/?/, '')}`;
+        window.location.hash = normalized;
+        navigateToView('music-lab');
+        return;
+      }
+      if (creatorUrl && !safetyLocked && /^https?:\/\//i.test(creatorUrl)) {
+        useProfileHubStore.getState().requestProfileOpen(creatorUrl);
+        navigateToView('profile-hub');
+        return;
+      }
+      if (watchUrl && !safetyLocked && /^https?:\/\//i.test(watchUrl)) {
+        useProfileHubStore.getState().requestProfileOpen(watchUrl);
+        navigateToView('profile-hub');
+        return;
+      }
+      if (rawUrl) {
+        const hashIdx = rawUrl.indexOf('#/');
+        const normalizedHash = hashIdx >= 0
+          ? rawUrl.slice(hashIdx)
+          : rawUrl.startsWith('/')
+            ? `#${rawUrl}`
+            : `#/${rawUrl}`;
+        if (safetyLocked && (normalizedHash.startsWith('#/profile-hub') || normalizedHash.startsWith('#/watch'))) {
+          navigateToView('home');
+          return;
+        }
+        if (musicLocked && normalizedHash.startsWith('#/music-lab')) {
+          navigateToView('home');
+          return;
+        }
+        if (window.location.hash === normalizedHash) {
+          window.dispatchEvent(new HashChangeEvent('hashchange'));
+        } else {
+          window.location.hash = normalizedHash;
+        }
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+    };
+  }, [safetyHydrated, navigateToView]);
 
   // Apply Theme class + iOS standalone marker to document element & sync browser chrome theme-color
   useEffect(() => {

@@ -58,6 +58,7 @@ import {
 import { soundEffects } from '../services/soundEffects';
 import { claimUpdateNotification, hasServerUpdateNotification, vibrateForUpdate } from '../services/updateAlerts';
 import { notificationsApi } from '../services/notificationsApi';
+import { computeNotificationTag, dispatchOsNotification } from '../services/osNotificationBridge';
 import { ambientAudio } from '../services/ambientAudio';
 import { backendApi, UpdateCheckResponse, UpdateStatusResponse } from '../services/realApi';
 import {
@@ -314,6 +315,7 @@ interface AppState {
   clearLogs: () => void;
 
   addNotification: (notif: Omit<NotificationItem, 'id' | 'timestamp' | 'isRead'> & { silent?: boolean }) => void;
+  ingestServerNotification: (item: NotificationItem) => void;
   dismissToast: (id: string) => void;
   markNotificationsAsRead: () => void;
   syncServerNotifications: () => Promise<void>;
@@ -3146,6 +3148,64 @@ export const useAppStore = create<AppState>((set, get) => {
         }
         return { notifications: updated, activeToasts: nextToasts };
       });
+      if (!silent && typeof window !== 'undefined') {
+        try {
+          const tag = computeNotificationTag({
+            category: item.category || 'local',
+            title: item.title,
+            message: item.message,
+            linkViewId: item.linkViewId,
+          });
+          void dispatchOsNotification({
+            title: item.title,
+            message: item.message,
+            type: item.type,
+            category: item.category,
+            tag,
+            linkViewId: item.linkViewId,
+            musicRoute: item.musicRoute,
+            isNsfw: Boolean(item.isNsfw),
+            silent: Boolean(silent),
+          });
+        } catch (_) {}
+      }
+    },
+
+    ingestServerNotification: (rawItem) => {
+      if (!rawItem || !rawItem.id) return;
+      if (_pendingDismissedServerNotifIds.has(rawItem.id)) return;
+      const locked = isSafeModeLocked();
+      const musicLocked = selectIsMusicLockedBySafeMode(useContentSafetyStore.getState());
+      const item: NotificationItem = { ...rawItem, serverManaged: true };
+      if (locked && !isNotificationVisibleInSafeMode(item, get().albums, musicLocked)) {
+        return;
+      }
+      const alreadySeen = _seenServerNotifIds.has(item.id);
+      _seenServerNotifIds.add(item.id);
+
+      let shouldPlaySound = false;
+      set(state => {
+        const existsIdx = state.notifications.findIndex(n => n.id === item.id);
+        let updated: NotificationItem[];
+        if (existsIdx >= 0) {
+          updated = state.notifications.slice();
+          updated[existsIdx] = { ...updated[existsIdx], ...item, serverManaged: true };
+        } else {
+          updated = [item, ...state.notifications].slice(0, 60);
+        }
+
+        let nextToasts = state.activeToasts;
+        if (!alreadySeen && !item.isRead && !state.activeToasts.some(t => t.id === item.id)) {
+          nextToasts = [item, ...state.activeToasts].slice(0, 4);
+          shouldPlaySound = state.settings?.soundEnabled !== false;
+        }
+        _persistNotificationsLocal(updated);
+        return { notifications: updated, activeToasts: nextToasts };
+      });
+
+      if (shouldPlaySound) {
+        soundEffects.notify(item.type, true);
+      }
     },
 
     dismissToast: (id) => {

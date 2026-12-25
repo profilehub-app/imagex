@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from typing import Any, Literal
 
-from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .notifications_pollers import (
@@ -15,12 +18,15 @@ from .notifications_pollers import (
 )
 from .notifications_service import NotificationsService, get_notifications_service
 
+_SSE_HEARTBEAT_SECONDS = 20.0
+
 
 class NotificationsConfigUpdateRequest(BaseModel):
     creatorWatchEnabled: bool | None = None
     announcementsEnabled: bool | None = None
     updateAlertsEnabled: bool | None = None
     creatorWatchIntervalMinutes: int | None = None
+    watchCadenceSeconds: int | None = None
     discreetLockScreen: bool | None = None
     ntfyEnabled: bool | None = None
     ntfyServerUrl: str | None = None
@@ -28,6 +34,10 @@ class NotificationsConfigUpdateRequest(BaseModel):
     ntfyToken: str | None = None
     language: str | None = None
     mutedCreators: list[str] | None = None
+    musicReleasesEnabled: bool | None = None
+    musicPodcastsEnabled: bool | None = None
+    musicImportsEnabled: bool | None = None
+    musicQuietUntil: str | None = None
 
 
 class CreatorMuteRequest(BaseModel):
@@ -46,6 +56,18 @@ class PushSubscriptionDeleteRequest(BaseModel):
 
 class TestNotificationRequest(BaseModel):
     channel: Literal["web_push", "ntfy", "all"] = "all"
+
+
+class DispatchClientEventRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+    message: str = Field(default="", max_length=1000)
+    type: Literal["info", "success", "warning", "error"] = "info"
+    category: Literal["local", "creator", "announcement", "update", "music"] = "local"
+    tag: str | None = Field(default=None, max_length=120)
+    linkViewId: str | None = Field(default=None, max_length=120)
+    isNsfw: bool = False
+    persistFeed: bool = False
+    channel: Literal["web_push", "ntfy", "desktop_os", "all"] = "all"
 
 
 def create_notifications_router(
@@ -84,6 +106,64 @@ def create_notifications_router(
     @router.get("/feed")
     async def get_notifications_feed():
         return {"notifications": _svc().get_feed()}
+
+    @router.get("/health")
+    async def get_notifications_health():
+        return _svc().get_health()
+
+    @router.get("/stream")
+    async def stream_notifications(request: Request):
+        svc = _svc()
+
+        def _is_blocked_in_safe_mode(notif: dict[str, Any]) -> bool:
+            try:
+                locked = bool(svc._is_safe_mode_locked())
+            except Exception:
+                locked = True
+            try:
+                music_locked = bool(svc._is_music_safe_mode_locked())
+            except Exception:
+                music_locked = True
+            if locked and notif.get("isNsfw"):
+                return True
+            if music_locked and notif.get("category") == "music":
+                return True
+            return False
+
+        async def _event_generator():
+            queue = svc.subscribe_sse()
+            try:
+                yield 'event: ready\ndata: {"ok": true}\n\n'
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    try:
+                        msg = await asyncio.wait_for(queue.get(), timeout=_SSE_HEARTBEAT_SECONDS)
+                    except asyncio.TimeoutError:
+                        yield ": heartbeat\n\n"
+                        continue
+
+                    event_name = str(msg.get("event") or "message")
+                    data = msg.get("data") if isinstance(msg.get("data"), dict) else {}
+                    if event_name == "notification":
+                        notif = data.get("notification")
+                        if not isinstance(notif, dict) or _is_blocked_in_safe_mode(notif):
+                            continue
+
+                    payload_json = json.dumps(data, ensure_ascii=False)
+                    yield f"event: {event_name}\ndata: {payload_json}\n\n"
+            finally:
+                svc.unsubscribe_sse(queue)
+
+        return StreamingResponse(
+            _event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache, no-transform",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     @router.post("/mark-read")
     async def mark_notifications_read():
@@ -141,17 +221,42 @@ def create_notifications_router(
         result = await svc.dispatch_to_channels(item, channel=req.channel)
         return {"ok": True, **result}
 
+    @router.post("/dispatch-client-event")
+    async def dispatch_client_event(req: DispatchClientEventRequest):
+        title = req.title.strip()
+        if not title:
+            raise HTTPException(status_code=422, detail="title must not be blank")
+        return await _svc().dispatch_client_event(
+            title=title,
+            message=req.message,
+            type=req.type,
+            category=req.category,
+            tag=req.tag,
+            link_view_id=req.linkViewId,
+            is_nsfw=req.isNsfw,
+            persist_feed=req.persistFeed,
+            channel=req.channel,
+        )
+
     @router.post("/check-now")
     async def run_notification_checks_now():
         svc = _svc()
         announcements_added = await poll_announcements(svc, current_version)
         update_notified = await poll_app_updates(svc, current_version)
         creator_alerts = await poll_creator_watch(svc)
+        music_alerts = 0
+        try:
+            from .music_notifications_poller import poll_music_watches
+
+            music_alerts = int(await poll_music_watches(svc, refresh_feeds=True) or 0)
+        except Exception:
+            music_alerts = 0
         return {
             "ok": True,
             "announcementsAdded": announcements_added,
             "updateNotified": update_notified,
             "creatorAlerts": creator_alerts,
+            "musicAlerts": music_alerts,
         }
 
     return router

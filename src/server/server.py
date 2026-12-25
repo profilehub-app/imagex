@@ -1091,6 +1091,19 @@ def _save_album_to_disk(album_id: str, album: Album):
             _active_jobs[album_id]["resolved_count"] = len(album.images)
             _active_jobs[album_id]["completed_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
             _save_jobs_to_disk()
+            _album_title = (getattr(album, "title", None) or "Álbum")[:120]
+            _img_count = len(album.images)
+            _emit_server_job_notification(
+                "Extração concluída",
+                "Extraction completed",
+                f'"{_album_title}" salvo com {_img_count} itens.',
+                f'"{_album_title}" saved with {_img_count} items.',
+                notif_type="success",
+                link_view_id="album-detail",
+                link_album_id=album_id,
+                is_nsfw=_is_job_url_nsfw(getattr(album, "source_page", "") or _active_jobs[album_id].get("url", "")),
+                tag=f"job-done-{album_id}",
+            )
     except Exception as e:
         logger.warning(f"Failed to persist album to disk: {e}")
     finally:
@@ -1100,6 +1113,55 @@ def _save_album_to_disk(album_id: str, album: Album):
             except OSError:
                 pass
     return persisted
+
+
+def _is_job_url_nsfw(url: str = "") -> bool:
+    try:
+        if not url:
+            return False
+        return bool(get_content_safety_service().classify_url(url, allow_safe_asset_rescue=True).is_nsfw)
+    except Exception:
+        return False
+
+
+def _emit_server_job_notification(
+    title_pt: str,
+    title_en: str,
+    msg_pt: str,
+    msg_en: str,
+    *,
+    notif_type: str = "success",
+    link_view_id: Optional[str] = None,
+    link_album_id: Optional[str] = None,
+    is_nsfw: bool = False,
+    tag: Optional[str] = None,
+) -> None:
+    """Non-blocking server-side notification dispatcher for extraction/download jobs."""
+    try:
+        if is_nsfw and get_content_safety_service().is_enabled():
+            return
+        from .notifications_service import get_notifications_service
+
+        svc = get_notifications_service()
+        cfg = svc.get_config()
+        is_en = cfg.get("language") == "en-US"
+        payload: Dict[str, Any] = {
+            "type": notif_type,
+            "category": "local",
+            "title": (title_en if is_en else title_pt)[:200],
+            "message": (msg_en if is_en else msg_pt)[:1000],
+            "isNsfw": bool(is_nsfw),
+        }
+        if link_view_id:
+            payload["linkViewId"] = link_view_id
+        if link_album_id:
+            payload["linkAlbumId"] = link_album_id
+        if tag:
+            payload["tag"] = tag
+        loop = asyncio.get_running_loop()
+        loop.create_task(svc.publish_notification(payload))
+    except Exception:
+        pass
 
 
 _hf_restore_done = False  # Ensures HF restore runs only once at startup
@@ -3663,6 +3725,17 @@ async def _run_pinterest_media_task(
             _active_jobs[session_id]["progress"]["current"] = len(album.images)
             _active_jobs[session_id]["progress"]["total"] = len(album.images)
             _save_jobs_to_disk()
+            _emit_server_job_notification(
+                "Extração do Pinterest concluída",
+                "Pinterest extraction completed",
+                f'"{(album.title or "Pinterest")[:120]}" salvo com {len(album.images)} itens.',
+                f'"{(album.title or "Pinterest")[:120]}" saved with {len(album.images)} items.',
+                notif_type="success",
+                link_view_id="album-detail",
+                link_album_id=session_id,
+                is_nsfw=_is_job_url_nsfw(req.url),
+                tag=f"job-done-{session_id}",
+            )
         await _emit({"type": "completed", "album": AgentDebugger.get_ui_summary(album)})
 
     try:
@@ -3677,6 +3750,16 @@ async def _run_pinterest_media_task(
             _active_jobs[session_id]["error_code"] = "PINTEREST_AUTH_REQUIRED"
             _active_jobs[session_id]["progress"]["status"] = str(auth_err)
             _save_jobs_to_disk()
+            _emit_server_job_notification(
+                "Login necessário no Pinterest",
+                "Pinterest login required",
+                str(auth_err)[:240],
+                str(auth_err)[:240],
+                notif_type="warning",
+                link_view_id="job-history",
+                is_nsfw=_is_job_url_nsfw(req.url),
+                tag=f"job-err-{session_id}",
+            )
         await _emit({"type": "error", "code": "PINTEREST_AUTH_REQUIRED", "error": str(auth_err), "login_endpoint": "/api/pinterest/login"})
     except Exception as exc:
         logger.error(f"[PinterestMediaTask] Failed for {req.url}: {exc}", exc_info=True)
@@ -3684,6 +3767,16 @@ async def _run_pinterest_media_task(
             _active_jobs[session_id]["status"] = "error"
             _active_jobs[session_id]["progress"]["status"] = str(exc)
             _save_jobs_to_disk()
+            _emit_server_job_notification(
+                "Falha na extração",
+                "Extraction failed",
+                str(exc)[:240],
+                str(exc)[:240],
+                notif_type="error",
+                link_view_id="job-history",
+                is_nsfw=_is_job_url_nsfw(req.url),
+                tag=f"job-err-{session_id}",
+            )
         await _emit({"type": "error", "error": str(exc)})
 
 
@@ -7843,6 +7936,16 @@ async def _run_demonstration_task(session_id: str, req: DemonstrateRequest):
             _active_jobs[session_id]["status"] = "error"
             _active_jobs[session_id]["error"] = str(e)
             _active_jobs[session_id]["traceback"] = tb
+            _emit_server_job_notification(
+                "Falha na extração",
+                "Extraction failed",
+                str(e)[:240],
+                str(e)[:240],
+                notif_type="error",
+                link_view_id="job-history",
+                is_nsfw=_is_job_url_nsfw(req.url),
+                tag=f"job-err-{session_id}",
+            )
         if queue:
             await queue.put(err_evt)
             await queue.put({"type": "error", "error": str(e), "traceback": tb})
@@ -8242,6 +8345,16 @@ async def _run_ai_react_agent_task(session_id: str, req: AnalyzeRequest, semapho
                 _active_jobs[session_id]["status"] = "error"
                 _active_jobs[session_id]["error"] = str(e)
                 _active_jobs[session_id]["traceback"] = tb
+                _emit_server_job_notification(
+                    "Falha na extração",
+                    "Extraction failed",
+                    str(e)[:240],
+                    str(e)[:240],
+                    notif_type="error",
+                    link_view_id="job-history",
+                    is_nsfw=_is_job_url_nsfw(req.url),
+                    tag=f"job-err-{session_id}",
+                )
             if queue:
                 await queue.put(err_evt)
                 await queue.put({"type": "error", "error": str(e), "traceback": tb})
@@ -8341,6 +8454,16 @@ async def _run_gemini_surgical_task(session_id: str, req: AnalyzeRequest, semaph
                 _active_jobs[session_id]["status"] = "error"
                 _active_jobs[session_id]["error"] = str(e)
                 _active_jobs[session_id]["traceback"] = tb
+                _emit_server_job_notification(
+                    "Falha na extração",
+                    "Extraction failed",
+                    str(e)[:240],
+                    str(e)[:240],
+                    notif_type="error",
+                    link_view_id="job-history",
+                    is_nsfw=_is_job_url_nsfw(req.url),
+                    tag=f"job-err-{session_id}",
+                )
             if queue:
                 await queue.put(err_evt)
                 await queue.put({"type": "error", "error": str(e), "traceback": tb})
@@ -8437,6 +8560,16 @@ async def _run_gemini_layout_task(session_id: str, req: AnalyzeRequest, semaphor
                 _active_jobs[session_id]["status"] = "error"
                 _active_jobs[session_id]["error"] = str(e)
                 _active_jobs[session_id]["traceback"] = tb
+                _emit_server_job_notification(
+                    "Falha na extração",
+                    "Extraction failed",
+                    str(e)[:240],
+                    str(e)[:240],
+                    notif_type="error",
+                    link_view_id="job-history",
+                    is_nsfw=_is_job_url_nsfw(req.url),
+                    tag=f"job-err-{session_id}",
+                )
             if queue:
                 await queue.put(err_evt)
                 await queue.put({"type": "error", "error": str(e), "traceback": tb})
@@ -9700,6 +9833,16 @@ async def _run_agent_task(session_id: str, req: AnalyzeRequest, semaphore: Optio
             _active_jobs[session_id]["status"] = "error"
             _active_jobs[session_id]["error"] = str(e)
             _active_jobs[session_id]["traceback"] = tb
+            _emit_server_job_notification(
+                "Falha na extração",
+                "Extraction failed",
+                str(e)[:240],
+                str(e)[:240],
+                notif_type="error",
+                link_view_id="job-history",
+                is_nsfw=_is_job_url_nsfw(req.url),
+                tag=f"job-err-{session_id}",
+            )
         if queue:
             await queue.put(err_evt)
             await queue.put({"type": "error", "error": str(e), "traceback": tb})
@@ -11882,6 +12025,17 @@ async def _run_video_download_task(
             _active_jobs[job_id]["progress"]["status"] = f"Video saved to folder {folder_name}! ({total_written / (1024 * 1024):.1f} MB)"
             _active_jobs[job_id]["video_id"] = vid_id
             _save_jobs_to_disk(sync_hf=is_auto_cloud_sync_enabled())
+            _size_mb = total_written / (1024 * 1024)
+            _emit_server_job_notification(
+                "Download de vídeo concluído",
+                "Video download completed",
+                f'"{clean_title[:120]}" salvo em {folder_name} ({_size_mb:.1f} MB).',
+                f'"{clean_title[:120]}" saved to {folder_name} ({_size_mb:.1f} MB).',
+                notif_type="success",
+                link_view_id="videos",
+                is_nsfw=_is_job_url_nsfw(source_url or vurl),
+                tag=f"job-done-{job_id}",
+            )
         logger.info(f"[VideoDownloader] Sucesso: {target_path} ({total_written / (1024 * 1024):.1f} MB em {dur}s)")
 
     except asyncio.CancelledError:
@@ -11922,6 +12076,16 @@ async def _run_video_download_task(
                 _active_jobs[job_id]["error"] = err_str
                 _active_jobs[job_id]["progress"]["status"] = f"Erro: {err_str}"
                 _save_jobs_to_disk(sync_hf=True)
+                _emit_server_job_notification(
+                    "Falha no download do vídeo",
+                    "Video download failed",
+                    f'"{clean_title[:120]}": {err_str[:200]}',
+                    f'"{clean_title[:120]}": {err_str[:200]}',
+                    notif_type="error",
+                    link_view_id="job-history",
+                    is_nsfw=_is_job_url_nsfw(source_url or vurl),
+                    tag=f"job-err-{job_id}",
+                )
     finally:
         _job_controllers.pop(job_id, None)
 
@@ -12072,6 +12236,16 @@ async def _run_video_stream_register_task(
             _active_jobs[job_id]["progress"]["status"] = f"Salvo na galeria (Stream Web • 0 MB local) na pasta '{folder_name}'!"
             _active_jobs[job_id]["video_id"] = vid_id
             _save_jobs_to_disk(sync_hf=True)
+            _emit_server_job_notification(
+                "Vídeo salvo na galeria",
+                "Video saved to gallery",
+                f'"{clean_title[:120]}" salvo na pasta {folder_name}.',
+                f'"{clean_title[:120]}" saved to folder {folder_name}.',
+                notif_type="success",
+                link_view_id="videos",
+                is_nsfw=_is_job_url_nsfw(source_url or vurl),
+                tag=f"job-done-{job_id}",
+            )
         logger.info(f"[StreamRegister] Sucesso: '{clean_title}' registrado como stream_url ({vid_id}) em {dur}s")
 
     except asyncio.CancelledError:
@@ -12086,6 +12260,16 @@ async def _run_video_stream_register_task(
             _active_jobs[job_id]["error"] = str(e)
             _active_jobs[job_id]["progress"]["status"] = f"Erro: {e}"
             _save_jobs_to_disk(sync_hf=True)
+            _emit_server_job_notification(
+                "Erro ao salvar vídeo",
+                "Failed to save video",
+                f'"{clean_title[:120]}": {str(e)[:200]}',
+                f'"{clean_title[:120]}": {str(e)[:200]}',
+                notif_type="error",
+                link_view_id="job-history",
+                is_nsfw=_is_job_url_nsfw(source_url or vurl),
+                tag=f"job-err-{job_id}",
+            )
     finally:
         _job_controllers.pop(job_id, None)
 

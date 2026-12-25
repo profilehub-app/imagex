@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { X, CheckCheck, Trash2, Bell, AlertTriangle, Info, CheckCircle2, AlertCircle, FolderOpen, ExternalLink } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { useMusicPlayerStore } from '../../store/useMusicPlayerStore';
@@ -40,9 +40,11 @@ function getCategoryLabel(category: NotificationCategory | undefined, t: Record<
   if (category === 'creator') return t.categoryCreator || 'Timeline';
   if (category === 'announcement') return t.categoryAnnouncement || (isEn ? 'Notice' : 'Aviso');
   if (category === 'update') return t.categoryUpdate || (isEn ? 'Update' : 'Atualização');
-  if (category === 'music') return isEn ? 'Music' : 'Música';
+  if (category === 'music') return t.categoryMusic || (isEn ? 'Music' : 'Música');
   return null;
 }
+
+type DrawerCategoryFilter = 'all' | 'creator' | 'music' | 'downloads';
 
 export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = ({
   open,
@@ -75,12 +77,40 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
     minimizedMusic && !effectiveMusicLocked && (currentMusicEntry || musicConnectMode === 'remote_controlling'),
   );
 
+  const [activeFilter, setActiveFilter] = useState<DrawerCategoryFilter>('all');
+
+  useEffect(() => {
+    if (effectiveMusicLocked && activeFilter === 'music') {
+      setActiveFilter('all');
+    }
+  }, [effectiveMusicLocked, activeFilter]);
+
   const visibleNotifications = useMemo(() => {
     if (!safeModeEnabled) return notifications;
     return notifications.filter((notif) =>
       isNotificationVisibleInSafeMode(notif, albums, effectiveMusicLocked),
     );
   }, [notifications, albums, safeModeEnabled, effectiveMusicLocked]);
+
+  const filteredNotifications = useMemo(() => {
+    if (activeFilter === 'all') return visibleNotifications;
+    if (activeFilter === 'creator') return visibleNotifications.filter((n) => n.category === 'creator');
+    if (activeFilter === 'music') return visibleNotifications.filter((n) => n.category === 'music');
+    return visibleNotifications.filter((n) => !n.category || n.category === 'local');
+  }, [visibleNotifications, activeFilter]);
+
+  const filterPills = useMemo(() => {
+    const tMap = t as Record<string, string>;
+    const pills: Array<{ id: DrawerCategoryFilter; label: string }> = [
+      { id: 'all', label: tMap.filterAll || (isEn ? 'All' : 'Todas') },
+      { id: 'creator', label: tMap.filterTimeline || 'Timeline' },
+    ];
+    if (!effectiveMusicLocked) {
+      pills.push({ id: 'music', label: tMap.filterMusic || (isEn ? 'Music' : 'Música') });
+    }
+    pills.push({ id: 'downloads', label: tMap.filterDownloads || 'Downloads' });
+    return pills;
+  }, [t, isEn, effectiveMusicLocked]);
   const clientActivities = useBackgroundActivities();
   const hasVisibleClientActivity = clientActivities.some((item) => {
     if (effectiveMusicLocked && item.kind === 'music_collection') return false;
@@ -162,6 +192,33 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
           </div>
         </div>
 
+        <div
+          role="tablist"
+          aria-label={t.centerTitle}
+          className="px-4 py-2 border-b border-border flex items-center gap-1.5 overflow-x-auto shrink-0"
+        >
+          {filterPills.map((pill) => {
+            const selected = activeFilter === pill.id;
+            return (
+              <button
+                key={pill.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                data-testid={`notification-filter-${pill.id}`}
+                onClick={() => setActiveFilter(pill.id)}
+                className={`inline-flex items-center justify-center h-8 px-2.5 rounded-lg border text-[11px] font-semibold leading-tight transition-colors cursor-pointer shrink-0 ${
+                  selected
+                    ? 'bg-brand-600 border-brand-500 text-white'
+                    : 'bg-surface-elevated/60 border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-surface-elevated'
+                } ${noAnim ? '' : `cute-press ${speedClass}`}`.trim()}
+              >
+                {pill.label}
+              </button>
+            );
+          })}
+        </div>
+
         <div className="flex-1 overflow-y-auto p-4 space-y-3">
           {showMusicCard && <NotificationMusicCard isEn={isEn} onCloseDrawer={onClose} />}
           <NotificationActivitySection
@@ -171,14 +228,16 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
             onNavigate={onNavigate}
             onCloseDrawer={onClose}
           />
-          {visibleNotifications.length === 0 ? (
+          {filteredNotifications.length === 0 ? (
             !showMusicCard && !hasAnyActivity && (
               <div className="text-center py-12 text-slate-500 text-xs">
-                {t.noNotifications}
+                {activeFilter === 'all'
+                  ? t.noNotifications
+                  : (t as Record<string, string>).noFilteredNotifications || t.noNotifications}
               </div>
             )
           ) : (
-            visibleNotifications.map(notif => {
+            filteredNotifications.map(notif => {
               const categoryLabel = getCategoryLabel(notif.category, t as Record<string, string>, isEn);
               const safeActionUrl = validatePublicHttpsUrl(notif.actionUrl);
               const isInteractive = Boolean(
