@@ -111,6 +111,62 @@ def test_precedence_and_remote_asset_rescue_and_mixed_non_escalation(tmp_path, m
     assert svc.classify_url("https://cdn.portal.example/img1.jpg", allow_safe_asset_rescue=True).is_nsfw is True
 
 
+def test_learned_domain_regional_subdomains_and_safe_suffixes(tmp_path):
+    state_path = tmp_path / "content_safety.json"
+    svc = ContentSafetyService(state_path)
+
+    # Learning a regional subdomain stores the registrable root domain and matches siblings.
+    svc.record_learned_domain("pt.xhamster.example", verdict="nsfw", reason="html_rta_meta")
+    assert "xhamster.example" in svc._state["learnedDomains"]
+    assert "pt.xhamster.example" not in svc._state["learnedDomains"]
+    assert svc.classify_url("https://en.xhamster.example/videos/1").is_nsfw is True
+    assert svc.classify_url("https://xhamster.example/").is_nsfw is True
+
+    # Legacy on-disk regional entries still match sibling subdomains without mutating state.
+    svc._state["learnedDomains"]["pt.legacyadult.example"] = {
+        "verdict": "nsfw",
+        "reason": "html_rta_meta",
+        "updatedAt": "2026-12-01T00:00:00Z",
+    }
+    assert svc.classify_url("https://en.legacyadult.example/watch/1").is_nsfw is True
+    assert svc.classify_url("https://legacyadult.example/").is_nsfw is True
+    assert "pt.legacyadult.example" in svc._state["learnedDomains"]
+
+    # Shared multi-tenant platforms never collapse to parent suffix.
+    svc.record_learned_domain("alice.blogspot.com", verdict="nsfw", reason="html_rta_meta")
+    svc.record_learned_domain("alice.github.io", verdict="nsfw", reason="html_rta_meta")
+    assert "alice.blogspot.com" in svc._state["learnedDomains"]
+    assert "blogspot.com" not in svc._state["learnedDomains"]
+    assert svc.classify_url("https://alice.blogspot.com/post").is_nsfw is True
+    assert svc.classify_url("https://bob.blogspot.com/post").is_nsfw is False
+    assert svc.classify_url("https://alice.github.io/page").is_nsfw is True
+    assert svc.classify_url("https://bob.github.io/page").is_nsfw is False
+
+    # Multi-label public suffixes stay isolated across different sites, while matching siblings.
+    svc.record_learned_domain("pt.site-a.com.br", verdict="nsfw", reason="html_rta_meta")
+    assert "site-a.com.br" in svc._state["learnedDomains"]
+    assert "com.br" not in svc._state["learnedDomains"]
+    assert svc.classify_url("https://en.site-a.com.br/gallery").is_nsfw is True
+    assert svc.classify_url("https://site-b.com.br/gallery").is_nsfw is False
+
+    # Bare or www-prefixed legacy multi-tenant entries never over-block unrelated tenants.
+    svc._state["learnedDomains"]["blogspot.com"] = {"verdict": "nsfw", "reason": "legacy"}
+    svc._state["learnedDomains"]["www.github.io"] = {"verdict": "nsfw", "reason": "legacy"}
+    svc._rebuild_learned_domain_index_locked()
+    assert svc.classify_url("https://safe-blog.blogspot.com/post").is_nsfw is False
+    assert svc.classify_url("https://safe-org.github.io/site").is_nsfw is False
+    svc.record_learned_domain("nsfw-blog.blogspot.jp", verdict="nsfw", reason="html_rta_meta")
+    assert svc.classify_url("https://nsfw-blog.blogspot.jp/post").is_nsfw is True
+    assert svc.classify_url("https://safe-blog.blogspot.jp/post").is_nsfw is False
+
+    # Deleting via a regional alias removes the canonical learned entry symmetrically without hitting other tenants.
+    assert svc.delete_learned_domain("pt.xhamster.example") is True
+    assert svc.classify_url("https://en.xhamster.example/videos/1").is_nsfw is False
+    assert svc.delete_learned_domain("alice.blogspot.com") is True
+    assert svc.classify_url("https://alice.blogspot.com/post").is_nsfw is False
+    assert svc.classify_url("https://nsfw-blog.blogspot.jp/post").is_nsfw is True
+
+
 def test_folder_playlist_trash_and_creator_inheritance(tmp_path):
     svc = ContentSafetyService(tmp_path / "content_safety.json")
     svc.record_learned_domain("portal.example", verdict="nsfw", reason="html_rta_meta")

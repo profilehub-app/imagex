@@ -221,14 +221,188 @@ def _normalize_entity_key(entity_type: str, entity_id: str) -> str:
     return raw
 
 
+_MULTI_LABEL_PUBLIC_SUFFIXES = frozenset(
+    {
+        "co.uk",
+        "org.uk",
+        "ac.uk",
+        "gov.uk",
+        "me.uk",
+        "net.uk",
+        "com.br",
+        "net.br",
+        "org.br",
+        "gov.br",
+        "edu.br",
+        "com.au",
+        "net.au",
+        "org.au",
+        "gov.au",
+        "edu.au",
+        "co.jp",
+        "ne.jp",
+        "or.jp",
+        "ac.jp",
+        "go.jp",
+        "org.jp",
+        "com.mx",
+        "org.mx",
+        "com.ar",
+        "com.co",
+        "com.tr",
+        "com.cn",
+        "net.cn",
+        "org.cn",
+        "com.tw",
+        "com.hk",
+        "com.sg",
+        "co.kr",
+        "co.in",
+        "org.in",
+        "net.in",
+        "co.nz",
+        "org.nz",
+        "co.za",
+        "co.id",
+        "co.th",
+        "com.pl",
+        "com.ua",
+        "com.es",
+        "com.pt",
+        "com.fr",
+        "com.de",
+        "com.it",
+        "com.ru",
+        "co.il",
+        "com.my",
+        "com.ph",
+        "com.vn",
+        "com.pe",
+        "com.ve",
+        "com.ec",
+        "com.uy",
+        "com.py",
+        "com.bo",
+        "com.cl",
+    }
+)
+
+_SHARED_MULTI_TENANT_SUFFIXES = frozenset(
+    {
+        "blogspot.com",
+        "blogspot.com.br",
+        "blogspot.co.uk",
+        "blogspot.jp",
+        "blogspot.de",
+        "blogspot.fr",
+        "blogspot.es",
+        "blogspot.it",
+        "blogspot.pt",
+        "blogspot.com.au",
+        "blogspot.mx",
+        "blogspot.in",
+        "github.io",
+        "gitlab.io",
+        "pages.dev",
+        "vercel.app",
+        "netlify.app",
+        "herokuapp.com",
+        "appspot.com",
+        "firebaseapp.com",
+        "web.app",
+        "wordpress.com",
+        "wixsite.com",
+        "tumblr.com",
+        "substack.com",
+        "medium.com",
+        "cloudfront.net",
+        "amazonaws.com",
+        "azurewebsites.net",
+        "googleusercontent.com",
+        "r2.dev",
+        "workers.dev",
+        "neocities.org",
+        "carrd.co",
+        "notion.site",
+        "itch.io",
+        "myshopify.com",
+        "squarespace.com",
+        "webflow.io",
+        "fly.dev",
+        "onrender.com",
+        "railway.app",
+        "hf.space",
+        "replit.app",
+        "glitch.me",
+        "pythonanywhere.com",
+        "livejournal.com",
+        "fc2.com",
+        "sakura.ne.jp",
+        "dmm.co.jp",
+        "ocn.ne.jp",
+    }
+)
+
+_REGIONAL_BLOGSPOT_SUFFIX_RE = re.compile(
+    r"(?:^|\.)blogspot\.(?:[a-z]{2,3}|com\.[a-z]{2}|co\.[a-z]{2})$"
+)
+_REGIONAL_BLOGSPOT_BARE_RE = re.compile(
+    r"^blogspot\.(?:[a-z]{2,3}|com\.[a-z]{2}|co\.[a-z]{2})$"
+)
+
+
+def _is_shared_multi_tenant_host(host: str) -> bool:
+    h = _clean_host(host)
+    if not h:
+        return False
+    if any(h == s or h.endswith("." + s) for s in _SHARED_MULTI_TENANT_SUFFIXES):
+        return True
+    return bool(_REGIONAL_BLOGSPOT_SUFFIX_RE.search(h))
+
+
+def _is_bare_shared_multi_tenant_suffix(host: str) -> bool:
+    h = _clean_host(host)
+    if not h:
+        return False
+    if h in _SHARED_MULTI_TENANT_SUFFIXES:
+        return True
+    return bool(_REGIONAL_BLOGSPOT_BARE_RE.match(h))
+
+
+def _canonical_learned_domain(raw: str) -> str:
+    h = _clean_host(raw)
+    if not h:
+        return ""
+    if all(part.isdigit() for part in h.split(".")):
+        return h
+    parts = h.split(".")
+    if len(parts) <= 2:
+        return h
+    if _is_shared_multi_tenant_host(h):
+        return h
+    last2 = ".".join(parts[-2:])
+    if last2 in _MULTI_LABEL_PUBLIC_SUFFIXES:
+        if len(parts) == 3:
+            return h
+        return ".".join(parts[-3:])
+    return last2
+
+
 def _domain_candidates(host: str) -> tuple[str, ...]:
     h = _clean_host(host)
     if not h:
         return ()
+    if _is_shared_multi_tenant_host(h):
+        return (h,)
     parts = h.split(".")
     out = [h]
     if len(parts) >= 3:
-        out.append(".".join(parts[-2:]))
+        last2 = ".".join(parts[-2:])
+        if last2 in _MULTI_LABEL_PUBLIC_SUFFIXES:
+            if len(parts) >= 4:
+                out.append(".".join(parts[-3:]))
+        else:
+            out.append(last2)
     return tuple(dict.fromkeys(out))
 
 
@@ -288,6 +462,8 @@ class ContentSafetyService:
         self._failed_pin_attempts = 0
         self._throttle_until = 0.0
         self._safe_asset_urls: set[str] = set()
+        self._learned_domain_canon_map: dict[str, dict[str, Any]] = {}
+        self._learned_domains_cached_len: int = -1
         self._trash_album_cache: dict[str, tuple[int, dict[str, Any]]] = {}
         self._event_subscribers: set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = set()
         self._change_hooks: list[Callable[[dict[str, Any]], None]] = []
@@ -358,6 +534,22 @@ class ContentSafetyService:
             if base["startLockedOnBoot"]:
                 base["enabled"] = True
             self._state = base
+            self._rebuild_learned_domain_index_locked()
+
+    def _rebuild_learned_domain_index_locked(self) -> None:
+        ld = self._state.get("learnedDomains") or {}
+        index: dict[str, dict[str, Any]] = {}
+        for ld_key, entry in ld.items():
+            if not isinstance(entry, dict) or entry.get("verdict") != "nsfw":
+                continue
+            if _is_bare_shared_multi_tenant_suffix(ld_key):
+                continue
+            ld_canon = _canonical_learned_domain(ld_key)
+            if not ld_canon or _is_bare_shared_multi_tenant_suffix(ld_canon):
+                continue
+            index.setdefault(ld_canon, entry)
+        self._learned_domain_canon_map = index
+        self._learned_domains_cached_len = len(ld)
 
     def _save(self) -> None:
         with self._lock:
@@ -661,22 +853,32 @@ class ContentSafetyService:
         key = _clean_host(domain)
         if not key:
             return False
+        canon = _canonical_learned_domain(key)
+        match_canon = canon if (canon and not _is_bare_shared_multi_tenant_suffix(canon)) else ""
         with self._lock:
             if self._state.get("enabled"):
                 raise SafeModeLockedError()
             existed = False
             learned_domains = self._state.get("learnedDomains") or {}
-            for dkey in [d for d in list(learned_domains.keys()) if d == key or d.endswith("." + key)]:
+            for dkey in [
+                d for d in list(learned_domains.keys())
+                if d == key or d.endswith("." + key) or (match_canon and _canonical_learned_domain(d) == match_canon)
+            ]:
                 learned_domains.pop(dkey, None)
                 existed = True
             learned_urls = self._state.get("learnedUrls") or {}
             for ukey in [
                 u for u in list(learned_urls.keys())
-                if (_clean_host(u) == key or _clean_host(u).endswith("." + key))
+                if (
+                    (uh := _clean_host(u)) == key
+                    or uh.endswith("." + key)
+                    or (match_canon and _canonical_learned_domain(uh) == match_canon)
+                )
             ]:
                 learned_urls.pop(ukey, None)
                 existed = True
             if existed:
+                self._rebuild_learned_domain_index_locked()
                 evt = self._bump_revision_and_save(event_type="learned_domain_deleted", emit=False)
             else:
                 evt = None
@@ -729,18 +931,25 @@ class ContentSafetyService:
         return False
 
     def record_learned_domain(self, domain: str, *, verdict: str = "nsfw", reason: str = "html_signal") -> None:
-        host = _clean_host(domain)
-        if not host or self._is_mixed_host_or_source(host):
+        raw_host = _clean_host(domain)
+        canon = _canonical_learned_domain(raw_host)
+        if (
+            not canon
+            or _is_bare_shared_multi_tenant_suffix(canon)
+            or self._is_mixed_host_or_source(raw_host)
+            or self._is_mixed_host_or_source(canon)
+        ):
             return
         with self._lock:
-            existing = self._state.setdefault("learnedDomains", {}).get(host)
+            existing = self._state.setdefault("learnedDomains", {}).get(canon)
             if isinstance(existing, dict) and existing.get("verdict") == verdict:
                 return
-            self._state["learnedDomains"][host] = {
+            self._state["learnedDomains"][canon] = {
                 "verdict": verdict,
                 "reason": reason,
                 "updatedAt": _now_iso(),
             }
+            self._rebuild_learned_domain_index_locked()
             self._save()
 
     def record_learned_url(self, url: str, *, verdict: str = "nsfw", reason: str = "html_signal") -> None:
@@ -867,20 +1076,34 @@ class ContentSafetyService:
                 if connector_registry.has_connector_for_host(cand):
                     return SafetyVerdict(True, "connector_rating", "strict_unrated_connector", "auto")
 
-        # Learned domains cache
+        # Learned domains cache (snapshot + canonical index under lock for thread safety & O(1) lookups)
+        norm_url = _normalize_url(url)
         with self._lock:
             learned_domains = self._state.get("learnedDomains") or {}
-            learned_urls = self._state.get("learnedUrls") or {}
-        for cand in all_hosts:
-            entry = learned_domains.get(cand)
-            if isinstance(entry, dict) and entry.get("verdict") == "nsfw":
-                return SafetyVerdict(True, "learned_domain", str(entry.get("reason") or "learned_domain"), "auto")
+            if len(learned_domains) != self._learned_domains_cached_len:
+                self._rebuild_learned_domain_index_locked()
+            for cand in all_hosts:
+                if _is_bare_shared_multi_tenant_suffix(cand):
+                    continue
+                entry = learned_domains.get(cand)
+                if isinstance(entry, dict) and entry.get("verdict") == "nsfw":
+                    return SafetyVerdict(True, "learned_domain", str(entry.get("reason") or "learned_domain"), "auto")
+            canon_map = dict(self._learned_domain_canon_map)
+            url_entry = (self._state.get("learnedUrls") or {}).get(norm_url) if norm_url else None
 
-        norm_url = _normalize_url(url)
-        if norm_url:
-            entry = learned_urls.get(norm_url)
-            if isinstance(entry, dict) and entry.get("verdict") == "nsfw":
-                return SafetyVerdict(True, "html_signal", str(entry.get("reason") or "learned_url"), "auto")
+        if canon_map:
+            for cand in all_hosts:
+                if not cand or _is_bare_shared_multi_tenant_suffix(cand) or self._is_mixed_host_or_source(cand):
+                    continue
+                ld_canon = _canonical_learned_domain(cand)
+                if not ld_canon or _is_bare_shared_multi_tenant_suffix(ld_canon):
+                    continue
+                entry = canon_map.get(ld_canon)
+                if isinstance(entry, dict) and entry.get("verdict") == "nsfw":
+                    return SafetyVerdict(True, "learned_domain", str(entry.get("reason") or "learned_domain"), "auto")
+
+        if isinstance(url_entry, dict) and url_entry.get("verdict") == "nsfw":
+            return SafetyVerdict(True, "html_signal", str(url_entry.get("reason") or "learned_url"), "auto")
 
         return None
 
@@ -1181,10 +1404,19 @@ class ContentSafetyService:
                 ).strip()
                 if not src_url.startswith(("http://", "https://")):
                     continue
-                host = _clean_host(src_url)
-                if not host or host in learned_set or self._is_mixed_host_or_source(host):
+                raw_host = _clean_host(src_url)
+                canon = _canonical_learned_domain(raw_host)
+                if (
+                    not canon
+                    or canon in learned_set
+                    or _is_bare_shared_multi_tenant_suffix(canon)
+                    or self._is_mixed_host_or_source(raw_host)
+                    or self._is_mixed_host_or_source(canon)
+                ):
                     continue
-                if any(self._get_override("domains", cand) == "sfw" for cand in _domain_candidates(host)):
+                override_cands = set(_domain_candidates(raw_host))
+                override_cands.add(canon)
+                if any(self._get_override("domains", cand) == "sfw" for cand in override_cands):
                     continue
                 raw_title = str(item.get("title") or "").strip()
                 orig_title = str(item.get("original_title") or "").strip()
@@ -1193,9 +1425,9 @@ class ContentSafetyService:
                 meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
                 flagged, flag_reason = inspect_platform_item_flags(meta) if meta else (False, "safe")
                 if flagged:
-                    pending_entries.append((host, f"library_{flag_reason}"))
-                    learned_set.add(host)
-                    learned_hosts.append(host)
+                    pending_entries.append((canon, f"library_{flag_reason}"))
+                    learned_set.add(canon)
+                    learned_hosts.append(canon)
                     continue
                 hit, h_reason = score_metadata_heuristics(
                     url=src_url,
@@ -1203,9 +1435,9 @@ class ContentSafetyService:
                     tags=[str(t) for t in tags],
                 )
                 if hit and h_reason == "heuristic_explicit":
-                    pending_entries.append((host, "library_explicit_item"))
-                    learned_set.add(host)
-                    learned_hosts.append(host)
+                    pending_entries.append((canon, "library_explicit_item"))
+                    learned_set.add(canon)
+                    learned_hosts.append(canon)
         if pending_entries:
             dirty = False
             now_iso = _now_iso()
@@ -1222,6 +1454,7 @@ class ContentSafetyService:
                     }
                     dirty = True
                 if dirty:
+                    self._rebuild_learned_domain_index_locked()
                     self._save()
         return learned_hosts
 

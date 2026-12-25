@@ -436,11 +436,11 @@ test('Task 7: SafeModeToggleButton and SafeModePinModal render cleanly via React
     onClick: () => {},
   }));
   assert.match(htmlLockedPt, /Modo Seguro ON/);
-  assert.match(htmlLockedPt, /Protegido/);
+  assert.match(htmlLockedPt, /Modo Seguro ativo/);
+  assert.match(htmlLockedPt, /lucide-lock/);
   assert.match(htmlLockedPt, /cute-tilt-hop/);
   assert.match(htmlLockedPt, /bookmark-boing/);
   assert.match(htmlLockedPt, /cute-halo-pulse/);
-  assert.match(htmlLockedPt, /cute-badge-pop/);
 
   const htmlMobilePt = fx.renderToStaticMarkup(fx.React.createElement(fx.SafeModeToggleView, {
     variant: 'mobile',
@@ -452,6 +452,7 @@ test('Task 7: SafeModeToggleButton and SafeModePinModal render cleanly via React
   }));
   assert.match(htmlMobilePt, /data-safe-mode-enabled="true"/);
   assert.match(htmlMobilePt, /cute-icon-btn/);
+  assert.match(htmlMobilePt, /cute-badge-pop/);
 
   const htmlUnlockedEnNoAnim = fx.renderToStaticMarkup(fx.React.createElement(fx.SafeModeToggleView, {
     variant: 'sidebar',
@@ -671,10 +672,17 @@ test('Task 9: ContentSafetyMenuItem & ContentSafetyBadge follow lock-gating, mot
   assert.match(sourcesSheetSrc, /entityType=["']sources["']/);
   assert.match(sourcesSheetSrc, /entityType=["']creators["']/);
 
-  // GalleryView wires both folders ('albumFolders') and albums ('albums')
+  // GalleryView wires albums and delegates albumFolders UI to GalleryFolderMegaMenu
   const gallerySrc = fs.readFileSync(path.join(front, 'src/components/views/GalleryView.tsx'), 'utf8');
-  assert.match(gallerySrc, /entityType=["']albumFolders["']/);
+  assert.match(gallerySrc, /GalleryFolderMegaMenu/);
   assert.match(gallerySrc, /entityType=["']albums["']/);
+  const galleryFolderMenuSrc = fs.readFileSync(
+    path.join(front, 'src/components/views/GalleryFolderMegaMenu.tsx'),
+    'utf8',
+  );
+  assert.match(galleryFolderMenuSrc, /ContentSafetyBadge/);
+  assert.match(galleryFolderMenuSrc, /ContentSafetyMenuItem/);
+  assert.match(galleryFolderMenuSrc, /entityType=["']albumFolders["']/);
 
   // VideosView wires both folders ('videoFolders') and videos ('videos') + clears inline playing videos on lock
   const videosSrc = fs.readFileSync(path.join(front, 'src/components/views/VideosView.tsx'), 'utf8');
@@ -827,4 +835,66 @@ test('Safe Mode visual fixes: full-width accordion avoids hover clip and uses Cl
   assert.match(sectionSrc, /safe-surface-card/);
   assert.match(modalSrc, /safe-surface-modal/);
   assert.match(toggleSrc, /safe-toggle-locked/);
+});
+
+test('Offline NSFW stays accessible when Safe Mode is ON and manual All/SFW/NSFW filter works across views', () => {
+  const fx = loadTask6Bundle();
+
+  // Bilingual i18n parity for new safety filter keys
+  for (const section of ['gallery', 'videos', 'localLibrary']) {
+    for (const key of ['safetyFilterLabel', 'safetyFilterAll', 'safetyFilterSfw', 'safetyFilterNsfw']) {
+      const pt = fx.translations['pt-BR']?.[section]?.[key];
+      const en = fx.translations['en-US']?.[section]?.[key];
+      assert.equal(typeof pt, 'string', `Missing pt-BR.${section}.${key}`);
+      assert.equal(typeof en, 'string', `Missing en-US.${section}.${key}`);
+      assert.ok(pt.trim().length > 0, `Empty pt-BR.${section}.${key}`);
+      assert.ok(en.trim().length > 0, `Empty en-US.${section}.${key}`);
+    }
+  }
+
+  // Offline views must only block NSFW on explicit 401/403 denial (connection === 'denied'), not on s.enabled
+  for (const rel of [
+    'src/components/views/GalleryView.tsx',
+    'src/components/views/VideosView.tsx',
+    'src/components/views/AlbumDetailView.tsx',
+    'src/components/views/OfflinePhotoView.tsx',
+  ]) {
+    const src = fs.readFileSync(path.join(front, rel), 'utf8');
+    assert.doesNotMatch(
+      src,
+      /connection\s*===\s*'denied'\s*\|\|\s*s\.enabled/,
+      `${rel} must not hide saved offline NSFW items simply because Safe Mode is enabled`,
+    );
+    assert.match(src, /connection\s*===\s*'denied'/, `${rel} must still block on explicit denial`);
+  }
+
+  // Frosted Glass OfflineSafetySelector exists, uses ModalPortal, and contains zero green/red colors
+  const selectorSrc = fs.readFileSync(
+    path.join(front, 'src/components/common/OfflineSafetySelector.tsx'),
+    'utf8',
+  );
+  assert.match(selectorSrc, /ModalPortal/);
+  assert.match(selectorSrc, /role="listbox"/);
+  assert.match(selectorSrc, /backdrop-blur/);
+  assert.doesNotMatch(selectorSrc, /\b(?:emerald|green|rose|red)-/);
+
+  // Views wire OfflineSafetySelector, default to sfw when Safe Mode is ON (all when OFF),
+  // and gate to offline-only when Safe Mode is ON (normal gallery allowed when Safe Mode is OFF).
+  const gallerySrc = fs.readFileSync(path.join(front, 'src/components/views/GalleryView.tsx'), 'utf8');
+  assert.match(gallerySrc, /OfflineSafetySelector/);
+  assert.match(gallerySrc, /showSafetySelector = !safeModeEnabled \|\| isShowingOfflineList/);
+  assert.match(gallerySrc, /safeModeEnabled \? 'sfw' : 'all'/);
+  assert.match(gallerySrc, /testId="gallery-safety-filter"/);
+  assert.match(gallerySrc, /testId="gallery-safety-filter-mobile"/);
+
+  const videosSrc = fs.readFileSync(path.join(front, 'src/components/views/VideosView.tsx'), 'utf8');
+  assert.match(videosSrc, /OfflineSafetySelector/);
+  assert.match(videosSrc, /showSafetySelector = !safeModeEnabled \|\| isShowingOfflineVideos/);
+  assert.match(videosSrc, /safeModeEnabled \? 'sfw' : 'all'/);
+  assert.match(videosSrc, /testId="videos-safety-filter"/);
+
+  const offlinePhotoSrc = fs.readFileSync(path.join(front, 'src/components/views/OfflinePhotoView.tsx'), 'utf8');
+  assert.match(offlinePhotoSrc, /OfflineSafetySelector/);
+  assert.match(offlinePhotoSrc, /safeModeEnabled \? 'sfw' : 'all'/);
+  assert.match(offlinePhotoSrc, /testId="offline-photo-safety-filter"/);
 });

@@ -130,3 +130,88 @@ def test_audit_and_visual_endpoints_respect_locked_state(tmp_path, monkeypatch):
     assert client.post("/api/content-safety/visual/scan").status_code == 403
     assert client.delete("/api/content-safety/visual/model").status_code == 403
     assert client.post("/api/content-safety/scan-library-domains").status_code == 403
+
+
+def test_visual_classifier_singleton_is_keyed_by_resolved_data_dir(tmp_path):
+    content_safety_visual.reset_visual_classifier_singleton()
+    dir_a = tmp_path / "data_a"
+    dir_b = tmp_path / "data_b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+
+    inst_a1 = content_safety_visual.get_visual_classifier(dir_a)
+    inst_a2 = content_safety_visual.get_visual_classifier(dir_a / ".")
+    inst_b = content_safety_visual.get_visual_classifier(dir_b)
+
+    assert inst_a1 is inst_a2
+    assert inst_a1 is not inst_b
+
+    content_safety_visual.reset_visual_classifier_singleton()
+    inst_a3 = content_safety_visual.get_visual_classifier(dir_a)
+    assert inst_a3 is not inst_a1
+
+
+def test_delete_visual_model_checks_pin_before_deleting_files(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("IMAGEX_CONTENT_SAFETY_FILE", str(data_dir / "content_safety.json"))
+    monkeypatch.setattr(content_safety_service, "_SINGLETON", None)
+    content_safety_visual.reset_visual_classifier_singleton()
+
+    svc = content_safety_service.get_content_safety_service()
+    svc.update_config(
+        policies={"visualClassifierEnabled": True},
+        new_pin="1234",
+    )
+
+    visual = content_safety_visual.get_visual_classifier(data_dir)
+    visual.model_dir.mkdir(parents=True, exist_ok=True)
+    visual.model_path.write_bytes(b"fake-onnx")
+    visual.cache_path.write_text('{"k": {"score": 0.9}}', encoding="utf-8")
+
+    client = TestClient(server.app)
+
+    # Missing PIN -> 403 and files + policy stay intact
+    r_missing = client.delete("/api/content-safety/visual/model")
+    assert r_missing.status_code == 403
+    assert r_missing.json()["detail"]["code"] == "SAFE_MODE_PIN_INVALID"
+    assert visual.model_path.is_file()
+    assert visual.cache_path.is_file()
+    assert svc.get_policies().visual_classifier_enabled is True
+
+    # Wrong PIN -> 403 and files + policy stay intact
+    r_wrong = client.request(
+        "DELETE",
+        "/api/content-safety/visual/model",
+        json={"pin": "9999"},
+    )
+    assert r_wrong.status_code == 403
+    assert r_wrong.json()["detail"]["code"] == "SAFE_MODE_PIN_INVALID"
+    assert visual.model_path.is_file()
+    assert visual.cache_path.is_file()
+    assert svc.get_policies().visual_classifier_enabled is True
+
+    # Valid PIN -> 200, policy disabled, files deleted
+    r_ok = client.delete(
+        "/api/content-safety/visual/model",
+        headers={"X-Safe-Mode-Pin": "1234"},
+    )
+    assert r_ok.status_code == 200
+    assert not visual.model_path.exists()
+    assert not visual.cache_path.exists()
+    assert svc.get_policies().visual_classifier_enabled is False
+
+    # JSON body PIN also works when re-enabled
+    svc.update_config(policies={"visualClassifierEnabled": True}, pin="1234")
+    visual.model_dir.mkdir(parents=True, exist_ok=True)
+    visual.model_path.write_bytes(b"fake-onnx-2")
+    visual.cache_path.write_text("{}", encoding="utf-8")
+    r_body_ok = client.request(
+        "DELETE",
+        "/api/content-safety/visual/model",
+        json={"pin": "1234"},
+    )
+    assert r_body_ok.status_code == 200
+    assert not visual.model_path.exists()
+    assert not visual.cache_path.exists()
+    assert svc.get_policies().visual_classifier_enabled is False

@@ -319,20 +319,21 @@ class VisualContentSafetyClassifier:
 
 
 _VISUAL_LOCK = threading.Lock()
-_VISUAL_SINGLETON: VisualContentSafetyClassifier | None = None
+_VISUAL_INSTANCES: dict[Path, VisualContentSafetyClassifier] = {}
 
 
 def get_visual_classifier(data_dir: Path | None = None) -> VisualContentSafetyClassifier:
-    global _VISUAL_SINGLETON
-    if data_dir is not None:
-        return VisualContentSafetyClassifier(data_dir=data_dir)
+    base_dir = (
+        Path(data_dir) if data_dir is not None else (runtime_paths.get_app_base_dir() / "data")
+    ).resolve()
     with _VISUAL_LOCK:
-        if _VISUAL_SINGLETON is None:
-            _VISUAL_SINGLETON = VisualContentSafetyClassifier()
-        return _VISUAL_SINGLETON
+        inst = _VISUAL_INSTANCES.get(base_dir)
+        if inst is None:
+            inst = VisualContentSafetyClassifier(data_dir=base_dir)
+            _VISUAL_INSTANCES[base_dir] = inst
+        return inst
 
 
 def reset_visual_classifier_singleton() -> None:
-    global _VISUAL_SINGLETON
     with _VISUAL_LOCK:
-        _VISUAL_SINGLETON = None
+        _VISUAL_INSTANCES.clear()

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Body, Header, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 import httpx
 from pydantic import BaseModel
@@ -72,6 +72,10 @@ class OverrideRequest(BaseModel):
     entityType: str
     entityId: str
     state: str
+
+
+class DeleteVisualModelRequest(BaseModel):
+    pin: str | None = None
 
 
 @router.get("/status")
@@ -331,13 +335,38 @@ async def start_visual_safety_scan():
 
 
 @router.delete("/visual/model")
-async def delete_visual_safety_model():
+async def delete_visual_safety_model(
+    req: DeleteVisualModelRequest | None = Body(default=None),
+    x_safe_mode_pin: str | None = Header(default=None, alias="X-Safe-Mode-Pin"),
+):
     svc = get_content_safety_service()
     if svc.is_enabled():
         raise_safe_mode_locked()
+    pin = (req.pin if req is not None else None) or x_safe_mode_pin
+    try:
+        await asyncio.to_thread(
+            svc.update_config,
+            policies={"visualClassifierEnabled": False},
+            pin=pin,
+        )
+    except PinThrottledError as exc:
+        raise HTTPException(
+            status_code=429,
+            detail={
+                "code": "SAFE_MODE_PIN_THROTTLED",
+                "message": str(exc),
+                "retryAfterSeconds": exc.retry_after,
+            },
+            headers={"Cache-Control": "no-store", "Retry-After": str(exc.retry_after)},
+        ) from exc
+    except (PinRequiredError, InvalidPinError) as exc:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "SAFE_MODE_PIN_INVALID", "message": str(exc)},
+            headers={"Cache-Control": "no-store"},
+        ) from exc
     visual = get_visual_classifier(svc.state_path.parent)
-    status = visual.delete_model()
-    svc.update_config(policies={"visualClassifierEnabled": False})
+    status = await asyncio.to_thread(visual.delete_model)
     return _no_store(status)
 
 
