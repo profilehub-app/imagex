@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="IMAGEX v6.1.0 — Redesigned Timeline with private For You ranking, Tactile 3D Híbrida Viva motion, Complete Music Hub, Smart Shorts, and native Windows + Mobile Wi-Fi.">
-  <title>IMAGEX v6.1.0 — Timeline, Music Hub &amp; Private Media Suite</title>
+  <meta name="description" content="IMAGEX v6.5.0 — Windows Desktop, standalone Android APK with QR pairing & OTA, full offline iPhone PWA, Music Hub Global Discovery, 120Hz gestures, and local-first privacy.">
+  <title>IMAGEX v6.5.0 — Windows, Android, iPhone Offline &amp; Private Media Suite</title>
   <link rel="icon" href="./assets/app-icon.png" type="image/png">
-  <link rel="stylesheet" href="./styles.css?v=release-guides-1">
+  <link rel="stylesheet" href="./styles.css?v=v650-1">
 </head>
 <body>
   <header class="site-header">
@@ -15,13 +15,15 @@
       <a class="brand" href="#top">
         <img class="brand-icon" src="./assets/app-icon.png" alt="IMAGEX" width="36" height="36" fetchpriority="high">
         <span>IMAGEX</span>
-        <span id="release-version-pill" class="version-pill">v6.1.0</span>
+        <span id="release-version-pill" class="version-pill">v6.5.0</span>
       </a>
 
       <nav class="header-nav" aria-label="Primary navigation">
         <ul class="nav-links">
           <li><a href="#features" data-i18n="navFeatures">Features</a></li>
+          <li><a href="#tutorials" data-i18n="navTutorials">Tutorials</a></li>
           <li><a href="#install" data-i18n="navQuickStart">Install &amp; Trust</a></li>
+          <li><a href="#privacy" data-i18n="navPrivacy">Privacy</a></li>
           <li><a href="#community" data-i18n="navCommunity">Community</a></li>
         </ul>
 
@@ -30,7 +32,7 @@
             <button type="button" class="lang-btn" data-lang-btn="en" aria-pressed="true">EN</button>
             <button type="button" class="lang-btn" data-lang-btn="pt-BR" aria-pressed="false">PT</button>
           </div>
-          <a id="header-download-btn" class="btn btn-primary btn-compact" href="https://github.com/profilehub-app/imagex/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="navDownload">Download v6.1.0</a>
+          <a id="header-download-btn" class="btn btn-primary btn-compact" href="https://github.com/profilehub-app/imagex/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="navDownload">Download v6.5.0</a>
         </div>
       </nav>
     </div>
@@ -40,74 +42,75 @@
     <section class="hero">
       <div class="container hero-grid">
         <div>
-          <span class="eyebrow" data-i18n="heroEyebrow">100% Free • Runs Locally on Windows &amp; Mobile Wi-Fi</span>
-          <h1 data-i18n="heroTitle">Your creators, music, and galleries in one alive, private desktop app.</h1>
+          <span class="eyebrow" data-i18n="heroEyebrow">100% Free • Windows Desktop, Android APK &amp; iPhone Offline PWA</span>
+          <h1 data-i18n="heroTitle">Your personal library, music, and Timeline — online and offline on every device.</h1>
           <p class="hero-subtitle" data-i18n="heroSubtitle">
-            Ditch scattered browser tabs and algorithmic tracking. Enjoy a freshly overhauled Timeline with local For You ranking, 0 MB web streams, Dual-Deck Hi-Fi Music Hub, Smart Shorts, and silky Wi-Fi access on iPhone and Android.
+            Run locally on Windows with an in-game overlay (Alt + N), pair the standalone Android APK by QR code with OTA updates, or install on iPhone with full offline interface parity and 120Hz gestures.
           </p>
 
           <div class="hero-cta-row">
-            <a id="hero-download-btn" class="btn btn-primary" href="https://github.com/profilehub-app/imagex/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="ctaDownload">Download IMAGEX v6.1.0</a>
+            <a id="hero-download-btn" class="btn btn-primary" href="https://github.com/profilehub-app/imagex/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="ctaDownload">Download for Windows v6.5.0</a>
+            <a id="hero-android-btn" class="btn btn-android" href="https://github.com/profilehub-app/imagex/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="ctaDownloadAndroid">Android APK v6.5.0</a>
             <a id="hero-community-btn" class="btn btn-secondary" href="https://github.com/profilehub-app/imagex/releases/latest" target="_blank" rel="noopener noreferrer" hidden data-i18n="ctaCommunity">Join Community</a>
             <a id="hero-donate-btn" class="btn btn-donate" href="https://github.com/profilehub-app/imagex/releases/latest" target="_blank" rel="noopener noreferrer" hidden data-i18n="ctaDonate">Support Project</a>
             <a id="hero-source-btn" class="btn btn-secondary" href="https://github.com/profilehub-app/imagex" target="_blank" rel="noopener noreferrer" data-i18n="ctaSource">View Source on GitHub</a>
           </div>
-          <p id="download-meta-text" class="download-meta" data-i18n="ctaDownloadMetaFallback">v6.1.0 • IMAGEX-Setup-6.1.0.exe</p>
+          <p id="download-meta-text" class="download-meta" data-i18n="ctaDownloadMetaFallback">v6.5.0 • IMAGEX-Setup-6.5.0.exe • IMAGEX-Android-6.5.0.apk</p>
           <div class="hero-guide-links">
-            <a class="inline-link" href="#whats-new" data-i18n="navRelease">What’s new</a>
-            <a class="inline-link" href="#quick-guides" data-i18n="navGuides">Quick guides</a>
+            <a class="inline-link" href="#whats-new" data-i18n="navRelease">What’s new in v6.5.0</a>
+            <a class="inline-link" href="#tutorials" data-i18n="navGuides">Step-by-step tutorials</a>
           </div>
         </div>
 
         <aside class="preview-shell" aria-label="Interactive product preview">
           <div class="tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Product workflows">
             <button type="button" role="tab" id="tab-timeline" aria-selected="true" tabindex="0" focusgroupstart data-i18n="tabTimeline">Unified Timeline</button>
-            <button type="button" role="tab" id="tab-shorts" aria-selected="false" tabindex="-1" data-i18n="tabShorts">Smart Shorts</button>
-            <button type="button" role="tab" id="tab-stream" aria-selected="false" tabindex="-1" data-i18n="tabStream">Web Stream (0 MB)</button>
-            <button type="button" role="tab" id="tab-mobile" aria-selected="false" tabindex="-1" data-i18n="tabMobile">Mobile Wi-Fi</button>
+            <button type="button" role="tab" id="tab-music" aria-selected="false" tabindex="-1" data-i18n="tabMusic">Music Hub</button>
+            <button type="button" role="tab" id="tab-offline" aria-selected="false" tabindex="-1" data-i18n="tabOffline">Offline Library</button>
+            <button type="button" role="tab" id="tab-mobile" aria-selected="false" tabindex="-1" data-i18n="tabMobile">Android &amp; iPhone</button>
           </div>
 
           <div role="tabpanel" aria-labelledby="tab-timeline">
             <div class="tab-panel-card">
-              <span class="panel-badge" data-i18n="panelTimelineBadge">Profile Hub • Clean Start</span>
-              <h2 data-i18n="panelTimelineTitle">Your creators and local batches in one feed</h2>
-              <p data-i18n="panelTimelineDesc">Add creator links or local collections when you want. Filter by feed, inspect profiles without leaving the workspace, and pick exactly what to save.</p>
+              <span class="panel-badge" data-i18n="panelTimelineBadge">v6.5.0 • Local For You + Unified Feed</span>
+              <h2 data-i18n="panelTimelineTitle">Your sources and local collections in one alive feed</h2>
+              <p data-i18n="panelTimelineDesc">Organize sources without browser clutter, train For You privately on your own PC, and switch seamlessly between desktop and mobile.</p>
               <p><a class="inline-link" href="#timeline-preview" data-i18n="timelinePreviewJump">See the Timeline screenshot</a></p>
             </div>
           </div>
 
-          <div role="tabpanel" aria-labelledby="tab-shorts" hidden="until-found">
+          <div role="tabpanel" aria-labelledby="tab-music" hidden="until-found">
             <div class="tab-panel-card">
-              <span class="panel-badge" data-i18n="panelShortsBadge">Gold / Silver / Bronze Climax Detection</span>
-              <h2 data-i18n="panelShortsTitle">Skip the slow buildup automatically</h2>
-              <p data-i18n="panelShortsDesc">Vertical 9:16 player with automatic highlight markers (15s, 30s, or 60s), persistent sound across swipes, and smart bandwidth preloading.</p>
+              <span class="panel-badge" data-i18n="panelMusicBadge">Global Discovery • Hybrid Audio/Video</span>
+              <h2 data-i18n="panelMusicTitle">Explore regions, Today’s Hits, and listen offline</h2>
+              <p data-i18n="panelMusicDesc">Switch between audio and video in the same player, sync your personal playlists for offline playback, and enjoy platform-tuned volume controls.</p>
               <div class="mock-frame" aria-hidden="true">
-                <div class="mock-row"><span>Climax #1 • Peak Segment</span><span class="mock-tag mock-tag--gold">GOLD 30s</span></div>
-                <div class="mock-row"><span>Persistent Audio • Autoplay</span><span class="mock-tag">9:16 Shorts</span></div>
+                <div class="mock-row"><span>Global Regions • Today’s Hits</span><span class="mock-tag mock-tag--gold">HYBRID</span></div>
+                <div class="mock-row"><span>Offline Playlists • Live Buffer</span><span class="mock-tag mock-tag--emerald">120Hz</span></div>
               </div>
             </div>
           </div>
 
-          <div role="tabpanel" aria-labelledby="tab-stream" hidden="until-found">
+          <div role="tabpanel" aria-labelledby="tab-offline" hidden="until-found">
             <div class="tab-panel-card">
-              <span class="panel-badge" data-i18n="panelStreamBadge">Zero Disk Bloat</span>
-              <h2 data-i18n="panelStreamTitle">Collect &amp; watch without filling your SSD</h2>
-              <p data-i18n="panelStreamDesc">Save direct video streams using 0 MB on disk, renew expired links automatically, or archive original-resolution albums locally whenever you want.</p>
+              <span class="panel-badge" data-i18n="panelOfflineBadge">Pause/Resume • Unified Safe Mode</span>
+              <h2 data-i18n="panelOfflineTitle">Access your synced library anywhere without internet</h2>
+              <p data-i18n="panelOfflineDesc">Filter locally available photos, albums, and videos directly inside Gallery and Videos, with background pause/resume in Activity Center.</p>
               <div class="mock-frame" aria-hidden="true">
-                <div class="mock-row"><span>Origin Filter • Web Stream</span><span class="mock-tag mock-tag--emerald">0 MB Disk</span></div>
-                <div class="mock-row"><span>Link Healing • Renew Streams</span><span class="mock-tag">Auto Sync</span></div>
+                <div class="mock-row"><span>Gallery &amp; Videos • Offline Filter</span><span class="mock-tag mock-tag--emerald">LOCAL SYNC</span></div>
+                <div class="mock-row"><span>Activity Center • Alt + N Overlay</span><span class="mock-tag">SAFE MODE</span></div>
               </div>
             </div>
           </div>
 
           <div role="tabpanel" aria-labelledby="tab-mobile" hidden="until-found">
             <div class="tab-panel-card">
-              <span class="panel-badge" data-i18n="panelMobileBadge">PC Server -&gt; Phone Browser</span>
-              <h2 data-i18n="panelMobileTitle">Browse comfortably from your phone on local Wi-Fi</h2>
-              <p data-i18n="panelMobileDesc">Run IMAGEX on your PC and open http://&lt;YOUR_IP&gt;:8100 on a phone on the same Wi-Fi.</p>
+              <span class="panel-badge" data-i18n="panelMobileBadge">Android APK + iPhone PWA Parity</span>
+              <h2 data-i18n="panelMobileTitle">Full offline app experience on Android and iPhone</h2>
+              <p data-i18n="panelMobileDesc">Pair Android in seconds via QR code with automatic OTA updates, or add to your iPhone Home Screen for the exact same interface offline.</p>
               <div class="mock-frame" aria-hidden="true">
-                <div class="mock-row"><span>python -m src.main --server --port 8100</span><span class="mock-tag mock-tag--emerald">LAN Wi-Fi</span></div>
-                <div class="mock-row"><span>Mobile Drawer • Touch Gestures</span><span class="mock-tag">100% Local</span></div>
+                <div class="mock-row"><span>IMAGEX-Android-6.5.0.apk • QR Pairing</span><span class="mock-tag mock-tag--emerald">OTA READY</span></div>
+                <div class="mock-row"><span>iPhone Safari PWA • Full Offline UI</span><span class="mock-tag">120Hz GESTURES</span></div>
               </div>
             </div>
           </div>
@@ -119,7 +122,7 @@
       <div class="container">
         <header class="section-header">
           <h2 id="music-preview-title" data-i18n="musicPreviewTitle">Music Hub in action</h2>
-          <p id="music-preview-description" data-i18n="musicPreviewDescription">Live YouTube Music &amp; RSS Podcast discovery, Dual-Deck audio engine, synced lyrics, and IMAGEX Connect LAN playback in v6.1.0.</p>
+          <p id="music-preview-description" data-i18n="musicPreviewDescription">Global region discovery, Today’s Hits, hybrid music/video player, synced lyrics, and complete offline playback in v6.5.0.</p>
         </header>
         <a class="timeline-screenshot-link" href="./assets/music-hub-desktop.webp" aria-labelledby="music-preview-link" aria-describedby="music-preview-description">
           <img class="timeline-screenshot" src="./assets/music-hub-desktop.webp" width="1440" height="900" alt="" loading="lazy" decoding="async">
@@ -131,8 +134,8 @@
     <section id="timeline-preview" class="section" aria-labelledby="timeline-preview-title">
       <div class="container">
         <header class="section-header">
-          <h2 id="timeline-preview-title" data-i18n="timelinePreviewTitle">Timeline v6.1.0 in action</h2>
-          <p id="timeline-preview-description" data-i18n="timelinePreviewDescription">The all-new MusicHub-style Timeline with navigation rail, unified search top bar, private For You cards, and tactile Híbrida Viva motion.</p>
+          <h2 id="timeline-preview-title" data-i18n="timelinePreviewTitle">Timeline v6.5.0 in action</h2>
+          <p id="timeline-preview-description" data-i18n="timelinePreviewDescription">Unified navigation rail, local For You cards, redesigned video cards, 120Hz mobile gestures, and calibrated contrast across all 5 themes.</p>
         </header>
         <a class="timeline-screenshot-link" href="./assets/timeline-desktop.webp" aria-labelledby="timeline-preview-link" aria-describedby="timeline-preview-description">
           <img class="timeline-screenshot" src="./assets/timeline-desktop.webp" width="1680" height="1050" alt="" loading="lazy" decoding="async">
@@ -145,67 +148,27 @@
       <div class="container">
         <header class="section-header">
           <h2 data-i18n="whyHeading">Built for privacy, speed, and zero clutter</h2>
-          <p data-i18n="whySubheading">Your library is stored on your PC by default. No ImageX account or subscription is required.</p>
+          <p data-i18n="whySubheading">Your library, playlists, and preferences stay on your own devices by default. No ImageX account or subscription required.</p>
         </header>
 
         <div class="cards-grid">
           <article class="card">
-            <h3 data-i18n="card1Title">Local media library</h3>
-            <p data-i18n="card1Desc">Organize and browse your media on your own PC, without an ImageX account.</p>
+            <h3 data-i18n="card1Title">Complete Music Hub</h3>
+            <p data-i18n="card1Desc">Explore global regions and Today’s Hits, switch between audio and video, enjoy live buffer progress, and sync your playlists offline.</p>
           </article>
           <article class="card">
-            <h3 data-i18n="card2Title">Original Resolution &amp; Dedupe</h3>
-            <p data-i18n="card2Desc">Capture full-resolution galleries and videos, then automatically detect duplicate albums or lower-resolution copies.</p>
+            <h3 data-i18n="card2Title">Standalone Android &amp; iPhone Offline</h3>
+            <p data-i18n="card2Desc">Dedicated Android APK with QR pairing and OTA updates, plus full offline interface parity on iPhone Home Screen with 120Hz gestures.</p>
           </article>
           <article class="card">
-            <h3 data-i18n="card3Title">Smart Highlights &amp; Scrubber</h3>
-            <p data-i18n="card3Desc">Spot peak moments visually on the timeline scrubber or browse them effortlessly inside the vertical Shorts feed.</p>
+            <h3 data-i18n="card3Title">Unified Activity Center &amp; Overlay</h3>
+            <p data-i18n="card3Desc">Monitor local sync with pause/resume in one place and control music or notifications over Windows games using Alt + N.</p>
           </article>
           <article class="card">
-            <h3 data-i18n="card4Title">Open-Auditable Desktop + Web</h3>
-            <p data-i18n="card4Desc">Inspect the source code on GitHub, launch the portable IMAGEX.exe, or run straight from Python.</p>
+            <h3 data-i18n="card4Title">Open-Auditable &amp; Verified Builds</h3>
+            <p data-i18n="card4Desc">Official Windows installers and signed Android APKs built on GitHub Actions with SLSA Build Provenance and SHA-256 verification.</p>
           </article>
         </div>
-      </div>
-    </section>
-
-    <section id="install" class="section">
-      <div class="container">
-        <header class="section-header">
-          <h2 data-i18n="installHeading">Install in 60 seconds &amp; Verify Every Build</h2>
-          <p data-i18n="installSubheading">Do not take our word for it — verify the GitHub SLSA cryptographic provenance, SHA-256 checksum, and public build logs before running.</p>
-        </header>
-
-        <div class="cards-grid">
-          <article class="card">
-            <h3 data-i18n="step1Title">1. Download IMAGEX-Setup</h3>
-            <p data-i18n="step1Desc">Grab IMAGEX-Setup-6.1.0.exe from GitHub Releases and run it — installs per-user in %LocalAppData% with no Admin prompt.</p>
-          </article>
-          <article class="card">
-            <h3 data-i18n="step2Title">2. Verify Provenance &amp; SHA-256</h3>
-            <p data-i18n="step2Desc">Every release binary is compiled on GitHub servers with SLSA Build Provenance (gh attestation verify IMAGEX-Setup-6.1.0.exe -R profilehub-app/imagex) plus SHA256SUMS.txt for VirusTotal checking before SmartScreen bypass.</p>
-            <p><a id="ci-build-link" class="inline-link" href="https://github.com/profilehub-app/imagex/actions" target="_blank" rel="noopener noreferrer" data-i18n="step2BuildLogs">View GitHub Actions &amp; Attestations -&gt;</a></p>
-          </article>
-          <article class="card">
-            <h3 data-i18n="step3Title">3. Or Run Auditable Python Source</h3>
-            <p data-i18n="step3Desc">Want zero prebuilt binaries? Inspect the repository and run pip install -r requirements.txt &amp;&amp; python -m src.main directly from source.</p>
-          </article>
-        </div>
-
-        <aside class="card first-run-tips" aria-labelledby="first-run-tips-title">
-          <h3 id="first-run-tips-title" data-i18n="firstRunTipsTitle">First-launch tips</h3>
-          <div class="first-run-tips-grid">
-            <div>
-              <h4 data-i18n="firstRunZipTitle">Which ZIP should I download?</h4>
-              <p data-i18n="firstRunZipDescription">The standard ZIP downloads Chromium in the background the first time you open the app. The offline ZIP already includes it.</p>
-              <a class="inline-link" data-i18n="firstRunOfflineLink" href="https://github.com/profilehub-app/imagex/releases/latest#assets">Find the offline ZIP</a>
-            </div>
-            <div>
-              <h4 data-i18n="firstRunTimelineTitle">Why is the Timeline empty?</h4>
-              <p data-i18n="firstRunTimelineDescription">Open Timeline → Integrated Networks and paste a supported link, such as a public YouTube channel.</p>
-            </div>
-          </div>
-        </aside>
       </div>
     </section>
 
@@ -213,75 +176,124 @@
       <div class="container">
         <div class="release-feature">
           <header class="section-header">
-            <span class="eyebrow" data-i18n="releaseKicker">Release v6.1.0</span>
-            <h2 id="release-highlights-title" data-i18n="releaseHeading">What’s new in ImageX v6.1.0</h2>
-            <p data-i18n="releaseIntro">A huge leap for everyday browsing: the completely rebuilt Timeline Hub with private local For You ranking, instant cross-view Safe Mode, and tactile Híbrida Viva motion alongside the complete Music Hub.</p>
+            <span class="eyebrow" data-i18n="releaseKicker">Release v6.5.0</span>
+            <h2 id="release-highlights-title" data-i18n="releaseHeading">What’s new in ImageX v6.5.0</h2>
+            <p data-i18n="releaseIntro">End-to-end offline support on Android and iPhone, a unified background Activity Center, global Music Hub discovery with hybrid playback, 120Hz gestures, and deep Windows &amp; overlay stability upgrades.</p>
           </header>
           <div class="release-cards">
             <article class="card">
-              <h3 data-i18n="releaseMobileTitle">Rebuilt Timeline, Local For You &amp; BM25 Search</h3>
-              <p data-i18n="releaseMobileBody">MusicHub-style Navigation Rail, unified top bar, Fresh-First skeleton loading with pinned scroll, SQLite For You personalization, instant multi-source search, and native mobile swipes.</p>
+              <h3 data-i18n="releaseCard1Title">Standalone Android APK &amp; iPhone Offline Parity</h3>
+              <p data-i18n="releaseCard1Body">Android now launches instantly offline with QR code pairing and OTA updates with rollback protection. iPhone Home Screen opens with the exact same interface offline and a live preparation progress bar.</p>
             </article>
             <article class="card">
-              <h3 data-i18n="releaseProbeTitle">Híbrida Viva Motion &amp; Cross-View Safe Mode</h3>
-              <p data-i18n="releaseProbeBody">Stationary-hitbox 3D controls with dual-layer SVG cross-morphs and Harpa Doce audio cues, plus zero-delay RAM Safe Mode across all views with instant live restore.</p>
+              <h3 data-i18n="releaseCard2Title">Music Hub Discovery, Hybrid Player &amp; Offline Polish</h3>
+              <p data-i18n="releaseCard2Body">Global region engine, fresher mixes, Today’s Hits, audio/video switching, seamless theme-matched offline status bar, and platform-aware volume controls.</p>
+            </article>
+            <article class="card">
+              <h3 data-i18n="releaseCard3Title">120Hz Gestures &amp; Unified Activity Center (Alt + N)</h3>
+              <p data-i18n="releaseCard3Body">Fluid 1:1 mini-player drag, swipe-down video minimize, pinch-to-zoom, pull-to-refresh, configurable haptics, and persistent background sync with pause/resume.</p>
+            </article>
+            <article class="card">
+              <h3 data-i18n="releaseCard4Title">Redesigned Video Cards, 5 Themes &amp; Windows Overlay</h3>
+              <p data-i18n="releaseCard4Body">Overhauled cards in the Videos view, integrated album progress header, calibrated contrast across all 5 themes, faster Windows boot, and stabilized in-game overlay.</p>
             </article>
           </div>
-          <p><a class="inline-link" href="https://github.com/profilehub-app/imagex/releases/tag/v6.1.0" data-i18n="releaseLink">Read the v6.1.0 release notes</a></p>
+          <p><a class="inline-link" href="https://github.com/profilehub-app/imagex/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="releaseLink">Read the full v6.5.0 release notes</a></p>
         </div>
       </div>
     </section>
 
-    <section id="quick-guides" class="section" aria-labelledby="quick-guides-title">
+    <section id="tutorials" class="section" aria-labelledby="quick-guides-title">
+      <div id="quick-guides" class="container">
+        <header class="section-header">
+          <span class="eyebrow" data-i18n="tutorialsEyebrow">Practical Guides v6.5.0</span>
+          <h2 id="quick-guides-title" data-i18n="guidesHeading">Step-by-step tutorials</h2>
+          <p data-i18n="guidesIntro">Quickly master the key ImageX workflows across Windows, Android, iPhone, Music Hub, and your offline library.</p>
+        </header>
+
+        <div class="tutorial-filters" role="group" aria-label="Tutorial category filter">
+          <button type="button" class="filter-pill" data-tutorial-filter="all" aria-pressed="true" data-i18n="filterAll">All guides</button>
+          <button type="button" class="filter-pill" data-tutorial-filter="desktop" aria-pressed="false" data-i18n="filterDesktop">Desktop &amp; Overlay</button>
+          <button type="button" class="filter-pill" data-tutorial-filter="mobile" aria-pressed="false" data-i18n="filterMobile">Android &amp; iPhone</button>
+          <button type="button" class="filter-pill" data-tutorial-filter="media" aria-pressed="false" data-i18n="filterMedia">Music &amp; Library</button>
+        </div>
+
+        <div id="tutorials-grid" class="tutorials-grid" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <section id="install" class="section">
       <div class="container">
         <header class="section-header">
-          <h2 id="quick-guides-title" data-i18n="guidesHeading">Quick guides</h2>
-          <p data-i18n="guidesIntro">Start on your PC, open the same library on your phone, or get straight to the Timeline.</p>
+          <h2 data-i18n="installHeading">Install in 60 seconds &amp; Verify Every Build</h2>
+          <p data-i18n="installSubheading">Verify GitHub SLSA cryptographic provenance, SHA-256 checksums, and public CI build logs for both Windows and Android before installing.</p>
         </header>
-        <div class="guide-cards">
-          <article class="card" id="guide-windows">
-            <h3 data-i18n="guideWindowsTitle">Start on Windows</h3>
-            <ol>
-              <li data-i18n="guideWindowsOne">Download the Windows ZIP, extract it, and open IMAGEX.exe.</li>
-              <li data-i18n="guideWindowsTwo">If Chromium needs to be set up, let the first download finish. The offline ZIP already includes it.</li>
-            </ol>
-            <a class="inline-link" href="#install" data-i18n="guideWindowsLink">Download and first-launch tips</a>
+
+        <div class="cards-grid">
+          <article class="card">
+            <h3 data-i18n="step1Title">1. Download Windows or Android</h3>
+            <p data-i18n="step1Desc">Run IMAGEX-Setup-6.5.0.exe on Windows (no Admin prompt) or install the signed IMAGEX-Android-6.5.0.apk on Android and pair via QR code.</p>
           </article>
-          <article class="card" id="guide-phone">
-            <h3 data-i18n="guidePhoneTitle">Open on iPhone or Android</h3>
-            <ol>
-              <li data-i18n="guidePhoneOne">Keep ImageX running on your PC and connect your phone to the same trusted Wi-Fi network.</li>
-              <li data-i18n="guidePhoneTwo">Open your PC’s local ImageX address in Safari on iPhone or Chrome on Android. To find it, run ipconfig on Windows and find the IPv4 address for the active connection. Do not use localhost on your phone.</li>
-            </ol>
-            <p><span data-i18n="guidePhoneExample">Example format (use your PC’s actual address):</span> <code>http://192.168.1.20:8100</code></p>
-            <p data-i18n="guidePhoneShortcut">For faster access, use Add to Home Screen in Safari’s Share menu. On Chrome for Android, open the menu and look for the shortcut option.</p>
+          <article class="card">
+            <h3 data-i18n="step2Title">2. Verify Provenance &amp; SHA-256</h3>
+            <p data-i18n="step2Desc">Every Windows installer and Android APK is compiled on GitHub servers with SLSA Build Provenance plus SHA256SUMS.txt for 1-click VirusTotal checks.</p>
+            <p><a id="ci-build-link" class="inline-link" href="https://github.com/profilehub-app/imagex/actions" target="_blank" rel="noopener noreferrer" data-i18n="step2BuildLogs">View GitHub Actions &amp; Attestations →</a></p>
           </article>
-          <article class="card" id="guide-background">
-            <h3 data-i18n="guideTrayTitle">Keep it running on Windows</h3>
-            <ol>
-              <li data-i18n="guideTrayOne">When you close the window, select Keep running in background if prompted, or choose that behavior in Settings.</li>
-              <li data-i18n="guideTrayTwo">Use the ImageX icon in the Windows notification area to reopen the window. Leave the PC awake while you browse from your phone.</li>
-            </ol>
-          </article>
-          <article class="card" id="guide-timeline">
-            <h3 data-i18n="guideTimelineTitle">Build your Timeline</h3>
-            <ol>
-              <li data-i18n="guideTimelineOne">Open Timeline, then add a supported link from Sources or use Add first source by link if the feed is empty.</li>
-              <li data-i18n="guideTimelineTwo">Use the source and media filters to narrow the feed. Start with one source so it’s easy to see what was added.</li>
-            </ol>
-            <a class="inline-link" href="#timeline-preview" data-i18n="guideTimelineLink">See the real desktop Timeline</a>
+          <article class="card">
+            <h3 data-i18n="step3Title">3. Or Run Auditable Python Source</h3>
+            <p data-i18n="step3Desc">Prefer building from source? Inspect the repository and run pip install -r requirements.txt &amp;&amp; python -m src.main directly on your PC.</p>
           </article>
         </div>
-        <figure class="card guide-capture">
-          <figcaption>
-            <h3 data-i18n="guideCaptureTitle">Your first source on mobile</h3>
-            <p data-i18n="guideCaptureBody">A close-up from the real v6.1.0 app on a fresh setup with mobile bottom navigation. Tap Add first source by link to start filling your Timeline.</p>
-          </figcaption>
-          <a class="timeline-screenshot-link" href="./assets/timeline-mobile-first-source.webp" aria-labelledby="mobile-capture-link">
-            <img class="timeline-screenshot" src="./assets/timeline-mobile-first-source.webp" width="780" height="820" alt="" loading="lazy" decoding="async">
-            <span id="mobile-capture-link" class="inline-link" data-i18n="guideCaptureLink">Open the mobile screenshot</span>
-          </a>
-        </figure>
+
+        <aside class="card first-run-tips" aria-labelledby="first-run-tips-title">
+          <h3 id="first-run-tips-title" data-i18n="firstRunTipsTitle">First-launch tips</h3>
+          <div class="first-run-tips-grid">
+            <div>
+              <h4 data-i18n="firstRunZipTitle">Installer vs. Portable &amp; Android APK</h4>
+              <p data-i18n="firstRunZipDescription">IMAGEX-Setup-6.5.0.exe installs per-user with System Tray and auto-updates. On Android, install IMAGEX-Android-6.5.0.apk once and receive OTA updates automatically.</p>
+              <a class="inline-link" data-i18n="firstRunOfflineLink" href="https://github.com/profilehub-app/imagex/releases/latest#assets" target="_blank" rel="noopener noreferrer">See all v6.5.0 release assets</a>
+            </div>
+            <div>
+              <h4 data-i18n="firstRunTimelineTitle">Where does my data live?</h4>
+              <p data-i18n="firstRunTimelineDescription">Your library, playlists, and settings stay safely in %LocalAppData%\IMAGEX on Windows and in local device storage on Android and iPhone.</p>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <section id="privacy" class="section" aria-labelledby="privacy-section-title">
+      <div class="container">
+        <div class="privacy-banner">
+          <header class="section-header">
+            <span class="eyebrow" data-i18n="privacyEyebrow">Privacy &amp; Transparency • v6.5.0</span>
+            <h2 id="privacy-section-title" data-i18n="privacyHeading">Local-first privacy with clear, honest policies</h2>
+            <p data-i18n="privacyIntro">No accounts, no ads, and no central cloud storing your media. You stay in control of every preference.</p>
+          </header>
+
+          <div class="cards-grid">
+            <article class="card">
+              <h3 data-i18n="privacyCard1Title">Your library stays on your devices</h3>
+              <p data-i18n="privacyCard1Body">Media, playlists, and settings live on your PC and in local offline storage on your phone — never uploaded to a central ImageX server.</p>
+            </article>
+            <article class="card">
+              <h3 data-i18n="privacyCard2Title">Anonymous platform counts (opt-out)</h3>
+              <p data-i18n="privacyCard2Body">To prioritize Windows, Android, and iPhone fixes, ImageX counts anonymous daily platform use with a random local UUID, IP stripping, and zero personal data. Disable anytime in Settings (sends one final opt-out signal and stops completely).</p>
+            </article>
+            <article class="card">
+              <h3 data-i18n="privacyCard3Title">Filtered error reports &amp; optional feedback</h3>
+              <p data-i18n="privacyCard3Body">Automatic error reports strip links, local paths, and media before sending and can be turned off anytime in Settings. Feedback is strictly optional.</p>
+            </article>
+            <article class="card">
+              <h3 data-i18n="privacyCard4Title">Safe Mode everywhere</h3>
+              <p data-i18n="privacyCard4Body">Your Safe Mode viewing preferences apply consistently across Desktop, Android, and iPhone, both online and offline.</p>
+            </article>
+          </div>
+
+          <div class="privacy-actions">
+            <a id="home-privacy-cta" class="btn btn-secondary" href="./privacy.html#en" data-i18n="privacyReadFull">Read the full Privacy Policy (EN / PT-BR) →</a>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -309,10 +321,10 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <p data-i18n="footerLicense">IMAGEX • Proprietary Source-Available Desktop &amp; Local Web Suite.</p>
+      <p data-i18n="footerLicense">IMAGEX v6.5.0 • Proprietary Source-Available Desktop &amp; Local Mobile Suite.</p>
       <div class="header-actions">
         <a id="footer-repo-link" href="https://github.com/profilehub-app/imagex" target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a id="footer-privacy-link" href="./privacy.html#en" data-i18n="footerPrivacy">Data and privacy</a>
+        <a id="footer-privacy-link" href="./privacy.html#en" data-i18n="footerPrivacy">Privacy policy</a>
         <div class="lang-switch" role="group" aria-label="Footer language switcher">
           <button type="button" class="lang-btn" data-lang-btn="en" aria-pressed="true">EN</button>
           <button type="button" class="lang-btn" data-lang-btn="pt-BR" aria-pressed="false">PT</button>
@@ -322,6 +334,6 @@
   </footer>
 
   <script src="./config.js"></script>
-  <script type="module" src="./app.js?v=release-guides-1"></script>
+  <script type="module" src="./app.js?v=v650-1"></script>
 </body>
 </html>

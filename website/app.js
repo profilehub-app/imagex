@@ -1,11 +1,12 @@
 import {
   COPY,
+  TUTORIALS,
   formatBytes,
   normalizeGithubRepo,
   resolveLanguage,
   sanitizeExternalUrl,
   selectReleaseAsset,
-} from './lib.mjs?v=release-guides-1';
+} from './lib.mjs?v=v650-1';
 
 const rawConfig = (typeof window !== 'undefined' && window.IMAGEX_SITE_CONFIG) || {};
 const githubRepo = normalizeGithubRepo(rawConfig.githubRepo);
@@ -16,6 +17,7 @@ const repoUrl = `https://github.com/${githubRepo}`;
 const defaultReleasesUrl = `${repoUrl}/releases/latest`;
 
 let currentLang = 'en';
+let currentTutorialFilter = 'all';
 let latestReleaseInfo = selectReleaseAsset(null, githubRepo);
 
 function safeGetStoredLang() {
@@ -45,13 +47,106 @@ function setHrefOrHide(el, url) {
   }
 }
 
+function renderTutorials() {
+  const container = document.getElementById('tutorials-grid');
+  if (!container) return;
+  const dict = COPY[currentLang];
+  const items = TUTORIALS[currentLang] || TUTORIALS.en;
+  const filtered =
+    currentTutorialFilter === 'all'
+      ? items
+      : items.filter((item) => item.filterGroup === currentTutorialFilter);
+
+  container.textContent = '';
+
+  for (const item of filtered) {
+    const article = document.createElement('article');
+    article.className = 'card tutorial-card';
+    article.id = `tutorial-${item.id}`;
+
+    const head = document.createElement('div');
+    head.className = 'tutorial-card-head';
+
+    const badge = document.createElement('span');
+    badge.className = 'tutorial-badge';
+    badge.textContent = item.badge;
+
+    const category = document.createElement('span');
+    category.className = 'tutorial-category';
+    category.textContent = item.category;
+
+    head.append(badge, category);
+
+    const title = document.createElement('h3');
+    title.textContent = item.title;
+
+    const summary = document.createElement('p');
+    summary.textContent = item.summary;
+
+    const stepsList = document.createElement('ol');
+    stepsList.className = 'tutorial-steps';
+
+    for (const step of item.steps) {
+      const li = document.createElement('li');
+      const wrap = document.createElement('div');
+      const stepTitle = document.createElement('span');
+      stepTitle.className = 'tutorial-step-title';
+      stepTitle.textContent = step.title;
+      const stepBody = document.createElement('span');
+      stepBody.textContent = step.body;
+      wrap.append(stepTitle, stepBody);
+      li.appendChild(wrap);
+      stepsList.appendChild(li);
+    }
+
+    article.append(head, title, summary, stepsList);
+
+    if (item.tip) {
+      const tip = document.createElement('p');
+      tip.className = 'tutorial-tip';
+      const tipStrong = document.createElement('strong');
+      tipStrong.textContent = `${dict.tutorialTipLabel} `;
+      tip.append(tipStrong, document.createTextNode(item.tip));
+      article.appendChild(tip);
+    }
+
+    if (item.imageAsset) {
+      const link = document.createElement('a');
+      link.className = 'tutorial-thumb-link';
+      link.href = item.imageAsset;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+
+      const img = document.createElement('img');
+      img.className = 'tutorial-thumb';
+      img.src = item.imageAsset;
+      img.alt = item.imageAlt || item.title;
+      img.loading = 'lazy';
+      img.decoding = 'async';
+
+      const caption = document.createElement('span');
+      caption.className = 'inline-link';
+      caption.textContent = dict.tutorialOpenImage;
+
+      link.append(img, caption);
+      article.appendChild(link);
+    }
+
+    container.appendChild(article);
+  }
+}
+
 function applyTranslations(lang) {
   currentLang = lang === 'pt-BR' ? 'pt-BR' : 'en';
   const dict = COPY[currentLang];
   document.documentElement.lang = currentLang === 'pt-BR' ? 'pt-BR' : 'en';
   document.title = dict.pageTitle;
-  const privacy = document.getElementById('footer-privacy-link');
-  if (privacy) privacy.href = currentLang === 'pt-BR' ? './privacy.html#pt' : './privacy.html#en';
+
+  const privacyTarget = currentLang === 'pt-BR' ? './privacy.html#pt' : './privacy.html#en';
+  for (const id of ['footer-privacy-link', 'home-privacy-cta']) {
+    const el = document.getElementById(id);
+    if (el) el.href = privacyTarget;
+  }
 
   for (const node of document.querySelectorAll('[data-i18n]')) {
     const key = node.getAttribute('data-i18n');
@@ -65,6 +160,7 @@ function applyTranslations(lang) {
     btn.setAttribute('aria-pressed', String(active));
   }
 
+  renderTutorials();
   renderReleaseMetadata();
 }
 
@@ -73,20 +169,23 @@ function renderReleaseMetadata() {
   const versionBadge = document.getElementById('release-version-pill');
   const metaText = document.getElementById('download-meta-text');
   const primaryDownload = document.getElementById('hero-download-btn');
+  const androidDownload = document.getElementById('hero-android-btn');
   const headerDownload = document.getElementById('header-download-btn');
 
   if (primaryDownload) primaryDownload.href = latestReleaseInfo.downloadUrl || defaultReleasesUrl;
+  if (androidDownload) androidDownload.href = latestReleaseInfo.androidDownloadUrl || defaultReleasesUrl;
   if (headerDownload) headerDownload.href = latestReleaseInfo.downloadUrl || defaultReleasesUrl;
 
   if (versionBadge) {
-    versionBadge.textContent = latestReleaseInfo.version || 'v6.1.0';
+    versionBadge.textContent = latestReleaseInfo.version || 'v6.5.0';
   }
 
   if (metaText) {
     if (latestReleaseInfo.version) {
       const sizeStr = formatBytes(latestReleaseInfo.sizeBytes);
-      const sizePart = sizeStr ? ` • ${sizeStr}` : '';
-      metaText.textContent = `${latestReleaseInfo.version} • ${latestReleaseInfo.assetName}${sizePart}`;
+      const sizePart = sizeStr ? ` (${sizeStr})` : '';
+      const apkPart = latestReleaseInfo.androidAssetName ? ` • ${latestReleaseInfo.androidAssetName}` : '';
+      metaText.textContent = `${latestReleaseInfo.version} • ${latestReleaseInfo.assetName}${sizePart}${apkPart}`;
     } else {
       metaText.textContent = dict.ctaDownloadMetaFallback;
     }
@@ -169,6 +268,20 @@ function wireTabs() {
   }
 }
 
+function wireTutorialFilters() {
+  const buttons = Array.from(document.querySelectorAll('[data-tutorial-filter]'));
+  for (const btn of buttons) {
+    btn.addEventListener('click', () => {
+      const next = btn.getAttribute('data-tutorial-filter') || 'all';
+      currentTutorialFilter = next;
+      for (const b of buttons) {
+        b.setAttribute('aria-pressed', String(b === btn));
+      }
+      renderTutorials();
+    });
+  }
+}
+
 async function fetchLatestRelease() {
   try {
     const res = await fetch(`https://api.github.com/repos/${githubRepo}/releases/latest`, {
@@ -186,6 +299,7 @@ async function fetchLatestRelease() {
 function init() {
   wireExternalLinks();
   wireTabs();
+  wireTutorialFilters();
 
   for (const btn of document.querySelectorAll('[data-lang-btn]')) {
     btn.addEventListener('click', () => {

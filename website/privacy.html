@@ -1,19 +1,148 @@
 <!doctype html>
 <html lang="pt-BR">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Privacidade e dados no ImageX | ImageX data and privacy</title><link rel="stylesheet" href="./styles.css"></head>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Política de privacidade e tratamento de dados do ImageX v6.5.0 (Windows, Android e iPhone).">
+  <title>Privacidade e dados no ImageX v6.5.0 | ImageX Privacy Policy</title>
+  <link rel="icon" href="./assets/app-icon.png" type="image/png">
+  <link rel="stylesheet" href="./styles.css?v=v650-1">
+</head>
 <body>
-<header class="section"><nav class="container" aria-label="Navegação / Navigation"><a class="inline-link" href="./">ImageX</a> · <a class="inline-link" href="#pt" lang="pt-BR">Português</a> · <a class="inline-link" href="#en" lang="en">English</a></nav></header>
-<main>
-<section id="pt" lang="pt-BR" class="section"><div class="container"><header class="section-header"><h1>Privacidade e dados no ImageX</h1><p>Como a versão Windows 6.1.0 trata seus dados.</p></header><div class="cards-grid"><article class="card"><h2>Quem mantém o ImageX?</h2><p>O repositório e as versões do ImageX são publicados pela organização <a href="https://github.com/profilehub-app">profilehub-app</a>. O GitHub hospeda essas páginas, arquivos de instalação e o serviço que o app consulta para verificar atualizações. A hospedagem não dá ao GitHub acesso automático à biblioteca do ImageX no seu PC. O GitHub trata o uso dos próprios serviços conforme seu <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">aviso de privacidade</a>.</p></article>
-<article class="card"><h2>O que fica no PC?</h2><p>O ImageX armazena a biblioteca e as configurações no computador por padrão. O projeto não recebe automaticamente seus arquivos, histórico ou favoritos. Ao só acessar o app pela rede local, o celular conversa com o servidor no PC. Quem consegue alcançar esse servidor pode ter acesso a dados, conforme as configurações de rede e senha. Não compartilhe um túnel público sem proteção de acesso.</p></article>
-<article class="card"><h2>O que vai para o Sentry?</h2><p>Na versão oficial para Windows, relatórios automáticos de erro vêm ativados em um perfil novo. O app filtra esses relatórios antes de enviá-los: inclui detalhes como tipo do erro, posição no código e versão do app, sem incluir a mensagem original do erro, links, caminhos locais ou mídia da biblioteca. O Sentry recebe a conexão. Quem tem acesso ao painel de diagnósticos do projeto pode ver os relatórios. Para desligá-los, vá a <strong>Configurações → Relatórios automáticos de erro</strong> em cada navegador ou aparelho usado.</p></article>
-<article class="card"><h2>E se eu enviar feedback?</h2><p>O botão <strong>Enviar feedback</strong> no app envia sua mensagem pelo Sentry para quem tem acesso ao projeto de diagnósticos. E-mail para resposta e captura de tela são opcionais. Essa ação é separada dos relatórios automáticos. Evite enviar credenciais, documentos ou detalhes privados desnecessários. A página pública de issues do GitHub serve só para dúvidas sem dados pessoais.</p></article>
-<article class="card"><h2>Quando outros serviços recebem dados?</h2><p>Sites que você abre ou importa recebem as conexões necessárias para carregar o conteúdo. Um backup em nuvem configurado por você pode enviar dados ao destino escolhido. Se usar Gemini na nuvem, a tarefa pode enviar ao Google o texto da solicitação, contexto recente ou trechos da página. O Ollama local processa no computador onde está instalado; se você configurar um servidor Ollama remoto, ele recebe essas solicitações.</p></article><article class="card"><h2>Como funcionam as notificações e alertas push?</h2><p>As notificações são geradas e enviadas pelo seu próprio servidor local no PC, sem contas, identificadores ou servidor central de push nosso. Por padrão, o app busca anonimamente apenas o arquivo público estático <code>announcements.json</code> hospedado no GitHub (além da verificação de novas versões), que você pode desativar a qualquer momento em <strong>Configurações</strong>. Se você ativar o Web Push nativo do navegador/PWA, as chaves VAPID e inscrições ficam salvas só no seu PC e usam o serviço de push do próprio navegador. Se optar pelo relay opcional via <strong>ntfy</strong>, apenas os alertas configurados por você são enviados ao servidor ntfy escolhido.</p></article><article class="card"><h2>Como funciona a contagem anônima de uso?</h2><p>Para saber quantas pessoas instalam e atualizam o app, o ImageX pode enviar no máximo um sinal leve ao abrir (<code>app_installed</code> na primeira abertura, <code>app_updated</code> ao mudar de versão e <code>app_active</code> no máximo 1x por dia) para o PostHog Cloud. Enviamos apenas um UUID aleatório salvo localmente, a versão do app, o modo de instalação e o sistema operacional, com descarte de IP e sem nenhum dado pessoal, links ou conteúdo da biblioteca. Você pode desativar a qualquer momento em <strong>Configurações → Contagem anônima de instalações e uso</strong>.</p></article></div></div></section>
-<section id="en" lang="en" class="section"><div class="container"><header class="section-header"><h1>ImageX data and privacy</h1><p>How Windows release 6.1.0 handles your data.</p></header><div class="cards-grid"><article class="card"><h2>Who maintains ImageX?</h2><p>The <a href="https://github.com/profilehub-app">profilehub-app organization</a> publishes the ImageX repository and releases. GitHub hosts these pages, the downloads and the service the app contacts to check for updates. Hosting does not give GitHub automatic access to your ImageX library. GitHub handles use of its own services under its <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">privacy statement</a>.</p></article>
-<article class="card"><h2>What stays on your PC?</h2><p>ImageX stores its library and settings on your computer by default. The project does not automatically receive your files, history or favorites. When you access the app over local Wi-Fi, your phone connects to the server on your PC. Other devices that can reach it may be able to access data, depending on network and password settings. Do not share a public tunnel without access protection.</p></article>
-<article class="card"><h2>What goes to Sentry?</h2><p>The official Windows release enables automatic error reports in a new profile. ImageX filters reports before sending them: they may include the error type, code location and app version, but not the original error message, links, local paths or library media. Sentry receives the connection. People with access to the project’s diagnostics dashboard can see these reports. Turn them off under <strong>Settings → Automatic error reports</strong> in each browser or device you use.</p></article>
-<article class="card"><h2>What if I submit feedback?</h2><p>The app’s <strong>Send feedback</strong> form sends your message through Sentry to people with access to the diagnostics project. A reply email and screenshot are optional. This is separate from automatic reports. Avoid sending credentials, documents or unnecessary private details. Public GitHub issues are only for questions that do not contain personal information.</p></article>
-<article class="card"><h2>When do other services receive data?</h2><p>Sites you open or import receive the connections needed to load their content. Cloud backup, if configured, may send data to the selected destination. When you use cloud Gemini, Google can receive the request, recent context or page excerpts depending on the task. Local Ollama processes requests on the computer hosting it; a remote Ollama server you configure receives those requests.</p></article><article class="card"><h2>How do notifications and push alerts work?</h2><p>Notifications are generated and dispatched by your own local server on your PC, with no user accounts, tracking IDs, or central maintainer push server. By default, the app anonymously fetches only the public static <code>announcements.json</code> file hosted on GitHub (alongside release checks), which can be toggled off anytime in <strong>Settings</strong>. If you enable built-in browser/PWA Web Push, VAPID keys and subscriptions stay strictly on your PC and use your browser’s push service. If you opt into the optional <strong>ntfy</strong> relay, only the alerts you configure are posted to your chosen ntfy server.</p></article><article class="card"><h2>How do anonymous install and usage counts work?</h2><p>To measure how many people install and update the app, ImageX can send lightweight startup counts (<code>app_installed</code> on first launch, <code>app_updated</code> when the version changes, and <code>app_active</code> at most once per day) to PostHog Cloud. Only a random local UUID, app version, install mode, and OS are sent, with IP stripping enabled and zero personal data, links, or library content. You can turn this off anytime under <strong>Settings → Anonymous install and usage count</strong>.</p></article></div></div></section>
-</main>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./">
+        <img class="brand-icon" src="./assets/app-icon.png" alt="IMAGEX" width="36" height="36">
+        <span>IMAGEX</span>
+        <span class="version-pill">v6.5.0</span>
+      </a>
+      <nav class="header-actions" aria-label="Navegação / Navigation">
+        <a class="btn btn-secondary btn-compact" href="./">← Home</a>
+        <a class="btn btn-secondary btn-compact" href="#pt" lang="pt-BR">Português</a>
+        <a class="btn btn-secondary btn-compact" href="#en" lang="en">English</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section id="pt" lang="pt-BR" class="section">
+      <div class="container">
+        <header class="section-header">
+          <span class="eyebrow">Política de Privacidade • v6.5.0</span>
+          <h1>Privacidade e dados no ImageX</h1>
+          <p>Como o ImageX v6.5.0 trata seus dados no Windows Desktop, no aplicativo Android (APK) e no iPhone (PWA).</p>
+        </header>
+
+        <div class="cards-grid">
+          <article class="card">
+            <h3>Quem mantém o ImageX?</h3>
+            <p>O repositório e as versões oficiais do ImageX são publicados pela organização <a class="inline-link" href="https://github.com/profilehub-app" target="_blank" rel="noopener noreferrer">profilehub-app</a>. O GitHub hospeda este site, os arquivos de instalação (Windows e Android) e o endpoint público que o aplicativo consulta para verificar novas versões. A hospedagem não dá ao GitHub acesso à sua biblioteca pessoal. O GitHub trata o uso dos próprios serviços conforme seu <a class="inline-link" href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement" target="_blank" rel="noopener noreferrer">aviso de privacidade</a>.</p>
+          </article>
+
+          <article class="card">
+            <h3>O que fica no seu PC e no seu celular?</h3>
+            <p>Por padrão, toda a sua biblioteca pessoal, playlists, favoritos e configurações ficam armazenados localmente no seu computador. No <strong>Android (APK)</strong> e no <strong>iPhone (PWA)</strong>, as cópias sincronizadas para uso offline ficam guardadas exclusivamente no armazenamento interno do seu próprio aparelho — nenhum arquivo pessoal é enviado a um servidor central nosso. Ao acessar pela rede local ou acesso remoto configurado por você, apenas os seus dispositivos conversam diretamente com o servidor no seu PC.</p>
+          </article>
+
+          <article class="card">
+            <h3>Contagem anônima de instalações e plataformas</h3>
+            <p>Para entender quantas pessoas instalam, atualizam e usam o app em cada plataforma, o ImageX vem com uma contagem anônima leve ativada por padrão na primeira instalação (PostHog Cloud): eventos de servidor (<code>app_installed</code>, <code>app_updated</code> e <code>app_active</code> no máximo 1×/dia) e um sinal diário anônimo por aparelho (<code>client_active</code>, diferenciando <code>windows_desktop</code>, <code>web_desktop</code>, <code>android_apk</code>, <code>android_pwa</code>, <code>android_web</code>, <code>ios_pwa</code> e <code>ios_web</code>, além de indicar se o modo offline foi usado).</p>
+            <p>Enviamos apenas um UUID aleatório local, versão e plataforma — com descarte de IP, sem perfis de usuário e sem nenhum dado pessoal, link ou conteúdo da biblioteca. Você pode desativar a qualquer momento em <strong>Configurações → Contagem anônima de instalações e uso</strong>: ao desligar, um único sinal anônimo <code>telemetry_disabled</code> é enviado e todos os envios são interrompidos imediatamente.</p>
+          </article>
+
+          <article class="card">
+            <h3>O que vai para o Sentry (relatórios de erro)?</h3>
+            <p>Na versão oficial para Windows, relatórios automáticos de erro vêm ativados em um perfil novo. Antes do envio, o app filtra os dados: inclui apenas o tipo de erro, posição no código e versão do aplicativo, sem mensagem original sensível, links, caminhos locais ou mídias da biblioteca. Você pode desligar a qualquer momento em <strong>Configurações → Relatórios automáticos de erro</strong> em cada navegador ou aparelho.</p>
+          </article>
+
+          <article class="card">
+            <h3>E se eu enviar feedback?</h3>
+            <p>O botão <strong>Enviar feedback</strong> no app envia sua mensagem pelo Sentry para quem mantém o projeto. E-mail para resposta e captura de tela são totalmente opcionais. Evite incluir senhas, documentos ou dados pessoais desnecessários. A página pública de issues do GitHub serve apenas para dúvidas e sugestões sem informações privadas.</p>
+          </article>
+
+          <article class="card">
+            <h3>Notificações e alertas push</h3>
+            <p>As notificações e a Central de Atividades rodam diretamente no seu próprio servidor local no PC, sem contas nem servidor central de push nosso. Por padrão, o app consulta anonimamente apenas o arquivo público estático <code>announcements.json</code> no GitHub (e a verificação de atualizações), desativável nas <strong>Configurações</strong>. Se você ativar Web Push ou o relay opcional via <strong>ntfy</strong>, apenas os alertas configurados por você são entregues ao serviço escolhido.</p>
+          </article>
+
+          <article class="card">
+            <h3>Serviços externos configurados por você</h3>
+            <p>Sites ou fontes que você abrir recebem apenas as conexões necessárias para carregar o conteúdo solicitado. Backups em nuvem configurados por você enviam dados somente ao destino escolhido. Ao usar IA via Gemini na nuvem, o texto da solicitação é enviado ao Google conforme sua ação; ao usar Ollama local, tudo permanece no computador onde ele está instalado.</p>
+          </article>
+
+          <article class="card">
+            <h3>Segurança de builds e transparência</h3>
+            <p>Todos os instaladores Windows e APKs Android oficiais são compilados publicamente no GitHub Actions com prova criptográfica <strong>SLSA Build Provenance</strong> e lista <code>SHA256SUMS.txt</code> para conferência no VirusTotal antes da instalação.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <div class="section-divider" aria-hidden="true"></div>
+
+    <section id="en" lang="en" class="section">
+      <div class="container">
+        <header class="section-header">
+          <span class="eyebrow">Privacy Policy • v6.5.0</span>
+          <h1>ImageX data and privacy</h1>
+          <p>How ImageX v6.5.0 handles your data across Windows Desktop, the Android app (APK), and iPhone (PWA).</p>
+        </header>
+
+        <div class="cards-grid">
+          <article class="card">
+            <h3>Who maintains ImageX?</h3>
+            <p>The <a class="inline-link" href="https://github.com/profilehub-app" target="_blank" rel="noopener noreferrer">profilehub-app organization</a> publishes the ImageX repository and official releases. GitHub hosts this website, installer packages (Windows and Android), and the public release endpoint checked for updates. Hosting does not give GitHub access to your personal library. GitHub handles its own services under its <a class="inline-link" href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement" target="_blank" rel="noopener noreferrer">privacy statement</a>.</p>
+          </article>
+
+          <article class="card">
+            <h3>What stays on your PC and phone?</h3>
+            <p>By default, your entire personal library, playlists, favorites, and settings stay stored locally on your computer. On <strong>Android (APK)</strong> and <strong>iPhone (PWA)</strong>, local copies synced for offline access stay strictly inside your own device's storage — no personal files are uploaded to any central server operated by us. When using local Wi-Fi or your own remote access address, only your devices talk directly to your PC server.</p>
+          </article>
+
+          <article class="card">
+            <h3>Anonymous install and platform counts</h3>
+            <p>To understand how many people install, update, and use the app on each platform, ImageX enables a lightweight anonymous counter by default on first install (PostHog Cloud): server lifecycle counts (<code>app_installed</code>, <code>app_updated</code>, and <code>app_active</code> at most once per day) plus an anonymous daily device ping (<code>client_active</code>, distinguishing <code>windows_desktop</code>, <code>web_desktop</code>, <code>android_apk</code>, <code>android_pwa</code>, <code>android_web</code>, <code>ios_pwa</code>, and <code>ios_web</code>, and whether offline mode was used).</p>
+            <p>Only a random local UUID, app version, and platform category are sent — with IP stripping enabled, no user profiles, and zero personal data, links, or library content. You can disable this anytime under <strong>Settings → Anonymous install and usage count</strong>: turning it off sends one final anonymous <code>telemetry_disabled</code> signal and stops all further pings immediately.</p>
+          </article>
+
+          <article class="card">
+            <h3>What goes to Sentry (error reports)?</h3>
+            <p>Official Windows releases enable automatic error reports on a fresh profile. Reports are filtered before sending to include only error type, code location, and app version — excluding raw sensitive messages, links, local paths, or library media. You can turn this off anytime under <strong>Settings → Automatic error reports</strong> on each browser or device.</p>
+          </article>
+
+          <article class="card">
+            <h3>What if I submit feedback?</h3>
+            <p>The in-app <strong>Send feedback</strong> button delivers your message via Sentry to project maintainers. A reply email and screenshot are completely optional. Avoid sharing passwords, private documents, or unnecessary personal details. Public GitHub issues are only for questions without private data.</p>
+          </article>
+
+          <article class="card">
+            <h3>Notifications and push alerts</h3>
+            <p>Notifications and Activity Center run directly on your own local PC server with no user accounts or central push server operated by us. By default, the app anonymously fetches only the static public <code>announcements.json</code> file on GitHub (alongside release checks), which can be disabled in <strong>Settings</strong>. If you enable Web Push or the optional <strong>ntfy</strong> relay, only the alerts you configure are delivered to your chosen service.</p>
+          </article>
+
+          <article class="card">
+            <h3>Third-party services you configure</h3>
+            <p>Sites or sources you open receive only the connections required to load requested content. Cloud backups you configure send data strictly to your chosen destination. Using cloud Gemini sends your prompt to Google when triggered; using local Ollama keeps processing strictly on your own computer.</p>
+          </article>
+
+          <article class="card">
+            <h3>Build security and transparency</h3>
+            <p>Every official Windows installer and Android APK is compiled publicly on GitHub Actions with cryptographic <strong>SLSA Build Provenance</strong> and a <code>SHA256SUMS.txt</code> manifest for VirusTotal verification before installation.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p>IMAGEX v6.5.0 • Privacy-first local media suite.</p>
+      <div class="header-actions">
+        <a class="inline-link" href="./">← Back to ImageX</a>
+        <a class="inline-link" href="https://github.com/profilehub-app/imagex" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
 </body>
 </html>
