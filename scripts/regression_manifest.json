@@ -9,9 +9,9 @@
   "summary": {
     "total": 216,
     "by_tier": {
-      "gate_fast": 188,
+      "gate_fast": 189,
       "live_or_e2e": 2,
-      "quarantined": 26
+      "quarantined": 25
     },
     "by_runner": {
       "guardrails": {
@@ -25,9 +25,9 @@
         "quarantined": 0
       },
       "pytest": {
-        "gate_fast": 116,
+        "gate_fast": 117,
         "live_or_e2e": 2,
-        "quarantined": 14
+        "quarantined": 13
       },
       "node_test": {
         "gate_fast": 24,
@@ -761,10 +761,11 @@
     {
       "path": "tests/test_offline_album_audio_concurrency_regression.py",
       "runner": "pytest",
-      "tier": "quarantined",
+      "tier": "gate_fast",
+      "serial": true,
       "timeout_s": 120,
-      "baseline_ms": 5397,
-      "reason": "Pre-existing failure: NameError '_NETWORK_OFFLINE_ERROR_RE' is not defined in src/server/music_sources/stream_proxy.py",
+      "baseline_ms": 3810,
+      "reason": "Deterministic offline pytest suite (runs serially to avoid event-loop lag jitter under parallel shards)",
       "discovered_at": "2026-12-25"
     },
     {

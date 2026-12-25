@@ -205,12 +205,11 @@ def _run_pytest_group(
 ) -> list[SuiteResult]:
     if not entries:
         return []
-    if len(entries) > 12 and tier == "gate_fast" and shard_count > 1:
-        shards = _balanced_shards(entries, shard_count)
-    else:
-        shards = [entries]
 
-    def run_shard(shard_idx: int, shard: list[dict[str, Any]]) -> SuiteResult:
+    parallel_entries = [e for e in entries if not e.get("serial")]
+    serial_entries = [e for e in entries if e.get("serial")]
+
+    def run_shard(label: str, shard: list[dict[str, Any]]) -> SuiteResult:
         rel_paths = [s["path"] for s in shard]
         timeout_s = float(max(int(s.get("timeout_s", 120)) for s in shard))
         cmd = [
@@ -227,11 +226,6 @@ def _run_pytest_group(
         rc, out, dur, timed_out = _run_process(cmd, REPO_ROOT, timeout_s)
         m = PYTEST_PASSED_RE.findall(out)
         passed_tests = int(m[-1]) if m else 0
-        label = (
-            f"pytest shard {shard_idx + 1}/{len(shards)} ({len(shard)} suites)"
-            if len(shards) > 1
-            else (rel_paths[0] if len(rel_paths) == 1 else f"pytest ({len(shard)} suites)")
-        )
         cmd_disp = (
             f"python -B -m pytest -p no:cacheprovider -q --tb=short {' '.join(rel_paths[:3])}"
             + (f" ... (+{len(rel_paths) - 3} more)" if len(rel_paths) > 3 else "")
@@ -248,14 +242,35 @@ def _run_pytest_group(
             meta={"suite_count": len(shard), "passed_tests": passed_tests, "paths": rel_paths},
         )
 
-    if len(shards) == 1:
-        return [run_shard(0, shards[0])]
-
     results: list[SuiteResult] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(shards)) as ex:
-        futs = [ex.submit(run_shard, idx, shard) for idx, shard in enumerate(shards)]
-        for fut in futs:
-            results.append(fut.result())
+    if parallel_entries:
+        if len(parallel_entries) > 12 and tier == "gate_fast" and shard_count > 1:
+            shards = _balanced_shards(parallel_entries, shard_count)
+        else:
+            shards = [parallel_entries]
+
+        if len(shards) == 1:
+            shard = shards[0]
+            label = shard[0]["path"] if len(shard) == 1 else f"pytest ({len(shard)} suites)"
+            results.append(run_shard(label, shard))
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(shards)) as ex:
+                futs = [
+                    ex.submit(run_shard, f"pytest shard {idx + 1}/{len(shards)} ({len(shard)} suites)", shard)
+                    for idx, shard in enumerate(shards)
+                ]
+                for fut in futs:
+                    results.append(fut.result())
+
+    if serial_entries:
+        # Run CPU/timing-sensitive suites sequentially after parallel shards finish.
+        serial_label = (
+            serial_entries[0]["path"]
+            if len(serial_entries) == 1
+            else f"pytest serial ({len(serial_entries)} suites)"
+        )
+        results.append(run_shard(serial_label, serial_entries))
+
     return results
 
 
