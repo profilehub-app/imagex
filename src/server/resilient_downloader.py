@@ -294,35 +294,96 @@ def download_public_youtube_audio(video_id, staging, *, cancelled):
     """Use the existing media engine, in public audio-only mode, in private staging."""
     from pathlib import Path
     import yt_dlp
+    from .music_sources.ytdlp_guard import (
+        EARLY_EXIT_STREAM_ERRORS,
+        YouTubeBotCheckError,
+        build_youtube_client_variants,
+        check_youtube_bot_cooldown,
+        classify_ytdlp_youtube_error,
+        get_cooldown_epoch,
+        pace_youtube_offline_download,
+        record_youtube_bot_check,
+        record_youtube_success,
+    )
 
     if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
         raise ValueError("Invalid YouTube video ID")
     if cancelled():
         raise RuntimeError("Audio download cancelled")
+
+    epoch = get_cooldown_epoch()
+    remaining_cd, cd_code = check_youtube_bot_cooldown(video_id=video_id)
+    if remaining_cd > 0:
+        raise YouTubeBotCheckError(cd_code or "stream_bot_check", int(remaining_cd) + 1)
+
+    pace_youtube_offline_download(cancelled=cancelled)
+
     started = time.monotonic()
     size_limit = 100 * 1024 * 1024
+    staging_path = Path(staging)
 
     def progress(status):
         if (cancelled() or time.monotonic() - started > 120
                 or (status.get("downloaded_bytes") or 0) > size_limit):
             raise RuntimeError("Audio download stopped")
 
-    with yt_dlp.YoutubeDL({
-        "quiet": True, "no_warnings": True, "noplaylist": True, "cachedir": False,
+    base_opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
         "format": "bestaudio[ext=m4a]/bestaudio[ext=webm]",
-        "outtmpl": str(Path(staging) / "source.%(ext)s"),
-        "progress_hooks": [progress], "socket_timeout": 8, "retries": 0,
-        "fragment_retries": 0, "extractor_retries": 0, "max_filesize": size_limit,
+        "outtmpl": str(staging_path / "source.%(ext)s"),
+        "progress_hooks": [progress],
+        "socket_timeout": 8,
+        "retries": 0,
+        "fragment_retries": 0,
+        "extractor_retries": 0,
+        "max_filesize": size_limit,
         "skip_unavailable_fragments": False,
-    }) as downloader:
-        info = downloader.extract_info("https://www.youtube.com/watch?v=" + video_id, download=True)
-        if cancelled() or not isinstance(info, dict) or info.get("id") != video_id:
-            raise RuntimeError("Audio download stopped or did not match")
-        path = Path(downloader.prepare_filename(info))
-        if (path.parent.resolve() != Path(staging).resolve() or path.is_symlink() or not path.is_file()
-                or not 0 < path.stat().st_size <= size_limit):
-            raise RuntimeError("No complete local audio")
-    return path, _youtube_music_tags(info), str(info.get("title") or video_id)
+    }
+    variants = build_youtube_client_variants(base_opts, anchor_dir=staging_path.parent)
+
+    last_exc: Exception | None = None
+    last_code: str = "youtube_audio_unavailable"
+    for opts in variants:
+        if cancelled():
+            raise RuntimeError("Audio download cancelled")
+        # Clean any partial file left by an earlier client attempt inside staging.
+        for leftover in staging_path.glob("source.*"):
+            try:
+                leftover.unlink()
+            except OSError:
+                pass
+        try:
+            with yt_dlp.YoutubeDL(opts) as downloader:
+                info = downloader.extract_info("https://www.youtube.com/watch?v=" + video_id, download=True)
+                if cancelled() or not isinstance(info, dict) or info.get("id") != video_id:
+                    raise RuntimeError("Audio download stopped or did not match")
+                path = Path(downloader.prepare_filename(info))
+                if (path.parent.resolve() != staging_path.resolve() or path.is_symlink() or not path.is_file()
+                        or not 0 < path.stat().st_size <= size_limit):
+                    raise RuntimeError("No complete local audio")
+            record_youtube_success(video_id=video_id, epoch=epoch)
+            return path, _youtube_music_tags(info), str(info.get("title") or video_id)
+        except Exception as exc:
+            if cancelled():
+                raise RuntimeError("Audio download cancelled") from None
+            last_exc = exc
+            err_code = classify_ytdlp_youtube_error(exc, "youtube_audio_unavailable")
+            last_code = err_code
+            if err_code in EARLY_EXIT_STREAM_ERRORS:
+                if err_code == "stream_rate_limited":
+                    retry_s = record_youtube_bot_check("stream_rate_limited", video_id=video_id)
+                    raise YouTubeBotCheckError("stream_rate_limited", retry_s, str(exc)) from None
+                raise
+            continue
+
+    if last_code in ("stream_bot_check", "stream_rate_limited"):
+        retry_s = record_youtube_bot_check(last_code, video_id=video_id)
+        raise YouTubeBotCheckError(last_code, retry_s, str(last_exc or last_code)) from None
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("No complete local audio")
 
 
 def _youtube_music_tags(info: dict) -> dict:

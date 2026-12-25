@@ -436,7 +436,11 @@ def create_music_router(
             if not desktop_host and not lan_token:
                 raise HTTPException(404)
             if require_lan_auth and not matches_lan_token(request, lan_token):
-                raise HTTPException(401, "lan_token_required", headers=_HEADERS)
+                raise HTTPException(
+                    401,
+                    "lan_token_required",
+                    headers={**_HEADERS, "X-ImageX-Stream-Error": "lan_token_required"},
+                )
 
         origin = request.headers.get("origin")
         if (origin and origin.rstrip("/") not in _allowed_origins(request)) or (
@@ -446,7 +450,11 @@ def create_music_router(
         if safe_mode_enabled():
             if _catalog_engine_ref:
                 _catalog_engine_ref[0].invalidate_for_safe_mode()
-            raise HTTPException(403, "music_unclassified_in_safe_mode", headers=_HEADERS)
+            raise HTTPException(
+                403,
+                "music_unclassified_in_safe_mode",
+                headers={**_HEADERS, "X-ImageX-Stream-Error": "music_unclassified_in_safe_mode"},
+            )
 
     def _owner_scope_for_request(request: Request, media_device: str = "") -> str:
         raw_dev = (request.headers.get("x-imagex-device-id") or media_device).strip()
@@ -719,8 +727,23 @@ def create_music_router(
                 staging = Path(temp)
                 try:
                     source, tags, title = youtube_audio(video_id, staging, cancelled=safe_mode_enabled)
-                except Exception:
+                except Exception as exc:
                     guard(request)
+                    from .music_sources.ytdlp_guard import YouTubeBotCheckError, classify_ytdlp_youtube_error
+                    err_code = classify_ytdlp_youtube_error(exc, "youtube_audio_unavailable")
+                    retry_after = str(exc.retry_after_s) if isinstance(exc, YouTubeBotCheckError) else "30"
+                    if err_code == "stream_bot_check":
+                        raise HTTPException(
+                            503,
+                            "stream_bot_check",
+                            headers={**_HEADERS, "X-ImageX-Stream-Error": "stream_bot_check", "Retry-After": retry_after},
+                        ) from None
+                    if err_code == "stream_rate_limited":
+                        raise HTTPException(
+                            429,
+                            "stream_rate_limited",
+                            headers={**_HEADERS, "X-ImageX-Stream-Error": "stream_rate_limited", "Retry-After": retry_after},
+                        ) from None
                     raise HTTPException(502, "youtube_audio_unavailable") from None
                 guard(request)
                 exported = export_audio(
@@ -1036,11 +1059,20 @@ def create_music_router(
 
     def _stream_http_error(exc: StreamUnavailableError) -> HTTPException:
         code = str(exc)
+        error_headers = {**_HEADERS, "X-ImageX-Stream-Error": code}
         if code == "stream_rate_limited":
-            return HTTPException(429, code, headers={**_HEADERS, "Retry-After": "10"})
+            return HTTPException(429, code, headers={**error_headers, "Retry-After": "10"})
         if code in ("stream_bot_check", "stream_network_offline"):
-            return HTTPException(503, code, headers={**_HEADERS, "Retry-After": "10"})
-        return HTTPException(502, code, headers=_HEADERS)
+            return HTTPException(503, code, headers={**error_headers, "Retry-After": "10"})
+        if code == "stream_geo_blocked":
+            return HTTPException(451, code, headers=error_headers)
+        if code in ("stream_age_restricted", "stream_private_or_members", "stream_premium_or_drm"):
+            return HTTPException(403, code, headers=error_headers)
+        if code == "stream_track_unavailable":
+            return HTTPException(404, code, headers=error_headers)
+        if code == "stream_not_ready":
+            return HTTPException(409, code, headers=error_headers)
+        return HTTPException(502, code, headers=error_headers)
 
     # Browsers probe a file with multiple Range requests. Keep the descriptor and
     # its two-byte probe only in RAM. Recheck access and recording on every request.
@@ -1075,7 +1107,22 @@ def create_music_router(
         return hit[1]
 
     def _record_negative_stream_error(key: tuple, code: str) -> None:
-        ttl = 4.0 if code == "stream_network_offline" else 8.0 if code in ("stream_rate_limited", "stream_bot_check") else 0.0
+        if code == "stream_network_offline":
+            ttl = 4.0
+        elif code in ("stream_rate_limited", "stream_bot_check"):
+            ttl = 8.0
+        elif code in (
+            "stream_geo_blocked",
+            "stream_age_restricted",
+            "stream_private_or_members",
+            "stream_premium_or_drm",
+            "stream_track_unavailable",
+            "stream_not_ready",
+            "stream_identity_mismatch",
+        ):
+            ttl = 15.0
+        else:
+            ttl = 0.0
         if ttl <= 0:
             return
         neg_stream_cache[key] = (time.monotonic() + ttl, code)
@@ -1169,10 +1216,18 @@ def create_music_router(
                         "X-ImageX-Audio-SHA256": digest,
                     },
                 )
-            raise HTTPException(404, "track_not_found")
+            raise HTTPException(
+                404,
+                "track_not_found",
+                headers={**_HEADERS, "X-ImageX-Stream-Error": "track_not_found"},
+            )
 
         if not re.fullmatch(r"[A-Za-z0-9_-]{11}", item_id):
-            raise HTTPException(422, "invalid_stream_id")
+            raise HTTPException(
+                422,
+                "invalid_stream_id",
+                headers={**_HEADERS, "X-ImageX-Stream-Error": "invalid_stream_id"},
+            )
         return await _serve_audio(request, item_id)
 
     access_logger = logging.getLogger("uvicorn.access")
@@ -1188,7 +1243,11 @@ def create_music_router(
             audio = sessions.authorized_audio(binding_id, _owner_scope_for_request(request, device),
                                               catalog_engine.cache.safety_generation)
         except CatalogError as exc:
-            raise HTTPException(exc.status_code, exc.detail, headers=_HEADERS) from None
+            raise HTTPException(
+                exc.status_code,
+                exc.detail,
+                headers={**_HEADERS, "X-ImageX-Stream-Error": str(exc.detail)},
+            ) from None
         return await _serve_audio(request, audio.id, approved=audio)
 
     @router.api_route("/stream/{item_id}/video", methods=["GET", "HEAD"])
