@@ -20,6 +20,7 @@ import httpx
 
 from .host_quota_governor import get_host_quota_governor
 from .media_dates_cache import get_media_dates_cache
+from .notifications_service import canonicalize_youtube_channel_url
 from .profile_hub_execution_runtime import PublicHTTPSHttpxTransport
 from .profile_hub_recent import read_recent_profile
 
@@ -44,7 +45,7 @@ _ATOM_NS = "http://www.w3.org/2005/Atom"
 _YT_NS = "http://www.youtube.com/xml/schemas/2015"
 _MEDIA_NS = "http://search.yahoo.com/mrss/"
 
-_YOUTUBE_HOSTS = frozenset({"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"})
+_YOUTUBE_HOSTS = frozenset({"youtube.com", "www.youtube.com", "m.youtube.com", "mobile.youtube.com", "music.youtube.com"})
 _X_HOSTS = frozenset({"x.com", "www.x.com", "mobile.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"})
 _X_RESERVED_PATHS = frozenset({
     "home", "explore", "i", "search", "intent", "settings", "notifications",
@@ -844,7 +845,7 @@ async def _resolve_youtube_channel_id_with_status(
     if match:
         return match.group(1), 200, ""
 
-    cache_key = _normalize_url_key(url)
+    cache_key = canonicalize_youtube_channel_url(url) or _normalize_url_key(url)
     cached = _YOUTUBE_CHANNEL_ID_CACHE.get(cache_key)
     if cached:
         _YOUTUBE_CHANNEL_ID_CACHE.move_to_end(cache_key)

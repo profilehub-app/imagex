@@ -344,6 +344,12 @@ function getStatusPill(target: NormalizedTarget, t: Record<string, string>, isEn
       classes: 'bg-orange-500/10 border-orange-500/30 text-orange-400',
     };
   }
+  if (s === 'channel_not_found') {
+    return {
+      label: t.targetsStatusNotFound || (isEn ? 'Not found' : 'Não encontrado'),
+      classes: 'bg-amber-500/10 border-amber-500/30 text-amber-400',
+    };
+  }
   if (s === 'error' || s === 'poll_err' || s === 'drift_guard' || target.errorStreak > 0) {
     return {
       label: t.targetsStatusError || (isEn ? 'Error' : 'Erro'),
@@ -354,6 +360,17 @@ function getStatusPill(target: NormalizedTarget, t: Record<string, string>, isEn
     label: t.targetsStatusIdle || (isEn ? 'Idle' : 'Aguardando'),
     classes: 'bg-surface border-border text-[var(--text-secondary)]',
   };
+}
+
+function formatTargetError(lastError: string, t: Record<string, string>, isEn: boolean): string {
+  const code = lastError.trim().toLowerCase();
+  if (code === 'channel_lookup_http_404' || code === 'channel_not_found') {
+    return t.targetsErrorChannelNotFound || (isEn ? 'Channel not found (HTTP 404)' : 'Canal não encontrado (HTTP 404)');
+  }
+  if (code === 'channel_lookup_http_410') {
+    return t.targetsErrorChannelGone || (isEn ? 'Channel removed (HTTP 410)' : 'Canal removido (HTTP 410)');
+  }
+  return lastError;
 }
 
 export const NotificationsSettingsSection: React.FC = () => {
@@ -685,11 +702,13 @@ export const NotificationsSettingsSection: React.FC = () => {
       // Keep local config.mutedCreators snapshot synchronized with target pause state
       setConfig((prev) => {
         if (!prev) return prev;
+        const canonKey = target.targetKey.replace(/^creator:/, '');
         const nextMuted = new Set(prev.mutedCreators || []);
         if (!target.paused) {
-          nextMuted.add(target.urlOrId);
+          nextMuted.add(canonKey || target.urlOrId);
         } else {
           nextMuted.delete(target.urlOrId);
+          if (canonKey) nextMuted.delete(canonKey);
         }
         return { ...prev, mutedCreators: Array.from(nextMuted) };
       });
@@ -1275,7 +1294,13 @@ export const NotificationsSettingsSection: React.FC = () => {
                         </span>
                       </div>
                       {target.lastError && !target.paused && (
-                        <p className="text-[10.5px] text-rose-400 line-clamp-1">{target.lastError}</p>
+                        <p
+                          className={`text-[10.5px] line-clamp-1 ${
+                            target.lastStatus === 'channel_not_found' ? 'text-amber-400' : 'text-rose-400'
+                          }`}
+                        >
+                          {formatTargetError(target.lastError, t, isEn)}
+                        </p>
                       )}
                       {feedback && (
                         <p role="status" className="text-[10.5px] text-brand-400">

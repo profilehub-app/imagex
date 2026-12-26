@@ -14,11 +14,57 @@ interface CreatorNotificationBellProps {
 }
 
 const LOCALE_SUBDOMAIN_RE = /^(?:www|m|mobile|pt|es|fr|de|it|ru|ja|ko|pl|nl|en)\./i;
+const YOUTUBE_HOSTS = new Set([
+  'youtube.com',
+  'www.youtube.com',
+  'm.youtube.com',
+  'mobile.youtube.com',
+  'music.youtube.com',
+]);
+const YOUTUBE_CHANNEL_TABS = new Set([
+  'videos',
+  'shorts',
+  'streams',
+  'live',
+  'playlists',
+  'featured',
+  'community',
+  'about',
+  'releases',
+  'podcasts',
+  'courses',
+  'store',
+  'channels',
+  'posts',
+  'search',
+]);
 
 function normalizeUrl(raw: string): string {
   const cleaned = raw.trim();
   try {
     const parsed = new URL(cleaned);
+    const protocol = parsed.protocol.toLowerCase();
+    const rawHostname = parsed.hostname.toLowerCase();
+    if ((protocol === 'http:' || protocol === 'https:') && YOUTUBE_HOSTS.has(rawHostname)) {
+      const segs = parsed.pathname.split('/').filter(Boolean);
+      if (segs.length > 0) {
+        const first = segs[0];
+        const firstLower = first.toLowerCase();
+        if (first.startsWith('@') && first.length > 1) {
+          if (segs.length === 1 || (segs.length === 2 && YOUTUBE_CHANNEL_TABS.has(segs[1].toLowerCase()))) {
+            return `https://youtube.com/${firstLower}`;
+          }
+        } else if (firstLower === 'channel' && segs.length >= 2) {
+          if (segs.length === 2 || (segs.length === 3 && YOUTUBE_CHANNEL_TABS.has(segs[2].toLowerCase()))) {
+            return `https://youtube.com/channel/${segs[1]}`;
+          }
+        } else if ((firstLower === 'c' || firstLower === 'user') && segs.length >= 2) {
+          if (segs.length === 2 || (segs.length === 3 && YOUTUBE_CHANNEL_TABS.has(segs[2].toLowerCase()))) {
+            return `https://youtube.com/${firstLower}/${segs[1].toLowerCase()}`;
+          }
+        }
+      }
+    }
     let host = parsed.host.toLowerCase().replace(LOCALE_SUBDOMAIN_RE, '');
     if (host === 'twitter.com') host = 'x.com';
     let path = parsed.pathname.replace(/\/+$/, '');
@@ -35,7 +81,7 @@ function normalizeUrl(raw: string): string {
         path = segs.join('/');
       }
     }
-    return `${parsed.protocol.toLowerCase()}//${host}${path}${parsed.search}`;
+    return `${protocol}//${host}${path}${parsed.search}`;
   } catch {
     return cleaned.replace(/\/+$/, '');
   }

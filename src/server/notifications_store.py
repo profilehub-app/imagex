@@ -6,9 +6,10 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import re
 import sqlite3
 import threading
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from src.core.runtime_paths import get_app_base_dir
 
@@ -18,6 +19,27 @@ _SCHEMA_VERSION_V2 = 2
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _parse_iso_dt(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+_YT_HEALTHY_STATUSES = frozenset({"ok", "304", "seeded"})
+_YT_NOT_FOUND_ERRORS = frozenset({"channel_lookup_http_404", "channel_lookup_http_410"})
+_YT_TAB_SUFFIX_RE = re.compile(
+    r"/(?:videos|shorts|streams|live|playlists|featured|community|about|releases|podcasts|courses|store|channels|posts|search)/?(?:[?#].*)?$",
+    re.IGNORECASE,
+)
 
 
 def _decode_legacy_baseline_ids(raw: Any) -> list[str]:
@@ -1153,6 +1175,342 @@ class NotificationsStore:
         with self._lock, closing(self._connect()) as conn:
             row = conn.execute("SELECT MAX(version) AS v FROM schema_migrations").fetchone()
             return int(row["v"] or 0) if row is not None else 0
+
+    def find_youtube_target_by_channel_id(self, channel_id: str) -> dict[str, Any] | None:
+        clean_cid = (channel_id or "").strip()
+        if not clean_cid:
+            return None
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM watch_targets
+                WHERE kind = 'creator' AND resolved_channel_id = ?
+                ORDER BY COALESCE(enabled_at, '9999') ASC, target_key ASC
+                LIMIT 1
+                """,
+                (clean_cid,),
+            ).fetchone()
+            return self._row_to_target(row) if row is not None else None
+
+    def deduplicate_youtube_watch_targets(
+        self,
+        canonicalizer: Callable[[str], str] | None = None,
+    ) -> dict[str, int]:
+        """Idempotently merge duplicate YouTube watch_targets by canonical URL and resolved_channel_id."""
+        if canonicalizer is None:
+            from .notifications_service import canonicalize_youtube_channel_url
+
+            canonicalizer = canonicalize_youtube_channel_url
+
+        cols = (
+            "target_key", "kind", "url_or_id", "display_name", "source",
+            "enabled_at", "etag", "last_modified", "last_checked_at",
+            "next_check_at", "error_streak", "last_error", "watermark_published_at",
+            "avatar_url", "adapter", "tier", "is_nsfw", "paused", "watched_sections_json",
+            "resolved_feed_url", "resolved_channel_id", "last_known_page",
+            "head_anchors_json", "max_numeric_id_json", "pending_candidates_json",
+            "cadence_seconds", "last_new_item_at", "consecutive_304", "last_status",
+        )
+
+        def _min_iso(values: list[Any]) -> str | None:
+            parsed: list[tuple[datetime, str]] = []
+            for v in values:
+                dt = _parse_iso_dt(v)
+                if dt is not None:
+                    parsed.append((dt, str(v).strip()))
+            if parsed:
+                parsed.sort(key=lambda pair: pair[0])
+                return parsed[0][1]
+            return next((str(v).strip() for v in values if isinstance(v, str) and v.strip()), None)
+
+        def _max_iso(values: list[Any]) -> str | None:
+            parsed: list[tuple[datetime, str]] = []
+            for v in values:
+                dt = _parse_iso_dt(v)
+                if dt is not None:
+                    parsed.append((dt, str(v).strip()))
+            if parsed:
+                parsed.sort(key=lambda pair: pair[0])
+                return parsed[-1][1]
+            return next((str(v).strip() for v in values if isinstance(v, str) and v.strip()), None)
+
+        def _latest_key(row: dict[str, Any]) -> datetime:
+            return _parse_iso_dt(row.get("last_checked_at")) or _parse_iso_dt(row.get("enabled_at")) or datetime.min.replace(tzinfo=timezone.utc)
+
+        merged_groups = 0
+        removed_targets = 0
+        migrated_keys = 0
+
+        with self._lock, closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                raw_rows = conn.execute(
+                    """
+                    SELECT * FROM watch_targets
+                    WHERE kind = 'creator'
+                      AND (
+                        adapter = 'youtube_atom'
+                        OR LOWER(url_or_id) LIKE '%youtube.com%'
+                        OR LOWER(target_key) LIKE '%youtube.com%'
+                      )
+                    ORDER BY target_key ASC
+                    """
+                ).fetchall()
+                if not raw_rows:
+                    conn.rollback()
+                    return {"mergedGroups": 0, "removedTargets": 0, "migratedKeys": 0}
+
+                rows = [dict(r) for r in raw_rows]
+                n = len(rows)
+                parent = list(range(n))
+
+                def find(x: int) -> int:
+                    while parent[x] != x:
+                        parent[x] = parent[parent[x]]
+                        x = parent[x]
+                    return x
+
+                def union(a: int, b: int) -> None:
+                    ra, rb = find(a), find(b)
+                    if ra != rb:
+                        parent[rb] = ra
+
+                canon_urls: list[str] = []
+                by_cid: dict[str, int] = {}
+                by_canon: dict[str, int] = {}
+
+                for i, row in enumerate(rows):
+                    tk = str(row.get("target_key") or "")
+                    u_raw = str(row.get("url_or_id") or "")
+                    canon = canonicalizer(u_raw) or canonicalizer(tk.removeprefix("creator:"))
+                    canon_urls.append(canon)
+                    cid = str(row.get("resolved_channel_id") or "").strip()
+                    if cid:
+                        if cid in by_cid:
+                            union(i, by_cid[cid])
+                        else:
+                            by_cid[cid] = i
+                    if canon:
+                        if canon in by_canon:
+                            union(i, by_canon[canon])
+                        else:
+                            by_canon[canon] = i
+
+                groups: dict[int, list[int]] = {}
+                for i in range(n):
+                    groups.setdefault(find(i), []).append(i)
+
+                for indices in groups.values():
+                    members = [rows[i] for i in indices]
+                    member_canons = [canon_urls[i] for i in indices]
+
+                    # Pick surviving canonical target_key (prefer /@ handle form)
+                    handle_canon = next((c for c in member_canons if c and "/@" in c), "")
+                    any_canon = handle_canon or next((c for c in member_canons if c), "")
+                    surviving_key = f"creator:{any_canon}" if any_canon else str(members[0]["target_key"])
+
+                    if len(members) == 1 and str(members[0]["target_key"]) == surviving_key:
+                        continue
+
+                    if len(members) > 1:
+                        merged_groups += 1
+
+                    # Consolidate fields
+                    enabled_at = _min_iso([m.get("enabled_at") for m in members])
+                    watermark_published_at = _max_iso([m.get("watermark_published_at") for m in members])
+                    last_checked_at = _max_iso([m.get("last_checked_at") for m in members])
+                    last_new_item_at = _max_iso([m.get("last_new_item_at") for m in members])
+                    paused = 1 if any(bool(m.get("paused")) for m in members) else 0
+                    is_nsfw = 1 if any(bool(m.get("is_nsfw")) for m in members) else 0
+
+                    ordered_recent = sorted(members, key=_latest_key, reverse=True)
+                    healthy = [
+                        m
+                        for m in ordered_recent
+                        if str(m.get("last_status") or "").lower() in _YT_HEALTHY_STATUSES
+                        and int(m.get("error_streak") or 0) == 0
+                    ]
+                    state_src = healthy[0] if healthy else ordered_recent[0]
+
+                    # Prefer clean url_or_id matching surviving_key (prevents /@handle <-> /channel/UC... ping-pong)
+                    surviving_canon = surviving_key.removeprefix("creator:") if any_canon else ""
+                    url_candidates = [str(m.get("url_or_id") or "").strip() for m in ([state_src] + ordered_recent)]
+                    clean_url = next(
+                        (
+                            u
+                            for u in url_candidates
+                            if u
+                            and not _YT_TAB_SUFFIX_RE.search(u)
+                            and (not surviving_canon or canonicalizer(u) == surviving_canon)
+                        ),
+                        "",
+                    )
+                    if not clean_url:
+                        clean_url = any_canon or next(
+                            (u for u in url_candidates if u and not _YT_TAB_SUFFIX_RE.search(u)),
+                            "",
+                        )
+                    if not clean_url:
+                        clean_url = next((u for u in url_candidates if u), surviving_key.removeprefix("creator:"))
+
+                    resolved_channel_id = next(
+                        (str(m.get("resolved_channel_id") or "").strip() for m in ordered_recent if str(m.get("resolved_channel_id") or "").strip()),
+                        "",
+                    )
+                    resolved_feed_url = next(
+                        (str(m.get("resolved_feed_url") or "").strip() for m in ordered_recent if str(m.get("resolved_feed_url") or "").strip()),
+                        "",
+                    )
+                    display_name = next(
+                        (str(m.get("display_name") or "").strip() for m in ([state_src] + ordered_recent) if str(m.get("display_name") or "").strip()),
+                        "",
+                    )
+                    avatar_url = next(
+                        (str(m.get("avatar_url") or "").strip() for m in ([state_src] + ordered_recent) if str(m.get("avatar_url") or "").strip()),
+                        "",
+                    )
+                    source = next(
+                        (str(m.get("source") or "").strip() for m in ordered_recent if str(m.get("source") or "").strip()),
+                        "youtube",
+                    )
+
+                    # Merge watched_sections union preserving order
+                    merged_sections: list[str] = []
+                    for m in members:
+                        for sec in _safe_json_loads(m.get("watched_sections_json"), []):
+                            s = str(sec).strip()
+                            if s and s not in merged_sections:
+                                merged_sections.append(s)
+
+                    if healthy:
+                        error_streak = 0
+                        last_error = ""
+                        last_status = str(state_src.get("last_status") or "ok")
+                        etag = state_src.get("etag")
+                        last_modified = state_src.get("last_modified")
+                        consecutive_304 = int(state_src.get("consecutive_304") or 0)
+                        head_anchors_json = str(state_src.get("head_anchors_json") or "{}")
+                        max_numeric_id_json = str(state_src.get("max_numeric_id_json") or "{}")
+                        pending_candidates_json = str(state_src.get("pending_candidates_json") or "{}")
+                        cadence_seconds = max(60, int(state_src.get("cadence_seconds") or 300))
+                        next_check_at = state_src.get("next_check_at")
+                    else:
+                        error_streak = max(int(m.get("error_streak") or 0) for m in members)
+                        last_error = next(
+                            (str(m.get("last_error") or "").strip() for m in ordered_recent if str(m.get("last_error") or "").strip()),
+                            "",
+                        )
+                        last_status = str(state_src.get("last_status") or "pending")
+                        etag = state_src.get("etag")
+                        last_modified = state_src.get("last_modified")
+                        consecutive_304 = int(state_src.get("consecutive_304") or 0)
+                        head_anchors_json = str(state_src.get("head_anchors_json") or "{}")
+                        max_numeric_id_json = str(state_src.get("max_numeric_id_json") or "{}")
+                        pending_candidates_json = str(state_src.get("pending_candidates_json") or "{}")
+                        cadence_seconds = max(60, max(int(m.get("cadence_seconds") or 300) for m in members))
+                        next_check_at = _max_iso([m.get("next_check_at") for m in members])
+                        if last_error in _YT_NOT_FOUND_ERRORS and error_streak >= 3:
+                            last_status = "channel_not_found"
+                            cadence_seconds = max(cadence_seconds, 86400)
+                            ref_dt = _parse_iso_dt(last_checked_at) or datetime.now(timezone.utc)
+                            next_dt = _parse_iso_dt(next_check_at)
+                            min_next_dt = ref_dt + timedelta(seconds=86400)
+                            if next_dt is None or next_dt < min_next_dt:
+                                next_check_at = min_next_dt.isoformat()
+
+                    consolidated = {
+                        "target_key": surviving_key,
+                        "kind": "creator",
+                        "url_or_id": clean_url,
+                        "display_name": display_name,
+                        "source": source,
+                        "enabled_at": enabled_at,
+                        "etag": etag,
+                        "last_modified": last_modified,
+                        "last_checked_at": last_checked_at,
+                        "next_check_at": next_check_at,
+                        "error_streak": error_streak,
+                        "last_error": last_error,
+                        "watermark_published_at": watermark_published_at,
+                        "avatar_url": avatar_url,
+                        "adapter": "youtube_atom",
+                        "tier": str(state_src.get("tier") or "tier_a"),
+                        "is_nsfw": is_nsfw,
+                        "paused": paused,
+                        "watched_sections_json": _encode_json(merged_sections),
+                        "resolved_feed_url": resolved_feed_url,
+                        "resolved_channel_id": resolved_channel_id,
+                        "last_known_page": max(1, max(int(m.get("last_known_page") or 1) for m in members)),
+                        "head_anchors_json": head_anchors_json,
+                        "max_numeric_id_json": max_numeric_id_json,
+                        "pending_candidates_json": pending_candidates_json,
+                        "cadence_seconds": cadence_seconds,
+                        "last_new_item_at": last_new_item_at,
+                        "consecutive_304": consecutive_304,
+                        "last_status": last_status,
+                    }
+
+                    old_keys = [str(m["target_key"]) for m in members if str(m["target_key"]) != surviving_key]
+                    existing_survivor = conn.execute(
+                        "SELECT 1 FROM watch_targets WHERE target_key = ?",
+                        (surviving_key,),
+                    ).fetchone()
+
+                    if existing_survivor is None:
+                        placeholders = ", ".join("?" for _ in cols)
+                        col_list = ", ".join(cols)
+                        conn.execute(
+                            f"INSERT INTO watch_targets ({col_list}) VALUES ({placeholders})",
+                            tuple(consolidated[c] for c in cols),
+                        )
+                        migrated_keys += 1
+                    else:
+                        update_cols = [c for c in cols if c != "target_key"]
+                        assignments = ", ".join(f"{c} = ?" for c in update_cols)
+                        conn.execute(
+                            f"UPDATE watch_targets SET {assignments} WHERE target_key = ?",
+                            (*[consolidated[c] for c in update_cols], surviving_key),
+                        )
+
+                    for old_key in old_keys:
+                        conn.execute(
+                            """
+                            INSERT OR IGNORE INTO seen_items (
+                                target_key, section, item_id, numeric_id, published_at, first_seen_at
+                            )
+                            SELECT ?, section, item_id, numeric_id, published_at, first_seen_at
+                            FROM seen_items
+                            WHERE target_key = ?
+                            """,
+                            (surviving_key, old_key),
+                        )
+                        old_meta = conn.execute(
+                            "SELECT value FROM store_meta WHERE key = ?",
+                            (f"reseed_v5_done:{old_key}",),
+                        ).fetchone()
+                        if old_meta is not None:
+                            conn.execute(
+                                "INSERT OR IGNORE INTO store_meta (key, value) VALUES (?, ?)",
+                                (f"reseed_v5_done:{surviving_key}", str(old_meta["value"])),
+                            )
+                        conn.execute(
+                            "UPDATE watch_events SET target_key = ? WHERE target_key = ?",
+                            (surviving_key, old_key),
+                        )
+                        conn.execute("DELETE FROM seen_items WHERE target_key = ?", (old_key,))
+                        conn.execute("DELETE FROM watch_targets WHERE target_key = ?", (old_key,))
+                        removed_targets += 1
+
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+
+        return {
+            "mergedGroups": merged_groups,
+            "removedTargets": removed_targets,
+            "migratedKeys": migrated_keys,
+        }
 
     def get_health_summary(self, *, exclude_nsfw: bool = False) -> dict[str, Any]:
         with self._lock, closing(self._connect()) as conn:

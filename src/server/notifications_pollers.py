@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import random
+import re
 import time
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
@@ -52,6 +53,13 @@ _MAX_WATCH_CADENCE_SECONDS = 1800
 _AUTODISCOVER_FAIL_COOLDOWN_SECONDS = 300.0
 _AUTODISCOVER_FAIL_COOLDOWN: dict[str, float] = {}
 _AUTODISCOVER_INFLIGHT: dict[str, asyncio.Task[dict[str, Any]]] = {}
+_YOUTUBE_CHANNEL_ID_PATH_RE = re.compile(r"/channel/(UC[A-Za-z0-9_-]{20,})(?:/|$)")
+_YOUTUBE_NOT_FOUND_BACKOFF_STEPS: tuple[int, ...] = (3600, 21600, 86400)
+
+
+def _youtube_not_found_backoff_seconds(error_streak: int) -> int:
+    idx = max(0, min(len(_YOUTUBE_NOT_FOUND_BACKOFF_STEPS) - 1, int(error_streak) - 1))
+    return _YOUTUBE_NOT_FOUND_BACKOFF_STEPS[idx]
 
 
 def get_announcements_url() -> str:
@@ -761,6 +769,11 @@ def sync_watch_targets_from_favorites(service: NotificationsService) -> int:
     store = getattr(service, "store", None)
     if store is None or not hasattr(store, "upsert_target"):
         return 0
+    if hasattr(store, "deduplicate_youtube_watch_targets"):
+        try:
+            store.deduplicate_youtube_watch_targets()
+        except Exception as exc:
+            logger.debug("deduplicate_youtube_watch_targets skipped: %s", exc)
     favorites = load_favorite_profiles(strict=False, include_hidden=True)
     synced = 0
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -780,9 +793,24 @@ def sync_watch_targets_from_favorites(service: NotificationsService) -> int:
         adapter, tier = _detect_target_metadata(raw_url, source)
         target_key = f"creator:{norm_url}"
         existing = _safe_store_get_target(store, target_key)
+        if existing is None and adapter == "youtube_atom" and hasattr(store, "find_youtube_target_by_channel_id"):
+            cid_match = _YOUTUBE_CHANNEL_ID_PATH_RE.search(urlsplit(raw_url).path or "")
+            if cid_match:
+                try:
+                    by_cid = store.find_youtube_target_by_channel_id(cid_match.group(1))
+                    if by_cid is not None:
+                        target_key = str(by_cid["target_key"])
+                        existing = by_cid
+                except Exception:
+                    pass
+        effective_url = raw_url
+        if existing is not None and adapter == "youtube_atom":
+            existing_url = str(existing.get("url_or_id") or "").strip()
+            if existing_url and _normalize_url(existing_url) == target_key.removeprefix("creator:"):
+                effective_url = existing_url
         kwargs: dict[str, Any] = {
             "kind": "creator",
-            "url_or_id": raw_url,
+            "url_or_id": effective_url,
             "display_name": creator_name,
             "source": source or adapter,
             "adapter": adapter,
@@ -920,6 +948,8 @@ async def poll_creator_watch(
             })
     else:
         favorites = load_favorite_profiles(strict=False, include_hidden=not safe_locked)
+        seen_work_keys: set[str] = set()
+        seen_work_channel_ids: set[str] = set()
         for profile in favorites:
             if not isinstance(profile, dict):
                 continue
@@ -938,9 +968,21 @@ async def poll_creator_watch(
             if safe_locked and is_nsfw:
                 continue
             tk = f"creator:{norm_u}"
+            if tk in seen_work_keys:
+                continue
             trow = _safe_store_get_target(store, tk) or _safe_store_get_target(store, norm_u)
             if trow is not None and bool(trow.get("paused")):
                 continue
+            cid = str((trow or {}).get("resolved_channel_id") or "").strip()
+            if not cid:
+                cid_match = _YOUTUBE_CHANNEL_ID_PATH_RE.search(urlsplit(raw_u).path or "")
+                if cid_match:
+                    cid = cid_match.group(1)
+            if cid and cid in seen_work_channel_ids:
+                continue
+            seen_work_keys.add(tk)
+            if cid:
+                seen_work_channel_ids.add(cid)
             work_items.append({
                 "target_key": tk,
                 "url": raw_u,
@@ -962,6 +1004,8 @@ async def poll_creator_watch(
     fetched_count = 0
     baselines_dirty = False
     started_all_mono = time.monotonic()
+    resolved_cids_this_cycle: set[str] = set()
+    removed_or_merged_keys: set[str] = set()
 
     for entry in work_items:
         raw_url = str(entry["url"] or "").strip()
@@ -979,7 +1023,16 @@ async def poll_creator_watch(
         avatar_url = str(entry.get("avatar_url") or "").strip()
         is_nsfw = bool(entry.get("is_nsfw"))
         tk = str(entry.get("target_key") or f"creator:{norm_url}")
-        target_row = entry.get("row") or _safe_store_get_target(store, tk) or _safe_store_get_target(store, norm_url)
+        if tk in removed_or_merged_keys:
+            continue
+        fresh_row = _safe_store_get_target(store, tk) or _safe_store_get_target(store, norm_url)
+        # Skip stale work_item that was deleted/merged earlier in this same cycle
+        if entry.get("row") is not None and fresh_row is None and not is_single_target:
+            continue
+        target_row = fresh_row if fresh_row is not None else entry.get("row")
+        row_cid = str((target_row or {}).get("resolved_channel_id") or "").strip()
+        if row_cid and row_cid in resolved_cids_this_cycle and not is_single_target:
+            continue
 
         prev_etag = str((target_row or {}).get("etag") or "")
         prev_lm = str((target_row or {}).get("last_modified") or "")
@@ -1204,11 +1257,33 @@ async def poll_creator_watch(
             continue
 
         if http_status >= 400:
-            backoff_sec = governor.record_error(raw_url, status_code=http_status, now=ref_now) if fetcher is None else 0
-            cadence = max(backoff_sec, _compute_next_cadence_seconds(eff_tier, eff_adapter, base_cadence=base_cadence))
+            err_detail = str(getattr(fetch_result, "error_detail", "") or "").strip()
+            is_yt_not_found = eff_adapter == "youtube_atom" and (
+                http_status in (404, 410)
+                or err_detail in ("channel_lookup_http_404", "channel_lookup_http_410")
+            )
+            new_streak = prev_streak + 1
+            if is_yt_not_found:
+                # 404/410 on YouTube is per-channel, NEVER host-wide (do not poison www.youtube.com circuit breaker).
+                # Only count consecutive 404/410 failures toward channel_not_found.
+                prev_err_code = str((target_row or {}).get("last_error") or "").strip().lower()
+                prev_status_code = str((target_row or {}).get("last_status") or "").strip().lower()
+                prev_was_not_found = (
+                    prev_err_code in ("channel_lookup_http_404", "channel_lookup_http_410")
+                    or prev_status_code == "channel_not_found"
+                )
+                new_streak = (prev_streak + 1) if prev_was_not_found else 1
+                cadence = _youtube_not_found_backoff_seconds(new_streak)
+                last_status = "channel_not_found" if new_streak >= 3 else "error"
+                err_msg = (err_detail or f"channel_lookup_http_{http_status}")[:240]
+                event_type = "channel_not_found" if new_streak >= 3 else "poll_err"
+            else:
+                backoff_sec = governor.record_error(raw_url, status_code=http_status, now=ref_now) if fetcher is None else 0
+                cadence = max(backoff_sec, _compute_next_cadence_seconds(eff_tier, eff_adapter, base_cadence=base_cadence))
+                last_status = "error"
+                err_msg = (err_detail or f"HTTP {http_status}")[:240]
+                event_type = "poll_err"
             next_at = (ref_now + timedelta(seconds=cadence)).isoformat()
-            last_status = "error"
-            err_msg = str(getattr(fetch_result, "error_detail", "") or f"HTTP {http_status}")[:240]
             last_target_row = _safe_store_upsert_target(
                 store,
                 tk,
@@ -1221,13 +1296,13 @@ async def poll_creator_watch(
                 last_modified=prev_lm,
                 last_checked_at=ref_now_iso,
                 next_check_at=next_at,
-                error_streak=prev_streak + 1,
+                error_streak=new_streak,
                 last_error=err_msg,
                 avatar_url=eff_avatar,
                 adapter=eff_adapter,
                 tier=eff_tier,
                 is_nsfw=is_nsfw,
-                last_status="error",
+                last_status=last_status,
                 cadence_seconds=cadence,
             )
             _safe_store_record_event(
@@ -1235,7 +1310,7 @@ async def poll_creator_watch(
                 target_key=tk,
                 provider=source or eff_adapter,
                 adapter=eff_adapter,
-                event_type="poll_err",
+                event_type=event_type,
                 http_status=http_status,
                 duration_ms=duration_ms,
                 detail=err_msg,
@@ -1359,6 +1434,53 @@ async def poll_creator_watch(
                 created_at=ref_now_iso,
             )
             continue
+
+        # If a YouTube target just resolved its UC... channel_id for the first time,
+        # merge any existing duplicate BEFORE evaluating fresh_items so seen_items are unified
+        # and stale sibling rows cannot trigger duplicate alerts or be re-inserted in this cycle.
+        if eff_adapter == "youtube_atom" and eff_channel_id:
+            if not prev_channel_id and store is not None and hasattr(store, "deduplicate_youtube_watch_targets"):
+                try:
+                    existing_peer = (
+                        store.find_youtube_target_by_channel_id(eff_channel_id)
+                        if hasattr(store, "find_youtube_target_by_channel_id")
+                        else None
+                    )
+                    if existing_peer is not None and str(existing_peer.get("target_key") or "") != tk:
+                        # Record channel_id on this row first so Union-Find links both rows together
+                        _safe_store_upsert_target(
+                            store,
+                            tk,
+                            kind="creator",
+                            url_or_id=raw_url,
+                            display_name=creator_name,
+                            source=source or eff_adapter,
+                            adapter=eff_adapter,
+                            resolved_channel_id=eff_channel_id,
+                        )
+                        store.deduplicate_youtube_watch_targets()
+                        survivor = store.find_youtube_target_by_channel_id(eff_channel_id)
+                        if survivor is not None:
+                            old_tk = tk
+                            peer_tk = str(existing_peer.get("target_key") or "")
+                            tk = str(survivor.get("target_key") or tk)
+                            if old_tk != tk:
+                                removed_or_merged_keys.add(old_tk)
+                            if peer_tk and peer_tk != tk:
+                                removed_or_merged_keys.add(peer_tk)
+                            target_row = survivor
+                            prev_etag = str(survivor.get("etag") or prev_etag)
+                            prev_lm = str(survivor.get("last_modified") or prev_lm)
+                            prev_head_anchors = dict(survivor.get("head_anchors") or prev_head_anchors)
+                            prev_max_nid = dict(survivor.get("max_numeric_id") or prev_max_nid)
+                            prev_pending = dict(survivor.get("pending_candidates") or prev_pending)
+                            enabled_at_raw = str(survivor.get("enabled_at") or enabled_at_raw)
+                            enabled_at_dt = parse_published_at(enabled_at_raw) if enabled_at_raw else enabled_at_dt
+                            raw_url = str(survivor.get("url_or_id") or raw_url)
+                            norm_url = _normalize_url(raw_url)
+                except Exception as exc:
+                    logger.debug("Pre-eval YouTube dedup skipped for %s: %s", creator_name, exc)
+            resolved_cids_this_cycle.add(eff_channel_id)
 
         # Gather section-scoped seen IDs.
         # Do NOT resurrect legacy JSON creatorWatchBaselines for targets already managed in SQLite v2!
@@ -1707,7 +1829,7 @@ async def poll_creator_watch(
 
     if return_details:
         return {
-            "ok": last_status not in ("error",),
+            "ok": last_status not in ("error", "channel_not_found"),
             "target": last_target_row,
             "freshCount": total_fresh_count,
             "notifiedCount": notified_count,
@@ -1888,7 +2010,7 @@ class NotificationsScheduler:
             delta = (dt - now).total_seconds()
             if delta <= 0:
                 # Avoid 15s tight spin if a target failed/deferred and remained overdue
-                if str(trow.get("last_status") or "") in ("error", "deferred", "cooldown", "quota_skip", "auth_required"):
+                if str(trow.get("last_status") or "") in ("error", "channel_not_found", "deferred", "cooldown", "quota_skip", "auth_required"):
                     continue
                 delta = 60.0
             if earliest_delta is None or delta < earliest_delta:

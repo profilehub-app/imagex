@@ -6,6 +6,7 @@ import asyncio
 from datetime import datetime, timezone
 import base64
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -24,6 +25,8 @@ from .desktop_background_service import get_desktop_background_service
 from .notifications_store import NotificationsStore
 from .push_dispatchers import build_external_push_payload, send_ntfy, send_web_push
 from .web_push_crypto import VapidKeyPair, load_or_create_vapid_keys
+
+logger = logging.getLogger("imagex_notifications")
 
 _FEED_LIMIT = 100
 _VALID_INTERVALS = {15, 30, 60}
@@ -193,10 +196,63 @@ def _default_state() -> dict[str, Any]:
 
 
 _LOCALE_SUBDOMAIN_RE = re.compile(r"^(?:www|m|mobile|pt|es|fr|de|it|ru|ja|ko|pl|nl|en)\.", re.IGNORECASE)
+_YOUTUBE_CHANNEL_ID_PATH_RE = re.compile(r"/channel/(UC[A-Za-z0-9_-]{20,})(?:/|$)")
+_YOUTUBE_HOSTS = frozenset({"youtube.com", "www.youtube.com", "m.youtube.com", "mobile.youtube.com", "music.youtube.com"})
+_YOUTUBE_CHANNEL_TABS = frozenset({
+    "videos",
+    "shorts",
+    "streams",
+    "live",
+    "playlists",
+    "featured",
+    "community",
+    "about",
+    "releases",
+    "podcasts",
+    "courses",
+    "store",
+    "channels",
+    "posts",
+    "search",
+})
+
+
+def canonicalize_youtube_channel_url(url: str) -> str:
+    """Return canonical https://youtube.com channel URL, or '' for non-channel URLs."""
+    value = (url or "").strip()
+    if not value:
+        return ""
+    parts = urlsplit(value)
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+        return ""
+    host = (parts.hostname or "").lower()
+    if host not in _YOUTUBE_HOSTS:
+        return ""
+    segs = [s for s in parts.path.split("/") if s]
+    if not segs:
+        return ""
+    first = segs[0]
+    first_lower = first.lower()
+    if first.startswith("@") and len(first) > 1:
+        if len(segs) == 1 or (len(segs) == 2 and segs[1].lower() in _YOUTUBE_CHANNEL_TABS):
+            return f"https://youtube.com/{first_lower}"
+        return ""
+    if first_lower == "channel" and len(segs) >= 2:
+        if len(segs) == 2 or (len(segs) == 3 and segs[2].lower() in _YOUTUBE_CHANNEL_TABS):
+            return f"https://youtube.com/channel/{segs[1]}"
+        return ""
+    if first_lower in ("c", "user") and len(segs) >= 2:
+        if len(segs) == 2 or (len(segs) == 3 and segs[2].lower() in _YOUTUBE_CHANNEL_TABS):
+            return f"https://youtube.com/{first_lower}/{segs[1].lower()}"
+        return ""
+    return ""
 
 
 def _normalize_url(url: str) -> str:
     value = (url or "").strip()
+    yt_canon = canonicalize_youtube_channel_url(value)
+    if yt_canon:
+        return yt_canon
     parts = urlsplit(value)
     if parts.scheme in ("http", "https") and parts.netloc:
         host = _LOCALE_SUBDOMAIN_RE.sub("", parts.netloc.lower())
@@ -271,6 +327,10 @@ class NotificationsService:
         self._config = self._sanitize_loaded_config(_load_json_dict(self.config_path, _default_config()))
         self._state = self._sanitize_loaded_state(_load_json_dict(self.state_path, _default_state()))
         self.store = NotificationsStore(self.data_dir / "notifications.sqlite3")
+        try:
+            self.store.deduplicate_youtube_watch_targets(canonicalizer=canonicalize_youtube_channel_url)
+        except Exception as exc:
+            logger.debug("Initial YouTube target deduplication skipped: %s", exc)
         self._sse_subscribers: list[tuple[asyncio.AbstractEventLoop | None, asyncio.Queue[dict[str, Any]]]] = []
         self._wakeup_callbacks: list[Callable[..., Any]] = []
 
@@ -991,6 +1051,8 @@ class NotificationsService:
         if not norm_url:
             return {"ok": True, "action": "ignored"}
         target_key = f"creator:{norm_url}"
+        cid_match = _YOUTUBE_CHANNEL_ID_PATH_RE.search(urlsplit(raw_url).path or "")
+        yt_cid = cid_match.group(1) if cid_match else ""
 
         if not favorited:
             deleted = False
@@ -998,9 +1060,26 @@ class NotificationsService:
                 deleted = self.store.delete_target(target_key, delete_seen=False)
                 if not deleted:
                     deleted = self.store.delete_target(norm_url, delete_seen=False)
+                if yt_cid and hasattr(self.store, "find_youtube_target_by_channel_id"):
+                    by_cid = self.store.find_youtube_target_by_channel_id(yt_cid)
+                    if by_cid is not None:
+                        other_key = str(by_cid.get("target_key") or "")
+                        if other_key and self.store.delete_target(other_key, delete_seen=False):
+                            deleted = True
+                            target_key = other_key
             except Exception:
                 deleted = False
             return {"ok": True, "action": "deleted" if deleted else "absent", "targetKey": target_key}
+
+        existing = None
+        try:
+            existing = self.store.get_target(target_key)
+            if existing is None and yt_cid and hasattr(self.store, "find_youtube_target_by_channel_id"):
+                existing = self.store.find_youtube_target_by_channel_id(yt_cid)
+                if existing is not None:
+                    target_key = str(existing.get("target_key") or target_key)
+        except Exception:
+            existing = None
 
         profile = dict(profile_data) if isinstance(profile_data, dict) else {}
         source = str(profile.get("source") or profile.get("platform") or profile.get("site") or "").strip().lower()
@@ -1033,12 +1112,18 @@ class NotificationsService:
         except Exception:
             is_nsfw = self._is_creator_url_nsfw(raw_url)
 
+        effective_url = raw_url
+        if existing is not None and adapter == "youtube_atom":
+            ex_url = str(existing.get("url_or_id") or "").strip()
+            if ex_url and _normalize_url(ex_url) == target_key.removeprefix("creator:"):
+                effective_url = ex_url
+
         now_iso = datetime.now(timezone.utc).isoformat()
         try:
             self.store.upsert_target(
                 target_key=target_key,
                 kind="creator",
-                url_or_id=raw_url,
+                url_or_id=effective_url,
                 display_name=display_name,
                 source=source or adapter,
                 avatar_url=avatar_url,
