@@ -176,11 +176,14 @@ def _parse_youtube_items(context,parent,items,mutations,ie):
 def _youtube_bootstrap(video_id,html):
     import yt_dlp
     from yt_dlp.extractor.youtube import YoutubeIE
+    from .profile_hub_engagement import youtube_confirmed_video_id
     with yt_dlp.YoutubeDL({'quiet':True,'no_warnings':True,'cachedir':False}) as downloader:
         ie=YoutubeIE(downloader)
         player=ie._search_json(ie._YT_INITIAL_PLAYER_RESPONSE_RE,html,video_id,'player',default={})
-        if player.get('videoDetails',{}).get('videoId')!=video_id:raise ValueError('comments_context_changed')
-        config=ie.extract_ytcfg(video_id,html);initial=ie.extract_yt_initial_data(video_id,html,fatal=False) or {}
+        initial=ie.extract_yt_initial_data(video_id,html,fatal=False) or {}
+        actual_id,_=youtube_confirmed_video_id(player,initial)
+        if actual_id!=video_id:raise ValueError('comments_context_changed')
+        config=ie.extract_ytcfg(video_id,html)
         if not config:raise ValueError('comments_bootstrap_unavailable')
         section=next((value for value in _walk_key(initial.get('contents',{}),'itemSectionRenderer')
             if isinstance(value,dict) and value.get('sectionIdentifier')=='comment-item-section'),None)

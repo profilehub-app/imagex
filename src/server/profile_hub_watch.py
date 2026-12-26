@@ -140,7 +140,7 @@ async def _read_watch_data(url):
                 if isinstance(raw_ud,str) and raw_ud.strip():
                     saved_ud=await asyncio.to_thread(
                         persist_watch_upload_date_sync,canonical,raw_ud,
-                        date_source='youtube_microformat',provider='youtube',
+                        date_source=data.get('upload_date_source') or 'youtube_microformat',provider='youtube',
                     )
                     if saved_ud:
                         details_dict['upload_date']=saved_ud

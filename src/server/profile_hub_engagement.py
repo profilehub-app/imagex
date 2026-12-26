@@ -60,6 +60,26 @@ def _label_count(label):
     return unique_source_count(tokens)
 
 
+def youtube_confirmed_video_id(player,initial):
+    """Extract (candidate_video_id, used_login_fallback) without trusting non-LOGIN_REQUIRED fallbacks.
+
+    Callers MUST verify exact equality with the requested video_id.
+    """
+    if isinstance(player,dict):
+        details=player.get('videoDetails')
+        if isinstance(details,dict) and details.get('videoId') is not None:
+            return details.get('videoId'),False
+        playability=player.get('playabilityStatus')
+        if isinstance(playability,dict) and playability.get('status')=='LOGIN_REQUIRED':
+            if isinstance(initial,dict):
+                endpoint=initial.get('currentVideoEndpoint')
+                watch=endpoint.get('watchEndpoint') if isinstance(endpoint,dict) else None
+                fallback_id=watch.get('videoId') if isinstance(watch,dict) else None
+                if isinstance(fallback_id,str) and fallback_id:
+                    return fallback_id,True
+    return None,False
+
+
 def youtube_page_counts(video_id,html,*,require_identity=False):
     import yt_dlp
     from yt_dlp.extractor.youtube import YoutubeIE
@@ -67,7 +87,7 @@ def youtube_page_counts(video_id,html,*,require_identity=False):
         extractor=YoutubeIE(downloader)
         player=extractor._search_json(extractor._YT_INITIAL_PLAYER_RESPONSE_RE,html,video_id,'initial player response',default={})
         initial=extractor.extract_yt_initial_data(video_id,html,fatal=False) or {}
-    actual=player.get('videoDetails',{}).get('videoId')
+    actual,_=youtube_confirmed_video_id(player,initial)
     if actual is not None and actual!=video_id:raise ValueError('engagement_context_changed')
     if require_identity and actual!=video_id:raise ValueError('engagement_identity_unconfirmed')
     counts=[]

@@ -623,13 +623,15 @@ def _youtube_record(renderer,modern):
 def youtube_watch_data(video_id,html):
     import yt_dlp
     from yt_dlp.extractor.youtube import YoutubeIE
-    from .profile_hub_engagement import youtube_page_counts
+    from .profile_hub_engagement import youtube_confirmed_video_id,youtube_page_counts
     with yt_dlp.YoutubeDL({'quiet':True,'no_warnings':True,'cachedir':False}) as downloader:
         ie=YoutubeIE(downloader)
         initial=ie.extract_yt_initial_data(video_id,html,fatal=False) or {}
         player=ie._search_json(ie._YT_INITIAL_PLAYER_RESPONSE_RE,html,video_id,'initial player response',default={})
-    detail=player.get('videoDetails',{})
-    if detail.get('videoId')!=video_id:raise ValueError('watch_context_changed')
+    detail=player.get('videoDetails') if isinstance(player.get('videoDetails'),dict) else {}
+    actual_id,used_login_fallback=youtube_confirmed_video_id(player,initial)
+    if actual_id!=video_id:raise ValueError('watch_context_changed')
+    if used_login_fallback:detail={}
     section=initial.get('contents',{}).get('twoColumnWatchNextResults',{}).get('secondaryResults',{}).get('secondaryResults')
     videos=[];seen={video_id}
     def items(values):
@@ -652,26 +654,63 @@ def youtube_watch_data(video_id,html):
     channel_id=detail.get('channelId')
     from .profile_hub_comment_sources import source_author_url
     author_url=source_author_url({'author_id':channel_id},'https://www.youtube.com')
-    author_avatar=None;audience_text=None
+    author_avatar=None;audience_text=None;owner_author_name=None
+    fallback_title=None;fallback_description=None
     # Read only the current video's primary owner, never recommendation owners.
     primary=_json_path(initial,'contents','twoColumnWatchNextResults','results','results','contents')
+    if used_login_fallback:
+        for item in primary if isinstance(primary,list) else []:
+            if fallback_title is None:
+                primary_info=_json_path(item,'videoPrimaryInfoRenderer')
+                if isinstance(primary_info,dict):
+                    fallback_title=(_json_text(primary_info.get('title')) or '').strip() or None
+            if not fallback_description:
+                secondary_info=_json_path(item,'videoSecondaryInfoRenderer')
+                if isinstance(secondary_info,dict):
+                    attr_desc=_json_path(secondary_info,'attributedDescription','content')
+                    legacy_desc=_json_text(secondary_info.get('description'))
+                    if isinstance(attr_desc,str) and attr_desc:
+                        fallback_description=attr_desc
+                    elif isinstance(legacy_desc,str) and legacy_desc:
+                        fallback_description=legacy_desc
+                    elif fallback_description is None and isinstance(attr_desc,str):
+                        fallback_description=attr_desc
+                    elif fallback_description is None and isinstance(legacy_desc,str):
+                        fallback_description=legacy_desc
     for item in primary if isinstance(primary,list) else []:
         owner=_json_path(item,'videoSecondaryInfoRenderer','owner','videoOwnerRenderer')
         if not isinstance(owner,dict):continue
         runs=_json_path(owner,'title','runs')
         navigation=[owner.get('navigationEndpoint'),*(_json_path(run,'navigationEndpoint') for run in runs if isinstance(run,dict))] if isinstance(runs,list) else [owner.get('navigationEndpoint')]
-        identities={identity for endpoint in navigation if isinstance(identity:=_json_path(endpoint,'browseEndpoint','browseId'),str)}
+        identities={
+            identity for endpoint in navigation
+            if isinstance(identity:=_json_path(endpoint,'browseEndpoint','browseId'),str)
+            and re.fullmatch(r'UC[A-Za-z0-9_-]{22}',identity)
+        }
         if channel_id:
             if not author_url:continue
             if identities and channel_id not in identities:continue
         else:
-            if not identities and _json_text(owner.get('title'))!=detail.get('author'):continue
+            if not identities and (not isinstance(detail.get('author'),str) or _json_text(owner.get('title'))!=detail.get('author')):continue
+        owner_author_name=(_json_text(owner.get('title')) or '').strip() or None
         # Keep the source's compact display label; it is not an exact integer.
         audience_text=_json_text(owner.get('subscriberCountText'))
         thumbnails=_json_path(owner,'thumbnail','thumbnails')
         for thumbnail in thumbnails if isinstance(thumbnails,list) else []:
             if isinstance(thumbnail,dict) and (safe:=_url(thumbnail.get('url'),'https://www.youtube.com')):author_avatar=safe
-        declared=source_author_url({'author_id':channel_id,'author_url':next((value for endpoint in navigation if isinstance(value:=_json_path(endpoint,'browseEndpoint','canonicalBaseUrl'),str) and value),None)},'https://www.youtube.com')
+        resolved_channel_id=channel_id
+        if not resolved_channel_id and used_login_fallback and len(identities)==1:
+            resolved_channel_id=next(iter(identities))
+        if not resolved_channel_id and used_login_fallback and len(identities)>1:
+            declared=None
+        else:
+            candidate_bases={
+                base for endpoint in navigation
+                if isinstance(base:=_json_path(endpoint,'browseEndpoint','canonicalBaseUrl'),str) and base.strip()
+                and (not resolved_channel_id or _json_path(endpoint,'browseEndpoint','browseId')==resolved_channel_id)
+            }
+            canonical_base=next(iter(candidate_bases)) if len(candidate_bases)==1 else None
+            declared=source_author_url({'author_id':resolved_channel_id,'author_url':canonical_base},'https://www.youtube.com')
         if declared:author_url=declared
         break
     from .profile_hub_publication_dates import _resolve_watch_upload_date
@@ -683,15 +722,22 @@ def youtube_watch_data(video_id,html):
         if isinstance(raw_dt,dict):
             yt_date_text=_json_text(raw_dt)
             if yt_date_text:break
-    upload_date=_resolve_watch_upload_date(
-        [microformat.get('publishDate'),microformat.get('uploadDate')],
-        html,
-    ) or _resolve_watch_upload_date([yt_date_text])
-    return {'details':{'title':detail.get('title') if isinstance(detail.get('title'),str) else None,
-        'description':detail.get('shortDescription') if isinstance(detail.get('shortDescription'),str) else None,
+    upload_date=_resolve_watch_upload_date([microformat.get('publishDate'),microformat.get('uploadDate')])
+    upload_date_source='youtube_microformat' if upload_date else None
+    if not upload_date:
+        upload_date=_resolve_watch_upload_date([],html)
+        if upload_date:upload_date_source='json_ld'
+    if not upload_date:
+        upload_date=_resolve_watch_upload_date([yt_date_text])
+        if upload_date:upload_date_source='youtube_datetext'
+    resolved_title=detail.get('title') if isinstance(detail.get('title'),str) else (fallback_title if used_login_fallback else None)
+    resolved_description=detail.get('shortDescription') if isinstance(detail.get('shortDescription'),str) else (fallback_description if used_login_fallback else None)
+    resolved_author_name=detail.get('author') if isinstance(detail.get('author'),str) else (owner_author_name if used_login_fallback else None)
+    return {'details':{'title':resolved_title,
+        'description':resolved_description,
         'upload_date':upload_date,
-        'author_name':detail.get('author') if isinstance(detail.get('author'),str) else None,'author_url':author_url,
+        'author_name':resolved_author_name,'author_url':author_url,
         'author_avatar_url':author_avatar,'audience_count_text':audience_text,'audience_kind':'subscribers' if audience_text else None,
         'artists':[],
         'reaction_kind':'like_dislike','like_count':counts['like_count'],'comment_count':counts['comment_count'],'dislike_count':None},
-        'videos':videos,'related_present':isinstance(section,dict)}
+        'videos':videos,'related_present':isinstance(section,dict),'upload_date_source':upload_date_source}
