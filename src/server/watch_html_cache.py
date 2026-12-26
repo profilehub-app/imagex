@@ -6,6 +6,7 @@ round-trips, while strictly enforcing Content Safety checks on every lookup.
 """
 from __future__ import annotations
 
+import threading
 import time
 from collections import OrderedDict
 from typing import Optional, Tuple
@@ -18,10 +19,12 @@ WATCH_HTML_MAX_BYTES: int = 4 * 1024 * 1024
 
 # Key: (safe_mode_enabled: int, safety_revision: int, url: str)
 # Value: (expires_monotonic: float, final_url: str, html_text: str)
+_cache_lock = threading.Lock()
 _cache: "OrderedDict[Tuple[int, int, str], Tuple[float, str, str]]" = OrderedDict()
 
 
 def _prune_expired(now: float) -> None:
+    """Prune expired entries. Caller must hold _cache_lock."""
     expired = [k for k, (exp, _, _) in _cache.items() if exp <= now]
     for k in expired:
         _cache.pop(k, None)
@@ -35,16 +38,17 @@ def get_cached_watch_html(url: str) -> Optional[Tuple[str, str]]:
     safety.assert_url_allowed(url, allow_safe_asset_rescue=True)
     key = (int(safety.is_enabled()), safety.get_revision(), url)
     now = time.monotonic()
-    entry = _cache.get(key)
-    if entry is None:
-        return None
-    expires_at, final_url, html_text = entry
-    if expires_at <= now:
-        _cache.pop(key, None)
-        return None
+    with _cache_lock:
+        entry = _cache.get(key)
+        if entry is None:
+            return None
+        expires_at, final_url, html_text = entry
+        if expires_at <= now:
+            _cache.pop(key, None)
+            return None
+        _cache.move_to_end(key)
     if final_url and final_url != url:
         safety.assert_url_allowed(final_url, allow_safe_asset_rescue=True)
-    _cache.move_to_end(key)
     return final_url, html_text
 
 
@@ -65,14 +69,17 @@ def put_cached_watch_html(
     if final_url and final_url != url:
         safety.assert_url_allowed(final_url, allow_safe_asset_rescue=True)
     now = time.monotonic()
-    _prune_expired(now)
     key = (int(safety.is_enabled()), safety.get_revision(), url)
-    _cache[key] = (now + max(1.0, float(ttl_seconds)), final_url or url, html_text)
-    _cache.move_to_end(key)
-    while len(_cache) > WATCH_HTML_MAX_ENTRIES:
-        _cache.popitem(last=False)
+    expires_at = now + max(1.0, float(ttl_seconds))
+    with _cache_lock:
+        _prune_expired(now)
+        _cache[key] = (expires_at, final_url or url, html_text)
+        _cache.move_to_end(key)
+        while len(_cache) > WATCH_HTML_MAX_ENTRIES:
+            _cache.popitem(last=False)
 
 
 def clear_watch_html_cache() -> None:
     """Clear all cached watch HTML entries (for tests and policy resets)."""
-    _cache.clear()
+    with _cache_lock:
+        _cache.clear()

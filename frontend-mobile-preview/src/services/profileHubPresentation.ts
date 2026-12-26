@@ -1,6 +1,7 @@
 import { translations } from '../i18n/translations';
 import { useAppStore } from '../store/useAppStore';
 import type { Language } from '../types';
+import { parseSafeCalendarDate } from '../utils/formatMediaPublishDate';
 
 // Bound traversal of nested source JSON, including malformed/cyclic cached values.
 const MAX_PROFILE_BIO_DEPTH = 8;
@@ -63,18 +64,20 @@ export function formatProfileDate(value: string | null | undefined, language: La
     return new Intl.RelativeTimeFormat(language, { numeric }).format(-Number(demoRelative[1]),
       unit.startsWith('dia') ? 'day' : unit.startsWith('semana') ? 'week' : unit.startsWith('an') ? 'year' : 'month');
   }
-  const calendar = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  const date = calendar
-    ? new Date(Number(calendar[1]), Number(calendar[2]) - 1, Number(calendar[3]))
-    : new Date(value);
-  if (calendar && (date.getFullYear() !== Number(calendar[1]) ||
-      date.getMonth() !== Number(calendar[2]) - 1 || date.getDate() !== Number(calendar[3]))) return unknown;
-  if (!Number.isFinite(date.getTime()) || date.getTime() > now.getTime()) return unknown;
+  const trimmed = value.trim();
+  const calendar = /^\d{4}-\d{2}-\d{2}$/.test(trimmed);
+  const date = calendar ? parseSafeCalendarDate(trimmed) : new Date(trimmed);
+  if (!date || !Number.isFinite(date.getTime())) return unknown;
   const day = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
-  const days = Math.floor((day(now) - day(date)) / MILLISECONDS_PER_DAY);
+  if (calendar) {
+    if (day(date) > day(now) + MILLISECONDS_PER_DAY) return unknown;
+  } else if (date.getTime() > now.getTime() + MILLISECONDS_PER_DAY) {
+    return unknown;
+  }
+  const days = Math.max(0, Math.floor((day(now) - day(date)) / MILLISECONDS_PER_DAY));
   const relative = new Intl.RelativeTimeFormat(language, { numeric });
   // Timestamp precision is opt-in; existing calendar-date consumers keep their labels.
-  const seconds = Math.floor((now.getTime() - date.getTime()) / MILLISECONDS_PER_SECOND);
+  const seconds = Math.max(0, Math.floor((now.getTime() - date.getTime()) / MILLISECONDS_PER_SECOND));
   const minimumUnit = options.minimumUnit ?? 'day';
   if (!calendar && ['second', 'minute', 'hour'].includes(minimumUnit)) {
     if (minimumUnit === 'second' && seconds < SECONDS_PER_MINUTE) return relative.format(-seconds, 'second');

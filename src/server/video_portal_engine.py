@@ -602,11 +602,18 @@ def _title_from_url_slug(url: str) -> str:
     return ""
 
 
-def parse_portal_video_cards(html: str, base_url: str, desc: VideoPortalDescriptor) -> list[dict[str, Any]]:
+def parse_portal_video_cards(
+    html: str,
+    base_url: str,
+    desc: VideoPortalDescriptor,
+    *,
+    strict_watch_scope: bool = False,
+) -> list[dict[str, Any]]:
     """Extract normalized video card dictionaries from an HTML video grid."""
     if not html:
         return []
     vc = desc.video_cards or {}
+    container_sel = vc.get("containerSelector")
     card_sel = vc.get("cardSelector") or "div.portal-card"
     id_attr = vc.get("videoIdAttr") or "data-id"
     eid_attr = vc.get("videoEidAttr") or "data-eid"
@@ -616,16 +623,30 @@ def parse_portal_video_cards(html: str, base_url: str, desc: VideoPortalDescript
     preview_attrs = list(vc.get("previewVideoAttrs") or ["data-pvv", "data-mediabook"])
     dur_sel = vc.get("durationSelector") or "span.duration"
     qual_sel = vc.get("qualitySelector") or "span.video-hd-mark"
-    author_link_sel = vc.get("authorLinkSelector") or "p.metadata a"
+    has_explicit_author_key = "authorLinkSelector" in vc
+    raw_author_link_sel = vc.get("authorLinkSelector") if has_explicit_author_key else "p.metadata a"
+    author_link_sel = (
+        raw_author_link_sel.strip()
+        if isinstance(raw_author_link_sel, str) and raw_author_link_sel.strip()
+        else None
+    )
+    author_disabled = has_explicit_author_key and author_link_sel is None
     author_name_sel = vc.get("authorNameSelector") or "span.name"
     views_sel = vc.get("viewsSelector") or "p.metadata"
     views_re = vc.get("viewsRegex") or r"([0-9]+(?:\.[0-9]+)?\s*[KkMm]?\s*Views?)"
 
     parser = LexborHTMLParser(html)
+    scope_root: Any = parser
+    if strict_watch_scope and isinstance(container_sel, str) and container_sel.strip():
+        scope_root = parser.css_first(container_sel.strip())
+        if scope_root is None:
+            return []
     results: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
 
-    for card in parser.css(card_sel):
+    for card in scope_root.css(card_sel):
+        if strict_watch_scope and _is_inside_nav_chrome(card):
+            continue
         title_node = card.css_first(title_sel) or card.css_first("a[href]")
         href = (title_node.attributes.get("href") if title_node else None) or ""
         if not href:
@@ -712,7 +733,7 @@ def parse_portal_video_cards(html: str, base_url: str, desc: VideoPortalDescript
                 if cand_name and not _has_script_artifact(cand_name) and not _is_non_title_badge_text(cand_name):
                     author_name = cand_name
                     author_url = cand_author_url
-        if not author_name:
+        if not author_name and not author_disabled:
             for a_cand in card.css("a[href]"):
                 raw_ahref = a_cand.attributes.get("href") or ""
                 if not raw_ahref:
@@ -1774,9 +1795,12 @@ def _find_jsonld_video_object(node: Any) -> Optional[dict[str, Any]]:
     typ = node.get("@type")
     if typ == "VideoObject" or (isinstance(typ, list) and "VideoObject" in typ):
         return node
-    graph = node.get("@graph")
-    if graph is not None:
-        return _find_jsonld_video_object(graph)
+    for nested_key in ("mainEntity", "video", "@graph"):
+        nested = node.get(nested_key)
+        if nested is not None:
+            found = _find_jsonld_video_object(nested)
+            if found is not None:
+                return found
     return None
 
 
@@ -1903,7 +1927,12 @@ def extract_portal_watch_data(
         og_d = parser.css_first('meta[property="og:description"], meta[name="description"]')
         description = _clean_text(og_d.attributes.get("content")) if og_d else ""
 
-    upload_date = _clean_text(ld_obj.get("uploadDate") or ld_obj.get("datePublished")) or None
+    from .profile_hub_publication_dates import _resolve_watch_upload_date
+
+    upload_date = _resolve_watch_upload_date(
+        [ld_obj.get("uploadDate"), ld_obj.get("datePublished")],
+        html,
+    )
 
     view_count_text = None
     stat = ld_obj.get("interactionStatistic")

@@ -229,7 +229,7 @@ export interface TimelinePost {
   // When a source-relative label was actually observed. It is not an upload date.
   dateObservedAt?: string;
   publicationDateRaw?: string;
-  publicationDatePrecision?: 'day';
+  publicationDatePrecision?: 'day' | 'exact' | 'approx_relative';
   // Client-side immutable discovery timestamp (ms) used only for ranking, never shown as upload date.
   firstSeenAt?: number;
   // True only when discovered as a new item during a subsequent default recent refresh.
@@ -290,7 +290,7 @@ export function isTimelineDataPayload(value: unknown): value is TimelineDataPayl
     ])
     && (item.relation === undefined || isRelation(item.relation))
     && (item.metrics === undefined || isMetrics(item.metrics))
-    && (item.publicationDatePrecision === undefined || item.publicationDatePrecision === 'day')
+    && (item.publicationDatePrecision === undefined || item.publicationDatePrecision === 'day' || item.publicationDatePrecision === 'exact' || item.publicationDatePrecision === 'approx_relative')
     && (item.firstSeenAt === undefined || (typeof item.firstSeenAt === 'number' && Number.isFinite(item.firstSeenAt)))
     && (item.isIncrementalDiscovery === undefined || typeof item.isIncrementalDiscovery === 'boolean')
     && (item.sourceOrdinal === undefined || (typeof item.sourceOrdinal === 'number' && Number.isFinite(item.sourceOrdinal) && item.sourceOrdinal >= 0))
@@ -882,7 +882,7 @@ export function mapScanResponseToTimelinePosts(
     name: creator.name,
     profileUrl: creator.profileUrl,
   });
-  const claimSource = (url: string, date = '', publicationDateRaw?: string, publicationDatePrecision?: 'day', aliases: string[] = [], streamResolverUrl?: string, sectionOrdinal?: number, freshMeta?: { title?: string; thumbnail?: string; duration?: string; views?: string; resolution?: string }) => {
+  const claimSource = (url: string, date = '', publicationDateRaw?: string, publicationDatePrecision?: 'day' | 'exact' | 'approx_relative', aliases: string[] = [], streamResolverUrl?: string, sectionOrdinal?: number, freshMeta?: { title?: string; thumbnail?: string; duration?: string; views?: string; resolution?: string }) => {
     const key = sourceKey(url);
     // Without source identity, discovery cannot safely add or deduplicate it.
     if (!key || seenUrls.has(key)) return false;
@@ -1005,7 +1005,11 @@ export function mapScanResponseToTimelinePosts(
   for (const { item: v, forceShort } of rawScanVideos) {
     const origUrl = (v.originalUrl || v.pageUrl || v.url || '').trim();
     const currentVideoOrdinal = videoSectionOrdinal++;
-    if (!claimSource(origUrl, v.timeAgo || v.uploadedAt || '', v.publicationDateRaw, v.publicationDatePrecision, [], undefined, currentVideoOrdinal, { title: v.title, thumbnail: v.thumbnailUrl, duration: v.duration, views: v.views || v.subtitle, resolution: v.resolution })) continue;
+    const resolvedVideoDate =
+      v.publicationDatePrecision === 'exact'
+        ? (v.publishedAt || v.timeAgo || v.uploadedAt || '')
+        : (v.timeAgo || v.uploadedAt || '');
+    if (!claimSource(origUrl, resolvedVideoDate, v.publicationDateRaw, v.publicationDatePrecision, [], undefined, currentVideoOrdinal, { title: v.title, thumbnail: v.thumbnailUrl, duration: v.duration, views: v.views || v.subtitle, resolution: v.resolution })) continue;
 
     let ytId: string | undefined;
     if (origUrl.includes('youtube.com/watch') || origUrl.includes('youtu.be/') || origUrl.includes('youtube.com/shorts/')) {
@@ -1047,7 +1051,7 @@ export function mapScanResponseToTimelinePosts(
       liked: false,
       favorited: false,
       saved: false,
-      date: v.timeAgo || v.uploadedAt || '',
+      date: resolvedVideoDate,
       dateObservedAt: scan.source_checked_at,
       publicationDateRaw: v.publicationDateRaw,
       publicationDatePrecision: v.publicationDatePrecision,
@@ -1264,7 +1268,7 @@ function computeTimelinePublicationTime(post: TimelinePost): number | null {
   const calendarDate = new Date(`${calendar}T00:00:00Z`);
   if (!Number.isFinite(date.getTime()) || !Number.isFinite(calendarDate.getTime()) || calendarDate.toISOString().slice(0,10) !== calendar) return null;
   const observed = post.dateObservedAt ? Date.parse(post.dateObservedAt) : NaN;
-  if (Number.isFinite(observed) && date.getTime() > observed) return null;
+  if (Number.isFinite(observed) && date.getTime() > observed + 24 * 60 * 60 * 1000) return null;
   return date.getTime();
 }
 

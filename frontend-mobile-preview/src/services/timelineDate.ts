@@ -2,10 +2,12 @@ import type { Language } from '../types';
 import { timelinePublicationTime, type TimelinePost } from '../components/profile-hub/timeline/timelineModel';
 import { formatProfileDate } from './profileHubPresentation';
 
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
 /** Presentation only: preserve the source date and its declared precision. */
 export function formatTimelineDate(post: TimelinePost, language: Language, now = new Date()): string {
   const timestamp = timelinePublicationTime(post);
-  if (timestamp === null || !Number.isFinite(now.getTime()) || timestamp > now.getTime()) return '—';
+  if (timestamp === null || !Number.isFinite(now.getTime()) || timestamp > now.getTime() + MS_PER_DAY) return '—';
   const raw = post.date.trim();
   const sourceRelative = raw.match(/^(\d+)\s+(second|minute|hour|day|week|month|year)s?\s+ago$/i);
   const sourceUnit = sourceRelative?.[2].toLowerCase() as 'second' | 'minute' | 'hour' | 'day' | 'week' | 'month' | 'year' | undefined;

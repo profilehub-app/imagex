@@ -104,24 +104,23 @@ async def _read_watch_data(url):
                     put_cached_watch_html(fetch_url,final,html)
                 data=await asyncio.to_thread(html_watch_data,source,html,final)
                 await _enrich_watch_audience(source,data.get('details'))
-                try:
-                    raw_ud=(data.get('details') or {}).get('upload_date')
+                from .profile_hub_publication_dates import (
+                    persist_watch_upload_date_sync,
+                    read_cached_watch_upload_date_sync,
+                )
+                details_dict=data.get('details')
+                if isinstance(details_dict,dict):
+                    raw_ud=details_dict.get('upload_date')
                     if isinstance(raw_ud,str) and raw_ud.strip():
-                        from urllib.parse import urlsplit as _urlsplit
-                        from .media_dates_cache import get_media_dates_cache
-                        from .profile_hub_publication_dates import _parse_portal_tube_date_candidate
-                        parsed_ud=_parse_portal_tube_date_candidate(raw_ud)
-                        if parsed_ud is not None:
-                            get_media_dates_cache().upsert_media_date(
-                                url=safe,
-                                provider=(_urlsplit(safe).hostname or 'unknown').lower(),
-                                published_at=parsed_ud['value'],
-                                date_precision='day' if parsed_ud.get('precision')=='day' else 'exact',
-                                date_source='json_ld',
-                                status='ok',
-                            )
-                except Exception:
-                    pass
+                        saved_ud=await asyncio.to_thread(
+                            persist_watch_upload_date_sync,safe,raw_ud,date_source='json_ld'
+                        )
+                        if saved_ud:
+                            details_dict['upload_date']=saved_ud
+                    else:
+                        cached_ud=await asyncio.to_thread(read_cached_watch_upload_date_sync,safe)
+                        if cached_ud:
+                            details_dict['upload_date']=cached_ud
                 return data
             from .profile_hub_execution_runtime import PublicHTTPSHttpxTransport
             from .profile_directory_transport import DEFAULT_TRANSPORT_HEADERS
@@ -131,6 +130,24 @@ async def _read_watch_data(url):
                 html=await _read_source(client,canonical)
             data=await asyncio.to_thread(youtube_watch_data,video_id,html)
             await _enrich_watch_audience(None,data.get('details'))
+            from .profile_hub_publication_dates import (
+                persist_watch_upload_date_sync,
+                read_cached_watch_upload_date_sync,
+            )
+            details_dict=data.get('details')
+            if isinstance(details_dict,dict):
+                raw_ud=details_dict.get('upload_date')
+                if isinstance(raw_ud,str) and raw_ud.strip():
+                    saved_ud=await asyncio.to_thread(
+                        persist_watch_upload_date_sync,canonical,raw_ud,
+                        date_source='youtube_microformat',provider='youtube',
+                    )
+                    if saved_ud:
+                        details_dict['upload_date']=saved_ud
+                else:
+                    cached_ud=await asyncio.to_thread(read_cached_watch_upload_date_sync,canonical)
+                    if cached_ud:
+                        details_dict['upload_date']=cached_ud
             return data
     except SafeModeBlockedError:
         raise
@@ -192,7 +209,7 @@ async def get_video_details(url:str=Query(min_length=1,max_length=4096)):
     fields['artists']=[]
     fields['tags']=[]
     fields['categories']=[]
-    return {'status':'unsupported' if data is None else 'ready','source_url':https_url(url),**(data['details'] if data is not None else fields)}
+    return {'status':'unsupported' if data is None else 'ready','source_url':https_url(url),**({**fields,**(data.get('details') or {})} if data is not None else fields)}
 
 
 @router.get('/comments-page')

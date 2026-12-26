@@ -296,12 +296,15 @@ def html_watch_data(source,html,final_url):
         if cards and not videos:raise ValueError('related_markup_unrecognized')
     # Descriptions remain source text. Missing source information stays unknown.
     from .profile_hub_engagement import unique_source_count
+    from .profile_hub_publication_dates import _resolve_watch_upload_date
     down_selector='#likeclick .likedown i, #likeclick .likedown small' if source.id=='portal_grid' else '.video-actions-menu .votesDown, #video-actions-menu .votesDown'
     dislikes=unique_source_count([node.attributes.get('data-rating') if 'data-rating' in node.attributes else _text(node) for node in tree.css(down_selector)])
     creator=_html_watch_creator(source,tree,html,final_url)
     artists=_html_watch_artists(source,tree,final_url)
+    upload_date=_resolve_watch_upload_date([],html)
     details={'title':_text(tree.css_first('h1')) or _meta(tree,'meta[property="og:title"]'),
         'description':_meta(tree,'meta[property="og:description"]') or _meta(tree,'meta[name="description"]'),
+        'upload_date':upload_date,
         **creator,'artists':artists,'reaction_kind':'like_dislike',
         **source.engagement(html),'dislike_count':dislikes}
     return {'details':details,'videos':videos,'related_present':cards is not None}
@@ -376,8 +379,31 @@ def _portal_state_watch_data(source,html,final_url):
                 'author_url':creator_url})
             if len(videos)>=RELATED_ITEM_LIMIT:break
         if cards and not videos:cards=None
+    from datetime import datetime, timezone, timedelta
+    from .profile_hub_publication_dates import _resolve_watch_upload_date
+    created_iso = None
+    raw_created = video.get('created')
+    if not isinstance(raw_created, bool) and raw_created is not None:
+        ts_val = None
+        if isinstance(raw_created, (int, float)):
+            ts_val = float(raw_created)
+        elif isinstance(raw_created, str) and raw_created.strip().isdigit():
+            ts_val = float(raw_created.strip())
+        if ts_val is not None:
+            if ts_val > 1e12:
+                ts_val /= 1000.0
+            try:
+                dt_created = datetime.fromtimestamp(ts_val, tz=timezone.utc)
+                min_dt = datetime(2000, 1, 1, tzinfo=timezone.utc)
+                max_dt = datetime.now(timezone.utc) + timedelta(days=1)
+                if min_dt <= dt_created <= max_dt:
+                    created_iso = dt_created.strftime('%Y-%m-%dT%H:%M:%SZ')
+            except (ValueError, OverflowError, OSError):
+                created_iso = None
+    upload_date = created_iso or _resolve_watch_upload_date([], html)
     return {'details':{'title':text_value(video.get('title')),
         'description':text_value(video.get('description')),
+        'upload_date':upload_date,
         'author_name':text_value(name) if author_url else None,'author_url':author_url,
         'author_avatar_url':avatar,'audience_count_text':audience_count,'audience_kind':audience_kind,
         'artists':artists,'reaction_kind':'like_dislike',
@@ -648,8 +674,22 @@ def youtube_watch_data(video_id,html):
         declared=source_author_url({'author_id':channel_id,'author_url':next((value for endpoint in navigation if isinstance(value:=_json_path(endpoint,'browseEndpoint','canonicalBaseUrl'),str) and value),None)},'https://www.youtube.com')
         if declared:author_url=declared
         break
+    from .profile_hub_publication_dates import _resolve_watch_upload_date
+    microformat=_json_path(player,'microformat','playerMicroformatRenderer')
+    if not isinstance(microformat,dict):microformat={}
+    yt_date_text=None
+    for item in primary if isinstance(primary,list) else []:
+        raw_dt=_json_path(item,'videoPrimaryInfoRenderer','dateText')
+        if isinstance(raw_dt,dict):
+            yt_date_text=_json_text(raw_dt)
+            if yt_date_text:break
+    upload_date=_resolve_watch_upload_date(
+        [microformat.get('publishDate'),microformat.get('uploadDate')],
+        html,
+    ) or _resolve_watch_upload_date([yt_date_text])
     return {'details':{'title':detail.get('title') if isinstance(detail.get('title'),str) else None,
         'description':detail.get('shortDescription') if isinstance(detail.get('shortDescription'),str) else None,
+        'upload_date':upload_date,
         'author_name':detail.get('author') if isinstance(detail.get('author'),str) else None,'author_url':author_url,
         'author_avatar_url':author_avatar,'audience_count_text':audience_text,'audience_kind':'subscribers' if audience_text else None,
         'artists':[],

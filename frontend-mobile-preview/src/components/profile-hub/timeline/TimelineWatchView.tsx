@@ -36,6 +36,8 @@ import {SourceAvatar} from '../common/SourceAvatar';
 import {avatarIdentityKey, useProfileAvatarStore, useResolvedAvatar} from '../../../store/useProfileAvatarStore';
 import {getSpeedMs} from '../../../services/motionConfig';
 import {useAppStore} from '../../../store/useAppStore';
+import {translations} from '../../../i18n/translations';
+import {selectPreferredPublishDate} from '../../../utils/formatMediaPublishDate';
 import {timelineCommentsSourceUrl} from '../../../services/profileHubComments';
 import {engagementSourceUrl} from '../../../services/profileHubEngagement';
 import {handleProxiedImageError} from '../../../services/profileHubImageFallback';
@@ -53,7 +55,22 @@ const WATCH_SIDEBAR_MIN_WIDTH = 768;
 const WATCH_OPEN_EASING = 'cubic-bezier(0.16, 1, 0.3, 1)';
 import { registerTimelineSafetyCleanup } from '../../../services/timelineSafetySync';
 interface Props {onOpenCreator: (url: string, seed?: WatchCreatorSeed) => void; initialSection?: 'comments'|'related'; onSectionChange?: (value:'comments'|'related') => void; active?: boolean; registerPlaybackSnapshot?: (snapshot: (() => TimelinePlaybackHandoff) | null) => void; session: TimelineWatchSession; onClose: () => void; onChangeVideo: (session: TimelineWatchSession) => void; onVideoEnded?: () => void;}
+const WATCH_METADATA_CACHE_MAX = 64;
 const watchMetadataCache = new Map<string, { related?: ProfileHubRelatedResponse; details?: WatchVideoDetails }>();
+function setWatchMetadataCacheEntry(
+  key: string,
+  value: { related?: ProfileHubRelatedResponse; details?: WatchVideoDetails }
+) {
+  if (watchMetadataCache.has(key)) {
+    watchMetadataCache.delete(key);
+  }
+  watchMetadataCache.set(key, value);
+  while (watchMetadataCache.size > WATCH_METADATA_CACHE_MAX) {
+    const oldestKey = watchMetadataCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    watchMetadataCache.delete(oldestKey);
+  }
+}
 registerTimelineSafetyCleanup(() => {
   watchMetadataCache.clear();
 });
@@ -337,7 +354,7 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
         fetchProfileHubRelated,
         data => {
           const prev = watchMetadataCache.get(sourceUrl) || {};
-          watchMetadataCache.set(sourceUrl, { ...prev, related: data });
+          setWatchMetadataCacheEntry(sourceUrl, { ...prev, related: data });
           setRelated({key:sourceUrl,data});
         },
         () => setRelated({key:sourceUrl,error:true}),
@@ -348,7 +365,7 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
         fetchWatchVideoDetails,
         data => {
           const prev = watchMetadataCache.get(sourceUrl) || {};
-          watchMetadataCache.set(sourceUrl, { ...prev, details: data });
+          setWatchMetadataCacheEntry(sourceUrl, { ...prev, details: data });
           setDetails({key:sourceUrl,data});
         },
         () => setDetails({key:sourceUrl,error:true}),
@@ -458,21 +475,24 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
     if (/\b(views?|visualiza[çc][õo]es)\b/i.test(compact)) return compact;
     return `${compact} ${isEn ? 'views' : 'visualizações'}`;
   }, [rawViewsValue, watchLocale, isEn]);
-  const formattedWatchDate = useMemo(() => {
-    const raw = data?.upload_date?.trim();
-    if (!raw) return null;
-    if (/^\d{4}-\d{2}-\d{2}/.test(raw)) {
-      const parsed = new Date(raw);
-      if (Number.isFinite(parsed.getTime())) {
-        try {
-          return new Intl.DateTimeFormat(watchLocale, { dateStyle: 'medium' }).format(parsed);
-        } catch {
-          return raw.slice(0, 10);
-        }
-      }
-    }
-    return raw;
-  }, [data?.upload_date, watchLocale]);
+  const publishDateInfo = useMemo(
+    () =>
+      selectPreferredPublishDate(
+        data?.upload_date,
+        session.post.date || session.post.publicationDateRaw,
+        watchLocale,
+      ),
+    [data?.upload_date, session.post.date, session.post.publicationDateRaw, watchLocale],
+  );
+  const formattedWatchDate = publishDateInfo?.short ?? null;
+  const uploadDateLabel = translations[watchLocale].timelineBrowse.uploadDateLabel;
+  const expandedPublishDateText = publishDateInfo
+    ? publishDateInfo.isRelative
+      ? publishDateInfo.long
+      : publishDateInfo.relative && publishDateInfo.relative !== publishDateInfo.long
+        ? `${uploadDateLabel}: ${publishDateInfo.long} · ${publishDateInfo.relative}`
+        : `${uploadDateLabel}: ${publishDateInfo.long}`
+    : null;
   const formattedCreatorAudience = formatWatchAudience(rawAudienceText, resolvedAudienceKind);
   const creatorAudience = formattedCreatorAudience
     ? formattedCreatorAudience
@@ -529,21 +549,23 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
     const hasMeaningfulCreator = Boolean(
       creatorNameResolved && !/^(unknown creator|criador desconhecido|unknown)$/i.test(creatorNameResolved)
     );
-    const enrichKey = `${trackingKey}|${creatorNameResolved}|${watchCreatorSnapshot?.profileUrl || ''}|${resolvedCreatorAvatar || ''}`;
-    const historyItem = normalizeTimelinePostToLibraryItem(session.post, watchCreatorSnapshot);
+    const resolvedUploadDate = (data?.upload_date || '').trim();
+    const enrichKey = `${trackingKey}|${creatorNameResolved}|${watchCreatorSnapshot?.profileUrl || ''}|${resolvedCreatorAvatar || ''}|${resolvedUploadDate}`;
+    const postForHistory = resolvedUploadDate ? { ...session.post, date: resolvedUploadDate } : session.post;
+    const historyItem = normalizeTimelinePostToLibraryItem(postForHistory, watchCreatorSnapshot);
     if (!historyItem) return;
 
     if (lastRecordedWatchRef.current !== trackingKey) {
       lastRecordedWatchRef.current = trackingKey;
-      lastEnrichedHistoryRef.current = hasMeaningfulCreator ? enrichKey : null;
+      lastEnrichedHistoryRef.current = (hasMeaningfulCreator || Boolean(resolvedUploadDate)) ? enrichKey : null;
       void recordHistory(historyItem);
       return;
     }
-    if (hasMeaningfulCreator && lastEnrichedHistoryRef.current !== enrichKey) {
+    if ((hasMeaningfulCreator || Boolean(resolvedUploadDate)) && lastEnrichedHistoryRef.current !== enrichKey) {
       lastEnrichedHistoryRef.current = enrichKey;
       void recordHistory(historyItem, { enrichOnly: true });
     }
-  }, [active, session.post, sourceUrl, watchCreatorSnapshot, recordHistory]);
+  }, [active, session.post, sourceUrl, watchCreatorSnapshot, data?.upload_date, resolvedCreatorAvatar, recordHistory]);
   const isPostLiked = Boolean(
     likedPostIds[session.post.id] ||
     (watchLibKey && libraryLiked.some(item => item.key === watchLibKey || item.id === session.post.id))
@@ -656,7 +678,9 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
       : (isEn ? 'No description available from the source.' : 'Descrição indisponível na origem.'));
   const aboutPanelId = `${panelId}-about`;
   const openRelated = (video: ProfileHubRelatedVideo, sourceRect?:TimelinePlaybackHandoff['sourceRect']) => {
-    const post: TimelinePost = {id:video.id, creatorId:'', creatorName:video.author_name || '', creatorHandle:'',creatorAvatar:'',type:'video',originalUrl:video.source_url,videoUrl:video.source_url,title:video.title || '',thumbnail:video.thumbnail_url || undefined,duration:video.duration || undefined,comments:[],likes:null,date:''};
+    const rawViews = (video as ProfileHubRelatedVideo & { views?: string | null }).views;
+    const views = typeof rawViews === 'string' && rawViews.trim() ? rawViews.trim() : undefined;
+    const post: TimelinePost = {id:video.id, creatorId:'', creatorName:video.author_name || '', creatorHandle:'',creatorAvatar:'',type:'video',originalUrl:video.source_url,videoUrl:video.source_url,title:video.title || '',thumbnail:video.thumbnail_url || undefined,duration:video.duration || undefined,views,comments:[],likes:null,date:''};
     onChangeVideo({post,handoff:{currentTime:0,isMuted:true,isPlaying:true,sourceRect},authorUrl:video.author_url || undefined});
     backRef.current?.focus({preventScroll:true});
   };
@@ -1242,48 +1266,6 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
               </div>
             );
           })()}
-          {(() => {
-            const rawDate =
-              data?.upload_date ||
-              (data as Record<string, unknown> | undefined)?.uploadDate ||
-              (data as Record<string, unknown> | undefined)?.publishedAt ||
-              session.post.date ||
-              (session.post as unknown as Record<string, unknown>)?.publicationDateRaw ||
-              (session.post as unknown as Record<string, unknown>)?.uploadedAt ||
-              (session.post as unknown as Record<string, unknown>)?.publishedAt;
-            const dateLabel = (() => {
-              if (typeof rawDate !== 'string' || !rawDate.trim()) return null;
-              const trimmed = rawDate.trim();
-              const calMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-              if (calMatch) {
-                const year = Number(calMatch[1]);
-                const month = Number(calMatch[2]);
-                const day = Number(calMatch[3]);
-                const localDate = new Date(year, month - 1, day);
-                if (
-                  localDate.getFullYear() !== year ||
-                  localDate.getMonth() !== month - 1 ||
-                  localDate.getDate() !== day
-                ) {
-                  return null;
-                }
-                return localDate.toLocaleDateString(isEn ? 'en-US' : 'pt-BR', {
-                  day: '2-digit',
-                  month: 'short',
-                  year: 'numeric',
-                });
-              }
-              const parsed = new Date(trimmed);
-              if (!Number.isNaN(parsed.getTime())) {
-                return parsed.toLocaleDateString(isEn ? 'en-US' : 'pt-BR', {
-                  day: '2-digit',
-                  month: 'short',
-                  year: 'numeric',
-                });
-              }
-              return trimmed;
-            })();
-            return (
           <div data-watch-about className="rounded-2xl bg-[var(--tl-surface)] border border-[var(--tl-border)] hover:border-[var(--tl-accent-border)] smooth-transition overflow-hidden">
             <button
               type="button"
@@ -1295,11 +1277,6 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
             >
               <div className="min-w-0 flex-1 flex items-center gap-2">
                 <span className="text-xs font-bold text-[var(--tl-text-primary)] shrink-0">{isEn ? 'About' : 'Sobre'}</span>
-                {dateLabel && (
-                  <span data-watch-publish-date className="text-[11px] font-medium text-[var(--tl-text-muted)] shrink-0">
-                    · {dateLabel}
-                  </span>
-                )}
                 {!aboutExpanded && <span className="text-xs text-[var(--tl-text-muted)] truncate min-w-0">{descriptionText}</span>}
               </div>
               <span className="shrink-0 inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--tl-accent-text)]">
@@ -1310,9 +1287,9 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
             <div id={aboutPanelId} className="watch-about-accordion" data-expanded={aboutExpanded} aria-hidden={!aboutExpanded}>
               <div className="watch-about-accordion-inner">
                 <div className="px-3.5 pb-3.5 pt-1 border-t border-[var(--tl-border)] text-xs text-[var(--tl-text-secondary)] whitespace-pre-wrap break-words leading-relaxed space-y-2">
-                  {dateLabel && (
-                    <p className="text-[11px] font-semibold text-[var(--tl-text-muted)]">
-                      {isEn ? `Published: ${dateLabel}` : `Publicado em: ${dateLabel}`}
+                  {expandedPublishDateText && (
+                    <p data-watch-publish-date className="text-[11px] font-semibold text-[var(--tl-text-muted)]">
+                      {expandedPublishDateText}
                     </p>
                   )}
                   <p>{descriptionText}</p>
@@ -1321,8 +1298,6 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
               </div>
             </div>
           </div>
-            );
-          })()}
           <div hidden={!!wide} data-watch-section-controls className={`${wide ? 'hidden' : 'flex'} items-center gap-2 border-b border-[var(--tl-border)] pb-1 overflow-x-auto no-scrollbar`}>
             {(['related','comments'] as const).map(value => <button key={value} type="button" data-watch-section={value} aria-pressed={activeSection === value} aria-controls={`${panelId}-${value}`} onClick={() => selectSection(value)} className={`flex items-center gap-2 py-2 px-3 border-b-2 font-bold text-xs whitespace-nowrap transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--tl-accent-hover)] ${disableMotion ? '' : 'cute-press '}${activeSection === value ? 'border-[var(--tl-accent)] text-[var(--tl-accent-text)]' : 'border-transparent text-[var(--tl-text-muted)] hover:text-[var(--tl-text-primary)]'}`}>
               {value === 'related' ? (isEn ? 'Related videos' : 'Vídeos relacionados') : (isEn ? 'Comments' : 'Comentários')}

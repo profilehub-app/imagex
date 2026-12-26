@@ -4,6 +4,7 @@ import type {
   TimelinePost,
   TimelineVideoQuality,
 } from '../components/profile-hub/timeline/timelineModel';
+import { parseSafeCalendarDate } from '../utils/formatMediaPublishDate';
 
 export type LibraryMediaKind = 'video' | 'album' | 'playlist' | 'gif';
 export type FavoritesMediaFilter = 'all' | LibraryMediaKind;
@@ -289,6 +290,19 @@ export function mergeLibraryMediaItem(
   };
 }
 
+function parseLibraryPublishTimestamp(raw: string | null | undefined): number | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const safeDay = parseSafeCalendarDate(trimmed);
+  if (safeDay) return safeDay.getTime();
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(trimmed)) {
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
 export function normalizeTimelinePostToLibraryItem(
   post: TimelinePost,
   creator?: Partial<TimelineCreator> | null,
@@ -296,9 +310,8 @@ export function normalizeTimelinePostToLibraryItem(
 ): LibraryMediaItem | null {
   const kind = coerceLibraryMediaKind(post.type);
   const parsedPublished =
-    post.publicationDateRaw && !Number.isNaN(Date.parse(post.publicationDateRaw))
-      ? Date.parse(post.publicationDateRaw)
-      : null;
+    parseLibraryPublishTimestamp(post.date) ??
+    parseLibraryPublishTimestamp(post.publicationDateRaw);
   return mergeLibraryMediaItem(
     {
       id: post.id,
@@ -367,10 +380,23 @@ export function libraryItemToTimelinePost(item: LibraryMediaItem): TimelinePost 
           ? 'playlist'
           : 'video';
   const creatorHandle = item.creatorHandle || (item.creatorName ? `@${item.creatorName.replace(/^@+/, '')}` : '');
-  const isoDate =
-    typeof item.publishedAt === 'number' && Number.isFinite(item.publishedAt)
-      ? new Date(item.publishedAt).toISOString().slice(0, 10)
-      : undefined;
+  const pubText = (item.publishedDateText || '').trim();
+  const hasCalendarDay = /^\d{4}-\d{2}-\d{2}$/.test(pubText);
+  const hasIsoDatetime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(pubText);
+  const formatLocalDay = (ms: number): string => {
+    const d = new Date(ms);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+  const isoDate = hasCalendarDay
+    ? pubText
+    : hasIsoDatetime
+      ? pubText
+      : typeof item.publishedAt === 'number' && Number.isFinite(item.publishedAt)
+        ? formatLocalDay(item.publishedAt)
+        : undefined;
   return {
     id: item.id,
     creatorId: item.creatorId || item.creatorUrl || item.creatorName || 'library',
@@ -396,9 +422,9 @@ export function libraryItemToTimelinePost(item: LibraryMediaItem): TimelinePost 
     videoCount: item.playlistCount,
     comments: [],
     likes: null,
-    date: item.publishedDateText || '',
+    date: pubText || isoDate || '',
     publicationDateRaw: isoDate,
-    publicationDatePrecision: isoDate ? 'day' : undefined,
+    publicationDatePrecision: hasIsoDatetime ? 'exact' : isoDate ? 'day' : undefined,
   };
 }
 

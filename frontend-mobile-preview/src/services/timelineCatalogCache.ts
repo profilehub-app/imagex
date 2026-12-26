@@ -60,7 +60,7 @@ export function isTimelineCatalogSnapshot(value: unknown): value is TimelineCata
       && typeof hint.type === 'string' && [hint.originalUrl,hint.albumUrl].every(url => url === undefined || typeof url === 'string'))
     && candidate.posts!.every(post => typeof post.date === 'string' && Array.isArray(post.comments)
       && (post.dateObservedAt === undefined || typeof post.dateObservedAt === 'string')
-      && (post.publicationDatePrecision === undefined || post.publicationDatePrecision === 'day')
+      && (post.publicationDatePrecision === undefined || post.publicationDatePrecision === 'day' || post.publicationDatePrecision === 'exact' || post.publicationDatePrecision === 'approx_relative')
       && (post.firstSeenAt === undefined || (typeof post.firstSeenAt === 'number' && Number.isFinite(post.firstSeenAt)))
       && (post.isIncrementalDiscovery === undefined || typeof post.isIncrementalDiscovery === 'boolean')
       && (post.sourceOrdinal === undefined || (typeof post.sourceOrdinal === 'number' && Number.isFinite(post.sourceOrdinal) && post.sourceOrdinal >= 0)))
