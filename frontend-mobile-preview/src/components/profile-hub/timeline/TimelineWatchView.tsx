@@ -55,7 +55,30 @@ const WATCH_SIDEBAR_MIN_WIDTH = 768;
 // Existing app entrance easing from index.css; duration comes from its motion settings.
 const WATCH_OPEN_EASING = 'cubic-bezier(0.16, 1, 0.3, 1)';
 import { registerTimelineSafetyCleanup } from '../../../services/timelineSafetySync';
-interface Props {onOpenCreator: (url: string, seed?: WatchCreatorSeed) => void; initialSection?: 'comments'|'related'; onSectionChange?: (value:'comments'|'related') => void; active?: boolean; registerPlaybackSnapshot?: (snapshot: (() => TimelinePlaybackHandoff) | null) => void; session: TimelineWatchSession; onClose: () => void; onChangeVideo: (session: TimelineWatchSession) => void; onVideoEnded?: () => void;}
+interface Props {
+  onOpenCreator: (url: string, seed?: WatchCreatorSeed) => void;
+  initialSection?: 'comments'|'related';
+  onSectionChange?: (value:'comments'|'related') => void;
+  active?: boolean;
+  registerPlaybackSnapshot?: (snapshot: (() => TimelinePlaybackHandoff) | null) => void;
+  session: TimelineWatchSession;
+  onClose: () => void;
+  onChangeVideo: (session: TimelineWatchSession) => void;
+  onVideoEnded?: () => void;
+  miniPlayerReturnRoute?: {
+    view?: string;
+    onRestore?: (handoff: {
+      currentTime: number;
+      isPlaying: boolean;
+      isMuted?: boolean;
+      volume?: number;
+      playbackRate?: number;
+      selectedQuality?: number | 'auto';
+      qualities?: TimelineVideoQuality[];
+      masterHlsUrl?: string;
+    }) => void;
+  };
+}
 const WATCH_METADATA_CACHE_MAX = 64;
 const watchMetadataCache = new Map<string, { related?: ProfileHubRelatedResponse; details?: WatchVideoDetails }>();
 function setWatchMetadataCacheEntry(
@@ -76,7 +99,7 @@ registerTimelineSafetyCleanup(() => {
   watchMetadataCache.clear();
 });
 
-export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVideo, onOpenCreator, active = true, registerPlaybackSnapshot, initialSection = 'related', onSectionChange, onVideoEnded}) => {
+export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVideo, onOpenCreator, active = true, registerPlaybackSnapshot, initialSection = 'related', onSectionChange, onVideoEnded, miniPlayerReturnRoute}) => {
   const isEn = useAppStore(state => state.settings.language === 'en-US');
   const disableMotion = useAppStore(state => state.settings.disableAllAnimations);
   const animationSpeed = useAppStore(state => state.settings.animationSpeed);
@@ -754,7 +777,7 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
         youtubeId: session.post.youtubeId,
         isWatchPageOnly: isLocalOffline ? false : isWatchPageOnlyUrl(session.post.videoUrl),
         rawPost: session.post,
-        returnRoute: {
+        returnRoute: miniPlayerReturnRoute ?? {
           view: 'timeline-preview',
         },
         originContext: {
@@ -779,7 +802,7 @@ export const TimelineWatchView: React.FC<Props> = ({session, onClose, onChangeVi
     });
     useMiniPlayerStore.getState().setActiveWatchVideoId(null);
     onClose();
-  }, [confirmedCreatorName, creatorUrl, data?.title, effectiveHandoff, isEn, isOfflineBlob, onClose, postCreatorMatches, resolvedCreatorAvatar, session.authorUrl, session.post, sourceUrl]);
+  }, [confirmedCreatorName, creatorUrl, data?.title, effectiveHandoff, isEn, isOfflineBlob, miniPlayerReturnRoute, onClose, postCreatorMatches, resolvedCreatorAvatar, session.authorUrl, session.post, sourceUrl]);
 
   handleMinimizeRef.current = handleMinimizeToMiniPlayer;
 

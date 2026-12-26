@@ -895,7 +895,7 @@ function describePhotoError(
       const codeNum = error.status === 504 || error.detail === 'offline_photo_origin_timeout' ? 504 : 503;
       return { code: error.code, status: codeNum, message: c.tempUnavailable(photoLabel, codeNum, saved, total) };
     }
-    if (error.status === 502 && !error.detail) {
+    if (error.status === 502 && !(error.detail && error.detail.startsWith('offline_photo_'))) {
       return { code: error.code, status: 502, message: c.proxyDrop502(photoLabel, saved, total) };
     }
     const suffix = error.status ? ` (HTTP ${error.status})` : '';

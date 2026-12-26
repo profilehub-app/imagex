@@ -83,3 +83,153 @@ test('photoOfflineDb source enforces backoff, HTML detail guard, pacing before a
   // C1 regression guard: sibling AbortError must NOT wipe manifest/images when firstError exists
   assert.match(src, /firstError\s*!==\s*null\s*&&\s*\(err as \{ name\?: string \}\)\?\.name\s*===\s*'AbortError'/);
 });
+
+async function withMockedBrowserEnv(fn) {
+  const origWindow = globalThis.window;
+  const origFetch = globalThis.fetch;
+  const origImage = globalThis.Image;
+  const origCreateObj = URL.createObjectURL;
+  const origRevokeObj = URL.revokeObjectURL;
+
+  const fastSetTimeout = (cb, _ms, ...args) => setTimeout(cb, 0, ...args);
+  globalThis.window = {
+    setTimeout: fastSetTimeout,
+    clearTimeout,
+    dispatchEvent() {},
+    addEventListener() {},
+    removeEventListener() {},
+    location: { origin: 'http://127.0.0.1:8000', href: 'http://127.0.0.1:8000/' },
+  };
+  globalThis.Image = class MockImage {
+    constructor() {
+      this.naturalWidth = 10;
+      this.naturalHeight = 10;
+      this.src = '';
+    }
+    decode() {
+      return Promise.resolve();
+    }
+  };
+  URL.createObjectURL = () => 'blob:mock/photo';
+  URL.revokeObjectURL = () => {};
+
+  try {
+    await fn();
+  } finally {
+    globalThis.window = origWindow;
+    globalThis.fetch = origFetch;
+    globalThis.Image = origImage;
+    URL.createObjectURL = origCreateObj;
+    URL.revokeObjectURL = origRevokeObj;
+  }
+}
+
+async function waitForTaskDone(mod, id, timeoutMs = 4000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const snap = mod.getOfflinePhotoSaveTask(id);
+    if (snap && (snap.status === 'paused' || snap.status === 'failed' || snap.status === 'cancelled' || snap.status === 'completed')) {
+      return snap;
+    }
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  throw new Error(`Timed out waiting for photo task ${id}`);
+}
+
+test('runtime 2-worker transient 429 pauses preserving downloaded photo (C1/L5)', async () => {
+  const { mod, tmpDir } = await bundlePhotoOfflineDb();
+  try {
+    await withMockedBrowserEnv(async () => {
+      const p0 = 'a'.repeat(64);
+      const p1 = 'b'.repeat(64);
+      const p2 = 'c'.repeat(64);
+      const rev = '1'.repeat(64);
+      const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+
+      globalThis.fetch = async (url, init) => {
+        const s = String(url);
+        if (s.endsWith('/offline')) {
+          return new Response(
+            JSON.stringify({
+              id: 'alb-c1',
+              title: 'C1 Test Album',
+              revision: rev,
+              coverIndex: 0,
+              isNsfw: false,
+              photos: [
+                { id: p0, title: '0' },
+                { id: p1, title: '1' },
+                { id: p2, title: '2' },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (s.includes(p0)) {
+          return new Response(bytes, { status: 200, headers: { 'Content-Type': 'image/png' } });
+        }
+        if (s.includes(p1)) {
+          return new Response(
+            JSON.stringify({ detail: 'offline_photo_origin_rate_limited' }),
+            { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '1' } },
+          );
+        }
+        // Keep worker 1 suspended until sibling abort fires (real C1 race condition)
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Offline save aborted', 'AbortError'));
+          }, { once: true });
+        });
+      };
+
+      mod.startOfflinePhotoSave('alb-c1', { title: 'C1 Test Album', photoCount: 3 });
+      const snap = await waitForTaskDone(mod, 'alb-c1');
+      assert.equal(snap.status, 'paused');
+      assert.equal(snap.saved, 1);
+      assert.equal(snap.errorStatus, 429);
+      assert.match(snap.errorMessage || '', /HTTP 429/);
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('runtime plain-text non-HTML 502 Bad Gateway maps to proxy/Tailscale message (L7)', async () => {
+  const { mod, tmpDir } = await bundlePhotoOfflineDb();
+  try {
+    await withMockedBrowserEnv(async () => {
+      const p0 = 'd'.repeat(64);
+      const rev = '2'.repeat(64);
+
+      globalThis.fetch = async (url) => {
+        const s = String(url);
+        if (s.endsWith('/offline')) {
+          return new Response(
+            JSON.stringify({
+              id: 'alb-l7',
+              title: 'L7 Test Album',
+              revision: rev,
+              coverIndex: 0,
+              isNsfw: false,
+              photos: [{ id: p0, title: '0' }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response('502 Bad Gateway', {
+          status: 502,
+          headers: { 'Content-Type': 'text/plain' },
+        });
+      };
+
+      mod.startOfflinePhotoSave('alb-l7', { title: 'L7 Test Album', photoCount: 1 });
+      const snap = await waitForTaskDone(mod, 'alb-l7');
+      assert.equal(snap.status, 'paused');
+      assert.equal(snap.saved, 0);
+      assert.equal(snap.errorStatus, 502);
+      assert.match(snap.errorMessage || '', /proxy\/Tailscale/);
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

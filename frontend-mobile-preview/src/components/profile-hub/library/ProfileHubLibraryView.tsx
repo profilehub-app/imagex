@@ -169,6 +169,7 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
 
   const setPendingCreatorProfileUrl = useProfileTimelineStore((state) => state.setPendingCreatorProfileUrl);
   const pendingLibraryWatchRestore = useProfileTimelineStore((state) => state.pendingLibraryWatchRestore);
+  const setPendingLibraryWatchRestore = useProfileTimelineStore((state) => state.setPendingLibraryWatchRestore);
   const clearPendingLibraryWatchRestore = useProfileTimelineStore((state) => state.clearPendingLibraryWatchRestore);
   const safeModeEnabled = useContentSafetyStore((state) => state.enabled);
 
@@ -1036,6 +1037,33 @@ export const ProfileHubLibraryView: React.FC<ProfileHubLibraryViewProps> = ({
           <TimelineWatchView
             session={watchSession}
             active={true}
+            miniPlayerReturnRoute={{
+              view: LIBRARY_VIEW_BY_MODE[mode],
+              onRestore: (handoff) => {
+                const videoUrl = watchSession.post.videoUrl;
+                if (videoUrl && videoUrl.toLowerCase().startsWith('blob:')) {
+                  retainOfflineBlobUrl(videoUrl, 'library-watch');
+                  offlinePlayUrlRef.current = videoUrl;
+                }
+                setPendingLibraryWatchRestore({
+                  viewId: LIBRARY_VIEW_BY_MODE[mode],
+                  playlistId: watchPlaylistContext,
+                  watchSession: {
+                    ...watchSession,
+                    handoff: {
+                      currentTime: handoff.currentTime,
+                      isMuted: Boolean(handoff.isMuted),
+                      isPlaying: Boolean(handoff.isPlaying),
+                      volume: handoff.volume,
+                      playbackRate: handoff.playbackRate,
+                      selectedQuality: handoff.selectedQuality,
+                      qualities: handoff.qualities,
+                      masterHlsUrl: handoff.masterHlsUrl,
+                    },
+                  },
+                });
+              },
+            }}
             onClose={() => {
               revokeOfflinePlayUrl();
               setWatchSession(null);
