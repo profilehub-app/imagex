@@ -1,10 +1,8 @@
 # IMAGEX — Arquitetura Permanente de UI/UX, Movimento "Híbrida Viva", Som e Anti-Regressão
 
-> Estas diretrizes aplicam-se a **todo o aplicativo IMAGEX** (Music Hub, Profile Hub, Shorts, Extratores, Modais, Drawers e Configurações) em qualquer nova funcionalidade, refatoração ou correção de bug.
+> **Identidade Central:** O **IMAGEX** é um app multiplataforma **animado e tátil** (**Windows Desktop + Android APK + iOS Safari PWA**). Animações fluidas, física de mola 120Hz e gestos de swipe nativos são parte **obrigatória** de todo o aplicativo (Music Hub, Profile Hub, Shorts, Extratores, Modais, Drawers, Players e Configurações) — nunca os omita ou degrade.
 
-> **Context & Harness Engineering:** Leia também [`AGENTS.context.md`](AGENTS.context.md),
-> [`docs/architecture/CAPABILITY_INDEX.md`](docs/architecture/CAPABILITY_INDEX.md) e
-> [`docs/architecture/INVARIANTS_AND_ADRS.md`](docs/architecture/INVARIANTS_AND_ADRS.md).
+> **Context & Harness Engineering:** Leia também [`AGENTS.context.md`](AGENTS.context.md), [`docs/motion-system.md`](docs/motion-system.md), [`docs/architecture/CAPABILITY_INDEX.md`](docs/architecture/CAPABILITY_INDEX.md) e [`docs/architecture/INVARIANTS_AND_ADRS.md`](docs/architecture/INVARIANTS_AND_ADRS.md).
 
 ---
 
@@ -48,7 +46,7 @@ Interface limpa e respirável **sem** esconder ações essenciais:
 ---
 
 ## 4. Arquitetura Oficial de Movimento: "Híbrida Viva" (Tokens Exatos)
-A identidade tátil do IMAGEX combina **visual dark-glass moderno e nítido (`0°`)** com **física viva e carismática**, dividida em **2 camadas sem ambiguidade**:
+A identidade tátil do IMAGEX combina **visual dark-glass moderno e nítido (`0°`)** com **física viva e carismática**, dividida em **3 camadas sem ambiguidade**:
 
 ### Camada 1 — Estrutura & Navegação (Menus `•••`, abas, filtros, listas, inputs)
 - Calma, rápida e sem quique exagerado para nunca cansar no uso diário:
@@ -76,6 +74,13 @@ A identidade tátil do IMAGEX combina **visual dark-glass moderno e nítido (`0�
      - `🔖 Salvar`: `bookmarkBoing` + reação localizada apenas nos dois vizinhos imediatos.
 6. **Acessibilidade obrigatória:** toda animação respeita `@media (prefers-reduced-motion: reduce)` e a flag global `disableAllAnimations`.
 
+### Camada 3 — Gestos Táteis, Swipe 120Hz & Paridade Android/iOS (Obrigatório)
+Toda UI interativa deve manter paridade tátil entre Windows, Android APK e iOS Safari PWA usando [`frontend-mobile-preview/src/services/motionGestures.ts`](frontend-mobile-preview/src/services/motionGestures.ts) (`SpringController`, `SPRING_PRESETS`, `VelocityTracker`, `rubberBand`, `getEdgeBackGuardPx`, `isGlobalMotionDisabled`), [`frontend-mobile-preview/src/services/motionConfig.ts`](frontend-mobile-preview/src/services/motionConfig.ts) e [`frontend-mobile-preview/src/services/haptics.ts`](frontend-mobile-preview/src/services/haptics.ts) (`triggerHaptic`):
+- **BottomSheet / Drawer:** swipe de abertura/fechamento com `SPRING_PRESETS.sheet`/`drawer`, `rubberBand` no limite, integração com `frontend-mobile-preview/src/services/overlayBackStack.ts` e `triggerHaptic`.
+- **Lightbox / Modal / Player expandido:** swipe para descartar e pinça/zoom (`usePinchZoom.ts`) com `SPRING_PRESETS.sheet`/`pull`, preservando `getEdgeBackGuardPx` nas bordas do iOS Safari.
+- **Linhas / Carrosséis / Feed:** swipe horizontal (`SPRING_PRESETS.carousel` / `MusicTrackSwipeRow.tsx`) com `touch-action` explícito e pull-to-refresh via `usePullToRefresh.tsx`.
+- **Transições de Tela / Modais / Docks:** sempre via `motionConfig.ts` (`getViewTransitionClass`, `getModalAnimationClass`, `getDrawerAnimationClass`, `getVideoPlayerAnimationClass`, `getOpenAnimationClass`) + classes de [`docs/motion-system.md`](docs/motion-system.md).
+
 ---
 
 ## 5. Arquitetura de Som Seletivo (`src/services/soundEffects.ts` — Web Audio API)
@@ -97,6 +102,7 @@ A identidade tátil do IMAGEX combina **visual dark-glass moderno e nítido (`0�
   1. **Tipos & Build:** `node frontend-mobile-preview/node_modules/typescript/bin/tsc --noEmit --project frontend-mobile-preview/tsconfig.json` (e `vite build` quando alterar bundle/CSS).
   2. **Contratos & Backend:** `python -m pytest tests/test_music_ui_regression.py tests/test_music_library.py tests/test_music_router.py tests/test_music_catalog_router.py -q` (ou `pytest -q -k music`) + suítes Node `scripts/test_music_*.cjs`.
   3. **Verificação Visual/DOM Real (Chromium/Playwright ao alterar UI/CSS):** confirmar paridade de altura (`0px` delta), `0` overflow/clipping, `0` imagens quebradas (`naturalWidth === 0`), `0` erros de console, postura `0.0°` no hover e captura de clique na borda superior (`y = 3px`).
+  4. **Verificação Mobile Touch (`390×844` — Android APK & iOS Safari PWA):** validar gestos swipe, `touch-action`, guarda de borda (`getEdgeBackGuardPx`) e animações de entrada/saída via `motionConfig.ts`/`motionGestures.ts` sem conflitar com scroll vertical ou gesto nativo de voltar.
 
 ---
 

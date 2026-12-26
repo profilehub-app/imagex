@@ -70,3 +70,9 @@
 - Roadmap priorizado de testes (Fase 2): [`docs/architecture/REGRESSION_TEST_ROADMAP.md`](docs/architecture/REGRESSION_TEST_ROADMAP.md)
 - Portão unificado e manifesto de regressão: `scripts/run_regression_gate.py` e `scripts/regression_manifest.json`
 - Hook `pre-commit` opcional (não instalado automaticamente): `scripts/install_git_hooks.py`
+
+## 7. Movimento Obrigatório & Pontes Multi-IA
+- **Identidade Tátil Obrigatória:** O IMAGEX (Windows Desktop + Android APK + iOS Safari PWA) exige animações fluidas e gestos de swipe 120Hz (`frontend-mobile-preview/src/services/motionGestures.ts` + `frontend-mobile-preview/src/services/motionConfig.ts`). Consulte sempre [`docs/motion-system.md`](docs/motion-system.md) e `INV-024` — nunca remover ou degradar no Android/iOS.
+- **Pontes Multi-IA (Single Source of Truth):** Não duplique regras fora dos arquivos canônicos (`AGENTS.md`, `AGENTS.context.md`, `PROJECT_RULES.md`, `docs/motion-system.md`, `docs/architecture/CAPABILITY_INDEX.md`, `docs/architecture/INVARIANTS_AND_ADRS.md`).
+  - `GEMINI.md` (Gemini / Antigravity / Lune) · `CLAUDE.md` (Claude Code) · `.github/copilot-instructions.md` (GitHub Copilot)
+  - `.cursor/rules/imagex-guardrails.mdc` (`alwaysApply: true`) · `.windsurf/rules/imagex-guardrails.md` (`trigger: always_on`)

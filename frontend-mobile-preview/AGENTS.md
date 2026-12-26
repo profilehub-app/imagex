@@ -13,6 +13,18 @@ SPA React 18 / TypeScript 5.6 / Vite 6 / Tailwind CSS v3.4 (`frontend-mobile-pre
 - **UI, diálogos, gestos, háptica, som & i18n:** `frontend-mobile-preview/src/components/common/AppDialog.tsx`, `frontend-mobile-preview/src/services/motionGestures.ts`, `frontend-mobile-preview/src/services/haptics.ts`, `frontend-mobile-preview/src/services/soundEffects.ts`, `frontend-mobile-preview/src/i18n/translations.ts`.
 - **Regras locais de subdomínio:** [`frontend-mobile-preview/src/components/music/AGENTS.md`](src/components/music/AGENTS.md), [`frontend-mobile-preview/src/components/profile-hub/AGENTS.md`](src/components/profile-hub/AGENTS.md), [`frontend-mobile-preview/src/components/video-player/AGENTS.md`](src/components/video-player/AGENTS.md).
 
+## Identidade Tátil, Animações & Gestos Swipe (Obrigatório Android/iOS)
+Nenhuma tela, modal, drawer ou player novo pode ser estático. Reaproveite o motor 120Hz e os helpers existentes (ver [`docs/motion-system.md`](../docs/motion-system.md)):
+
+| Tipo de UI | Gesto / Animação obrigatória | Fonte da verdade |
+|---|---|---|
+| BottomSheet / Drawer | Swipe vertical/lateral com `SPRING_PRESETS.sheet`/`drawer`, `rubberBand`, `triggerHaptic` e `overlayBackStack.ts` | `frontend-mobile-preview/src/services/motionGestures.ts`, `frontend-mobile-preview/src/components/music/hub/parts/MusicBottomSheet.tsx`, `frontend-mobile-preview/src/components/layout/Sidebar.tsx` |
+| Lightbox / Modal / Player | Swipe-to-dismiss, `usePinchZoom.ts` e entrada/saída via `getModalAnimationClass`/`getVideoPlayerAnimationClass` | `frontend-mobile-preview/src/components/common/LightboxModal.tsx`, `frontend-mobile-preview/src/components/profile-hub/timeline/PhotoLightboxModal.tsx`, `frontend-mobile-preview/src/components/music/player/MusicNowPlaying.tsx` |
+| Linhas / Carrosséis / Feed | Swipe horizontal (`SPRING_PRESETS.carousel`), pull-to-refresh e `touch-action` explícito | `frontend-mobile-preview/src/components/music/hub/parts/MusicTrackSwipeRow.tsx`, `frontend-mobile-preview/src/components/common/usePullToRefresh.tsx`, `frontend-mobile-preview/src/components/profile-hub/timeline/ProfileTimelineView.tsx` |
+| Transições & Micro-interações | `getViewTransitionClass`, `getOpenAnimationClass`, `getDrawerAnimationClass`, `.cute-press`, `.cute-card-lift` | `frontend-mobile-preview/src/services/motionConfig.ts`, `frontend-mobile-preview/src/services/haptics.ts`, `docs/motion-system.md` |
+
+- **Armadilhas táteis:** nunca criar tela/modal/drawer estático ignorando `motionConfig.ts`/`motionGestures.ts`; nunca omitir `getEdgeBackGuardPx` em gestos horizontais (colide com o edge-back nativo do iOS Safari); nunca degradar animações mobile; sempre respeitar `isGlobalMotionDisabled()`.
+
 ## NÃO Fazer (Armadilhas Reais)
 - **Não** omitir `resolveApiUrl(...)` em `<img src>`, `<video src>` ou `<audio src>` — o interceptor `window.fetch` do Android APK só reescreve chamadas `fetch('/api/...')`.
 - **Não** chamar `.getState()` no escopo de módulo entre stores circulares (`useAppStore` ↔ `useContentSafetyStore` ↔ `safeModeTeardown.ts`).

@@ -65,11 +65,15 @@ KNOWN_PREFIXES = (
     "website/",
     "config/",
     ".github/",
+    ".cursor/",
+    ".windsurf/",
 )
 
 KNOWN_ROOT_FILES = {
     "AGENTS.md",
     "AGENTS.context.md",
+    "GEMINI.md",
+    "CLAUDE.md",
     "PROJECT_RULES.md",
     "DESIGN.md",
     "UX-CONTRACT.md",
@@ -212,8 +216,26 @@ def _discover_agents_files() -> list[Path]:
     return sorted(unique, key=lambda p: _rel_posix(p).lower())
 
 
+BRIDGE_DOCS = [
+    "GEMINI.md",
+    "CLAUDE.md",
+    ".github/copilot-instructions.md",
+    ".cursor/rules/imagex-guardrails.mdc",
+    ".windsurf/rules/imagex-guardrails.md",
+]
+
+
+def _discover_bridge_files() -> list[Path]:
+    found: list[Path] = []
+    for rel in BRIDGE_DOCS:
+        candidate = REPO_ROOT / rel
+        if candidate.exists():
+            found.append(candidate)
+    return found
+
+
 def _discover_context_docs() -> list[Path]:
-    docs = _discover_agents_files()
+    docs = _discover_agents_files() + _discover_bridge_files()
     for rel in ARCH_DOCS:
         candidate = REPO_ROOT / rel
         if candidate.exists():

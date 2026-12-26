@@ -68,6 +68,18 @@ Para transições de maior porte (troca de tela, modais, gavetas, dock, player e
 
 ---
 
+## 4.5 Gestos Táteis & Swipe 120Hz (Android APK & iOS Safari PWA)
+
+Além das micro-interações *Lively & Cute* e das classes de `frontend-mobile-preview/src/services/motionConfig.ts`, todas as superfícies arrastáveis e móveis devem usar o motor 120Hz de `frontend-mobile-preview/src/services/motionGestures.ts`:
+
+- **Física & presets:** `SpringController` + `SPRING_PRESETS` (`sheet`, `carousel`, `drawer`, `pull`, `bouncy`), `VelocityTracker` para projeção de release e `rubberBand` para over-scroll elástico.
+- **Guarda de borda iOS/Android:** aplicar `getEdgeBackGuardPx` em qualquer gesto horizontal próximo às bordas da tela para não conflitar com o gesto nativo de voltar do iOS Safari.
+- **Feedback & back-stack:** disparar `triggerHaptic` (`frontend-mobile-preview/src/services/haptics.ts`) nos limiares de ação/snap e registrar overlays em `frontend-mobile-preview/src/services/overlayBackStack.ts`.
+- **Acessibilidade / kill-switch:** checar `isGlobalMotionDisabled()` (cobrindo `prefers-reduced-motion` e `disableAllAnimations`) sem quebrar o fechamento ou navegação do gesto.
+- **Implementações de referência:** `LightboxModal.tsx`, `usePinchZoom.ts`, `usePullToRefresh.tsx`, `Sidebar.tsx`, `MusicNowPlaying.tsx`, `MusicPlayerBar.tsx`, `PhotoLightboxModal.tsx`, `ProfileTimelineView.tsx`, `TimelineWatchView.tsx`, `MusicBottomSheet.tsx` e `MusicTrackSwipeRow.tsx`.
+
+---
+
 ## 5. Checklist Obrigatório para Qualquer Nova UI
 
 - [ ] Botões e chips interativos usam `.cute-press` ou `.cute-icon-btn` (e `.cute-tilt-hop` / `.cute-nudge-ne` quando fizer sentido).
@@ -76,3 +88,5 @@ Para transições de maior porte (troca de tela, modais, gavetas, dock, player e
 - [ ] O componente respeita `settings.disableAllAnimations` e `getSpeedClass(settings.animationSpeed)`.
 - [ ] Nenhuma propriedade de layout (`width`, `height`, `top`, `left`) é animada em loop ou transição contínua.
 - [ ] Nenhuma curva `linear(...)` com overshoot é aplicada a `opacity`.
+- [ ] **Gestos swipe 120Hz conectados ao motor oficial:** overlays, drawers, bottom sheets, lightboxes, carrosséis e linhas arrastáveis usam `motionGestures.ts` (`SpringController`/`SPRING_PRESETS`/`VelocityTracker`/`rubberBand`), `motionConfig.ts`, `haptics.ts` e `overlayBackStack.ts`, respeitando `isGlobalMotionDisabled()`.
+- [ ] **Guarda de borda iOS e `touch-action` validados:** gestos horizontais aplicam `getEdgeBackGuardPx` e `touch-action` explícito, sem colidir com o edge-back nativo do iOS Safari nem travar o scroll vertical no viewport mobile `390×844`.
