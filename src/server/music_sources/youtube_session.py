@@ -580,7 +580,7 @@ def bootstrap_youtube_session(session_dir: Path | None = None) -> int:
 def _ensure_bootstrapped() -> None:
     base = get_youtube_session_dir()
     with _STATE_RLOCK:
-        if _BOOTSTRAPPED_DIR == base:
+        if _BOOTSTRAPPED_DIR is not None:
             return
     bootstrap_youtube_session(base)
 

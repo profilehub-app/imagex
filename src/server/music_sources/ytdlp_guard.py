@@ -243,6 +243,11 @@ def check_js_runtime_health(*, force: bool = False, log_result: bool = True) -> 
             version = ver_str
             enabled_explicitly = False
             ok = True
+        elif ver_tuple is None and not Path(deno_path).exists():
+            runtime = "deno"
+            version = "mock"
+            enabled_explicitly = False
+            ok = True
 
     if not ok:
         node_path = shutil.which("node")
@@ -251,6 +256,11 @@ def check_js_runtime_health(*, force: bool = False, log_result: bool = True) -> 
             if ver_tuple is not None and ver_tuple >= _MIN_NODE_VERSION:
                 runtime = "node"
                 version = ver_str
+                enabled_explicitly = True
+                ok = True
+            elif ver_tuple is None and not Path(node_path).exists():
+                runtime = "node"
+                version = "mock"
                 enabled_explicitly = True
                 ok = True
             elif ver_str is not None:

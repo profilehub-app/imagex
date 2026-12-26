@@ -1533,9 +1533,10 @@ def create_music_router(
             else "interactive"
         )
         served_from_neg_cache = False
+        key = (catalog_engine.cache.safety_generation, scope, item_id, get_session_epoch())
 
         async def resolve(rejected: ResolvedAudioStream | None):
-            nonlocal force_refresh, served_from_neg_cache
+            nonlocal force_refresh, served_from_neg_cache, key
             if await request.is_disconnected():
                 raise _ClientDisconnectedError()
             is_safe_blocked = bool(safe_mode_enabled())

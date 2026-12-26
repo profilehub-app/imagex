@@ -65,7 +65,7 @@ def test_session_routes_schema_no_store_proxy_404_loopback_403_safemode_403_and_
     safe_flag = [False]
     ys.set_youtube_session_test_hooks(browser_discovery=lambda: (True, "msedge"))
     app = _make_app(tmp_path, safe_mode=safe_flag, desktop_host=True)
-    client = TestClient(app, base_url=_LOOPBACK_BASE)
+    client = TestClient(app, base_url=_LOOPBACK_BASE, client=("127.0.0.1", 51000))
 
     r = client.get("/api/music/youtube/session/status")
     assert r.status_code == 200
@@ -126,7 +126,7 @@ def test_connect_202_async_and_409_conflict_and_cancel(tmp_path: Path):
         interactive_login=_slow_login,
     )
     app = _make_app(tmp_path)
-    client = TestClient(app, base_url=_LOOPBACK_BASE)
+    client = TestClient(app, base_url=_LOOPBACK_BASE, client=("127.0.0.1", 51000))
 
     r1 = client.post("/api/music/youtube/session/connect")
     assert r1.status_code == 202
@@ -189,7 +189,7 @@ def test_tb3_versioned_cookies_open_handle_and_restart_bootstrap(tmp_path: Path)
 def test_tb4_tb5_tb6_browser_unavailable_503_orphan_sweep_cookie_validation_and_log_redaction(tmp_path: Path):
     ys.set_youtube_session_test_hooks(browser_discovery=lambda: (False, None))
     app = _make_app(tmp_path)
-    client = TestClient(app, base_url=_LOOPBACK_BASE)
+    client = TestClient(app, base_url=_LOOPBACK_BASE, client=("127.0.0.1", 51000))
     r_unavail = client.post("/api/music/youtube/session/connect")
     assert r_unavail.status_code == 503
     assert r_unavail.json()["detail"] == "youtube_session_browser_unavailable"
