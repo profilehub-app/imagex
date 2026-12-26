@@ -1427,12 +1427,16 @@ def _hydrate_items_from_cache(
     *,
     now: datetime | None = None,
 ) -> list[WatchedContentItem]:
-    """Zero-cost hydration of unknown item publication dates from persistent media_dates SQLite cache."""
+    """Zero-cost hydration of unknown/day item publication dates from persistent media_dates SQLite cache."""
     if not items:
         return items
     try:
         cache = get_media_dates_cache()
-        item_urls = [it.url for it in items if it.published_at is None and it.url.startswith("https://")]
+        item_urls = [
+            it.url
+            for it in items
+            if it.url.startswith("https://") and (it.published_at is None or it.date_precision == "day")
+        ]
         if not item_urls:
             return items
         cached = cache.get_cached_dates(item_urls, now=now)
@@ -1441,27 +1445,19 @@ def _hydrate_items_from_cache(
         hydrated: list[WatchedContentItem] = []
         for it in items:
             row = cached.get(it.url)
-            if it.published_at is None and row and row.get("status") == "ok" and row.get("published_at"):
-                dt = parse_published_at(row["published_at"], now=now)
-                if dt is not None:
-                    hydrated.append(
-                        WatchedContentItem(
-                            item_id=it.item_id,
-                            title=it.title,
-                            url=it.url,
-                            published_at=dt,
-                            thumbnail_url=it.thumbnail_url,
-                            kind=it.kind,
-                            section=it.section,
-                            date_precision=str(row.get("date_precision") or "day"),
-                            numeric_id=it.numeric_id,
-                            is_pinned=it.is_pinned,
-                            author_name=it.author_name,
-                            media_count=it.media_count,
-                            quality_badge=it.quality_badge,
+            if row and row.get("status") == "ok" and row.get("published_at"):
+                row_prec = str(row.get("date_precision") or "day")
+                if it.published_at is None or (it.date_precision == "day" and row_prec == "exact"):
+                    dt = parse_published_at(row["published_at"], now=now)
+                    if dt is not None:
+                        hydrated.append(
+                            replace(
+                                it,
+                                published_at=dt,
+                                date_precision=row_prec,
+                            )
                         )
-                    )
-                    continue
+                        continue
             hydrated.append(it)
         return hydrated
     except Exception:
@@ -1912,6 +1908,7 @@ async def verify_unknown_candidate_dates(
     client: httpx.AsyncClient | None = None,
     now: datetime | None = None,
     max_checks: int = MAX_PROBES_PER_CREATOR_PER_CYCLE,
+    upgrade_day_precision: bool = False,
 ) -> list[WatchedContentItem]:
     """Verify real uploadDate/datePublished from watch pages, backed by persistent media_dates cache."""
     from .profile_hub_publication_dates import extract_portal_tube_publication_date
@@ -1924,6 +1921,9 @@ async def verify_unknown_candidate_dates(
         age = ref_dt - _ensure_utc(it.published_at)
         return timedelta(days=2) < age <= timedelta(days=14)
 
+    def _needs_day_upgrade(it: WatchedContentItem) -> bool:
+        return upgrade_day_precision and it.date_precision == "day"
+
     cache = None
     cached_map: dict[str, dict[str, Any]] = {}
     try:
@@ -1931,7 +1931,8 @@ async def verify_unknown_candidate_dates(
         probe_urls = [
             it.url
             for it in candidates
-            if it.url.startswith("https://") and (it.published_at is None or _is_grey_zone_approx(it))
+            if it.url.startswith("https://")
+            and (it.published_at is None or _is_grey_zone_approx(it) or _needs_day_upgrade(it))
         ]
         if probe_urls:
             cached_map = cache.get_cached_dates(probe_urls, now=now)
@@ -1942,13 +1943,30 @@ async def verify_unknown_candidate_dates(
     checked = 0
     for item in candidates:
         is_grey = _is_grey_zone_approx(item)
-        if (item.published_at is not None and not is_grey) or not item.url.startswith("https://"):
+        needs_day_up = _needs_day_upgrade(item)
+        if (item.published_at is not None and not is_grey and not needs_day_up) or not item.url.startswith("https://"):
             out.append(item)
             continue
 
         cached_row = cached_map.get(item.url)
         if cached_row is not None:
             c_status = str(cached_row.get("status") or "")
+            c_prec = str(cached_row.get("date_precision") or "day")
+            if needs_day_up:
+                if c_status == "ok" and c_prec == "exact" and cached_row.get("published_at"):
+                    verified_dt = parse_published_at(cached_row["published_at"], now=now)
+                    if verified_dt is not None:
+                        out.append(
+                            replace(
+                                item,
+                                published_at=verified_dt,
+                                date_precision="exact",
+                                probe_status="ok",
+                            )
+                        )
+                        continue
+                out.append(item)
+                continue
             if c_status == "ok" and cached_row.get("published_at"):
                 verified_dt = parse_published_at(cached_row["published_at"], now=now)
                 if verified_dt is not None:
@@ -1956,7 +1974,7 @@ async def verify_unknown_candidate_dates(
                         replace(
                             item,
                             published_at=verified_dt,
-                            date_precision=str(cached_row.get("date_precision") or "day"),
+                            date_precision=c_prec,
                             probe_status="ok",
                         )
                     )
@@ -1996,6 +2014,9 @@ async def verify_unknown_candidate_dates(
                             )
                         except Exception:
                             pass
+                    if needs_day_up and prec != "exact":
+                        out.append(replace(item, probe_status="ok"))
+                        continue
                     out.append(
                         replace(
                             item,

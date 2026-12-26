@@ -25,6 +25,7 @@ from .creator_watch_adapters import (
     fetch_creator_recent_items,
     is_adapter_supported_url,
     parse_published_at,
+    verify_unknown_candidate_dates,
 )
 from .host_quota_governor import get_host_quota_governor
 from .integrated_sources_service import _BUILTIN_PLATFORMS
@@ -1542,6 +1543,23 @@ async def poll_creator_watch(
         if not fresh_items:
             continue
 
+        # Upgrade day/unknown precision to exact timestamps ONLY for confirmed fresh items before notifying
+        if fetcher is None and any(
+            it.url.startswith("https://")
+            and (it.published_at is None or it.date_precision == "day")
+            for it in fresh_items
+        ):
+            try:
+                fresh_items = await verify_unknown_candidate_dates(
+                    fresh_items,
+                    client=None,
+                    now=ref_now,
+                    max_checks=min(len(fresh_items), 3),
+                    upgrade_day_precision=True,
+                )
+            except Exception as exc:
+                logger.debug("Fresh item date upgrade skipped for %s: %s", creator_name, exc)
+
         # Group fresh items by contentKind so videos and albums produce crisp typed notifications
         by_kind: dict[str, list[WatchedContentItem]] = {}
         for item in fresh_items:
@@ -1570,6 +1588,9 @@ async def poll_creator_watch(
                     gd["thumbnailUrl"] = gi.thumbnail_url
                 if gi.published_at is not None:
                     gd["publishedAt"] = gi.published_at.isoformat()
+                    gi_prec = str(getattr(gi, "date_precision", "") or "").strip()
+                    if gi_prec:
+                        gd["publishedAtPrecision"] = gi_prec
                 grouped_dicts.append(gd)
 
             notif_payload: dict[str, Any] = {
@@ -1600,6 +1621,9 @@ async def poll_creator_watch(
                 notif_payload["thumbnailUrl"] = lead.thumbnail_url
             if lead.published_at is not None:
                 notif_payload["publishedAt"] = lead.published_at.isoformat()
+                lead_prec = str(getattr(lead, "date_precision", "") or "").strip()
+                if lead_prec:
+                    notif_payload["publishedAtPrecision"] = lead_prec
 
             await service.publish_notification(notif_payload)
             notified_count += 1

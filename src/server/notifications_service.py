@@ -33,6 +33,7 @@ _DEFAULT_WATCH_CADENCE_SECONDS = 120
 _VALID_LANGUAGES = {"pt-BR", "en-US"}
 _VALID_TYPES = {"info", "success", "warning", "error"}
 _VALID_CATEGORIES = {"creator", "announcement", "update", "local", "music"}
+_VALID_DATE_PRECISIONS = {"exact", "day", "approx_relative", "unknown"}
 _HHMM_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 _DIGEST_WINDOW_SECONDS = 600.0
 _MAX_GROUPED_ITEMS = 10
@@ -88,6 +89,9 @@ def _sanitize_grouped_item(raw: Any, fallback_kind: str = "") -> dict[str, str] 
     pub = str(raw.get("publishedAt") or "").strip()
     if pub:
         out["publishedAt"] = pub
+    pub_prec = str(raw.get("publishedAtPrecision") or "").strip()
+    if pub_prec in _VALID_DATE_PRECISIONS:
+        out["publishedAtPrecision"] = pub_prec
     return out
 
 
@@ -707,6 +711,9 @@ class NotificationsService:
             val = item.get(optional_key)
             if isinstance(val, str) and val.strip():
                 entry[optional_key] = val.strip()
+        raw_prec = str(item.get("publishedAtPrecision") or "").strip()
+        if raw_prec in _VALID_DATE_PRECISIONS:
+            entry["publishedAtPrecision"] = raw_prec
         for int_key in ("mediaCount", "itemCount"):
             ival = item.get(int_key)
             if isinstance(ival, int) and not isinstance(ival, bool) and ival >= 0:
@@ -775,6 +782,7 @@ class NotificationsService:
                             "thumbnailUrl": existing.get("thumbnailUrl") or "",
                             "kind": content_kind,
                             "publishedAt": existing.get("publishedAt") or "",
+                            "publishedAtPrecision": existing.get("publishedAtPrecision") or "",
                         },
                         fallback_kind=content_kind,
                     )
@@ -791,6 +799,7 @@ class NotificationsService:
                             "thumbnailUrl": entry.get("thumbnailUrl") or "",
                             "kind": content_kind,
                             "publishedAt": entry.get("publishedAt") or "",
+                            "publishedAtPrecision": entry.get("publishedAtPrecision") or "",
                         },
                         fallback_kind=content_kind,
                     )
@@ -834,9 +843,15 @@ class NotificationsService:
                 existing["message"] = format_digest_message(content_kind, total_count, lead_title, language)
                 if lead_title:
                     existing["itemTitle"] = lead_title
-                for copy_key in ("watchUrl", "thumbnailUrl", "publishedAt", "creatorAvatarUrl", "creatorName", "sourceId", "qualityBadge"):
+                for copy_key in ("watchUrl", "thumbnailUrl", "creatorAvatarUrl", "creatorName", "sourceId", "qualityBadge"):
                     if entry.get(copy_key):
                         existing[copy_key] = entry[copy_key]
+                if entry.get("publishedAt"):
+                    existing["publishedAt"] = entry["publishedAt"]
+                    if entry.get("publishedAtPrecision"):
+                        existing["publishedAtPrecision"] = entry["publishedAtPrecision"]
+                    else:
+                        existing.pop("publishedAtPrecision", None)
                 if "mediaCount" in entry:
                     existing["mediaCount"] = entry["mediaCount"]
                 if "silent" in entry:

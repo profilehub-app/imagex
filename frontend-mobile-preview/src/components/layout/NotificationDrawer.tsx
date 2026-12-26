@@ -42,6 +42,7 @@ import {
   openNotificationDeepLink,
 } from '../../services/notificationNavigation';
 import { translations } from '../../i18n/translations';
+import { formatMediaPublishDate, parseSafeCalendarDate } from '../../utils/formatMediaPublishDate';
 import type { Album, AppSettings, NotificationCategory, NotificationItem, ViewId } from '../../types';
 import {
   getDrawerAnimationClass,
@@ -240,6 +241,53 @@ function formatRelativeTime(
     }
   }
   return fallback;
+}
+
+const DAY_ONLY_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MIDNIGHT_UTC_ISO_RE = /T00:00:00(?:\.0+)?(?:Z|\+00:00)$/i;
+
+function isDayOnlyTimestamp(
+  isoDate: string | undefined,
+  precision?: string,
+  isCreator?: boolean,
+): boolean {
+  if (!isoDate) return false;
+  if (precision === 'day') return true;
+  const trimmed = isoDate.trim();
+  if (DAY_ONLY_DATE_RE.test(trimmed)) return true;
+  if (!precision && isCreator && MIDNIGHT_UTC_ISO_RE.test(trimmed)) return true;
+  return false;
+}
+
+function formatNotificationTime(
+  notif: NotificationItem,
+  language: AppSettings['language'],
+  t: Record<string, string>,
+  isEn: boolean,
+): string {
+  const isCreator = notif.category === 'creator';
+  if (notif.publishedAt) {
+    if (!isDayOnlyTimestamp(notif.publishedAt, notif.publishedAtPrecision, isCreator)) {
+      return formatRelativeTime(notif.publishedAt, notif.timestamp, t, isEn);
+    }
+    const datePart = notif.publishedAt.trim().slice(0, 10);
+    const cal = parseSafeCalendarDate(datePart);
+    if (cal) {
+      const now = new Date();
+      const dayDiff = Math.floor(
+        (Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) -
+          Date.UTC(cal.getFullYear(), cal.getMonth(), cal.getDate())) /
+          86_400_000,
+      );
+      if (dayDiff >= 2) {
+        const formatted = formatMediaPublishDate(datePart, language);
+        if (formatted?.relative || formatted?.short) {
+          return formatted.relative || formatted.short;
+        }
+      }
+    }
+  }
+  return formatRelativeTime(notif.createdAt, notif.timestamp, t, isEn);
 }
 
 const ProxiedAvatar: React.FC<{
@@ -615,7 +663,7 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
                   (notif.musicRoute && !effectiveMusicLocked) ||
                   notif.linkViewId,
               );
-              const relTime = formatRelativeTime(notif.publishedAt || notif.createdAt, notif.timestamp, t, isEn);
+              const relTime = formatNotificationTime(notif, settings.language, t, isEn);
               const groupedItems = Array.isArray(notif.groupedItems) ? notif.groupedItems : [];
               const hasDigest = groupedItems.length > 1;
               const isExpanded = Boolean(expandedDigests[notif.id]);
@@ -739,7 +787,15 @@ export const NotificationDrawerPanel: React.FC<NotificationDrawerPanelProps> = (
                           <div className="mt-1.5 space-y-1 pl-1">
                             {groupedItems.map((gi) => {
                               const giKind = getContentKindMeta(gi.kind || notif.contentKind, t, isEn);
-                              const giTime = formatRelativeTime(gi.publishedAt, '', t, isEn);
+                              const giTime = isDayOnlyTimestamp(gi.publishedAt, gi.publishedAtPrecision, true)
+                                ? (() => {
+                                    const formatted = formatMediaPublishDate(
+                                      gi.publishedAt!.trim().slice(0, 10),
+                                      settings.language,
+                                    );
+                                    return formatted?.relative || formatted?.short || '';
+                                  })()
+                                : formatRelativeTime(gi.publishedAt, '', t, isEn);
                               return (
                                 <button
                                   key={gi.id}

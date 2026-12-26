@@ -404,6 +404,8 @@ export type NotificationContentKind =
   | 'music_release'
   | 'podcast_episode';
 
+export type NotificationDatePrecision = 'exact' | 'day' | 'approx_relative' | 'unknown';
+
 export interface NotificationGroupedItem {
   id: string;
   title: string;
@@ -411,6 +413,7 @@ export interface NotificationGroupedItem {
   thumbnailUrl?: string;
   kind?: string;
   publishedAt?: string;
+  publishedAtPrecision?: NotificationDatePrecision;
 }
 
 export interface NotificationItem {
@@ -436,6 +439,7 @@ export interface NotificationItem {
   watchUrl?: string;
   thumbnailUrl?: string;
   publishedAt?: string;
+  publishedAtPrecision?: NotificationDatePrecision;
   contentKind?: NotificationContentKind;
   sourceId?: string;
   creatorName?: string;

@@ -137,3 +137,118 @@ def test_clear_feed_respects_safe_mode_and_preserves_baselines(tmp_path: Path):
     assert poller_state["seenAnnouncementIds"] == ["ann-1"]
     assert poller_state["lastNotifiedAppVersion"] == "v6.4.0"
     assert poller_state["creatorWatchBaselines"] == {"https://creator.example": "post-1"}
+
+
+def test_publish_notification_preserves_published_at_precision_and_digest_merge(tmp_path: Path):
+    svc = NotificationsService(data_dir=tmp_path)
+
+    first = svc.add_notification(
+        {
+            "id": "c-1",
+            "title": "Creator",
+            "message": "Video 1",
+            "itemTitle": "Video 1",
+            "category": "creator",
+            "creatorUrl": "https://xhamster.com/users/testcreator",
+            "contentKind": "video",
+            "watchUrl": "https://xhamster.com/videos/v1",
+            "publishedAt": "2026-12-26T00:00:00+00:00",
+            "publishedAtPrecision": "day",
+            "groupedItems": [
+                {
+                    "id": "v1",
+                    "title": "Video 1",
+                    "url": "https://xhamster.com/videos/v1",
+                    "kind": "video",
+                    "publishedAt": "2026-12-26T00:00:00+00:00",
+                    "publishedAtPrecision": "day",
+                }
+            ],
+        }
+    )
+    assert first["publishedAtPrecision"] == "day"
+    assert first["groupedItems"][0]["publishedAtPrecision"] == "day"
+
+    # Merge a second unread video with exact precision -> lead precision updates to exact
+    merged = svc.add_notification(
+        {
+            "id": "c-2",
+            "title": "Creator",
+            "message": "Video 2",
+            "itemTitle": "Video 2",
+            "category": "creator",
+            "creatorUrl": "https://xhamster.com/users/testcreator",
+            "contentKind": "video",
+            "watchUrl": "https://xhamster.com/videos/v2",
+            "publishedAt": "2026-12-26T06:39:16+00:00",
+            "publishedAtPrecision": "exact",
+        }
+    )
+    assert merged["publishedAt"] == "2026-12-26T06:39:16+00:00"
+    assert merged["publishedAtPrecision"] == "exact"
+    by_id = {g["id"]: g for g in merged["groupedItems"]}
+    assert by_id["v1"]["publishedAtPrecision"] == "day"
+    assert by_id["c-2"]["publishedAtPrecision"] == "exact"
+
+    # Merge a third video that replaces publishedAt without publishedAtPrecision -> stale precision cleared
+    merged_stale = svc.add_notification(
+        {
+            "id": "c-3",
+            "title": "Creator",
+            "message": "Video 3",
+            "itemTitle": "Video 3",
+            "category": "creator",
+            "creatorUrl": "https://xhamster.com/users/testcreator",
+            "contentKind": "video",
+            "watchUrl": "https://xhamster.com/videos/v3",
+            "publishedAt": "2026-12-26T07:00:00+00:00",
+        }
+    )
+    assert merged_stale["publishedAt"] == "2026-12-26T07:00:00+00:00"
+    assert "publishedAtPrecision" not in merged_stale
+
+    # Invalid root publishedAtPrecision is rejected
+    invalid = svc.add_notification(
+        {
+            "id": "c-invalid",
+            "title": "Creator",
+            "message": "Bad precision",
+            "category": "announcement",
+            "publishedAt": "2026-12-26T08:00:00+00:00",
+            "publishedAtPrecision": "bogus_value",
+        }
+    )
+    assert "publishedAtPrecision" not in invalid
+
+    # Digest merge WITHOUT publishedAt must NOT overwrite existing publishedAtPrecision
+    base_exact = svc.add_notification(
+        {
+            "id": "c-exact-base",
+            "title": "Creator 2",
+            "message": "Exact base",
+            "itemTitle": "Exact base",
+            "category": "creator",
+            "creatorUrl": "https://xhamster.com/users/testcreator2",
+            "contentKind": "video",
+            "watchUrl": "https://xhamster.com/videos/e1",
+            "publishedAt": "2026-12-26T05:00:00+00:00",
+            "publishedAtPrecision": "exact",
+        }
+    )
+    assert base_exact["publishedAtPrecision"] == "exact"
+
+    merged_no_pub = svc.add_notification(
+        {
+            "id": "c-exact-followup",
+            "title": "Creator 2",
+            "message": "No publishedAt",
+            "itemTitle": "No publishedAt",
+            "category": "creator",
+            "creatorUrl": "https://xhamster.com/users/testcreator2",
+            "contentKind": "video",
+            "watchUrl": "https://xhamster.com/videos/e2",
+            "publishedAtPrecision": "unknown",
+        }
+    )
+    assert merged_no_pub["publishedAt"] == "2026-12-26T05:00:00+00:00"
+    assert merged_no_pub["publishedAtPrecision"] == "exact"
